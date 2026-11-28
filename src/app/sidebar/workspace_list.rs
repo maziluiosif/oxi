@@ -1,5 +1,6 @@
 //! Project and checkout headers, daily chat rows and their context menus.
 
+use super::stepping::{OLDER_PAGE, older_link_label};
 use super::*;
 
 impl OxiApp {
@@ -654,21 +655,13 @@ impl OxiApp {
         // Folding hides the normal chat list; the chat currently open in the main view stays.
         // Unfolded, in-progress chats and chats that need attention stay visible too.
         let mut visible_sessions = 0usize;
-        let mut hidden_older_sessions = 0usize;
         let mut row_advance: Option<f32> = None;
-        let order = sidebar_session_order(&self.conv.workspaces[wi]);
+        let row = self.sidebar_row_chats(wi, folded, q, ui.ctx());
+        let hidden_older_sessions = row.older_left;
         let searching = !q.is_empty();
-        for (si, group) in order {
+        for si in row.listed {
             if sidebar_changed || self.conv.workspaces[wi].sessions.get(si).is_none() {
                 return true;
-            }
-            match self.sidebar_session_listing(wi, si, group, folded, q, ui.ctx()) {
-                Listing::Listed => {}
-                Listing::Older => {
-                    hidden_older_sessions += 1;
-                    continue;
-                }
-                Listing::Hidden => continue,
             }
             visible_sessions += 1;
             #[cfg(test)]
@@ -1004,15 +997,34 @@ impl OxiApp {
                 return true;
             }
         }
-        if hidden_older_sessions > 0 && !folded && !searching && !self.conv.sidebar.history {
-            let label = format!(
-                "Show {hidden_older_sessions} older chat{}…",
-                if hidden_older_sessions == 1 { "" } else { "s" }
-            );
-            if sidebar_quiet_link(ui, &label, None)
-                .on_hover_text("Open History filtered to this project")
-                .clicked()
-            {
+        if (hidden_older_sessions > 0 || row.older_shown > 0)
+            && !folded
+            && !searching
+            && !self.conv.sidebar.history
+        {
+            let label = older_link_label(row.older_shown, hidden_older_sessions);
+            let response = sidebar_quiet_link(ui, &label, None).on_hover_text(format!(
+                "Show {OLDER_PAGE} more ({more})\nRight-click to show fewer or open History",
+                more = shortcut_hint(super::stepping::SidebarStep::More),
+            ));
+            if response.clicked() && hidden_older_sessions > 0 {
+                self.set_sidebar_older_requested(wi, row.older_shown + OLDER_PAGE);
+            }
+            let mut open_history = false;
+            response.context_menu(|ui| {
+                if ui
+                    .add_enabled(row.older_shown > 0, egui::Button::new("Show Fewer"))
+                    .clicked()
+                {
+                    self.set_sidebar_older_requested(wi, 0);
+                    ui.close();
+                }
+                if ui.button("Open in History").clicked() {
+                    open_history = true;
+                    ui.close();
+                }
+            });
+            if open_history {
                 self.conv.sidebar.history = true;
                 let project_root = match parent {
                     Some(pi) => self.conv.workspaces[pi].root_path.clone(),
@@ -1248,6 +1260,22 @@ impl OxiApp {
                 );
             }
         });
+    }
+}
+
+/// How `step` is written on this platform, for tooltips.
+fn shortcut_hint(step: super::stepping::SidebarStep) -> &'static str {
+    use super::stepping::SidebarStep::*;
+    let mac = cfg!(target_os = "macos");
+    match (step, mac) {
+        (More, true) => "⌥⌘↓",
+        (More, false) => "Ctrl+Shift+PgDn",
+        (Less, true) => "⌥⌘↑",
+        (Less, false) => "Ctrl+Shift+PgUp",
+        (Next, true) => "⌥⌘→",
+        (Next, false) => "Ctrl+PgDn",
+        (Previous, true) => "⌥⌘←",
+        (Previous, false) => "Ctrl+PgUp",
     }
 }
 

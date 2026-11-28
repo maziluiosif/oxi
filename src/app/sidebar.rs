@@ -16,7 +16,6 @@ use crate::ui::chrome::sidebar_text_field;
 
 use super::OxiApp;
 use projects::{ProjectDrag, ProjectSlot};
-use stepping::Listing;
 
 impl OxiApp {
     /// Sidebar list and controls.

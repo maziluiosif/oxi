@@ -3,9 +3,26 @@
 //! folded project as one stop. It wraps around, as browser and editor tabs do. While a
 //! document shows in the editor, the keys switch editor tabs instead (`handle_editor_tab_keys`
 //! takes them first).
+//!
+//! ⌥⌘↓ / ⌥⌘↑ (Ctrl+Shift+PgDn / PgUp elsewhere) show more or less of the open chat's row, one
+//! level a press: ↓ unfolds the project, then its checkout, then lists ten more older chats in
+//! place; ↑ undoes that in reverse, ending with the project folded.
 
 use super::*;
 use crate::app::state::SessionKey;
+
+/// How many more older chats one press of ⌥⌘↓ (or a click on the link) lists.
+pub(super) const OLDER_PAGE: usize = 10;
+
+/// What one row lists under it.
+pub(super) struct RowChats {
+    /// The chats it lists, top to bottom.
+    pub listed: Vec<usize>,
+    /// Older chats listed in place, after ⌥⌘↓ or the link asked for them.
+    pub older_shown: usize,
+    /// Older chats still behind the "Show older" link.
+    pub older_left: usize,
+}
 
 /// Whether a chat gets a row in its list, given the list's fold state and the search.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -87,6 +104,55 @@ impl OxiApp {
             return Listing::Hidden;
         }
         Listing::Listed
+    }
+
+    /// How many older chats row `wi` has been asked to list in place.
+    pub(super) fn sidebar_older_requested(&self, wi: usize) -> usize {
+        let root = &self.conv.workspaces[wi].root_path;
+        self.conv
+            .sidebar
+            .older_shown
+            .get(root)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub(super) fn set_sidebar_older_requested(&mut self, wi: usize, count: usize) {
+        let root = self.conv.workspaces[wi].root_path.clone();
+        if count == 0 {
+            self.conv.sidebar.older_shown.remove(&root);
+        } else {
+            self.conv.sidebar.older_shown.insert(root, count);
+        }
+    }
+
+    /// The chats row `wi` lists, in order: its pinned and today's chats, the ones kept in view
+    /// (open, running, waiting), and as many older chats as it was asked to show.
+    pub(super) fn sidebar_row_chats(
+        &mut self,
+        wi: usize,
+        folded: bool,
+        q: &str,
+        ctx: &egui::Context,
+    ) -> RowChats {
+        let requested = self.sidebar_older_requested(wi);
+        let mut row = RowChats {
+            listed: Vec::new(),
+            older_shown: 0,
+            older_left: 0,
+        };
+        for (si, group) in sidebar_session_order(&self.conv.workspaces[wi]) {
+            match self.sidebar_session_listing(wi, si, group, folded, q, ctx) {
+                Listing::Listed => row.listed.push(si),
+                Listing::Older if row.older_shown < requested => {
+                    row.older_shown += 1;
+                    row.listed.push(si);
+                }
+                Listing::Older => row.older_left += 1,
+                Listing::Hidden => {}
+            }
+        }
+        row
     }
 
     /// The stops ⌥⌘← / → walk, top to bottom: the "Needs you" and "Running" chats, then each
@@ -174,11 +240,92 @@ impl OxiApp {
             }
             return;
         }
-        for (si, group) in sidebar_session_order(&self.conv.workspaces[wi]) {
-            if self.sidebar_session_listing(wi, si, group, folded, q, ctx) == Listing::Listed {
-                out.push(SidebarStop::Chat(self.session_key(wi, si)));
-            }
+        for si in self.sidebar_row_chats(wi, folded, q, ctx).listed {
+            out.push(SidebarStop::Chat(self.session_key(wi, si)));
         }
+    }
+
+    /// The row the open chat is listed under: (its workspace, whether it is a main checkout
+    /// beside work trees, the project row above it).
+    fn sidebar_open_row(&self) -> (usize, bool, usize) {
+        let wi = self.conv.active_workspace;
+        let top = self.sidebar_top_project(wi);
+        let checkout_row = wi == top
+            && self.conv.workspaces[wi].worktree.is_none()
+            && !self.sidebar_worktrees(&self.sidebar_order(), wi).is_empty();
+        (wi, checkout_row, top)
+    }
+
+    /// ⌥⌘↓: show more of the open chat's row, one level a press. A folded project unfolds,
+    /// then a folded checkout or work tree under it, then ten more older chats list in place.
+    pub(crate) fn sidebar_show_more(&mut self, ctx: &egui::Context) {
+        if !self.conv.sidebar.search.trim().is_empty() || self.conv.sidebar.history {
+            return;
+        }
+        let Some(_) = self.conv.workspaces.get(self.conv.active_workspace) else {
+            return;
+        };
+        let (wi, checkout_row, top) = self.sidebar_open_row();
+        let nested = checkout_row || wi != top;
+        if self.conv.workspaces[top].sidebar_folded {
+            self.conv.workspaces[top].sidebar_folded = false;
+            self.sync_workspaces_to_settings();
+        } else if nested && self.sidebar_row_own_folded(wi, checkout_row) {
+            self.set_sidebar_row_folded(wi, checkout_row, false);
+        } else {
+            let row = self.sidebar_row_chats(wi, false, "", ctx);
+            if row.older_left == 0 {
+                return;
+            }
+            self.set_sidebar_older_requested(wi, row.older_shown + OLDER_PAGE);
+        }
+        self.conv.sidebar.reveal_active = true;
+    }
+
+    /// ⌥⌘↑: show less of the open chat's row, undoing ⌥⌘↓ a level a press: ten fewer older
+    /// chats, then the checkout or work tree folds, then the project.
+    pub(crate) fn sidebar_show_less(&mut self, ctx: &egui::Context) {
+        if !self.conv.sidebar.search.trim().is_empty() || self.conv.sidebar.history {
+            return;
+        }
+        let Some(_) = self.conv.workspaces.get(self.conv.active_workspace) else {
+            return;
+        };
+        let (wi, checkout_row, top) = self.sidebar_open_row();
+        let nested = checkout_row || wi != top;
+        let project_folded = self.conv.workspaces[top].sidebar_folded;
+        let own_folded = self.sidebar_row_own_folded(wi, checkout_row);
+        let folded = project_folded || own_folded;
+        let shown = if folded {
+            0
+        } else {
+            self.sidebar_row_chats(wi, false, "", ctx).older_shown
+        };
+        if shown > 0 {
+            self.set_sidebar_older_requested(wi, less_older(shown));
+        } else if nested && !folded {
+            self.set_sidebar_row_folded(wi, checkout_row, true);
+        } else if !project_folded {
+            self.conv.workspaces[top].sidebar_folded = true;
+            self.sync_workspaces_to_settings();
+        } else {
+            return;
+        }
+        self.conv.sidebar.reveal_active = true;
+    }
+
+    /// Fold or unfold row `wi` itself, as its chevron does.
+    fn set_sidebar_row_folded(&mut self, wi: usize, checkout_row: bool, fold: bool) {
+        if checkout_row {
+            let folds = &mut self.conv.workspaces[wi].folded_groups;
+            folds.retain(|key| key != "checkout");
+            if fold {
+                folds.push("checkout".into());
+            }
+        } else {
+            self.conv.workspaces[wi].sidebar_folded = fold;
+        }
+        self.sync_workspaces_to_settings();
     }
 
     /// Open the stop after (or before) the open chat, wrapping: the next chat, or the next
@@ -224,6 +371,28 @@ pub(crate) enum SidebarStop {
 pub(crate) enum SidebarStep {
     Next,
     Previous,
+    /// Show more of the open chat's row (⌥⌘↓).
+    More,
+    /// Show less of it (⌥⌘↑).
+    Less,
+}
+
+/// The "Show older" link under a row listing `shown` older chats with `left` more behind it.
+pub(super) fn older_link_label(shown: usize, left: usize) -> String {
+    let chats = |n: usize| if n == 1 { "chat" } else { "chats" };
+    let more = if shown > 0 { " more" } else { "" };
+    if left == 0 {
+        format!("All {shown} older {} shown", chats(shown))
+    } else if left <= OLDER_PAGE {
+        format!("Show {left}{more} older {}…", chats(left))
+    } else {
+        format!("Show {OLDER_PAGE}{more} of {left} older chats…")
+    }
+}
+
+/// The older chats a row lists after one ⌥⌘↑ from `shown`: back to the page below.
+fn less_older(shown: usize) -> usize {
+    shown.saturating_sub(1) / OLDER_PAGE * OLDER_PAGE
 }
 
 /// Takes the first tab-style step key out of this frame's input, so a focused composer,
@@ -248,14 +417,15 @@ pub(crate) fn take_sidebar_step(input: &mut egui::InputState) -> Option<SidebarS
 }
 
 /// The step `key` with `modifiers` stands for: VS Code's and the browsers' tab keys (⌥⌘→ / ⌥⌘←
-/// and ⇧⌘] / ⇧⌘[ on macOS, Ctrl+PgDn / PgUp elsewhere).
+/// and ⇧⌘] / ⇧⌘[ on macOS, Ctrl+PgDn / PgUp elsewhere), and the same keys down and up for
+/// more and less (⌥⌘↓ / ⌥⌘↑, Ctrl+Shift+PgDn / PgUp).
 fn step_key(
     key: egui::Key,
     physical_key: Option<egui::Key>,
     modifiers: egui::Modifiers,
     mac: bool,
 ) -> Option<SidebarStep> {
-    use SidebarStep::{Next, Previous};
+    use SidebarStep::{Less, More, Next, Previous};
     use egui::Key;
     if mac {
         let cmd = modifiers.mac_cmd && !modifiers.ctrl;
@@ -263,6 +433,8 @@ fn step_key(
             return match key {
                 Key::ArrowRight => Some(Next),
                 Key::ArrowLeft => Some(Previous),
+                Key::ArrowDown => Some(More),
+                Key::ArrowUp => Some(Less),
                 _ => None,
             };
         }
@@ -276,12 +448,14 @@ fn step_key(
         }
         return None;
     }
-    if !modifiers.ctrl || modifiers.alt || modifiers.shift {
+    if !modifiers.ctrl || modifiers.alt {
         return None;
     }
-    match key {
-        Key::PageDown => Some(Next),
-        Key::PageUp => Some(Previous),
+    match (key, modifiers.shift) {
+        (Key::PageDown, false) => Some(Next),
+        (Key::PageUp, false) => Some(Previous),
+        (Key::PageDown, true) => Some(More),
+        (Key::PageUp, true) => Some(Less),
         _ => None,
     }
 }
@@ -314,7 +488,7 @@ mod tests {
 
     #[test]
     fn browser_tab_keys_step_through_the_sidebar() {
-        use SidebarStep::{Next, Previous};
+        use SidebarStep::{Less, More, Next, Previous};
         use egui::{Key, Modifiers};
         let cmd_alt = Modifiers::MAC_CMD
             .plus(Modifiers::COMMAND)
@@ -322,7 +496,8 @@ mod tests {
         let mac = |key, modifiers| step_key(key, None, modifiers, true);
         assert_eq!(mac(Key::ArrowRight, cmd_alt), Some(Next));
         assert_eq!(mac(Key::ArrowLeft, cmd_alt), Some(Previous));
-        assert_eq!(mac(Key::ArrowDown, cmd_alt), None);
+        assert_eq!(mac(Key::ArrowDown, cmd_alt), Some(More));
+        assert_eq!(mac(Key::ArrowUp, cmd_alt), Some(Less));
         let cmd_shift = Modifiers::MAC_CMD
             .plus(Modifiers::COMMAND)
             .plus(Modifiers::SHIFT);
@@ -350,7 +525,11 @@ mod tests {
         let ctrl = Modifiers::CTRL.plus(Modifiers::COMMAND);
         assert_eq!(other(Key::PageDown, ctrl), Some(Next));
         assert_eq!(other(Key::PageUp, ctrl), Some(Previous));
-        assert_eq!(other(Key::PageDown, ctrl.plus(Modifiers::SHIFT)), None);
+        assert_eq!(
+            other(Key::PageDown, ctrl.plus(Modifiers::SHIFT)),
+            Some(More)
+        );
+        assert_eq!(other(Key::PageUp, ctrl.plus(Modifiers::SHIFT)), Some(Less));
         assert_eq!(other(Key::PageDown, Modifiers::NONE), None);
     }
 
@@ -557,6 +736,107 @@ mod tests {
         app.conv.sidebar.search.clear();
         app.conv.sidebar.history = true;
         check(&mut app, "history");
+    }
+
+    #[test]
+    fn show_more_unfolds_then_pages_older_chats_and_show_less_undoes_it() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        const DAY: u64 = 24 * 3600;
+        // `/c`: one chat from today and 25 older ones.
+        let mut sessions = vec![chat("C1", "c1", 10)];
+        sessions.extend((0..25).map(|n| chat("Older", &format!("c-old-{n}"), 2 * DAY + n)));
+        app.conv.workspaces[2] = workspace("/tmp/oxi-step-c", sessions);
+        app.conv.workspaces[2].sidebar_folded = true;
+        app.select_session_in_workspace(2, 0);
+        let listed = |app: &mut OxiApp| {
+            let row = app.sidebar_row_chats(2, app.conv.workspaces[2].sidebar_folded, "", &ctx);
+            (row.older_shown, row.older_left)
+        };
+
+        app.sidebar_show_more(&ctx);
+        assert!(!app.conv.workspaces[2].sidebar_folded, "first it unfolds");
+        assert_eq!(listed(&mut app), (0, 25));
+        app.sidebar_show_more(&ctx);
+        assert_eq!(listed(&mut app), (10, 15), "then ten older chats");
+        assert!(
+            app.sidebar_stops(&ctx).contains(&chat_stop(2, 10)),
+            "which ⌥⌘← / → walk"
+        );
+        app.sidebar_show_more(&ctx);
+        app.sidebar_show_more(&ctx);
+        assert_eq!(listed(&mut app), (25, 0), "the last page is short");
+        app.sidebar_show_more(&ctx);
+        assert_eq!(listed(&mut app), (25, 0), "nothing more to show");
+
+        app.sidebar_show_less(&ctx);
+        assert_eq!(listed(&mut app), (20, 5), "back a page");
+        app.sidebar_show_less(&ctx);
+        app.sidebar_show_less(&ctx);
+        assert_eq!(listed(&mut app), (0, 25));
+        assert!(!app.conv.workspaces[2].sidebar_folded);
+        app.sidebar_show_less(&ctx);
+        assert!(app.conv.workspaces[2].sidebar_folded, "and last it folds");
+        app.sidebar_show_less(&ctx);
+        assert!(
+            app.conv.workspaces[2].sidebar_folded,
+            "nothing less to show"
+        );
+
+        // The ten older chats stay listed when another project opens.
+        app.sidebar_show_more(&ctx);
+        app.sidebar_show_more(&ctx);
+        app.select_session_in_workspace(0, 0);
+        assert_eq!(listed(&mut app), (10, 15));
+        crate::theme::apply_theme(&ctx, "dark");
+        assert_walk_matches_drawing(&mut app, &ctx, "older chats listed in place");
+    }
+
+    #[test]
+    fn show_more_and_less_go_through_a_work_tree_row() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.conv.workspaces.push(worktree_of(
+            "/tmp/oxi-step-a-tree",
+            "/tmp/oxi-step-a",
+            vec![chat("T1", "t1", 10)],
+        ));
+        app.select_session_in_workspace(3, 0);
+        app.sidebar_show_less(&ctx);
+        assert!(app.conv.workspaces[3].sidebar_folded, "the work tree folds");
+        assert!(!app.conv.workspaces[0].sidebar_folded);
+        app.sidebar_show_less(&ctx);
+        assert!(app.conv.workspaces[0].sidebar_folded, "then its project");
+        app.sidebar_show_more(&ctx);
+        assert!(
+            !app.conv.workspaces[0].sidebar_folded,
+            "the project unfolds"
+        );
+        assert!(app.conv.workspaces[3].sidebar_folded);
+        app.sidebar_show_more(&ctx);
+        assert!(!app.conv.workspaces[3].sidebar_folded, "then the work tree");
+
+        // The main checkout beside it folds as its own row.
+        app.select_session_in_workspace(0, 0);
+        app.sidebar_show_less(&ctx);
+        assert!(
+            app.conv.workspaces[0]
+                .folded_groups
+                .contains(&"checkout".to_owned())
+        );
+        app.sidebar_show_more(&ctx);
+        assert!(app.conv.workspaces[0].folded_groups.is_empty());
+    }
+
+    #[test]
+    fn older_link_counts_what_is_left() {
+        assert_eq!(older_link_label(0, 1), "Show 1 older chat…");
+        assert_eq!(older_link_label(0, 25), "Show 10 of 25 older chats…");
+        assert_eq!(older_link_label(10, 15), "Show 10 more of 15 older chats…");
+        assert_eq!(older_link_label(20, 5), "Show 5 more older chats…");
+        assert_eq!(older_link_label(25, 0), "All 25 older chats shown");
+        assert_eq!(less_older(25), 20);
+        assert_eq!(less_older(10), 0);
     }
 
     /// `/c`'s only work tree belongs to an Orchestrator worker, whose chat shows with its lead.

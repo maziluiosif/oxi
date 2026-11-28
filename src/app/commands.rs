@@ -253,6 +253,11 @@ fn build_menus() -> Vec<MenuSpec> {
     } else {
         (cmd(), Key::PageDown, Key::PageUp)
     };
+    let (show_more_less, show_more, show_less) = if MAC {
+        (cmd().plus(Modifiers::ALT), Key::ArrowDown, Key::ArrowUp)
+    } else {
+        (cmd_shift(), Key::PageDown, Key::PageUp)
+    };
     let move_line = if MAC { cmd().plus(ctrl) } else { cmd_shift() };
     let bracket = if MAC { ctrl } else { cmd() };
     // Ctrl+G is Find Next outside macOS; Go to Line is `:` in the picker there.
@@ -532,6 +537,8 @@ fn build_menus() -> Vec<MenuSpec> {
                 )),
                 c(keys("Next Chat in Sidebar", step_chat, next_chat)),
                 c(keys("Previous Chat in Sidebar", step_chat, previous_chat)),
+                c(keys("Show More of Project", show_more_less, show_more)),
+                c(keys("Show Less of Project", show_more_less, show_less)),
                 Separator,
                 c(keys("Stop Response", cmd(), Key::Period)),
                 Separator,

@@ -426,8 +426,9 @@ impl OxiApp {
                 .retain(|event| !matches!(event, egui::Event::Key { key: Key::Tab, .. }));
             Some(i.modifiers.shift)
         });
-        // Tab-style switching (⌥⌘← / → through the sidebar's chats and folded projects). While a
-        // document shows, `handle_editor_tab_keys` has already taken these keys for its tabs.
+        // Tab-style switching (⌥⌘← / → through the sidebar's chats and folded projects, ⌥⌘↓ / ↑
+        // to show more or less of the open chat's project). While a document shows,
+        // `handle_editor_tab_keys` has already taken ← / → for its tabs.
         let sidebar_step = ctx.input_mut(super::sidebar::stepping::take_sidebar_step);
         let goto_chat =
             ctx.input(|i| i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::O));
@@ -466,8 +467,13 @@ impl OxiApp {
         if let Some(step) = sidebar_step
             && pickers_free
         {
-            let back = step == super::sidebar::stepping::SidebarStep::Previous;
-            self.step_sidebar(ctx, back);
+            use super::sidebar::stepping::SidebarStep;
+            match step {
+                SidebarStep::Next => self.step_sidebar(ctx, false),
+                SidebarStep::Previous => self.step_sidebar(ctx, true),
+                SidebarStep::More => self.sidebar_show_more(ctx),
+                SidebarStep::Less => self.sidebar_show_less(ctx),
+            }
         }
         if goto_chat && pickers_free {
             self.open_file_picker_with("#");

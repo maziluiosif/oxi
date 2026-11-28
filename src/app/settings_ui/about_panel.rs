@@ -266,7 +266,12 @@ fn render_shortcuts(ui: &mut Ui) {
     } else {
         "Ctrl+PgDn / PgUp"
     };
-    let shortcuts: [(String, &str); 42] = [
+    let more_less = if mac {
+        "⌥⌘↓ / ↑"
+    } else {
+        "Ctrl+Shift+PgDn / PgUp"
+    };
+    let shortcuts: [(String, &str); 43] = [
         (format!("{cmd}N"), "New chat"),
         (format!("{cmd},"), "Settings"),
         (format!("{cmd}."), "Stop the running reply"),
@@ -296,6 +301,10 @@ fn render_shortcuts(ui: &mut Ui) {
         (
             step_chat.into(),
             "Next / previous chat or folded project in the sidebar (editor tab while a file shows)",
+        ),
+        (
+            more_less.into(),
+            "Show more / less of the open project: unfold, then 10 older chats at a time",
         ),
         (format!("{cmd}E"), "Show or hide the file explorer"),
         (format!("{cmd}{shift}B"), "Show or hide source control"),
