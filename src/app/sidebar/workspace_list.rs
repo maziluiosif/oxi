@@ -659,6 +659,15 @@ impl OxiApp {
         let row = self.sidebar_row_chats(wi, folded, q, ui.ctx());
         let hidden_older_sessions = row.older_left;
         let searching = !q.is_empty();
+        // A checkout or work tree row with no chats under it is a stop of its own
+        // (`sidebar_stops`).
+        #[cfg(test)]
+        if row.listed.is_empty() && parent.is_some() && !searching && !self.conv.sidebar.history {
+            self.conv
+                .sidebar
+                .drawn_stops
+                .push(super::stepping::SidebarStop::Row(wi));
+        }
         for si in row.listed {
             if sidebar_changed || self.conv.workspaces[wi].sessions.get(si).is_none() {
                 return true;

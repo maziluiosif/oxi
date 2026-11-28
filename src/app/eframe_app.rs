@@ -426,7 +426,7 @@ impl OxiApp {
                 .retain(|event| !matches!(event, egui::Event::Key { key: Key::Tab, .. }));
             Some(i.modifiers.shift)
         });
-        // Tab-style switching (⌥⌘← / → through the sidebar's chats and folded projects, ⌥⌘↓ / ↑
+        // Tab-style switching (⌥⌘← / → through the sidebar's chats and chatless rows, ⌥⌘↓ / ↑
         // to show more or less of the open chat's project). While a document shows,
         // `handle_editor_tab_keys` has already taken ← / → for its tabs.
         let sidebar_step = ctx.input_mut(super::sidebar::stepping::take_sidebar_step);

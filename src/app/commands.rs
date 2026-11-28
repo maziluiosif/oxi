@@ -247,7 +247,7 @@ fn build_menus() -> Vec<MenuSpec> {
     };
     let jump = if MAC { ctrl } else { Modifiers::ALT };
     // Tab-style switching: the editors' and browsers' tab keys walk the sidebar's chats and
-    // folded projects (see `sidebar::stepping`).
+    // the rows that list none (see `sidebar::stepping`).
     let (step_chat, next_chat, previous_chat) = if MAC {
         (cmd().plus(Modifiers::ALT), Key::ArrowRight, Key::ArrowLeft)
     } else {

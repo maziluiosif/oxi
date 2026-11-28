@@ -300,7 +300,7 @@ fn render_shortcuts(ui: &mut Ui) {
         ),
         (
             step_chat.into(),
-            "Next / previous chat or folded project in the sidebar (editor tab while a file shows)",
+            "Next / previous chat in the sidebar, a row with none showing as one (editor tab while a file shows)",
         ),
         (
             more_less.into(),

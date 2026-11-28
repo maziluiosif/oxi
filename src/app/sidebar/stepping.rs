@@ -1,6 +1,7 @@
 //! Tab-style switching, from anywhere in the app: ⌥⌘→ / ⌥⌘← (Ctrl+PgDn / PgUp elsewhere) open
 //! the next or previous row the sidebar shows, top to bottom across projects: each chat, and a
-//! folded project as one stop. It wraps around, as browser and editor tabs do. While a
+//! project, checkout or work tree row that lists none (folded, or only older chats) as one
+//! stop. It wraps around, as browser and editor tabs do. While a
 //! document shows in the editor, the keys switch editor tabs instead (`handle_editor_tab_keys`
 //! takes them first).
 //!
@@ -156,7 +157,8 @@ impl OxiApp {
     }
 
     /// The stops ⌥⌘← / → walk, top to bottom: the "Needs you" and "Running" chats, then each
-    /// project's chats, and a project row that shows no chats (folded, say) as one stop.
+    /// project's chats, and a project, checkout or work tree row that shows no chats (folded,
+    /// or only older ones) as one stop.
     /// Search and History walk only the chats they list. Walks the rows the way
     /// `render_sidebar_session_list` and `render_sidebar_workspace` draw them, so it answers
     /// the same with the sidebar hidden; `stepping_walks_the_rows_the_sidebar_draws` keeps the
@@ -240,7 +242,12 @@ impl OxiApp {
             }
             return;
         }
-        for si in self.sidebar_row_chats(wi, folded, q, ctx).listed {
+        let listed = self.sidebar_row_chats(wi, folded, q, ctx).listed;
+        // A checkout or work tree row listing nothing is a stop of its own, like a project.
+        if listed.is_empty() && parent.is_some() && !searching_all {
+            out.push(SidebarStop::Row(wi));
+        }
+        for si in listed {
             out.push(SidebarStop::Chat(self.session_key(wi, si)));
         }
     }
@@ -329,7 +336,7 @@ impl OxiApp {
     }
 
     /// Open the stop after (or before) the open chat, wrapping: the next chat, or the next
-    /// project that shows none, at the chat last used there (as clicking its row does). The
+    /// row that shows none, at the chat last used there (as clicking the row does). The
     /// chat beside the open one in split view is skipped: opening it would close the split.
     pub(crate) fn step_sidebar(&mut self, ctx: &egui::Context, back: bool) {
         let partner = self.split_partner_peek().map(SidebarStop::Chat);
@@ -338,12 +345,14 @@ impl OxiApp {
             .into_iter()
             .filter(|&stop| Some(stop) != partner)
             .collect();
-        let chat = SidebarStop::Chat(self.active_session_key());
-        let current = if stops.contains(&chat) {
-            chat
-        } else {
-            SidebarStop::Project(self.sidebar_top_project(self.conv.active_workspace))
-        };
+        let wi = self.conv.active_workspace;
+        let current = [
+            SidebarStop::Chat(self.active_session_key()),
+            SidebarStop::Row(wi),
+        ]
+        .into_iter()
+        .find(|stop| stops.contains(stop))
+        .unwrap_or(SidebarStop::Project(self.sidebar_top_project(wi)));
         let Some(next) = stepped(&stops, current, back) else {
             return;
         };
@@ -353,6 +362,13 @@ impl OxiApp {
                 self.select_session_in_workspace(key.workspace_idx, key.session_idx)
             }
             SidebarStop::Project(wi) => self.switch_to_project(wi),
+            SidebarStop::Row(wi) => {
+                self.select_workspace(wi);
+                if self.conv.active_workspace == wi {
+                    self.reveal_chat_view();
+                    self.focus_active_view_next_frame();
+                }
+            }
         }
         self.conv.sidebar.reveal_active = true;
     }
@@ -362,8 +378,12 @@ impl OxiApp {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum SidebarStop {
     Chat(SessionKey),
-    /// A project row with no chat rows under it: folded, or nothing from today.
+    /// A project row with no chat rows under it: folded, or nothing from today. Opens the
+    /// project's last checkout, as clicking the row does.
     Project(usize),
+    /// A checkout or work tree row under a project with no chat rows under it: folded, or
+    /// only older chats. Opens that checkout's last chat, as clicking the row does.
+    Row(usize),
 }
 
 /// A tab-style step through the sidebar.
@@ -701,6 +721,71 @@ mod tests {
             main_branch: "dev".into(),
         });
         tree
+    }
+
+    #[test]
+    fn a_checkout_with_only_older_chats_is_one_stop() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        const WEEK: u64 = 7 * 24 * 3600;
+        // `/a`'s main checkout has only last week's chats; its work tree has one from today.
+        app.conv.workspaces[0].sessions = vec![
+            chat("Old 1", "a-old-1", WEEK),
+            chat("Old 2", "a-old-2", WEEK + 1),
+        ];
+        app.conv.workspaces[0].active = 1;
+        app.conv.workspaces.push(worktree_of(
+            "/tmp/oxi-step-a-tree",
+            "/tmp/oxi-step-a",
+            vec![chat("T1", "t1", 10)],
+        ));
+        // Opened directly: leaving a chat through `select_session_in_workspace` saves it, which
+        // would make it today's.
+        app.conv.active_workspace = 3;
+        assert_eq!(
+            app.sidebar_stops(&ctx),
+            [
+                chat_stop(1, 1),
+                SidebarStop::Row(0),
+                chat_stop(3, 0),
+                SidebarStop::Project(1),
+                chat_stop(2, 0),
+            ],
+            "the checkout lists no chats, so its row is a stop"
+        );
+
+        app.step_sidebar(&ctx, true);
+        assert_eq!(
+            app.active_session_key(),
+            key(0, 1),
+            "the checkout opens at its last chat"
+        );
+        assert!(
+            app.sidebar_stops(&ctx).contains(&chat_stop(0, 1)),
+            "which shows under the row while it is open"
+        );
+        app.step_sidebar(&ctx, false);
+        assert_eq!(app.active_session_key(), key(3, 0), "on to the work tree");
+        app.step_sidebar(&ctx, true);
+        assert_eq!(
+            app.active_session_key(),
+            key(0, 1),
+            "and back into the checkout"
+        );
+
+        // A folded work tree row is a stop too, unless it holds the open chat.
+        app.conv.workspaces[3].sidebar_folded = true;
+        app.select_session_in_workspace(2, 0);
+        assert!(app.sidebar_stops(&ctx).contains(&SidebarStop::Row(3)));
+        crate::theme::apply_theme(&ctx, "dark");
+        assert_walk_matches_drawing(&mut app, &ctx, "chatless checkout and work tree rows");
+        app.conv.sidebar.search = "old".into();
+        assert!(
+            !app.sidebar_stops(&ctx)
+                .iter()
+                .any(|stop| matches!(stop, SidebarStop::Row(_))),
+            "no row stops while searching"
+        );
     }
 
     #[test]
