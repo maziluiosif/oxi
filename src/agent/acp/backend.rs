@@ -245,31 +245,36 @@ pub(super) fn allow_real_agents() {
 /// start the developer's Claude Code (or Codex…) and send it the test's prompts. A fake CLI
 /// written into the temp folder (a `claude` script, so the native backend is picked) is fine.
 pub(super) fn refuse_real_agent_in_tests(command_line: &str) -> Result<(), String> {
+    let words = split_shell_words(command_line);
+    refuse_real_program_in_tests(words.first().map(String::as_str).unwrap_or_default())
+}
+
+/// [`refuse_real_agent_in_tests`] for a program alone (a name or a resolved path), as the
+/// one-shot helper CLIs run it.
+pub(super) fn refuse_real_program_in_tests(program: &str) -> Result<(), String> {
     #[cfg(test)]
     {
         if REAL_AGENTS_ALLOWED.load(std::sync::atomic::Ordering::SeqCst) {
             return Ok(());
         }
-        let words = split_shell_words(command_line);
-        let first = words.first().map(String::as_str).unwrap_or_default();
-        let program = binary_stem(first);
+        let stem = binary_stem(program);
         let temp = std::env::temp_dir();
         let in_temp = |path: &Path| {
             path.starts_with(&temp) || temp.canonicalize().is_ok_and(|t| path.starts_with(t))
         };
-        let fixture = Path::new(first).is_absolute()
-            && Path::new(first)
+        let fixture = Path::new(program).is_absolute()
+            && Path::new(program)
                 .canonicalize()
                 .is_ok_and(|path| in_temp(&path));
-        if !fixture && REAL_AGENT_PROGRAMS.contains(&program.as_str()) {
+        if !fixture && REAL_AGENT_PROGRAMS.contains(&stem.as_str()) {
             return Err(format!(
                 "Tests must not launch a real agent (`{}`): give the test a fake agent, \
                  or call `allow_real_agents()` in an #[ignore]d live test",
-                command_line.trim()
+                program.trim()
             ));
         }
     }
-    let _ = command_line;
+    let _ = program;
     Ok(())
 }
 

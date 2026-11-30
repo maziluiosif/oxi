@@ -313,6 +313,7 @@ async fn run(
     dir: &Path,
     env: &[(String, String)],
 ) -> Result<std::process::Output, String> {
+    crate::agent::acp::refuse_real_agent_cli_in_tests(program)?;
     let mut cmd = Command::new(program);
     cmd.args(args).current_dir(dir);
     crate::shell_env::apply_async(&mut cmd).await;
@@ -385,6 +386,17 @@ mod tests {
 
     fn block_on<T>(f: impl std::future::Future<Output = T>) -> T {
         crate::runtime::runtime().unwrap().block_on(f)
+    }
+
+    /// A helper run that would reach the developer's own Claude Code fails instead.
+    #[test]
+    fn tests_never_run_the_real_claude_cli() {
+        let home = crate::app_dirs::home_dir().unwrap();
+        let program = home.join(".local/bin/claude");
+        let cfg = config(LlmProviderKind::ClaudeCodeAcp, "default");
+        let dir = std::env::temp_dir();
+        let err = block_on(claude(&program, &cfg, "Be brief.", "the diff", &dir)).unwrap_err();
+        assert!(err.contains("Tests must not launch a real agent"), "{err}");
     }
 
     #[test]
