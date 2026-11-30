@@ -747,3 +747,39 @@ fn normalize_migrates_oxi_tool_confirmation_from_file_edit_and_legacy_approval()
     assert!(!s.oxi_tool_asks("learn_rules"));
     assert!(s.oxi_tool_asks("spawn_workers"));
 }
+
+#[test]
+fn a_work_tree_saved_with_and_without_a_trailing_slash_is_one_workspace() {
+    let dir = std::env::temp_dir().join(format!("oxi-slash-{}", rand::random::<u64>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let plain = dir.to_string_lossy().into_owned();
+    let slashed = format!("{plain}/");
+    let entry = |root: &str, pinned: &str| WorkspaceEntry {
+        root_path: root.to_owned(),
+        folded: false,
+        pinned: vec![pinned.to_owned()],
+        archived: Vec::new(),
+        folded_groups: Vec::new(),
+    };
+    let mut s = AppSettings {
+        workspaces: vec![entry(&plain, "a.jsonl"), entry(&slashed, "b.jsonl")],
+        last_active_workspace_root_path: Some(slashed.clone()),
+        ..AppSettings::default()
+    };
+    let config = crate::model::SessionConfig::from_provider(s.active_config());
+    s.acp_workspace_preferences.insert(
+        slashed.clone(),
+        AcpWorkspacePreference {
+            config,
+            plan_mode: true,
+        },
+    );
+    s.normalize();
+    assert_eq!(s.workspaces.len(), 1);
+    assert_eq!(s.workspaces[0].root_path, plain);
+    assert_eq!(s.workspaces[0].pinned, ["a.jsonl", "b.jsonl"]);
+    assert_eq!(s.last_active_workspace_root_path.as_deref(), Some(&*plain));
+    assert!(s.acp_workspace_preferences[&plain].plan_mode);
+    assert!(!s.acp_workspace_preferences.contains_key(&slashed));
+    let _ = std::fs::remove_dir_all(dir);
+}

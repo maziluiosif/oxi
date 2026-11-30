@@ -162,6 +162,7 @@ impl OxiApp {
 
     /// Show workspace `path` in the sidebar (adding it when new) and make it active.
     pub(crate) fn open_workspace_path(&mut self, path: String) {
+        let path = crate::session_store::normalize_root(&path);
         if let Some(i) = self
             .conv
             .workspaces

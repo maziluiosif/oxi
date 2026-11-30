@@ -18,6 +18,16 @@ pub use io::load_session_messages;
 pub use io::{load_session_messages_with_wire, save_session_messages};
 use paths::{agent_dir, configured_session_dir, default_session_dir};
 
+/// `path` without trailing separators, so `/a/b/` and `/a/b` name the same workspace. The
+/// filesystem root and a remote host's root keep theirs.
+pub fn normalize_root(path: &str) -> String {
+    let trimmed = path.trim_end_matches(std::path::is_separator);
+    let keeps_separator = trimmed.is_empty()
+        || trimmed.ends_with(':')
+        || crate::remote::is_remote(path) != crate::remote::is_remote(trimmed);
+    if keeps_separator { path } else { trimmed }.to_string()
+}
+
 pub fn load_workspace_sessions(root_path: &str) -> Vec<Session> {
     let root = Path::new(root_path);
     load_workspace_sessions_from(root, &agent_dir())
@@ -127,13 +137,24 @@ fn folder_from_session_dir_name(name: &str, base: &Path) -> Option<String> {
 }
 
 fn load_workspace_sessions_from(root_path: &Path, agent_dir: &Path) -> Vec<Session> {
-    let session_dir = configured_session_dir(root_path, agent_dir)
-        .unwrap_or_else(|| default_session_dir(root_path, agent_dir));
-    let Ok(entries) = fs::read_dir(&session_dir) else {
-        return Vec::new();
-    };
+    let mut session_dirs = Vec::with_capacity(2);
+    match configured_session_dir(root_path, agent_dir) {
+        Some(dir) => session_dirs.push(dir),
+        None => {
+            session_dirs.push(default_session_dir(root_path, agent_dir));
+            // Work trees used to be opened as `/a/b/`, whose chats went to `--a-b---`.
+            let root = root_path.to_string_lossy();
+            if !root.ends_with(std::path::is_separator) {
+                let slashed = format!("{root}{}", std::path::MAIN_SEPARATOR);
+                session_dirs.push(default_session_dir(Path::new(&slashed), agent_dir));
+            }
+        }
+    }
 
-    let paths: Vec<PathBuf> = entries
+    let paths: Vec<PathBuf> = session_dirs
+        .iter()
+        .filter_map(|dir| fs::read_dir(dir).ok())
+        .flatten()
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
@@ -284,6 +305,50 @@ mod tests {
         assert_eq!(found("--Users-me-gone--"), None);
         assert_eq!(found("not-a-session-dir"), None);
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn workspace_roots_lose_trailing_separators_but_roots_keep_theirs() {
+        assert_eq!(normalize_root("/a/b/"), "/a/b");
+        assert_eq!(normalize_root("/a/b"), "/a/b");
+        assert_eq!(normalize_root("/"), "/");
+        assert_eq!(normalize_root("ssh://host/a/"), "ssh://host/a");
+        assert_eq!(normalize_root("ssh://host/"), "ssh://host/");
+    }
+
+    #[test]
+    fn a_workspace_lists_chats_saved_while_its_root_ended_in_a_slash() {
+        let agent = temp_root("slash-agent");
+        let root = temp_root("slash-root");
+        fs::remove_dir_all(root.join(".pi")).unwrap();
+        let slashed = format!("{}/", root.to_string_lossy());
+        let legacy = paths::default_session_dir(Path::new(&slashed), &agent);
+        fs::create_dir_all(&legacy).unwrap();
+        let mut session = Session {
+            delegated: Default::default(),
+            title: "Before the fix".into(),
+            messages: vec![ChatMessage::user("hello", &[])],
+            config: None,
+            session_file: Some(legacy.join("old.jsonl").to_string_lossy().into_owned()),
+            messages_loaded: true,
+            input_text: String::new(),
+            pending_images: Vec::new(),
+            pending_texts: Vec::new(),
+            chars_per_token: None,
+            agent_context: None,
+            wire_cache: None,
+            modified: SystemTime::now(),
+            disk_mtime: None,
+        };
+        save_session_messages(&slashed, &mut session).unwrap();
+
+        let titles: Vec<_> = load_workspace_sessions_from(&root, &agent)
+            .into_iter()
+            .map(|s| s.title)
+            .collect();
+        assert_eq!(titles, ["Before the fix"]);
+        let _ = fs::remove_dir_all(agent);
+        let _ = fs::remove_dir_all(root);
     }
 
     /// A throwaway workspace whose chats are stored inside it (via `.pi/settings.json`), so

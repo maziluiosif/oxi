@@ -1224,7 +1224,9 @@ impl OxiApp {
         let root = crate::remote::location(host, path);
         self.open_workspace_path(root);
         if let Some(wi) = self.conv.workspaces.iter().position(|w| {
-            crate::remote::split(&w.root_path).is_some_and(|(h, p)| h == host && p == path)
+            crate::remote::split(&w.root_path).is_some_and(|(h, p)| {
+                h == host && p == crate::session_store::normalize_root(path).as_str()
+            })
         }) {
             self.remote_list_chats(wi);
         }

@@ -185,6 +185,12 @@ pub enum TaskState {
     Rejected,
 }
 
+/// A saved work tree path as the workspace root it is open under: older records end in `/`.
+fn worktree_root<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    let path = Option::<String>::deserialize(de)?;
+    Ok(path.map(|p| crate::session_store::normalize_root(&p)))
+}
+
 impl TaskState {
     pub fn ended(self) -> bool {
         !matches!(self, Self::Starting | Self::Running)
@@ -204,7 +210,7 @@ pub struct Status {
     #[serde(default)]
     pub chat: Option<String>,
     /// Its work tree, when it runs in one.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "worktree_root")]
     pub worktree: Option<String>,
     /// The task's final answer.
     #[serde(default)]

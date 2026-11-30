@@ -300,11 +300,52 @@ impl AppSettings {
         if self.local_hf.context_size == 0 {
             self.local_hf.context_size = default_local_hf_context();
         }
-        // Workspaces: drop entries whose folder vanished, dedupe by path.
-        let mut seen = std::collections::HashSet::new();
-        self.workspaces.retain(|w| {
-            std::path::Path::new(&w.root_path).is_dir() && seen.insert(w.root_path.clone())
-        });
+        // Workspaces: drop entries whose folder vanished, dedupe by path. Work trees used to
+        // be saved as `/a/b/` and opened again as `/a/b`: one entry keeps both lists of chats.
+        let mut workspaces: Vec<WorkspaceEntry> = Vec::with_capacity(self.workspaces.len());
+        for mut entry in std::mem::take(&mut self.workspaces) {
+            if !std::path::Path::new(&entry.root_path).is_dir() {
+                continue;
+            }
+            entry.root_path = crate::session_store::normalize_root(&entry.root_path);
+            match workspaces
+                .iter_mut()
+                .find(|w| w.root_path == entry.root_path)
+            {
+                Some(kept) => {
+                    for (into, from) in [
+                        (&mut kept.pinned, entry.pinned),
+                        (&mut kept.archived, entry.archived),
+                        (&mut kept.folded_groups, entry.folded_groups),
+                    ] {
+                        for item in from {
+                            if !into.contains(&item) {
+                                into.push(item);
+                            }
+                        }
+                    }
+                }
+                None => workspaces.push(entry),
+            }
+        }
+        self.workspaces = workspaces;
+        for roots in [&mut self.pinned_projects, &mut self.project_order] {
+            let mut seen = std::collections::HashSet::new();
+            roots.retain_mut(|root| {
+                *root = crate::session_store::normalize_root(root);
+                seen.insert(root.clone())
+            });
+        }
+        let preferences = std::mem::take(&mut self.acp_workspace_preferences);
+        // `/a/b` sorts before `/a/b/`, so a preference saved without the slash wins.
+        for (root, preference) in preferences {
+            self.acp_workspace_preferences
+                .entry(crate::session_store::normalize_root(&root))
+                .or_insert(preference);
+        }
+        if let Some(root) = self.last_active_workspace_root_path.as_mut() {
+            *root = crate::session_store::normalize_root(root);
+        }
         if let Some(root) = self.last_active_workspace_root_path.as_deref()
             && !std::path::Path::new(root).is_dir()
         {
