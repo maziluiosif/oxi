@@ -19,19 +19,14 @@ enum BranchAction<'a> {
     Create(&'a str),
 }
 
-/// Enter prefers an exact name, then a single visible result. With several results,
-/// the user chooses a row or the explicit Create action.
-fn resolve_branch_enter<'a>(name: &'a str, matches: &[&'a str]) -> Option<BranchAction<'a>> {
+/// A nonempty name checks out an exact local branch or creates a new branch.
+fn resolve_branch_enter<'a>(name: &'a str, branches: &[String]) -> Option<BranchAction<'a>> {
     if name.is_empty() {
-        return None;
-    }
-    if matches.contains(&name) {
-        return Some(BranchAction::Checkout(name));
-    }
-    match matches {
-        [] => Some(BranchAction::Create(name)),
-        [branch] => Some(BranchAction::Checkout(branch)),
-        _ => None,
+        None
+    } else if branches.iter().any(|branch| branch == name) {
+        Some(BranchAction::Checkout(name))
+    } else {
+        Some(BranchAction::Create(name))
     }
 }
 
@@ -62,10 +57,7 @@ impl OxiApp {
                 field
             })
             .inner
-            .on_hover_text(concat!(
-                "Enter checks out an exact or sole match, or creates a branch ",
-                "if there are no matches.",
-            ));
+            .on_hover_text("Enter checks out an exact branch name or creates a new branch.");
         ui.add_space(6.0);
 
         let branches = self.conv.git.branches.clone();
@@ -77,16 +69,15 @@ impl OxiApp {
             .map(String::as_str)
             .filter(|branch| branch_matches(branch, &folded_query))
             .collect();
-        let can_create = !name.is_empty() && !matches.contains(&name.as_str());
+        let enter_action = resolve_branch_enter(&name, &branches);
+        let can_create = matches!(enter_action, Some(BranchAction::Create(_)));
         let enter = self.conv.confirm_prompt.is_none()
             && (field.has_focus() || field.lost_focus())
             && ui.input_mut(|input| {
                 input.modifiers.is_none()
                     && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
             });
-        let mut action = enter
-            .then(|| resolve_branch_enter(&name, &matches))
-            .flatten();
+        let mut action = if enter { enter_action } else { None };
         if can_create {
             let from = if current.is_empty() { "HEAD" } else { &current };
             let label = format!("+ Create branch \"{name}\" from {from}");
@@ -400,23 +391,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn branch_enter_prefers_exact_then_sole_match_and_creates_only_without_results() {
-        let branches = ["main", "maint", "feature/Polish"];
-        let resolve = |query: &'static str| {
-            let name = query.trim();
-            let folded_query = name.to_lowercase();
-            let matches: Vec<_> = branches
-                .into_iter()
-                .filter(|branch| branch_matches(branch, &folded_query))
-                .collect();
-            resolve_branch_enter(name, &matches)
-        };
+    fn branch_enter_checks_out_only_an_exact_match() {
+        let branches = ["main", "maint", "hotfix-login", "feature/Polish"].map(str::to_owned);
+        let resolve = |query: &'static str| resolve_branch_enter(query.trim(), &branches);
         assert_eq!(resolve(" main "), Some(BranchAction::Checkout("main")));
+        assert_eq!(resolve(" fix "), Some(BranchAction::Create("fix")));
         assert_eq!(
-            resolve("POLISH"),
-            Some(BranchAction::Checkout("feature/Polish"))
+            resolve("feature/polish"),
+            Some(BranchAction::Create("feature/polish"))
         );
-        assert_eq!(resolve("mai"), None);
+        assert_eq!(resolve("mai"), Some(BranchAction::Create("mai")));
         assert_eq!(
             resolve(" new-branch "),
             Some(BranchAction::Create("new-branch"))

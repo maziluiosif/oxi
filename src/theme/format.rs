@@ -241,29 +241,25 @@ fn highlight_ranges(text: &str, needle_lower: &str) -> Vec<std::ops::Range<usize
         }
         return out;
     }
-    let needle: Vec<char> = needle_lower.chars().collect();
-    let starts: Vec<(usize, char)> = text.char_indices().collect();
-    let mut i = 0;
-    'outer: while i < starts.len() {
-        let mut matched = 0;
-        let mut j = i;
-        while matched < needle.len() {
-            let Some(&(_, ch)) = starts.get(j) else {
-                break 'outer;
-            };
-            for lower in ch.to_lowercase() {
-                if matched < needle.len() && needle[matched] == lower {
-                    matched += 1;
-                } else {
-                    i += 1;
-                    continue 'outer;
-                }
-            }
-            j += 1;
+    // Search the lowercased text, as the find bars do (`to_lowercase().contains`), then widen
+    // each match to the original chars it touches: a match that starts or ends inside a char's
+    // multi-char lowercase (İ → i̇) covers that whole char.
+    let mut lowered = String::with_capacity(text.len());
+    // (start in `lowered`, byte range in `text`) of each original char.
+    let mut chars: Vec<(usize, std::ops::Range<usize>)> = Vec::new();
+    for (byte, ch) in text.char_indices() {
+        chars.push((lowered.len(), byte..byte + ch.len_utf8()));
+        lowered.extend(ch.to_lowercase());
+    }
+    // The original char whose lowercase holds byte `at` of `lowered`.
+    let owner = |at: usize| &chars[chars.partition_point(|(start, _)| *start <= at) - 1].1;
+    for (at, found) in lowered.match_indices(needle_lower) {
+        let range = owner(at).start..owner(at + found.len() - 1).end;
+        match out.last_mut() {
+            // Two matches inside one char's lowercase widen to the same char: merge them.
+            Some(last) if range.start < last.end => last.end = last.end.max(range.end),
+            _ => out.push(range),
         }
-        let end = starts.get(j).map_or(text.len(), |&(byte, _)| byte);
-        out.push(starts[i].0..end);
-        i = j.max(i + 1);
     }
     out
 }
@@ -804,6 +800,16 @@ mod tests {
             assert!(text.is_char_boundary(r.start) && text.is_char_boundary(r.end));
         }
         assert_eq!(highlight_ranges("日本語 日本", "日本"), vec![0..6, 10..16]);
+    }
+
+    #[test]
+    fn highlight_maps_partial_lowercase_expansion_to_whole_char() {
+        // "İ" (2 bytes) lowercases to "i\u{307}"; "i" matches its first half, as in find.
+        assert_eq!(highlight_ranges("İ", "i"), vec![0..2]);
+        assert_eq!(highlight_ranges("İ", "i\u{307}"), vec![0..2]);
+        assert_eq!(highlight_ranges("İ", "\u{307}"), vec![0..2]);
+        assert_eq!(highlight_ranges("xİy İ", "i"), vec![1..3, 5..7]);
+        assert_eq!(highlight_ranges("İi", "i"), vec![0..2, 2..3]);
     }
 
     #[test]

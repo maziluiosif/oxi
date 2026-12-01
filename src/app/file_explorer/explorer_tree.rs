@@ -238,9 +238,13 @@ fn scan_filter_index(root: &Path, canceled: &Receiver<()>) -> Result<FilterIndex
 fn compact_folder_chain(
     start: &Path,
     operation_target: Option<&Path>,
+    is_expanded: impl Fn(&Path) -> bool,
     mut listing: impl FnMut(&Path) -> Option<Rc<[ExplorerEntry]>>,
 ) -> Vec<PathBuf> {
     let mut chain = vec![start.to_path_buf()];
+    if !is_expanded(start) {
+        return chain;
+    }
     while chain.len() < MAX_COMPACT_FOLDERS {
         let directory = chain.last().expect("chain starts with a folder");
         if Some(directory.as_path()) == operation_target {
@@ -252,7 +256,10 @@ fn compact_folder_chain(
         let [child] = entries.as_ref() else {
             break;
         };
-        if !child.is_dir || Some(child.path.as_path()) == operation_target {
+        if !child.is_dir
+            || !is_expanded(&child.path)
+            || Some(child.path.as_path()) == operation_target
+        {
             break;
         }
         chain.push(child.path.clone());
@@ -326,8 +333,7 @@ impl ExplorerCache {
         patterns
     }
 
-    /// Reuse a known remote listing while a worker reads it again. A new folder also loads in
-    /// the background, so looking ahead for a compact chain never blocks the Explorer.
+    /// Load and refresh remote folder listings on a worker, reusing cached entries meanwhile.
     fn remote_listing(
         &mut self,
         root: &Path,
@@ -765,16 +771,22 @@ impl OxiApp {
                 None => None,
             };
             let visible = ui.is_rect_visible(rect);
-            let cache = &mut self.conv.explorer.cache;
-            compact_folder_chain(&entry.path, target, |directory| {
-                if visible {
-                    cache
-                        .listing(tree.root, directory, tree.ignored, ui.ctx())?
-                        .ok()
-                } else {
-                    cache.dirs.get(directory)?.listing.as_ref().ok().cloned()
-                }
-            })
+            let explorer = &mut self.conv.explorer;
+            let (cache, expanded) = (&mut explorer.cache, &explorer.expanded);
+            compact_folder_chain(
+                &entry.path,
+                target,
+                |directory| expanded.contains(directory),
+                |directory| {
+                    if visible {
+                        cache
+                            .listing(tree.root, directory, tree.ignored, ui.ctx())?
+                            .ok()
+                    } else {
+                        cache.dirs.get(directory)?.listing.as_ref().ok().cloned()
+                    }
+                },
+            )
         };
         let path = chain.last().expect("folder chain starts with the entry");
         let expanded = if let Some(filtered) = tree.filtered {
@@ -785,9 +797,7 @@ impl OxiApp {
                         if parent == path
                 )
         } else {
-            chain
-                .iter()
-                .any(|folder| self.conv.explorer.expanded.contains(folder))
+            self.conv.explorer.expanded.contains(path)
         };
         let (chevron, icon) = explorer_folder_icons(expanded);
         let color = explorer_entry_color(c_text(), entry.git_ignored);
@@ -820,11 +830,10 @@ impl OxiApp {
             }
             if response.clicked() && tree.filtered.is_none() {
                 if expanded {
-                    for folder in &chain {
-                        self.conv.explorer.expanded.remove(folder);
-                    }
+                    // Retain nested expansion so opening this row restores its compact chain.
+                    self.conv.explorer.expanded.remove(&entry.path);
                 } else {
-                    self.conv.explorer.expanded.insert(path.clone());
+                    self.conv.explorer.expanded.insert(entry.path.clone());
                 }
             }
             response
@@ -1179,6 +1188,24 @@ pub(crate) fn git_status_color(status: char) -> egui::Color32 {
 mod tests {
     use super::*;
 
+    struct TestRoot(PathBuf);
+
+    impl TestRoot {
+        fn new() -> Self {
+            Self(crate::fsutil::unique_temp_path(
+                &std::env::temp_dir(),
+                "oxi-explorer",
+                "d",
+            ))
+        }
+    }
+
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn entry(path: &str, is_dir: bool) -> ExplorerEntry {
         let path = PathBuf::from(path);
         ExplorerEntry {
@@ -1205,11 +1232,11 @@ mod tests {
             (Path::new("empty"), Vec::new().into()),
         ]);
         let listing = |path: &Path| dirs.get(path).cloned();
-        let full = compact_folder_chain(Path::new("a"), None, listing);
+        let full = compact_folder_chain(Path::new("a"), None, |_| true, listing);
         assert_eq!(full, [Path::new("a"), Path::new("a/b"), Path::new("a/b/c")]);
         for start in ["x", "empty", "missing"] {
             assert_eq!(
-                compact_folder_chain(Path::new(start), None, listing),
+                compact_folder_chain(Path::new(start), None, |_| true, listing),
                 [Path::new(start)]
             );
         }
@@ -1223,17 +1250,53 @@ mod tests {
             _ => None,
         };
         assert_eq!(
-            compact_folder_chain(Path::new("a"), Some(Path::new("a/b")), listing),
+            compact_folder_chain(Path::new("a"), Some(Path::new("a/b")), |_| true, listing),
             [Path::new("a")]
         );
         assert_eq!(
-            compact_folder_chain(Path::new("a/b"), Some(Path::new("a/b")), listing),
+            compact_folder_chain(Path::new("a/b"), Some(Path::new("a/b")), |_| true, listing),
             [Path::new("a/b")]
         );
         assert_eq!(
-            compact_folder_chain(Path::new("a"), Some(Path::new("elsewhere")), listing).len(),
+            compact_folder_chain(
+                Path::new("a"),
+                Some(Path::new("elsewhere")),
+                |_| true,
+                listing
+            )
+            .len(),
             3
         );
+    }
+
+    #[test]
+    fn rendering_a_parent_listing_does_not_read_collapsed_folders() {
+        let root = TestRoot::new();
+        let expanded = root.0.join("src");
+        let collapsed_child = expanded.join("nested");
+        let collapsed_sibling = root.0.join("target");
+        std::fs::create_dir_all(&collapsed_child).unwrap();
+        std::fs::create_dir_all(&collapsed_sibling).unwrap();
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.conv.explorer.expanded.insert(expanded.clone());
+        let ctx = egui::Context::default();
+        crate::theme::apply_theme(&ctx, "dark");
+        let ignored = GitIgnore::load(&root.0);
+        let tree = ExplorerTree {
+            root: &root.0,
+            ignored: &ignored,
+            indent_step: 14.0,
+            filtered: None,
+        };
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.render_explorer_directory(ui, &tree, &root.0, 1);
+        });
+        let cached = &app.conv.explorer.cache.dirs;
+        assert!(cached.contains_key(&root.0));
+        assert!(cached.contains_key(&expanded));
+        assert!(!cached.contains_key(&collapsed_child));
+        assert!(!cached.contains_key(&collapsed_sibling));
     }
 
     #[test]
@@ -1262,23 +1325,17 @@ mod tests {
 
     #[test]
     fn explorer_inline_create_and_rename_commit_with_enter_and_cancel_with_escape() {
-        struct TestRoot(PathBuf);
-        impl Drop for TestRoot {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let root = TestRoot(std::env::temp_dir().join(format!(
-            "oxi-inline-explorer-{}-{}",
-            std::process::id(),
-            rand::random::<u64>()
-        )));
+        let root = TestRoot::new();
         let folder = root.0.join("a/b/c");
         std::fs::create_dir_all(&folder).unwrap();
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
         app.active_workspace_mut().root_path = root.0.display().to_string();
+        app.conv.explorer.filter = "no match".into();
+        app.conv.explorer.filter_open = true;
         app.start_file_operation(FileOperation::NewFile(folder.clone()));
+        assert!(app.conv.explorer.filter.is_empty());
+        assert!(!app.conv.explorer.filter_open);
         let mut theme_ready = false;
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(220.0, 400.0))

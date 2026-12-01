@@ -93,6 +93,11 @@ pub(crate) struct PickerCache {
     submode: PickerSubmode,
     /// Configured providers, refreshed each frame while the provider sub-picker shows.
     providers: Vec<LlmProviderKind>,
+    /// Workspace root and Git snapshot count when the branch sub-picker opened. Branches are
+    /// listed only from a snapshot that arrived after that, for that same root: right after a
+    /// workspace switch `conv.git` still holds the previous repository's branches.
+    branch_root: String,
+    branch_epoch: u64,
 }
 
 /// Everything the ranked rows depend on.
@@ -949,6 +954,14 @@ impl OxiApp {
     /// "Switch Git Branch…": the open workspace's local branches, the checked-out one first.
     fn branch_entries(&self, query: &str) -> Vec<PickerEntry> {
         let git = &self.conv.git;
+        // Index zero is the hidden scratch workspace while it still exists: no repository.
+        let has_workspace = !self.conv.no_workspace || self.conv.active_workspace != 0;
+        if has_workspace && !self.branch_list_current() {
+            return vec![PickerEntry {
+                primary: "Loading branches…".into(),
+                ..Default::default()
+            }];
+        }
         if git.branches.is_empty() {
             let note = if git.busy {
                 "Loading branches…"
@@ -977,6 +990,16 @@ impl OxiApp {
             .collect()
     }
 
+    /// Whether `conv.git` holds the branches of the workspace the branch sub-picker opened in:
+    /// still that workspace, no Git operation running, and a snapshot finished since it opened.
+    fn branch_list_current(&self) -> bool {
+        let cache = &self.conv.editor.file_picker_cache;
+        cache.submode == PickerSubmode::GitBranch
+            && cache.branch_root == self.active_workspace().root_path
+            && self.conv.git_ui.epoch > cache.branch_epoch
+            && !self.conv.git.busy
+    }
+
     /// Turn the picker into `submode`, with an empty query, and start loading what it lists.
     fn enter_picker_submode(&mut self, ctx: &egui::Context, submode: PickerSubmode) {
         self.clear_file_picker_preview();
@@ -997,6 +1020,10 @@ impl OxiApp {
                 }
             }
             PickerSubmode::GitBranch => {
+                let root = self.active_workspace().root_path.clone();
+                let cache = &mut self.conv.editor.file_picker_cache;
+                cache.branch_root = root;
+                cache.branch_epoch = self.conv.git_ui.epoch;
                 // Same worker the git panel uses; it answers with the branch list.
                 self.start_git_worker();
                 self.request(GitOp::Refresh);
@@ -1227,6 +1254,15 @@ impl OxiApp {
                 return;
             }
             PickerTarget::Branch(branch) => {
+                // The row may come from a list drawn before a workspace switch or a refresh
+                // that dropped the branch: check it still belongs to this repository.
+                if !self.branch_list_current() || !self.conv.git.branches.contains(&branch) {
+                    crate::ui::chrome::show_toast(
+                        ctx,
+                        format!("Branch list changed; {branch} not checked out"),
+                    );
+                    return;
+                }
                 self.close_picker_for_choice(ctx);
                 if branch != self.conv.git.branch {
                     crate::ui::chrome::show_toast(ctx, format!("Checking out {branch}…"));
@@ -1289,7 +1325,9 @@ impl OxiApp {
                     ctx.request_repaint_after(std::time::Duration::from_millis(150));
                 }
             }
-            PickerSubmode::GitBranch if self.conv.git.branches.is_empty() => {
+            PickerSubmode::GitBranch
+                if self.conv.git.branches.is_empty() || !self.branch_list_current() =>
+            {
                 ctx.request_repaint_after(std::time::Duration::from_millis(150));
             }
             _ => {}

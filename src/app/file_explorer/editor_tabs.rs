@@ -639,13 +639,8 @@ impl OxiApp {
 
     fn close_tabs_from_strip(&mut self, action: BulkTabClose) {
         if matches!(action, BulkTabClose::All) {
-            if !self.conv.editor.documents.iter().any(|doc| doc.pinned) {
-                self.request_close_all_editor_tabs();
-                return;
-            }
-            if self.conv.diff_view.open {
-                self.close_editor_git_diff();
-            }
+            self.request_close_all_editor_tabs();
+            return;
         }
         for index in (0..self.conv.editor.documents.len()).rev() {
             let document = &self.conv.editor.documents[index];
@@ -1473,7 +1468,6 @@ mod tab_tests {
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
         for (action, expected) in [
-            (BulkTabClose::All, vec!["a", "c"]),
             (BulkTabClose::Others(3), vec!["a", "c", "d"]),
             (BulkTabClose::RightOf(1), vec!["a", "b", "c"]),
         ] {
@@ -1499,5 +1493,75 @@ mod tab_tests {
                     .any(|doc| doc.path == Path::new("c") && doc.is_dirty())
             );
         }
+    }
+
+    #[test]
+    fn tab_strip_close_all_prompts_and_saves_only_unpinned_tabs() {
+        use crate::app::state::EditorPrompt;
+
+        struct TestRoot(PathBuf);
+        impl Drop for TestRoot {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = TestRoot(crate::fsutil::unique_temp_path(
+            &std::env::temp_dir(),
+            "oxi-close-all",
+            "d",
+        ));
+        std::fs::create_dir(&root.0).unwrap();
+        let pinned = root.0.join("pinned.txt");
+        let unpinned = root.0.join("unpinned.txt");
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.conv.editor = editor();
+        for (index, path) in [pinned.clone(), unpinned.clone()].into_iter().enumerate() {
+            std::fs::write(&path, "original\n").unwrap();
+            let document = &mut app.conv.editor.documents[index];
+            document.path = path;
+            document.pinned = index == 0;
+            document.saved_content = "original\n".into();
+            document.content = "edited\n".into();
+            document.dirty = true;
+        }
+        app.conv.editor.active = Some(0);
+        app.close_tabs_from_strip(BulkTabClose::All);
+        assert!(matches!(
+            app.conv.editor.prompt,
+            Some(EditorPrompt::CloseAll)
+        ));
+        assert_eq!(app.conv.editor.documents.len(), 4);
+
+        let mut theme_ready = false;
+        let mut harness = egui_kittest::Harness::builder().build_ui_state(
+            |ui, app| {
+                if !theme_ready {
+                    crate::theme::apply_theme(ui.ctx(), "dark");
+                    theme_ready = true;
+                    return;
+                }
+                app.render_editor_prompt(ui.ctx());
+            },
+            app,
+        );
+        harness.run_steps(3);
+        assert!(harness.query_by_label(pinned.to_str().unwrap()).is_none());
+        assert!(harness.query_by_label(unpinned.to_str().unwrap()).is_some());
+        harness.get_by_label("Save all & close").click();
+        harness.run_steps(3);
+
+        let editor = &harness.state().conv.editor;
+        assert!(editor.prompt.is_none());
+        assert_eq!(editor.documents.len(), 1);
+        let remaining = editor.active_document().unwrap();
+        assert_eq!(remaining.path, pinned);
+        assert!(remaining.is_dirty());
+        assert_eq!(std::fs::read_to_string(pinned).unwrap(), "original\n");
+        assert_eq!(std::fs::read_to_string(unpinned).unwrap(), "edited\n");
+
+        harness.state_mut().close_tabs_from_strip(BulkTabClose::All);
+        assert!(harness.state().conv.editor.prompt.is_none());
+        assert_eq!(harness.state().conv.editor.documents.len(), 1);
     }
 }

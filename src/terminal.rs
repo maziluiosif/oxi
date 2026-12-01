@@ -49,6 +49,13 @@ pub struct TerminalUiResponse {
     pub interacted: bool,
 }
 
+/// Minimum interval before re-querying the same foreground process group leader.
+#[cfg(unix)]
+const FG_PROC_REFRESH_INTERVAL: Duration = Duration::from_millis(1500);
+/// Minimum interval before re-querying after a process group leader change.
+#[cfg(unix)]
+const FG_PROC_MIN_INTERVAL: Duration = Duration::from_millis(250);
+
 #[cfg(unix)]
 #[derive(Default)]
 struct ForegroundProcCache {
@@ -159,9 +166,17 @@ pub struct TerminalSession {
     /// prompt from a running command.
     #[cfg(unix)]
     shell_pid: Option<u32>,
-    /// Throttled cache for querying the foreground process name on Unix (`ps -o comm= -p <pgid>`).
-    #[cfg(unix)]
+    /// Throttled cache for the foreground process name on Linux (`/proc/<pgid>/comm`) and macOS
+    /// (`libc::proc_name`), avoiding repeated syscalls on every frame.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fg_proc_cache: Mutex<ForegroundProcCache>,
+    /// Non-blocking async cache for other Unix platforms where reading a process name spawns `ps`.
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    fg_proc_cache: Arc<Mutex<ForegroundProcCache>>,
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    fg_proc_in_flight: Arc<AtomicBool>,
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    repaint_ctx: egui::Context,
     rows: u16,
     cols: u16,
     mouse: MouseState,
@@ -313,7 +328,9 @@ impl TerminalSession {
         let output_gen_rd = output_generation.clone();
         let writer_rd = writer.clone();
         let alive_rd = alive.clone();
-        let ctx = ctx.clone();
+        #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+        let repaint_ctx = ctx.clone();
+        let reader_ctx = ctx.clone();
         let capture = process.clone();
         std::thread::Builder::new()
             .name("oxi-pty-reader".to_string())
@@ -360,12 +377,12 @@ impl TerminalSession {
                                 // across two pipe reads so old output cannot trigger repeat replies.
                                 query_tail.drain(..query_tail.len() - 3);
                             }
-                            ctx.request_repaint();
+                            reader_ctx.request_repaint();
                         }
                     }
                 }
                 alive_rd.store(false, Ordering::SeqCst);
-                ctx.request_repaint();
+                reader_ctx.request_repaint();
             })
             .map_err(|e| format!("spawn reader thread: {e}"))?;
 
@@ -403,8 +420,14 @@ impl TerminalSession {
             alive,
             #[cfg(unix)]
             shell_pid,
-            #[cfg(unix)]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             fg_proc_cache: Mutex::new(ForegroundProcCache::default()),
+            #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+            fg_proc_cache: Arc::new(Mutex::new(ForegroundProcCache::default())),
+            #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+            fg_proc_in_flight: Arc::new(AtomicBool::new(false)),
+            #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+            repaint_ctx,
             rows,
             cols,
             mouse: MouseState::default(),
@@ -465,7 +488,7 @@ impl TerminalSession {
         )
     }
 
-    #[cfg(unix)]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn foreground_process_name(&self) -> Option<String> {
         if !self.has_foreground_job() {
             if let Ok(mut cache) = self.fg_proc_cache.lock() {
@@ -479,19 +502,94 @@ impl TerminalSession {
             let now = Instant::now();
             if let Some(last) = cache.last_checked {
                 let elapsed = now.saturating_duration_since(last);
-                if (cache.last_pgid == Some(pgid) && elapsed < Duration::from_secs(1))
-                    || elapsed < Duration::from_millis(250)
+                if (cache.last_pgid == Some(pgid) && elapsed < FG_PROC_REFRESH_INTERVAL)
+                    || elapsed < FG_PROC_MIN_INTERVAL
                 {
                     return cache.cached_name.clone();
                 }
             }
-            let queried = query_unix_process_name(pgid);
+            let queried = query_unix_process_name_fast(pgid);
             cache.last_checked = Some(now);
             cache.last_pgid = Some(pgid);
             cache.cached_name = queried.clone();
             return queried;
         }
         None
+    }
+
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    fn foreground_process_name(&self) -> Option<String> {
+        if !self.has_foreground_job() {
+            if let Ok(mut cache) = self.fg_proc_cache.lock() {
+                cache.last_pgid = None;
+                cache.cached_name = None;
+            }
+            return None;
+        }
+        let pgid = self.master.process_group_leader()?;
+        let (cached, needs_refresh) = {
+            let Ok(mut cache) = self.fg_proc_cache.lock() else {
+                return None;
+            };
+            let now = Instant::now();
+            let cached = if cache.last_pgid == Some(pgid) {
+                cache.cached_name.clone()
+            } else {
+                None
+            };
+            let needs_refresh = match cache.last_checked {
+                Some(last) => {
+                    let elapsed = now.saturating_duration_since(last);
+                    if cache.last_pgid == Some(pgid) {
+                        elapsed >= FG_PROC_REFRESH_INTERVAL
+                    } else {
+                        elapsed >= FG_PROC_MIN_INTERVAL
+                    }
+                }
+                None => true,
+            };
+            if needs_refresh
+                && self
+                    .fg_proc_in_flight
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                cache.last_checked = Some(now);
+                (cached, true)
+            } else {
+                (cached, false)
+            }
+        };
+
+        if needs_refresh {
+            let cache_bg = self.fg_proc_cache.clone();
+            let in_flight_bg = self.fg_proc_in_flight.clone();
+            let ctx_bg = self.repaint_ctx.clone();
+            if std::thread::Builder::new()
+                .name("oxi-pty-proc".to_string())
+                .spawn(move || {
+                    let queried = query_unix_process_name_ps(pgid);
+                    let changed = if let Ok(mut cache) = cache_bg.lock() {
+                        let prev = cache.cached_name.clone();
+                        cache.last_checked = Some(Instant::now());
+                        cache.last_pgid = Some(pgid);
+                        cache.cached_name = queried;
+                        cache.cached_name != prev
+                    } else {
+                        false
+                    };
+                    in_flight_bg.store(false, Ordering::Release);
+                    if changed {
+                        ctx_bg.request_repaint();
+                    }
+                })
+                .is_err()
+            {
+                self.fg_proc_in_flight.store(false, Ordering::Release);
+            }
+        }
+
+        cached
     }
 
     #[cfg(not(unix))]
@@ -533,12 +631,17 @@ impl TerminalSession {
         extract_recent_output(parser.screen_mut(), max_lines)
     }
 
-    /// Case-insensitively scan all scrollback + live rows for `query`, ordered oldest to newest.
-    pub fn find_matches(&self, query: &str) -> Vec<TerminalFindMatch> {
+    /// Case-insensitively scan all scrollback + live rows for `query`, returning
+    /// `(matches, scrollback_len, rows)` so callers can keep an active match anchored as new lines
+    /// scroll into scrollback.
+    pub(crate) fn find_matches_with_scrollback(
+        &self,
+        query: &str,
+    ) -> (Vec<TerminalFindMatch>, usize, u16) {
         let Ok(mut parser) = self.parser.lock() else {
-            return Vec::new();
+            return (Vec::new(), 0, 0);
         };
-        scan_screen_matches(parser.screen_mut(), query)
+        scan_screen_matches_with_scrollback(parser.screen_mut(), query)
     }
 
     /// Scroll the terminal viewport so `logical_row` is visible (centering it when off-screen).
@@ -1282,9 +1385,47 @@ fn default_unix_shell_name() -> Option<String> {
     normalize_process_name(&raw)
 }
 
-/// Query the short executable name for a foreground process group leader on Unix.
-#[cfg(unix)]
-fn query_unix_process_name(pgid: i32) -> Option<String> {
+/// Query the short executable name for a foreground process group leader on Linux directly
+/// via `/proc/{pgid}/comm` (microseconds, no fork/exec).
+#[cfg(target_os = "linux")]
+fn query_unix_process_name_fast(pgid: i32) -> Option<String> {
+    if pgid <= 0 {
+        return None;
+    }
+    let comm = std::fs::read_to_string(format!("/proc/{pgid}/comm")).ok()?;
+    normalize_process_name(&comm)
+}
+
+/// Query the short executable name for a foreground process group leader on macOS via
+/// `libc::proc_name` (single kernel syscall, no fork/exec).
+#[cfg(target_os = "macos")]
+fn query_unix_process_name_fast(pgid: i32) -> Option<String> {
+    if pgid <= 0 {
+        return None;
+    }
+    let mut buf = [0u8; 256];
+    // SAFETY: `buf` is valid for `buf.len()` writable bytes and `proc_name` writes at most
+    // `buffersize` bytes, returning the number of bytes written (<= 0 on error).
+    let len = unsafe {
+        libc::proc_name(
+            pgid as libc::c_int,
+            buf.as_mut_ptr().cast::<libc::c_void>(),
+            buf.len() as u32,
+        )
+    };
+    if len <= 0 {
+        return None;
+    }
+    let bytes = &buf[..(len as usize).min(buf.len())];
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    let text = String::from_utf8_lossy(&bytes[..end]);
+    normalize_process_name(&text)
+}
+
+/// Fallback lookup for other Unix platforms (called strictly on a background thread, never on
+/// the UI thread).
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn query_unix_process_name_ps(pgid: i32) -> Option<String> {
     if pgid <= 0 {
         return None;
     }
@@ -1475,17 +1616,24 @@ pub(crate) fn extract_recent_output(
 }
 
 /// Case-insensitively scan all scrollback + live rows for `query`, ordered oldest to newest.
+#[cfg(test)]
 pub(crate) fn scan_screen_matches(
     screen: &mut vt100::Screen,
     query: &str,
 ) -> Vec<TerminalFindMatch> {
+    scan_screen_matches_with_scrollback(screen, query).0
+}
+
+/// Case-insensitively scan all scrollback + live rows for `query`, ordered oldest to newest,
+/// returning `(matches, max_scrollback, rows)`.
+pub(crate) fn scan_screen_matches_with_scrollback(
+    screen: &mut vt100::Screen,
+    query: &str,
+) -> (Vec<TerminalFindMatch>, usize, u16) {
     let needle = query.to_lowercase();
-    if needle.is_empty() {
-        return Vec::new();
-    }
     let (rows, cols) = screen.size();
-    if rows == 0 || cols == 0 {
-        return Vec::new();
+    if needle.is_empty() || rows == 0 || cols == 0 {
+        return (Vec::new(), 0, rows);
     }
     let saved_offset = screen.scrollback();
     screen.set_scrollback(usize::MAX);
@@ -1566,7 +1714,7 @@ pub(crate) fn scan_screen_matches(
     }
 
     screen.set_scrollback(saved_offset);
-    matches
+    (matches, max_offset, rows)
 }
 
 /// Compute the target `scroll_offset` that keeps `logical_row` visible in a `rows`-tall viewport.
@@ -1770,5 +1918,17 @@ mod unit_tests {
             parser.callbacks().window_title.as_deref(),
             Some("cargo test")
         );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn fast_unix_process_name_reads_current_pid_without_spawning_ps() {
+        let name = query_unix_process_name_fast(std::process::id() as i32);
+        assert!(
+            name.as_deref().is_some_and(|n| !n.is_empty()),
+            "expected non-empty process name for current pid, got {name:?}"
+        );
+        assert_eq!(query_unix_process_name_fast(0), None);
+        assert_eq!(query_unix_process_name_fast(-1), None);
     }
 }

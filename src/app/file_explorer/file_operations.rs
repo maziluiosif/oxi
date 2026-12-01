@@ -12,6 +12,8 @@ use super::super::{OxiApp, state::FileOperation};
 
 impl OxiApp {
     pub(super) fn start_file_operation(&mut self, operation: FileOperation) {
+        self.conv.explorer.filter.clear();
+        self.conv.explorer.filter_open = false;
         self.conv.editor.file_operation_name = match &operation {
             FileOperation::Rename(path) => path
                 .file_name()

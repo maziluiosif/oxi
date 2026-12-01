@@ -3,6 +3,7 @@
 //! split panes.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Frame, Key, Layout, Modifiers, Rect,
@@ -27,6 +28,8 @@ const RESIZE_H: f32 = 6.0;
 const SPLIT_SEP_W: f32 = 8.0;
 /// Default number of recent output lines attached when sending terminal output without a selection.
 const RECENT_OUTPUT_LINES: usize = 40;
+/// Minimum interval between output-triggered terminal find rescans while streaming.
+const FIND_RESCAN_INTERVAL: Duration = Duration::from_millis(250);
 /// Maximum number of inactive workspaces whose idle terminals are kept parked.
 pub(crate) const MAX_PARKED_WORKSPACES: usize = 6;
 const TERMINAL_FIND_FIELD_ID: &str = "terminal_find_input";
@@ -43,6 +46,9 @@ pub(crate) struct TerminalFindState {
     cached_query: String,
     cached_tab: Option<usize>,
     cached_generation: u64,
+    cached_scrollback_len: usize,
+    cached_rows: u16,
+    last_scan_at: Option<Instant>,
     pending_scroll: bool,
 }
 
@@ -50,9 +56,28 @@ impl TerminalFindState {
     fn invalidate_cache(&mut self) {
         self.cached_tab = None;
         self.cached_generation = 0;
+        self.cached_scrollback_len = 0;
+        self.cached_rows = 0;
+        self.last_scan_at = None;
         self.cached_query.clear();
         self.matches.clear();
         self.current = 0;
+    }
+
+    /// Check whether an output-triggered rescan may run at `now`; returns the remaining throttle
+    /// delay if another rescan happened too recently.
+    fn should_rescan_output(&self, now: Instant) -> Result<(), Duration> {
+        match self.last_scan_at {
+            Some(last) => {
+                let elapsed = now.saturating_duration_since(last);
+                if elapsed >= FIND_RESCAN_INTERVAL {
+                    Ok(())
+                } else {
+                    Err(FIND_RESCAN_INTERVAL.saturating_sub(elapsed))
+                }
+            }
+            None => Ok(()),
+        }
     }
 }
 
@@ -387,6 +412,9 @@ impl OxiApp {
             self.terminal_ui.find.query = sel;
             self.terminal_ui.find.invalidate_cache();
             self.terminal_ui.find.pending_scroll = true;
+        } else {
+            // Opening Find should immediately catch up with any output produced while closed.
+            self.terminal_ui.find.last_scan_at = None;
         }
         self.terminal_ui.find.open = true;
         self.terminal_ui.find.focus_next_frame = true;
@@ -403,8 +431,8 @@ impl OxiApp {
     }
 
     /// Step to the next or previous match and scroll the focused terminal to it.
-    fn step_terminal_find(&mut self, forward: bool) {
-        self.refresh_terminal_find_matches(false);
+    fn step_terminal_find(&mut self, ctx: &egui::Context, forward: bool) {
+        self.refresh_terminal_find_matches(ctx, false);
         let count = self.terminal_ui.find.matches.len();
         if count == 0 {
             return;
@@ -419,7 +447,9 @@ impl OxiApp {
     }
 
     /// Re-scan the focused terminal's scrollback + live grid when query, tab, or PTY output changes.
-    fn refresh_terminal_find_matches(&mut self, reset_to_latest: bool) {
+    /// Query edits and pane/tab switches rescan immediately; output-triggered rescans are throttled
+    /// to at most once every [`FIND_RESCAN_INTERVAL`] (250ms) and keep the active match anchored.
+    fn refresh_terminal_find_matches(&mut self, ctx: &egui::Context, reset_to_latest: bool) {
         if !self.terminal_ui.find.open {
             return;
         }
@@ -433,26 +463,67 @@ impl OxiApp {
         let query_changed = self.terminal_ui.find.cached_query != self.terminal_ui.find.query;
         let tab_changed = self.terminal_ui.find.cached_tab != Some(target);
         let gen_changed = self.terminal_ui.find.cached_generation != generation;
+        let immediate = query_changed || tab_changed || reset_to_latest;
 
-        if query_changed || tab_changed || gen_changed {
-            let matches = if self.terminal_ui.find.query.is_empty() {
-                Vec::new()
+        if immediate || gen_changed {
+            let now = Instant::now();
+            let allow_scan = if immediate {
+                true
             } else {
-                term.find_matches(&self.terminal_ui.find.query)
+                match self.terminal_ui.find.should_rescan_output(now) {
+                    Ok(()) => true,
+                    Err(remaining) => {
+                        ctx.request_repaint_after(remaining);
+                        false
+                    }
+                }
             };
-            self.terminal_ui.find.cached_query = self.terminal_ui.find.query.clone();
-            self.terminal_ui.find.cached_tab = Some(target);
-            self.terminal_ui.find.cached_generation = generation;
-            self.terminal_ui.find.matches = matches;
-            let count = self.terminal_ui.find.matches.len();
-            if count == 0 {
-                self.terminal_ui.find.current = 0;
-            } else if reset_to_latest || query_changed || tab_changed {
-                // Start at the newest match (closest to the live prompt at the bottom).
-                self.terminal_ui.find.current = count - 1;
-                self.terminal_ui.find.pending_scroll = true;
-            } else {
-                self.terminal_ui.find.current = self.terminal_ui.find.current.min(count - 1);
+
+            if allow_scan {
+                let previous_active = (!immediate)
+                    .then(|| {
+                        self.terminal_ui
+                            .find
+                            .matches
+                            .get(self.terminal_ui.find.current)
+                            .copied()
+                    })
+                    .flatten();
+                let prev_scrollback = self.terminal_ui.find.cached_scrollback_len;
+                let prev_rows = self.terminal_ui.find.cached_rows;
+
+                let (matches, scrollback_len, rows) = if self.terminal_ui.find.query.is_empty() {
+                    (Vec::new(), 0, 0)
+                } else {
+                    term.find_matches_with_scrollback(&self.terminal_ui.find.query)
+                };
+                self.terminal_ui.find.cached_query = self.terminal_ui.find.query.clone();
+                self.terminal_ui.find.cached_tab = Some(target);
+                self.terminal_ui.find.cached_generation = generation;
+                self.terminal_ui.find.cached_scrollback_len = scrollback_len;
+                self.terminal_ui.find.cached_rows = rows;
+                self.terminal_ui.find.last_scan_at = Some(now);
+                self.terminal_ui.find.matches = matches;
+
+                let count = self.terminal_ui.find.matches.len();
+                if count == 0 {
+                    self.terminal_ui.find.current = 0;
+                } else if immediate {
+                    // Start at the newest match (closest to the live prompt at the bottom).
+                    self.terminal_ui.find.current = count - 1;
+                    self.terminal_ui.find.pending_scroll = true;
+                } else {
+                    let row_shift = if rows == prev_rows && scrollback_len >= prev_scrollback {
+                        -((scrollback_len - prev_scrollback) as i64)
+                    } else {
+                        0
+                    };
+                    self.terminal_ui.find.current = anchor_find_match_index(
+                        previous_active,
+                        row_shift,
+                        &self.terminal_ui.find.matches,
+                    );
+                }
             }
         }
 
@@ -524,7 +595,7 @@ impl OxiApp {
                         i.consume_key(cmd_shift, Key::G);
                     }
                 });
-                self.step_terminal_find(next);
+                self.step_terminal_find(ui.ctx(), next);
             }
         }
     }
@@ -869,7 +940,7 @@ impl OxiApp {
     /// Render the inline Find-in-terminal strip. Returns `true` if the find input holds focus.
     fn render_terminal_find_bar(&mut self, ui: &mut egui::Ui) -> bool {
         let previous_query = self.terminal_ui.find.query.clone();
-        self.refresh_terminal_find_matches(false);
+        self.refresh_terminal_find_matches(ui.ctx(), false);
 
         let total = self.terminal_ui.find.matches.len();
         let current = self.terminal_ui.find.current;
@@ -922,7 +993,8 @@ impl OxiApp {
                     );
                 }
 
-                if std::mem::take(&mut self.terminal_ui.find.focus_next_frame) {
+                let requested_focus = std::mem::take(&mut self.terminal_ui.find.focus_next_frame);
+                if requested_focus {
                     field.request_focus();
                 }
                 if std::mem::take(&mut self.terminal_ui.find.select_all_next_frame)
@@ -938,7 +1010,6 @@ impl OxiApp {
                     state.store(ui.ctx(), field_id);
                 }
 
-                input_focused = field.has_focus();
                 let (enter, shift, escape) = ui.input(|i| {
                     (
                         i.key_pressed(Key::Enter),
@@ -954,6 +1025,9 @@ impl OxiApp {
                     ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
                     close = true;
                 }
+                input_focused = field.has_focus()
+                    || requested_focus
+                    || self.terminal_ui.find.focus_next_frame;
 
                 if crate::ui::chrome::icon_button_plain_enabled(
                     ui,
@@ -993,10 +1067,10 @@ impl OxiApp {
             return false;
         }
         if self.terminal_ui.find.query != previous_query {
-            self.refresh_terminal_find_matches(true);
+            self.refresh_terminal_find_matches(ui.ctx(), true);
         }
         if let Some(forward) = step {
-            self.step_terminal_find(forward);
+            self.step_terminal_find(ui.ctx(), forward);
         }
         input_focused
     }
@@ -1028,7 +1102,7 @@ impl OxiApp {
         }
 
         self.sanitize_terminal_indices();
-        self.refresh_terminal_find_matches(false);
+        self.refresh_terminal_find_matches(ui.ctx(), false);
 
         // Route global `conv.terminal_panel.focus_next_frame` to the active pane.
         if std::mem::take(&mut self.conv.terminal_panel.focus_next_frame) {
@@ -1109,17 +1183,13 @@ impl OxiApp {
             pane_rect
         };
 
-        let mut focus_this = self.terminal_ui.focus_pane_next_frame == Some(pane_id);
+        let requested_focus = self.terminal_ui.focus_pane_next_frame == Some(pane_id);
+        let mut focus_this = requested_focus;
         if focus_this {
             self.terminal_ui.focus_pane_next_frame = None;
         }
 
         let show_find = self.terminal_ui.find.open && is_focused_pane;
-        let find_matches = if show_find {
-            Some(self.terminal_ui.find.matches.clone())
-        } else {
-            None
-        };
         let active_find_match = if show_find && !self.terminal_ui.find.matches.is_empty() {
             Some(
                 self.terminal_ui
@@ -1139,8 +1209,8 @@ impl OxiApp {
         let ui_resp = ui
             .push_id(("terminal_pane", pane_id), |ui| {
                 let term = &mut self.terminals[tab_index];
-                let overlay = find_matches.as_deref().map(|matches| TerminalFindOverlay {
-                    matches,
+                let overlay = show_find.then_some(TerminalFindOverlay {
+                    matches: self.terminal_ui.find.matches.as_slice(),
                     active_match: active_find_match,
                 });
                 let result = term.ui_with_find(ui, content_rect, &mut focus_this, overlay);
@@ -1214,6 +1284,7 @@ impl OxiApp {
         }
         if context_send_to_chat {
             self.send_terminal_to_chat(tab_index);
+            return false;
         }
         if context_find {
             self.terminal_ui.focused_pane = pane_id;
@@ -1224,6 +1295,9 @@ impl OxiApp {
         }
 
         ui_resp.focused
+            || requested_focus
+            || ui_resp.response.clicked()
+            || ui_resp.response.drag_started()
     }
 
     /// Persist settings, surfacing any error on the active session.
@@ -1528,6 +1602,46 @@ fn terminal_tab(
     (response, clicked, double_clicked, closed)
 }
 
+/// Keep the active find match anchored after an output-triggered rescan.
+///
+/// Prefers an exact match at `(previous.logical_row + row_shift, previous.col_start)` (tracking
+/// lines pushed into scrollback as new output streams), falling back to the closest match by
+/// `(row_distance, col_distance)` if that exact match disappeared.
+fn anchor_find_match_index(
+    previous: Option<TerminalFindMatch>,
+    row_shift: i64,
+    new_matches: &[TerminalFindMatch],
+) -> usize {
+    if new_matches.is_empty() {
+        return 0;
+    }
+    let Some(anchor) = previous else {
+        return new_matches.len() - 1;
+    };
+    let target_row = anchor.logical_row.saturating_add(row_shift);
+    let target_col = anchor.col_start;
+    match new_matches
+        .binary_search_by_key(&(target_row, target_col), |m| (m.logical_row, m.col_start))
+    {
+        Ok(idx) => idx,
+        Err(0) => 0,
+        Err(idx) if idx >= new_matches.len() => new_matches.len() - 1,
+        Err(idx) => {
+            let distance = |m: &TerminalFindMatch| -> (u64, u16) {
+                (
+                    m.logical_row.abs_diff(target_row),
+                    m.col_start.abs_diff(target_col),
+                )
+            };
+            if distance(&new_matches[idx - 1]) <= distance(&new_matches[idx]) {
+                idx - 1
+            } else {
+                idx
+            }
+        }
+    }
+}
+
 /// A newline at the prompt would run the command, so a multi-line one becomes one editable line:
 /// `\`-continued lines are joined, separate lines become `;`-separated commands.
 fn single_line_command(command: &str) -> String {
@@ -1653,6 +1767,83 @@ mod tests {
         assert_eq!(
             adjust_indices_after_close(0, 1, 0, Some(1), 0),
             (0, None, 0)
+        );
+    }
+
+    fn fm(logical_row: i64, col_start: u16) -> TerminalFindMatch {
+        TerminalFindMatch {
+            logical_row,
+            col_start,
+            col_end: col_start + 5,
+        }
+    }
+
+    #[test]
+    fn find_match_anchor_stays_stable_on_rescan() {
+        // 1. Exact (logical_row, col_start) survives new matches inserted before and after it.
+        let anchor = fm(0, 6);
+        let rescanned = vec![fm(-5, 0), fm(-2, 6), fm(0, 6), fm(0, 21), fm(3, 6)];
+        assert_eq!(anchor_find_match_index(Some(anchor), 0, &rescanned), 2);
+
+        // 2. Streaming lines into scrollback shifts rows by -delta; anchor follows the same line.
+        let mut parser = vt100::Parser::new(4, 30, 100);
+        parser.process(
+            b"line1 Error: a\r\nline2 ok\r\nline3 Error: b\r\nline4 ok\r\nline5 ok\r\nline6 Error: c",
+        );
+        let (before, scroll_before, rows_before) =
+            crate::terminal::scan_screen_matches_with_scrollback(parser.screen_mut(), "error");
+        // Pick the middle match (`line3 Error: b` at logical_row 0, col 6).
+        let active_before = before[1];
+        assert_eq!(active_before.logical_row, 0);
+        assert_eq!(active_before.col_start, 6);
+
+        // Stream 2 more lines containing another match so `line3` scrolls up by 2 rows.
+        parser.process(b"\r\nline7 ok\r\nline8 Error: d");
+        let (after, scroll_after, rows_after) =
+            crate::terminal::scan_screen_matches_with_scrollback(parser.screen_mut(), "error");
+        assert_eq!(rows_before, rows_after);
+        assert_eq!(scroll_after, scroll_before + 2);
+        let row_shift = -((scroll_after - scroll_before) as i64);
+        let new_idx = anchor_find_match_index(Some(active_before), row_shift, &after);
+        assert_eq!(new_idx, 1);
+        assert_eq!(after[new_idx].logical_row, -2);
+        assert_eq!(after[new_idx].col_start, 6);
+
+        // 3. When the anchored match disappears, pick the closest match by row then column.
+        let after_evict = vec![fm(-10, 0), fm(-4, 2), fm(3, 0)];
+        assert_eq!(
+            anchor_find_match_index(Some(fm(-5, 10)), 0, &after_evict),
+            1
+        );
+        let same_row = vec![fm(2, 4), fm(2, 12), fm(2, 20)];
+        assert_eq!(anchor_find_match_index(Some(fm(2, 10)), 0, &same_row), 1);
+
+        // 4. Empty matches returns 0; no previous anchor picks newest match.
+        assert_eq!(anchor_find_match_index(Some(anchor), 0, &[]), 0);
+        assert_eq!(anchor_find_match_index(None, 0, &rescanned), 4);
+    }
+
+    #[test]
+    fn output_rescan_throttle_enforces_250ms_interval() {
+        let mut state = TerminalFindState::default();
+        let t0 = Instant::now();
+        assert_eq!(state.should_rescan_output(t0), Ok(()));
+
+        state.last_scan_at = Some(t0);
+        let err = state
+            .should_rescan_output(t0 + Duration::from_millis(100))
+            .expect_err("rescan within 250ms should be throttled");
+        assert_eq!(err, Duration::from_millis(150));
+
+        assert_eq!(
+            state.should_rescan_output(t0 + FIND_RESCAN_INTERVAL),
+            Ok(())
+        );
+
+        state.invalidate_cache();
+        assert_eq!(
+            state.should_rescan_output(t0 + Duration::from_millis(10)),
+            Ok(())
         );
     }
 }

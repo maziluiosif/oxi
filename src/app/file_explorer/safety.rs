@@ -4,10 +4,14 @@ use eframe::egui::{self, Align, Layout, RichText};
 
 use super::super::{
     OxiApp,
-    state::{EditorPrompt, SidebarMode},
+    state::{EditorDocument, EditorPrompt, SidebarMode},
 };
 use crate::theme::*;
 use crate::ui::chrome::{ghost_button, primary_button};
+
+fn dirty_document_in_prompt(document: &EditorDocument, prompt: &EditorPrompt) -> bool {
+    document.is_dirty() && (!matches!(prompt, EditorPrompt::CloseAll) || !document.pinned)
+}
 
 impl OxiApp {
     pub(crate) fn request_close_editor_tab(&mut self, index: usize) {
@@ -59,10 +63,10 @@ impl OxiApp {
         }
     }
 
-    /// Save every dirty document; on failure leave the error for the open prompt and stop.
-    fn save_dirty_editor_documents(&mut self) -> bool {
+    /// Save the dirty documents covered by the prompt, stopping on the first failure.
+    fn save_dirty_editor_documents(&mut self, prompt: &EditorPrompt) -> bool {
         for index in 0..self.conv.editor.documents.len() {
-            if !self.conv.editor.documents[index].is_dirty() {
+            if !dirty_document_in_prompt(&self.conv.editor.documents[index], prompt) {
                 continue;
             }
             if self.conv.editor.documents[index].is_scratchpad {
@@ -182,8 +186,12 @@ impl OxiApp {
                         egui::ScrollArea::vertical()
                             .max_height(140.0)
                             .show(ui, |ui| {
-                                for document in
-                                    self.conv.editor.documents.iter().filter(|d| d.is_dirty())
+                                for document in self
+                                    .conv
+                                    .editor
+                                    .documents
+                                    .iter()
+                                    .filter(|d| dirty_document_in_prompt(d, &prompt))
                                 {
                                     ui.label(
                                         RichText::new(document.path.display().to_string())
@@ -228,7 +236,7 @@ impl OxiApp {
             return;
         }
         if matches!(prompt, EditorPrompt::CloseAll) {
-            if save && !self.save_dirty_editor_documents() {
+            if save && !self.save_dirty_editor_documents(&prompt) {
                 return;
             }
             self.conv.editor.prompt = None;
@@ -238,7 +246,7 @@ impl OxiApp {
         }
         if matches!(prompt, EditorPrompt::Exit) {
             if save {
-                if !self.save_dirty_editor_documents() {
+                if !self.save_dirty_editor_documents(&prompt) {
                     return;
                 }
                 if self.settings_dirty()

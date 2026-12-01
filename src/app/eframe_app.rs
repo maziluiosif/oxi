@@ -345,6 +345,12 @@ impl OxiApp {
         }
         let cmd = Modifiers::COMMAND;
         let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+        // A focused terminal pane (or its find bar) owns Escape, Find Next/Previous, Cmd/Ctrl+\
+        // and the prompt-stepping arrows: they go to the PTY or the terminal's own find bar.
+        // The panel is not drawn while Settings is open, so its focus flag is stale there.
+        let terminal_focused = self.conv.terminal_panel.open
+            && !self.conv.settings_page.open
+            && self.terminal_ui.had_focus_last_frame;
         let (
             new_chat,
             toggle_term,
@@ -411,6 +417,9 @@ impl OxiApp {
                 i.modifiers.matches_exact(cmd.plus(Modifiers::ALT)) && i.key_pressed(Key::L),
             )
         });
+        let find_next = find_next && !terminal_focused;
+        let find_previous = find_previous && !terminal_focused;
+        let escape = escape && !terminal_focused;
 
         // Sublime's Ctrl+Tab cycles tabs; here it walks the chats. The Tab presses are taken out
         // of the input so a focused composer or editor never sees them.
@@ -432,7 +441,8 @@ impl OxiApp {
         // ⌥⌘↑ / ⌥⌘↓ (Ctrl+Alt+Up / Down elsewhere) step through the chat's prompts while the
         // transcript shows. Off macOS the editor's Add Caret Above/Below use the same keys, so
         // they are only taken (and kept from the composer) when no document is open.
-        let prompt_step = if self.conv.settings_page.open
+        let prompt_step = if terminal_focused
+            || self.conv.settings_page.open
             || self.conv.editor.file_picker_open
             || self.conv.editor.active_document().is_some()
             || (self.conv.diff_view.open && self.conv.git.diff.is_some())
@@ -453,13 +463,14 @@ impl OxiApp {
         if let Some(back) = prompt_step {
             self.request_user_prompt_step(ctx, back);
         }
-        // Cmd/Ctrl+\ moves focus to the other chat of a split view.
-        let focus_split =
-            ctx.input(|i| i.modifiers.matches_exact(cmd) && i.key_pressed(Key::Backslash));
-        if focus_split
+        // Cmd/Ctrl+\ moves focus to the other chat of a split view. The press is taken out of
+        // the input so it never reaches a text field (or a PTY, as 0x1c) later this frame.
+        if !terminal_focused
             && !self.conv.settings_page.open
             && !self.conv.editor.file_picker_open
             && self.conv.split.is_some()
+            && ctx
+                .input_mut(|i| i.modifiers.matches_exact(cmd) && i.consume_key(cmd, Key::Backslash))
         {
             self.focus_split_partner();
         }

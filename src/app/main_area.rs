@@ -439,8 +439,12 @@ impl OxiApp {
                         if !edit.has_focus() && !edit.lost_focus() {
                             edit.request_focus();
                         }
-                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        // Take the keys so nothing drawn later this frame (an approval
+                        // card's Enter / Escape) acts on them too.
+                        let enter = ui
+                            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                        let esc = ui
+                            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
                         if esc {
                             cancel_rename = true;
                         } else if enter || edit.lost_focus() {

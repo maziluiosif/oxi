@@ -929,7 +929,7 @@ impl OxiApp {
         };
         let focus_in_search = ui.memory(|memory| {
             memory.allows_interaction(ui.layer_id())
-                && memory.focused().is_none_or(|id| {
+                && memory.focused().is_some_and(|id| {
                     [
                         SEARCH_FIELD_ID,
                         INCLUDE_FIELD_ID,
@@ -1170,9 +1170,16 @@ impl OxiApp {
             toggles_w,
             search.error.is_some(),
         );
-        if std::mem::take(&mut search.focus_query) {
+        let focus_query = std::mem::take(&mut search.focus_query);
+        if focus_query {
             response.request_focus();
             select_all(ui.ctx(), query_id, &search.query);
+        }
+        if focus_query
+            || response.gained_focus()
+            || response.clicked_by(egui::PointerButton::Primary)
+        {
+            search.clear_selection();
         }
         let mut changed = response.changed();
         let toggles = [
@@ -1541,6 +1548,75 @@ mod tests {
                 );
             },
         );
+    }
+
+    #[test]
+    fn search_navigation_requires_focus_and_reentering_query_clears_selection() {
+        use egui_kittest::kittest::{By, Queryable};
+
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        let root = app.active_workspace().root_path.clone();
+        let search = &mut app.conv.project_search;
+        search.query = "needle".into();
+        search.searched = Some(SearchKey {
+            root,
+            query: search.query.clone(),
+            options: search.options,
+            include: String::new(),
+            exclude: String::new(),
+        });
+        search.files.push(FileHits {
+            path: "test.txt".into(),
+            display: "test.txt".into(),
+            hits: Vec::new(),
+        });
+        let mut theme_ready = false;
+        let mut harness = egui_kittest::Harness::builder().build_ui_state(
+            |ui, app| {
+                if !theme_ready {
+                    crate::theme::apply_theme(ui.ctx(), "dark");
+                    theme_ready = true;
+                    return;
+                }
+                app.render_project_search(ui);
+            },
+            app,
+        );
+        harness.run_steps(3);
+        assert!(harness.ctx.memory(|m| m.focused()).is_none());
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run_steps(1);
+        assert!(harness.state().conv.project_search.selected_row.is_none());
+
+        let query_id = egui::Id::new(SEARCH_FIELD_ID);
+        let query = By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .value("needle");
+        harness.get(query.clone()).click();
+        harness.run_steps(2);
+        assert!(harness.ctx.memory(|m| m.has_focus(query_id)));
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run_steps(1);
+        assert_eq!(harness.state().conv.project_search.selected_row, Some(0));
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(1);
+        assert!(
+            harness
+                .state()
+                .conv
+                .project_search
+                .collapsed
+                .contains(Path::new("test.txt"))
+        );
+
+        harness.get(query).click();
+        harness.run_steps(2);
+        assert!(harness.state().conv.project_search.selected_row.is_none());
+        harness.key_down(egui::Key::Enter);
+        harness.run_steps(1);
+        assert!(harness.ctx.memory(|m| m.has_focus(query_id)));
+        assert!(harness.state().conv.project_search.searched.is_none());
     }
 
     #[test]

@@ -39,6 +39,8 @@ pub(crate) enum AppAction {
     ChatSplit,
     WorktreeSplit,
     FocusSplitPane,
+    PreviousUserPrompt,
+    NextUserPrompt,
     ToggleSplitMirror,
     CloseSplit,
     CloseAllEditorTabs,
@@ -539,8 +541,16 @@ fn build_menus() -> Vec<MenuSpec> {
                 Separator,
                 c(keys("Stop Response", cmd(), Key::Period)),
                 Separator,
-                c(keys("Previous User Prompt", prompt_step, Key::ArrowUp)),
-                c(keys("Next User Prompt", prompt_step, Key::ArrowDown)),
+                // Run directly rather than replayed: off macOS these keys also add editor
+                // carets, so a replay could land in a focused document.
+                c(Command {
+                    shortcut: Some((prompt_step, Key::ArrowUp)),
+                    ..run("Previous User Prompt", PreviousUserPrompt)
+                }),
+                c(Command {
+                    shortcut: Some((prompt_step, Key::ArrowDown)),
+                    ..run("Next User Prompt", NextUserPrompt)
+                }),
                 Separator,
                 c(run("New Chat Side by Side", ChatSplit)),
                 c(run("New Work Tree Chat Side by Side", WorktreeSplit)),
@@ -782,6 +792,16 @@ impl OxiApp {
             AppAction::ChatSplit => self.new_chat_split(),
             AppAction::WorktreeSplit => self.start_worktree_split(),
             AppAction::FocusSplitPane => self.focus_split_partner(),
+            AppAction::PreviousUserPrompt | AppAction::NextUserPrompt => {
+                // Only where the transcript shows; never touches editor carets.
+                let diff_shown = self.conv.diff_view.open && self.conv.git.diff.is_some();
+                if !self.conv.settings_page.open
+                    && self.conv.editor.active_document().is_none()
+                    && !diff_shown
+                {
+                    self.request_user_prompt_step(ctx, action == AppAction::PreviousUserPrompt);
+                }
+            }
             AppAction::ToggleSplitMirror => self.toggle_split_mirror(),
             AppAction::CloseSplit => self.close_split(),
             AppAction::GotoProject => self.open_file_picker_with("%"),
