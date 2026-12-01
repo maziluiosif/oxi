@@ -77,6 +77,7 @@ pub mod cli_manage;
 mod codex_native;
 #[path = "acp/install.rs"]
 mod install;
+pub use install::{AdapterUsage, remove_dormant as remove_dormant_adapters, usage as adapter_usage};
 
 /// The `claude` binary bundled with oxi's managed install of the Claude adapter, if any.
 pub(crate) fn bundled_claude_cli() -> Option<std::path::PathBuf> {
@@ -562,7 +563,7 @@ impl AcpManager {
                     tokio::spawn(async move {
                         let mut force = true;
                         loop {
-                            if install::update_installed(force).await {
+                            if install::update_installed(force, false).await {
                                 agents.refresh_outdated().await;
                             }
                             force = false;
@@ -1440,7 +1441,10 @@ async fn spawn_conn(
                     ResumeOutcome::AuthRequired | ResumeOutcome::Failed => None,
                 }
             }
-            ResumeOutcome::Failed => None,
+            ResumeOutcome::Failed => {
+                note_resume_failed(session_key, resume_notice("The agent", ""));
+                None
+            }
         },
         None => None,
     };
@@ -1607,6 +1611,39 @@ async fn authenticate_antigravity(
     })?
     .map_err(|e| format!("Antigravity authentication failed: {e}"))?;
     Ok(())
+}
+
+/// Chats whose agent could not reopen its earlier session and started a fresh one (fed oxi's
+/// copy of the chat instead), with what to tell the user. Read by the app once per turn.
+static RESUME_NOTICES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Remember that `session_key`'s agent lost its own session; see [`take_resume_notice`].
+pub(crate) fn note_resume_failed(session_key: &str, message: String) {
+    let mut notices = RESUME_NOTICES.lock().unwrap_or_else(|e| e.into_inner());
+    notices.retain(|(key, _)| key != session_key);
+    notices.push((session_key.to_string(), message));
+}
+
+/// The notice for `session_key`, once.
+pub fn take_resume_notice(session_key: &str) -> Option<String> {
+    let mut notices = RESUME_NOTICES.lock().unwrap_or_else(|e| e.into_inner());
+    let at = notices.iter().position(|(key, _)| key == session_key)?;
+    Some(notices.remove(at).1)
+}
+
+/// The sentence shown when an agent's earlier session could not be reopened.
+pub(crate) fn resume_notice(agent: &str, error: &str) -> String {
+    if error.contains("in use by another") {
+        format!(
+            "This {agent} session is open in another {agent} client (CLI, app or IDE), so oxi \
+             started a fresh one and gave it this chat's history."
+        )
+    } else {
+        format!(
+            "{agent} couldn't reopen its earlier session, so it continues from oxi's copy of this \
+             chat. It may have lost details of earlier tool output."
+        )
+    }
 }
 
 /// Reattach to a previous agent session so it keeps its conversation context: `session/resume`

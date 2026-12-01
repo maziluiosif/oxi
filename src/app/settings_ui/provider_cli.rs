@@ -386,8 +386,10 @@ impl OxiApp {
     pub(super) fn render_coding_agents_card(&mut self, ui: &mut Ui) {
         self.ensure_cli_agents_probed(ui.ctx());
 
-        // Keep the relative timestamp ("Checked just now" → "Checked 1m ago") fresh while visible.
-        if self.conv.settings_page.cli_agents.checked_at.is_some() {
+        // Keep the relative timestamp ("Checked just now" → "Checked 1m ago") fresh while focused.
+        if self.conv.settings_page.cli_agents.checked_at.is_some()
+            && ui.ctx().input(|i| i.focused)
+        {
             ui.ctx().request_repaint_after(Duration::from_secs(30));
         }
 
@@ -800,7 +802,7 @@ pub(super) struct ProviderRowOutcome {
     pub toggled_enabled: Option<bool>,
 }
 
-/// Paint a provider's rounded-square monogram badge with its bottom-right status dot.
+/// Paint a provider's rounded-square logo badge with its bottom-right status dot.
 pub(super) fn paint_provider_badge(
     ui: &Ui,
     rect: egui::Rect,
@@ -809,37 +811,43 @@ pub(super) fn paint_provider_badge(
     dot: ProviderDot,
     ring_color: Color32,
 ) {
+    use crate::ui::provider_icon::{IconTone, paint_provider_logo, provider_badge};
+
     let (badge_glyph, badge_tint) = provider_badge(kind);
-    let badge_fill = if badge_active {
-        Color32::from_rgba_unmultiplied(badge_tint.r(), badge_tint.g(), badge_tint.b(), 28)
-    } else {
-        c_bg_elevated_2()
-    };
     let badge_border = if badge_active {
-        Color32::from_rgba_unmultiplied(badge_tint.r(), badge_tint.g(), badge_tint.b(), 72)
+        c_border()
     } else {
         c_border_subtle()
-    };
-    let badge_fg = if badge_active {
-        badge_tint
-    } else {
-        c_text_faint()
     };
     ui.painter().rect(
         rect,
         CornerRadius::same(7),
-        badge_fill,
+        c_bg_elevated_2(),
         Stroke::new(1.0, badge_border),
         egui::StrokeKind::Inside,
     );
-    let font_size = (rect.height() * 0.4).clamp(11.0, 14.0);
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        badge_glyph,
-        FontId::new(font_size, strong_font()),
-        badge_fg,
-    );
+    let icon_side = (rect.height() * 0.62).clamp(13.0, 24.0);
+    let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(icon_side, icon_side));
+    let tone = if badge_active {
+        IconTone::Active
+    } else {
+        IconTone::Muted
+    };
+    if !paint_provider_logo(ui.ctx(), ui.painter(), icon_rect, kind, tone) {
+        let badge_fg = if badge_active {
+            badge_tint
+        } else {
+            c_text_faint()
+        };
+        let font_size = (rect.height() * 0.4).clamp(11.0, 14.0);
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            badge_glyph,
+            FontId::new(font_size, strong_font()),
+            badge_fg,
+        );
+    }
 
     let dot_color = match dot {
         ProviderDot::Ready => c_success(),
@@ -1126,33 +1134,6 @@ pub(super) fn provider_display_name(kind: LlmProviderKind) -> &'static str {
         LlmProviderKind::MuseCodeAcp => "Muse Code",
         LlmProviderKind::LlamaCpp => "llama.cpp",
         _ => kind.label(),
-    }
-}
-
-/// Two-letter monogram + brand tint for every provider badge.
-pub(super) fn provider_badge(kind: LlmProviderKind) -> (&'static str, Color32) {
-    match kind {
-        LlmProviderKind::ClaudeCodeAcp => ("CC", Color32::from_rgb(217, 119, 87)),
-        LlmProviderKind::CodexAcp => ("CX", Color32::from_rgb(16, 163, 127)),
-        LlmProviderKind::AntigravityAcp => ("AG", Color32::from_rgb(96, 152, 245)),
-        LlmProviderKind::CursorAcp => ("CU", Color32::from_rgb(156, 163, 175)),
-        LlmProviderKind::CopilotAcp => ("GH", Color32::from_rgb(139, 148, 158)),
-        LlmProviderKind::OpenCodeAcp => ("OC", Color32::from_rgb(148, 163, 184)),
-        LlmProviderKind::MuseCodeAcp => ("MC", Color32::from_rgb(129, 140, 248)),
-        LlmProviderKind::Router => ("RT", Color32::from_rgb(167, 139, 250)),
-        LlmProviderKind::Orchestrator => ("OR", Color32::from_rgb(56, 189, 248)),
-        LlmProviderKind::LocalHf => ("HF", Color32::from_rgb(245, 158, 11)),
-        LlmProviderKind::RemoteHf => ("RH", Color32::from_rgb(251, 146, 60)),
-        LlmProviderKind::Ollama => ("OL", Color32::from_rgb(56, 189, 248)),
-        LlmProviderKind::LmStudio => ("LM", Color32::from_rgb(129, 140, 248)),
-        LlmProviderKind::LlamaCpp => ("LC", Color32::from_rgb(52, 211, 153)),
-        LlmProviderKind::GptCodex => ("GC", Color32::from_rgb(16, 163, 127)),
-        LlmProviderKind::OpenAi => ("OA", Color32::from_rgb(16, 163, 127)),
-        LlmProviderKind::OpenRouter => ("OR", Color32::from_rgb(192, 132, 252)),
-        LlmProviderKind::CustomAnthropic => ("AN", Color32::from_rgb(217, 119, 87)),
-        LlmProviderKind::AzureOpenAi => ("AZ", Color32::from_rgb(14, 165, 233)),
-        LlmProviderKind::OpenCodeGo => ("OG", Color32::from_rgb(148, 163, 184)),
-        LlmProviderKind::MetaMuse => ("MM", Color32::from_rgb(96, 165, 250)),
     }
 }
 

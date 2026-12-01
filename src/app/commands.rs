@@ -155,6 +155,14 @@ fn run(label: &'static str, action: AppAction) -> Command {
     }
 }
 
+/// An [`AppAction`] that also has keys (shown in menus and the shortcuts sheet).
+fn keys_run(label: &'static str, action: AppAction, modifiers: Modifiers, key: Key) -> Command {
+    Command {
+        shortcut: Some((modifiers, key)),
+        ..run(label, action)
+    }
+}
+
 impl Command {
     fn palette(mut self, title: &'static str) -> Self {
         self.palette = Some(title);
@@ -528,7 +536,7 @@ fn build_menus() -> Vec<MenuSpec> {
         MenuSpec {
             title: "Chat",
             entries: vec![
-                c(run("Attach Image…", AttachImage)),
+                c(run("Attach Files…", AttachImage)),
                 Separator,
                 c(keys("Next Chat", Modifiers::CTRL, Key::Tab)),
                 c(keys(
@@ -567,7 +575,12 @@ fn build_menus() -> Vec<MenuSpec> {
         MenuSpec {
             title: "Help",
             entries: vec![
-                c(run("Keyboard Shortcuts", KeyboardShortcuts)),
+                c(keys_run(
+                    "Keyboard Shortcuts",
+                    KeyboardShortcuts,
+                    cmd_shift(),
+                    Key::Slash,
+                )),
                 Separator,
                 c(run("oxi Website", Website)),
                 c(run("Release Notes", ReleaseNotes)),
@@ -761,15 +774,12 @@ impl OxiApp {
                 self.open_settings_page();
                 self.ensure_update_checked(ctx, true);
             }
-            AppAction::KeyboardShortcuts => {
-                self.conv.settings_page.tab = SettingsTab::About;
-                self.open_settings_page();
-            }
+            AppAction::KeyboardShortcuts => self.toggle_shortcuts_sheet(),
             AppAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             AppAction::OpenFolder => self.open_workspace_folder(),
             AppAction::ConnectRemote => self.open_remote_dialog(),
             AppAction::ExportChat => self.export_active_session_markdown(),
-            AppAction::AttachImage => self.pick_image_attachment(),
+            AppAction::AttachImage => self.pick_attachments(),
             AppAction::ActivityLog => super::activity_window::toggle_activity_window(ctx),
             AppAction::GotoLine => {
                 if self.conv.editor.active_document().is_some() {

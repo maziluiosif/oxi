@@ -503,7 +503,24 @@ impl OxiApp {
         self.cached_provider_overview(ctx).configured
     }
 
+    /// Like [`Self::cached_configured_providers`], but `None` until the first discovery for
+    /// the current settings has finished (an empty list then means "none found").
+    pub(in crate::app) fn configured_providers_if_known(
+        &self,
+        ctx: &egui::Context,
+    ) -> Option<Vec<LlmProviderKind>> {
+        let (snapshot, known) = self.cached_provider_overview_known(ctx);
+        known.then_some(snapshot.configured)
+    }
+
     fn cached_provider_overview(&self, ctx: &egui::Context) -> ProviderOverviewSnapshot {
+        self.cached_provider_overview_known(ctx).0
+    }
+
+    fn cached_provider_overview_known(
+        &self,
+        ctx: &egui::Context,
+    ) -> (ProviderOverviewSnapshot, bool) {
         use std::hash::{Hash, Hasher};
         use std::sync::{Arc, Mutex};
         use std::time::{Duration, Instant};
@@ -536,16 +553,39 @@ impl OxiApp {
                 .clone()
         });
         let mut discovery = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let known = discovery.result.is_some();
         let snapshot = discovery
             .result
             .as_ref()
             .map(|(_, snap)| snap.clone())
             .unwrap_or_default();
+        // Poll every 2 s only while an OAuth or CLI install/login flow is actively running on
+        // the Providers tab. Otherwise refresh when the window regains focus (e.g. after running
+        // `claude login` in a terminal) or when stale on a user-driven frame — never wake an
+        // idle app on a timer.
+        let on_providers_tab = self.conv.settings_page.open
+            && self.conv.settings_page.tab == crate::app::state::SettingsTab::Providers;
+        let active_auth_flow = on_providers_tab
+            && (self.conv.settings_page.oauth_busy
+                || !self.conv.settings_page.cli_agents.busy.is_empty()
+                || self.conv.settings_page.cli_agents.probing);
+        let focus_regained = on_providers_tab
+            && ctx.input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::WindowFocused(true)))
+            });
+        let every = if active_auth_flow {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_secs(60)
+        };
         if !discovery.running
-            && discovery
-                .result
-                .as_ref()
-                .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(2))
+            && (focus_regained
+                || discovery
+                    .result
+                    .as_ref()
+                    .is_none_or(|(at, _)| at.elapsed() >= every))
         {
             discovery.running = true;
             let settings = self.conv.settings.clone();
@@ -564,8 +604,10 @@ impl OxiApp {
                 ctx.request_repaint();
             });
         }
-        ctx.request_repaint_after(Duration::from_secs(2));
-        snapshot
+        if active_auth_flow {
+            ctx.request_repaint_after(every);
+        }
+        (snapshot, known)
     }
 }
 

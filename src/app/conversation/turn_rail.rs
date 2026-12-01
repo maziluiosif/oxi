@@ -9,8 +9,9 @@ use crate::theme::*;
 
 use super::{PromptMark, find};
 
-/// Minimum number of user prompts before the left turn rail appears.
-pub(super) const RAIL_MIN_PROMPTS: usize = 2;
+/// Minimum number of user prompts before the left turn rail appears. Short chats stay free of
+/// stray ticks along the margin.
+pub(super) const RAIL_MIN_PROMPTS: usize = 4;
 
 /// Idle and hover geometry of the tick rail.
 const TICK_W_IDLE: f32 = 6.0;
@@ -232,8 +233,17 @@ pub(super) fn render_turn_rail(
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
 
-            let idle_col = c_text_faint().linear_multiply(0.55);
-            let active_col = c_text_strong();
+            // Quiet at rest; fuller when hovered so a dense column of ticks doesn't compete
+            // with prose while reading.
+            let rail_vis = ui.ctx().animate_bool_with_time(
+                area_id.with("vis"),
+                hovered_local.is_some(),
+                0.15,
+            );
+            let idle_alpha = egui::lerp(0.28..=0.65, rail_vis);
+            let active_alpha = egui::lerp(0.55..=1.0, rail_vis);
+            let idle_col = c_text_faint().linear_multiply(idle_alpha);
+            let active_col = c_text_strong().linear_multiply(active_alpha);
             let first_y = rect.top() + 8.0;
             let painter = ui.painter();
 
@@ -296,7 +306,28 @@ pub(super) fn render_turn_rail(
                     .inner_margin(Margin::symmetric(14, 10))
                     .show(ui, |ui| {
                         ui.set_width(card_w - 28.0);
-                        ui.spacing_mut().item_spacing.y = 6.0;
+                        ui.spacing_mut().item_spacing.y = 5.0;
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Turn {} of {}",
+                                    global_i + 1,
+                                    marks.len()
+                                ))
+                                .size(FS_TINY)
+                                .color(c_text_faint()),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new("Click to jump")
+                                            .size(FS_TINY)
+                                            .color(c_text_faint()),
+                                    );
+                                },
+                            );
+                        });
                         ui.add(
                             egui::Label::new(strong_rich(&title, FS_SMALL, c_text_strong()))
                                 .wrap()

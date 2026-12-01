@@ -46,6 +46,11 @@ pub fn list_session_files(dir: &Path) -> Option<Vec<(String, SystemTime)>> {
     Some(files)
 }
 
+/// The folder chats are saved under (one sub-folder per workspace).
+pub fn sessions_root() -> PathBuf {
+    agent_dir().join("sessions")
+}
+
 /// Every chat file in the default session store, plus those in `extra` (a workspace with its own
 /// session folder), with their mtimes.
 pub fn all_session_files(extra: Option<&Path>) -> Vec<(String, SystemTime)> {
@@ -520,6 +525,52 @@ mod tests {
         assert_eq!(loaded.len(), 2);
         assert!(chat_messages_equal(&loaded[0], &session.messages[0]));
         assert!(chat_messages_equal(&loaded[1], &session.messages[1]));
+    }
+
+    /// A stale copy saved over a chat another process extended keeps the newer file aside.
+    #[test]
+    fn stale_save_keeps_the_newer_copy() {
+        let root = temp_root("stale-save");
+        let session_with = |turns: &[&str]| Session {
+            delegated: Default::default(),
+            title: "Chat".into(),
+            config: None,
+            messages: hydrate::messages_from_get_messages(&json!({
+                "messages": turns
+                    .iter()
+                    .map(|t| json!({ "role": "user", "content": t }))
+                    .collect::<Vec<_>>()
+            })),
+            session_file: None,
+            messages_loaded: true,
+            input_text: String::new(),
+            pending_images: Vec::new(),
+            pending_texts: Vec::new(),
+            chars_per_token: None,
+            agent_context: None,
+            wire_cache: None,
+            disk_mtime: None,
+            modified: SystemTime::now(),
+        };
+        let mut ours = session_with(&["one"]);
+        save_session_messages(root.to_str().unwrap(), &mut ours).unwrap();
+        let file = ours.session_file.clone().unwrap();
+        // Elsewhere: the same chat grows by two turns.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut theirs = session_with(&["one", "two", "three"]);
+        theirs.session_file = Some(file.clone());
+        save_session_messages(root.to_str().unwrap(), &mut theirs).unwrap();
+        // Our stale copy saves again.
+        save_session_messages(root.to_str().unwrap(), &mut ours).unwrap();
+        let dir = std::path::Path::new(&file).parent().unwrap();
+        let backups: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".jsonl.bak-"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        let kept = load_session_messages(backups[0].path().to_str().unwrap()).unwrap();
+        assert_eq!(kept.len(), 3);
     }
 
     /// The app and the headless daemon can save one chat at the same moment: every result on

@@ -245,41 +245,60 @@ impl OxiApp {
         let gen_active = self.commit_gen_active();
         let staged_empty = self.conv.git.staged.is_empty();
         let unstaged_empty = self.conv.git.unstaged.is_empty();
+        let has_changes = !staged_empty || !unstaged_empty;
         let stage_all_on_commit = staged_empty && !unstaged_empty;
         let msg_empty = self.conv.git_ui.commit_message.trim().is_empty();
-        let can_commit = (!staged_empty || !unstaged_empty) && !msg_empty;
+        let can_commit = has_changes && !msg_empty;
+        let generate_and_commit_mode = has_changes && msg_empty;
         let cmd_enter = commit_edit.has_focus()
             && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
         let mut do_commit = cmd_enter && can_commit;
+        let mut do_generate_and_commit = false;
         let key = self.active_session_key();
         let chat_busy = self.active_waiting_response()
             || self.compaction_active_for(key)
             || self.setup_holding_agent(key.workspace_idx).is_some();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-            let commit_label = if stage_all_on_commit {
-                "Stage all & Commit"
+            let (commit_icon, commit_label, commit_enabled) = if generate_and_commit_mode {
+                if gen_active && self.conv.git_ui.commit_after_gen {
+                    ("", "Generating & committing…", false)
+                } else {
+                    (ICON_MAGIC, "Generate & Commit", !gen_active)
+                }
+            } else if stage_all_on_commit {
+                (ICON_CHECK, "Stage all & Commit", can_commit)
             } else {
-                "Commit"
+                (ICON_CHECK, "Commit", can_commit)
             };
             let commit_resp = ui
                 .add_enabled(
-                    can_commit,
-                    crate::ui::chrome::primary_button_icon_widget(ICON_CHECK, commit_label),
+                    commit_enabled,
+                    crate::ui::chrome::primary_button_icon_widget(commit_icon, commit_label),
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(if stage_all_on_commit {
+                .on_hover_text(if generate_and_commit_mode {
+                    if stage_all_on_commit {
+                        "Stage all unstaged files, generate a commit message, and commit"
+                    } else {
+                        "Generate a commit message from the staged diff and commit"
+                    }
+                } else if stage_all_on_commit {
                     "Stage all unstaged files and commit (Cmd/Ctrl+Enter)"
                 } else {
                     "Commit staged changes (Cmd/Ctrl+Enter)"
                 })
-                .on_disabled_hover_text(if staged_empty && unstaged_empty {
+                .on_disabled_hover_text(if !has_changes {
                     "No changes to commit"
                 } else {
-                    "Write or generate a commit message"
+                    "Generating commit message…"
                 });
             if commit_resp.clicked() {
-                do_commit = true;
+                if generate_and_commit_mode {
+                    do_generate_and_commit = true;
+                } else {
+                    do_commit = true;
+                }
             }
             let (gen_icon, gen_label) = if gen_active {
                 ("", "Generating…")
@@ -291,14 +310,20 @@ impl OxiApp {
                 gen_icon,
                 gen_label,
                 false,
-                !gen_active,
+                !gen_active && has_changes,
             )
             .on_hover_text(
-                "Generate a commit message from the staged diff with the configured model",
+                "Generate a commit message from the diff into the box without committing",
             )
+            .on_disabled_hover_text(if !has_changes {
+                "No changes to summarize"
+            } else {
+                "Generating commit message…"
+            })
             .clicked()
             {
                 // Ask the worker for the diff; the response handler starts the LLM run.
+                self.conv.git_ui.commit_after_gen = false;
                 self.conv.git_ui.commit_gen_error = None;
                 self.conv.git_ui.commit_gen_pending = true;
                 self.request(GitOp::CollectCommitDiff);
@@ -321,23 +346,14 @@ impl OxiApp {
                 self.review_working_tree(ui.ctx());
             }
         });
+        if do_generate_and_commit {
+            self.conv.git_ui.commit_after_gen = true;
+            self.conv.git_ui.commit_gen_error = None;
+            self.conv.git_ui.commit_gen_pending = true;
+            self.request(GitOp::CollectCommitDiff);
+        }
         if do_commit {
-            if stage_all_on_commit {
-                let paths: Vec<String> = self
-                    .conv
-                    .git
-                    .unstaged
-                    .iter()
-                    .map(|e| e.path.clone())
-                    .collect();
-                if !paths.is_empty() {
-                    self.request(GitOp::Stage(paths));
-                }
-            }
-            let msg = self.conv.git_ui.commit_message.trim().to_owned();
-            self.request(GitOp::Commit(msg));
-            self.conv.git_ui.commit_message.clear();
-            crate::ui::chrome::show_toast(ui.ctx(), "Committed changes");
+            self.commit_changes_with_message(ui.ctx());
         }
 
         if let Some(err) = self.conv.git_ui.commit_gen_error.clone() {

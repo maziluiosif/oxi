@@ -56,6 +56,9 @@ pub struct AppSettings {
     /// pickers while preserving their configuration and detection state.
     #[serde(default)]
     pub disabled_providers: Vec<LlmProviderKind>,
+    /// Models starred in the composer's model picker, as `<provider slug>/<model id>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub favorite_models: Vec<String>,
     /// Single editable system prompt template.
     pub system_prompt: String,
     /// Include root-level `AGENTS.md` project instructions in the agent system prompt when present.
@@ -385,6 +388,7 @@ impl Default for AppSettings {
             acp_workspace_preferences: BTreeMap::new(),
             providers,
             disabled_providers: Vec::new(),
+            favorite_models: Vec::new(),
             system_prompt: crate::agent::prompt::DEFAULT_AGENT_SYSTEM_PROMPT.to_string(),
             include_agents_md: default_include_agents_md(),
             include_oxi_rules: default_include_oxi_rules(),

@@ -317,11 +317,16 @@ impl OxiApp {
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                let find_shortcut = if cfg!(target_os = "macos") {
+                    "\u{2318}F"
+                } else {
+                    "Ctrl+F"
+                };
                 if crate::ui::chrome::icon_button_plain(ui, ICON_SEARCH, 26.0, find_open)
                     .on_hover_text(if find_open {
-                        "Close find in chat (Esc)"
+                        "Close find in chat (Esc)".to_string()
                     } else {
-                        "Find in chat (Cmd/Ctrl+F)"
+                        format!("Find in chat ({find_shortcut})")
                     })
                     .clicked()
                 {
@@ -341,7 +346,7 @@ impl OxiApp {
                     .on_hover_text(if split_open {
                         "Close split chat"
                     } else {
-                        "New chat side by side (compare two agents)"
+                        "Split chat side by side (compare two agents)"
                     })
                     .clicked()
                 {
@@ -356,7 +361,7 @@ impl OxiApp {
                 }
                 if header_palette_button(ui)
                     .on_hover_text(if cfg!(target_os = "macos") {
-                        "Command palette (⇧⌘P)"
+                        "Command palette (\u{2318}\u{21e7}P)"
                     } else {
                         "Command palette (Ctrl+Shift+P)"
                     })

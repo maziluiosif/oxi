@@ -399,7 +399,7 @@ pub async fn update_agent_cli(
             run_program_capture(npm, &["install", "-g", &spec], UPDATE_TIMEOUT).await
         }
         CliUpdateMethod::ManagedNpmAdapter => {
-            let changed = install::update_installed(true).await;
+            let changed = install::update_installed(true, true).await;
             Ok(CmdOutput {
                 success: true,
                 stdout: if changed {

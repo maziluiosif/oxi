@@ -11,6 +11,84 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// When a write last failed because the disk (or the user's quota) was full, as Unix seconds;
+/// 0 while writes succeed. The UI shows a banner from it: a full disk otherwise only reaches
+/// the log, while chats, drafts and settings silently stop being saved.
+static DISK_FULL_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The file whose write failed last, for the banner.
+static DISK_FULL_PATH: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Whether `error` means there is no room left to write.
+pub fn is_disk_full(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    if matches!(error.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) {
+        return true;
+    }
+    match error.raw_os_error() {
+        // ENOSPC, EDQUOT (Linux 122, macOS/BSD 69).
+        #[cfg(unix)]
+        Some(code) => code == libc::ENOSPC || code == libc::EDQUOT,
+        // ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL.
+        #[cfg(windows)]
+        Some(code) => code == 39 || code == 112,
+        _ => false,
+    }
+}
+
+/// Record a failed write to `path`; a full disk raises the banner. Returns `error` so it can
+/// sit in a `map_err`.
+pub fn note_write_error(path: &Path, error: std::io::Error) -> std::io::Error {
+    if is_disk_full(&error) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_secs().max(1));
+        *DISK_FULL_PATH.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_path_buf());
+        DISK_FULL_AT.store(now, std::sync::atomic::Ordering::Relaxed);
+    }
+    error
+}
+
+/// A write of ours went through, so there is room again.
+pub fn note_write_ok() {
+    DISK_FULL_AT.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// When writing last failed for lack of space (Unix seconds) and which file it was, while that
+/// is still the latest news; `None` once a write succeeds again.
+pub fn disk_full() -> Option<(u64, Option<PathBuf>)> {
+    let at = DISK_FULL_AT.load(std::sync::atomic::Ordering::Relaxed);
+    (at != 0).then(|| {
+        let path = DISK_FULL_PATH.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        (at, path)
+    })
+}
+
+/// Bytes used by the files under `path` (symlinks not followed); 0 when it is missing. Walks
+/// the whole tree, so keep it off the UI thread.
+pub fn dir_size(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    let mut total = 0;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                stack.push(entry.path());
+            } else if let Ok(meta) = entry.metadata() {
+                total += meta.len();
+            }
+        }
+    }
+    total
+}
+
 /// Flush `file` to the drive. On macOS `File::sync_all` issues `F_FULLFSYNC`, which also
 /// drains the drive's write cache and costs ~5 ms per call on the UI thread (twice per session
 /// save). Plain `fsync` gives the same ordering against app and kernel crashes as on Linux;
@@ -83,7 +161,8 @@ fn write_atomic_with(path: &Path, content: &[u8], private: bool) -> Result<(), S
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let io = |e: std::io::Error| note_write_error(path, e).to_string();
+    fs::create_dir_all(parent).map_err(io)?;
     let tmp = unique_temp_path(parent, ".oxi-write", "tmp");
     let existing_permissions = fs::symlink_metadata(path)
         .ok()
@@ -104,12 +183,12 @@ fn write_atomic_with(path: &Path, content: &[u8], private: bool) -> Result<(), S
                 0o666
             });
         }
-        let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
-        file.write_all(content).map_err(|e| e.to_string())?;
-        file.flush().map_err(|e| e.to_string())?;
-        sync(&file).map_err(|e| e.to_string())?;
+        let mut file = options.open(&tmp).map_err(io)?;
+        file.write_all(content).map_err(io)?;
+        file.flush().map_err(io)?;
+        sync(&file).map_err(io)?;
         if let Some(permissions) = existing_permissions.filter(|_| !private) {
-            fs::set_permissions(&tmp, permissions).map_err(|e| e.to_string())?;
+            fs::set_permissions(&tmp, permissions).map_err(io)?;
         }
         // Close the temporary file before renaming it. This is especially important on Windows,
         // where an open handle can make rename semantics more restrictive.
@@ -118,6 +197,8 @@ fn write_atomic_with(path: &Path, content: &[u8], private: bool) -> Result<(), S
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
+    } else {
+        note_write_ok();
     }
     result
 }
@@ -179,7 +260,7 @@ pub fn save(path: &Path, content: &[u8]) -> std::io::Result<()> {
     if let Err(error) = written {
         // Out of space or a failing drive: the original is untouched, which is the point.
         let _ = fs::remove_file(&tmp);
-        return Err(error);
+        return Err(note_write_error(&target, error));
     }
     if install(&tmp, &target).is_err() {
         // A bind mount or a file another program holds open on Windows: the rename cannot

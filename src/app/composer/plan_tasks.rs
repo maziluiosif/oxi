@@ -178,38 +178,43 @@ impl OxiApp {
             .is_some_and(|r| r.plan_mode)
     }
 
-    /// Pill next to the model picker while plan mode is on (`/plan` turns it on). Plan mode
-    /// keeps the agent read-only and asks for a plan; it stays on for the chat until switched
-    /// off, by clicking the pill or with `/plan` again.
-    pub(super) fn render_plan_toggle(&mut self, ui: &mut Ui, compact: bool) {
-        if !self.plan_mode_on() || self.agent_shows_plan_mode() {
-            return;
-        }
-        let color = c_accent();
-        let text = if compact {
-            crate::ui::chrome::icon_glyph_rich(ICON_PLAN, FS_SMALL, color).into()
+    /// Plan mode switch next to the attach button: a map glyph while off, an accent "Plan"
+    /// chip while on. Plan mode keeps the agent read-only and asks for a plan; it stays on for
+    /// the chat until switched off (click, Shift+Tab in the composer, or `/plan`).
+    pub(super) fn render_plan_toggle(&mut self, ui: &mut Ui) {
+        let on = self.plan_mode_on();
+        let hover = if on {
+            "Plan mode is on: the agent only investigates (read-only tools) and proposes a plan \
+             you can implement in one click. Click, press Shift+Tab or send /plan to turn it off."
         } else {
-            crate::ui::chrome::icon_label_job(ICON_PLAN, "Plan", FS_SMALL, color)
+            "Plan mode: the agent investigates without changing files and proposes a plan first \
+             (Shift+Tab, or /plan)"
         };
-        let resp = ui
-            .add(
-                Button::new(text)
-                    .fill(c_pill_selected_bg())
-                    .stroke(Stroke::new(1.0, c_pill_selected_border()))
-                    .corner_radius(CornerRadius::same(255))
-                    .min_size(egui::vec2(0.0, CONTROL_HEIGHT)),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(
-                "Plan mode is on: the agent only investigates (read-only tools) and proposes a plan. Click (or send /plan) to turn it off.",
-            );
+        let resp = super::mode_toggle(ui, ICON_PLAN, "Plan", on, hover);
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), on, "Plan mode")
+        });
         if resp.clicked() {
-            let key = self.active_session_key();
-            let run = self.run_state_mut(key);
-            run.plan_mode = false;
-            self.save_settings_quietly();
-            self.conv.composer.focus_next_frame = true;
+            self.toggle_plan_mode();
         }
+    }
+
+    /// Turn plan mode on or off for the active chat (remembered for the workspace).
+    pub(crate) fn toggle_plan_mode(&mut self) {
+        let key = self.active_session_key();
+        let run = self.run_state_mut(key);
+        run.plan_mode = !run.plan_mode;
+        let on = run.plan_mode;
+        self.save_settings_quietly();
+        self.conv.composer.focus_next_frame = true;
+        crate::ui::chrome::show_toast(
+            &self.conv.git_ctx,
+            if on {
+                "Plan mode on: read-only, proposes a plan first"
+            } else {
+                "Plan mode off"
+            },
+        );
     }
 
     /// After a plan-mode answer: offer to implement it (turns plan mode off and sends the go).

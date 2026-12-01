@@ -216,6 +216,7 @@ impl eframe::App for OxiApp {
         self.render_pr_dialog(ui.ctx());
         self.render_remote_dialog(ui.ctx());
         self.render_editor_prompt(ui.ctx());
+        self.render_shortcuts_sheet(ui.ctx());
         crate::ui::image_viewer::show(ui.ctx());
         crate::ui::text_attachment::show(
             ui.ctx(),
@@ -344,6 +345,7 @@ impl OxiApp {
         if self.confirm_prompt_open() {
             return;
         }
+        self.handle_shortcuts_sheet_key(ctx);
         let cmd = Modifiers::COMMAND;
         let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
         // A focused terminal pane (or its find bar) owns Escape, Find Next/Previous, Cmd/Ctrl+\

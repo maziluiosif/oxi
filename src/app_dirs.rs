@@ -15,6 +15,11 @@ pub fn data_dir() -> PathBuf {
     root(Kind::Data).join("oxi")
 }
 
+/// `<platform cache dir>/oxi`: throwaway files (browser profiles for captures and the like).
+pub fn cache_dir() -> PathBuf {
+    root(Kind::Cache).join("oxi")
+}
+
 /// `~/.config/oxi` on every platform: where chats are stored by default (see
 /// `session_store::paths::agent_dir`).
 pub fn home_config_dir() -> PathBuf {
@@ -46,6 +51,7 @@ pub fn home_dir() -> Option<PathBuf> {
 enum Kind {
     Config,
     Data,
+    Cache,
     HomeConfig,
     Home,
 }
@@ -55,6 +61,7 @@ fn root(kind: Kind) -> PathBuf {
     let dir = match kind {
         Kind::Config => dirs::config_dir(),
         Kind::Data => dirs::data_dir(),
+        Kind::Cache => dirs::cache_dir(),
         Kind::HomeConfig => home_dir().map(|home| home.join(".config")),
         Kind::Home => home_dir(),
     };
@@ -66,6 +73,7 @@ fn root(kind: Kind) -> PathBuf {
     let name = match kind {
         Kind::Config => "config",
         Kind::Data => "data",
+        Kind::Cache => "cache",
         Kind::HomeConfig => "home-config",
         Kind::Home => "home",
     };
@@ -89,6 +97,7 @@ mod tests {
         for dir in [
             config_dir(),
             data_dir(),
+            cache_dir(),
             home_config_dir(),
             general_chats_dir(),
         ] {

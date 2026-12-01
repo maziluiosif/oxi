@@ -3,34 +3,12 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 
-use eframe::egui;
 
 use super::state::Workspace;
 use crate::session_store;
 use crate::theme::{MAX_IMAGE_ATTACHMENT_BYTES, MAX_PENDING_IMAGES};
 
 use super::OxiApp;
-
-fn mime_for_image_path(path: &Path) -> Option<&'static str> {
-    let ext = path.extension()?.to_str()?.to_lowercase();
-    Some(match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        _ => return None,
-    })
-}
-
-fn mime_from_image_format(f: image::ImageFormat) -> &'static str {
-    match f {
-        image::ImageFormat::Png => "image/png",
-        image::ImageFormat::Jpeg => "image/jpeg",
-        image::ImageFormat::Gif => "image/gif",
-        image::ImageFormat::WebP => "image/webp",
-        _ => "image/png",
-    }
-}
 
 pub(crate) fn delete_session_file_from_disk(path: &Path) -> Result<(), String> {
     let mut trash_error: Option<String> = None;
@@ -267,45 +245,6 @@ impl OxiApp {
         }
     }
 
-    pub(crate) fn pick_image_attachment(&mut self) {
-        if self.conv.composer.pending_images.len() >= MAX_PENDING_IMAGES {
-            self.notify_composer(format!("At most {MAX_PENDING_IMAGES} images per message"));
-            return;
-        }
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"])
-            .pick_file()
-        else {
-            return;
-        };
-        let Ok(bytes) = std::fs::read(&path) else {
-            self.notify_composer("Failed to read image file");
-            return;
-        };
-        if bytes.len() > MAX_IMAGE_ATTACHMENT_BYTES {
-            self.notify_composer(format!(
-                "Image too large (max {} MB)",
-                MAX_IMAGE_ATTACHMENT_BYTES / (1024 * 1024)
-            ));
-            return;
-        }
-        let mime = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| match e.to_lowercase().as_str() {
-                "png" => "image/png",
-                "jpg" | "jpeg" => "image/jpeg",
-                "gif" => "image/gif",
-                "webp" => "image/webp",
-                _ => "image/png",
-            })
-            .unwrap_or("image/png");
-        self.conv
-            .composer
-            .pending_images
-            .push((mime.to_string(), bytes));
-    }
-
     /// Attach an image currently stored in the OS clipboard (see [`clipboard_image_png`]).
     pub(crate) fn paste_clipboard_image(&mut self) -> bool {
         if self.conv.composer.pending_images.len() >= MAX_PENDING_IMAGES {
@@ -332,55 +271,6 @@ impl OxiApp {
     pub(crate) fn remove_pending_image_at(&mut self, index: usize) {
         if index < self.conv.composer.pending_images.len() {
             self.conv.composer.pending_images.remove(index);
-        }
-    }
-
-    pub(crate) fn consume_dropped_files(&mut self, ctx: &egui::Context) {
-        let dropped: Vec<egui::DroppedFile> = ctx.input(|i| i.raw.dropped_files.clone());
-        if dropped.is_empty() {
-            return;
-        }
-        for file in dropped {
-            if self.conv.composer.pending_images.len() >= MAX_PENDING_IMAGES {
-                self.notify_composer(format!("At most {MAX_PENDING_IMAGES} images per message"));
-                break;
-            }
-            let bytes: Vec<u8> = match (&file.bytes, &file.path) {
-                (Some(b), _) => b.to_vec(),
-                (_, Some(path)) => match std::fs::read(path) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        self.notify_composer(format!("Could not read dropped file: {e}"));
-                        continue;
-                    }
-                },
-                _ => continue,
-            };
-            if bytes.is_empty() {
-                continue;
-            }
-            if bytes.len() > MAX_IMAGE_ATTACHMENT_BYTES {
-                self.notify_composer(format!(
-                    "Image too large (max {} MB)",
-                    MAX_IMAGE_ATTACHMENT_BYTES / (1024 * 1024)
-                ));
-                continue;
-            }
-            if image::load_from_memory(&bytes).is_err() {
-                self.notify_composer("Only PNG, JPEG, GIF, or WebP images can be attached.");
-                continue;
-            }
-            let mime = file
-                .path
-                .as_ref()
-                .and_then(|p| mime_for_image_path(p))
-                .or_else(|| image::guess_format(&bytes).ok().map(mime_from_image_format))
-                .unwrap_or("image/png");
-            self.conv
-                .composer
-                .pending_images
-                .push((mime.to_string(), bytes));
-            self.conv.composer.notice = None;
         }
     }
 

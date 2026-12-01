@@ -492,16 +492,34 @@ impl OxiApp {
                                 }
 
                                 let pixels_per_point = ui.ctx().pixels_per_point();
-                                let galley = ui.fonts_mut(|fonts| {
-                                    line_layout::layout(
-                                        &mut layout_cache.lines,
-                                        geometry_job(text.as_str()),
-                                        pixels_per_point,
-                                        crate::theme::editor_wrap_indent(),
-                                        (&hidden_lines, fold_generation),
-                                        |job| fonts.layout_job(job),
-                                    )
-                                });
+                                // Check the incremental layout cache before cloning the full
+                                // document string into a `LayoutJob`: on a keystroke frame
+                                // `TextEdit` lays out the previous text first, which matches.
+                                let galley = if let Some(cached) = layout_cache
+                                    .lines
+                                    .as_ref()
+                                    .and_then(|lines| {
+                                        lines.cached_if_unchanged(
+                                            text.as_str(),
+                                            wrap_width,
+                                            pixels_per_point,
+                                            crate::theme::editor_wrap_indent(),
+                                            fold_generation,
+                                        )
+                                    }) {
+                                    cached
+                                } else {
+                                    ui.fonts_mut(|fonts| {
+                                        line_layout::layout(
+                                            &mut layout_cache.lines,
+                                            geometry_job(text.as_str()),
+                                            pixels_per_point,
+                                            crate::theme::editor_wrap_indent(),
+                                            (&hidden_lines, fold_generation),
+                                            |job| fonts.layout_job(job),
+                                        )
+                                    })
+                                };
                                 let galley = match diff_slot
                                     .as_mut()
                                     .filter(|_| diff_key != 0)
@@ -2056,12 +2074,24 @@ pub(super) fn mark_document_edited(
 ) -> Option<super::MinimapGeometry> {
     document.content_revision = document.content_revision.wrapping_add(1);
     document.dirty = document.content != document.saved_content;
+    // On large files (> 1k lines), keep the existing minimap geometry while actively typing so
+    // we don't rescan 40k lines of indentation on every keystroke; `minimap::refresh` rebuilds
+    // both indentation and syntax colors once typing settles.
+    let defer_minimap = document
+        .minimap_cache
+        .as_ref()
+        .is_some_and(|m| m.line_count > 1_000);
     document.layout_cache = EditorLayoutCache {
         edited_at: Some(std::time::Instant::now()),
         lines: document.layout_cache.lines.take(),
+        minimap_placeholder: defer_minimap,
         ..Default::default()
     };
-    document.minimap_cache.take()
+    if defer_minimap {
+        None
+    } else {
+        document.minimap_cache.take()
+    }
 }
 
 /// Next/Previous Modification: F7 / Shift+F7, and Sublime's Ctrl+. / Ctrl+, on macOS (elsewhere

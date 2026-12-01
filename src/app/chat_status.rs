@@ -40,6 +40,10 @@ struct CardHover {
 struct ContextFigures {
     pct: f32,
     text: String,
+    /// When the chat has no messages yet, the estimated system prompt + tools baseline tokens
+    /// so the hover card can explain the starting overhead without showing "3.9k / 128k" on an
+    /// empty conversation.
+    empty_baseline: Option<(usize, usize)>,
     cost_line: Option<String>,
 }
 
@@ -160,17 +164,29 @@ impl OxiApp {
         card_open: bool,
     ) -> (egui::Response, ContextFigures) {
         let (used_tokens, max_tokens) = self.active_context_tokens();
-        let pct = if max_tokens == 0 {
+        let key = self.active_session_key();
+        let session = self.session_by_key(key);
+        let cfg = self.effective_active_config();
+        let has_reported = session
+            .agent_context
+            .is_some_and(|(provider, _, size)| cfg.is_acp() && provider == cfg.provider && size > 0);
+        let empty_chat = session.messages.is_empty() && !has_reported;
+        let pct = if empty_chat || max_tokens == 0 {
             0.0
         } else {
             used_tokens as f32 / max_tokens as f32
         }
         .clamp(0.0, 1.0);
-        let text = format!(
-            "{} / {}",
-            format_context_tokens(used_tokens as u64),
-            format_context_tokens(max_tokens as u64),
-        );
+        let text = if empty_chat {
+            format!("\u{2014} / {}", format_context_tokens(max_tokens as u64))
+        } else {
+            format!(
+                "{} / {}",
+                format_context_tokens(used_tokens as u64),
+                format_context_tokens(max_tokens as u64),
+            )
+        };
+        let empty_baseline = empty_chat.then_some((used_tokens, max_tokens));
         let galley = ui.painter().layout_no_wrap(
             text.clone(),
             egui::FontId::proportional(FS_TINY),
@@ -236,6 +252,7 @@ impl OxiApp {
             ContextFigures {
                 pct,
                 text,
+                empty_baseline,
                 cost_line,
             },
         )
@@ -351,9 +368,11 @@ impl OxiApp {
         let ContextFigures {
             pct,
             text,
+            empty_baseline,
             cost_line,
         } = figures;
         let pct = *pct;
+        let empty_baseline = *empty_baseline;
         let shown = popup.show(|ui| {
             ui.set_min_width(180.0);
             ui.set_max_width(220.0);
@@ -361,11 +380,32 @@ impl OxiApp {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 popup_heading(ui, "Context", Some((pct, format!("{:.0}%", pct * 100.0))));
                 mini_bar(ui, pct, context_indicator_color(pct));
-                ui.label(
-                    RichText::new(format!("{text} tokens"))
+                if let Some((baseline, window)) = empty_baseline {
+                    ui.label(
+                        RichText::new(format!(
+                            "No messages yet ({} window)",
+                            format_context_tokens(window as u64)
+                        ))
                         .size(FS_TINY)
                         .color(c_text_muted()),
-                );
+                    );
+                    if baseline > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "~{} system prompt & tools",
+                                format_context_tokens(baseline as u64)
+                            ))
+                            .size(FS_TINY)
+                            .color(c_text_faint()),
+                        );
+                    }
+                } else {
+                    ui.label(
+                        RichText::new(format!("{text} tokens"))
+                            .size(FS_TINY)
+                            .color(c_text_muted()),
+                    );
+                }
                 if let Some(cost) = cost_line {
                     ui.label(RichText::new(cost).size(FS_TINY).color(c_text_muted()));
                 }

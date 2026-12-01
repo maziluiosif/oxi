@@ -49,7 +49,10 @@ const SETTINGS_NAV: &[SettingsNavGroup] = &[
     },
     SettingsNavGroup {
         caption: "System",
-        items: &[(SettingsTab::About, ICON_INFO, "About")],
+        items: &[
+            (SettingsTab::Storage, ICON_HARDDISK, "Storage"),
+            (SettingsTab::About, ICON_INFO, "About"),
+        ],
     },
 ];
 
@@ -152,7 +155,7 @@ impl OxiApp {
                     || cur.git_use_system_cli != orig.git_use_system_cli
                     || cur.git_executable != orig.git_executable
             }
-            SettingsTab::Server => false,
+            SettingsTab::Server | SettingsTab::Storage => false,
             SettingsTab::About => cur.auto_update != orig.auto_update,
         }
     }
@@ -731,6 +734,7 @@ impl OxiApp {
             SettingsTab::Editor => self.render_settings_editor_panel(ui),
             SettingsTab::Appearance => self.render_settings_appearance_panel(ui),
             SettingsTab::Server => self.render_settings_server_panel(ui),
+            SettingsTab::Storage => self.render_settings_storage_panel(ui),
             SettingsTab::About => self.render_settings_about_panel(ui),
         }
     }

@@ -10,6 +10,7 @@ use crate::settings::AppSettings;
 
 mod activity_window;
 mod agent_handlers;
+mod attachments;
 pub(crate) mod chat_search;
 mod chat_status;
 mod chat_sync;
@@ -51,6 +52,7 @@ mod rewind;
 mod selection_to_chat;
 pub(crate) mod sessions;
 mod settings_ui;
+mod shortcuts_overlay;
 mod sidebar;
 mod split_view;
 mod state;
@@ -171,6 +173,7 @@ impl OxiApp {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
         let root_path = cwd.to_string_lossy().to_string();
+        let first_run = !AppSettings::config_path().exists();
         let settings = AppSettings::load();
         crate::agent::activity_log::set_enabled(settings.activity_log_enabled);
         let git_open = settings.git_open;
@@ -267,6 +270,8 @@ impl OxiApp {
                     provider_tab: settings.active_provider,
                     ..Default::default()
                 },
+                first_run_pick_pending: first_run,
+                shortcuts_open: false,
                 diff_view: state::DiffViewState::default(),
                 transcript: state::TranscriptState::default(),
                 worktree_ops: Vec::new(),
@@ -308,7 +313,18 @@ impl OxiApp {
                 },
                 local_model_rxs: Vec::new(),
                 local_runtime: None,
-                update: state::UpdateCheckState::default(),
+                update: state::UpdateCheckState {
+                    probation: crate::update::note_launch().inspect(|_| {
+                        // Running this long proves the update: its backup can go.
+                        let _ = std::thread::Builder::new()
+                            .name("oxi-update-probation".into())
+                            .spawn(|| {
+                                std::thread::sleep(crate::update::HEALTHY_AFTER);
+                                crate::update::confirm_healthy();
+                            });
+                    }),
+                    ..Default::default()
+                },
                 compaction: None,
                 voice_ui: crate::app::state::VoiceUiState {
                     downloaded: crate::voice_models::load_manifest().models,

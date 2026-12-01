@@ -310,6 +310,19 @@ const ENTRIES: &[Entry] = &[
         "Send follow-ups into the running response",
         "steer queue follow up interrupt mid-turn",
     ),
+    // Storage
+    (
+        SettingsTab::Storage,
+        "Disk usage",
+        "Disk usage",
+        "storage space disk full clean free cache logs adapters evidence images",
+    ),
+    (
+        SettingsTab::Storage,
+        "Settings backup",
+        "Export settings",
+        "backup export import move another computer sync",
+    ),
     // About
     (
         SettingsTab::About,
@@ -471,6 +484,7 @@ pub(super) fn tab_title(tab: SettingsTab) -> &'static str {
         SettingsTab::Editor => "Editor & terminal",
         SettingsTab::Appearance => "General",
         SettingsTab::Server => "Server & phone",
+        SettingsTab::Storage => "Storage",
         SettingsTab::About => "About",
     }
 }
@@ -574,6 +588,7 @@ pub(super) fn search(query: &str) -> Vec<SettingsHit> {
         SettingsTab::Editor,
         SettingsTab::Appearance,
         SettingsTab::Server,
+        SettingsTab::Storage,
         SettingsTab::About,
     ] {
         let page = tab_title(tab);

@@ -53,6 +53,7 @@ pub enum SettingsTab {
     Editor,
     Appearance,
     Server,
+    Storage,
     About,
 }
 
@@ -950,6 +951,9 @@ pub struct GitUiState {
     /// Set while a commit-message generation is in flight: we've asked the git worker for
     /// the diff and are waiting for it to come back so we can kick off the LLM completion.
     pub commit_gen_pending: bool,
+    /// When true, once the generated commit message finishes, automatically stage (if needed)
+    /// and commit with it.
+    pub commit_after_gen: bool,
     /// Receiver for the in-flight commit-message completion (deltas + terminal Done).
     /// `Some` while generating; cleared when the run finishes.
     pub commit_gen_rx: Option<std::sync::mpsc::Receiver<crate::agent::CompleteEvent>>,
@@ -986,6 +990,11 @@ pub struct UpdateCheckState {
     pub result: Option<Result<crate::update::ReleaseInfo, String>>,
     /// Channel for the update-check result (drained each frame).
     pub rx: Option<std::sync::mpsc::Receiver<UpdateMsg>>,
+    /// The update this launch is on probation for (its backup is kept, see
+    /// [`crate::update::note_launch`]).
+    pub probation: Option<crate::update::Pending>,
+    /// The "previous launches didn't last" banner was dismissed.
+    pub probation_dismissed: bool,
 }
 
 pub struct ConversationState {
@@ -1004,6 +1013,11 @@ pub struct ConversationState {
     pub terminal_panel: TerminalPanelState,
     pub settings: AppSettings,
     pub settings_page: SettingsPageState,
+    /// First launch (no settings.json yet): once provider discovery finishes, switch to a coding
+    /// agent found on this computer instead of greeting the user with "needs an API key".
+    pub first_run_pick_pending: bool,
+    /// The keyboard shortcuts sheet is open (see `shortcuts_overlay`).
+    pub shortcuts_open: bool,
     pub diff_view: DiffViewState,
     pub transcript: TranscriptState,
     /// Work tree create/merge operations running in the background.

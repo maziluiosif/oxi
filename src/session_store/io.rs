@@ -120,14 +120,62 @@ pub fn load_session_messages_with_wire(session_file: &str) -> Option<SessionMess
     ))
 }
 
+/// Before this save replaces `path`: when another process (the headless server, a second
+/// window) wrote the chat since this copy was read, and its version holds more messages than
+/// the one about to be written, keep it as `<chat>.jsonl.bak-<time>` instead of silently losing
+/// its turns. The app re-reads changed chats before each prompt, so this only catches the
+/// narrow window where both sides saved.
+fn keep_newer_copy(path: &Path, session: &Session) {
+    let Some(known) = session.disk_mtime else {
+        return;
+    };
+    let Ok(on_disk) = fs::metadata(path).and_then(|m| m.modified()) else {
+        return;
+    };
+    if on_disk == known {
+        return;
+    }
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    let disk_messages = text
+        .lines()
+        .filter(|line| line.ends_with(r#""type":"message"}"#))
+        .count();
+    let ours: usize = session
+        .messages
+        .iter()
+        .map(|m| chat_message_to_json_entries(m).len())
+        .sum();
+    if disk_messages <= ours {
+        return;
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".bak-{stamp}"));
+    let backup = path.with_file_name(name);
+    match fs::copy(path, &backup) {
+        Ok(_) => log::warn!(
+            "chat {} changed elsewhere with {disk_messages} messages (this copy has {ours}); \
+             kept it as {}",
+            path.display(),
+            backup.display()
+        ),
+        Err(e) => log::warn!("could not keep the newer copy of {}: {e}", path.display()),
+    }
+}
+
 pub fn save_session_messages(root_path: &str, session: &mut Session) -> Result<(), String> {
     dedupe_trailing_duplicate_messages(&mut session.messages);
     // Any save counts as activity; keeps the sidebar age label in sync with file mtime.
     session.modified = std::time::SystemTime::now();
 
     let session_path = session_file_path(root_path, session)?;
+    // A full disk raises the app's banner instead of only reaching the log.
+    let io = |e: std::io::Error| crate::fsutil::note_write_error(&session_path, e).to_string();
+    let js = |e: serde_json::Error| io(std::io::Error::from(e));
     if let Some(parent) = session_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        fs::create_dir_all(parent).map_err(io)?;
     }
 
     // A name of its own per save: the app and the headless daemon can save the same chat at
@@ -149,7 +197,7 @@ pub fn save_session_messages(root_path: &str, session: &mut Session) -> Result<(
     // Removes the temporary file on every early return below; disarmed once it is installed.
     // Declared before the file so it drops after it (Windows can't delete an open file).
     let mut leftover = crate::fsutil::RemoveOnDrop::new(&tmp_path);
-    let mut file = std::io::BufWriter::new(options.open(&tmp_path).map_err(|e| e.to_string())?);
+    let mut file = std::io::BufWriter::new(options.open(&tmp_path).map_err(io)?);
 
     let session_id = session_file_stem_or_generated(&session_path);
     writeln!(
@@ -161,12 +209,12 @@ pub fn save_session_messages(root_path: &str, session: &mut Session) -> Result<(
         }))
         .map_err(|e| e.to_string())?
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(io)?;
 
     if let Some(config) = session.config.as_ref() {
         let mut entry = serde_json::to_value(config).map_err(|e| e.to_string())?;
         entry["type"] = json!("session_config");
-        writeln!(file, "{entry}").map_err(|e| e.to_string())?;
+        writeln!(file, "{entry}").map_err(io)?;
     }
 
     if !session.title.trim().is_empty() {
@@ -179,7 +227,7 @@ pub fn save_session_messages(root_path: &str, session: &mut Session) -> Result<(
             }))
             .map_err(|e| e.to_string())?
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(io)?;
     }
 
     // Fields in the order `json!` sorts them, so lines stay byte-identical to earlier saves.
@@ -204,8 +252,8 @@ pub fn save_session_messages(root_path: &str, session: &mut Session) -> Result<(
             &mut file,
             &json!({"type": "delegated_chats", "data": session.delegated}),
         )
-        .map_err(|e| e.to_string())?;
-        file.write_all(b"\n").map_err(|e| e.to_string())?;
+        .map_err(js)?;
+        file.write_all(b"\n").map_err(io)?;
     }
     for message in &session.messages {
         for message_json in chat_message_to_json_entries(message) {
@@ -213,8 +261,8 @@ pub fn save_session_messages(root_path: &str, session: &mut Session) -> Result<(
                 message: &message_json,
                 kind: "message",
             };
-            serde_json::to_writer(&mut file, &line).map_err(|e| e.to_string())?;
-            file.write_all(b"\n").map_err(|e| e.to_string())?;
+            serde_json::to_writer(&mut file, &line).map_err(js)?;
+            file.write_all(b"\n").map_err(io)?;
         }
     }
 
@@ -226,15 +274,17 @@ pub fn save_session_messages(root_path: &str, session: &mut Session) -> Result<(
             messages: &wire.messages,
             kind: "wire_history",
         };
-        serde_json::to_writer(&mut file, &line).map_err(|e| e.to_string())?;
-        file.write_all(b"\n").map_err(|e| e.to_string())?;
+        serde_json::to_writer(&mut file, &line).map_err(js)?;
+        file.write_all(b"\n").map_err(io)?;
     }
 
-    let file = file.into_inner().map_err(|e| e.to_string())?;
-    crate::fsutil::sync(&file).map_err(|e| e.to_string())?;
+    let file = file.into_inner().map_err(|e| io(e.into_error()))?;
+    crate::fsutil::sync(&file).map_err(io)?;
     drop(file);
+    keep_newer_copy(&session_path, session);
     crate::fsutil::install(&tmp_path, &session_path)?;
     leftover.disarm();
+    crate::fsutil::note_write_ok();
 
     session.disk_mtime = fs::metadata(&session_path).and_then(|m| m.modified()).ok();
     session.session_file = Some(session_path.to_string_lossy().to_string());

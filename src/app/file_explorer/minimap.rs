@@ -309,6 +309,13 @@ pub(super) fn refresh(
         document.minimap_cache = None;
         ensure_geometry(&document.content, &job, &mut document.minimap_cache);
         document.layout_cache.minimap_placeholder = false;
+    } else {
+        // Plain-text files have no syntax highlighter; still refresh deferred indent/line counts
+        // once typing pauses.
+        let plain = plain_job(&document.content);
+        document.minimap_cache = None;
+        ensure_geometry(&document.content, &plain, &mut document.minimap_cache);
+        document.layout_cache.minimap_placeholder = false;
     }
 }
 

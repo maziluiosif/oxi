@@ -39,6 +39,44 @@ const THUMB_H: f32 = 52.0;
 const THUMB_MAX_W: f32 = 132.0;
 
 /// Decode + cache a small thumbnail texture for a pending image attachment.
+/// A composer mode switch (Plan, Evidence): just its glyph while off, an accent chip with the
+/// glyph and `label` while on, so a mode that is on can't be missed.
+pub(super) fn mode_toggle(
+    ui: &mut Ui,
+    icon: &str,
+    label: &str,
+    on: bool,
+    hover: &str,
+) -> egui::Response {
+    let resp = if on {
+        ui.add(
+            Button::new(crate::ui::chrome::icon_label_job(icon, label, FS_SMALL, c_accent()))
+                .fill(c_pill_selected_bg())
+                .stroke(Stroke::new(1.0, c_pill_selected_border()))
+                .corner_radius(CornerRadius::same(255))
+                .min_size(egui::vec2(0.0, ATTACH_DIAM)),
+        )
+    } else {
+        crate::ui::chrome::icon_button_core(
+            ui,
+            icon,
+            egui::vec2(ATTACH_DIAM, ATTACH_DIAM),
+            14.0,
+            false,
+            &crate::ui::chrome::IconButtonLook {
+                fill: Color32::TRANSPARENT,
+                hover_fill: c_row_hover(),
+                stroke: Color32::TRANSPARENT,
+                hover_stroke: c_border(),
+                rounding: CornerRadius::same((ATTACH_DIAM * 0.5) as u8),
+                glyph: c_text_muted(),
+            },
+        )
+    };
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hover)
+}
+
 fn composer_thumb_texture(ui: &Ui, data: &[u8]) -> Option<TextureHandle> {
     let mut hasher = DefaultHasher::new();
     data.hash(&mut hasher);
@@ -410,6 +448,10 @@ impl OxiApp {
         if composer_focused {
             self.handle_queue_keys(ui);
             self.handle_stash_key(ui);
+            // Shift+Tab toggles plan mode, as in Claude Code (and instead of moving focus).
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)) {
+                self.toggle_plan_mode();
+            }
         }
         let focus_t =
             ui.ctx()
@@ -664,50 +706,29 @@ impl OxiApp {
                 glyph: c_text_muted(),
             },
         )
-        .on_hover_text("Attach image");
+        .on_hover_text("Attach files or images (or drop them here)");
         if attach.clicked() {
-            self.pick_image_attachment();
+            self.pick_attachments();
         }
     }
 
-    /// Round camera button for evidence mode: accent while on.
+    /// Evidence mode: a "verified" glyph while off, an accent "Evidence" chip while on.
     fn render_evidence_toggle(&mut self, ui: &mut Ui) {
         let key = self.active_session_key();
         let on = self
             .run_state(key)
             .is_some_and(|r| r.evidence_mode.enabled());
-        let look = if on {
-            crate::ui::chrome::IconButtonLook {
-                fill: c_pill_selected_bg(),
-                hover_fill: c_pill_selected_bg(),
-                stroke: c_pill_selected_border(),
-                hover_stroke: c_accent(),
-                rounding: CornerRadius::same((ATTACH_DIAM * 0.5) as u8),
-                glyph: c_accent(),
-            }
+        let hover = if on {
+            "Evidence mode is on: when changes need proof, oxi captures before/after screenshots \
+             and runs checks, then shows a verified report under the reply. You can toggle it \
+             while the agent works; valid existing evidence is reused. Click (or send /evidence) \
+             to turn it off."
         } else {
-            crate::ui::chrome::IconButtonLook {
-                fill: Color32::TRANSPARENT,
-                hover_fill: c_row_hover(),
-                stroke: Color32::TRANSPARENT,
-                hover_stroke: c_border(),
-                rounding: CornerRadius::same((ATTACH_DIAM * 0.5) as u8),
-                glyph: c_text_muted(),
-            }
+            "Evidence mode: prove changes work. oxi captures before/after screenshots and runs \
+             checks, then shows a verified report under the reply. Informational replies need \
+             no proof."
         };
-        let button = crate::ui::chrome::icon_button_core(
-            ui,
-            ICON_CAMERA,
-            egui::vec2(ATTACH_DIAM, ATTACH_DIAM),
-            14.0,
-            on,
-            &look,
-        )
-        .on_hover_text(if on {
-            "Evidence mode is on: oxi checks at the end when changes need proof. You can toggle it while the agent works; valid existing evidence is reused. Click (or send /evidence) to turn it off."
-        } else {
-            "Evidence mode: verify changes when needed, including the current response. Informational replies and changes already covered by valid evidence need no repeat verification."
-        });
+        let button = mode_toggle(ui, ICON_VERIFIED, "Evidence", on, hover);
         button.widget_info(|| {
             egui::WidgetInfo::selected(
                 egui::WidgetType::Button,
@@ -741,12 +762,17 @@ impl OxiApp {
         if show_attach {
             budget -= ATTACH_DIAM + 6.0;
         }
-        let show_evidence = budget >= 48.0 + ATTACH_DIAM + 6.0;
-        if show_evidence {
-            budget -= ATTACH_DIAM + 6.0;
+        // Plan and Evidence: a glyph while off, a labelled accent chip while on.
+        let plan_w = if self.plan_mode_on() { 62.0 } else { ATTACH_DIAM };
+        let show_plan = budget >= 48.0 + plan_w + 6.0;
+        if show_plan {
+            budget -= plan_w + 6.0;
         }
-        let show_plan =
-            self.plan_mode_on() && !self.agent_shows_plan_mode() && budget >= 48.0 + 40.0;
+        let evidence_on = self
+            .run_state(self.active_session_key())
+            .is_some_and(|r| r.evidence_mode.enabled());
+        let evidence_w = if evidence_on { 86.0 } else { ATTACH_DIAM };
+        let show_evidence = budget >= 48.0 + evidence_w + 6.0;
         // ── Right: round send / stop button ────────────────────────────────
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let active_session_streaming = self.active_waiting_response();
@@ -836,12 +862,12 @@ impl OxiApp {
                 self.render_mic_button(ui);
             }
 
-            if show_plan {
-                self.render_plan_toggle(ui, true);
-            }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 if show_attach {
                     self.render_attach_button(ui);
+                }
+                if show_plan {
+                    self.render_plan_toggle(ui);
                 }
                 if show_evidence {
                     self.render_evidence_toggle(ui);

@@ -82,6 +82,41 @@ impl OxiApp {
                     ui.horizontal(|ui| self.render_update_install(ui, &info));
                     ui.add_space(8.0);
                 }
+                if let Some(pending) = crate::update::revertible() {
+                    let ready = matches!(self.conv.update.install, UpdateInstall::Ready { .. });
+                    setting_row(
+                        ui,
+                        &format!("Previous version v{} is kept", pending.from),
+                        Some(
+                            "Until this version has run for a while, the one before it stays on \
+                             disk so a bad update can be undone without a download.",
+                        ),
+                        |ui| {
+                            if !ready
+                                && crate::ui::chrome::ghost_button(
+                                    ui,
+                                    &format!("Revert to v{}", pending.from),
+                                    false,
+                                )
+                                .clicked()
+                            {
+                                self.revert_update();
+                            }
+                        },
+                    );
+                }
+                if matches!(self.conv.update.install, UpdateInstall::Ready { .. })
+                    && self.update_available().is_none()
+                {
+                    setting_row(ui, "Restart to finish", None, |ui| {
+                        if ui
+                            .add(crate::ui::chrome::primary_button_widget("Restart now"))
+                            .clicked()
+                        {
+                            self.restart_to_update(ui.ctx());
+                        }
+                    });
+                }
                 if let UpdateInstall::Failed { error, .. } = &self.conv.update.install {
                     ui.label(
                         RichText::new(format!("Update failed: {error}"))
@@ -168,9 +203,23 @@ impl OxiApp {
         });
 
         settings_section(ui, "Keyboard shortcuts", None, |ui| {
-            ui.add_space(6.0);
-            render_shortcuts(ui);
-            ui.add_space(6.0);
+            let keys = crate::app::commands::shortcut_label(
+                egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+                egui::Key::Slash,
+            );
+            setting_row(
+                ui,
+                "All shortcuts",
+                Some(&format!(
+                    "Every menu command and composer key in one searchable sheet ({keys} from \
+                     anywhere)."
+                )),
+                |ui| {
+                    if crate::ui::chrome::ghost_button(ui, "Show shortcuts", false).clicked() {
+                        self.toggle_shortcuts_sheet();
+                    }
+                },
+            );
         });
 
         settings_section(ui, "Bundled font licenses", None, |ui| {
@@ -224,162 +273,3 @@ impl OxiApp {
     }
 }
 
-/// Two-column reference of the app's keyboard shortcuts (see `handle_global_shortcuts`).
-fn render_shortcuts(ui: &mut Ui) {
-    let mac = cfg!(target_os = "macos");
-    // macOS spells chords with modifier glyphs (⌘⇧B), elsewhere with words (Ctrl+Shift+B),
-    // matching the hints elsewhere in the app.
-    let (cmd, shift, alt) = if mac {
-        ("⌘", "⇧", "⌥")
-    } else {
-        ("Ctrl+", "Shift+", "Alt+")
-    };
-    let replace = if mac {
-        format!("{cmd}{alt}F")
-    } else {
-        format!("{cmd}H")
-    };
-    let goto_line = if mac {
-        "⌃G".to_owned()
-    } else {
-        format!("{cmd}P :")
-    };
-    // macOS keeps ⌘` for cycling windows, so the terminal also answers to VS Code's ⌃`.
-    let terminal = if mac {
-        "⌃`".to_owned()
-    } else {
-        format!("{cmd}`")
-    };
-    let (next_tab, nth_tab) = if mac {
-        (format!("{cmd}{shift}] / ["), format!("{cmd}1…9"))
-    } else {
-        ("Ctrl+PgDn / PgUp".to_owned(), format!("{alt}1…9"))
-    };
-    let modification = if mac {
-        "⌃. / ⌃,".to_owned()
-    } else {
-        format!("F7 / {shift}F7")
-    };
-    let project_digits = if mac { "⌃1…9" } else { "Ctrl+1…9" };
-    let step_chat = if mac {
-        "⌥⌘→ / ←"
-    } else {
-        "Ctrl+PgDn / PgUp"
-    };
-    let shortcuts: [(String, &str); 42] = [
-        (format!("{cmd}N"), "New chat"),
-        (format!("{cmd},"), "Settings"),
-        (format!("{cmd}."), "Stop the running reply"),
-        ("Enter".into(), "Send message"),
-        (format!("{shift}Enter"), "New line in the message"),
-        ("↑ / ↓".into(), "Previous / next sent message"),
-        (
-            format!("{cmd}Enter"),
-            "While the agent answers: queue instead of steering (or the reverse)",
-        ),
-        (
-            format!("{cmd}{shift}Enter"),
-            "Steer the first queued message into the reply",
-        ),
-        (format!("{alt}↑"), "Edit the last queued message"),
-        (format!("{cmd}{alt}Enter"), "Send, then start another chat"),
-        (
-            format!("{cmd}{shift}S"),
-            "Stash the draft / bring the last one back",
-        ),
-        ("Hold Space".into(), "Dictate (when voice is on)"),
-        (format!("{cmd}B"), "Show or hide chats"),
-        (
-            project_digits.into(),
-            "Open the 1st…9th project in the sidebar",
-        ),
-        (
-            step_chat.into(),
-            "Next / previous chat or folded project in the sidebar (editor tab while a file shows)",
-        ),
-        (format!("{cmd}E"), "Show or hide the file explorer"),
-        (format!("{cmd}{shift}B"), "Show or hide source control"),
-        (terminal, "Show or hide the terminal"),
-        (
-            format!("{cmd}{shift}P"),
-            "Command palette (every menu command)",
-        ),
-        (format!("{cmd}P"), "Open a file in the workspace"),
-        (format!("{cmd}R"), "Go to symbol in the file"),
-        (format!("{cmd}{shift}R"), "Go to symbol in the project"),
-        (goto_line, "Go to line"),
-        ("F12".into(), "Go to definition"),
-        (format!("{cmd}{shift}N"), "Open global scratchpad"),
-        (format!("{cmd}S"), "Save the open file"),
-        (format!("{cmd}W"), "Close the editor tab"),
-        (format!("{cmd}F / {replace}"), "Find / find and replace"),
-        (format!("{cmd}G / {cmd}{shift}G"), "Next / previous match"),
-        (format!("{cmd}/"), "Toggle line comment"),
-        (format!("{cmd}{shift}D"), "Duplicate line or selection"),
-        (next_tab, "Next / previous editor tab"),
-        (nth_tab, "Go to editor tab 1–8, or the last"),
-        (modification, "Next / previous Git change in the file"),
-        (
-            format!("{cmd}= / {cmd}- / {cmd}0"),
-            "Editor font size (window zoom elsewhere)",
-        ),
-        (
-            format!("{cmd}D"),
-            "Select the word, then add its next occurrence",
-        ),
-        (
-            if mac {
-                "⌃⌘G".to_owned()
-            } else {
-                format!("{alt}F3")
-            },
-            "Select every occurrence",
-        ),
-        (format!("{cmd}{shift}L"), "Split the selection into lines"),
-        (
-            if mac {
-                "⌃⇧↑ / ↓".to_owned()
-            } else {
-                "Ctrl+Alt+Up / Down".to_owned()
-            },
-            "Add a caret on the line above / below",
-        ),
-        (
-            if mac {
-                "⌥ drag".to_owned()
-            } else {
-                "Alt drag".to_owned()
-            },
-            "Column selection",
-        ),
-        (
-            if mac {
-                format!("{cmd}{alt}[ / ]")
-            } else {
-                "Ctrl+Shift+[ / ]".to_owned()
-            },
-            "Fold / unfold (⌘K ⌘0 unfolds all)",
-        ),
-        (format!("{cmd}F2 / F2"), "Toggle bookmark / next bookmark"),
-    ];
-    egui::Grid::new("about_shortcuts")
-        .num_columns(2)
-        .spacing(egui::vec2(18.0, 6.0))
-        .show(ui, |ui| {
-            for (keys, action) in shortcuts {
-                egui::Frame::new()
-                    .fill(c_bg_main())
-                    .stroke(egui::Stroke::new(
-                        1.0,
-                        crate::ui::chrome::card_divider_color(),
-                    ))
-                    .corner_radius(egui::CornerRadius::same(5))
-                    .inner_margin(egui::Margin::symmetric(6, 2))
-                    .show(ui, |ui| {
-                        ui.label(crate::ui::chrome::shortcut_job(&keys, FS_TINY, c_text()));
-                    });
-                ui.label(RichText::new(action).size(FS_TINY).color(c_text_muted()));
-                ui.end_row();
-            }
-        });
-}

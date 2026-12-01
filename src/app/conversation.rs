@@ -85,6 +85,8 @@ impl OxiApp {
 
     /// Error banner rendered above the transcript.
     pub(crate) fn render_status_banner(&mut self, ui: &mut Ui) {
+        self.render_disk_full_banner(ui);
+        self.render_update_probation_banner(ui);
         let active_stream_error = self.active_stream_error().map(str::to_string);
         let has_err = self.conn.connect_error.is_some() || active_stream_error.is_some();
         if !has_err {
@@ -93,12 +95,11 @@ impl OxiApp {
         ui.spacing_mut().item_spacing.y = 4.0;
         if let Some(e) = self.conn.connect_error.clone() {
             let actions = ErrorActions {
-                retry: false,
-                continue_here: false,
                 settings: true,
-                switch_to: None,
+                ..ErrorActions::default()
             };
-            match dismissible_error(ui, "Connection problem", &e, actions) {
+            match dismissible_error(ui, ErrorCategory::Network, "Connection problem", &e, actions)
+            {
                 Some(ErrorAction::Dismiss) => self.conn.connect_error = None,
                 Some(ErrorAction::OpenSettings) => self.open_provider_settings_for_active(),
                 _ => {}
@@ -109,13 +110,18 @@ impl OxiApp {
             let idle = !self.active_waiting_response()
                 && !self.compaction_active_for(key)
                 && self.last_user_prompt_index().is_some();
+            let category = classify_error(&e);
             let actions = ErrorActions {
                 retry: idle,
                 continue_here: idle,
                 settings: error_suggests_settings(&e),
                 switch_to: idle.then(|| self.other_agent_in_chat(key)).flatten(),
+                compact: idle
+                    && category == ErrorCategory::ContextTooLong
+                    && self.can_compact_before_last_prompt(key),
+                storage: category == ErrorCategory::DiskFull,
             };
-            match dismissible_error(ui, stream_error_title(&e), &e, actions) {
+            match dismissible_error(ui, category, category.title(), &e, actions) {
                 Some(ErrorAction::Dismiss) => self.run_state_mut(key).stream_error = None,
                 Some(ErrorAction::Retry) => self.retry_last_prompt(),
                 Some(ErrorAction::Continue) => {
@@ -124,8 +130,91 @@ impl OxiApp {
                 }
                 Some(ErrorAction::OpenSettings) => self.open_provider_settings_for_active(),
                 Some(ErrorAction::SwitchAgent(kind)) => self.continue_with_agent(kind, &e),
+                Some(ErrorAction::CompactRetry) => self.compact_and_retry(),
+                Some(ErrorAction::OpenStorage) => self.open_storage_settings(),
                 None => {}
             }
+        }
+    }
+
+    /// After an update, when its earlier launches ended before it could be trusted (a crash,
+    /// most likely): offer the previous version back.
+    fn render_update_probation_banner(&mut self, ui: &mut Ui) {
+        let Some(pending) = self.conv.update.probation.clone() else {
+            return;
+        };
+        if pending.attempts < 3 || self.conv.update.probation_dismissed {
+            return;
+        }
+        let detail = format!(
+            "oxi v{} closed unexpectedly the last {} times it started. The previous version, v{}, \
+             is still on disk.",
+            pending.to,
+            pending.attempts - 1,
+            pending.from
+        );
+        let mut revert = false;
+        let mut dismiss = false;
+        Frame::new()
+            .fill(crate::theme::c_warning_bg())
+            .stroke(Stroke::new(1.0, crate::theme::c_warning_stroke()))
+            .corner_radius(CornerRadius::same(RADIUS_CARD))
+            .inner_margin(Margin::symmetric(12, 9))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(strong_rich("This update may be broken", FS_SMALL, c_text_strong()));
+                ui.label(RichText::new(&detail).size(FS_SMALL).color(c_text()));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    revert = crate::ui::chrome::mini_button_icon_accent(
+                        ui,
+                        ICON_UNDO,
+                        &format!("Revert to v{}", pending.from),
+                    )
+                    .clicked();
+                    dismiss = crate::ui::chrome::mini_button(ui, "Keep this version").clicked();
+                });
+            });
+        ui.add_space(4.0);
+        if revert {
+            self.revert_update();
+            self.restart_to_update(ui.ctx());
+        }
+        if dismiss {
+            self.conv.update.probation_dismissed = true;
+        }
+    }
+
+    /// "Disk full" banner while oxi's own writes fail for lack of space. Dismissing hides it
+    /// until the next failed write.
+    fn render_disk_full_banner(&mut self, ui: &mut Ui) {
+        let Some((at, path)) = crate::fsutil::disk_full() else {
+            return;
+        };
+        let dismissed_id = egui::Id::new("disk_full_banner_dismissed");
+        if ui.ctx().data(|d| d.get_temp::<u64>(dismissed_id)) == Some(at) {
+            return;
+        }
+        let detail = match path {
+            Some(path) => format!(
+                "Chats, drafts and settings can't be saved until some space is freed. \
+                 Last failed write: {}",
+                path.display()
+            ),
+            None => "Chats, drafts and settings can't be saved until some space is freed."
+                .to_string(),
+        };
+        let actions = ErrorActions {
+            storage: true,
+            ..ErrorActions::default()
+        };
+        match dismissible_error(ui, ErrorCategory::DiskFull, "Disk full", &detail, actions) {
+            Some(ErrorAction::Dismiss) => {
+                ui.ctx().data_mut(|d| d.insert_temp(dismissed_id, at));
+            }
+            Some(ErrorAction::OpenStorage) => self.open_storage_settings(),
+            _ => {}
         }
     }
 
@@ -152,12 +241,17 @@ impl OxiApp {
         if pa.elicitation.is_some() {
             return self.render_elicitation_card(ui, pa);
         }
-        let kb_ready = self.approval_keys_free(ui.ctx());
+        let danger = crate::agent::destructive_reason(&pa.name, &pa.summary);
+        // Keys answer the card only once it has been on screen for a moment: an Enter meant for
+        // something else (pressed as the card pops up) must not approve a command unseen.
+        let settled = approval_card_settled(ui.ctx(), &pa);
+        let kb_ready = settled && self.approval_keys_free(ui.ctx());
         let (enter_approve, esc_deny) = if kb_ready {
             ui.input_mut(|i| {
                 let none = egui::Modifiers::NONE;
                 (
-                    i.consume_key(none, egui::Key::Enter),
+                    // A destructive call takes a click: Enter is too easy to press by habit.
+                    danger.is_none() && i.consume_key(none, egui::Key::Enter),
                     i.consume_key(none, egui::Key::Escape),
                 )
             })
@@ -172,33 +266,49 @@ impl OxiApp {
             self.respond_to_approval(ApprovalDecision::Deny);
             return;
         }
+        let (card_fill, card_stroke, icon, icon_color) = match danger {
+            Some(_) => (
+                crate::theme::c_error_bg(),
+                crate::theme::c_error_stroke(),
+                ICON_WARNING,
+                crate::theme::c_error_fg(),
+            ),
+            None => (crate::theme::c_info_bg(), c_accent(), ICON_AGENT, c_accent()),
+        };
         Frame::new()
-            .fill(crate::theme::c_info_bg())
-            .stroke(Stroke::new(1.0, c_accent()))
+            .fill(card_fill)
+            .stroke(Stroke::new(1.0, card_stroke))
             .corner_radius(CornerRadius::same(RADIUS_CARD))
             .inner_margin(Margin::symmetric(12, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 7.0;
-                    ui.label(crate::ui::chrome::icon_glyph_rich(
-                        ICON_AGENT,
-                        FS_SMALL,
-                        c_accent(),
-                    ));
+                    ui.label(crate::ui::chrome::icon_glyph_rich(icon, FS_SMALL, icon_color));
                     ui.label(strong_rich(
                         approval_question(&pa.name),
                         FS_SMALL,
                         c_text_strong(),
                     ));
+                    if let Some(reason) = danger {
+                        ui.label(
+                            RichText::new(reason)
+                                .size(FS_SMALL)
+                                .color(crate::theme::c_error_fg()),
+                        );
+                    }
                     // Only while the keys really answer the card (not while typing in the
                     // composer, or with a menu or modal up).
                     if kb_ready {
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             ui.label(
-                                RichText::new("Enter allow · Esc deny")
-                                    .size(FS_TINY)
-                                    .color(c_text_faint()),
+                                RichText::new(if danger.is_some() {
+                                    "Click to allow · Esc deny"
+                                } else {
+                                    "Enter allow · Esc deny"
+                                })
+                                .size(FS_TINY)
+                                .color(c_text_faint()),
                             );
                         });
                     }
@@ -232,10 +342,16 @@ impl OxiApp {
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                    if crate::ui::chrome::primary_button(ui, "Allow")
-                        .on_hover_text("Run this call (Enter)")
-                        .clicked()
-                    {
+                    // A destructive call gets no highlighted default: Allow is a plain button
+                    // next to Deny, so neither habit nor Enter picks it.
+                    let allow = if danger.is_some() {
+                        crate::ui::chrome::ghost_button(ui, "Allow", false)
+                            .on_hover_text("Run this call anyway")
+                    } else {
+                        crate::ui::chrome::primary_button(ui, "Allow")
+                            .on_hover_text("Run this call (Enter)")
+                    };
+                    if allow.clicked() {
                         self.respond_to_approval(ApprovalDecision::Approve);
                     }
                     if crate::ui::chrome::ghost_button(ui, "Allow for this turn", false)
@@ -353,8 +469,20 @@ impl OxiApp {
             ui.add_space(if compact { 12.0 } else { 18.0 });
 
             // Sending would fail right away without credentials: say so up front, with the fix
-            // one click away, instead of leaving the user to discover it from an error.
+            // one click away, instead of leaving the user to discover it from an error. Agents
+            // already installed and signed in on this computer are offered first.
+            self.first_run_pick_agent(ui.ctx());
             let provider = self.conv.settings.active_provider;
+            let found_agents: Vec<crate::settings::LlmProviderKind> = if self.active_provider_ready()
+            {
+                Vec::new()
+            } else {
+                self.cached_configured_providers(ui.ctx())
+                    .into_iter()
+                    .filter(|k| PREFERRED_AGENTS.contains(k) && *k != provider)
+                    .take(3)
+                    .collect()
+            };
             if !self.active_provider_ready() {
                 Frame::new()
                     .fill(crate::theme::c_warning_bg())
@@ -378,24 +506,54 @@ impl OxiApp {
                         });
                         ui.add_space(2.0);
                         ui.label(
-                            RichText::new(
+                            RichText::new(if found_agents.is_empty() {
                                 "Add one in Settings, or switch to a local model or an agent \
-                                 you are already signed in to.",
-                            )
+                                 you are already signed in to."
+                            } else {
+                                "Or use an agent already installed on this computer; it keeps \
+                                 using your own sign-in."
+                            })
                             .size(FS_SMALL)
                             .color(c_text_muted()),
                         );
                         ui.add_space(8.0);
-                        if ui
-                            .add(crate::ui::chrome::primary_button_widget("Set up model"))
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            self.open_settings_page();
-                            self.conv.settings_page.tab = super::state::SettingsTab::Providers;
-                            self.conv.settings_page.provider_tab = provider;
-                            self.conv.settings_page.provider_detail_open = true;
-                        }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                            let mut picked = None;
+                            for kind in &found_agents {
+                                if ui
+                                    .add(crate::ui::chrome::primary_button_widget(&format!(
+                                        "Use {}",
+                                        kind.label()
+                                    )))
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    picked = Some(*kind);
+                                }
+                            }
+                            if let Some(kind) = picked {
+                                self.set_active_session_provider(kind);
+                                self.save_settings_quietly();
+                            }
+                            let add_key = format!("Add {} key", provider.label());
+                            let setup = if found_agents.is_empty() {
+                                crate::ui::chrome::primary_button_widget("Set up model")
+                            } else {
+                                crate::ui::chrome::ghost_button_widget(&add_key, false)
+                            };
+                            if ui
+                                .add(setup)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                self.open_settings_page();
+                                self.conv.settings_page.tab =
+                                    super::state::SettingsTab::Providers;
+                                self.conv.settings_page.provider_tab = provider;
+                                self.conv.settings_page.provider_detail_open = true;
+                            }
+                        });
                     });
                 ui.add_space(if compact { 12.0 } else { 18.0 });
             }
@@ -1065,12 +1223,15 @@ impl OxiApp {
         });
         if from_bottom > 80.0 {
             const BTN: f32 = 32.0;
-            // Sit the button just above the composer's actual top edge. Using the padded
-            // `bottom_overlay_h` (min 88) left it floating well above a short composer;
-            // mirror the real composer height (see `render_composer` in sidebar.rs).
+            // Sit the button docked just above the composer's top edge. Mirror the real composer
+            // height (see `render_composer` in sidebar.rs).
             let composer_h = self.conv.composer.measured_full_h.max(80.0);
-            let bottom_y = scroll_output.inner_rect.bottom() - composer_h - 10.0;
+            let bottom_y = scroll_output.inner_rect.bottom() - composer_h - 6.0;
             let center_x = scroll_output.inner_rect.center().x;
+            let col_w = column_center_w.min(crate::theme::chat_column_max_width(ui.ctx()));
+            let col_right = scroll_output.inner_rect.left()
+                + ((column_center_w - col_w) * 0.5).max(0.0)
+                + col_w;
             let mut jump = false;
             if let Some(label) = waiting_label {
                 let galley = ui.painter().layout_no_wrap(
@@ -1126,7 +1287,16 @@ impl OxiApp {
                         jump = resp.clicked();
                     });
             } else {
-                let pos = egui::pos2(center_x - BTN * 0.5, bottom_y - BTN);
+                // When the chat column has a right margin (normal/wide windows), park the jump
+                // button in that empty gutter beside the composer's top-right corner so it never
+                // overlaps right-aligned user bubbles or assistant text. On narrow panes with no
+                // margin, dock it centered right above the composer's top border.
+                let gutter_room = scroll_output.inner_rect.right() - col_right;
+                let pos = if gutter_room >= BTN + 20.0 {
+                    egui::pos2(col_right + 12.0, scroll_output.inner_rect.bottom() - composer_h)
+                } else {
+                    egui::pos2(center_x - BTN * 0.5, bottom_y - BTN)
+                };
                 egui::Area::new(ui.id().with("scroll_to_bottom_btn"))
                     .order(egui::Order::Foreground)
                     .fixed_pos(pos)
@@ -1139,17 +1309,22 @@ impl OxiApp {
                             rounding: CornerRadius::same((BTN * 0.5) as u8),
                             glyph: c_text(),
                         };
-                        // Soft shadow so the button reads as floating over whatever content
-                        // (tables, code blocks) scrolls underneath it.
+                        // Opaque backdrop + soft shadow so the button separates crisply from
+                        // whatever text, tables or code scroll underneath it.
                         let shadow_rect = egui::Rect::from_min_size(pos, egui::vec2(BTN, BTN));
                         ui.painter().add(
                             egui::epaint::Shadow {
-                                offset: [0, 2],
-                                blur: 12,
-                                spread: 0,
-                                color: egui::Color32::from_black_alpha(110),
+                                offset: [0, 3],
+                                blur: 14,
+                                spread: 1,
+                                color: egui::Color32::from_black_alpha(135),
                             }
                             .as_shape(shadow_rect, CornerRadius::same((BTN * 0.5) as u8)),
+                        );
+                        ui.painter().rect_filled(
+                            shadow_rect.expand(1.5),
+                            CornerRadius::same(((BTN + 3.0) * 0.5) as u8),
+                            c_bg_main().gamma_multiply(0.92),
                         );
                         let resp = crate::ui::chrome::icon_button_core(
                             ui,
@@ -1235,8 +1410,8 @@ fn approval_question(tool: &str) -> String {
 }
 
 /// Error callout above the transcript, in the same style as the in-transcript run errors.
-/// Returns true when the user dismissed it.
-#[derive(Clone, Copy)]
+/// What the error banner can offer for the failure at hand.
+#[derive(Clone, Copy, Default)]
 struct ErrorActions {
     retry: bool,
     /// Ask the same agent to finish the request, keeping the failed turn and its file changes.
@@ -1244,15 +1419,21 @@ struct ErrorActions {
     settings: bool,
     /// Another agent this chat used, offered to carry on from where the failed one stopped.
     switch_to: Option<crate::settings::LlmProviderKind>,
+    /// Summarize the older turns, then send the failed prompt again.
+    compact: bool,
+    /// Open Settings → Storage to free space.
+    storage: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ErrorAction {
     Dismiss,
     Retry,
     Continue,
     OpenSettings,
     SwitchAgent(crate::settings::LlmProviderKind),
+    CompactRetry,
+    OpenStorage,
 }
 
 /// True when the error text points at provider configuration (credentials, endpoint, model id)
@@ -1285,20 +1466,121 @@ fn error_suggests_settings(err: &str) -> bool {
     .any(|needle| e.contains(needle))
 }
 
-/// A headline that says what kind of failure this is, so the banner can be read at a glance
-/// before the provider's own wording below it. Checked in order: the first family that matches
-/// wins, and anything unrecognised keeps the neutral title.
-fn stream_error_title(err: &str) -> &'static str {
+/// Coding agents offered (and picked on first run) when the active provider can't be used, best
+/// first: they run on the user's own subscription and need no key.
+const PREFERRED_AGENTS: [crate::settings::LlmProviderKind; 7] = [
+    crate::settings::LlmProviderKind::ClaudeCodeAcp,
+    crate::settings::LlmProviderKind::CodexAcp,
+    crate::settings::LlmProviderKind::AntigravityAcp,
+    crate::settings::LlmProviderKind::CursorAcp,
+    crate::settings::LlmProviderKind::CopilotAcp,
+    crate::settings::LlmProviderKind::OpenCodeAcp,
+    crate::settings::LlmProviderKind::MuseCodeAcp,
+];
+
+impl OxiApp {
+    /// On the very first launch, switch to the best coding agent found on this computer as
+    /// soon as discovery knows, unless the default provider already works (a key in the env).
+    fn first_run_pick_agent(&mut self, ctx: &egui::Context) {
+        if !self.conv.first_run_pick_pending {
+            return;
+        }
+        let Some(found) = self.configured_providers_if_known(ctx) else {
+            return;
+        };
+        self.conv.first_run_pick_pending = false;
+        if self.active_provider_ready() {
+            return;
+        }
+        if let Some(kind) = PREFERRED_AGENTS.iter().find(|k| found.contains(k)) {
+            self.set_active_session_provider(*kind);
+            self.save_settings_quietly();
+            crate::ui::chrome::show_toast(
+                ctx,
+                format!("Using {}, found on this computer", kind.label()),
+            );
+        }
+    }
+}
+
+/// How long an approval card shows before Enter/Esc answer it.
+const APPROVAL_KEY_DELAY: f64 = 0.45;
+
+/// Whether `pa`'s card has been on screen for [`APPROVAL_KEY_DELAY`]; schedules the frame that
+/// arms the keys otherwise. Keyed by the request's content, so a new request starts over.
+fn approval_card_settled(ctx: &egui::Context, pa: &PendingApproval) -> bool {
+    let id = egui::Id::new(("approval_card_shown", &pa.name, &pa.summary));
+    let now = ctx.input(|i| i.time);
+    // (first shown, last drawn): the same request asked again later starts a fresh delay.
+    let shown = ctx.data_mut(|d| {
+        let entry = d.get_temp_mut_or_insert_with(id, || (now, now));
+        if now - entry.1 > 1.0 {
+            *entry = (now, now);
+        }
+        entry.1 = now;
+        entry.0
+    });
+    let left = APPROVAL_KEY_DELAY - (now - shown);
+    if left > 0.0 {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        false
+    } else {
+        true
+    }
+}
+
+/// The kind of failure, which decides the banner's headline and its one highlighted action.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ErrorCategory {
+    ContextTooLong,
+    RateLimit,
+    Auth,
+    Access,
+    NotFound,
+    Network,
+    DiskFull,
+    Other,
+}
+
+impl ErrorCategory {
+    /// A headline that says what kind of failure this is, so the banner can be read at a
+    /// glance before the provider's own wording below it.
+    fn title(self) -> &'static str {
+        match self {
+            Self::ContextTooLong => "Conversation too long for this model",
+            Self::RateLimit => "Rate limit or quota reached",
+            Self::Auth => "Sign-in or API key rejected",
+            Self::Access => "Access denied",
+            Self::NotFound => "Model or endpoint not found",
+            Self::Network => "Could not reach the provider",
+            Self::DiskFull => "Disk full",
+            Self::Other => "Something went wrong",
+        }
+    }
+}
+
+/// Sort an error into an [`ErrorCategory`]. Checked in order: the first family that matches
+/// wins, and anything unrecognised is [`ErrorCategory::Other`].
+pub(super) fn classify_error(err: &str) -> ErrorCategory {
     let e = err.to_ascii_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|needle| e.contains(needle));
     if has(&[
+        "no space left",
+        "disk full",
+        "disk is full",
+        "storage full",
+        "not enough space on the disk",
+        "quota exceeded on",
+    ]) {
+        ErrorCategory::DiskFull
+    } else if has(&[
         "context length",
         "context window",
         "maximum context",
         "prompt is too long",
         "too many tokens",
     ]) {
-        "Conversation too long for this model"
+        ErrorCategory::ContextTooLong
     } else if has(&[
         "429",
         "rate limit",
@@ -1308,7 +1590,7 @@ fn stream_error_title(err: &str) -> &'static str {
         "overloaded",
         "usage limit",
     ]) {
-        "Rate limit or quota reached"
+        ErrorCategory::RateLimit
     } else if has(&[
         "401",
         "unauthorized",
@@ -1319,16 +1601,16 @@ fn stream_error_title(err: &str) -> &'static str {
         "authentication",
         "not signed in",
     ]) {
-        "Sign-in or API key rejected"
+        ErrorCategory::Auth
     } else if has(&["403", "forbidden", "permission denied"]) {
-        "Access denied"
+        ErrorCategory::Access
     } else if has(&[
         "model not found",
         "no such model",
         "model does not exist",
         "404",
     ]) {
-        "Model or endpoint not found"
+        ErrorCategory::NotFound
     } else if has(&[
         "connection refused",
         "could not connect",
@@ -1340,19 +1622,91 @@ fn stream_error_title(err: &str) -> &'static str {
         "connection reset",
         "network",
     ]) {
-        "Could not reach the provider"
+        ErrorCategory::Network
     } else {
-        "Something went wrong"
+        ErrorCategory::Other
     }
+}
+
+#[cfg(test)]
+fn stream_error_title(err: &str) -> &'static str {
+    classify_error(err).title()
+}
+
+/// One button the banner can show: what it does, its label, icon and tooltip.
+struct BannerButton {
+    action: ErrorAction,
+    label: String,
+    icon: &'static str,
+    hint: &'static str,
+}
+
+/// The banner's buttons, best first for `category`: the first is drawn highlighted, the next
+/// one plain, and the rest go behind "…" (with Copy), so a 401 leads with the settings and a
+/// context overflow with Compact instead of five equal buttons.
+fn banner_buttons(category: ErrorCategory, actions: ErrorActions) -> Vec<BannerButton> {
+    let compact = actions.compact.then(|| BannerButton {
+        action: ErrorAction::CompactRetry,
+        label: "Compact & retry".into(),
+        icon: ICON_MAGIC,
+        hint: "Summarize the older turns, then send the last prompt again",
+    });
+    let resume = actions.continue_here.then(|| BannerButton {
+        action: ErrorAction::Continue,
+        label: "Resume".into(),
+        icon: ICON_PLAY,
+        hint: "Keep what was done so far and let the agent finish the request",
+    });
+    let retry = actions.retry.then(|| BannerButton {
+        action: ErrorAction::Retry,
+        label: "Send again".into(),
+        icon: ICON_REFRESH,
+        hint: "Drop the failed turn and send the last prompt again from scratch (files already \
+               changed stay on disk)",
+    });
+    let switch = actions.switch_to.map(|kind| BannerButton {
+        action: ErrorAction::SwitchAgent(kind),
+        label: format!(
+            "Continue with {}",
+            crate::app::composer::composer_provider_label(kind)
+        ),
+        icon: ICON_PROVIDERS,
+        hint: "Keep what was done so far and let this agent finish the request",
+    });
+    let settings = actions.settings.then(|| BannerButton {
+        action: ErrorAction::OpenSettings,
+        label: "Provider settings".into(),
+        icon: ICON_SETTINGS,
+        hint: "Check the sign-in, API key, endpoint and model id",
+    });
+    let storage = actions.storage.then(|| BannerButton {
+        action: ErrorAction::OpenStorage,
+        label: "Free up space".into(),
+        icon: ICON_TRASH,
+        hint: "See what oxi stores on disk and clear what it no longer needs",
+    });
+    let order = match category {
+        ErrorCategory::DiskFull => vec![storage, retry, resume, switch, settings, compact],
+        ErrorCategory::ContextTooLong => vec![compact, switch, retry, resume, settings, storage],
+        ErrorCategory::RateLimit => vec![switch, retry, resume, settings, compact, storage],
+        ErrorCategory::Auth | ErrorCategory::Access | ErrorCategory::NotFound => {
+            vec![settings, switch, retry, resume, compact, storage]
+        }
+        ErrorCategory::Network => vec![retry, resume, switch, settings, compact, storage],
+        ErrorCategory::Other => vec![resume, retry, switch, settings, compact, storage],
+    };
+    order.into_iter().flatten().collect()
 }
 
 fn dismissible_error(
     ui: &mut Ui,
+    category: ErrorCategory,
     title: &str,
     detail: &str,
     actions: ErrorActions,
 ) -> Option<ErrorAction> {
     let mut action = None;
+    let buttons = banner_buttons(category, actions);
     Frame::new()
         .fill(c_error_bg())
         .stroke(Stroke::new(1.0, c_error_fg().gamma_multiply(0.35)))
@@ -1384,72 +1738,48 @@ fn dismissible_error(
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            if actions.continue_here
-                                && crate::ui::chrome::mini_button_icon_enabled(
+                            let mut rest = buttons.iter();
+                            if let Some(first) = rest.next()
+                                && crate::ui::chrome::mini_button_icon_accent(
                                     ui,
-                                    ICON_PLAY,
-                                    "Continue",
-                                    true,
+                                    first.icon,
+                                    &first.label,
                                 )
-                                .on_hover_text(
-                                    "Keep what was done so far and let the agent finish the request",
-                                )
+                                .on_hover_text(first.hint)
                                 .clicked()
                             {
-                                action = Some(ErrorAction::Continue);
+                                action = Some(first.action);
                             }
-                            if actions.retry
+                            if let Some(second) = rest.next()
                                 && crate::ui::chrome::mini_button_icon_enabled(
                                     ui,
-                                    ICON_REFRESH,
-                                    "Retry",
+                                    second.icon,
+                                    &second.label,
                                     true,
                                 )
-                                .on_hover_text(
-                                    "Send the last prompt again from scratch (files already changed stay on disk)",
-                                )
+                                .on_hover_text(second.hint)
                                 .clicked()
                             {
-                                action = Some(ErrorAction::Retry);
+                                action = Some(second.action);
                             }
-                            if let Some(kind) = actions.switch_to
-                                && crate::ui::chrome::mini_button_icon_enabled(
-                                    ui,
-                                    ICON_PROVIDERS,
-                                    &format!(
-                                        "Continue with {}",
-                                        crate::app::composer::composer_provider_label(kind)
-                                    ),
-                                    true,
-                                )
-                                .on_hover_text(
-                                    "Keep what was done so far and let this agent finish the request",
-                                )
-                                .clicked()
-                            {
-                                action = Some(ErrorAction::SwitchAgent(kind));
-                            }
-                            if actions.settings
-                                && crate::ui::chrome::mini_button_icon_enabled(
-                                    ui,
-                                    ICON_SETTINGS,
-                                    "Provider settings",
-                                    true,
-                                )
-                                .on_hover_text("Check the API key, endpoint and model id")
-                                .clicked()
-                            {
-                                action = Some(ErrorAction::OpenSettings);
-                            }
-                            if crate::ui::chrome::mini_button_icon_enabled(
-                                ui, ICON_COPY, "Copy", true,
-                            )
-                            .on_hover_text("Copy the error text")
-                            .clicked()
-                            {
-                                ui.ctx().copy_text(format!("{title}: {detail}"));
-                                crate::ui::chrome::show_toast(ui.ctx(), "Copied error");
-                            }
+                            let more = crate::ui::chrome::mini_button(ui, "\u{2026}")
+                                .on_hover_text("More actions");
+                            egui::Popup::menu(&more).show(|ui| {
+                                ui.set_min_width(200.0);
+                                for button in rest {
+                                    if ui
+                                        .button(&button.label)
+                                        .on_hover_text(button.hint)
+                                        .clicked()
+                                    {
+                                        action = Some(button.action);
+                                    }
+                                }
+                                if ui.button("Copy error").clicked() {
+                                    ui.ctx().copy_text(format!("{title}: {detail}"));
+                                    crate::ui::chrome::show_toast(ui.ctx(), "Copied error");
+                                }
+                            });
                         });
                     });
                 });

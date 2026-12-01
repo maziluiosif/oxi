@@ -417,10 +417,33 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
                 &msg.text,
             );
         }
-        // Quiet, always-visible action row under the user bubble (matches the assistant footer,
-        // with zero layout shift on hover).
+        // Quiet action row under the user bubble (fixed height so there is zero layout shift):
+        // dimmed at rest to keep long chats calm, full contrast while hovering the message.
         let busy = turn_busy(ui.ctx());
         let plain_text = crate::app::mentions::strip_mention_context(&msg.text).to_owned();
+        let copy_id = Id::new(("user_footer_copy", msg_idx));
+        let copied = crate::ui::chrome::copied_recently(ui.ctx(), copy_id);
+        let action_band = egui::Rect::from_min_max(
+            egui::pos2(
+                response.rect.left().min(ui.cursor().left()),
+                response.rect.top(),
+            ),
+            egui::pos2(
+                response.rect.right().max(ui.cursor().left() + col_w),
+                ui.cursor().top() + 28.0,
+            ),
+        );
+        let vis = ui.ctx().animate_bool_with_time(
+            Id::new(("user_actions_vis", msg_idx)),
+            copied || ui.rect_contains_pointer(action_band),
+            0.12,
+        );
+        let action_alpha = egui::lerp(0.22..=1.0, vis);
+        let action_glyph = if busy {
+            c_text_faint().gamma_multiply(0.5 * action_alpha)
+        } else {
+            c_text_faint().gamma_multiply(action_alpha)
+        };
         ui.add_space(3.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.set_max_width(col_w);
@@ -439,11 +462,7 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
                             stroke: egui::Color32::TRANSPARENT,
                             hover_stroke: egui::Color32::TRANSPARENT,
                             rounding: CornerRadius::same(RADIUS_ROW),
-                            glyph: if busy {
-                                c_text_faint().gamma_multiply(0.5)
-                            } else {
-                                c_text_faint()
-                            },
+                            glyph: action_glyph,
                         },
                     )
                 })
@@ -467,11 +486,7 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
                             stroke: egui::Color32::TRANSPARENT,
                             hover_stroke: egui::Color32::TRANSPARENT,
                             rounding: CornerRadius::same(RADIUS_ROW),
-                            glyph: if busy {
-                                c_text_faint().gamma_multiply(0.5)
-                            } else {
-                                c_text_faint()
-                            },
+                            glyph: action_glyph,
                         },
                     )
                 })
@@ -482,8 +497,6 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
                 request_user_message_action(ui.ctx(), UserMessageAction::Fork(msg_idx));
             }
             if !plain_text.is_empty() {
-                let copy_id = Id::new(("user_footer_copy", msg_idx));
-                let copied = crate::ui::chrome::copied_recently(ui.ctx(), copy_id);
                 let icon = if copied { ICON_CHECK } else { ICON_COPY };
                 let copy_resp = crate::ui::chrome::icon_button_core(
                     ui,
@@ -497,7 +510,11 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
                         stroke: egui::Color32::TRANSPARENT,
                         hover_stroke: egui::Color32::TRANSPARENT,
                         rounding: CornerRadius::same(RADIUS_ROW),
-                        glyph: if copied { c_success() } else { c_text_faint() },
+                        glyph: if copied {
+                            c_success()
+                        } else {
+                            c_text_faint().gamma_multiply(action_alpha)
+                        },
                     },
                 )
                 .on_hover_text(if copied { "Copied" } else { "Copy message" });
@@ -697,10 +714,12 @@ fn render_handoff_note(
 
 /// The Router's pick for this turn: "Router → Claude Code · opus · high" with the reason
 /// underneath; hovering lists the runner-up and skipped candidates.
+/// The Router's pick for a turn: one quiet line ("Router → Claude Code · sonnet · Balanced"),
+/// with why it picked it and the runners-up on hover. A failover stays visible.
 fn render_route_note(ui: &mut Ui, route: &crate::model::RouteNote) {
-    let mut title = format!("Router → {} · {}", route.provider.label(), route.model);
+    let mut title = format!("Router \u{2192} {} \u{00b7} {}", route.provider.label(), route.model);
     if !route.effort.is_empty() {
-        title.push_str(&format!(" · {} effort", route.effort));
+        title.push_str(&format!(" \u{00b7} {} effort", route.effort));
     }
     let response = ui
         .horizontal(|ui| {
@@ -710,7 +729,10 @@ fn render_route_note(ui: &mut Ui, route: &crate::model::RouteNote) {
                 FS_TINY,
                 c_accent(),
             ));
-            ui.label(RichText::new(title).size(FS_SMALL).color(c_text_muted()));
+            ui.add(
+                Label::new(RichText::new(title).size(FS_SMALL).color(c_text_muted()))
+                    .truncate(),
+            );
             if !route.strategy.is_empty() {
                 ui.label(
                     RichText::new(format!("({})", route.strategy))
@@ -718,8 +740,28 @@ fn render_route_note(ui: &mut Ui, route: &crate::model::RouteNote) {
                         .color(c_text_faint()),
                 );
             }
+            if !route.reason.is_empty() || !route.alternatives.is_empty() {
+                ui.label(crate::ui::chrome::icon_glyph_rich(
+                    ICON_INFO,
+                    FS_TINY,
+                    c_text_faint(),
+                ));
+            }
         })
         .response;
+    let mut hover = route.reason.clone();
+    if !route.alternatives.is_empty() {
+        if !hover.is_empty() {
+            hover.push_str("\n\n");
+        }
+        hover.push_str("Other candidates:\n");
+        hover.push_str(&route.alternatives.join("\n"));
+    }
+    if !hover.is_empty() {
+        response
+            .interact(egui::Sense::hover())
+            .on_hover_text(hover);
+    }
     if let Some(from) = &route.failover_from {
         ui.add(
             Label::new(
@@ -729,20 +771,6 @@ fn render_route_note(ui: &mut Ui, route: &crate::model::RouteNote) {
             )
             .wrap(),
         );
-    }
-    let reason = ui.add(
-        Label::new(
-            RichText::new(&route.reason)
-                .size(FS_TINY)
-                .color(c_text_faint()),
-        )
-        .wrap(),
-    );
-    if !route.alternatives.is_empty() {
-        let details = route.alternatives.join("\n");
-        response
-            .union(reason)
-            .on_hover_text(format!("Other candidates:\n{details}"));
     }
     ui.add_space(4.0);
 }
@@ -1000,6 +1028,7 @@ pub fn render_assistant_blocks(
     started_at: Option<std::time::Instant>,
     worked_duration: Option<std::time::Duration>,
 ) {
+    let block_top = ui.cursor().top();
     if assistant_is_effectively_empty(blocks, streaming) {
         if streaming {
             ui.horizontal(|ui| {
@@ -1080,7 +1109,8 @@ pub fn render_assistant_blocks(
     }
 
     // Quiet action row under a completed assistant answer (above the changed-files summary):
-    // Copy response and Fork chat from here.
+    // Copy response and Fork chat from here. Dimmed at rest so long chats stay calm; full
+    // contrast when hovering anywhere over the message or its actions.
     if !streaming {
         let answer_text: String = blocks[worked_end..]
             .iter()
@@ -1091,12 +1121,22 @@ pub fn render_assistant_blocks(
             .collect::<Vec<_>>()
             .join("\n\n");
         let busy = turn_busy(ui.ctx());
+        let copy_id = Id::new(("assistant_footer_copy", msg_idx));
+        let copied = crate::ui::chrome::copied_recently(ui.ctx(), copy_id);
+        let action_band = egui::Rect::from_min_max(
+            egui::pos2(ui.max_rect().left(), block_top),
+            egui::pos2(ui.max_rect().right(), ui.cursor().top() + 30.0),
+        );
+        let vis = ui.ctx().animate_bool_with_time(
+            Id::new(("assistant_actions_vis", msg_idx)),
+            copied || ui.rect_contains_pointer(action_band),
+            0.12,
+        );
+        let action_alpha = egui::lerp(0.22..=1.0, vis);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if !answer_text.is_empty() {
-                let copy_id = Id::new(("assistant_footer_copy", msg_idx));
-                let copied = crate::ui::chrome::copied_recently(ui.ctx(), copy_id);
                 let icon = if copied { ICON_CHECK } else { ICON_COPY };
                 let resp = crate::ui::chrome::icon_button_core(
                     ui,
@@ -1110,7 +1150,11 @@ pub fn render_assistant_blocks(
                         stroke: egui::Color32::TRANSPARENT,
                         hover_stroke: egui::Color32::TRANSPARENT,
                         rounding: CornerRadius::same(RADIUS_ROW),
-                        glyph: if copied { c_success() } else { c_text_faint() },
+                        glyph: if copied {
+                            c_success()
+                        } else {
+                            c_text_faint().gamma_multiply(action_alpha)
+                        },
                     },
                 )
                 .on_hover_text(if copied { "Copied" } else { "Copy response" });
@@ -1135,9 +1179,9 @@ pub fn render_assistant_blocks(
                             hover_stroke: egui::Color32::TRANSPARENT,
                             rounding: CornerRadius::same(RADIUS_ROW),
                             glyph: if busy {
-                                c_text_faint().gamma_multiply(0.5)
+                                c_text_faint().gamma_multiply(0.5 * action_alpha)
                             } else {
-                                c_text_faint()
+                                c_text_faint().gamma_multiply(action_alpha)
                             },
                         },
                     )

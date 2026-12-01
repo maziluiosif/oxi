@@ -746,6 +746,29 @@ pub fn mini_button_icon_enabled(ui: &mut Ui, icon: &str, label: &str, enabled: b
     )
 }
 
+/// [`mini_button_icon_enabled`] for the one action in a row the user most likely wants: accent
+/// ink on the selected-pill wash, so it stands out without a full primary button.
+pub fn mini_button_icon_accent(ui: &mut Ui, icon: &str, label: &str) -> Response {
+    icon_text_button_core(
+        ui,
+        icon,
+        label,
+        FS_TINY,
+        egui::vec2(0.0, COMPACT_HEIGHT),
+        &IconButtonLook {
+            fill: crate::theme::c_pill_selected_bg(),
+            hover_fill: crate::theme::c_pill_selected_bg(),
+            stroke: crate::theme::c_pill_selected_border(),
+            hover_stroke: c_accent(),
+            rounding: CornerRadius::same(RADIUS_BUTTON),
+            glyph: c_accent(),
+        },
+        c_accent(),
+        c_accent(),
+        true,
+    )
+}
+
 /// Destructive variant of [`mini_button_icon_enabled`] (e.g. Revert in the Changed files bar).
 pub fn mini_button_icon_danger(ui: &mut Ui, icon: &str, label: &str, enabled: bool) -> Response {
     let danger = crate::theme::c_danger();
