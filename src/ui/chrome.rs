@@ -22,6 +22,8 @@ pub fn keyboard_focus_ring(ui: &Ui, response: &Response, radius: CornerRadius) {
 
 mod copy_modal;
 pub use copy_modal::*;
+mod primitives;
+pub use primitives::*;
 mod settings_kit;
 pub use settings_kit::*;
 
