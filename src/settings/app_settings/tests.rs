@@ -747,3 +747,24 @@ fn normalize_migrates_oxi_tool_confirmation_from_file_edit_and_legacy_approval()
     assert!(!s.oxi_tool_asks("learn_rules"));
     assert!(s.oxi_tool_asks("spawn_workers"));
 }
+
+#[test]
+fn disabled_providers_hide_configured_provider_without_losing_credentials() {
+    let mut s = AppSettings::default();
+    s.provider_mut(LlmProviderKind::OpenAi).api_key = "sk-test".into();
+    let oauth = crate::oauth::OAuthStore::default();
+    assert!(s.is_provider_enabled(LlmProviderKind::OpenAi));
+    assert!(s.provider_is_configured(LlmProviderKind::OpenAi, &oauth));
+
+    s.set_provider_enabled(LlmProviderKind::OpenAi, false);
+    assert!(!s.is_provider_enabled(LlmProviderKind::OpenAi));
+    assert!(!s.provider_is_configured(LlmProviderKind::OpenAi, &oauth));
+    assert_eq!(s.provider(LlmProviderKind::OpenAi).api_key, "sk-test");
+
+    // Idempotent disable and re-enable.
+    s.set_provider_enabled(LlmProviderKind::OpenAi, false);
+    assert_eq!(s.disabled_providers.len(), 1);
+    s.set_provider_enabled(LlmProviderKind::OpenAi, true);
+    assert!(s.is_provider_enabled(LlmProviderKind::OpenAi));
+    assert!(s.provider_is_configured(LlmProviderKind::OpenAi, &oauth));
+}

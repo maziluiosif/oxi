@@ -52,6 +52,10 @@ pub struct AppSettings {
     /// entry, so lookups through [`AppSettings::provider`] are infallible.
     #[serde(default)]
     pub providers: BTreeMap<LlmProviderKind, ProviderConfig>,
+    /// Providers explicitly toggled off in Settings → Models. Hidden from composer/router
+    /// pickers while preserving their configuration and detection state.
+    #[serde(default)]
+    pub disabled_providers: Vec<LlmProviderKind>,
     /// Single editable system prompt template.
     pub system_prompt: String,
     /// Include root-level `AGENTS.md` project instructions in the agent system prompt when present.
@@ -380,6 +384,7 @@ impl Default for AppSettings {
             active_provider: LlmProviderKind::OpenAi,
             acp_workspace_preferences: BTreeMap::new(),
             providers,
+            disabled_providers: Vec::new(),
             system_prompt: crate::agent::prompt::DEFAULT_AGENT_SYSTEM_PROMPT.to_string(),
             include_agents_md: default_include_agents_md(),
             include_oxi_rules: default_include_oxi_rules(),

@@ -84,6 +84,7 @@ impl eframe::App for OxiApp {
         self.drain_ssh_test(ctx);
         self.pin_observed_host_keys();
         self.drain_oauth(ctx);
+        self.drain_cli_agents(ctx);
         self.ensure_update_checked(ctx, false);
         self.drain_update_check(ctx);
         self.drain_update_install();
@@ -672,6 +673,11 @@ impl OxiApp {
             } else if !self.conv.settings_page.search.is_empty() {
                 // First Escape clears a settings search; the next one leaves.
                 self.conv.settings_page.search.clear();
+            } else if self.conv.settings_page.tab == super::state::SettingsTab::Providers
+                && self.conv.settings_page.provider_detail_open
+            {
+                // First Escape returns from a provider detail page to the Providers list.
+                self.conv.settings_page.provider_detail_open = false;
             } else if self.settings_dirty() {
                 self.request_settings_exit(super::state::SettingsExitAction::BackToChat);
             } else {

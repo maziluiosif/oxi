@@ -108,6 +108,7 @@ impl OxiApp {
             SettingsTab::Providers => {
                 cur.active_provider != orig.active_provider
                     || cur.providers != orig.providers
+                    || cur.disabled_providers != orig.disabled_providers
                     || cur.local_hf != orig.local_hf
                     || cur.router != orig.router
                     || cur.orchestrator != orig.orchestrator
@@ -220,6 +221,7 @@ impl OxiApp {
     pub(crate) fn close_settings_page(&mut self) {
         self.conv.settings_page.original = None;
         self.conv.settings_page.exit_prompt = None;
+        self.conv.settings_page.provider_detail_open = false;
         self.conv.settings_page.open = false;
         self.focus_active_view_next_frame();
     }
@@ -349,10 +351,19 @@ impl OxiApp {
                         } else {
                             full_h
                         };
-                        // One scroll position per tab: switching from a long page scrolled
-                        // down used to open the next one halfway down.
+                        // One scroll position per tab (and per provider detail view so drilling
+                        // into a provider always opens at the top while returning to the list
+                        // restores where you were).
+                        let provider_scroll_key = (self.conv.settings_page.tab
+                            == SettingsTab::Providers
+                            && self.conv.settings_page.provider_detail_open)
+                            .then_some(self.conv.settings_page.provider_tab);
                         ScrollArea::vertical()
-                            .id_salt(("settings_page_scroll", self.conv.settings_page.tab))
+                            .id_salt((
+                                "settings_page_scroll",
+                                self.conv.settings_page.tab,
+                                provider_scroll_key,
+                            ))
                             .max_height(scroll_h)
                             .auto_shrink([false, false])
                             .scroll_bar_visibility(
@@ -623,6 +634,9 @@ impl OxiApp {
                 let dirty = self.settings_tab_dirty(*tab);
                 let response = settings_nav_row(ui, icon, label, selected, dirty);
                 if response.clicked() {
+                    if *tab == SettingsTab::Providers {
+                        self.conv.settings_page.provider_detail_open = false;
+                    }
                     self.conv.settings_page.tab = *tab;
                 }
                 ui.add_space(1.0);
@@ -657,6 +671,7 @@ impl OxiApp {
                 });
                 self.conv.settings_page.tab = SettingsTab::Providers;
                 self.conv.settings_page.provider_tab = kind;
+                self.conv.settings_page.provider_detail_open = true;
                 if let Some(card) = card {
                     crate::ui::chrome::request_settings_reveal(ctx, card);
                 }

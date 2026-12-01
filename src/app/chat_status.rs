@@ -103,6 +103,7 @@ impl OxiApp {
             self.open_settings_page();
             self.conv.settings_page.tab = super::state::SettingsTab::Providers;
             self.conv.settings_page.provider_tab = LlmProviderKind::Router;
+            self.conv.settings_page.provider_detail_open = true;
             return;
         }
         let settings = self.conv.settings.clone();

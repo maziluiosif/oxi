@@ -58,8 +58,47 @@ impl AppSettings {
             .collect()
     }
 
-    /// Whether one provider is usable as configured; see [`Self::configured_provider_kinds`].
+    /// Whether a provider is enabled in Settings → Models (toggling off hides it from pickers
+    /// without erasing credentials or CLI detection).
+    pub fn is_provider_enabled(&self, kind: LlmProviderKind) -> bool {
+        !self.disabled_providers.contains(&kind)
+    }
+
+    pub fn set_provider_enabled(&mut self, kind: LlmProviderKind, enabled: bool) {
+        if enabled {
+            self.disabled_providers.retain(|k| *k != kind);
+        } else if !self.disabled_providers.contains(&kind) {
+            self.disabled_providers.push(kind);
+        }
+    }
+
+    /// Providers that have credentials, an installed CLI, or an explicit local/remote config,
+    /// regardless of whether the user toggled them off in Settings.
+    pub fn available_provider_kinds(
+        &self,
+        oauth: &crate::oauth::OAuthStore,
+    ) -> Vec<LlmProviderKind> {
+        LlmProviderKind::ALL
+            .into_iter()
+            .filter(|&kind| self.provider_is_available(kind, oauth))
+            .collect()
+    }
+
+    /// Whether one provider is usable as configured (available and not toggled off); see
+    /// [`Self::configured_provider_kinds`].
     pub fn provider_is_configured(
+        &self,
+        kind: LlmProviderKind,
+        oauth: &crate::oauth::OAuthStore,
+    ) -> bool {
+        if !kind.is_pseudo() && !self.is_provider_enabled(kind) {
+            return false;
+        }
+        self.provider_is_available(kind, oauth)
+    }
+
+    /// Whether one provider is detected or has credentials/config, ignoring `disabled_providers`.
+    pub fn provider_is_available(
         &self,
         kind: LlmProviderKind,
         oauth: &crate::oauth::OAuthStore,

@@ -264,7 +264,7 @@ impl OxiApp {
                 },
                 settings: settings.clone(),
                 settings_page: state::SettingsPageState {
-                    provider_tab: crate::settings::LlmProviderKind::OpenAi,
+                    provider_tab: settings.active_provider,
                     ..Default::default()
                 },
                 diff_view: state::DiffViewState::default(),

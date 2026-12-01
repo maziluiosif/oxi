@@ -357,6 +357,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             let app = rec.app();
             app.conv.settings_page.tab = SettingsTab::Providers;
             app.conv.settings_page.provider_tab = provider;
+            app.conv.settings_page.provider_detail_open = true;
             rec.harness.run_steps(3);
             rec.still(&format!("settings-provider-{provider:?}").to_lowercase());
             if provider == LlmProviderKind::Router {
@@ -388,6 +389,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         let app = rec.app();
         app.open_settings_page();
         app.conv.settings_page.provider_tab = LlmProviderKind::LocalHf;
+        app.conv.settings_page.provider_detail_open = true;
     }
     rec.hold(2.6);
     rec.still("local-models");
@@ -1520,6 +1522,7 @@ fn tour(rec: &mut Recorder<'_>) {
         let app = rec.app();
         app.open_settings_page();
         app.conv.settings_page.provider_tab = LlmProviderKind::LocalHf;
+        app.conv.settings_page.provider_detail_open = true;
     }
     rec.harness.run_steps(6);
     rec.card(Some(stage::Card::Intro), true);
@@ -1565,6 +1568,7 @@ fn tour(rec: &mut Recorder<'_>) {
         let app = rec.app();
         app.conv.settings_page.tab = super::state::SettingsTab::Providers;
         app.conv.settings_page.provider_tab = LlmProviderKind::ClaudeCodeAcp;
+        app.conv.settings_page.provider_detail_open = true;
     }
     rec.chapter(
         1,
@@ -1575,6 +1579,7 @@ fn tour(rec: &mut Recorder<'_>) {
     rec.still("providers-acp");
     rec.crossfade(0.4);
     rec.app().conv.settings_page.provider_tab = LlmProviderKind::Router;
+    rec.app().conv.settings_page.provider_detail_open = true;
     rec.chapter(
         1,
         "Let the Router pick for every task",
@@ -5103,6 +5108,7 @@ fn review_orchestrator(rec: &mut Recorder<'_>) {
         app.conv.settings_page.open = true;
         app.conv.settings_page.tab = super::state::SettingsTab::Providers;
         app.conv.settings_page.provider_tab = LlmProviderKind::Orchestrator;
+        app.conv.settings_page.provider_detail_open = true;
     }
     rec.harness.run_steps(4);
     rec.still("orchestrator-settings-default");

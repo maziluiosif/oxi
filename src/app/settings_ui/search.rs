@@ -589,9 +589,11 @@ fn rank(label: &str, terms: &[String]) -> u8 {
 /// Words a provider goes by that its label doesn't spell out.
 fn kind_keywords(kind: LlmProviderKind) -> &'static str {
     match kind {
-        LlmProviderKind::ClaudeCodeAcp => "anthropic acp agent subscription",
-        LlmProviderKind::CodexAcp | LlmProviderKind::GptCodex => "openai chatgpt gpt",
-        LlmProviderKind::AntigravityAcp => "google gemini agy acp agent subscription",
+        LlmProviderKind::ClaudeCodeAcp => "anthropic acp agent subscription cli login sign in update",
+        LlmProviderKind::CodexAcp | LlmProviderKind::GptCodex => {
+            "openai chatgpt gpt cli login sign in update"
+        }
+        LlmProviderKind::AntigravityAcp => "google gemini agy acp agent subscription cli update",
         LlmProviderKind::Router => "auto routing quota",
         LlmProviderKind::Orchestrator => "lead team workers parallel agents worktree delegate",
         _ => "",

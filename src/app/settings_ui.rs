@@ -18,6 +18,7 @@ mod local_hf_runtime;
 mod orchestrator_panel;
 mod prompts_panel;
 mod provider_catalog;
+pub(crate) mod provider_cli;
 mod provider_models;
 mod provider_oauth;
 mod provider_panel;

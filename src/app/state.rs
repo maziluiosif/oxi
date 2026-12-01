@@ -828,6 +828,9 @@ pub struct SettingsPageState {
     /// Focus the search field next frame (Cmd/Ctrl+F on the Settings page).
     pub focus_search: bool,
     pub provider_tab: LlmProviderKind,
+    /// When true, Settings → Providers shows the detail page for `provider_tab` instead of the
+    /// grouped Waku-style provider list.
+    pub provider_detail_open: bool,
     pub oauth_busy: bool,
     pub oauth_last_message: Option<String>,
     /// Draft (in-memory only) SSH passwords for Remote SSH compute targets, keyed by
@@ -841,6 +844,8 @@ pub struct SettingsPageState {
     pub ssh_test_rx: Option<std::sync::mpsc::Receiver<SshTestMsg>>,
     /// Settings → Server: the oxi server on this machine and phone pairing.
     pub server: super::settings_ui::server_panel::ServerPanel,
+    /// Settings → Models: background probe, update, and login state for coding-agent CLIs.
+    pub cli_agents: super::settings_ui::provider_cli::CliAgentsState,
 }
 
 /// The diff view that replaces the chat while a file/commit diff is open.

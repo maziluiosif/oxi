@@ -136,6 +136,7 @@ impl OxiApp {
         self.open_settings_page();
         self.conv.settings_page.tab = super::state::SettingsTab::Providers;
         self.conv.settings_page.provider_tab = provider;
+        self.conv.settings_page.provider_detail_open = true;
     }
 
     /// The parent's approval prompt under an open sub-chat transcript: a subagent's requests
@@ -393,6 +394,7 @@ impl OxiApp {
                             self.open_settings_page();
                             self.conv.settings_page.tab = super::state::SettingsTab::Providers;
                             self.conv.settings_page.provider_tab = provider;
+                            self.conv.settings_page.provider_detail_open = true;
                         }
                     });
                 ui.add_space(if compact { 12.0 } else { 18.0 });

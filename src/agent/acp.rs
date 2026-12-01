@@ -71,6 +71,8 @@ mod antigravity;
 mod backend;
 #[path = "acp/claude_native.rs"]
 mod claude_native;
+#[path = "acp/cli_manage.rs"]
+pub mod cli_manage;
 #[path = "acp/codex_native.rs"]
 mod codex_native;
 #[path = "acp/install.rs"]
@@ -236,6 +238,37 @@ impl Agents {
             .entry(session_key.to_owned())
             .or_default()
             .clone()
+    }
+
+    /// Stop idle subprocesses whose backend matches `kind` (called after a CLI update or
+    /// sign-in/sign-out so the next turn launches the fresh binary/credentials). Busy agents
+    /// keep running uninterrupted.
+    async fn stop_idle_for_provider(&self, kind: crate::settings::LlmProviderKind) {
+        let keys: Vec<String> = self
+            .conns
+            .lock()
+            .await
+            .iter()
+            .filter_map(|(key, conn)| {
+                if conn.busy() || conn.activity().background() {
+                    return None;
+                }
+                let matches_kind = matches!(
+                    (kind, conn),
+                    (
+                        crate::settings::LlmProviderKind::ClaudeCodeAcp,
+                        ManagedConn::Claude(_)
+                    ) | (
+                        crate::settings::LlmProviderKind::CodexAcp,
+                        ManagedConn::Codex(_)
+                    ) | (_, ManagedConn::Acp(_))
+                );
+                matches_kind.then(|| key.clone())
+            })
+            .collect();
+        for key in keys {
+            self.stop(&key).await;
+        }
     }
 
     /// Stop the session's agent. Its session stays resumable and its options stay shown.
@@ -470,6 +503,9 @@ enum AcpCommand {
     Stop {
         session_key: String,
     },
+    RecycleIdleForProvider {
+        kind: crate::settings::LlmProviderKind,
+    },
 }
 
 /// Show a turn the agent started on its own (see [`autonomous`]) the way a prompted one is
@@ -674,6 +710,9 @@ impl AcpManager {
                         AcpCommand::Stop { session_key } => {
                             agents.stop(&session_key).await;
                         }
+                        AcpCommand::RecycleIdleForProvider { kind } => {
+                            agents.stop_idle_for_provider(kind).await;
+                        }
                     }
                 }
             });
@@ -774,6 +813,13 @@ impl AcpManager {
         let _ = self.tx.send(AcpCommand::Stop {
             session_key: session_key.to_string(),
         });
+    }
+
+    /// Stop idle subprocesses for `kind` so the next prompt uses an updated binary or new login.
+    pub fn recycle_idle_for_provider(&self, kind: crate::settings::LlmProviderKind) {
+        let _ = self
+            .tx
+            .send(AcpCommand::RecycleIdleForProvider { kind });
     }
 }
 
