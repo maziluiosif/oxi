@@ -1,9 +1,7 @@
 //! Reusable chrome primitives shared across panels: draggable splitters, compact on-demand
 //! toolbar search fields, and inline rename inputs.
 
-use eframe::egui::{
-    self, Align, FontId, Frame, Layout, Margin, Rect, Sense, Stroke, TextEdit, Ui,
-};
+use eframe::egui::{self, Align, FontId, Frame, Layout, Margin, Rect, Sense, Stroke, TextEdit, Ui};
 
 use crate::theme::*;
 
@@ -68,8 +66,11 @@ pub fn vertical_splitter(
     } else {
         c_border_subtle()
     };
-    ui.painter()
-        .vline(sep_rect.center().x, sep_rect.y_range(), Stroke::new(1.0, sep_col));
+    ui.painter().vline(
+        sep_rect.center().x,
+        sep_rect.y_range(),
+        Stroke::new(1.0, sep_col),
+    );
     ui.advance_cursor_after_rect(sep_rect);
     changed
 }

@@ -7,6 +7,32 @@ use crate::theme::*;
 
 use super::OxiApp;
 
+/// Chat share of the Chat+Editor split when it has never been dragged (or after a double-click
+/// on the splitter).
+const CHAT_EDITOR_DEFAULT_RATIO: f32 = 0.46;
+
+/// Popup id of the chat header's project quick-switcher.
+fn workspace_switcher_id() -> egui::Id {
+    egui::Id::new("chat_header_workspace_switcher")
+}
+
+/// One row of the header's project quick-switcher.
+struct SwitcherRow {
+    wi: usize,
+    label: String,
+    branch: Option<String>,
+    color: Color32,
+    /// A linked work tree, drawn indented under its project.
+    worktree: bool,
+    active: bool,
+}
+
+/// What the user picked in the quick-switcher this frame.
+enum SwitcherPick {
+    Workspace { wi: usize, project: bool },
+    RevealExplorer,
+}
+
 impl OxiApp {
     /// Central region manual split: sidebar | chat.
     pub(super) fn render_main_area(&mut self, ui: &mut Ui) {
@@ -93,7 +119,7 @@ impl OxiApp {
                     let ratio = if self.conv.editor.split_ratio > 0.0 {
                         self.conv.editor.split_ratio.clamp(0.28, 0.72)
                     } else {
-                        0.46
+                        CHAT_EDITOR_DEFAULT_RATIO
                     };
                     let sep_w = SIDEBAR_RESIZE_SEP_W;
                     let left_w = ((chat_w - sep_w) * ratio).clamp(260.0, chat_w - sep_w - 280.0);
@@ -129,36 +155,26 @@ impl OxiApp {
                         drop(left_ui);
                         ui.advance_cursor_after_rect(left_rect);
 
-                        // Draggable splitter between Chat and Editor.
-                        let boundary_x = ui.cursor().min.x;
-                        let sep_rect = egui::Rect::from_min_size(
-                            egui::pos2(boundary_x, left_rect.top()),
-                            egui::vec2(sep_w, full_h),
-                        );
-                        let sep =
-                            ui.interact(sep_rect, ui.id().with("chat_editor_sep"), Sense::drag());
-                        if sep.hovered() || sep.dragged() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                        // Draggable splitter between Chat and Editor; double-click restores
+                        // the default split.
+                        let mut split_ratio = ratio;
+                        if crate::ui::chrome::vertical_splitter(
+                            ui,
+                            ui.id().with("chat_editor_sep"),
+                            left_rect.left(),
+                            chat_w,
+                            left_rect.top(),
+                            full_h,
+                            sep_w,
+                            260.0,
+                            280.0,
+                            0.28,
+                            0.72,
+                            CHAT_EDITOR_DEFAULT_RATIO,
+                            &mut split_ratio,
+                        ) {
+                            self.conv.editor.split_ratio = split_ratio;
                         }
-                        if sep.dragged()
-                            && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
-                        {
-                            let new_left =
-                                (pos.x - left_rect.left()).clamp(260.0, chat_w - sep_w - 280.0);
-                            self.conv.editor.split_ratio =
-                                (new_left / (chat_w - sep_w)).clamp(0.28, 0.72);
-                        }
-                        let sep_col = if sep.hovered() || sep.dragged() {
-                            c_accent()
-                        } else {
-                            c_border_subtle()
-                        };
-                        ui.painter().vline(
-                            sep_rect.center().x,
-                            sep_rect.y_range(),
-                            Stroke::new(1.0, sep_col),
-                        );
-                        ui.advance_cursor_after_rect(sep_rect);
 
                         let right_rect =
                             egui::Rect::from_min_size(ui.cursor().min, egui::vec2(right_w, full_h));
@@ -279,8 +295,15 @@ impl OxiApp {
             .data(|d| d.get_temp::<(super::state::SessionKey, String)>(rename_id))
             .filter(|(k, _)| *k == active_key);
 
+        let show_project_dot = !self.conv.no_workspace;
+        let ws_color =
+            self.sidebar_project_color(self.sidebar_top_project(self.conv.active_workspace));
+        let ws_branch = (!self.conv.no_workspace)
+            .then(|| self.workspace_branch_tag(self.conv.active_workspace))
+            .flatten();
+        let mut switcher_pick: Option<SwitcherPick> = None;
+
         let mut toggle_find = false;
-        let mut toggle_explorer = false;
         let mut open_palette = false;
         let mut toggle_split = false;
         let mut reopen_editor = false;
@@ -344,20 +367,59 @@ impl OxiApp {
                 ui.add_space(6.0);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    let ws_resp = ui
-                        .add(
-                            egui::Label::new(
-                                egui::RichText::new(&ws_name)
-                                    .size(FS_SMALL)
-                                    .color(c_text_muted()),
-                            )
-                            .sense(Sense::click())
-                            .selectable(false),
+                    // Project breadcrumb: color dot, name and branch tag. A click opens the
+                    // project quick-switcher (with "Reveal in Explorer" at its bottom).
+                    // Reserved so the hover fill paints under the breadcrumb, not over it.
+                    let crumb_bg = ui.painter().add(egui::Shape::Noop);
+                    let dot = show_project_dot.then(|| {
+                        let (dot_rect, dot_resp) =
+                            ui.allocate_exact_size(egui::vec2(8.0, 14.0), Sense::click());
+                        ui.painter().circle_filled(dot_rect.center(), 3.5, ws_color);
+                        dot_resp
+                    });
+                    let name_resp = ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&ws_name)
+                                .size(FS_SMALL)
+                                .color(c_text_muted()),
                         )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Open workspace explorer (Cmd/Ctrl+E)");
-                    if ws_resp.clicked() {
-                        toggle_explorer = true;
+                        .sense(Sense::click())
+                        .selectable(false),
+                    );
+                    let tag = ws_branch
+                        .as_deref()
+                        .map(|branch| branch_tag(ui, branch, false));
+                    let mut crumb = name_resp;
+                    if let Some(dot) = dot {
+                        crumb = crumb.union(dot);
+                    }
+                    if let Some(tag) = tag {
+                        crumb = crumb.union(tag);
+                    }
+                    let switcher_open = egui::Popup::is_id_open(ui.ctx(), workspace_switcher_id());
+                    if crumb.hovered() || switcher_open {
+                        ui.painter().set(
+                            crumb_bg,
+                            egui::Shape::rect_filled(
+                                crumb.rect.expand2(egui::vec2(4.0, 1.0)),
+                                egui::CornerRadius::same(RADIUS_CHIP),
+                                c_row_hover(),
+                            ),
+                        );
+                    }
+                    let crumb = if switcher_open {
+                        crumb
+                    } else {
+                        crumb.on_hover_text(match &ws_branch {
+                            Some(branch) => {
+                                format!("{ws_root}\nBranch: {branch}\nClick to switch project")
+                            }
+                            None => format!("{ws_root}\nClick to switch project"),
+                        })
+                    };
+                    let crumb = crumb.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if let Some(pick) = self.show_workspace_switcher(&crumb) {
+                        switcher_pick = Some(pick);
                     }
                     ui.label(
                         egui::RichText::new("/")
@@ -433,8 +495,16 @@ impl OxiApp {
                 self.open_chat_find();
             }
         }
-        if toggle_explorer {
-            self.request_settings_exit(super::state::SettingsExitAction::ToggleExplorer);
+        match switcher_pick {
+            Some(SwitcherPick::RevealExplorer) => {
+                let explorer_on = self.conv.sidebar.open
+                    && self.conv.sidebar.mode == super::state::SidebarMode::Explorer;
+                if !explorer_on {
+                    self.request_settings_exit(super::state::SettingsExitAction::ToggleExplorer);
+                }
+            }
+            Some(SwitcherPick::Workspace { wi, project }) => self.switch_from_header(wi, project),
+            None => {}
         }
         if open_palette {
             self.open_file_picker_with(">");
@@ -641,5 +711,340 @@ fn header_palette_button(ui: &mut Ui) -> egui::Response {
     };
     crate::ui::chrome::paint_icon_glyph(ui.painter(), rect.center(), glyph, FS_SMALL, color);
     crate::ui::chrome::keyboard_focus_ring(ui, &resp, radius);
+    resp
+}
+
+impl OxiApp {
+    /// Branch shown next to workspace `wi`'s name: a work tree's own branch, the git panel's
+    /// branch for the open workspace, else the sidebar's background branch cache.
+    pub(super) fn workspace_branch_tag(&self, wi: usize) -> Option<String> {
+        let ws = self.conv.workspaces.get(wi)?;
+        if let Some(info) = &ws.worktree {
+            return (!info.branch.is_empty()).then(|| info.branch.clone());
+        }
+        if wi == self.conv.active_workspace
+            && self.conv.git.repo
+            && !self.conv.git.branch.is_empty()
+        {
+            return Some(self.conv.git.branch.clone());
+        }
+        self.conv
+            .sidebar
+            .branches
+            .values
+            .get(&ws.root_path)
+            .cloned()
+            .flatten()
+            .filter(|branch| !branch.is_empty())
+    }
+
+    /// Projects in sidebar order, each followed by its linked work trees (the same ones the
+    /// sidebar lists under it).
+    fn workspace_switcher_rows(&self) -> Vec<SwitcherRow> {
+        let order = self.sidebar_order();
+        let active = self.conv.active_workspace;
+        let mut rows = Vec::new();
+        for wi in self.sidebar_projects() {
+            let color = self.sidebar_project_color(wi);
+            let worktrees = self.sidebar_worktrees(&order, wi);
+            rows.push(SwitcherRow {
+                wi,
+                label: self.sidebar_project_label(wi),
+                branch: self.workspace_branch_tag(wi),
+                color,
+                worktree: false,
+                active: wi == active,
+            });
+            for child in worktrees {
+                let ws = &self.conv.workspaces[child];
+                let label = ws.worktree.as_ref().map_or_else(
+                    || workspace_short_label(&ws.root_path),
+                    crate::app::worktrees::worktree_label,
+                );
+                let branch = self
+                    .workspace_branch_tag(child)
+                    .filter(|branch| *branch != label);
+                rows.push(SwitcherRow {
+                    wi: child,
+                    label,
+                    branch,
+                    color,
+                    worktree: true,
+                    active: child == active,
+                });
+            }
+        }
+        rows
+    }
+
+    /// The header's project quick-switcher, anchored under `crumb` and toggled by its clicks.
+    fn show_workspace_switcher(&self, crumb: &egui::Response) -> Option<SwitcherPick> {
+        let popup_id = workspace_switcher_id();
+        let mut pick = None;
+        egui::Popup::from_toggle_button_response(crumb)
+            .id(popup_id)
+            .align(egui::RectAlign::BOTTOM_START)
+            .align_alternatives(&[egui::RectAlign::BOTTOM_END, egui::RectAlign::TOP_START])
+            .gap(6.0)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .frame(
+                Frame::new()
+                    .fill(c_bg_elevated())
+                    .stroke(Stroke::new(1.0, c_border()))
+                    .corner_radius(egui::CornerRadius::same(RADIUS_CARD))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 4],
+                        blur: 14,
+                        spread: 0,
+                        color: Color32::from_black_alpha(48),
+                    })
+                    .inner_margin(Margin::same(4)),
+            )
+            .show(|ui| {
+                ui.set_min_width(240.0);
+                ui.set_max_width(360.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let rows = self.workspace_switcher_rows();
+                let max_h = (ui.ctx().content_rect().height() * 0.6).max(160.0);
+                egui::ScrollArea::vertical()
+                    .max_height(max_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        if rows.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new("No projects open")
+                                    .size(FS_SMALL)
+                                    .color(c_text_faint()),
+                            );
+                            ui.add_space(4.0);
+                        }
+                        for row in &rows {
+                            if switcher_row(ui, row).clicked() {
+                                pick = Some(SwitcherPick::Workspace {
+                                    wi: row.wi,
+                                    project: !row.worktree,
+                                });
+                            }
+                        }
+                    });
+                ui.add_space(4.0);
+                let (line, _) =
+                    ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
+                ui.painter().hline(
+                    line.x_range().shrink(4.0),
+                    line.center().y,
+                    Stroke::new(1.0, c_border_subtle()),
+                );
+                ui.add_space(4.0);
+                let shortcut =
+                    crate::app::commands::shortcut_label(egui::Modifiers::COMMAND, egui::Key::E);
+                if switcher_action_row(ui, ICON_FOLDER_OPEN, "Reveal in Explorer", &shortcut)
+                    .clicked()
+                {
+                    pick = Some(SwitcherPick::RevealExplorer);
+                }
+            });
+        if pick.is_some() {
+            egui::Popup::close_id(&crumb.ctx, popup_id);
+        }
+        pick
+    }
+
+    /// Open the workspace picked in the header switcher the way the sidebar does: a project
+    /// goes to its last-used checkout (or its main checkout when already inside it), a work
+    /// tree opens directly.
+    fn switch_from_header(&mut self, wi: usize, project: bool) {
+        if wi >= self.conv.workspaces.len() {
+            return;
+        }
+        if project && self.sidebar_top_project(self.conv.active_workspace) != wi {
+            self.switch_to_project(wi);
+            return;
+        }
+        if wi != self.conv.active_workspace {
+            self.select_workspace(wi);
+        }
+        // Switching is refused while a file has unsaved changes; the editor stays then.
+        if self.conv.active_workspace == wi {
+            self.reveal_chat_view();
+            self.focus_active_view_next_frame();
+        }
+    }
+}
+
+/// Branch names longer than this are cut with an ellipsis in tags.
+const BRANCH_TAG_MAX_CHARS: usize = 28;
+
+fn truncate_branch(branch: &str) -> String {
+    if branch.chars().count() <= BRANCH_TAG_MAX_CHARS {
+        return branch.to_owned();
+    }
+    let mut short: String = branch.chars().take(BRANCH_TAG_MAX_CHARS - 1).collect();
+    short.push('…');
+    short
+}
+
+/// A calm monospace branch pill, like the sidebar's branch tags. Sensed for clicks so the
+/// header breadcrumb can treat it as part of the project name.
+fn branch_tag(ui: &mut Ui, branch: &str, strong: bool) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(
+        truncate_branch(branch),
+        egui::FontId::monospace(FS_TINY),
+        if strong { c_text() } else { c_text_muted() },
+    );
+    let pad = egui::vec2(5.0, 1.5);
+    let size = galley.size() + pad * 2.0;
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect(
+            rect,
+            egui::CornerRadius::same(RADIUS_CHIP),
+            c_bg_elevated(),
+            Stroke::new(1.0, c_border_subtle()),
+            egui::StrokeKind::Inside,
+        );
+        let pos = rect.center() - galley.size() * 0.5;
+        ui.painter().galley(pos, galley, c_text_muted());
+    }
+    resp
+}
+
+/// One quick-switcher row: project dot (or branch glyph for a work tree), name, branch tag
+/// and a check mark on the open workspace.
+fn switcher_row(ui: &mut Ui, row: &SwitcherRow) -> egui::Response {
+    const ROW_H: f32 = 26.0;
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            row.active,
+            &row.label,
+        )
+    });
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let painter = ui.painter();
+    if resp.hovered() || resp.has_focus() {
+        painter.rect_filled(rect, egui::CornerRadius::same(RADIUS_ROW), c_row_hover());
+    }
+    let indent = if row.worktree { 16.0 } else { 0.0 };
+    let lead_x = rect.left() + 10.0 + indent;
+    let cy = rect.center().y;
+    if row.worktree {
+        painter.text(
+            egui::pos2(lead_x, cy),
+            egui::Align2::CENTER_CENTER,
+            ICON_BRANCH,
+            egui::FontId::new(FS_TINY, icon_font()),
+            if row.active {
+                c_accent()
+            } else {
+                c_sidebar_section()
+            },
+        );
+    } else {
+        painter.circle_filled(egui::pos2(lead_x, cy), 3.5, row.color);
+    }
+    let check_w = 22.0;
+    let mut x = lead_x + 10.0;
+    let right = rect.right() - check_w;
+    let label_font = if row.worktree {
+        egui::FontId::monospace(FS_TINY)
+    } else {
+        egui::FontId::proportional(FS_SMALL)
+    };
+    let label_color = if row.active {
+        c_text_strong()
+    } else if row.worktree {
+        c_text_muted()
+    } else {
+        c_text()
+    };
+    let mut job = egui::text::LayoutJob::single_section(
+        row.label.clone(),
+        egui::TextFormat::simple(label_font, label_color),
+    );
+    job.wrap.max_width = (right - x).max(20.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let label = painter.layout_job(job);
+    let label_w = label.size().x;
+    painter.galley(egui::pos2(x, cy - label.size().y * 0.5), label, label_color);
+    x += label_w + 8.0;
+    if let Some(branch) = &row.branch {
+        let galley = painter.layout_no_wrap(
+            truncate_branch(branch),
+            egui::FontId::monospace(FS_TINY),
+            c_text_faint(),
+        );
+        if x + galley.size().x <= right {
+            painter.galley(
+                egui::pos2(x, cy - galley.size().y * 0.5),
+                galley,
+                c_text_faint(),
+            );
+        }
+    }
+    if row.active {
+        painter.text(
+            egui::pos2(rect.right() - 10.0, cy),
+            egui::Align2::CENTER_CENTER,
+            ICON_CHECK,
+            egui::FontId::new(FS_TINY, icon_font()),
+            c_accent(),
+        );
+    }
+    resp
+}
+
+/// A plain action row at the bottom of the quick-switcher (icon, label, shortcut hint).
+fn switcher_action_row(ui: &mut Ui, icon: &str, label: &str, shortcut: &str) -> egui::Response {
+    const ROW_H: f32 = 26.0;
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let painter = ui.painter();
+    let hovered = resp.hovered() || resp.has_focus();
+    if hovered {
+        painter.rect_filled(rect, egui::CornerRadius::same(RADIUS_ROW), c_row_hover());
+    }
+    let cy = rect.center().y;
+    painter.text(
+        egui::pos2(rect.left() + 10.0, cy),
+        egui::Align2::CENTER_CENTER,
+        icon,
+        egui::FontId::new(FS_TINY, icon_font()),
+        if hovered {
+            c_accent()
+        } else {
+            c_sidebar_section()
+        },
+    );
+    painter.text(
+        egui::pos2(rect.left() + 20.0, cy),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(FS_SMALL),
+        if hovered { c_text_strong() } else { c_text() },
+    );
+    if !shortcut.is_empty() {
+        painter.text(
+            egui::pos2(rect.right() - 10.0, cy),
+            egui::Align2::RIGHT_CENTER,
+            shortcut,
+            egui::FontId::proportional(FS_TINY),
+            c_text_faint(),
+        );
+    }
     resp
 }
