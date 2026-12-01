@@ -4,7 +4,8 @@ use eframe::egui::{self, Ui};
 
 use crate::theme::*;
 use crate::ui::chrome::{
-    setting_row, setting_select, setting_switch, settings_section, settings_section_title,
+    setting_row, setting_segmented, setting_select, setting_switch, settings_section,
+    settings_section_title,
 };
 use crate::ui::select_menu::SelectOption;
 
@@ -127,22 +128,23 @@ impl OxiApp {
             }
 
             let current_density = self.conv.settings.ui_density;
-            let picked = setting_select(
+            let density_labels: Vec<&str> = crate::settings::UiDensity::ALL
+                .iter()
+                .map(|d| d.label())
+                .collect();
+            let density_idx = crate::settings::UiDensity::ALL
+                .iter()
+                .position(|d| *d == current_density)
+                .unwrap_or(0);
+            if let Some(i) = setting_segmented(
                 ui,
                 "appearance_density",
                 "Text size",
                 Some("Scales the whole window."),
-                current_density.label(),
-                || {
-                    crate::settings::UiDensity::ALL
-                        .iter()
-                        .map(|density| {
-                            SelectOption::new(density.label(), *density == current_density)
-                        })
-                        .collect()
-                },
-            );
-            if let Some(density) = picked.and_then(|i| crate::settings::UiDensity::ALL.get(i)) {
+                &density_labels,
+                density_idx,
+            ) && let Some(density) = crate::settings::UiDensity::ALL.get(i)
+            {
                 self.conv.settings.ui_density = *density;
                 ui.ctx().set_zoom_factor(density.zoom_factor());
             }
@@ -150,23 +152,23 @@ impl OxiApp {
 
         settings_section(ui, "Chat", None, |ui| {
             let current_detail = self.conv.settings.tool_detail;
-            let picked = setting_select(
+            let detail_labels: Vec<&str> = crate::settings::ToolDetail::ALL
+                .iter()
+                .map(|d| d.label())
+                .collect();
+            let detail_idx = crate::settings::ToolDetail::ALL
+                .iter()
+                .position(|d| *d == current_detail)
+                .unwrap_or(0);
+            if let Some(i) = setting_segmented(
                 ui,
                 "appearance_tool_detail",
                 "Tool calls",
                 Some(current_detail.description()),
-                current_detail.label(),
-                || {
-                    crate::settings::ToolDetail::ALL
-                        .iter()
-                        .map(|detail| {
-                            SelectOption::new(detail.label(), *detail == current_detail)
-                                .detail(detail.description())
-                        })
-                        .collect()
-                },
-            );
-            if let Some(detail) = picked.and_then(|i| crate::settings::ToolDetail::ALL.get(i)) {
+                &detail_labels,
+                detail_idx,
+            ) && let Some(detail) = crate::settings::ToolDetail::ALL.get(i)
+            {
                 self.conv.settings.tool_detail = *detail;
             }
 

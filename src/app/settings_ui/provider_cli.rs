@@ -15,8 +15,9 @@ use crate::app::task_runner::spawn_async_task;
 use crate::settings::LlmProviderKind;
 use crate::theme::*;
 use crate::ui::chrome::{
-    alert_banner, card_frame, ghost_button, ghost_button_widget, icon_button,
-    keyboard_focus_ring, primary_button_widget, setting_row, settings_section, toggle,
+    alert_banner, card_divider_color, card_frame, ghost_button, ghost_button_widget, icon_button,
+    keyboard_focus_ring, primary_button_widget, setting_row, setting_switch, settings_section,
+    toggle,
 };
 
 use super::super::OxiApp;
@@ -471,15 +472,13 @@ impl OxiApp {
             ));
 
             // ── Agent rows ──
-            for (idx, &kind) in CODING_AGENTS.iter().enumerate() {
-                if idx > 0 {
-                    let y = ui.cursor().top();
-                    ui.painter().hline(
-                        ui.max_rect().x_range(),
-                        y,
-                        Stroke::new(1.0, c_border_subtle()),
-                    );
-                }
+            for kind in CODING_AGENTS {
+                let y = ui.cursor().top();
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    y,
+                    Stroke::new(1.0, card_divider_color()),
+                );
 
                 let probe = self.conv.settings_page.cli_agents.probes.get(&kind);
                 let busy = self.conv.settings_page.cli_agents.busy.get(&kind);
@@ -728,6 +727,26 @@ impl OxiApp {
                 }
             }
 
+            // ── Row 3: Subscription usage reading (for CLIs that expose quota windows) ──
+            let usage_field: Option<(&mut bool, &str)> = match kind {
+                LlmProviderKind::ClaudeCodeAcp => Some((
+                    &mut self.conv.settings.router.read_claude_code_usage,
+                    "Queries the claude CLI's /usage limits (no prompt sent, costs nothing; never triggers a keychain prompt).",
+                )),
+                LlmProviderKind::CodexAcp => Some((
+                    &mut self.conv.settings.router.read_codex_cli_usage,
+                    "Reads ~/.codex/auth.json to display ChatGPT usage windows and inform routing and orchestration.",
+                )),
+                LlmProviderKind::AntigravityAcp => Some((
+                    &mut self.conv.settings.router.read_antigravity_usage,
+                    "Queries the agy CLI's /usage quota summary (no prompt sent, costs nothing; uses Antigravity's own login).",
+                )),
+                _ => None,
+            };
+            if let Some((enabled, help)) = usage_field {
+                setting_switch(ui, enabled, "Read subscription usage", Some(help));
+            }
+
             if let Some(notice) = notice {
                 ui.add_space(4.0);
                 alert_banner(ui, &notice.text, notice.is_error);
@@ -863,7 +882,7 @@ pub(super) fn render_provider_list_row(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    let bg_rect = row_rect.shrink2(egui::vec2(-6.0, 3.0));
+    let bg_rect = row_rect.shrink2(egui::vec2(-4.0, 3.0));
     let rounding = CornerRadius::same(RADIUS_ROW);
     if hovered {
         ui.painter().rect_filled(bg_rect, rounding, c_row_hover());
@@ -993,6 +1012,32 @@ pub(super) fn render_provider_list_row(
                 pill_rect.center() - pill_galley.size() * 0.5,
                 pill_galley,
                 c_accent(),
+            );
+            cursor_x += pill_w + 8.0;
+        }
+    } else if spec.toggle_enabled == Some(false) {
+        let pill_galley = ui.painter().layout_no_wrap(
+            "Hidden".to_owned(),
+            FontId::proportional(FS_TINY - 1.0),
+            c_text_faint(),
+        );
+        let pill_w = pill_galley.size().x + 12.0;
+        if cursor_x + pill_w <= text_right {
+            let pill_rect = egui::Rect::from_center_size(
+                egui::pos2(cursor_x + pill_w * 0.5, title_y),
+                egui::vec2(pill_w, 16.0),
+            );
+            ui.painter().rect(
+                pill_rect,
+                CornerRadius::same(255),
+                c_bg_main(),
+                Stroke::new(1.0, card_divider_color()),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().galley(
+                pill_rect.center() - pill_galley.size() * 0.5,
+                pill_galley,
+                c_text_faint(),
             );
             cursor_x += pill_w + 8.0;
         }

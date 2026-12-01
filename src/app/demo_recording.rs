@@ -254,6 +254,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.app().open_settings_page();
         for (tab, name) in [
             (SettingsTab::Agent, "settings-agent"),
+            (SettingsTab::Permissions, "settings-permissions"),
             (SettingsTab::GitHub, "settings-github"),
             (SettingsTab::Prompts, "settings-prompts"),
             (SettingsTab::Voice, "settings-voice"),
@@ -281,7 +282,10 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             rec.still(name);
             if matches!(
                 tab,
-                SettingsTab::Agent | SettingsTab::Editor | SettingsTab::Prompts
+                SettingsTab::Agent
+                    | SettingsTab::Permissions
+                    | SettingsTab::Editor
+                    | SettingsTab::Prompts
             ) {
                 rec.scroll_by(-700.0);
                 rec.still(&format!("{name}-more"));
@@ -294,7 +298,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         {
             let app = rec.app();
             app.conv.settings_page.search.clear();
-            app.conv.settings_page.tab = SettingsTab::Agent;
+            app.conv.settings_page.tab = SettingsTab::Permissions;
         }
         crate::ui::chrome::request_settings_reveal(&rec.harness.ctx, "Approvals");
         rec.harness.run_steps(4);
@@ -347,7 +351,15 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                 ..Default::default()
             },
         );
+        {
+            let app = rec.app();
+            app.conv.settings_page.tab = SettingsTab::Providers;
+            app.conv.settings_page.provider_detail_open = false;
+        }
+        rec.harness.run_steps(3);
+        rec.still("settings-providers-overview");
         for provider in [
+            LlmProviderKind::Orchestrator,
             LlmProviderKind::Router,
             LlmProviderKind::LlamaCpp,
             LlmProviderKind::OpenAi,
@@ -360,6 +372,10 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             app.conv.settings_page.provider_detail_open = true;
             rec.harness.run_steps(3);
             rec.still(&format!("settings-provider-{provider:?}").to_lowercase());
+            if provider == LlmProviderKind::Orchestrator {
+                rec.scroll_by(-700.0);
+                rec.still("settings-provider-orchestrator-more");
+            }
             if provider == LlmProviderKind::Router {
                 rec.scroll_by(-900.0);
                 rec.still("settings-provider-router-quota");

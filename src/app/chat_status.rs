@@ -97,13 +97,15 @@ impl OxiApp {
         }
     }
 
-    /// Usage reading off: open Router settings. On: probe the subscription windows now.
+    /// Usage reading off: open the provider's settings. On: probe the subscription windows now.
     fn quota_action(&mut self, ctx: &egui::Context, usage_disabled: bool) {
         if usage_disabled {
+            let provider = self.effective_active_config().provider;
             self.open_settings_page();
             self.conv.settings_page.tab = super::state::SettingsTab::Providers;
-            self.conv.settings_page.provider_tab = LlmProviderKind::Router;
+            self.conv.settings_page.provider_tab = provider;
             self.conv.settings_page.provider_detail_open = true;
+            crate::ui::chrome::request_settings_reveal(ctx, "Read subscription usage");
             return;
         }
         let settings = self.conv.settings.clone();
@@ -373,7 +375,7 @@ impl OxiApp {
                         ui.label(strong_rich("Usage limits", FS_TINY, c_text_strong()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let (label, hover) = if quota.usage_disabled {
-                                ("Settings", "Open Router settings")
+                                ("Settings", "Open provider settings")
                             } else {
                                 ("Refresh", "Read the usage limits now")
                             };
@@ -551,7 +553,7 @@ impl OxiApp {
                 extra: None,
                 error: None,
                 lines: vec![(
-                    "Turn on subscription usage in Settings → Router to see usage limits".into(),
+                    "Turn on subscription usage in Settings → Providers to see usage limits".into(),
                     c_text_faint(),
                 )],
             });

@@ -367,7 +367,17 @@ fn render_shortcuts(ui: &mut Ui) {
         .spacing(egui::vec2(18.0, 6.0))
         .show(ui, |ui| {
             for (keys, action) in shortcuts {
-                ui.label(crate::ui::chrome::shortcut_job(&keys, FS_TINY, c_text()));
+                egui::Frame::new()
+                    .fill(c_bg_main())
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        crate::ui::chrome::card_divider_color(),
+                    ))
+                    .corner_radius(egui::CornerRadius::same(5))
+                    .inner_margin(egui::Margin::symmetric(6, 2))
+                    .show(ui, |ui| {
+                        ui.label(crate::ui::chrome::shortcut_job(&keys, FS_TINY, c_text()));
+                    });
                 ui.label(RichText::new(action).size(FS_TINY).color(c_text_muted()));
                 ui.end_row();
             }

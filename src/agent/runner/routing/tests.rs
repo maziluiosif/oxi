@@ -242,7 +242,11 @@ async fn run_case(
         let cfg = settings.provider_mut(LlmProviderKind::CursorAcp);
         cfg.acp_command = cfg.acp_command.replace(" quota ", " success ");
     }
-    // Any optional quota probes stay on loopback in this test process.
+    // Keep all quota probes offline in this test process so host CLI logins never overwrite
+    // synthetic test snapshots.
+    settings.router.read_claude_code_usage = false;
+    settings.router.read_codex_cli_usage = false;
+    settings.router.read_antigravity_usage = false;
     settings.provider_mut(LlmProviderKind::OpenRouter).base_url = "http://127.0.0.1:1/v1".into();
     let (tx, rx) = mpsc::channel();
     let (approval_tx, approval_rx) = mpsc::channel();
@@ -728,6 +732,9 @@ async fn lead_skips_exhausted_provider_without_launching_it() {
             log.display()
         );
     }
+    settings.router.read_claude_code_usage = false;
+    settings.router.read_codex_cli_usage = false;
+    settings.router.read_antigravity_usage = false;
     settings.provider_mut(LlmProviderKind::OpenRouter).base_url = "http://127.0.0.1:1/v1".into();
 
     // Mark the Orchestrator lead (CodexAcp) as already at 100% quota before the turn starts.

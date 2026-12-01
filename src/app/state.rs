@@ -46,6 +46,7 @@ pub enum SettingsTab {
     #[default]
     Providers,
     Agent,
+    Permissions,
     GitHub,
     Prompts,
     Voice,

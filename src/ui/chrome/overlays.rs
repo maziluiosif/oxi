@@ -11,12 +11,16 @@ use crate::theme::*;
 
 /// Primary section title inside a panel.
 pub fn settings_section_title(ui: &mut Ui, title: &str, subtitle: Option<&str>) {
-    ui.label(strong_rich(title, FS_H2, c_text_strong()));
+    ui.label(strong_rich(title, FS_H1, c_text_strong()));
     if let Some(sub) = subtitle {
         ui.add_space(4.0);
-        ui.label(RichText::new(sub).size(FS_SMALL).color(c_text_muted()));
+        ui.add(
+            Label::new(RichText::new(sub).size(FS_SMALL).color(c_text_muted()))
+                .wrap()
+                .selectable(false),
+        );
     }
-    ui.add_space(18.0);
+    ui.add_space(20.0);
 }
 
 /// Card header: caption + optional one-line helper. Returns nothing; just paints.
@@ -24,14 +28,18 @@ pub fn settings_card_header(ui: &mut Ui, title: &str, help: Option<&str>) {
     let flash = ui.painter().add(egui::Shape::Noop);
     let mut rect = ui.label(strong_rich(title, FS_BODY, c_text_strong())).rect;
     if let Some(help) = help {
-        ui.add_space(1.0);
+        ui.add_space(2.0);
         rect = rect.union(
-            ui.label(RichText::new(help).size(FS_TINY).color(c_text_muted()))
-                .rect,
+            ui.add(
+                Label::new(RichText::new(help).size(FS_TINY).color(c_text_muted()))
+                    .wrap()
+                    .selectable(false),
+            )
+            .rect,
         );
     }
     settings_reveal_flash(ui, title, rect, flash);
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 }
 
 /// A Settings search hit waiting to be shown: the page scrolls to the card (or caption) with
@@ -117,8 +125,18 @@ pub fn settings_reveal_flash(ui: &Ui, title: &str, rect: egui::Rect, slot: egui:
     ui.ctx().request_repaint();
 }
 
-/// A group of related settings. Spans the full content width so a page's groups line up,
-/// whatever each one contains.
+/// Border color for elevated settings cards, blended so it stays crisp on every palette.
+pub fn card_border_color() -> Color32 {
+    blend_color(c_border(), c_bg_elevated(), 0.55)
+}
+
+/// Hairline divider color inside elevated settings cards.
+pub fn card_divider_color() -> Color32 {
+    blend_color(c_border(), c_bg_elevated(), 0.42)
+}
+
+/// A group of related settings in an elevated rounded card. Spans the full content width so
+/// a page's groups line up, whatever each one contains.
 pub fn card_frame() -> Card {
     Card
 }
@@ -131,12 +149,20 @@ impl Card {
         ui: &mut Ui,
         add_contents: impl FnOnce(&mut Ui) -> R,
     ) -> egui::InnerResponse<R> {
-        // Flat, like the chat transcript: a section is its title and hairline-separated rows
-        // on the page background, not a raised box.
-        let response = Frame::new().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            add_contents(ui)
-        });
+        let response = Frame::new()
+            .fill(c_bg_elevated())
+            .stroke(Stroke::new(1.0, card_border_color()))
+            .corner_radius(CornerRadius::same(RADIUS_CARD))
+            .inner_margin(Margin {
+                left: 16,
+                right: 16,
+                top: 14,
+                bottom: 10,
+            })
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                add_contents(ui)
+            });
         ui.add_space(SECTION_GAP);
         response
     }
@@ -280,6 +306,12 @@ pub fn settings_nav_row(
             Stroke::new(1.0, c_border()),
             egui::StrokeKind::Inside,
         );
+        let rail = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 3.0, rect.center().y),
+            egui::vec2(2.5, rect.height() - 10.0),
+        );
+        ui.painter()
+            .rect_filled(rail, CornerRadius::same(2), c_accent());
     }
     keyboard_focus_ring(ui, &response, radius);
     let text_color = if selected {
@@ -293,7 +325,7 @@ pub fn settings_nav_row(
         icon,
         FontId::new(FS_SMALL, icon_font()),
         if selected {
-            c_text_strong()
+            c_accent()
         } else {
             c_text_faint()
         },

@@ -6,8 +6,8 @@ use crate::agent::acp::cli_manage::{CliAuthState, CliProbeInfo};
 use crate::settings::LlmProviderKind;
 use crate::theme::*;
 use crate::ui::chrome::{
-    card_frame, flat_button_icon, primary_button, settings_card_header, settings_section_title,
-    toggle,
+    card_divider_color, card_frame, flat_button_icon, primary_button, settings_card_header,
+    settings_section_title, toggle,
 };
 
 use super::super::OxiApp;
@@ -109,15 +109,13 @@ impl OxiApp {
         card_frame().show(ui, |ui| {
             settings_card_header(ui, title, Some(help));
 
-            for (idx, &kind) in kinds.iter().enumerate() {
-                if idx > 0 {
-                    let y = ui.cursor().top();
-                    ui.painter().hline(
-                        ui.max_rect().x_range(),
-                        y,
-                        Stroke::new(1.0, c_border_subtle()),
-                    );
-                }
+            for &kind in kinds {
+                let y = ui.cursor().top();
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    y,
+                    Stroke::new(1.0, card_divider_color()),
+                );
 
                 let available = overview.available.contains(&kind);
                 let enabled = self.conv.settings.is_provider_enabled(kind);
@@ -237,14 +235,19 @@ impl OxiApp {
             let mut on = enabled;
             if toggle(&mut right_ui, &mut on, "")
                 .on_hover_text(if on {
-                    "Hide this provider from the composer picker"
+                    "Shown in the composer picker. Turn off to hide it."
                 } else {
-                    "Show this provider in the composer picker"
+                    "Hidden from the composer picker. Turn on to show it."
                 })
                 .changed()
             {
                 toggled_enabled = Some(on);
             }
+            right_ui.label(
+                RichText::new(if on { "In picker" } else { "Hidden" })
+                    .size(FS_TINY)
+                    .color(if on { c_text_muted() } else { c_text_faint() }),
+            );
         }
         if active == provider {
             super::layout::active_pill(&mut right_ui, "Active");

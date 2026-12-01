@@ -111,8 +111,10 @@ pub fn strong_rich(text: impl Into<String>, size: f32, color: egui::Color32) -> 
 
 /// Models & providers (settings nav) — nf-md-cube_outline.
 pub const ICON_PROVIDERS: &str = "\u{f01a7}";
-/// Tools & safety (settings nav) — nf-md-shield_check_outline.
+/// Permissions & safety (settings nav) — nf-md-shield_check_outline.
 pub const ICON_AGENT: &str = "\u{f0cc8}";
+/// Tools & MCP (settings nav) — nf-fa-wrench.
+pub const ICON_TOOLS: &str = "\u{f0ad}";
 /// Appearance (settings nav) — nf-fa-adjust (half-filled circle, matches ◐).
 pub const ICON_APPEARANCE: &str = "\u{f042}";
 /// Prompts (settings nav) — nf-fa-pencil.
