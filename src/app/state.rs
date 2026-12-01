@@ -933,6 +933,9 @@ pub struct GitUiState {
     pub tab: crate::app::git_panel::GitTab,
     pub commit_message: String,
     pub new_branch: String,
+    pub changes_tree_view: bool,
+    /// Folder folds are independent in Staged and Changes.
+    pub collapsed_change_dirs: std::collections::HashSet<String>,
     /// A safe branch delete in flight: if git refuses it as unmerged, the panel asks
     /// whether to force it.
     pub pending_branch_delete: Option<String>,

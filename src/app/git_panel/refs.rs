@@ -9,62 +9,128 @@ use crate::theme::*;
 
 use super::super::OxiApp;
 
+fn branch_matches(branch: &str, folded_query: &str) -> bool {
+    branch.to_lowercase().contains(folded_query)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum BranchAction<'a> {
+    Checkout(&'a str),
+    Create(&'a str),
+}
+
+/// Enter prefers an exact name, then a single visible result. With several results,
+/// the user chooses a row or the explicit Create action.
+fn resolve_branch_enter<'a>(name: &'a str, matches: &[&'a str]) -> Option<BranchAction<'a>> {
+    if name.is_empty() {
+        return None;
+    }
+    if matches.contains(&name) {
+        return Some(BranchAction::Checkout(name));
+    }
+    match matches {
+        [] => Some(BranchAction::Create(name)),
+        [branch] => Some(BranchAction::Checkout(branch)),
+        _ => None,
+    }
+}
+
 impl OxiApp {
     pub(super) fn render_git_branches(&mut self, ui: &mut Ui) {
-        // New branch input
-        ui.label(strong_rich(
-            "Create branch from current",
-            FS_TINY,
-            c_text_muted(),
-        ));
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            // The field's frame adds its own padding and border around the text.
-            let resp = crate::ui::chrome::settings_text_field_width(
-                ui,
-                &mut self.conv.git_ui.new_branch,
-                "branch name…",
-                (ui.available_width() - 96.0).max(60.0),
-            );
-            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let name = self.conv.git_ui.new_branch.trim().to_string();
-            let create = ui
-                .add_enabled_ui(!name.is_empty(), |ui| {
-                    crate::ui::chrome::primary_button(ui, "Create")
-                })
-                .inner;
-            if (create.clicked() || enter) && !name.is_empty() {
-                self.request(GitOp::NewBranch(name));
-                self.conv.git_ui.new_branch.clear();
-            }
-        });
-        ui.add_space(8.0);
-        crate::ui::chrome::hairline(ui);
+        let field = ui
+            .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let clear = !self.conv.git_ui.new_branch.is_empty()
+                    && crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, 22.0, false)
+                        .on_hover_text("Clear branch filter")
+                        .clicked();
+                if clear {
+                    self.conv.git_ui.new_branch.clear();
+                }
+                let field = ui
+                    .with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        crate::ui::chrome::sidebar_text_field(
+                            ui,
+                            &mut self.conv.git_ui.new_branch,
+                            "Filter or create branch…",
+                        )
+                    })
+                    .inner;
+                if clear {
+                    field.request_focus();
+                }
+                field
+            })
+            .inner
+            .on_hover_text(concat!(
+                "Enter checks out an exact or sole match, or creates a branch ",
+                "if there are no matches.",
+            ));
         ui.add_space(6.0);
 
         let branches = self.conv.git.branches.clone();
         let current = self.conv.git.branch.clone();
+        let name = self.conv.git_ui.new_branch.trim().to_owned();
+        let folded_query = name.to_lowercase();
+        let matches: Vec<_> = branches
+            .iter()
+            .map(String::as_str)
+            .filter(|branch| branch_matches(branch, &folded_query))
+            .collect();
+        let can_create = !name.is_empty() && !matches.contains(&name.as_str());
+        let enter = self.conv.confirm_prompt.is_none()
+            && (field.has_focus() || field.lost_focus())
+            && ui.input_mut(|input| {
+                input.modifiers.is_none()
+                    && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+            });
+        let mut action = enter
+            .then(|| resolve_branch_enter(&name, &matches))
+            .flatten();
+        if can_create {
+            let from = if current.is_empty() { "HEAD" } else { &current };
+            let label = format!("+ Create branch \"{name}\" from {from}");
+            if ui
+                .add(
+                    egui::Button::new(RichText::new(&label).size(FS_SMALL).color(c_accent()))
+                        .wrap_mode(egui::TextWrapMode::Truncate)
+                        .frame(false),
+                )
+                .on_hover_text(&label)
+                .clicked()
+            {
+                action = Some(BranchAction::Create(&name));
+            }
+        } else if matches.is_empty() {
+            ui.label(
+                RichText::new("No local branches")
+                    .size(FS_SMALL)
+                    .color(c_text_muted()),
+            );
+        }
         ScrollArea::vertical()
             .id_salt("git_branches_scroll")
             .max_height(ui.available_height())
             .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
-                if branches.is_empty() {
-                    ui.label(
-                        RichText::new("No branches yet — create one above.")
-                            .size(FS_SMALL)
-                            .color(c_text_muted()),
-                    );
-                    return;
-                }
-                for (i, b) in branches.iter().enumerate() {
-                    ui.push_id(("branch", i), |ui| {
-                        self.render_branch_row(ui, b, b == &current);
+                for branch in matches {
+                    ui.push_id(("branch", branch), |ui| {
+                        self.render_branch_row(ui, branch, branch == current);
                     });
                 }
             });
+        match action {
+            Some(BranchAction::Create(name)) => {
+                self.request(GitOp::NewBranch(name.to_owned()));
+                self.conv.git_ui.new_branch.clear();
+            }
+            Some(BranchAction::Checkout(branch)) if branch != current => {
+                self.request(GitOp::Checkout(branch.to_owned()));
+            }
+            _ if enter => field.request_focus(),
+            _ => {}
+        }
     }
 
     fn render_branch_row(&mut self, ui: &mut Ui, branch: &str, is_current: bool) {
@@ -314,7 +380,7 @@ impl OxiApp {
 }
 
 /// One line of text elided with `…` to `max_width`.
-fn single_line_galley(
+pub(super) fn single_line_galley(
     ui: &Ui,
     text: &str,
     font: FontId,
@@ -327,4 +393,34 @@ fn single_line_galley(
     job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('…');
     ui.fonts_mut(|f| f.layout_job(job))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn branch_enter_prefers_exact_then_sole_match_and_creates_only_without_results() {
+        let branches = ["main", "maint", "feature/Polish"];
+        let resolve = |query: &'static str| {
+            let name = query.trim();
+            let folded_query = name.to_lowercase();
+            let matches: Vec<_> = branches
+                .into_iter()
+                .filter(|branch| branch_matches(branch, &folded_query))
+                .collect();
+            resolve_branch_enter(name, &matches)
+        };
+        assert_eq!(resolve(" main "), Some(BranchAction::Checkout("main")));
+        assert_eq!(
+            resolve("POLISH"),
+            Some(BranchAction::Checkout("feature/Polish"))
+        );
+        assert_eq!(resolve("mai"), None);
+        assert_eq!(
+            resolve(" new-branch "),
+            Some(BranchAction::Create("new-branch"))
+        );
+        assert_eq!(resolve("  "), None);
+    }
 }
