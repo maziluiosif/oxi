@@ -22,14 +22,22 @@ impl OxiApp {
         }
     }
 
-    /// Close every editor tab, including the git diff tab; unsaved documents ask first.
+    /// Close every unpinned editor tab, including the git diff tab; unsaved documents ask first.
     pub(crate) fn request_close_all_editor_tabs(&mut self) {
         for index in 0..self.conv.editor.documents.len() {
-            if self.conv.editor.documents[index].is_scratchpad {
+            if !self.conv.editor.documents[index].pinned
+                && self.conv.editor.documents[index].is_scratchpad
+            {
                 self.autosave_scratchpad(index);
             }
         }
-        if self.conv.editor.documents.iter().any(|d| d.is_dirty()) {
+        if self
+            .conv
+            .editor
+            .documents
+            .iter()
+            .any(|d| !d.pinned && d.is_dirty())
+        {
             self.conv.editor.prompt = Some(EditorPrompt::CloseAll);
         } else {
             self.close_all_editor_documents();
@@ -40,9 +48,14 @@ impl OxiApp {
         if self.conv.diff_view.open {
             self.close_editor_git_diff();
         }
-        self.conv.editor.markdown_preview_active = false;
-        while let Some(index) = self.conv.editor.documents.len().checked_sub(1) {
-            self.close_editor_document(index);
+        let active_is_pinned = self.conv.editor.active_document().is_some_and(|d| d.pinned);
+        if !active_is_pinned {
+            self.conv.editor.markdown_preview_active = false;
+        }
+        for index in (0..self.conv.editor.documents.len()).rev() {
+            if !self.conv.editor.documents[index].pinned {
+                self.close_editor_document(index);
+            }
         }
     }
 

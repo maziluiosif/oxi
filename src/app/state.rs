@@ -279,6 +279,7 @@ pub enum FileOperation {
 }
 
 pub struct EditorDocument {
+    pub pinned: bool,
     /// Keep a separate live Markdown preview tab open for this document.
     pub markdown_preview_open: bool,
     pub path: PathBuf,
@@ -334,6 +335,41 @@ impl EditorDocument {
 }
 
 impl EditorState {
+    /// Move a tab to its final index while keeping every selection on the same document.
+    pub fn move_document(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.documents.len() || to >= self.documents.len() {
+            return;
+        }
+        let document = self.documents.remove(from);
+        self.documents.insert(to, document);
+        let remap = |selected: Option<usize>| {
+            selected.map(|index| {
+                if index == from {
+                    to
+                } else if from < index && index <= to {
+                    index - 1
+                } else if to <= index && index < from {
+                    index + 1
+                } else {
+                    index
+                }
+            })
+        };
+        self.active = remap(self.active);
+        self.hidden_active = remap(self.hidden_active);
+        self.file_picker_previous_active = remap(self.file_picker_previous_active);
+    }
+
+    pub fn toggle_document_pin(&mut self, index: usize) {
+        let Some(document) = self.documents.get(index) else {
+            return;
+        };
+        let pinned = !document.pinned;
+        let prefix = self.documents.partition_point(|document| document.pinned);
+        self.documents[index].pinned = pinned;
+        self.move_document(index, if pinned { prefix } else { prefix - 1 });
+    }
+
     /// Remove a tab without changing the visible document when another tab is closed.
     pub fn remove_document(&mut self, index: usize) {
         if index >= self.documents.len() {
@@ -755,6 +791,9 @@ pub struct SidebarState {
 /// Workspace file explorer tree.
 #[derive(Default)]
 pub struct ExplorerState {
+    pub filter: String,
+    pub filter_open: bool,
+    pub focus_filter: bool,
     /// Directories expanded in the workspace explorer. Children are read only when expanded.
     pub expanded: HashSet<PathBuf>,
     /// Workspace roots are open by default; this records roots explicitly folded by the user.
