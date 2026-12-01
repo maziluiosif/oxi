@@ -716,11 +716,12 @@ impl OxiApp {
                                     action.unsplit = true;
                                     ui.close();
                                 }
-                            } else if tabs > 1 && index != self.active_terminal {
-                                if ui.button("Open in Right Pane").clicked() {
-                                    action.open_in_split = Some(index);
-                                    ui.close();
-                                }
+                            } else if tabs > 1
+                                && index != self.active_terminal
+                                && ui.button("Open in Right Pane").clicked()
+                            {
+                                action.open_in_split = Some(index);
+                                ui.close();
                             }
                             if ui.button("Restart Shell").clicked() {
                                 action.restart = Some(index);
@@ -1181,11 +1182,9 @@ impl OxiApp {
             })
             .inner;
 
-        if ui_resp.interacted || ui_resp.focused {
-            if self.terminal_ui.focused_pane != pane_id {
-                self.terminal_ui.focused_pane = pane_id;
-                self.terminal_ui.find.invalidate_cache();
-            }
+        if (ui_resp.interacted || ui_resp.focused) && self.terminal_ui.focused_pane != pane_id {
+            self.terminal_ui.focused_pane = pane_id;
+            self.terminal_ui.find.invalidate_cache();
         }
 
         if is_split {
