@@ -333,8 +333,7 @@ fn preparation_failures_wake_the_lead_with_one_literal_report() {
 
 #[test]
 fn followup_reserves_capacity_and_the_checkout_across_leads() {
-    let root =
-        crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-worker-admission", "d");
+    let root = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-worker-admission", "d");
     let (mut app, lead, dir) = test_lead(&root);
     git(&root, &["init", "-q"]);
     std::fs::create_dir_all(root.join("nested")).unwrap();

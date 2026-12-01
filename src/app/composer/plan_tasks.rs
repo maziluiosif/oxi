@@ -59,6 +59,76 @@ pub(super) fn visible_todos(
         .filter(open)
 }
 
+/// A clickable "icon · title [· summary] ⌃/⌄" row that folds a composer tray section; the fold
+/// state lives in egui temp data under `fold_id` (per chat, for the app's lifetime).
+pub(in crate::app) fn tray_fold_header(
+    ui: &mut Ui,
+    fold_id: Id,
+    folded: &mut bool,
+    icon: &str,
+    title: &str,
+    summary: Option<(&str, Color32)>,
+) {
+    let header_bg = ui.painter().add(egui::Shape::Noop);
+    let header = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.add(
+                egui::Label::new(
+                    RichText::new(icon)
+                        .font(egui::FontId::new(FS_SMALL, icon_font()))
+                        .color(c_text_muted()),
+                )
+                .selectable(false),
+            );
+            ui.add(
+                egui::Label::new(RichText::new(title).size(FS_SMALL).color(c_text_muted()))
+                    .selectable(false),
+            );
+            if let Some((summary, color)) = summary {
+                let max_summary_w = (ui.available_width() - 18.0).max(24.0);
+                ui.scope(|ui| {
+                    ui.set_max_width(max_summary_w);
+                    ui.add(
+                        egui::Label::new(RichText::new(summary).size(FS_SMALL).color(color))
+                            .truncate()
+                            .selectable(false),
+                    );
+                });
+            }
+            ui.add(
+                egui::Label::new(
+                    RichText::new(if *folded {
+                        ICON_ANGLE_DOWN
+                    } else {
+                        ICON_ANGLE_UP
+                    })
+                    .font(egui::FontId::new(FS_TINY, icon_font()))
+                    .color(c_text_faint()),
+                )
+                .selectable(false),
+            );
+        })
+        .response
+        .interact(Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if header.hovered() || header.has_focus() {
+        ui.painter().set(
+            header_bg,
+            egui::Shape::rect_filled(
+                header.rect.expand2(egui::vec2(6.0, 2.0)),
+                CornerRadius::same(RADIUS_ROW),
+                c_row_hover(),
+            ),
+        );
+    }
+    crate::ui::chrome::keyboard_focus_ring(ui, &header, CornerRadius::same(RADIUS_ROW));
+    if header.clicked() {
+        *folded = !*folded;
+        ui.ctx().data_mut(|d| d.insert_temp(fold_id, *folded));
+    }
+}
+
 /// Editing a previous prompt must keep the approved plan in the transcript.
 fn render_plan_ready_actions(ui: &mut Ui, editing_prompt: bool) -> (bool, bool) {
     if editing_prompt {
@@ -198,57 +268,18 @@ impl OxiApp {
             .data(|d| d.get_temp::<bool>(fold_id))
             .unwrap_or(false);
 
-        let header_bg = ui.painter().add(egui::Shape::Noop);
-        let header = ui
-            .horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                ui.label(
-                    RichText::new(ICON_TASKS)
-                        .font(egui::FontId::new(FS_SMALL, icon_font()))
-                        .color(c_text_muted()),
-                );
-                ui.label(
-                    RichText::new(format!("Tasks {done}/{}", todos.len()))
-                        .size(FS_SMALL)
-                        .color(c_text_muted()),
-                );
-                if folded
-                    && let Some(current) = todos.iter().find(|t| t.status == TodoStatus::InProgress)
-                {
-                    ui.label(
-                        RichText::new(format!("· {}", current.content))
-                            .size(FS_SMALL)
-                            .color(c_text()),
-                    );
-                }
-                ui.label(
-                    RichText::new(if folded {
-                        ICON_ANGLE_DOWN
-                    } else {
-                        ICON_ANGLE_UP
-                    })
-                    .font(egui::FontId::new(FS_TINY, icon_font()))
-                    .color(c_text_faint()),
-                );
-            })
-            .response
-            .interact(Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if header.hovered() || header.has_focus() {
-            ui.painter().set(
-                header_bg,
-                egui::Shape::rect_filled(
-                    header.rect.expand2(egui::vec2(6.0, 2.0)),
-                    CornerRadius::same(RADIUS_ROW),
-                    c_row_hover(),
-                ),
-            );
-        }
-        crate::ui::chrome::keyboard_focus_ring(ui, &header, CornerRadius::same(RADIUS_ROW));
-        if header.clicked() {
-            folded = !folded;
-            ui.ctx().data_mut(|d| d.insert_temp(fold_id, folded));
-        }
+        let current = folded
+            .then(|| todos.iter().find(|t| t.status == TodoStatus::InProgress))
+            .flatten()
+            .map(|t| format!("· {}", t.content));
+        tray_fold_header(
+            ui,
+            fold_id,
+            &mut folded,
+            ICON_TASKS,
+            &format!("Tasks {done}/{}", todos.len()),
+            current.as_deref().map(|c| (c, c_text())),
+        );
         if !folded {
             for todo in todos.iter().take(MAX_TASK_ROWS) {
                 ui.horizontal(|ui| {

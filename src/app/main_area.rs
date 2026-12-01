@@ -547,11 +547,46 @@ impl OxiApp {
         let composer_overlay_h = (self.conv.composer.measured_full_h + COMPOSER_GAP).max(88.0);
         let conversation_h = ui.available_height().max(48.0);
         let chat_rect = ui.max_rect();
+        let composer_h = self.conv.composer.measured_full_h.max(80.0);
+        let composer_top = chat_rect.bottom() - composer_h;
+        let composer_rect = egui::Rect::from_min_size(
+            egui::pos2(chat_rect.left(), composer_top),
+            egui::vec2(chat_rect.width(), composer_h),
+        );
+        // The composer (including its scrollable tray and prompt input) floats over the bottom of
+        // the chat ScrollArea in the same layer. Keep the transcript from stealing mouse-wheel
+        // events while the pointer rests over the composer card so scrolling up inside Subagents,
+        // Tasks, or a multi-line draft works in both directions.
+        let chat_column_max = crate::theme::chat_column_max_width(ui.ctx());
+        let composer_w = chat_column_max.min(column_center_w);
+        let composer_pad = ((column_center_w - composer_w) * 0.5).max(0.0);
+        let composer_card_left = chat_rect.left()
+            + if composer_pad > 0.0 {
+                composer_pad + ui.spacing().item_spacing.x
+            } else {
+                0.0
+            };
+        let composer_card_rect = egui::Rect::from_min_size(
+            egui::pos2(composer_card_left, composer_top),
+            egui::vec2(composer_w, composer_h),
+        )
+        .expand(2.0);
+        let pointer_over_composer = ui.input(|i| {
+            i.pointer
+                .hover_pos()
+                .is_some_and(|p| composer_card_rect.contains(p))
+        });
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), conversation_h),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                self.render_conversation(ui, column_center_w, conversation_h, composer_overlay_h);
+                self.render_conversation(
+                    ui,
+                    column_center_w,
+                    conversation_h,
+                    composer_overlay_h,
+                    !pointer_over_composer,
+                );
             },
         );
 
@@ -560,7 +595,6 @@ impl OxiApp {
         // egui for a second layout pass in the same frame. That keeps this
         // previous measurement safe for hard newlines, wrapping, deletion,
         // sending, attachments, and notices without predicting individual keys.
-        let composer_h = self.conv.composer.measured_full_h.max(80.0);
         let scrim_h = (composer_h + 28.0).min(conversation_h * 0.45);
         let scrim_top = chat_rect.bottom() - scrim_h;
         let scrim_rect = egui::Rect::from_min_max(
@@ -569,11 +603,6 @@ impl OxiApp {
         );
         paint_composer_scrim(ui, scrim_rect);
 
-        let composer_top = chat_rect.bottom() - composer_h;
-        let composer_rect = egui::Rect::from_min_size(
-            egui::pos2(chat_rect.left(), composer_top),
-            egui::vec2(chat_rect.width(), composer_h),
-        );
         ui.scope_builder(egui::UiBuilder::new().max_rect(composer_rect), |ui| {
             self.render_composer(ui, column_center_w);
         });

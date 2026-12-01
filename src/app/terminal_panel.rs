@@ -1025,9 +1025,8 @@ impl OxiApp {
                     ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
                     close = true;
                 }
-                input_focused = field.has_focus()
-                    || requested_focus
-                    || self.terminal_ui.find.focus_next_frame;
+                input_focused =
+                    field.has_focus() || requested_focus || self.terminal_ui.find.focus_next_frame;
 
                 if crate::ui::chrome::icon_button_plain_enabled(
                     ui,

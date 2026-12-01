@@ -2,6 +2,7 @@
 mod mention_menu;
 #[path = "composer/plan_tasks.rs"]
 mod plan_tasks;
+pub(in crate::app) use plan_tasks::tray_fold_header;
 #[path = "composer/selectors.rs"]
 mod selectors;
 #[path = "composer/slash_menu.rs"]

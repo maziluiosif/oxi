@@ -440,7 +440,7 @@ impl OxiApp {
             body_ui.set_clip_rect(body.intersect(ui.clip_rect()));
             let style = (*body_ui.style()).clone();
             let column_w = crate::theme::chat_column_center_width(body.width(), &style);
-            app.render_conversation(&mut body_ui, column_w, body.height(), 12.0);
+            app.render_conversation(&mut body_ui, column_w, body.height(), 12.0, true);
         });
 
         // The transcript is a preview until focused: this catches clicks (and hover) above it.

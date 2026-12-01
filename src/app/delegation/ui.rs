@@ -143,6 +143,55 @@ impl OxiApp {
         if rows.is_empty() {
             return;
         }
+        let fold_id = egui::Id::new(("composer_agents_folded", key.workspace_idx, key.session_idx));
+        let mut folded = ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(fold_id))
+            .unwrap_or(false);
+        let active = rows.iter().filter(|r| !r.state.ended()).count();
+        let approvals = rows
+            .iter()
+            .filter(|r| !r.state.ended() && r.needs_approval)
+            .count();
+        let failed = rows
+            .iter()
+            .filter(|r| matches!(r.state, TaskState::Failed | TaskState::Rejected))
+            .count();
+        let unmerged = rows
+            .iter()
+            .filter(|r| r.state.ended() && r.discardable)
+            .count();
+        let completed = rows
+            .iter()
+            .filter(|r| r.state == TaskState::Completed)
+            .count();
+        // Folded, the header still says what needs attention.
+        let summary = if !folded {
+            None
+        } else if approvals > 0 {
+            let verb = if approvals == 1 { "needs" } else { "need" };
+            Some((format!("· {approvals} {verb} approval"), c_warning_fg()))
+        } else if failed > 0 {
+            Some((format!("· {failed} failed"), c_error_fg()))
+        } else if active > 0 {
+            Some((format!("· {active} running"), c_accent()))
+        } else if unmerged > 0 {
+            Some((format!("· {unmerged} ready to merge"), c_text()))
+        } else {
+            None
+        };
+        crate::app::composer::tray_fold_header(
+            ui,
+            fold_id,
+            &mut folded,
+            ICON_AGENT,
+            &format!("Subagents {completed}/{}", rows.len()),
+            summary.as_ref().map(|(s, c)| (s.as_str(), *c)),
+        );
+        if folded {
+            ui.add_space(4.0);
+            return;
+        }
         let mut open = None;
         let mut stop = None;
         let mut dismiss = None;

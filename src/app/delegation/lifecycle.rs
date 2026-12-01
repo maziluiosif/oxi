@@ -7,9 +7,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use super::team::{
-    activity_of, report_message, sync_worker_route, task_prompt, workers_report,
-};
+use super::team::{activity_of, report_message, sync_worker_route, task_prompt, workers_report};
 use super::{DELIVERY_DELAY, DelegatedTask, Prepared, REQUESTS_WAITING, orchestrator_team};
 use crate::app::compaction::QueuedSend;
 use crate::app::{OxiApp, SessionKey};

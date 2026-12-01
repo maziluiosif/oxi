@@ -1,6 +1,8 @@
 //! Shared chrome widgets (sidebar fields, buttons, pill tabs, cards, overlays, …).
 
-use eframe::egui::{self, Align, Color32, CornerRadius, FontId, Response, RichText, Sense, Stroke, Ui};
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, FontId, Response, RichText, Sense, Stroke, Ui,
+};
 
 use crate::theme::*;
 

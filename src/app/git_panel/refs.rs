@@ -32,30 +32,36 @@ fn resolve_branch_enter<'a>(name: &'a str, branches: &[String]) -> Option<Branch
 
 impl OxiApp {
     pub(super) fn render_git_branches(&mut self, ui: &mut Ui) {
+        // Fixed-height row: `with_layout(right_to_left(Center))` in a top-down parent would
+        // claim the whole remaining height and center the field vertically in the panel.
         let field = ui
-            .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let clear = !self.conv.git_ui.new_branch.is_empty()
-                    && crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, 22.0, false)
-                        .on_hover_text("Clear branch filter")
-                        .clicked();
-                if clear {
-                    self.conv.git_ui.new_branch.clear();
-                }
-                let field = ui
-                    .with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        crate::ui::chrome::sidebar_text_field(
-                            ui,
-                            &mut self.conv.git_ui.new_branch,
-                            "Filter or create branch…",
-                        )
-                    })
-                    .inner;
-                if clear {
-                    field.request_focus();
-                }
-                field
-            })
+            .allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), CONTROL_HEIGHT),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let clear = !self.conv.git_ui.new_branch.is_empty()
+                        && crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, 22.0, false)
+                            .on_hover_text("Clear branch filter")
+                            .clicked();
+                    if clear {
+                        self.conv.git_ui.new_branch.clear();
+                    }
+                    let field = ui
+                        .with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            crate::ui::chrome::sidebar_text_field(
+                                ui,
+                                &mut self.conv.git_ui.new_branch,
+                                "Filter or create branch…",
+                            )
+                        })
+                        .inner;
+                    if clear {
+                        field.request_focus();
+                    }
+                    field
+                },
+            )
             .inner
             .on_hover_text("Enter checks out an exact branch name or creates a new branch.");
         ui.add_space(6.0);
