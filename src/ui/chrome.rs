@@ -34,7 +34,11 @@ pub fn keyboard_focus_ring(ui: &Ui, response: &Response, radius: CornerRadius) {
 
 /// Horizontal rule that matches the subtle border color.
 pub fn hairline(ui: &mut Ui) {
-    let w = ui.available_width();
+    let w = if ui.is_sizing_pass() {
+        0.0
+    } else {
+        ui.available_width()
+    };
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), Sense::hover());
     ui.painter().hline(
         rect.x_range(),

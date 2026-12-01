@@ -315,6 +315,8 @@ impl OxiApp {
                                         })
                                     };
                                     response.context_menu(|ui| {
+                                        ui.style_mut().wrap_mode =
+                                            Some(egui::TextWrapMode::Extend);
                                         let save_label = if document.is_scratchpad {
                                             "Save As…"
                                         } else {
@@ -372,7 +374,7 @@ impl OxiApp {
                                             ));
                                             ui.close();
                                         }
-                                        crate::ui::chrome::hairline(ui);
+                                        ui.separator();
                                         let pin_label = if document.pinned {
                                             "Unpin Tab"
                                         } else {
@@ -495,6 +497,7 @@ impl OxiApp {
                         )
                         .ui(ui, |ui| {
                             ui.set_min_width(180.0);
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                             for (index, name) in tab_labels.iter().enumerate() {
                                 if ui
                                     .selectable_label(
@@ -510,7 +513,7 @@ impl OxiApp {
                                 }
                             }
                             if !self.conv.editor.documents.is_empty() || git_diff_tab {
-                                crate::ui::chrome::hairline(ui);
+                                ui.separator();
                                 if ui.button("Close All Tabs").clicked() {
                                     bulk_close = Some(BulkTabClose::All);
                                     ui.close();
@@ -1563,5 +1566,70 @@ mod tab_tests {
         harness.state_mut().close_tabs_from_strip(BulkTabClose::All);
         assert!(harness.state().conv.editor.prompt.is_none());
         assert_eq!(harness.state().conv.editor.documents.len(), 1);
+    }
+
+    #[test]
+    fn open_tabs_and_tab_context_menus_stay_compact() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.conv.editor = editor();
+        app.conv.editor.active = Some(0);
+        let mut theme_ready = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1_000.0, 400.0))
+            .build_ui_state(
+                |ui, app| {
+                    if !theme_ready {
+                        crate::theme::apply_theme(ui.ctx(), "dark");
+                        theme_ready = true;
+                        return;
+                    }
+                    app.render_editor_tabs(ui);
+                },
+                app,
+            );
+        harness.run_steps(3);
+
+        // Open the "Open tabs" dropdown button (chevron icon at the end of the tab strip).
+        harness.get_by_label(ICON_ANGLE_DOWN).click();
+        harness.run_steps(3);
+
+        let close_all = harness.get_by_label("Close All Tabs").rect();
+        assert!(
+            close_all.width() < 260.0,
+            "open tabs menu inflated to {:.1}px wide",
+            close_all.width()
+        );
+        assert!(
+            close_all.height() <= 30.0,
+            "Close All Tabs wrapped to {:.1}px tall",
+            close_all.height()
+        );
+
+        // Dismiss and verify the tab right-click context menu also stays compact.
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(2);
+        let tab_pos = harness.get_by_label("a").rect().center();
+        harness.event(egui::Event::PointerMoved(tab_pos));
+        harness.event(egui::Event::PointerButton {
+            pos: tab_pos,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.event(egui::Event::PointerButton {
+            pos: tab_pos,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(3);
+
+        let tab_menu_close_all = harness.get_by_label("Close All Tabs").rect();
+        assert!(
+            tab_menu_close_all.width() < 260.0,
+            "tab context menu inflated to {:.1}px wide",
+            tab_menu_close_all.width()
+        );
     }
 }

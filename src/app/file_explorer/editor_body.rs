@@ -991,20 +991,35 @@ impl OxiApp {
                         let has_selection =
                             output.cursor_range.is_some_and(|range| !range.is_empty());
                         output.response.context_menu(|ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                            let menu_button = |ui: &mut Ui, label: &str, shortcut: &str| {
+                                ui.add(
+                                    egui::Button::new(label).gap(8.0).right_text(
+                                        egui::WidgetText::from(crate::ui::chrome::shortcut_job(
+                                            shortcut,
+                                            FS_SMALL,
+                                            c_text_muted(),
+                                        )),
+                                    ),
+                                )
+                            };
                             if navigation_supported
-                                && ui.button("Go to Definition    F12").clicked()
+                                && menu_button(ui, "Go to Definition", "F12").clicked()
                             {
                                 context_goto = true;
                                 ui.close();
                             }
                             if navigation_supported
-                                && ui
-                                    .button(if cfg!(target_os = "macos") {
-                                        "Find References    ⇧F12"
+                                && menu_button(
+                                    ui,
+                                    "Find References",
+                                    if cfg!(target_os = "macos") {
+                                        "⇧F12"
                                     } else {
-                                        "Find References    Shift+F12"
-                                    })
-                                    .clicked()
+                                        "Shift+F12"
+                                    },
+                                )
+                                .clicked()
                             {
                                 ui.ctx().data_mut(|data| {
                                     data.insert_temp(
@@ -1015,13 +1030,16 @@ impl OxiApp {
                                 ui.close();
                             }
                             if has_selection
-                                && ui
-                                    .button(if cfg!(target_os = "macos") {
-                                        "Add Selection to Chat    ⌘⌥L"
+                                && menu_button(
+                                    ui,
+                                    "Add Selection to Chat",
+                                    if cfg!(target_os = "macos") {
+                                        "⌘⌥L"
                                     } else {
-                                        "Add Selection to Chat    Ctrl+Alt+L"
-                                    })
-                                    .clicked()
+                                        "Ctrl+Alt+L"
+                                    },
+                                )
+                                .clicked()
                             {
                                 selection_to_chat = true;
                                 ui.close();
@@ -2097,4 +2115,122 @@ fn has_mutating_text_input(ui: &Ui) -> bool {
             _ => false,
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::state::EditorDocument;
+    use egui_kittest::kittest::Queryable;
+    use std::path::PathBuf;
+
+    #[test]
+    fn editor_context_menu_keeps_every_option_on_one_line() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        let content = "fn demo() {\n    let value = 42;\n}\n".to_string();
+        let doc = EditorDocument {
+            pinned: false,
+            markdown_preview_open: false,
+            path: PathBuf::from("example.rs"),
+            is_scratchpad: false,
+            saved_content: content.clone(),
+            content,
+            disk_modified: None,
+            externally_modified: false,
+            syntax_state: None,
+            content_revision: 0,
+            dirty: false,
+            layout_cache: EditorLayoutCache::default(),
+            minimap_cache: None,
+            view: Default::default(),
+            viewport_width_bits: None,
+            viewport_anchor_line: 0,
+            media: None,
+            diff: None,
+        };
+        app.conv.editor.documents.push(doc);
+        app.conv.editor.active = Some(0);
+
+        let mut theme_ready = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(800.0, 400.0))
+            .build_ui_state(
+                |ui, app| {
+                    if !theme_ready {
+                        crate::theme::apply_theme(ui.ctx(), "dark");
+                        theme_ready = true;
+                        return;
+                    }
+                    app.render_editor_body(ui);
+                },
+                app,
+            );
+        harness.run_steps(3);
+
+        let editor_pos = egui::pos2(120.0, 60.0);
+        let right_click = |harness: &mut egui_kittest::Harness<OxiApp>| {
+            harness.event(egui::Event::PointerMoved(editor_pos));
+            harness.event(egui::Event::PointerButton {
+                pos: editor_pos,
+                button: egui::PointerButton::Secondary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.event(egui::Event::PointerButton {
+                pos: editor_pos,
+                button: egui::PointerButton::Secondary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(4);
+        };
+
+        // First open without selection so egui caches the narrower context-menu Area width.
+        right_click(&mut harness);
+        assert!(harness.query_by_label_contains("Go to Definition").is_some());
+        assert!(
+            harness
+                .query_by_label_contains("Add Selection to Chat")
+                .is_none()
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(2);
+
+        // Select text (double-click on code or Cmd/Ctrl+A) and open the context menu again.
+        harness.event(egui::Event::PointerMoved(editor_pos));
+        harness.event(egui::Event::PointerButton {
+            pos: editor_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.event(egui::Event::PointerButton {
+            pos: editor_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(2);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(2);
+
+        right_click(&mut harness);
+
+        for label in [
+            "Go to Definition",
+            "Find References",
+            "Add Selection to Chat",
+        ] {
+            let rect = harness
+                .get_by_label_contains(label)
+                .rect();
+            assert!(
+                rect.height() <= 30.0,
+                "context menu option {label:?} wrapped onto multiple lines (height = {:.1}px, width = {:.1}px)",
+                rect.height(),
+                rect.width()
+            );
+        }
+    }
 }
