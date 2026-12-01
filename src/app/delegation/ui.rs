@@ -1,0 +1,282 @@
+//! Delegation and orchestrator worker UI: the worker-to-lead navigation bar and the active
+//! task / worker status strip above the composer.
+
+use eframe::egui::{self, RichText, Ui};
+
+use super::team::one_line;
+use crate::app::OxiApp;
+use crate::delegation::TaskState;
+use crate::orchestrator::Access;
+use crate::theme::*;
+
+impl OxiApp {
+    /// Compact bar above the composer when viewing an orchestrator worker chat, with a quick
+    /// button to jump back to its lead chat.
+    pub(in crate::app) fn render_worker_lead_bar(&mut self, ui: &mut Ui) {
+        let key = self.active_session_key();
+        let (lead_acp_key, access, session_file) = {
+            let session = self.session_by_key(key);
+            let Some(cfg) = session.config.as_ref() else {
+                return;
+            };
+            let Some(lead) = cfg.lead.clone() else {
+                return;
+            };
+            (lead, cfg.worker_access, session.session_file.clone())
+        };
+        let lead_key = self.session_key_for_acp(&lead_acp_key).or_else(|| {
+            lead_acp_key
+                .strip_suffix("#lead")
+                .and_then(|file| self.chat_by_file(file))
+        });
+        let worker_info = session_file.as_deref().and_then(|file| {
+            self.conv
+                .delegations
+                .iter()
+                .find(|t| t.is_worker() && t.status.chat.as_deref() == Some(file))
+                .and_then(|t| t.status.worker.as_ref())
+        });
+        let summary = match worker_info {
+            Some(w) if w.access == Access::ReadOnly => "read-only",
+            Some(w) if w.cwd != w.root && w.released => "work tree merged / removed",
+            Some(w) if w.cwd != w.root => "own work tree",
+            Some(_) => "edits workspace",
+            None if access == Access::ReadOnly => "read-only",
+            None if self.conv.workspaces[key.workspace_idx].worktree.is_some() => "own work tree",
+            None => "edits workspace",
+        };
+        let mut label = format!("Worker · {summary}");
+        if let Some(from) = worker_info.and_then(|w| w.rerouted_from.as_deref()) {
+            label.push_str(&format!(" · rerouted from {from} (out of quota)"));
+        }
+        let lead_hover = lead_key
+            .map(|k| format!("Return to lead chat: {}", self.session_by_key(k).title))
+            .unwrap_or_else(|| "Return to the lead chat".into());
+        let mut go_back = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if lead_key.is_some()
+                    && crate::ui::chrome::mini_button(ui, "← Back to lead")
+                        .on_hover_text(&lead_hover)
+                        .clicked()
+                {
+                    go_back = true;
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&label).size(FS_SMALL).color(c_text_muted()),
+                        )
+                        .truncate()
+                        .selectable(false),
+                    )
+                    .on_hover_text(&label);
+                });
+            });
+        });
+        ui.add_space(4.0);
+        if go_back && let Some(target) = lead_key {
+            self.select_session_in_workspace(target.workspace_idx, target.session_idx);
+        }
+    }
+
+    /// The active chat's delegated tasks and workers, above its composer: state, what each is
+    /// doing, a way to open each one's chat, and to stop one still running.
+    pub(in crate::app) fn render_delegations(&mut self, ui: &mut Ui) {
+        let key = self.active_session_key();
+        let parent = self.acp_session_key(key);
+        struct Row {
+            index: usize,
+            label: String,
+            state: TaskState,
+            chat: Option<String>,
+            error: Option<String>,
+            detail: Option<String>,
+            rerouted_from: Option<String>,
+            needs_approval: bool,
+            discardable: bool,
+        }
+        let rows: Vec<Row> = self
+            .conv
+            .delegations
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.parent == parent)
+            .map(|(i, t)| {
+                let who = crate::delegation::parse_provider(&t.status.provider)
+                    .map(|k| crate::app::composer::composer_provider_label(k).to_string())
+                    .unwrap_or_else(|| t.status.provider.clone());
+                let who = if t.is_worker() && !t.status.model.is_empty() {
+                    format!("{who} · {}", t.status.model)
+                } else {
+                    who
+                };
+                let w = t.status.worker.as_ref();
+                let rerouted_from = w.and_then(|w| w.rerouted_from.clone());
+                let detail = w.and_then(|w| {
+                    if !t.status.state.ended() {
+                        w.activity.clone()
+                    } else if w.released {
+                        Some("merged / removed".into())
+                    } else if w.access == Access::Edit && w.cwd != w.root {
+                        Some("changes in its work tree".into())
+                    } else {
+                        None
+                    }
+                });
+                Row {
+                    index: i,
+                    label: format!("{who} · {}", t.status.title),
+                    state: t.status.state,
+                    chat: t.status.chat.clone(),
+                    error: t.status.error.clone(),
+                    detail,
+                    rerouted_from,
+                    needs_approval: w.is_some_and(|w| w.needs_approval),
+                    discardable: w.is_some_and(|w| !w.released && w.cwd != w.root)
+                        && !t.discard_pending
+                        && t.cleanup.is_none(),
+                }
+            })
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        let mut open = None;
+        let mut stop = None;
+        let mut dismiss = None;
+        let mut discard = None;
+        let mut merge = None;
+        for row in &rows {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (text, color) = match row.state {
+                    _ if row.needs_approval => ("Needs approval", c_warning_fg()),
+                    TaskState::Starting => ("Starting", c_text_muted()),
+                    TaskState::Running if self.conv.delegations[row.index].is_worker() => {
+                        ("Working", c_accent())
+                    }
+                    TaskState::Running => ("Delegated", c_accent()),
+                    TaskState::Completed => ("Done", c_success()),
+                    TaskState::Failed => ("Failed", c_error_fg()),
+                    TaskState::Cancelled => ("Stopped", c_text_muted()),
+                    TaskState::Rejected => ("Not started", c_error_fg()),
+                };
+                if matches!(row.state, TaskState::Starting | TaskState::Running) {
+                    crate::theme::small_spinner(ui);
+                }
+                let reroute_note = row
+                    .rerouted_from
+                    .as_deref()
+                    .map(|from| format!("rerouted from {from} (out of quota)"));
+                let state_label = ui.label(RichText::new(text).size(FS_SMALL).color(color));
+                if let Some(error) = &row.error {
+                    state_label.on_hover_text(error);
+                } else if let Some(note) = &reroute_note {
+                    state_label.on_hover_text(note);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let in_use = self.conv.delegations[row.index].worker_in_use();
+                    if row.state.ended()
+                        && !in_use
+                        && self.conv.delegations[row.index].prep_rx.is_none()
+                        && self.conv.delegations[row.index].cleanup.is_none()
+                        && crate::ui::chrome::dismiss_button(ui)
+                            .on_hover_text("Dismiss")
+                            .clicked()
+                    {
+                        dismiss = Some(row.index);
+                    }
+                    if row.state.ended()
+                        && row.discardable
+                        && crate::ui::chrome::mini_button(ui, "Discard")
+                            .on_hover_text("Remove its work tree and its changes")
+                            .clicked()
+                    {
+                        discard = Some(row.index);
+                    }
+                    if row.state.ended()
+                        && row.discardable
+                        && crate::ui::chrome::mini_button(ui, "Merge")
+                            .on_hover_text(
+                                "Apply its changes to the workspace as uncommitted changes, then remove its work tree",
+                            )
+                            .clicked()
+                    {
+                        merge = Some(row.index);
+                    }
+                    if !row.state.ended()
+                        && crate::ui::chrome::mini_button(ui, "Stop")
+                            .on_hover_text("Stop this task")
+                            .clicked()
+                    {
+                        stop = Some(row.index);
+                    }
+                    if let Some(chat) = &row.chat
+                        && crate::ui::chrome::mini_button(ui, "Open")
+                            .on_hover_text("Show the task's chat")
+                            .clicked()
+                    {
+                        open = Some(chat.clone());
+                    }
+                    // Why it failed, after its title: the report only reaches the parent agent.
+                    let detail_text = match (&reroute_note, &row.detail) {
+                        (Some(note), Some(detail)) => Some(format!("{note} · {detail}")),
+                        (Some(note), None) => Some(note.clone()),
+                        (None, Some(detail)) => Some(detail.clone()),
+                        (None, None) => None,
+                    };
+                    let text = match (&row.error, &reroute_note, &detail_text) {
+                        (Some(error), Some(note), _) => {
+                            format!("{} · {note} — {}", row.label, one_line(error))
+                        }
+                        (Some(error), None, _) => format!("{} — {}", row.label, one_line(error)),
+                        (None, _, Some(detail)) => format!("{} — {detail}", row.label),
+                        (None, _, None) => row.label.clone(),
+                    };
+                    let hover = match (&row.error, &reroute_note) {
+                        (Some(error), Some(note)) => format!("{note}\n{error}"),
+                        (Some(error), None) => error.clone(),
+                        (None, _) => text.clone(),
+                    };
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(&text).size(FS_SMALL))
+                                .truncate()
+                                .selectable(false),
+                        )
+                        .on_hover_text(hover);
+                    });
+                });
+            });
+        }
+        ui.add_space(4.0);
+        if let Some(index) = merge {
+            let t = &self.conv.delegations[index];
+            let (dir, id) = (t.dir.clone(), t.status.task.clone());
+            if let Err(e) = self.begin_merge(&dir, &id, None) {
+                self.notify_composer(e);
+            }
+        }
+        if let Some(index) = stop {
+            self.cancel_delegation(index);
+        } else if let Some(index) = discard {
+            self.discard_worker(index);
+        } else if let Some(index) = dismiss
+            && self.conv.delegations[index].delivered
+        {
+            let t = self.conv.delegations.remove(index);
+            let _ = std::fs::remove_file(crate::delegation::status_path(
+                &crate::delegation::worker_records(&t.parent),
+                &t.status.task,
+            ));
+            let _ = std::fs::remove_file(crate::delegation::status_path(&t.dir, &t.status.task));
+        }
+        if let Some(file) = open
+            && let Some(key) = self.chat_by_file(&file)
+        {
+            self.select_session_in_workspace(key.workspace_idx, key.session_idx);
+        }
+    }
+}
