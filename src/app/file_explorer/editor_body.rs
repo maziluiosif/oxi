@@ -278,7 +278,10 @@ impl OxiApp {
                 egui::Stroke::new(1.0, c_border_subtle()),
             );
 
+            const EDITOR_TEXT_MARGIN: i8 = 8;
             let editor_view_width = prospective_editor_width;
+            let editor_text_width =
+                (editor_view_width.max(80.0) - f32::from(EDITOR_TEXT_MARGIN) * 2.0).max(1.0);
             let scroll_output = ui
                 .vertical(|ui| {
                     ui.set_width(editor_view_width);
@@ -559,7 +562,7 @@ impl OxiApp {
                                     .desired_width(f32::INFINITY)
                                     .min_size(editor_size)
                                     .desired_rows(past_end_rows.unwrap_or(4))
-                                    .margin(Margin::same(8))
+                                    .margin(Margin::same(EDITOR_TEXT_MARGIN))
                                     .layouter(&mut layouter)
                                     .show(ui)
                             })
@@ -1198,6 +1201,7 @@ impl OxiApp {
                                 .as_mut()
                                 .expect("editor geometry was just prepared"),
                             &output.galley,
+                            editor_text_width,
                             document.layout_cache.edited_at.is_some_and(|edited_at| {
                                 edited_at.elapsed() < minimap::RECOLOR_AFTER_EDIT
                             }),
@@ -1970,6 +1974,7 @@ impl OxiApp {
                 ui,
                 egui::vec2(minimap_width, editor_view_size.y.max(24.0)),
                 &scroll_output,
+                editor_text_width,
                 scroll_output.inner.2,
                 self.conv.editor.documents[index]
                     .minimap_cache

@@ -28,10 +28,25 @@ struct MinimapLayout {
     job: Weak<egui::text::LayoutJob>,
     built_at: std::time::Instant,
     row_count: usize,
-    width: f32,
+    /// Horizontal width of the wrapped layout, or `None` when word wrap is disabled (in which
+    /// case `paint` scales to the editor's visible text width instead of the longest line).
+    width: Option<f32>,
+    /// Upper X bound (in editor layout coordinates) up to which segments were collected.
+    max_segment_x: f32,
     line_rows: Vec<usize>,
     segments: Vec<MinimapSegment>,
 }
+
+impl MinimapLayout {
+    fn reference_width(&self, viewport_width: f32) -> f32 {
+        self.width.unwrap_or(viewport_width).max(1.0)
+    }
+}
+
+/// Minimum horizontal span (in editor layout points) retained for unwrapped rows so widening the
+/// editor pane does not rebuild the minimap layout on every frame while still bounding ultra-long
+/// single lines.
+const UNWRAPPED_SEGMENT_HEADROOM_MIN: f32 = 4096.0;
 
 /// Cached source metadata and silhouette. The silhouette is projected onto the editor's
 /// actual wrapped rows only when its layout or syntax colors change.
@@ -140,12 +155,14 @@ pub(super) fn ensure_layout(
     ctx: &egui::Context,
     geometry: &mut MinimapGeometry,
     galley: &Arc<egui::Galley>,
+    viewport_width: f32,
     editing: bool,
 ) {
+    let viewport_width = viewport_width.max(1.0);
     // TextEdit can clone a galley to paint selection visuals without changing its layout job.
     let weak = Arc::downgrade(&galley.job);
     if let Some(layout) = geometry.layout.as_ref() {
-        if layout.job.ptr_eq(&weak) {
+        if layout.job.ptr_eq(&weak) && viewport_width <= layout.max_segment_x {
             return;
         }
         let age = layout.built_at.elapsed();
@@ -155,35 +172,49 @@ pub(super) fn ensure_layout(
         }
     }
 
+    let (width, max_segment_x) = if galley.job.wrap.max_width.is_finite() {
+        (
+            Some(galley.job.wrap.max_width.max(galley.rect.width()).max(1.0)),
+            f32::INFINITY,
+        )
+    } else {
+        (
+            None,
+            (viewport_width * 1.5).max(UNWRAPPED_SEGMENT_HEADROOM_MIN),
+        )
+    };
+
     let mut segments: Vec<MinimapSegment> = Vec::new();
     let mut line_rows = vec![0];
     let mut byte = 0;
     let mut section_index = 0;
     for (row_index, placed) in galley.rows.iter().enumerate() {
         for glyph in &placed.row.glyphs {
-            while section_index < geometry.sections.len()
-                && geometry.sections[section_index].bytes.end <= byte
-            {
-                section_index += 1;
-            }
-            if !glyph.chr.is_whitespace()
-                && let Some(section) = geometry.sections.get(section_index)
-                && section.bytes.contains(&byte)
-            {
-                let start_x = placed.pos.x + glyph.pos.x;
-                let end_x = placed.pos.x + glyph.max_x();
-                if let Some(last) = segments.last_mut()
-                    && last.row == row_index
-                    && last.color == section.color
+            let start_x = placed.pos.x + glyph.pos.x;
+            if start_x < max_segment_x {
+                while section_index < geometry.sections.len()
+                    && geometry.sections[section_index].bytes.end <= byte
                 {
-                    last.end_x = end_x;
-                } else {
-                    segments.push(MinimapSegment {
-                        row: row_index,
-                        start_x,
-                        end_x,
-                        color: section.color,
-                    });
+                    section_index += 1;
+                }
+                if !glyph.chr.is_whitespace()
+                    && let Some(section) = geometry.sections.get(section_index)
+                    && section.bytes.contains(&byte)
+                {
+                    let end_x = (placed.pos.x + glyph.max_x()).min(max_segment_x);
+                    if let Some(last) = segments.last_mut()
+                        && last.row == row_index
+                        && last.color == section.color
+                    {
+                        last.end_x = last.end_x.max(end_x);
+                    } else {
+                        segments.push(MinimapSegment {
+                            row: row_index,
+                            start_x,
+                            end_x,
+                            color: section.color,
+                        });
+                    }
                 }
             }
             byte += glyph.chr.len_utf8();
@@ -193,16 +224,12 @@ pub(super) fn ensure_layout(
             line_rows.push(row_index + 1);
         }
     }
-    let width = if galley.job.wrap.max_width.is_finite() {
-        galley.job.wrap.max_width.max(galley.rect.width())
-    } else {
-        galley.rect.width()
-    };
     geometry.layout = Some(MinimapLayout {
         job: weak,
         built_at: std::time::Instant::now(),
         row_count: galley.rows.len(),
-        width: width.max(1.0),
+        width,
+        max_segment_x,
         line_rows,
         segments,
     });
@@ -314,10 +341,26 @@ pub(super) fn ensure_geometry(
     }
 }
 
+fn project_segment(
+    segment: &MinimapSegment,
+    x_bounds: egui::Rangef,
+    scale: f32,
+) -> Option<std::ops::RangeInclusive<f32>> {
+    let start = x_bounds.min + segment.start_x * scale;
+    if start >= x_bounds.max {
+        return None;
+    }
+    let end = (x_bounds.min + segment.end_x * scale)
+        .max(start + 1.0)
+        .min(x_bounds.max);
+    Some(start..=end)
+}
+
 pub(super) fn paint(
     ui: &mut Ui,
     size: egui::Vec2,
     scroll: &EditorScrollOutput,
+    viewport_width: f32,
     selected_lines: Option<(usize, usize)>,
     geometry: &MinimapGeometry,
 ) -> Option<f32> {
@@ -362,7 +405,7 @@ pub(super) fn paint(
     let line_top = |line: usize| minimap_rect.top() + line as f32 * ROW_HEIGHT - map_offset;
 
     let map_painter = ui.painter().with_clip_rect(minimap_rect);
-    let scale = minimap_rect.width() / layout.width;
+    let scale = minimap_rect.width() / layout.reference_width(viewport_width);
     let first_visible_line = ((map_offset - ROW_HEIGHT) / ROW_HEIGHT).floor().max(0.0) as usize;
     let after_visible_line =
         ((map_offset + minimap_rect.height()) / ROW_HEIGHT).ceil() as usize + 1;
@@ -373,11 +416,12 @@ pub(super) fn paint(
         .segments
         .partition_point(|segment| segment.row < after_visible_line);
     for segment in &layout.segments[first_segment..after_segment] {
+        let Some(x_range) = project_segment(segment, minimap_rect.x_range(), scale) else {
+            continue;
+        };
         let y = line_top(segment.row);
-        let x = minimap_rect.left() + segment.start_x * scale;
-        let width = ((segment.end_x - segment.start_x) * scale).max(1.0);
         map_painter.hline(
-            x..=(x + width).min(minimap_rect.right()),
+            x_range,
             y,
             egui::Stroke::new(
                 1.35,
@@ -552,7 +596,7 @@ mod tests {
             let text = format!("{first_line}\ntail");
             let galley = layout(&ctx, &text, 120.0);
             let mut geometry = geometry(&text);
-            ensure_layout(&ctx, &mut geometry, &galley, false);
+            ensure_layout(&ctx, &mut geometry, &galley, 120.0, false);
             let minimap = geometry.layout.as_ref().unwrap();
             let tail_row = galley
                 .rows
@@ -580,7 +624,7 @@ mod tests {
                 minimap
                     .segments
                     .iter()
-                    .all(|segment| segment.end_x <= minimap.width)
+                    .all(|segment| segment.end_x <= minimap.reference_width(120.0))
             );
         }
     }
@@ -606,7 +650,7 @@ mod tests {
         }
         let mut geometry = build_geometry(&text, &highlight, active_palette().syntax);
         let galley = layout(&ctx, &text, 120.0);
-        ensure_layout(&ctx, &mut geometry, &galley, false);
+        ensure_layout(&ctx, &mut geometry, &galley, 120.0, false);
         let minimap = geometry.layout.as_ref().unwrap();
         let final_row = minimap.line_rows[2];
 
@@ -645,23 +689,23 @@ mod tests {
         let text = format!("{}\ntail", "word ".repeat(60));
         let mut geometry = geometry(&text);
         let wide = layout(&ctx, &text, 240.0);
-        ensure_layout(&ctx, &mut geometry, &wide, false);
+        ensure_layout(&ctx, &mut geometry, &wide, 240.0, false);
         let wide_count = geometry.layout.as_ref().unwrap().row_count;
         let segments = geometry.layout.as_ref().unwrap().segments.as_ptr();
 
         let selection_clone = Arc::new((*wide).clone());
-        ensure_layout(&ctx, &mut geometry, &selection_clone, false);
+        ensure_layout(&ctx, &mut geometry, &selection_clone, 240.0, false);
         assert_eq!(
             geometry.layout.as_ref().unwrap().segments.as_ptr(),
             segments
         );
 
         let narrow = layout(&ctx, &text, 80.0);
-        ensure_layout(&ctx, &mut geometry, &narrow, false);
+        ensure_layout(&ctx, &mut geometry, &narrow, 80.0, false);
         let minimap = geometry.layout.as_ref().unwrap();
         assert!(minimap.row_count > wide_count);
         assert_eq!(minimap.row_count, narrow.rows.len());
-        assert_eq!(minimap.width, 80.0);
+        assert_eq!(minimap.reference_width(80.0), 80.0);
         assert_eq!(minimap.line_rows[1], minimap.row_count - 1);
     }
 
@@ -670,7 +714,13 @@ mod tests {
         let ctx = egui::Context::default();
         let before = "fn a() {}\n";
         let mut previous = geometry(before);
-        ensure_layout(&ctx, &mut previous, &layout(&ctx, before, 240.0), false);
+        ensure_layout(
+            &ctx,
+            &mut previous,
+            &layout(&ctx, before, 240.0),
+            240.0,
+            false,
+        );
         let segments = previous.layout.as_ref().unwrap().segments.as_ptr();
 
         let after = "fn a() {}\nfn b() {}\n";
@@ -678,11 +728,11 @@ mod tests {
         let mut next = Some(geometry(after));
         carry_layout_over_edit(Some(previous), &mut next);
         let mut next = next.unwrap();
-        ensure_layout(&ctx, &mut next, &edited, true);
+        ensure_layout(&ctx, &mut next, &edited, 240.0, true);
         assert_eq!(next.layout.as_ref().unwrap().segments.as_ptr(), segments);
 
         // Once typing stops (or the interval passes) the silhouette follows the new text.
-        ensure_layout(&ctx, &mut next, &edited, false);
+        ensure_layout(&ctx, &mut next, &edited, 240.0, false);
         assert_eq!(next.layout.as_ref().unwrap().row_count, edited.rows.len());
     }
 
@@ -691,12 +741,130 @@ mod tests {
         let ctx = egui::Context::default();
         let mut geometry = geometry("");
         let galley = layout(&ctx, "", 120.0);
-        ensure_layout(&ctx, &mut geometry, &galley, false);
+        ensure_layout(&ctx, &mut geometry, &galley, 120.0, false);
         let minimap = geometry.layout.as_ref().unwrap();
 
         assert_eq!(geometry.line_count, 1);
         assert_eq!(minimap.row_count, 1);
         assert_eq!(minimap.line_rows, vec![0]);
         assert!(minimap.segments.is_empty());
+    }
+
+    #[test]
+    fn unwrapped_long_line_scales_to_viewport_and_clips_cleanly() {
+        let ctx = egui::Context::default();
+        let viewport_width = 600.0;
+        let normal_line = "    let value = compute_something(alpha, beta);";
+        let long_line = "șir_".repeat(2000);
+        let tail_line = "    return value;";
+        let text = format!("{normal_line}\n{long_line}\n{tail_line}");
+
+        let mut highlight = egui::text::LayoutJob::default();
+        let long_start = normal_line.len() + 1;
+        let tail_start = long_start + long_line.len() + 1;
+        for (bytes, color) in [
+            (0..long_start, egui::Color32::GREEN),
+            (long_start..tail_start, egui::Color32::RED),
+            (tail_start..text.len(), egui::Color32::BLUE),
+        ] {
+            highlight.sections.push(egui::text::LayoutSection {
+                leading_space: 0.0,
+                byte_range: egui::text::ByteIndex(bytes.start)..egui::text::ByteIndex(bytes.end),
+                format: egui::text::TextFormat {
+                    color,
+                    ..Default::default()
+                },
+            });
+        }
+
+        let mut geometry = build_geometry(&text, &highlight, active_palette().syntax);
+        let galley = layout(&ctx, &text, f32::INFINITY);
+        assert!(galley.rect.width() > UNWRAPPED_SEGMENT_HEADROOM_MIN * 2.0);
+        ensure_layout(&ctx, &mut geometry, &galley, viewport_width, false);
+        let minimap = geometry.layout.as_ref().unwrap();
+
+        // Scale follows the editor's visible text width, not the 8000-char line.
+        assert_eq!(minimap.width, None);
+        assert_eq!(minimap.reference_width(viewport_width), viewport_width);
+        assert_eq!(minimap.row_count, 3);
+
+        // Segments on the ultra-long row are bounded instead of spanning the entire line, while
+        // the following row keeps exact UTF-8 byte alignment and syntax color.
+        assert!(
+            minimap
+                .segments
+                .iter()
+                .all(|segment| segment.end_x <= minimap.max_segment_x)
+        );
+        let tail_segment = minimap.segments.last().unwrap();
+        assert_eq!(tail_segment.row, 2);
+        assert_eq!(tail_segment.color, egui::Color32::BLUE);
+
+        // Normal lines project proportionally instead of collapsing into a 1 px left sliver, and
+        // the overflowing line clips at the minimap's right edge without inverted ranges.
+        let bounds = egui::Rangef::new(100.0, 196.0);
+        let scale = bounds.span() / minimap.reference_width(viewport_width);
+        let normal_seg = minimap
+            .segments
+            .iter()
+            .find(|segment| segment.row == 0)
+            .unwrap();
+        let projected_normal = project_segment(normal_seg, bounds, scale).unwrap();
+        assert!(*projected_normal.start() > bounds.min + 1.0);
+        assert!(*projected_normal.end() - *projected_normal.start() > 20.0);
+
+        let long_seg = minimap
+            .segments
+            .iter()
+            .find(|segment| segment.row == 1)
+            .unwrap();
+        let projected_long = project_segment(long_seg, bounds, scale).unwrap();
+        assert_eq!(*projected_long.start(), bounds.min);
+        assert_eq!(*projected_long.end(), bounds.max);
+
+        // Off-screen tokens past the viewport width are skipped rather than producing an inverted
+        // hline range.
+        let offscreen = MinimapSegment {
+            row: 1,
+            start_x: viewport_width + 50.0,
+            end_x: viewport_width + 100.0,
+            color: egui::Color32::RED,
+        };
+        assert!(project_segment(&offscreen, bounds, scale).is_none());
+    }
+
+    #[test]
+    fn unwrapped_short_file_and_pane_resize_keep_consistent_scale() {
+        let ctx = egui::Context::default();
+        let text = "hi\n";
+        let galley = layout(&ctx, text, f32::INFINITY);
+        let mut geometry = geometry(text);
+        ensure_layout(&ctx, &mut geometry, &galley, 600.0, false);
+        let ptr = geometry.layout.as_ref().unwrap().segments.as_ptr();
+        assert_eq!(
+            geometry.layout.as_ref().unwrap().reference_width(600.0),
+            600.0
+        );
+
+        // Resizing within headroom reuses the cached segments without relayout.
+        ensure_layout(&ctx, &mut geometry, &galley, 1200.0, false);
+        assert_eq!(geometry.layout.as_ref().unwrap().segments.as_ptr(), ptr);
+        assert_eq!(
+            geometry.layout.as_ref().unwrap().reference_width(1200.0),
+            1200.0
+        );
+
+        // Expanding past headroom rebuilds to collect segments for the wider viewport.
+        ensure_layout(
+            &ctx,
+            &mut geometry,
+            &galley,
+            UNWRAPPED_SEGMENT_HEADROOM_MIN + 500.0,
+            false,
+        );
+        assert!(
+            geometry.layout.as_ref().unwrap().max_segment_x
+                >= UNWRAPPED_SEGMENT_HEADROOM_MIN + 500.0
+        );
     }
 }
