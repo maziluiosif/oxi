@@ -254,6 +254,10 @@ fn build_menus() -> Vec<MenuSpec> {
         (cmd(), Key::PageDown, Key::PageUp)
     };
     let move_line = if MAC { cmd().plus(ctrl) } else { cmd_shift() };
+    // ⌥⌘↑ / ⌥⌘↓ (Ctrl+Alt+Up / Down elsewhere) step through the chat's prompts. Off macOS the
+    // editor's Add Caret Above/Below share the keys; the chat takes them only while no document
+    // shows (see `handle_global_shortcuts`).
+    let prompt_step = super::conversation::prompt_step_modifiers();
     let bracket = if MAC { ctrl } else { cmd() };
     // Ctrl+G is Find Next outside macOS; Go to Line is `:` in the picker there.
     let goto_line = if MAC {
@@ -535,9 +539,15 @@ fn build_menus() -> Vec<MenuSpec> {
                 Separator,
                 c(keys("Stop Response", cmd(), Key::Period)),
                 Separator,
+                c(keys("Previous User Prompt", prompt_step, Key::ArrowUp)),
+                c(keys("Next User Prompt", prompt_step, Key::ArrowDown)),
+                Separator,
                 c(run("New Chat Side by Side", ChatSplit)),
                 c(run("New Work Tree Chat Side by Side", WorktreeSplit)),
-                c(run("Focus Other Split Pane", FocusSplitPane)),
+                c(Command {
+                    shortcut: Some((cmd(), Key::Backslash)),
+                    ..run("Focus Other Split Pane", FocusSplitPane)
+                }),
                 c(run("Send to Both Split Panes", ToggleSplitMirror)),
                 c(run("Close Split View", CloseSplit)),
                 Separator,
@@ -607,6 +617,7 @@ pub(crate) fn shortcut_label(modifiers: Modifiers, key: Key) -> String {
         Key::Comma => ",",
         Key::Period => ".",
         Key::Slash => "/",
+        Key::Backslash => "\\",
         Key::OpenBracket => "[",
         Key::CloseBracket => "]",
         Key::Space => "Space",

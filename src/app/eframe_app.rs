@@ -429,6 +429,40 @@ impl OxiApp {
         // Tab-style switching (⌥⌘← / → through the sidebar's chats and folded projects). While a
         // document shows, `handle_editor_tab_keys` has already taken these keys for its tabs.
         let sidebar_step = ctx.input_mut(super::sidebar::stepping::take_sidebar_step);
+        // ⌥⌘↑ / ⌥⌘↓ (Ctrl+Alt+Up / Down elsewhere) step through the chat's prompts while the
+        // transcript shows. Off macOS the editor's Add Caret Above/Below use the same keys, so
+        // they are only taken (and kept from the composer) when no document is open.
+        let prompt_step = if self.conv.settings_page.open
+            || self.conv.editor.file_picker_open
+            || self.conv.editor.active_document().is_some()
+            || (self.conv.diff_view.open && self.conv.git.diff.is_some())
+        {
+            None
+        } else {
+            ctx.input_mut(|i| {
+                let modifiers = super::conversation::prompt_step_modifiers();
+                if i.consume_key(modifiers, Key::ArrowUp) {
+                    Some(true)
+                } else if i.consume_key(modifiers, Key::ArrowDown) {
+                    Some(false)
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(back) = prompt_step {
+            self.request_user_prompt_step(ctx, back);
+        }
+        // Cmd/Ctrl+\ moves focus to the other chat of a split view.
+        let focus_split =
+            ctx.input(|i| i.modifiers.matches_exact(cmd) && i.key_pressed(Key::Backslash));
+        if focus_split
+            && !self.conv.settings_page.open
+            && !self.conv.editor.file_picker_open
+            && self.conv.split.is_some()
+        {
+            self.focus_split_partner();
+        }
         let goto_chat =
             ctx.input(|i| i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::O));
         let search_chats =

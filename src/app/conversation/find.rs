@@ -28,27 +28,46 @@ pub(crate) struct ChatFind {
     pub focus_field: bool,
     /// Scroll the current match into view on the next transcript pass.
     pub reveal: bool,
+    /// Also search tool calls: names, arguments, output and diffs.
+    pub include_tools: bool,
     cache: Option<MatchCache>,
 }
 
 /// Matching unit starts, for the query, chat and transcript fingerprint they were found in.
 struct MatchCache {
     query: String,
+    include_tools: bool,
     chat: (usize, usize),
     fingerprint: u64,
     matches: Arc<Vec<usize>>,
 }
 
-/// The text a unit is searched by: prompts and the agent's answers. Tool output and reasoning
-/// stay out: they are collapsed, and they would match nearly every query in a coding chat.
-fn unit_matches(messages: &[ChatMessage], needle: &str) -> bool {
-    messages.iter().any(|message| {
-        match message.role {
-        MsgRole::Assistant => message.blocks.iter().any(|block| {
-            matches!(block, AssistantBlock::Answer(text) if contains_ignore_case(text, needle))
+/// The text a unit is searched by: prompts and the agent's answers. Reasoning stays out, and
+/// so do tool calls unless `include_tools`: they are collapsed, and they would match nearly
+/// every query in a coding chat.
+fn unit_matches(messages: &[ChatMessage], needle: &str, include_tools: bool) -> bool {
+    messages.iter().any(|message| match message.role {
+        MsgRole::Assistant => message.blocks.iter().any(|block| match block {
+            AssistantBlock::Answer(text) => contains_ignore_case(text, needle),
+            AssistantBlock::Tool {
+                name,
+                args_summary,
+                output,
+                diff,
+                ..
+            } if include_tools => {
+                contains_ignore_case(name, needle)
+                    || args_summary
+                        .as_deref()
+                        .is_some_and(|args| contains_ignore_case(args, needle))
+                    || contains_ignore_case(output, needle)
+                    || diff
+                        .as_deref()
+                        .is_some_and(|diff| contains_ignore_case(diff, needle))
+            }
+            _ => false,
         }),
-        _ => contains_ignore_case(&message.text, needle),
-    }
+        MsgRole::User => contains_ignore_case(&message.text, needle),
     })
 }
 
@@ -68,6 +87,7 @@ pub(super) fn matching_units(
     messages: &[ChatMessage],
     units: &[(usize, usize)],
     query: &str,
+    include_tools: bool,
 ) -> Vec<usize> {
     let needle = query.trim().to_lowercase();
     if needle.is_empty() {
@@ -75,7 +95,7 @@ pub(super) fn matching_units(
     }
     units
         .iter()
-        .filter(|&&(start, end)| unit_matches(&messages[start..end], &needle))
+        .filter(|&&(start, end)| unit_matches(&messages[start..end], &needle, include_tools))
         .map(|&(start, _)| start)
         .collect()
 }
@@ -124,15 +144,22 @@ impl OxiApp {
         };
         if let Some(cache) = &find.cache
             && cache.query == find.query
+            && cache.include_tools == find.include_tools
             && cache.chat == (wi, si)
             && cache.fingerprint == fingerprint
         {
             return Arc::clone(&cache.matches);
         }
-        let matches = Arc::new(matching_units(messages, units, &find.query));
+        let matches = Arc::new(matching_units(
+            messages,
+            units,
+            &find.query,
+            find.include_tools,
+        ));
         find.current = find.current.min(matches.len().saturating_sub(1));
         find.cache = Some(MatchCache {
             query: find.query.clone(),
+            include_tools: find.include_tools,
             chat: (wi, si),
             fingerprint,
             matches: Arc::clone(&matches),
@@ -153,6 +180,7 @@ impl OxiApp {
         let mut close = false;
         let mut step: Option<bool> = None;
         let previous_query = find.query.clone();
+        let previous_tools = find.include_tools;
         egui::Area::new(egui::Id::new("chat_find_bar"))
             .order(egui::Order::Foreground)
             .pivot(Align2::RIGHT_TOP)
@@ -175,7 +203,7 @@ impl OxiApp {
                             } else {
                                 format!("{} of {matches}", find.current + 1)
                             };
-                            let field_w = BAR_W - 3.0 * 26.0 - 3.0 * SPACE_XS;
+                            let field_w = BAR_W - 4.0 * 26.0 - 4.0 * SPACE_XS;
                             let (field_rect, field) = crate::ui::chrome::framed_singleline_input(
                                 ui,
                                 egui::Id::new(FIELD_ID),
@@ -215,6 +243,21 @@ impl OxiApp {
                             if (field.has_focus() || field.lost_focus()) && escape {
                                 close = true;
                             }
+                            let tools = crate::ui::chrome::icon_button_plain(
+                                ui,
+                                ICON_TERMINAL,
+                                26.0,
+                                find.include_tools,
+                            )
+                            .on_hover_text(if find.include_tools {
+                                "Include tool outputs in search (on)"
+                            } else {
+                                "Include tool outputs in search"
+                            });
+                            if tools.clicked() {
+                                find.include_tools = !find.include_tools;
+                                find.focus_field = true;
+                            }
                             let up = crate::ui::chrome::icon_button_plain(
                                 ui,
                                 ICON_ANGLE_UP,
@@ -251,7 +294,7 @@ impl OxiApp {
         let Some(find) = self.conv.transcript.find.as_mut() else {
             return;
         };
-        if find.query != previous_query {
+        if find.query != previous_query || find.include_tools != previous_tools {
             // A new query starts from its first match, like Sublime's incremental find.
             find.current = 0;
             find.reveal = true;
@@ -281,6 +324,47 @@ pub(super) fn paint_match(ui: &Ui, slot: egui::layers::ShapeIdx, rect: egui::Rec
     );
 }
 
+/// The user prompt to step to from `at`, as an index into `tops` (the prompts' top edges, in
+/// transcript order): the last one above `at` going back, the first one below it going forward.
+/// Prompts within a few points of `at` count as the one already shown.
+pub(super) fn prev_user_prompt(tops: &[f32], at: f32) -> Option<usize> {
+    tops.iter().rposition(|&top| top < at - PROMPT_STEP_SLOP)
+}
+
+/// See [`prev_user_prompt`].
+pub(super) fn next_user_prompt(tops: &[f32], at: f32) -> Option<usize> {
+    tops.iter().position(|&top| top > at + PROMPT_STEP_SLOP)
+}
+
+const PROMPT_STEP_SLOP: f32 = 6.0;
+
+/// One line of a prompt for the turn outline: whitespace collapsed, cut at `max` chars.
+pub(super) fn prompt_preview(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    for (i, word) in text.split_whitespace().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        out.push_str(word);
+        if out.chars().count() > max {
+            break;
+        }
+    }
+    if out.chars().count() > max {
+        out = out
+            .chars()
+            .take(max)
+            .collect::<String>()
+            .trim_end()
+            .to_owned();
+        out.push('…');
+    }
+    if out.is_empty() {
+        out.push_str("(attachment)");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,19 +392,102 @@ mod tests {
             reply("Fixed the Median.", "csv is unrelated here"),
         ];
         let units = [(0, 1), (1, 2), (2, 3), (3, 4)];
-        assert_eq!(matching_units(&messages, &units, "csv"), vec![0, 1]);
-        assert_eq!(matching_units(&messages, &units, "MEDIAN"), vec![2, 3]);
+        assert_eq!(matching_units(&messages, &units, "csv", false), vec![0, 1]);
+        assert_eq!(
+            matching_units(&messages, &units, "MEDIAN", false),
+            vec![2, 3]
+        );
         assert!(
-            matching_units(&messages, &units, "unrelated").is_empty(),
+            matching_units(&messages, &units, "unrelated", false).is_empty(),
             "reasoning is not searched"
         );
-        assert!(matching_units(&messages, &units, "  ").is_empty());
-        assert_eq!(matching_units(&messages, &units, "ăș"), Vec::<usize>::new());
+        assert!(matching_units(&messages, &units, "  ", false).is_empty());
+        assert_eq!(
+            matching_units(&messages, &units, "ăș", false),
+            Vec::<usize>::new()
+        );
     }
 
     #[test]
     fn non_ascii_text_matches_ignoring_case() {
         let messages = vec![user("Rezolvă Ștergerea ultimei litere")];
-        assert_eq!(matching_units(&messages, &[(0, 1)], "ștergerea"), vec![0]);
+        assert_eq!(
+            matching_units(&messages, &[(0, 1)], "ștergerea", false),
+            vec![0]
+        );
+    }
+
+    fn tool_reply(answer: &str, name: &str, args: &str, output: &str) -> ChatMessage {
+        let mut msg = ChatMessage::streaming_assistant(None);
+        msg.blocks = vec![
+            AssistantBlock::Tool {
+                tool_call_id: "t1".into(),
+                name: name.into(),
+                args_summary: Some(args.into()),
+                output: output.into(),
+                diff: Some("+fn parse_config()".into()),
+                is_error: None,
+                full_output_path: None,
+                output_truncated: false,
+                metadata: None,
+            },
+            AssistantBlock::Answer(answer.into()),
+        ];
+        msg.finish_streaming();
+        msg
+    }
+
+    #[test]
+    fn tool_calls_are_searched_only_when_included() {
+        let messages = vec![
+            user("Run the tests"),
+            tool_reply(
+                "All green.",
+                "bash",
+                "cargo test --lib",
+                "test result: ok. 42 passed",
+            ),
+        ];
+        let units = [(0, 1), (1, 2)];
+        for query in ["42 passed", "cargo test", "BASH", "parse_config"] {
+            assert!(
+                matching_units(&messages, &units, query, false).is_empty(),
+                "{query} matched without tools"
+            );
+            assert_eq!(
+                matching_units(&messages, &units, query, true),
+                vec![1],
+                "{query} missed with tools"
+            );
+        }
+        // Answers and prompts match either way.
+        assert_eq!(matching_units(&messages, &units, "green", false), vec![1]);
+        assert_eq!(matching_units(&messages, &units, "run the", true), vec![0]);
+    }
+
+    #[test]
+    fn prompt_stepping_moves_one_prompt_at_a_time() {
+        let tops = [0.0, 400.0, 900.0, 1500.0];
+        // Sitting on the second prompt.
+        assert_eq!(prev_user_prompt(&tops, 400.0), Some(0));
+        assert_eq!(next_user_prompt(&tops, 400.0), Some(2));
+        // Within the slop of a prompt counts as on it.
+        assert_eq!(next_user_prompt(&tops, 397.0), Some(2));
+        // Between prompts.
+        assert_eq!(prev_user_prompt(&tops, 650.0), Some(1));
+        assert_eq!(next_user_prompt(&tops, 650.0), Some(2));
+        // Ends do not wrap.
+        assert_eq!(prev_user_prompt(&tops, 0.0), None);
+        assert_eq!(next_user_prompt(&tops, 1500.0), None);
+        assert_eq!(prev_user_prompt(&[], 10.0), None);
+        assert_eq!(next_user_prompt(&[], 10.0), None);
+    }
+
+    #[test]
+    fn prompt_preview_is_one_short_line() {
+        assert_eq!(prompt_preview("  fix\n the   bug ", 40), "fix the bug");
+        assert_eq!(prompt_preview("abcdef ghijkl", 8), "abcdef g…");
+        assert_eq!(prompt_preview("", 8), "(attachment)");
+        assert_eq!(prompt_preview("ăîșțâ ăîșțâ", 6), "ăîșțâ…");
     }
 }

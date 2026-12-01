@@ -33,7 +33,55 @@ mod stall;
 #[path = "conversation/find.rs"]
 pub(crate) mod find;
 
+/// Seconds a prompt reached by a jump stays softly lit.
+const PROMPT_FLASH_SECS: f64 = 1.2;
+/// A jump within this many seconds of the previous one steps from that prompt rather than from
+/// the viewport, which may still be animating towards it.
+const PROMPT_JUMP_CHAIN_SECS: f64 = 1.0;
+/// Chats with this many prompts get the floating turn outline.
+const OUTLINE_MIN_PROMPTS: usize = 3;
+
+/// A request to move the transcript to a user prompt, consumed by the next transcript pass.
+#[derive(Clone, Copy, Debug)]
+enum PromptJump {
+    Step { back: bool },
+    To(usize),
+}
+
+/// Where a user prompt unit was laid out this pass (screen coordinates).
+#[derive(Clone, Copy)]
+struct PromptMark {
+    start: usize,
+    top: f32,
+    height: f32,
+}
+
+/// Transient prompt-navigation state lives in egui temp data, keyed by the transcript's
+/// scroll id, so each split pane keeps its own.
+fn prompt_jump_request_id(scroll_id: egui::Id) -> egui::Id {
+    scroll_id.with("prompt_jump_request")
+}
+
+fn prompt_jump_last_id(scroll_id: egui::Id) -> egui::Id {
+    scroll_id.with("prompt_jump_last")
+}
+
+fn request_prompt_jump(ctx: &egui::Context, scroll_id: egui::Id, jump: PromptJump) {
+    ctx.data_mut(|d| d.insert_temp(prompt_jump_request_id(scroll_id), jump));
+    ctx.request_repaint();
+}
+
 impl OxiApp {
+    /// ⌥⌘↑ / ⌥⌘↓ (Ctrl+Alt+Up / Down elsewhere): scroll the active transcript to the previous
+    /// or next user prompt.
+    pub(crate) fn request_user_prompt_step(&mut self, ctx: &egui::Context, back: bool) {
+        request_prompt_jump(
+            ctx,
+            self.conv.transcript.scroll_id,
+            PromptJump::Step { back },
+        );
+    }
+
     /// Error banner rendered above the transcript.
     pub(crate) fn render_status_banner(&mut self, ui: &mut Ui) {
         let active_stream_error = self.active_stream_error().map(str::to_string);
@@ -469,6 +517,28 @@ impl OxiApp {
             frames > 0
         });
 
+        // Prompt navigation (keyboard steps and the turn outline) for this transcript.
+        let scroll_id = self.conv.transcript.scroll_id;
+        let now = ui.input(|input| input.time);
+        let jump_request: Option<PromptJump> = ui.ctx().data_mut(|d| {
+            let id = prompt_jump_request_id(scroll_id);
+            let jump = d.get_temp(id);
+            d.remove::<PromptJump>(id);
+            jump
+        });
+        let last_jump: Option<(usize, f64)> = ui
+            .ctx()
+            .data(|d| d.get_temp(prompt_jump_last_id(scroll_id)))
+            .filter(|&(_, at): &(usize, f64)| {
+                now - at < PROMPT_FLASH_SECS.max(PROMPT_JUMP_CHAIN_SECS)
+            });
+        let flash = last_jump.filter(|&(_, at)| now - at < PROMPT_FLASH_SECS);
+        if flash.is_some() {
+            ui.ctx().request_repaint();
+        }
+        let mut prompt_marks: Vec<PromptMark> = Vec::new();
+        let find_open = self.conv.transcript.find.is_some();
+
         // Hold stick-to-bottom for a few frames while a newly opened/session-loaded
         // conversation settles its layout.
         let hold_stick = self.conv.transcript.stick_bottom_hold_frames > 0;
@@ -476,6 +546,8 @@ impl OxiApp {
         let stick_bottom = !manual_layout_change
             && !user_has_selection
             && self.conv.transcript.find.is_none()
+            && jump_request.is_none()
+            && last_jump.is_none()
             && (force_scroll_bottom
                 || hold_stick
                 || self.active_waiting_response()
@@ -622,6 +694,16 @@ impl OxiApp {
                             let keep_rendered = pointer_over_transcript && !scrolling;
                             let previously_rendered =
                                 std::mem::take(&mut self.conv.transcript.rendered);
+                            // Find matches are marked inside the transcript's text only; the
+                            // query is cleared again right after the units are drawn.
+                            crate::theme::set_text_highlight_query(
+                                ui.ctx(),
+                                self.conv
+                                    .transcript
+                                    .find
+                                    .as_ref()
+                                    .map(|find| find.query.clone()),
+                            );
                             for (start, end) in units {
                                 let messages = &self.conv.workspaces[wi].sessions[si].messages;
                                 let fingerprint =
@@ -639,15 +721,22 @@ impl OxiApp {
                                     })
                                     .map(|entry| entry.height);
                                 let is_find_target = find_target == Some(start);
+                                let is_prompt = messages[start].role == MsgRole::User;
                                 if cull_enabled
                                     && !is_find_target
                                     && let Some(height) = cached_height
                                     && (top > viewport.bottom() || top + height < viewport.top())
                                     && !(keep_rendered && previously_rendered.contains(&key))
                                 {
+                                    if is_prompt {
+                                        prompt_marks.push(PromptMark { start, top, height });
+                                    }
                                     ui.add_space(height);
                                     continue;
                                 }
+                                let flash_slot = (is_prompt
+                                    && flash.is_some_and(|(target, _)| target == start))
+                                .then(|| ui.painter().add(egui::Shape::Noop));
                                 // Give every unit an explicit id keyed by its start index, so a
                                 // message's inner auto-id widgets do not depend on how many earlier
                                 // units were rendered vs replaced by `add_space` (which changes as
@@ -710,6 +799,19 @@ impl OxiApp {
                                     );
                                 }
                                 let height = ui.cursor().min.y - top;
+                                if is_prompt {
+                                    prompt_marks.push(PromptMark { start, top, height });
+                                }
+                                if let Some(slot) = flash_slot
+                                    && let Some((_, at)) = flash
+                                {
+                                    let rect = egui::Rect::from_min_max(
+                                        egui::pos2(ui.max_rect().left(), top),
+                                        egui::pos2(ui.max_rect().right(), top + height),
+                                    );
+                                    let fade = 1.0 - ((now - at) / PROMPT_FLASH_SECS) as f32;
+                                    paint_prompt_flash(ui, slot, rect, fade.clamp(0.0, 1.0));
+                                }
                                 if let Some(slot) = find_slot {
                                     let rect = egui::Rect::from_min_max(
                                         egui::pos2(ui.max_rect().left(), top),
@@ -750,6 +852,49 @@ impl OxiApp {
                                         height,
                                     },
                                 );
+                            }
+                            crate::theme::set_text_highlight_query(ui.ctx(), None);
+                            if let Some(jump) = jump_request {
+                                let clearance = prompt_clearance(find_open, prompt_marks.len());
+                                let at = ui.clip_rect().top() + clearance;
+                                let tops: Vec<f32> =
+                                    prompt_marks.iter().map(|mark| mark.top).collect();
+                                let target = match jump {
+                                    PromptJump::To(start) => {
+                                        prompt_marks.iter().position(|mark| mark.start == start)
+                                    }
+                                    PromptJump::Step { back } => {
+                                        // Rapid presses chain from the prompt just jumped to.
+                                        let anchor = last_jump
+                                            .filter(|&(_, t)| now - t < PROMPT_JUMP_CHAIN_SECS)
+                                            .and_then(|(start, _)| {
+                                                prompt_marks.iter().find(|m| m.start == start)
+                                            })
+                                            .map_or(at, |mark| mark.top);
+                                        if back {
+                                            find::prev_user_prompt(&tops, anchor)
+                                        } else {
+                                            find::next_user_prompt(&tops, anchor)
+                                        }
+                                    }
+                                };
+                                if let Some(mark) = target.map(|i| prompt_marks[i]) {
+                                    let rect = egui::Rect::from_min_max(
+                                        egui::pos2(ui.max_rect().left(), mark.top - clearance),
+                                        egui::pos2(
+                                            ui.max_rect().right(),
+                                            mark.top + mark.height.max(1.0),
+                                        ),
+                                    );
+                                    ui.scroll_to_rect(rect, Some(Align::TOP));
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(
+                                            prompt_jump_last_id(scroll_id),
+                                            (mark.start, now),
+                                        )
+                                    });
+                                    ui.ctx().request_repaint();
+                                }
                             }
                             if let Some((fork_start, fork_end)) =
                                 crate::ui::messages::take_fork_message(ui.ctx())
@@ -872,6 +1017,24 @@ impl OxiApp {
                 scroll_output.inner_rect.top() + SPACE_SM,
             );
             self.render_chat_find_bar(ui.ctx(), anchor, find_count);
+        }
+
+        if prompt_marks.len() >= OUTLINE_MIN_PROMPTS {
+            let col_w = column_center_w.min(crate::theme::chat_column_max_width(ui.ctx()));
+            let pad = ((column_center_w - col_w) * 0.5).max(0.0);
+            let below_find = if find_open {
+                FIND_BAR_H + SPACE_XS
+            } else {
+                0.0
+            };
+            let anchor = egui::pos2(
+                scroll_output.inner_rect.left() + pad + col_w,
+                scroll_output.inner_rect.top() + SPACE_SM + below_find,
+            );
+            let starts: Vec<usize> = prompt_marks.iter().map(|mark| mark.start).collect();
+            if let Some(start) = self.render_turn_outline(ui, anchor, &starts) {
+                request_prompt_jump(ui.ctx(), scroll_id, PromptJump::To(start));
+            }
         }
 
         if copy_selection {
@@ -1019,6 +1182,154 @@ impl OxiApp {
             ui.ctx().request_repaint();
         }
     }
+}
+
+impl OxiApp {
+    /// The "N turns" pill at the top right of the transcript and its outline popup. Returns the
+    /// start of the prompt picked in the outline.
+    fn render_turn_outline(&self, ui: &Ui, anchor: egui::Pos2, starts: &[usize]) -> Option<usize> {
+        let wi = self.conv.active_workspace;
+        let si = self.conv.workspaces[wi].active;
+        let messages = &self.conv.workspaces[wi].sessions[si].messages;
+        let mut pick = None;
+        egui::Area::new(ui.id().with("turn_outline_pill"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(anchor)
+            .show(ui.ctx(), |ui| {
+                let label = format!("{} turns", starts.len());
+                let pill = Frame::new()
+                    .fill(c_bg_elevated())
+                    .stroke(Stroke::new(1.0, c_border_subtle()))
+                    .corner_radius(CornerRadius::same(RADIUS_CARD))
+                    .show(ui, |ui| {
+                        crate::ui::chrome::mini_button_icon_enabled(ui, ICON_MENU, &label, true)
+                    })
+                    .inner;
+                let prev =
+                    super::commands::shortcut_label(prompt_step_modifiers(), egui::Key::ArrowUp);
+                let next =
+                    super::commands::shortcut_label(prompt_step_modifiers(), egui::Key::ArrowDown);
+                let pill = pill.on_hover_text(format!(
+                    "Jump to a prompt in this chat  ({prev} / {next} step through them)"
+                ));
+                egui::Popup::from_toggle_button_response(&pill)
+                    .align(egui::RectAlign::BOTTOM_END)
+                    .gap(4.0)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .frame(
+                        Frame::new()
+                            .fill(c_bg_elevated())
+                            .stroke(Stroke::new(1.0, c_border()))
+                            .corner_radius(CornerRadius::same(RADIUS_CARD))
+                            .shadow(ui.visuals().popup_shadow)
+                            .inner_margin(Margin::same(4)),
+                    )
+                    .show(|ui| {
+                        ui.set_width(OUTLINE_W);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let max_h = (ui.ctx().content_rect().height() * 0.6).max(160.0);
+                        ScrollArea::vertical()
+                            .max_height(max_h)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for (n, &start) in starts.iter().enumerate() {
+                                    let text = messages.get(start).map_or("", |m| m.text.as_str());
+                                    if outline_row(ui, n + 1, &find::prompt_preview(text, 90))
+                                        .clicked()
+                                    {
+                                        pick = Some(start);
+                                        ui.close();
+                                    }
+                                }
+                            });
+                    });
+            });
+        pick
+    }
+}
+
+/// Approximate height of the floating find bar, to stack the turn outline below it.
+const FIND_BAR_H: f32 = 40.0;
+const OUTLINE_W: f32 = 320.0;
+
+/// Room kept above a prompt reached by a jump, for the overlays at the transcript's top.
+fn prompt_clearance(find_open: bool, prompts: usize) -> f32 {
+    let mut clearance = if find_open {
+        find::BAR_CLEARANCE
+    } else {
+        SPACE_SM
+    };
+    if prompts >= OUTLINE_MIN_PROMPTS {
+        clearance += 32.0;
+    }
+    clearance
+}
+
+/// The modifiers of the prompt-step keys: ⌥⌘ on macOS, Ctrl+Alt elsewhere.
+pub(crate) fn prompt_step_modifiers() -> egui::Modifiers {
+    if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD
+            .plus(egui::Modifiers::COMMAND)
+            .plus(egui::Modifiers::ALT)
+    } else {
+        egui::Modifiers::CTRL
+            .plus(egui::Modifiers::COMMAND)
+            .plus(egui::Modifiers::ALT)
+    }
+}
+
+/// One numbered, single-line prompt in the turn outline.
+fn outline_row(ui: &mut Ui, n: usize, preview: &str) -> egui::Response {
+    let height = 26.0;
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::click(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, preview));
+    if response.hovered() || response.has_focus() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS_ROW), c_row_hover());
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let number = format!("{n}.");
+    let painter = ui.painter();
+    let num_w = 28.0;
+    painter.text(
+        egui::pos2(rect.left() + 8.0 + num_w - 6.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        number,
+        egui::FontId::proportional(FS_TINY),
+        c_text_faint(),
+    );
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        preview.to_owned(),
+        egui::FontId::proportional(FS_SMALL),
+        c_text(),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - num_w - 16.0).max(20.0));
+    let galley = painter.layout_job(job);
+    painter.galley(
+        egui::pos2(
+            rect.left() + 8.0 + num_w,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        c_text(),
+    );
+    response
+}
+
+/// Soft backdrop under a prompt reached by a jump, fading out.
+fn paint_prompt_flash(ui: &Ui, slot: egui::layers::ShapeIdx, rect: egui::Rect, fade: f32) {
+    ui.painter().set(
+        slot,
+        egui::Shape::rect_filled(
+            rect.expand2(egui::vec2(8.0, 4.0)),
+            RADIUS_CARD,
+            c_accent().gamma_multiply(0.16 * fade),
+        ),
+    );
 }
 
 /// Starter-prompt card for the empty chat state: icon, short title, and the prompt itself.
