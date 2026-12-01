@@ -1,16 +1,126 @@
-//! Bottom terminal panel: a resizable, hideable frame hosting a live PTY shell.
+//! Bottom terminal panel: a resizable, hideable frame hosting live PTY shells with smart tab
+//! titles, inline rename, workspace LRU parking, find-in-terminal, send-to-chat, and side-by-side
+//! split panes.
 
-use eframe::egui::{self, Align, FontId, Frame, Layout, RichText, Sense, Stroke};
+use std::collections::HashMap;
 
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontId, Frame, Key, Layout, Modifiers, Rect,
+    RichText, Sense, Stroke,
+};
+
+use crate::model::UserAttachment;
 use crate::settings::{TERMINAL_H_MAX, TERMINAL_H_MIN};
+use crate::terminal::{TerminalFindMatch, TerminalFindOverlay, TerminalSession};
 use crate::theme::*;
+use crate::ui::chrome::InlineRenameOutcome;
 
 use super::OxiApp;
 
-/// Height of the panel header row (title + buttons).
+/// Height of the panel header row (title + tabs + action buttons).
 const HEADER_H: f32 = 26.0;
+/// Height of the compact inline Find-in-terminal strip.
+const FIND_BAR_H: f32 = 30.0;
 /// Thickness of the draggable top edge.
 const RESIZE_H: f32 = 6.0;
+/// Width of the draggable vertical splitter between split terminal panes.
+const SPLIT_SEP_W: f32 = 8.0;
+/// Default number of recent output lines attached when sending terminal output without a selection.
+const RECENT_OUTPUT_LINES: usize = 40;
+/// Maximum number of inactive workspaces whose idle terminals are kept parked.
+pub(crate) const MAX_PARKED_WORKSPACES: usize = 6;
+const TERMINAL_FIND_FIELD_ID: &str = "terminal_find_input";
+
+/// State for the inline Find-in-terminal bar.
+#[derive(Default)]
+pub(crate) struct TerminalFindState {
+    pub(crate) open: bool,
+    pub(crate) query: String,
+    pub(crate) focus_next_frame: bool,
+    pub(crate) select_all_next_frame: bool,
+    pub(crate) current: usize,
+    pub(crate) matches: Vec<TerminalFindMatch>,
+    cached_query: String,
+    cached_tab: Option<usize>,
+    cached_generation: u64,
+    pending_scroll: bool,
+}
+
+impl TerminalFindState {
+    fn invalidate_cache(&mut self) {
+        self.cached_tab = None;
+        self.cached_generation = 0;
+        self.cached_query.clear();
+        self.matches.clear();
+        self.current = 0;
+    }
+}
+
+/// Transient UI state for the bottom terminal panel (split panes, inline rename, find bar).
+pub(crate) struct TerminalUiState {
+    /// Index into `OxiApp::terminals` rendered in the right pane when split.
+    pub(crate) secondary_terminal: Option<usize>,
+    /// Left/right split proportion (`0.2..=0.8`), default `0.5`.
+    pub(crate) split_ratio: f32,
+    /// Focused pane: `0` = left (`active_terminal`), `1` = right (`secondary_terminal`).
+    pub(crate) focused_pane: u8,
+    /// Request focus on pane `0` or `1` on the next frame.
+    pub(crate) focus_pane_next_frame: Option<u8>,
+    /// Tab currently showing an inline rename text field.
+    pub(crate) renaming_tab: Option<usize>,
+    pub(crate) rename_draft: String,
+    pub(crate) rename_focus_next_frame: bool,
+    /// Inline find bar state.
+    pub(crate) find: TerminalFindState,
+    /// Whether any terminal pane or the terminal find field held focus at the end of the previous
+    /// frame, used to intercept `Cmd/Ctrl+F` before chat/editor find takes over.
+    pub(crate) had_focus_last_frame: bool,
+    pub(crate) chat_find_was_open: bool,
+    pub(crate) editor_find_was_open: bool,
+}
+
+impl Default for TerminalUiState {
+    fn default() -> Self {
+        Self {
+            secondary_terminal: None,
+            split_ratio: 0.5,
+            focused_pane: 0,
+            focus_pane_next_frame: None,
+            renaming_tab: None,
+            rename_draft: String::new(),
+            rename_focus_next_frame: false,
+            find: TerminalFindState::default(),
+            had_focus_last_frame: false,
+            chat_find_was_open: false,
+            editor_find_was_open: false,
+        }
+    }
+}
+
+impl TerminalUiState {
+    fn reset_for_workspace_switch(&mut self) {
+        self.secondary_terminal = None;
+        self.focused_pane = 0;
+        self.focus_pane_next_frame = None;
+        self.renaming_tab = None;
+        self.rename_draft.clear();
+        self.rename_focus_next_frame = false;
+        self.find.invalidate_cache();
+    }
+}
+
+/// Actions triggered by a tab's click, double-click, close button, or right-click context menu.
+#[derive(Default)]
+struct TabAction {
+    select: Option<usize>,
+    close: Option<usize>,
+    start_rename: Option<usize>,
+    reset_title: Option<usize>,
+    send_to_chat: Option<usize>,
+    restart: Option<usize>,
+    open_in_split: Option<usize>,
+    unsplit: bool,
+}
 
 impl OxiApp {
     /// Show or hide the terminal panel, persisting the choice.
@@ -25,45 +135,59 @@ impl OxiApp {
             self.conv.terminal_panel.focus_next_frame = true;
         } else {
             self.conv.terminal_panel.focus_next_frame = false;
+            self.terminal_ui.focus_pane_next_frame = None;
+            self.terminal_ui.renaming_tab = None;
+            self.terminal_ui.had_focus_last_frame = false;
             self.focus_active_view_next_frame();
         }
         self.save_settings_quietly();
     }
 
-    /// Hand the terminals over after a workspace switch. Shells with a command still running
-    /// are parked (a dev server or build must survive the switch), idle ones are dropped; the
-    /// new workspace gets its parked shells back, or a fresh one spawned lazily in its root.
+    /// Preserve all alive terminals (both busy and idle) across a workspace switch under an LRU
+    /// cap (`MAX_PARKED_WORKSPACES`). When the cap is exceeded, evict the oldest parked workspace
+    /// that has no running foreground jobs — never kill a workspace with an active foreground job.
     pub(crate) fn swap_workspace_terminal(&mut self, old_root: &str) {
-        let busy: Vec<_> = std::mem::take(&mut self.terminals)
-            .into_iter()
-            .filter(|term| term.has_foreground_job())
-            .collect();
-        if !busy.is_empty() {
-            self.parked_terminals.insert(old_root.to_string(), busy);
-        }
         let new_root = self.active_workspace().root_path.clone();
-        self.terminals = self
-            .parked_terminals
-            .remove(&new_root)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|term| term.is_alive())
-            .collect();
+        if old_root == new_root {
+            return;
+        }
+        let previous = std::mem::take(&mut self.terminals);
+        park_workspace_terminals(
+            &mut self.parked_terminals,
+            &mut self.parked_terminal_lru,
+            old_root,
+            previous,
+            MAX_PARKED_WORKSPACES,
+            TerminalSession::is_alive,
+            TerminalSession::has_foreground_job,
+        );
+        self.terminals = restore_workspace_terminals(
+            &mut self.parked_terminals,
+            &mut self.parked_terminal_lru,
+            &new_root,
+            TerminalSession::is_alive,
+        );
         self.active_terminal = 0;
+        self.terminal_ui.reset_for_workspace_switch();
     }
 
-    fn spawn_terminal(&mut self, ctx: &egui::Context) -> Result<(), String> {
+    fn spawn_terminal(&mut self, ctx: &egui::Context) -> Result<usize, String> {
         let cwd = self.active_workspace().root_path.clone();
-        let term = crate::terminal::TerminalSession::spawn(
-            ctx,
-            &cwd,
-            24,
-            80,
-            self.conv.settings.windows_terminal,
-        )?;
+        let term = TerminalSession::spawn(ctx, &cwd, 24, 80, self.conv.settings.windows_terminal)?;
         self.terminals.push(term);
-        self.active_terminal = self.terminals.len() - 1;
-        Ok(())
+        let index = self.terminals.len() - 1;
+        self.active_terminal = index;
+        self.terminal_ui.focused_pane = 0;
+        self.terminal_ui.focus_pane_next_frame = Some(0);
+        Ok(index)
+    }
+
+    /// Spawn a new shell without disturbing `active_terminal` (used when splitting from a single tab).
+    fn spawn_secondary_terminal(&mut self, ctx: &egui::Context) -> Result<usize, String> {
+        let cwd = self.active_workspace().root_path.clone();
+        let term = TerminalSession::spawn(ctx, &cwd, 24, 80, self.conv.settings.windows_terminal)?;
+        self.terminals.push(term);
+        Ok(self.terminals.len() - 1)
     }
 
     /// Open a new terminal tab in the workspace and type `command` at its prompt (not run).
@@ -72,13 +196,55 @@ impl OxiApp {
             self.toggle_terminal();
         }
         match self.spawn_terminal(ctx) {
-            Ok(()) => {
-                if let Some(term) = self.terminals.get_mut(self.active_terminal) {
+            Ok(idx) => {
+                if let Some(term) = self.terminals.get_mut(idx) {
                     term.type_text(&single_line_command(command));
                 }
                 self.conv.terminal_panel.focus_next_frame = true;
             }
             Err(e) => self.notify_composer(format!("Could not open a terminal: {e}")),
+        }
+    }
+
+    /// Index of the terminal tab belonging to the currently focused pane.
+    fn focused_terminal_index(&self) -> usize {
+        if self.terminals.is_empty() {
+            return 0;
+        }
+        if self.terminal_ui.focused_pane == 1
+            && let Some(sec) = self.terminal_ui.secondary_terminal
+            && sec < self.terminals.len()
+        {
+            return sec;
+        }
+        self.active_terminal.min(self.terminals.len() - 1)
+    }
+
+    /// Validate split indices against `self.terminals.len()`, keeping left and right distinct.
+    fn sanitize_terminal_indices(&mut self) {
+        if self.terminals.is_empty() {
+            self.active_terminal = 0;
+            self.terminal_ui.secondary_terminal = None;
+            self.terminal_ui.focused_pane = 0;
+            self.terminal_ui.renaming_tab = None;
+            return;
+        }
+        self.active_terminal = self.active_terminal.min(self.terminals.len() - 1);
+        if let Some(sec) = self.terminal_ui.secondary_terminal
+            && (sec >= self.terminals.len() || sec == self.active_terminal)
+        {
+            self.terminal_ui.secondary_terminal = None;
+            self.terminal_ui.focused_pane = 0;
+        }
+        if self.terminal_ui.secondary_terminal.is_none() {
+            self.terminal_ui.focused_pane = 0;
+        }
+        if self
+            .terminal_ui
+            .renaming_tab
+            .is_some_and(|idx| idx >= self.terminals.len())
+        {
+            self.terminal_ui.renaming_tab = None;
         }
     }
 
@@ -88,20 +254,293 @@ impl OxiApp {
             return;
         }
         self.terminals.remove(index);
-        if self.active_terminal > index || self.active_terminal >= self.terminals.len() {
-            self.active_terminal = self.active_terminal.saturating_sub(1);
+        let (active, secondary, focused) = adjust_indices_after_close(
+            index,
+            self.terminals.len(),
+            self.active_terminal,
+            self.terminal_ui.secondary_terminal,
+            self.terminal_ui.focused_pane,
+        );
+        self.active_terminal = active;
+        self.terminal_ui.secondary_terminal = secondary;
+        self.terminal_ui.focused_pane = focused;
+        self.terminal_ui.focus_pane_next_frame = Some(focused);
+        if let Some(renaming) = self.terminal_ui.renaming_tab {
+            if renaming == index {
+                self.terminal_ui.renaming_tab = None;
+            } else if renaming > index {
+                self.terminal_ui.renaming_tab = Some(renaming - 1);
+            }
         }
+        self.terminal_ui.find.invalidate_cache();
         self.conv.terminal_panel.focus_next_frame = true;
+    }
+
+    /// Restart the terminal at `index` in-place while preserving its custom title.
+    fn restart_terminal(&mut self, ctx: &egui::Context, index: usize) {
+        if index >= self.terminals.len() {
+            return;
+        }
+        let custom_title = self.terminals[index].custom_title.clone();
+        let cwd = self.active_workspace().root_path.clone();
+        match TerminalSession::spawn(ctx, &cwd, 24, 80, self.conv.settings.windows_terminal) {
+            Ok(mut term) => {
+                term.custom_title = custom_title;
+                self.terminals[index] = term;
+                self.terminal_ui.find.invalidate_cache();
+            }
+            Err(e) => {
+                self.run_state_mut(self.active_session_key()).stream_error =
+                    Some(format!("Failed to start terminal: {e}"));
+            }
+        }
+        let pane = if self.terminal_ui.secondary_terminal == Some(index) {
+            1
+        } else {
+            0
+        };
+        self.terminal_ui.focused_pane = pane;
+        self.terminal_ui.focus_pane_next_frame = Some(pane);
+    }
+
+    /// Toggle side-by-side split view in the bottom terminal panel.
+    fn toggle_split_terminal(&mut self, ctx: &egui::Context) {
+        if self.terminal_ui.secondary_terminal.is_some() {
+            self.terminal_ui.secondary_terminal = None;
+            self.terminal_ui.focused_pane = 0;
+            self.terminal_ui.focus_pane_next_frame = Some(0);
+            return;
+        }
+        if self.terminals.is_empty()
+            && let Err(e) = self.spawn_terminal(ctx)
+        {
+            self.run_state_mut(self.active_session_key()).stream_error =
+                Some(format!("Failed to start terminal: {e}"));
+            return;
+        }
+        self.active_terminal = self.active_terminal.min(self.terminals.len() - 1);
+        let secondary = if self.terminals.len() >= 2 {
+            (self.active_terminal + 1) % self.terminals.len()
+        } else {
+            match self.spawn_secondary_terminal(ctx) {
+                Ok(idx) => idx,
+                Err(e) => {
+                    self.run_state_mut(self.active_session_key()).stream_error =
+                        Some(format!("Failed to start terminal: {e}"));
+                    return;
+                }
+            }
+        };
+        self.terminal_ui.secondary_terminal = Some(secondary);
+        self.terminal_ui.focused_pane = 1;
+        self.terminal_ui.focus_pane_next_frame = Some(1);
+    }
+
+    /// Start inline renaming for tab `index`.
+    fn start_rename_tab(&mut self, index: usize) {
+        let Some(term) = self.terminals.get(index) else {
+            return;
+        };
+        let initial = term
+            .custom_title
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| term.display_title(index));
+        self.terminal_ui.renaming_tab = Some(index);
+        self.terminal_ui.rename_draft = initial;
+        self.terminal_ui.rename_focus_next_frame = true;
+    }
+
+    /// Attach the terminal's current selection (or last 40 non-empty lines) to the chat composer.
+    fn send_terminal_to_chat(&mut self, tab_index: usize) {
+        let Some(term) = self.terminals.get(tab_index) else {
+            self.notify_composer("Terminal has no output to send.");
+            return;
+        };
+        let content = term
+            .selected_text()
+            .or_else(|| term.recent_output_snippet(RECENT_OUTPUT_LINES));
+        let Some(content) = content.filter(|text| !text.trim().is_empty()) else {
+            self.notify_composer("Terminal has no output to send.");
+            return;
+        };
+        let title = term.display_title(tab_index);
+        let attachment = UserAttachment::Text {
+            name: format!("terminal: {title}"),
+            text: format!("```\n{}\n```", content.trim_end_matches('\n')),
+        };
+        self.conv.composer.pending_texts.push(attachment);
+        self.reveal_chat_view();
+        self.conv.terminal_panel.focus_next_frame = false;
+        self.terminal_ui.focus_pane_next_frame = None;
+        self.conv.composer.focus_next_frame = true;
+    }
+
+    /// Open the inline Find-in-terminal bar and focus its query input.
+    fn open_terminal_find(&mut self) {
+        let target = self.focused_terminal_index();
+        if let Some(term) = self.terminals.get(target)
+            && let Some(sel) = term.selected_text()
+            && !sel.contains('\n')
+            && sel.chars().count() <= 120
+        {
+            self.terminal_ui.find.query = sel;
+            self.terminal_ui.find.invalidate_cache();
+            self.terminal_ui.find.pending_scroll = true;
+        }
+        self.terminal_ui.find.open = true;
+        self.terminal_ui.find.focus_next_frame = true;
+        self.terminal_ui.find.select_all_next_frame = true;
+    }
+
+    /// Close the inline Find-in-terminal bar and return focus to the active terminal pane.
+    fn close_terminal_find(&mut self) {
+        self.terminal_ui.find.open = false;
+        self.terminal_ui.find.focus_next_frame = false;
+        self.terminal_ui.find.select_all_next_frame = false;
+        let pane = self.terminal_ui.focused_pane;
+        self.terminal_ui.focus_pane_next_frame = Some(pane);
+    }
+
+    /// Step to the next or previous match and scroll the focused terminal to it.
+    fn step_terminal_find(&mut self, forward: bool) {
+        self.refresh_terminal_find_matches(false);
+        let count = self.terminal_ui.find.matches.len();
+        if count == 0 {
+            return;
+        }
+        let current = self.terminal_ui.find.current.min(count - 1);
+        self.terminal_ui.find.current = if forward {
+            (current + 1) % count
+        } else {
+            (current + count - 1) % count
+        };
+        self.terminal_ui.find.pending_scroll = true;
+    }
+
+    /// Re-scan the focused terminal's scrollback + live grid when query, tab, or PTY output changes.
+    fn refresh_terminal_find_matches(&mut self, reset_to_latest: bool) {
+        if !self.terminal_ui.find.open {
+            return;
+        }
+        let target = self.focused_terminal_index();
+        let Some(term) = self.terminals.get(target) else {
+            self.terminal_ui.find.matches.clear();
+            self.terminal_ui.find.current = 0;
+            return;
+        };
+        let generation = term.output_generation();
+        let query_changed = self.terminal_ui.find.cached_query != self.terminal_ui.find.query;
+        let tab_changed = self.terminal_ui.find.cached_tab != Some(target);
+        let gen_changed = self.terminal_ui.find.cached_generation != generation;
+
+        if query_changed || tab_changed || gen_changed {
+            let matches = if self.terminal_ui.find.query.is_empty() {
+                Vec::new()
+            } else {
+                term.find_matches(&self.terminal_ui.find.query)
+            };
+            self.terminal_ui.find.cached_query = self.terminal_ui.find.query.clone();
+            self.terminal_ui.find.cached_tab = Some(target);
+            self.terminal_ui.find.cached_generation = generation;
+            self.terminal_ui.find.matches = matches;
+            let count = self.terminal_ui.find.matches.len();
+            if count == 0 {
+                self.terminal_ui.find.current = 0;
+            } else if reset_to_latest || query_changed || tab_changed {
+                // Start at the newest match (closest to the live prompt at the bottom).
+                self.terminal_ui.find.current = count - 1;
+                self.terminal_ui.find.pending_scroll = true;
+            } else {
+                self.terminal_ui.find.current = self.terminal_ui.find.current.min(count - 1);
+            }
+        }
+
+        if self.terminal_ui.find.pending_scroll {
+            self.terminal_ui.find.pending_scroll = false;
+            if let Some(m) = self
+                .terminal_ui
+                .find
+                .matches
+                .get(self.terminal_ui.find.current)
+                .copied()
+                && let Some(term) = self.terminals.get_mut(target)
+            {
+                term.scroll_to_logical_row(m.logical_row);
+            }
+        }
+    }
+
+    /// Intercept `Cmd/Ctrl+F` (and `Cmd/Ctrl+G` while Find is open) when a terminal surface or the
+    /// terminal find bar held focus on the previous frame.
+    fn handle_terminal_find_shortcut(&mut self, ui: &mut egui::Ui) {
+        if !self.terminal_ui.had_focus_last_frame {
+            return;
+        }
+        let cmd = Modifiers::COMMAND;
+        let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+        let find_pressed = ui.input(|i| i.modifiers.matches_exact(cmd) && i.key_pressed(Key::F));
+        if find_pressed {
+            ui.input_mut(|i| {
+                i.consume_key(cmd, Key::F);
+                i.events.retain(|ev| {
+                    !matches!(
+                        ev,
+                        egui::Event::Key {
+                            key: Key::F,
+                            modifiers,
+                            ..
+                        } if modifiers.command
+                    )
+                });
+            });
+            // Undo any chat/editor find side effects triggered by `handle_global_shortcuts` in
+            // `logic()` earlier this frame so terminal find owns `Cmd/Ctrl+F` cleanly.
+            if !self.terminal_ui.chat_find_was_open {
+                self.conv.transcript.find = None;
+            } else if let Some(find) = self.conv.transcript.find.as_mut() {
+                find.focus_field = false;
+            }
+            if !self.terminal_ui.editor_find_was_open {
+                self.conv.editor.find_open = false;
+            }
+            self.conv.editor.focus_find_next_frame = false;
+            self.open_terminal_find();
+            return;
+        }
+
+        if self.terminal_ui.find.open {
+            let (next, prev) = ui.input(|i| {
+                (
+                    i.modifiers.matches_exact(cmd) && i.key_pressed(Key::G),
+                    i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::G),
+                )
+            });
+            if next || prev {
+                ui.input_mut(|i| {
+                    if next {
+                        i.consume_key(cmd, Key::G);
+                    } else {
+                        i.consume_key(cmd_shift, Key::G);
+                    }
+                });
+                self.step_terminal_find(next);
+            }
+        }
     }
 
     /// Render the bottom terminal panel (call before the `CentralPanel`).
     pub(crate) fn render_terminal_panel(&mut self, ui: &mut egui::Ui) {
+        self.sanitize_terminal_indices();
+        self.handle_terminal_find_shortcut(ui);
+
         let height = self
             .conv
             .terminal_panel
             .height
             .clamp(TERMINAL_H_MIN, TERMINAL_H_MAX);
 
+        let mut any_terminal_focused = false;
         egui::Panel::bottom("terminal_panel")
             .resizable(false)
             .exact_size(height)
@@ -114,9 +553,16 @@ impl OxiApp {
                 self.render_terminal_resize_handle(ui);
                 self.render_terminal_header(ui);
                 if self.conv.terminal_panel.open {
-                    self.render_terminal_body(ui);
+                    if self.terminal_ui.find.open {
+                        any_terminal_focused |= self.render_terminal_find_bar(ui);
+                    }
+                    any_terminal_focused |= self.render_terminal_body(ui);
                 }
             });
+
+        self.terminal_ui.had_focus_last_frame = any_terminal_focused;
+        self.terminal_ui.chat_find_was_open = self.conv.transcript.find.is_some();
+        self.terminal_ui.editor_find_was_open = self.conv.editor.find_open;
     }
 
     fn render_terminal_resize_handle(&mut self, ui: &mut egui::Ui) {
@@ -147,6 +593,23 @@ impl OxiApp {
     }
 
     fn render_terminal_header(&mut self, ui: &mut egui::Ui) {
+        let mut action = TabAction::default();
+        let mut spawn_new = false;
+        let mut toggle_find = false;
+        let mut toggle_split = false;
+        let mut send_focused_to_chat = false;
+        let mut restart_focused = false;
+        let mut hide_panel = false;
+
+        let is_split = self.terminal_ui.secondary_terminal.is_some();
+        let focused_tab = self.focused_terminal_index();
+        let find_open = self.terminal_ui.find.open;
+        let has_selection = self
+            .terminals
+            .get(focused_tab)
+            .and_then(TerminalSession::selected_text)
+            .is_some();
+
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), HEADER_H),
             Layout::left_to_right(Align::Center),
@@ -158,93 +621,391 @@ impl OxiApp {
                         .color(c_sidebar_section()),
                 );
                 ui.add_space(4.0);
-                let mut select = None;
-                let mut close = None;
                 let tabs = self.terminals.len().max(1);
                 for index in 0..tabs {
+                    if self.terminal_ui.renaming_tab == Some(index) && index < self.terminals.len()
+                    {
+                        let outcome = crate::ui::chrome::inline_rename_field(
+                            ui,
+                            ui.id().with(("terminal_tab_rename", index)),
+                            &mut self.terminal_ui.rename_draft,
+                            &mut self.terminal_ui.rename_focus_next_frame,
+                            112.0,
+                            true,
+                        );
+                        match outcome {
+                            InlineRenameOutcome::Editing => {}
+                            InlineRenameOutcome::Commit => {
+                                let trimmed = self.terminal_ui.rename_draft.trim();
+                                self.terminals[index].custom_title = if trimmed.is_empty() {
+                                    None
+                                } else {
+                                    Some(trimmed.to_string())
+                                };
+                                self.terminal_ui.renaming_tab = None;
+                                let pane = self.terminal_ui.focused_pane;
+                                self.terminal_ui.focus_pane_next_frame = Some(pane);
+                            }
+                            InlineRenameOutcome::Cancel => {
+                                self.terminal_ui.renaming_tab = None;
+                                let pane = self.terminal_ui.focused_pane;
+                                self.terminal_ui.focus_pane_next_frame = Some(pane);
+                            }
+                        }
+                        continue;
+                    }
+
                     let term = self.terminals.get(index);
                     let label = match term {
-                        Some(t) if t.process.is_some() => format!(
-                            "Agent {}{}",
-                            index + 1,
-                            if t.is_alive() { "" } else { " (exited)" }
-                        ),
-                        Some(t) if !t.is_alive() => format!("Shell {} (exited)", index + 1),
-                        _ => format!("Shell {}", index + 1),
+                        Some(t) => {
+                            let base = t.display_title(index);
+                            if t.is_alive() {
+                                base
+                            } else {
+                                format!("{base} (exited)")
+                            }
+                        }
+                        None => format!("Shell {}", index + 1),
                     };
                     // Windows has no foreground process group, so every live shell would
                     // read as busy there; only show the dot where it means something.
                     let busy = term.is_some_and(|t| {
                         (cfg!(unix) || t.process.is_some()) && t.has_foreground_job()
                     });
-                    let (clicked, closed) = terminal_tab(
+                    let has_custom_title = term.is_some_and(|t| t.custom_title.is_some());
+                    let primary_active = index == focused_tab;
+                    let secondary_visible = is_split
+                        && !primary_active
+                        && (index == self.active_terminal
+                            || self.terminal_ui.secondary_terminal == Some(index));
+
+                    let (resp, clicked, double_clicked, closed) = terminal_tab(
                         ui,
                         index,
                         &label,
-                        index == self.active_terminal,
+                        primary_active,
+                        secondary_visible,
                         busy,
                         tabs > 1,
                     );
-                    if clicked {
-                        select = Some(index);
+                    if double_clicked && index < self.terminals.len() {
+                        action.start_rename = Some(index);
+                    } else if clicked {
+                        action.select = Some(index);
                     }
                     if closed {
-                        close = Some(index);
+                        action.close = Some(index);
+                    }
+                    if index < self.terminals.len() {
+                        resp.context_menu(|ui| {
+                            if ui.button("Rename").clicked() {
+                                action.start_rename = Some(index);
+                                ui.close();
+                            }
+                            if has_custom_title && ui.button("Reset Title").clicked() {
+                                action.reset_title = Some(index);
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Send to Chat").clicked() {
+                                action.send_to_chat = Some(index);
+                                ui.close();
+                            }
+                            if self.terminal_ui.secondary_terminal == Some(index) {
+                                if ui.button("Unsplit").clicked() {
+                                    action.unsplit = true;
+                                    ui.close();
+                                }
+                            } else if tabs > 1 && index != self.active_terminal {
+                                if ui.button("Open in Right Pane").clicked() {
+                                    action.open_in_split = Some(index);
+                                    ui.close();
+                                }
+                            }
+                            if ui.button("Restart Shell").clicked() {
+                                action.restart = Some(index);
+                                ui.close();
+                            }
+                            if tabs > 1 && ui.button("Close").clicked() {
+                                action.close = Some(index);
+                                ui.close();
+                            }
+                        });
                     }
                 }
                 if crate::ui::chrome::icon_button_plain(ui, ICON_PLUS, 20.0, false)
                     .on_hover_text("New shell")
                     .clicked()
-                    && let Err(e) = self.spawn_terminal(ui.ctx())
                 {
-                    self.run_state_mut(self.active_session_key()).stream_error =
-                        Some(format!("Failed to start terminal: {e}"));
+                    spawn_new = true;
                 }
-                if let Some(index) = select {
-                    self.active_terminal = index;
-                    self.conv.terminal_panel.focus_next_frame = true;
-                }
-                if let Some(index) = close {
-                    self.close_terminal(index);
-                }
+
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(6.0);
                     if crate::ui::chrome::icon_button_plain(ui, ICON_ANGLE_DOWN, 22.0, false)
                         .on_hover_text("Hide terminal (Cmd/Ctrl+`)")
                         .clicked()
                     {
-                        self.toggle_terminal();
+                        hide_panel = true;
                     }
                     if crate::ui::chrome::icon_button_plain(ui, ICON_REFRESH, 22.0, false)
-                        .on_hover_text("Restart this shell")
+                        .on_hover_text("Restart focused shell")
                         .clicked()
-                        && self.active_terminal < self.terminals.len()
                     {
-                        let cwd = self.active_workspace().root_path.clone();
-                        match crate::terminal::TerminalSession::spawn(
-                            ui.ctx(),
-                            &cwd,
-                            24,
-                            80,
-                            self.conv.settings.windows_terminal,
-                        ) {
-                            Ok(term) => self.terminals[self.active_terminal] = term,
-                            Err(e) => {
-                                self.run_state_mut(self.active_session_key()).stream_error =
-                                    Some(format!("Failed to start terminal: {e}"));
-                            }
-                        }
-                        self.conv.terminal_panel.focus_next_frame = true;
+                        restart_focused = true;
+                    }
+                    if split_terminal_button(ui, is_split)
+                        .on_hover_text(if is_split {
+                            "Unsplit terminal"
+                        } else {
+                            "Split terminal side-by-side"
+                        })
+                        .clicked()
+                    {
+                        toggle_split = true;
+                    }
+                    if crate::ui::chrome::icon_button_plain(ui, ICON_SEARCH, 22.0, find_open)
+                        .on_hover_text("Find in terminal (Cmd/Ctrl+F)")
+                        .clicked()
+                    {
+                        toggle_find = true;
+                    }
+                    if send_to_chat_button(ui)
+                        .on_hover_text(if has_selection {
+                            "Send selected terminal text to chat"
+                        } else {
+                            "Send recent terminal output to chat"
+                        })
+                        .clicked()
+                    {
+                        send_focused_to_chat = true;
                     }
                 });
             },
         );
+
+        // Apply deferred actions cleanly after header layout finishes.
+        if spawn_new && let Err(e) = self.spawn_terminal(ui.ctx()) {
+            self.run_state_mut(self.active_session_key()).stream_error =
+                Some(format!("Failed to start terminal: {e}"));
+        }
+        if let Some(index) = action.select {
+            if let Some(sec) = self.terminal_ui.secondary_terminal {
+                if self.terminal_ui.focused_pane == 1 {
+                    if index == self.active_terminal {
+                        self.terminal_ui.focused_pane = 0;
+                        self.terminal_ui.focus_pane_next_frame = Some(0);
+                    } else {
+                        self.terminal_ui.secondary_terminal = Some(index);
+                        self.terminal_ui.focus_pane_next_frame = Some(1);
+                    }
+                } else if index == sec {
+                    self.terminal_ui.focused_pane = 1;
+                    self.terminal_ui.focus_pane_next_frame = Some(1);
+                } else {
+                    self.active_terminal = index;
+                    self.terminal_ui.focus_pane_next_frame = Some(0);
+                }
+            } else {
+                self.active_terminal = index;
+                self.terminal_ui.focused_pane = 0;
+                self.terminal_ui.focus_pane_next_frame = Some(0);
+            }
+            self.terminal_ui.find.invalidate_cache();
+        }
+        if let Some(index) = action.start_rename {
+            self.start_rename_tab(index);
+        }
+        if let Some(index) = action.reset_title
+            && let Some(term) = self.terminals.get_mut(index)
+        {
+            term.custom_title = None;
+        }
+        if let Some(index) = action.open_in_split
+            && index < self.terminals.len()
+            && index != self.active_terminal
+        {
+            self.terminal_ui.secondary_terminal = Some(index);
+            self.terminal_ui.focused_pane = 1;
+            self.terminal_ui.focus_pane_next_frame = Some(1);
+        }
+        if action.unsplit {
+            self.terminal_ui.secondary_terminal = None;
+            self.terminal_ui.focused_pane = 0;
+            self.terminal_ui.focus_pane_next_frame = Some(0);
+        }
+        if let Some(index) = action.send_to_chat {
+            self.send_terminal_to_chat(index);
+        }
+        if let Some(index) = action.restart {
+            self.restart_terminal(ui.ctx(), index);
+        }
+        if let Some(index) = action.close {
+            self.close_terminal(index);
+        }
+        if toggle_split {
+            self.toggle_split_terminal(ui.ctx());
+        }
+        if toggle_find {
+            if self.terminal_ui.find.open {
+                self.close_terminal_find();
+            } else {
+                self.open_terminal_find();
+            }
+        }
+        if send_focused_to_chat {
+            self.send_terminal_to_chat(self.focused_terminal_index());
+        }
+        if restart_focused {
+            let idx = self.focused_terminal_index();
+            self.restart_terminal(ui.ctx(), idx);
+        }
+        if hide_panel {
+            self.toggle_terminal();
+        }
     }
 
-    fn render_terminal_body(&mut self, ui: &mut egui::Ui) {
+    /// Render the inline Find-in-terminal strip. Returns `true` if the find input holds focus.
+    fn render_terminal_find_bar(&mut self, ui: &mut egui::Ui) -> bool {
+        let previous_query = self.terminal_ui.find.query.clone();
+        self.refresh_terminal_find_matches(false);
+
+        let total = self.terminal_ui.find.matches.len();
+        let current = self.terminal_ui.find.current;
+        let mut step: Option<bool> = None;
+        let mut close = false;
+        let mut input_focused = false;
+
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            ui.cursor().min.y,
+            Stroke::new(1.0, c_border_subtle()),
+        );
+
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), FIND_BAR_H),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing.x = SPACE_XS;
+
+                let status = if self.terminal_ui.find.query.is_empty() {
+                    String::new()
+                } else if total == 0 {
+                    "0 matches".to_string()
+                } else {
+                    format!("{}/{}", current + 1, total)
+                };
+
+                let field_w = (ui.available_width() - 120.0).clamp(140.0, 280.0);
+                let field_id = egui::Id::new(TERMINAL_FIND_FIELD_ID);
+                let (field_rect, field) = crate::ui::chrome::framed_singleline_input(
+                    ui,
+                    field_id,
+                    &mut self.terminal_ui.find.query,
+                    "Find in terminal",
+                    field_w,
+                    70,
+                );
+                if !status.is_empty() {
+                    ui.painter().text(
+                        egui::pos2(field_rect.right() - 8.0, field_rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        status,
+                        FontId::proportional(FS_TINY),
+                        if total == 0 {
+                            c_error_fg()
+                        } else {
+                            c_text_faint()
+                        },
+                    );
+                }
+
+                if std::mem::take(&mut self.terminal_ui.find.focus_next_frame) {
+                    field.request_focus();
+                }
+                if std::mem::take(&mut self.terminal_ui.find.select_all_next_frame)
+                    && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field_id)
+                {
+                    let end = self.terminal_ui.find.query.chars().count();
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(end),
+                        )));
+                    state.store(ui.ctx(), field_id);
+                }
+
+                input_focused = field.has_focus();
+                let (enter, shift, escape) = ui.input(|i| {
+                    (
+                        i.key_pressed(Key::Enter),
+                        i.modifiers.shift,
+                        i.key_pressed(Key::Escape),
+                    )
+                });
+                if (field.has_focus() || field.lost_focus()) && enter {
+                    step = Some(!shift);
+                    self.terminal_ui.find.focus_next_frame = true;
+                }
+                if (field.has_focus() || field.lost_focus()) && escape {
+                    ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                    close = true;
+                }
+
+                if crate::ui::chrome::icon_button_plain_enabled(
+                    ui,
+                    ICON_ANGLE_UP,
+                    22.0,
+                    false,
+                    total > 0,
+                )
+                .on_hover_text("Previous match (Shift+Enter)")
+                .clicked()
+                {
+                    step = Some(false);
+                }
+                if crate::ui::chrome::icon_button_plain_enabled(
+                    ui,
+                    ICON_ANGLE_DOWN,
+                    22.0,
+                    false,
+                    total > 0,
+                )
+                .on_hover_text("Next match (Enter)")
+                .clicked()
+                {
+                    step = Some(true);
+                }
+                if crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, 22.0, false)
+                    .on_hover_text("Close (Esc)")
+                    .clicked()
+                {
+                    close = true;
+                }
+            },
+        );
+
+        if close {
+            self.close_terminal_find();
+            return false;
+        }
+        if self.terminal_ui.find.query != previous_query {
+            self.refresh_terminal_find_matches(true);
+        }
+        if let Some(forward) = step {
+            self.step_terminal_find(forward);
+        }
+        input_focused
+    }
+
+    /// Render the terminal body (single or side-by-side split panes). Returns `true` if any
+    /// terminal surface currently holds keyboard focus.
+    fn render_terminal_body(&mut self, ui: &mut egui::Ui) -> bool {
         let avail = ui.available_size();
         if avail.y < 8.0 {
-            return;
+            return false;
         }
         // `TerminalSession::ui` owns interaction/focus for this rectangle. Only reserve layout
         // space here; a second overlapping widget can win the hit-test and leave the PTY unfocused.
@@ -257,17 +1018,213 @@ impl OxiApp {
         {
             ui.painter().text(
                 inner.left_top() + egui::vec2(2.0, 2.0),
-                egui::Align2::LEFT_TOP,
+                Align2::LEFT_TOP,
                 format!("Failed to start terminal: {e}"),
-                egui::FontId::monospace(FS_TINY),
+                FontId::monospace(FS_TINY),
                 c_danger(),
             );
-            return;
+            return false;
         }
-        self.active_terminal = self.active_terminal.min(self.terminals.len() - 1);
-        if let Some(term) = self.terminals.get_mut(self.active_terminal) {
-            term.ui(ui, inner, &mut self.conv.terminal_panel.focus_next_frame);
+
+        self.sanitize_terminal_indices();
+        self.refresh_terminal_find_matches(false);
+
+        // Route global `conv.terminal_panel.focus_next_frame` to the active pane.
+        if std::mem::take(&mut self.conv.terminal_panel.focus_next_frame) {
+            self.terminal_ui.focus_pane_next_frame = Some(self.terminal_ui.focused_pane);
         }
+
+        let Some(right_idx) = self.terminal_ui.secondary_terminal else {
+            let left_idx = self.active_terminal;
+            return self.render_terminal_pane(ui, 0, left_idx, inner, false);
+        };
+
+        // Guard against extremely narrow windows by showing just the focused pane cleanly.
+        if inner.width() < 260.0 {
+            let pane = self.terminal_ui.focused_pane;
+            let idx = if pane == 1 {
+                right_idx
+            } else {
+                self.active_terminal
+            };
+            return self.render_terminal_pane(ui, pane, idx, inner, false);
+        }
+
+        let left_idx = self.active_terminal;
+        let usable_w = (inner.width() - SPLIT_SEP_W).max(1.0);
+        let left_w = (usable_w * self.terminal_ui.split_ratio.clamp(0.2, 0.8)).round();
+        let right_w = (usable_w - left_w).max(1.0);
+
+        let mut left_rect = Rect::NOTHING;
+        let mut right_rect = Rect::NOTHING;
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(inner)
+                .layout(Layout::left_to_right(Align::Min)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (_, lr) = ui.allocate_space(egui::vec2(left_w, inner.height()));
+                left_rect = lr;
+                crate::ui::chrome::vertical_splitter(
+                    ui,
+                    ui.id().with("terminal_split_splitter"),
+                    inner.left(),
+                    inner.width(),
+                    inner.top(),
+                    inner.height(),
+                    SPLIT_SEP_W,
+                    120.0,
+                    120.0,
+                    0.2,
+                    0.8,
+                    0.5,
+                    &mut self.terminal_ui.split_ratio,
+                );
+                let (_, rr) = ui.allocate_space(egui::vec2(right_w, inner.height()));
+                right_rect = rr;
+            },
+        );
+
+        let left_focused = self.render_terminal_pane(ui, 0, left_idx, left_rect, true);
+        let right_focused = self.render_terminal_pane(ui, 1, right_idx, right_rect, true);
+        left_focused || right_focused
+    }
+
+    fn render_terminal_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        pane_id: u8,
+        tab_index: usize,
+        pane_rect: Rect,
+        is_split: bool,
+    ) -> bool {
+        if tab_index >= self.terminals.len() {
+            return false;
+        }
+        let is_focused_pane = self.terminal_ui.focused_pane == pane_id;
+        let content_rect = if is_split {
+            pane_rect.shrink2(egui::vec2(4.0, 3.0))
+        } else {
+            pane_rect
+        };
+
+        let mut focus_this = self.terminal_ui.focus_pane_next_frame == Some(pane_id);
+        if focus_this {
+            self.terminal_ui.focus_pane_next_frame = None;
+        }
+
+        let show_find = self.terminal_ui.find.open && is_focused_pane;
+        let find_matches = if show_find {
+            Some(self.terminal_ui.find.matches.clone())
+        } else {
+            None
+        };
+        let active_find_match = if show_find && !self.terminal_ui.find.matches.is_empty() {
+            Some(
+                self.terminal_ui
+                    .find
+                    .current
+                    .min(self.terminal_ui.find.matches.len() - 1),
+            )
+        } else {
+            None
+        };
+
+        let mut context_copy = false;
+        let mut context_send_to_chat = false;
+        let mut context_find = false;
+        let mut context_toggle_split = false;
+
+        let ui_resp = ui
+            .push_id(("terminal_pane", pane_id), |ui| {
+                let term = &mut self.terminals[tab_index];
+                let overlay = find_matches.as_deref().map(|matches| TerminalFindOverlay {
+                    matches,
+                    active_match: active_find_match,
+                });
+                let result = term.ui_with_find(ui, content_rect, &mut focus_this, overlay);
+                if !term.mouse_reporting_active() {
+                    let has_sel = term.selected_text().is_some();
+                    result.response.context_menu(|ui| {
+                        if has_sel && ui.button("Copy Selection").clicked() {
+                            context_copy = true;
+                            ui.close();
+                        }
+                        let send_label = if has_sel {
+                            "Send Selection to Chat"
+                        } else {
+                            "Send Recent Output to Chat"
+                        };
+                        if ui.button(send_label).clicked() {
+                            context_send_to_chat = true;
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Find in Terminal").clicked() {
+                            context_find = true;
+                            ui.close();
+                        }
+                        if ui
+                            .button(if is_split {
+                                "Unsplit Terminal"
+                            } else {
+                                "Split Terminal"
+                            })
+                            .clicked()
+                        {
+                            context_toggle_split = true;
+                            ui.close();
+                        }
+                    });
+                }
+                result
+            })
+            .inner;
+
+        if ui_resp.interacted || ui_resp.focused {
+            if self.terminal_ui.focused_pane != pane_id {
+                self.terminal_ui.focused_pane = pane_id;
+                self.terminal_ui.find.invalidate_cache();
+            }
+        }
+
+        if is_split {
+            let active_now = self.terminal_ui.focused_pane == pane_id;
+            let border_color = if active_now {
+                c_accent().linear_multiply(0.45)
+            } else {
+                c_border_subtle()
+            };
+            ui.painter().rect_stroke(
+                pane_rect,
+                CornerRadius::same(4),
+                Stroke::new(1.0, border_color),
+                egui::StrokeKind::Inside,
+            );
+            if active_now {
+                ui.painter().hline(
+                    (pane_rect.left() + 3.0)..=(pane_rect.right() - 3.0),
+                    pane_rect.top() + 1.0,
+                    Stroke::new(2.0, c_accent()),
+                );
+            }
+        }
+
+        if context_copy && let Some(text) = self.terminals[tab_index].selected_text() {
+            ui.ctx().copy_text(text);
+        }
+        if context_send_to_chat {
+            self.send_terminal_to_chat(tab_index);
+        }
+        if context_find {
+            self.terminal_ui.focused_pane = pane_id;
+            self.open_terminal_find();
+        }
+        if context_toggle_split {
+            self.toggle_split_terminal(ui.ctx());
+        }
+
+        ui_resp.focused
     }
 
     /// Persist settings, surfacing any error on the active session.
@@ -280,22 +1237,214 @@ impl OxiApp {
     }
 }
 
+/// Park all alive terminals for `root` under an LRU cap. When parking exceeds `max_parked`,
+/// evict the oldest parked workspace whose terminals have NO running foreground jobs — never
+/// killing a workspace with an active foreground job.
+fn park_workspace_terminals<T>(
+    parked: &mut HashMap<String, Vec<T>>,
+    lru: &mut Vec<String>,
+    root: &str,
+    terms: Vec<T>,
+    max_parked: usize,
+    is_alive: impl Fn(&T) -> bool,
+    has_fg_job: impl Fn(&T) -> bool,
+) {
+    let alive: Vec<T> = terms.into_iter().filter(&is_alive).collect();
+    lru.retain(|k| k != root && parked.contains_key(k));
+    if alive.is_empty() {
+        parked.remove(root);
+        return;
+    }
+    parked.insert(root.to_string(), alive);
+    lru.push(root.to_string());
+
+    // Include any externally parked entries (e.g. from ACP background terminals) in the LRU order.
+    let untracked: Vec<String> = parked
+        .keys()
+        .filter(|key| !lru.iter().any(|existing| existing == *key))
+        .cloned()
+        .collect();
+    for key in untracked {
+        lru.insert(0, key);
+    }
+
+    while parked.len() > max_parked {
+        let candidate_pos = lru.iter().position(|key| {
+            parked
+                .get(key)
+                .is_none_or(|list| !list.iter().any(&has_fg_job))
+        });
+        let Some(pos) = candidate_pos else {
+            // Every parked workspace currently has a running foreground job; preserve all of them.
+            break;
+        };
+        let evicted = lru.remove(pos);
+        parked.remove(&evicted);
+    }
+}
+
+/// Restore all alive parked terminals for `root` and remove `root` from the LRU list.
+fn restore_workspace_terminals<T>(
+    parked: &mut HashMap<String, Vec<T>>,
+    lru: &mut Vec<String>,
+    root: &str,
+    is_alive: impl Fn(&T) -> bool,
+) -> Vec<T> {
+    lru.retain(|k| k != root);
+    parked
+        .remove(root)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(is_alive)
+        .collect()
+}
+
+/// Recompute `(active_terminal, secondary_terminal, focused_pane)` after removing tab `closed`
+/// leaving `new_len` tabs. Closing the secondary pane's terminal always returns to single-pane mode.
+fn adjust_indices_after_close(
+    closed: usize,
+    new_len: usize,
+    active: usize,
+    secondary: Option<usize>,
+    focused_pane: u8,
+) -> (usize, Option<usize>, u8) {
+    let mut new_active = active;
+    if new_active > closed || new_active >= new_len {
+        new_active = new_active.saturating_sub(1);
+    }
+    let mut new_secondary = match secondary {
+        Some(sec) if sec == closed => None,
+        Some(sec) if sec > closed => Some(sec - 1),
+        other => other,
+    };
+    if new_len < 2 || new_secondary == Some(new_active) {
+        new_secondary = None;
+    }
+    let new_focused = if new_secondary.is_some() {
+        focused_pane
+    } else {
+        0
+    };
+    (new_active, new_secondary, new_focused)
+}
+
+/// Compact header action button for sending terminal selection / recent output to chat.
+fn send_to_chat_button(ui: &mut egui::Ui) -> egui::Response {
+    const H: f32 = 20.0;
+    let label = "Send to chat";
+    let font = FontId::proportional(FS_TINY);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER);
+    let icon_w = 13.0;
+    let width = galley.size().x + icon_w + 14.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, H), Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    let hovered = resp.hovered() || resp.has_focus();
+    let radius = CornerRadius::same(RADIUS_ROW);
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter().rect_filled(rect, radius, c_row_hover());
+    }
+    let color = if hovered { c_accent() } else { c_text_muted() };
+    crate::ui::chrome::paint_icon_glyph(
+        ui.painter(),
+        egui::pos2(rect.left() + 6.0 + icon_w * 0.5, rect.center().y),
+        ICON_SEND,
+        FS_TINY - 1.0,
+        color,
+    );
+    ui.painter().galley(
+        egui::pos2(
+            rect.left() + 8.0 + icon_w,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        color,
+    );
+    crate::ui::chrome::keyboard_focus_ring(ui, &resp, radius);
+    resp
+}
+
+/// Crisp vector split-columns icon button matching Oxi's panel chrome toggles.
+fn split_terminal_button(ui: &mut egui::Ui, active: bool) -> egui::Response {
+    const SIZE: f32 = 22.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(SIZE, SIZE), Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            ui.is_enabled(),
+            active,
+            "Split terminal",
+        )
+    });
+    let hovered = resp.hovered() || resp.has_focus();
+    let radius = CornerRadius::same(RADIUS_CHIP);
+    if active {
+        ui.painter().rect_filled(rect, radius, c_row_active());
+    } else if hovered {
+        ui.painter().rect_filled(rect, radius, c_row_hover());
+    }
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let color = if active || hovered {
+        c_accent()
+    } else {
+        c_sidebar_section()
+    };
+    let box_rect = Rect::from_center_size(rect.center(), egui::vec2(13.0, 10.0));
+    if active {
+        let right_half = Rect::from_min_max(
+            egui::pos2(box_rect.center().x, box_rect.top()),
+            box_rect.right_bottom(),
+        );
+        ui.painter().rect_filled(
+            right_half,
+            CornerRadius {
+                nw: 0,
+                sw: 0,
+                ne: 2,
+                se: 2,
+            },
+            color.linear_multiply(0.32),
+        );
+    }
+    ui.painter().rect_stroke(
+        box_rect,
+        CornerRadius::same(2),
+        Stroke::new(1.2, color),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().vline(
+        box_rect.center().x,
+        (box_rect.top() + 1.0)..=(box_rect.bottom() - 1.0),
+        Stroke::new(1.1, color),
+    );
+    crate::ui::chrome::keyboard_focus_ring(ui, &resp, radius);
+    resp
+}
+
 /// One header tab: label, a dot while a command runs, and a close "×" on hover (only when
-/// there is more than one tab). Returns `(clicked, close_clicked)`.
+/// there is more than one tab). Returns `(response, clicked, double_clicked, close_clicked)`.
+#[allow(clippy::too_many_arguments)]
 fn terminal_tab(
     ui: &mut egui::Ui,
     index: usize,
     label: &str,
     active: bool,
+    secondary_visible: bool,
     busy: bool,
     closable: bool,
-) -> (bool, bool) {
+) -> (egui::Response, bool, bool, bool) {
     const H: f32 = 20.0;
     const CLOSE_W: f32 = 16.0;
     let font = FontId::proportional(FS_TINY);
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_string(), font, egui::Color32::PLACEHOLDER);
+        .layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER);
     let dot_w = if busy { 10.0 } else { 0.0 };
     let close_w = if closable { CLOSE_W } else { 0.0 };
     let width = galley.size().x + 16.0 + dot_w + close_w;
@@ -314,10 +1463,18 @@ fn terminal_tab(
     } else if hovered {
         c_row_hover()
     } else {
-        egui::Color32::TRANSPARENT
+        Color32::TRANSPARENT
     };
-    let radius = egui::CornerRadius::same(RADIUS_ROW);
+    let radius = CornerRadius::same(RADIUS_ROW);
     ui.painter().rect_filled(rect, radius, fill);
+    if secondary_visible && !active {
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, c_border()),
+            egui::StrokeKind::Inside,
+        );
+    }
     crate::ui::chrome::keyboard_focus_ring(ui, &response, radius);
     let mut x = rect.left() + 8.0;
     if busy {
@@ -325,7 +1482,11 @@ fn terminal_tab(
             .circle_filled(egui::pos2(x + 3.0, rect.center().y), 3.0, c_accent());
         x += dot_w;
     }
-    let text_color = if active { c_text() } else { c_text_muted() };
+    let text_color = if active || secondary_visible {
+        c_text()
+    } else {
+        c_text_muted()
+    };
     ui.painter().galley(
         egui::pos2(x, rect.center().y - galley.size().y * 0.5),
         galley,
@@ -333,7 +1494,7 @@ fn terminal_tab(
     );
     let mut closed = false;
     if closable && (hovered || active) {
-        let close_rect = egui::Rect::from_center_size(
+        let close_rect = Rect::from_center_size(
             egui::pos2(rect.right() - 4.0 - CLOSE_W * 0.5, rect.center().y),
             egui::vec2(CLOSE_W, CLOSE_W),
         );
@@ -363,7 +1524,9 @@ fn terminal_tab(
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    (response.clicked() && !closed, closed)
+    let double_clicked = response.double_clicked() && !closed;
+    let clicked = response.clicked() && !closed && !double_clicked;
+    (response, clicked, double_clicked, closed)
 }
 
 /// A newline at the prompt would run the command, so a multi-line one becomes one editable line:
@@ -391,7 +1554,38 @@ fn single_line_command(command: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::single_line_command;
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct MockTerm {
+        id: &'static str,
+        alive: bool,
+        busy: bool,
+    }
+
+    fn idle(id: &'static str) -> MockTerm {
+        MockTerm {
+            id,
+            alive: true,
+            busy: false,
+        }
+    }
+
+    fn busy(id: &'static str) -> MockTerm {
+        MockTerm {
+            id,
+            alive: true,
+            busy: true,
+        }
+    }
+
+    fn dead(id: &'static str) -> MockTerm {
+        MockTerm {
+            id,
+            alive: false,
+            busy: false,
+        }
+    }
 
     #[test]
     fn multi_line_commands_become_one_line() {
@@ -400,6 +1594,66 @@ mod tests {
         assert_eq!(
             single_line_command("cargo build \\\n  --release\nls"),
             "cargo build --release; ls"
+        );
+    }
+
+    #[test]
+    fn parked_lru_evicts_oldest_idle_and_preserves_busy_jobs() {
+        let mut parked: HashMap<String, Vec<MockTerm>> = HashMap::new();
+        let mut lru: Vec<String> = Vec::new();
+        let park = |p: &mut HashMap<String, Vec<MockTerm>>,
+                    l: &mut Vec<String>,
+                    root: &str,
+                    terms: Vec<MockTerm>| {
+            park_workspace_terminals(p, l, root, terms, 3, |t| t.alive, |t| t.alive && t.busy);
+        };
+
+        // Park 3 workspaces: ws1 (busy), ws2 (idle), ws3 (idle).
+        park(&mut parked, &mut lru, "ws1", vec![busy("b1")]);
+        park(&mut parked, &mut lru, "ws2", vec![idle("i2"), dead("d2")]);
+        park(&mut parked, &mut lru, "ws3", vec![idle("i3")]);
+        assert_eq!(parked.len(), 3);
+        assert_eq!(parked["ws2"], vec![idle("i2")]);
+
+        // Refresh ws2 by restoring and re-parking it -> order is now [ws1(busy), ws3(idle), ws2(idle)].
+        let restored = restore_workspace_terminals(&mut parked, &mut lru, "ws2", |t| t.alive);
+        assert_eq!(restored, vec![idle("i2")]);
+        park(&mut parked, &mut lru, "ws2", restored);
+        assert_eq!(lru, vec!["ws1", "ws3", "ws2"]);
+
+        // Parking ws4 exceeds cap (3): ws1 is oldest but BUSY, so ws3 (oldest idle) must be evicted!
+        park(&mut parked, &mut lru, "ws4", vec![idle("i4")]);
+        assert_eq!(parked.len(), 3);
+        assert!(parked.contains_key("ws1"), "busy workspace must survive");
+        assert!(!parked.contains_key("ws3"), "oldest idle must be evicted");
+        assert!(parked.contains_key("ws2"));
+        assert!(parked.contains_key("ws4"));
+
+        // If every parked workspace has a foreground job, cap may be exceeded rather than killing any.
+        let mut busy_parked: HashMap<String, Vec<MockTerm>> = HashMap::new();
+        let mut busy_lru: Vec<String> = Vec::new();
+        for name in ["b1", "b2", "b3", "b4"] {
+            park(&mut busy_parked, &mut busy_lru, name, vec![busy("job")]);
+        }
+        assert_eq!(busy_parked.len(), 4);
+    }
+
+    #[test]
+    fn split_indices_adjust_cleanly_on_close() {
+        // Closing secondary pane returns to single-pane mode.
+        assert_eq!(
+            adjust_indices_after_close(1, 2, 0, Some(1), 1),
+            (0, None, 0)
+        );
+        // Closing a tab before secondary decrements secondary index and preserves split.
+        assert_eq!(
+            adjust_indices_after_close(0, 2, 1, Some(2), 1),
+            (0, Some(1), 1)
+        );
+        // Closing primary when only 2 tabs exist leaves 1 tab -> unsplit.
+        assert_eq!(
+            adjust_indices_after_close(0, 1, 0, Some(1), 0),
+            (0, None, 0)
         );
     }
 }

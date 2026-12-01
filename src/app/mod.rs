@@ -79,9 +79,13 @@ pub struct OxiApp {
     pub terminals: Vec<crate::terminal::TerminalSession>,
     /// Index into `terminals` of the tab shown in the panel.
     pub active_terminal: usize,
-    /// Shells left behind by a workspace switch while a command was still running, keyed by
-    /// workspace root; restored when that workspace becomes active again.
+    /// Shells preserved across workspace switches, keyed by workspace root; restored when that
+    /// workspace becomes active again.
     pub parked_terminals: std::collections::HashMap<String, Vec<crate::terminal::TerminalSession>>,
+    /// Recency order (oldest first, newest last) for `parked_terminals` LRU eviction.
+    pub parked_terminal_lru: Vec<String>,
+    /// Transient UI state for the bottom terminal panel (split pane, inline tab rename, find bar).
+    pub(crate) terminal_ui: terminal_panel::TerminalUiState,
     /// Shared async executor for all agent runs.
     pub agent_executor: crate::agent::runner::AgentExecutor,
     /// SSH tunnels for `RemoteSsh` provider configs (e.g. Ollama/LM Studio on a LAN host).
@@ -316,6 +320,8 @@ impl OxiApp {
             terminals: Vec::new(),
             active_terminal: 0,
             parked_terminals: Default::default(),
+            parked_terminal_lru: Vec::new(),
+            terminal_ui: Default::default(),
             agent_executor: crate::agent::runner::AgentExecutor::new()
                 .expect("failed to initialize shared agent runtime"),
             tunnels: crate::compute::TunnelManager::spawn(),
