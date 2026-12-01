@@ -25,7 +25,7 @@ use eframe::egui::{
 
 use crate::git::{GitLineChange, GitLineKind};
 use crate::theme::*;
-use crate::ui::diff_view::{segment, toolbar_icon};
+use crate::ui::diff_view::{path_title_job, segment, toolbar_icon, toolbar_title};
 
 use super::super::OxiApp;
 pub(crate) use decor::{
@@ -794,7 +794,7 @@ impl OxiApp {
             UiBuilder::new()
                 .id_salt("diff_editor_toolbar")
                 .max_rect(toolbar_rect.shrink2(vec2(10.0, 0.0)))
-                .layout(Layout::left_to_right(Align::Center)),
+                .layout(Layout::right_to_left(Align::Center)),
         );
         toolbar.set_clip_rect(toolbar_rect.intersect(ui.clip_rect()));
         let toolbar_action =
@@ -1120,19 +1120,6 @@ impl OxiApp {
         let path = diff.relative.clone();
         let base_label = diff.source.base_label();
         let editable = diff.source.editable();
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
-        ui.label(
-            egui::RichText::new(name)
-                .size(FS_SMALL)
-                .color(c_text_strong()),
-        );
-        if !dir.is_empty() {
-            ui.add(
-                egui::Label::new(egui::RichText::new(dir).size(FS_TINY).color(c_text_faint()))
-                    .truncate(),
-            );
-        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             if toolbar_icon(ui, ICON_CLOSE, "Close diff, keep editing the file", true).clicked() {
@@ -1210,6 +1197,7 @@ impl OxiApp {
                     .size(FS_TINY)
                     .color(c_text_faint()),
             );
+            toolbar_title(ui, path_title_job(&path));
         });
         action
     }

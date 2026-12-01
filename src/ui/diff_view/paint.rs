@@ -12,46 +12,7 @@ impl DiffView {
         wrap: bool,
     ) -> Option<DiffAction> {
         let mut action = None;
-        ui.spacing_mut().item_spacing.x = 6.0;
-        if let Some(commit) = &self.model.commit {
-            let short = &commit.hash[..commit.hash.len().min(7)];
-            ui.label(
-                egui::RichText::new(short)
-                    .monospace()
-                    .size(FS_SMALL)
-                    .color(c_accent()),
-            );
-            let summary = commit.message.lines().next().unwrap_or_default();
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(summary)
-                        .size(FS_SMALL)
-                        .color(c_text_strong()),
-                )
-                .truncate(),
-            );
-        } else if let [file] = self.model.files.as_slice() {
-            let path = file.path();
-            let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-            ui.label(
-                egui::RichText::new(name)
-                    .size(FS_SMALL)
-                    .color(c_text_strong()),
-            );
-            if !dir.is_empty() {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(dir).size(FS_TINY).color(c_text_faint()))
-                        .truncate(),
-                );
-            }
-        } else {
-            ui.label(
-                egui::RichText::new(format!("{} files", self.model.files.len()))
-                    .size(FS_SMALL)
-                    .color(c_text_strong()),
-            );
-        }
-
+        let title_job = self.toolbar_title_job();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             if let Some(path) = self.single_path().filter(|p| can_open(p))
@@ -132,8 +93,45 @@ impl DiffView {
                         .color(c_text_faint()),
                 );
             }
+            toolbar_title(ui, title_job);
         });
         action
+    }
+
+    fn toolbar_title_job(&self) -> LayoutJob {
+        if let Some(commit) = &self.model.commit {
+            let mut job = LayoutJob::default();
+            let short = &commit.hash[..commit.hash.len().min(7)];
+            job.append(
+                short,
+                0.0,
+                TextFormat::simple(FontId::monospace(FS_SMALL), c_accent()),
+            );
+            let summary = commit.message.lines().next().unwrap_or_default();
+            if !summary.is_empty() {
+                job.append(
+                    " ",
+                    0.0,
+                    TextFormat::simple(FontId::proportional(FS_SMALL), c_text_strong()),
+                );
+                job.append(
+                    summary,
+                    3.0,
+                    TextFormat::simple(FontId::proportional(FS_SMALL), c_text_strong()),
+                );
+            }
+            job
+        } else if let [file] = self.model.files.as_slice() {
+            path_title_job(file.path())
+        } else {
+            let mut job = LayoutJob::default();
+            job.append(
+                &format!("{} files", self.model.files.len()),
+                0.0,
+                TextFormat::simple(FontId::proportional(FS_SMALL), c_text_strong()),
+            );
+            job
+        }
     }
 
     pub(super) fn paint_rows(
@@ -614,31 +612,8 @@ impl DiffView {
             status_color,
         );
         x += 18.0;
-        let path = match (&f.old_path, &f.new_path) {
-            (Some(old), Some(new)) if old != new => format!("{old} → {new}"),
-            _ => f.path().to_owned(),
-        };
-        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
-        let mut job = LayoutJob::default();
-        job.append(
-            name,
-            0.0,
-            TextFormat::simple(FontId::proportional(FS_SMALL), c_text_strong()),
-        );
-        if !dir.is_empty() {
-            job.append(
-                dir,
-                8.0,
-                TextFormat::simple(FontId::proportional(FS_TINY), c_text_faint()),
-            );
-        }
-        let galley = painter.layout_job(job);
-        painter.galley(
-            pos2(x, rect.center().y - galley.size().y / 2.0),
-            galley,
-            c_text(),
-        );
         let mut right = rect.right() - GUTTER_PAD;
+        let mut opened = false;
         if hot && f.new_path.as_deref().is_some_and(can_open) {
             let open_rect =
                 Rect::from_center_size(pos2(right - 10.0, rect.center().y), vec2(22.0, 22.0));
@@ -665,7 +640,7 @@ impl DiffView {
                     path: f.path().to_owned(),
                     line: None,
                 });
-                return false;
+                opened = true;
             }
             right -= 28.0;
         }
@@ -688,10 +663,34 @@ impl DiffView {
             );
             right -= 8.0;
         }
+        let path = match (&f.old_path, &f.new_path) {
+            (Some(old), Some(new)) if old != new => format!("{old} → {new}"),
+            _ => f.path().to_owned(),
+        };
+        let max_w = (right - x).max(0.0);
+        let mut elided = false;
+        if max_w > 0.0 {
+            let mut job = path_title_job(&path);
+            job.wrap = TextWrapping::truncate_at_width(max_w);
+            let galley = ui.painter().layout_job(job);
+            elided = galley.elided;
+            let clip = Rect::from_x_y_ranges(x..=right, rect.y_range())
+                .intersect(ui.painter().clip_rect());
+            ui.painter().with_clip_rect(clip).galley(
+                pos2(x, rect.center().y - galley.size().y / 2.0),
+                galley,
+                c_text(),
+            );
+        }
+        let response = if elided {
+            response.on_hover_text(&path)
+        } else {
+            response
+        };
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        response.clicked()
+        !opened && response.clicked()
     }
 
     pub(super) fn ruler(&mut self, ui: &mut Ui, rect: Rect) {
@@ -1105,6 +1104,46 @@ pub(super) fn selection_spans(
         offset += count;
     }
     out
+}
+
+pub(crate) fn path_title_job(path: &str) -> LayoutJob {
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let mut job = LayoutJob::default();
+    job.append(
+        name,
+        0.0,
+        TextFormat::simple(FontId::proportional(FS_SMALL), c_text_strong()),
+    );
+    if !dir.is_empty() {
+        job.append(
+            " ",
+            0.0,
+            TextFormat::simple(FontId::proportional(FS_TINY), c_text_faint()),
+        );
+        job.append(
+            dir,
+            4.0,
+            TextFormat::simple(FontId::proportional(FS_TINY), c_text_faint()),
+        );
+    }
+    job
+}
+
+/// Paint a single-line truncating title in whatever width remains to the left of a
+/// `right_to_left` toolbar's controls, clipped so it can never overlap them.
+pub(crate) fn toolbar_title(ui: &mut Ui, job: LayoutJob) {
+    ui.add_space(8.0);
+    let left_rect = ui.available_rect_before_wrap();
+    if left_rect.width() <= 0.0 {
+        return;
+    }
+    let mut left = ui.new_child(
+        UiBuilder::new()
+            .max_rect(left_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    left.set_clip_rect(left_rect.intersect(ui.clip_rect()));
+    left.add(egui::Label::new(job).truncate());
 }
 
 pub(crate) fn segment(
