@@ -21,19 +21,12 @@ use crate::app::state::SessionKey;
 /// before a "Show N more…" link.
 pub(super) const ROW_LIMIT: usize = 10;
 
-/// What one row lists under it.
-pub(super) struct RowChats {
-    /// The chats it lists, top to bottom.
-    pub listed: Vec<usize>,
-    /// Chats past the limit, behind the "Show N more chats" link.
-    pub more: usize,
-}
-
-/// The work trees a project lists under it.
-pub(super) struct RowWorktrees {
-    /// The work trees it lists, top to bottom.
-    pub listed: Vec<usize>,
-    /// Work trees past the limit, behind the "Show N more worktrees" link.
+/// What a list in the sidebar shows: a checkout's chats, or a project's work trees.
+#[derive(PartialEq, Eq, Debug)]
+pub(super) struct Listed {
+    /// The rows it lists, top to bottom.
+    pub rows: Vec<usize>,
+    /// Rows past the limit, behind the "Show N more…" link.
     pub more: usize,
 }
 
@@ -48,24 +41,25 @@ pub(super) enum Listing {
 }
 
 /// Rows `kept` (listed whatever the limit) and the rest, in order, listed while the total
-/// stays within `limit`: the kept rows take their places first. Returns the listed rows and
-/// how many are left over.
-pub(super) fn within_limit<T>(rows: Vec<(T, bool)>, limit: usize) -> (Vec<T>, usize) {
+/// stays within `limit`: the kept rows take their places first.
+fn within_limit(rows: Vec<(usize, bool)>, limit: usize) -> Listed {
     let kept = rows.iter().filter(|(_, kept)| *kept).count();
     let mut room = limit.saturating_sub(kept);
-    let mut more = 0;
-    let mut listed = Vec::with_capacity(rows.len().min(limit.max(kept)));
+    let mut listed = Listed {
+        rows: Vec::with_capacity(rows.len().min(limit.max(kept))),
+        more: 0,
+    };
     for (row, kept) in rows {
         if kept {
-            listed.push(row);
+            listed.rows.push(row);
         } else if room > 0 {
             room -= 1;
-            listed.push(row);
+            listed.rows.push(row);
         } else {
-            more += 1;
+            listed.more += 1;
         }
     }
-    (listed, more)
+    listed
 }
 
 impl OxiApp {
@@ -78,12 +72,6 @@ impl OxiApp {
         } else {
             workspace.sidebar_folded
         }
-    }
-
-    /// Whether project `parent`'s fold hides the work trees under it. Search and History
-    /// unfold everything.
-    pub(super) fn sidebar_worktree_parent_folded(&self, parent: usize, q: &str) -> bool {
-        self.conv.workspaces[parent].sidebar_folded && q.is_empty() && !self.conv.sidebar.history
     }
 
     /// Whether chat `si` of workspace `wi` gets a row: `folded` is its list's fold, `q` the
@@ -153,7 +141,7 @@ impl OxiApp {
         folded: bool,
         q: &str,
         ctx: &egui::Context,
-    ) -> RowChats {
+    ) -> Listed {
         let daily = q.is_empty() && !self.conv.sidebar.history;
         let rows: Vec<(usize, bool)> = self
             .sidebar_session_order(wi)
@@ -167,29 +155,27 @@ impl OxiApp {
             })
             .collect();
         let limit = if daily { ROW_LIMIT } else { usize::MAX };
-        let (listed, more) = within_limit(rows, limit);
-        RowChats { listed, more }
+        within_limit(rows, limit)
     }
 
-    /// The work trees project `wi` lists of its `worktrees` (sorted): in the daily list the
-    /// first ten, plus any past them that are open or hold a chat that runs or needs you.
-    /// Folded, it hands them all on: each then shows only if it holds the open chat. Search
-    /// and History list all.
+    /// The work trees a project lists of its `worktrees` (sorted): in the daily list the first
+    /// ten, plus any past them that are open or hold a chat that runs or needs you; with the
+    /// project `folded`, only those with the open chat. Search and History list all.
     pub(super) fn sidebar_row_worktrees(
         &self,
         worktrees: &[usize],
         folded: bool,
         q: &str,
         ctx: &egui::Context,
-    ) -> RowWorktrees {
-        if folded || !q.is_empty() || self.conv.sidebar.history {
-            return RowWorktrees {
-                listed: worktrees.to_vec(),
-                more: 0,
-            };
-        }
+    ) -> Listed {
+        let limit = if q.is_empty() && !self.conv.sidebar.history {
+            ROW_LIMIT
+        } else {
+            usize::MAX
+        };
         let rows = worktrees
             .iter()
+            .filter(|&&child| !folded || self.sidebar_workspace_has_kept_chats(child))
             .map(|&child| {
                 let kept = child == self.conv.active_workspace
                     || (0..self.conv.workspaces[child].sessions.len())
@@ -197,8 +183,7 @@ impl OxiApp {
                 (child, kept)
             })
             .collect();
-        let (listed, more) = within_limit(rows, ROW_LIMIT);
-        RowWorktrees { listed, more }
+        within_limit(rows, limit)
     }
 
     /// The stops ⌥⌘← / → walk, top to bottom: the "Needs you" and "Running" chats, then each
@@ -214,8 +199,7 @@ impl OxiApp {
             return stops;
         }
         let q = self.conv.sidebar.search.trim().to_lowercase();
-        let history = self.conv.sidebar.history;
-        let daily = q.is_empty() && !history;
+        let daily = q.is_empty() && !self.conv.sidebar.history;
         if daily {
             stops.extend(
                 self.sidebar_offscreen_activity()
@@ -223,19 +207,8 @@ impl OxiApp {
                     .map(|item| SidebarStop::Chat(self.session_key(item.wi, item.si))),
             );
         }
-        let order = self.sidebar_order();
-        for wi in self.sidebar_projects() {
-            if history
-                && self
-                    .conv
-                    .sidebar
-                    .history_project
-                    .as_ref()
-                    .is_some_and(|root| root != &self.conv.workspaces[wi].root_path)
-            {
-                continue;
-            }
-            let worktrees = self.sidebar_worktrees(&order, wi);
+        for wi in self.sidebar_listed_projects() {
+            let worktrees = self.sidebar_worktrees(wi);
             let before = stops.len();
             self.list_row_chats(ctx, wi, None, false, &q, &worktrees, &mut stops);
             if daily && stops.len() == before {
@@ -268,16 +241,12 @@ impl OxiApp {
             if !folded || self.sidebar_workspace_has_kept_chats(wi) {
                 self.list_row_chats(ctx, wi, Some(wi), folded, q, &[], out);
             }
-            for child in self.sidebar_row_worktrees(worktrees, folded, q, ctx).listed {
-                let parent_folded = self.sidebar_worktree_parent_folded(wi, q);
-                if parent_folded && !self.sidebar_workspace_has_kept_chats(child) {
-                    continue;
-                }
-                self.list_row_chats(ctx, child, Some(wi), parent_folded, q, &[], out);
+            for child in self.sidebar_row_worktrees(worktrees, folded, q, ctx).rows {
+                self.list_row_chats(ctx, child, Some(wi), folded, q, &[], out);
             }
             return;
         }
-        let listed = self.sidebar_row_chats(wi, folded, q, ctx).listed;
+        let listed = self.sidebar_row_chats(wi, folded, q, ctx).rows;
         // A checkout or work tree row listing nothing is a stop of its own, like a project.
         if listed.is_empty() && parent.is_some() && !searching_all {
             out.push(SidebarStop::Row(wi));
@@ -287,32 +256,30 @@ impl OxiApp {
         }
     }
 
-    /// The row the open chat is listed under: (its workspace, whether it is a main checkout
-    /// beside work trees, the project row above it).
-    fn sidebar_open_row(&self) -> (usize, bool, usize) {
+    /// The row ⌥⌘↓ / ⌥⌘↑ act on, the open chat's: (its workspace, whether it is a main checkout
+    /// beside work trees, the project row above it). `None` in search and History, which
+    /// unfold everything.
+    fn sidebar_open_row(&self) -> Option<(usize, bool, usize)> {
         let wi = self.conv.active_workspace;
-        let top = self.sidebar_top_project(wi);
-        let checkout_row = wi == top
-            && self.conv.workspaces[wi].worktree.is_none()
-            && !self.sidebar_worktrees(&self.sidebar_order(), wi).is_empty();
-        (wi, checkout_row, top)
+        if !self.conv.sidebar.search.trim().is_empty()
+            || self.conv.sidebar.history
+            || wi >= self.conv.workspaces.len()
+        {
+            return None;
+        }
+        let (top, checkout_row) = self.sidebar_row_place(wi);
+        Some((wi, checkout_row, top))
     }
 
     /// ⌥⌘↓: show more of the open chat's row, one level a press: a folded project unfolds,
     /// then a folded checkout or work tree under it.
     pub(crate) fn sidebar_show_more(&mut self) {
-        if !self.conv.sidebar.search.trim().is_empty() || self.conv.sidebar.history {
-            return;
-        }
-        let Some(_) = self.conv.workspaces.get(self.conv.active_workspace) else {
+        let Some((wi, checkout_row, top)) = self.sidebar_open_row() else {
             return;
         };
-        let (wi, checkout_row, top) = self.sidebar_open_row();
-        let nested = checkout_row || wi != top;
         if self.conv.workspaces[top].sidebar_folded {
-            self.conv.workspaces[top].sidebar_folded = false;
-            self.sync_workspaces_to_settings();
-        } else if nested && self.sidebar_row_own_folded(wi, checkout_row) {
+            self.set_sidebar_row_folded(top, false, false);
+        } else if self.sidebar_row_own_folded(wi, checkout_row) {
             self.set_sidebar_row_folded(wi, checkout_row, false);
         } else {
             return;
@@ -323,29 +290,22 @@ impl OxiApp {
     /// ⌥⌘↑: show less of the open chat's row, undoing ⌥⌘↓ a level a press: the checkout or
     /// work tree folds, then the project.
     pub(crate) fn sidebar_show_less(&mut self) {
-        if !self.conv.sidebar.search.trim().is_empty() || self.conv.sidebar.history {
-            return;
-        }
-        let Some(_) = self.conv.workspaces.get(self.conv.active_workspace) else {
+        let Some((wi, checkout_row, top)) = self.sidebar_open_row() else {
             return;
         };
-        let (wi, checkout_row, top) = self.sidebar_open_row();
-        let nested = checkout_row || wi != top;
-        let project_folded = self.conv.workspaces[top].sidebar_folded;
-        let folded = project_folded || self.sidebar_row_own_folded(wi, checkout_row);
-        if nested && !folded {
-            self.set_sidebar_row_folded(wi, checkout_row, true);
-        } else if !project_folded {
-            self.conv.workspaces[top].sidebar_folded = true;
-            self.sync_workspaces_to_settings();
-        } else {
+        if self.conv.workspaces[top].sidebar_folded {
             return;
+        }
+        if self.sidebar_row_own_folded(wi, checkout_row) {
+            self.set_sidebar_row_folded(top, false, true);
+        } else {
+            self.set_sidebar_row_folded(wi, checkout_row, true);
         }
         self.conv.sidebar.reveal_active = true;
     }
 
     /// Fold or unfold row `wi` itself, as its chevron does.
-    fn set_sidebar_row_folded(&mut self, wi: usize, checkout_row: bool, fold: bool) {
+    pub(super) fn set_sidebar_row_folded(&mut self, wi: usize, checkout_row: bool, fold: bool) {
         if checkout_row {
             let folds = &mut self.conv.workspaces[wi].folded_groups;
             folds.retain(|key| key != "checkout");
@@ -385,13 +345,7 @@ impl OxiApp {
                 self.select_session_in_workspace(key.workspace_idx, key.session_idx)
             }
             SidebarStop::Project(wi) => self.switch_to_project(wi),
-            SidebarStop::Row(wi) => {
-                self.select_workspace(wi);
-                if self.conv.active_workspace == wi {
-                    self.reveal_chat_view();
-                    self.focus_active_view_next_frame();
-                }
-            }
+            SidebarStop::Row(wi) => self.open_checkout(wi),
         }
         self.conv.sidebar.reveal_active = true;
     }
@@ -494,7 +448,7 @@ fn step_key(
 /// The entry after (or before) `current` in `order`, wrapping. From outside the list (the
 /// open chat is filtered out by the search, say) forward starts at the top, back at the
 /// bottom. `None` when there is nothing else to go to.
-fn stepped<T: Copy + PartialEq>(order: &[T], current: T, back: bool) -> Option<T> {
+pub(super) fn stepped<T: Copy + PartialEq>(order: &[T], current: T, back: bool) -> Option<T> {
     let n = order.len();
     let next = match order.iter().position(|&item| item == current) {
         Some(_) if n < 2 => return None,
@@ -511,6 +465,7 @@ fn stepped<T: Copy + PartialEq>(order: &[T], current: T, back: bool) -> Option<T
 mod tests {
     use super::*;
     use crate::app::state::Workspace;
+    use egui_kittest::kittest::Queryable as _;
 
     #[test]
     fn browser_tab_keys_step_through_the_sidebar() {
@@ -743,22 +698,20 @@ mod tests {
         let rows = |kept: &[usize]| -> Vec<(usize, bool)> {
             (0..14).map(|n| (n, kept.contains(&n))).collect()
         };
-        assert_eq!(
-            within_limit(rows(&[]), 10),
-            ((0..10).collect::<Vec<_>>(), 4)
-        );
+        let listed = |rows, more| Listed { rows, more };
+        assert_eq!(within_limit(rows(&[]), 10), listed((0..10).collect(), 4));
         assert_eq!(
             within_limit(rows(&[12, 13]), 10),
-            ((0..8).chain([12, 13]).collect::<Vec<_>>(), 4),
+            listed((0..8).chain([12, 13]).collect(), 4),
             "kept rows past the ten stay in their place and take two of its spots"
         );
         let all: Vec<usize> = (0..14).collect();
         assert_eq!(
             within_limit(rows(&all), 10),
-            (all.clone(), 0),
+            listed(all.clone(), 0),
             "more kept rows than the limit: all of them"
         );
-        assert_eq!(within_limit(rows(&[]), usize::MAX), (all, 0));
+        assert_eq!(within_limit(rows(&[]), usize::MAX), listed(all, 0));
     }
 
     #[test]
@@ -775,7 +728,7 @@ mod tests {
         app.run_state_mut(key(2, 20)).completion_unseen = true;
         let row = app.sidebar_row_chats(2, false, "", &ctx);
         assert_eq!(
-            row.listed,
+            row.rows,
             std::iter::once(24)
                 .chain(0..8)
                 .chain([20])
@@ -789,21 +742,17 @@ mod tests {
 
         app.conv.sidebar.search = "chat".into();
         let row = app.sidebar_row_chats(2, false, "chat", &ctx);
-        assert_eq!((row.listed.len(), row.more), (25, 0), "search lists all");
+        assert_eq!((row.rows.len(), row.more), (25, 0), "search lists all");
         app.conv.sidebar.search.clear();
         app.conv.sidebar.history = true;
         let row = app.sidebar_row_chats(2, false, "", &ctx);
-        assert_eq!((row.listed.len(), row.more), (25, 0), "so does History");
+        assert_eq!((row.rows.len(), row.more), (25, 0), "so does History");
         app.conv.sidebar.history = false;
 
         // Archived chats show only in History and search.
         let archived = app.conv.workspaces[2].sessions[0].session_file.clone();
         app.conv.workspaces[2].archived = archived.into_iter().collect();
-        assert!(
-            !app.sidebar_row_chats(2, false, "", &ctx)
-                .listed
-                .contains(&0)
-        );
+        assert!(!app.sidebar_row_chats(2, false, "", &ctx).rows.contains(&0));
     }
 
     #[test]
@@ -823,8 +772,7 @@ mod tests {
         let tree = |n: usize| 3 + n;
         // The oldest has a reply nobody has seen yet.
         app.run_state_mut(key(tree(0), 0)).completion_unseen = true;
-        let order = app.sidebar_order();
-        let worktrees = app.sidebar_worktrees(&order, 0);
+        let worktrees = app.sidebar_worktrees(0);
         assert_eq!(
             worktrees,
             (0..12).rev().map(tree).collect::<Vec<_>>(),
@@ -832,7 +780,7 @@ mod tests {
         );
         let listed = app.sidebar_row_worktrees(&worktrees, false, "", &ctx);
         assert_eq!(
-            listed.listed,
+            listed.rows,
             (3..12).rev().chain([0]).map(tree).collect::<Vec<_>>(),
             "nine, then the busy one in its place"
         );
@@ -844,19 +792,22 @@ mod tests {
         // The open checkout is listed too.
         app.select_session_in_workspace(tree(1), 0);
         let listed = app.sidebar_row_worktrees(&worktrees, false, "", &ctx);
-        assert!(listed.listed.contains(&tree(1)));
-        assert_eq!((listed.listed.len(), listed.more), (10, 2));
-        // Search lists them all, as does a folded project (each then shows if it holds the
-        // open chat).
+        assert!(listed.rows.contains(&tree(1)));
+        assert_eq!((listed.rows.len(), listed.more), (10, 2));
+        // Search lists them all.
         assert_eq!(
             app.sidebar_row_worktrees(&worktrees, false, "x", &ctx)
-                .listed
+                .rows
                 .len(),
             12
         );
         assert_eq!(
-            app.sidebar_row_worktrees(&worktrees, true, "", &ctx).more,
-            0
+            app.sidebar_row_worktrees(&worktrees, true, "", &ctx),
+            Listed {
+                rows: vec![tree(1)],
+                more: 0
+            },
+            "folded: only the one with the open chat"
         );
     }
 
@@ -898,7 +849,7 @@ mod tests {
                 vec![chat("T", &format!("t{n}"), age)],
             ));
         }
-        let trees = |app: &OxiApp| app.sidebar_worktrees(&app.sidebar_order(), 0);
+        let trees = |app: &OxiApp| app.sidebar_worktrees(0);
         assert_eq!(trees(&app), [3, 4]);
 
         // Held while the pointer is over the sidebar; the sort catches up when it leaves.
@@ -1169,5 +1120,169 @@ mod tests {
         );
         assert_eq!(app.conv.editor.active, open, "and the file stays in view");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The sidebar alone in a window, its fonts installed before it first draws.
+    fn sidebar_harness(app: OxiApp) -> egui_kittest::Harness<'static, OxiApp> {
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(320.0, 900.0))
+            .build_ui_state(
+                |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
+                    0 => crate::theme::apply_theme(ui.ctx(), "dark"),
+                    1 | 2 => {}
+                    _ => app.render_sidebar(ui),
+                },
+                app,
+            );
+        harness.run_steps(6);
+        harness
+    }
+
+    /// `/a` with one work tree, so its main checkout has a row of its own.
+    fn app_with_a_work_tree() -> OxiApp {
+        let mut app = app();
+        app.conv.workspaces.push(worktree_of(
+            "/tmp/oxi-step-a-tree",
+            "/tmp/oxi-step-a",
+            vec![chat("T1", "t1", 10)],
+        ));
+        app
+    }
+
+    #[test]
+    fn an_unpinned_or_new_project_takes_its_place_while_the_order_is_held() {
+        let mut app = app();
+        for (wi, added_at) in [(0, 200), (1, 300), (2, 100)] {
+            app.conv.workspaces[wi].added_at = Some(added_at);
+        }
+        app.conv.settings.pinned_projects =
+            vec!["/tmp/oxi-step-c".into(), "/tmp/oxi-step-a".into()];
+        assert_eq!(app.sidebar_projects(), [2, 0, 1], "pins keep their order");
+        app.hold_sidebar_order(true);
+        app.set_project_pinned(0, false);
+        app.hold_sidebar_order(true);
+        assert_eq!(app.sidebar_projects(), [2, 1, 0], "where the sort puts it");
+
+        let mut new = workspace("/tmp/oxi-step-new", vec![]);
+        new.added_at = Some(1);
+        app.conv.workspaces.push(new);
+        assert_eq!(
+            app.sidebar_projects(),
+            [2, 3, 1, 0],
+            "added while held: leads the unpinned ones"
+        );
+        app.hold_sidebar_order(false);
+        assert_eq!(app.sidebar_projects(), [2, 1, 0, 3]);
+    }
+
+    #[test]
+    fn a_failed_chat_past_the_ten_stays_listed() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let sessions = (0..25u64)
+            .map(|n| chat(&format!("Chat {n}"), &format!("c{n}"), 10 + n))
+            .collect();
+        app.conv.workspaces[2] = workspace("/tmp/oxi-step-c", sessions);
+        app.run_state_mut(key(2, 20)).stream_error = Some("boom".into());
+        assert!(app.sidebar_row_chats(2, false, "", &ctx).rows.contains(&20));
+    }
+
+    #[test]
+    fn clicking_the_checkout_kept_under_a_folded_project_unfolds_both() {
+        let mut app = app_with_a_work_tree();
+        app.conv.workspaces[0].sidebar_folded = true;
+        app.conv.workspaces[0].folded_groups.push("checkout".into());
+        let mut harness = sidebar_harness(app);
+        let pos = harness
+            .query_all_by_label_contains("Checkout ")
+            .next()
+            .unwrap()
+            .rect()
+            .center();
+        harness.event(egui::Event::PointerMoved(pos));
+        harness.run_steps(2);
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.step();
+        }
+        harness.run_steps(2);
+        let project = &harness.state().conv.workspaces[0];
+        assert!(!project.sidebar_folded);
+        assert!(project.folded_groups.is_empty());
+    }
+
+    #[test]
+    fn a_folded_checkouts_tooltip_starts_with_its_summary() {
+        let mut app = app_with_a_work_tree();
+        app.conv.active_workspace = 2;
+        app.conv.workspaces[0].folded_groups.push("checkout".into());
+        app.run_state_mut(key(0, 1)).completion_unseen = true;
+        let mut harness = sidebar_harness(app);
+        harness.ctx.global_style_mut(|style| {
+            style.interaction.tooltip_delay = 0.0;
+            style.interaction.show_tooltips_only_when_still = false;
+        });
+        let pos = harness
+            .query_all_by_label_contains("Checkout ")
+            .next()
+            .unwrap()
+            .rect()
+            .center();
+        harness.event(egui::Event::PointerMoved(pos));
+        harness.run_steps(6);
+        assert_eq!(harness.query_all_by_label("1 need you").count(), 1);
+    }
+
+    #[test]
+    fn history_of_one_project_titles_only_its_section() {
+        let mut app = app();
+        app.conv.settings.pinned_projects = vec!["/tmp/oxi-step-a".into()];
+        app.conv.sidebar.history = true;
+        app.conv.sidebar.history_project = Some("/tmp/oxi-step-a".into());
+        let mut harness = sidebar_harness(app);
+        let titles = |harness: &egui_kittest::Harness<'_, OxiApp>| {
+            ["Pinned", "Projects"].map(|title| harness.query_all_by_label(title).count())
+        };
+        assert_eq!(titles(&harness), [1, 0]);
+        harness.state_mut().conv.sidebar.history_project = Some("/tmp/oxi-step-c".into());
+        harness.run_steps(2);
+        assert_eq!(titles(&harness), [0, 1]);
+        harness.state_mut().conv.sidebar.history = false;
+        harness.run_steps(2);
+        assert_eq!(
+            titles(&harness),
+            [1, 1],
+            "the daily list lists every project"
+        );
+    }
+
+    #[test]
+    fn a_hidden_work_tree_leaves_each_waiting_chat_listed_once() {
+        let mut app = app_with_a_hidden_worker();
+        let ctx = egui::Context::default();
+        let inbox = |app: &OxiApp, wi, si| {
+            app.sidebar_offscreen_activity()
+                .iter()
+                .any(|item| (item.wi, item.si) == (wi, si))
+        };
+        // `/c` draws its chats right under it, so its checkout fold means nothing.
+        app.conv.workspaces[2].sessions.push(chat("C2", "c2", 5));
+        app.conv.workspaces[2].folded_groups.push("checkout".into());
+        app.run_state_mut(key(2, 1)).completion_unseen = true;
+        assert!(app.sidebar_row_chats(2, false, "", &ctx).rows.contains(&1));
+        assert!(!inbox(&app, 2, 1), "already listed in place");
+
+        // A chat of one's own in the hidden work tree has no row but this one.
+        app.run_state_mut(key(3, 1)).completion_unseen = true;
+        assert!(inbox(&app, 3, 1));
+        app.run_state_mut(key(3, 0)).completion_unseen = true;
+        assert!(!inbox(&app, 3, 0), "the worker's own shows with its lead");
+        crate::theme::apply_theme(&ctx, "dark");
+        assert_walk_matches_drawing(&mut app, &ctx, "a waiting chat in a hidden work tree");
     }
 }

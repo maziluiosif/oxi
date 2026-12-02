@@ -15,6 +15,7 @@ use crate::theme::*;
 use crate::ui::chrome::sidebar_text_field;
 
 use super::OxiApp;
+use super::commands::shortcut_label;
 use projects::{ProjectDrag, ProjectSection, ProjectSlot};
 
 impl OxiApp {
@@ -100,9 +101,9 @@ impl OxiApp {
             ui.set_height(CONTROL_HEIGHT);
             // New chat takes only what its label (and shortcut, when there is room) needs;
             // its menu sits right next to it, search and add project at the far end.
-            let key = shortcut_text("⌘N", "Ctrl+N");
+            let key = shortcut_label(egui::Modifiers::COMMAND, egui::Key::N);
             let shortcut = ui.painter().layout_job(crate::ui::chrome::shortcut_job(
-                key,
+                &key,
                 FS_TINY,
                 c_text_faint(),
             ));
@@ -192,7 +193,10 @@ impl OxiApp {
                         }
                     });
 
-                let search_key = shortcut_text("⇧⌘E", "Ctrl+Shift+E");
+                let search_key = shortcut_label(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::E,
+                );
                 let search =
                     crate::ui::chrome::icon_button_plain(ui, ICON_SEARCH, CONTROL_HEIGHT, false);
                 search.widget_info(|| {
@@ -321,8 +325,7 @@ impl OxiApp {
         if self.render_sidebar_inbox(ui, show_inbox) {
             return;
         }
-        let order = self.sidebar_order();
-        let tops = self.sidebar_projects();
+        let tops = self.sidebar_listed_projects();
         let dragging = egui::DragAndDrop::has_payload_of_type::<ProjectDrag>(ui.ctx());
         let any_pinned = tops.iter().any(|&wi| self.project_is_pinned(wi));
         // Two titled sections: Pinned (only with a pinned project, or as the place to pin the
@@ -346,17 +349,7 @@ impl OxiApp {
                 projects_title =
                     Some(self.render_sidebar_section_header(ui, ProjectSection::Projects, false));
             }
-            let children = self.sidebar_worktrees(&order, wi);
-            if self.conv.sidebar.history
-                && self
-                    .conv
-                    .sidebar
-                    .history_project
-                    .as_ref()
-                    .is_some_and(|root| root != &self.conv.workspaces[wi].root_path)
-            {
-                continue;
-            }
+            let children = self.sidebar_worktrees(wi);
             let top = ui.cursor().min;
             let width = ui.available_width();
             #[cfg(test)]
@@ -397,16 +390,20 @@ impl OxiApp {
                 sticky = Some((wi, header, ui.cursor().min.y));
             }
         }
-        let projects_title = match projects_title {
-            Some(title) => title,
-            None => {
-                if in_pinned && self.render_pinned_drop_end(ui) {
-                    return;
-                }
-                self.render_sidebar_section_header(ui, ProjectSection::Projects, false)
+        if projects_title.is_none() {
+            if in_pinned && self.render_pinned_drop_end(ui) {
+                return;
             }
-        };
-        if self.projects_section_drop(ui, projects_title) {
+            // Empty, it stays as the place to unpin; History filtered to a pinned project
+            // needs it only while one is dragged.
+            if dragging || self.sidebar_history_project().is_none() {
+                projects_title =
+                    Some(self.render_sidebar_section_header(ui, ProjectSection::Projects, false));
+            }
+        }
+        if let Some(title) = projects_title
+            && self.projects_section_drop(ui, title)
+        {
             return;
         }
         self.project_drag_autoscroll(ui);
@@ -421,12 +418,9 @@ impl OxiApp {
         ui: &mut egui::Ui,
         wi: usize,
         parent: usize,
+        parent_folded: bool,
         q: &str,
     ) -> bool {
-        let parent_folded = self.sidebar_worktree_parent_folded(parent, q);
-        if parent_folded && !self.sidebar_workspace_has_kept_chats(wi) {
-            return false;
-        }
         let mut sidebar_changed = false;
         ui.horizontal(|ui| {
             let (guide, _) = ui.allocate_exact_size(egui::vec2(16.0, 22.0), Sense::hover());
@@ -541,21 +535,11 @@ impl OxiApp {
             .map(|(si, _)| si)
             .filter(|&si| !self.sidebar_hides_placeholder(wi, si))
             .collect();
-        let Some(next) = cycled(&order, workspace.active, back) else {
+        let Some(next) = stepping::stepped(&order, workspace.active, back) else {
             return;
         };
         self.select_session_in_workspace(wi, next);
         self.reveal_chat_view();
-    }
-}
-
-/// The entry after (or before) `current` in `order`, wrapping; `None` with nothing to move to.
-/// `mac` on macOS, `other` elsewhere: a shortcut as the platform writes it.
-fn shortcut_text(mac: &'static str, other: &'static str) -> &'static str {
-    if cfg!(target_os = "macos") {
-        mac
-    } else {
-        other
     }
 }
 
@@ -588,28 +572,4 @@ fn menu_toggle(ui: &mut Ui, size: egui::Vec2, icon: &str, label: &str) -> egui::
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(label)
-}
-
-fn cycled(order: &[usize], current: usize, back: bool) -> Option<usize> {
-    if order.len() < 2 {
-        return None;
-    }
-    let n = order.len();
-    let at = order.iter().position(|&si| si == current).unwrap_or(0);
-    Some(order[if back { (at + n - 1) % n } else { (at + 1) % n }])
-}
-
-#[cfg(test)]
-mod cycle_tests {
-    use super::cycled;
-
-    #[test]
-    fn ctrl_tab_walks_the_listed_order_and_wraps() {
-        // Sidebar order (pinned first) differs from storage order.
-        let order = [2, 0, 1];
-        assert_eq!(cycled(&order, 2, false), Some(0));
-        assert_eq!(cycled(&order, 1, false), Some(2), "wraps to the top");
-        assert_eq!(cycled(&order, 2, true), Some(1), "wraps to the bottom");
-        assert_eq!(cycled(&[0], 0, false), None, "nothing to switch to");
-    }
 }

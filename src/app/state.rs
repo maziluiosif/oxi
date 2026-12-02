@@ -762,7 +762,7 @@ pub struct SidebarState {
 /// Rows it has not seen (made while it holds) lead their list in their live order.
 #[derive(Default, Debug)]
 pub struct HeldSidebarOrder {
-    /// Unpinned project roots, top to bottom.
+    /// Project roots, top to bottom.
     pub projects: Vec<String>,
     /// Per project root, its work tree roots, top to bottom.
     pub worktrees: std::collections::HashMap<String, Vec<String>>,

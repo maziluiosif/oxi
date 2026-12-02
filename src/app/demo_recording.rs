@@ -657,35 +657,33 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             for i in 0..400 {
                 let mut session =
                     OxiApp::blank_session(format!("Earlier chat number {i} about retries"));
-                session.messages_loaded = false;
+                // A blank chat with no file or messages gets no row.
+                session.messages = vec![message(MsgRole::User, "retries", vec![])];
                 app.conv.workspaces[wi].sessions.push(session);
             }
+            // The daily list stops at ten; History lists them all.
+            app.conv.sidebar.history = true;
         }
         rec.harness.run_steps(3);
+        assert!(
+            rec.harness
+                .query_all_by_label("Earlier chat number 399 about retries")
+                .count()
+                > 0,
+            "the long history is listed"
+        );
         rec.still("sidebar-400");
         rec.app().conv.sidebar.search = "csv".into();
         rec.harness.run_steps(3);
         rec.still("sidebar-search");
         rec.app().conv.sidebar.search.clear();
-        // Folded date group: the header keeps its count, the rows are hidden.
-        {
-            let app = rec.app();
-            let wi = app.conv.active_workspace;
-            app.conv.workspaces[wi].folded_groups = vec!["today".into()];
-        }
-        rec.harness.run_steps(3);
-        rec.still("sidebar-folded-group");
-        {
-            let app = rec.app();
-            let wi = app.conv.active_workspace;
-            app.conv.workspaces[wi].folded_groups.clear();
-        }
         rec.profile("400 chats idle", false);
         rec.profile("400 chats hover", true);
         {
             let app = rec.app();
             let wi = app.conv.active_workspace;
             app.conv.workspaces[wi].sessions.truncate(5);
+            app.conv.sidebar.history = false;
         }
         {
             let app = rec.app();
@@ -2075,6 +2073,36 @@ impl Recorder<'_> {
             self.app().active_session_mut().messages.pop();
         }
         selected
+    }
+
+    /// Press at `from` and move to `target` in steps, still holding the button.
+    fn drag_to(&mut self, from: egui::Pos2, target: egui::Pos2) {
+        self.harness.event(Event::PointerMoved(from));
+        self.harness.step();
+        self.primary_button(from, true);
+        self.harness.step();
+        for i in 1..=8 {
+            let t = i as f32 / 8.0;
+            self.harness
+                .event(Event::PointerMoved(from + (target - from) * t));
+            self.harness.step();
+        }
+        self.harness.run_steps(2);
+    }
+
+    /// Release the drag of `drag_to`.
+    fn drop_at(&mut self, pos: egui::Pos2) {
+        self.primary_button(pos, false);
+        self.harness.run_steps(4);
+    }
+
+    fn primary_button(&mut self, pos: egui::Pos2, pressed: bool) {
+        self.harness.event(Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
     }
 
     /// Frames with no input, or with the pointer wandering over the window.
@@ -3675,41 +3703,21 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
     let from = rec.harness.get_by_label("Project blog").rect().center();
     let to = rec.harness.get_by_label("Project api-server").rect();
     let target = egui::pos2(to.center().x, to.top() + 3.0);
-    rec.harness.event(egui::Event::PointerMoved(from));
-    rec.harness.step();
-    rec.harness.event(egui::Event::PointerButton {
-        pos: from,
-        button: egui::PointerButton::Primary,
-        pressed: true,
-        modifiers: Default::default(),
-    });
-    rec.harness.step();
-    for i in 1..=8 {
-        let t = i as f32 / 8.0;
-        rec.harness
-            .event(egui::Event::PointerMoved(from + (target - from) * t));
-        rec.harness.step();
-    }
-    rec.harness.run_steps(2);
+    rec.drag_to(from, target);
     rec.still("projects-dragging");
     // With a project pinned, a drag adds no hint: the rows stay where they were.
     assert_eq!(
-        rec.harness.query_all_by_label("Drop here to pin").count(),
+        rec.harness
+            .query_all_by_label("Pinned · Drop here to pin")
+            .count(),
         0
     );
-    rec.harness.event(egui::Event::PointerButton {
-        pos: target,
-        button: egui::PointerButton::Primary,
-        pressed: false,
-        modifiers: Default::default(),
-    });
-    rec.harness.run_steps(4);
+    rec.drop_at(target);
     let app = rec.app();
     let order: Vec<String> = app
-        .sidebar_order()
+        .sidebar_projects()
         .into_iter()
-        .filter(|(_, parent)| parent.is_none())
-        .map(|(wi, _)| crate::theme::workspace_sidebar_label(&app.conv.workspaces[wi].root_path))
+        .map(|wi| crate::theme::workspace_sidebar_label(&app.conv.workspaces[wi].root_path))
         .collect();
     println!("PROJECT ORDER after drag: {order:?}");
     assert_eq!(
@@ -3725,30 +3733,9 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
     // Dragged back into Projects, it is unpinned; the sort places it.
     let from = rec.harness.get_by_label("Project blog").rect().center();
     let target = rec.harness.get_by_label("Projects").rect().center();
-    rec.harness.event(egui::Event::PointerMoved(from));
-    rec.harness.step();
-    rec.harness.event(egui::Event::PointerButton {
-        pos: from,
-        button: egui::PointerButton::Primary,
-        pressed: true,
-        modifiers: Default::default(),
-    });
-    rec.harness.step();
-    for i in 1..=8 {
-        let t = i as f32 / 8.0;
-        rec.harness
-            .event(egui::Event::PointerMoved(from + (target - from) * t));
-        rec.harness.step();
-    }
-    rec.harness.run_steps(2);
+    rec.drag_to(from, target);
     rec.still("projects-unpinning");
-    rec.harness.event(egui::Event::PointerButton {
-        pos: target,
-        button: egui::PointerButton::Primary,
-        pressed: false,
-        modifiers: Default::default(),
-    });
-    rec.harness.run_steps(4);
+    rec.drop_at(target);
     let app = rec.app();
     assert_eq!(
         app.conv.settings.pinned_projects,
@@ -3782,7 +3769,6 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
         !rec.app().conv.workspaces[blog].sidebar_folded,
         "new project unfolds"
     );
-    let _ = twin;
     rec.still("projects-switched");
 
     // The chevron folds a project without opening it.
@@ -3881,30 +3867,9 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
         .unwrap()
         .rect()
         .center();
-    rec.harness.event(egui::Event::PointerMoved(from));
-    rec.harness.step();
-    rec.harness.event(egui::Event::PointerButton {
-        pos: from,
-        button: egui::PointerButton::Primary,
-        pressed: true,
-        modifiers: Default::default(),
-    });
-    rec.harness.step();
-    for i in 1..=8 {
-        let t = i as f32 / 8.0;
-        rec.harness
-            .event(egui::Event::PointerMoved(from + (target - from) * t));
-        rec.harness.step();
-    }
-    rec.harness.run_steps(2);
+    rec.drag_to(from, target);
     rec.still("projects-drop-after-block");
-    rec.harness.event(egui::Event::PointerButton {
-        pos: target,
-        button: egui::PointerButton::Primary,
-        pressed: false,
-        modifiers: Default::default(),
-    });
-    rec.harness.run_steps(4);
+    rec.drop_at(target);
     let app = rec.app();
     let pins = &app.conv.settings.pinned_projects;
     println!("PINS after block drop: {pins:?}");

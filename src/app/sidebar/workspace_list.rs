@@ -1,5 +1,6 @@
 //! Project and checkout headers, daily chat rows and their context menus.
 
+use super::projects::split_project_label;
 use super::stepping::more_link_label;
 use super::*;
 
@@ -66,7 +67,7 @@ impl OxiApp {
         let (needs_you, running_hidden) = if folded {
             let hidden = &self.conv.sidebar.hidden_activity;
             std::iter::once(wi)
-                .chain(worktrees.iter().copied().filter(|_| project_header))
+                .chain(worktrees.iter().copied())
                 .filter_map(|w| hidden.get(&w))
                 .fold((0, 0), |(needs, running), &(n, r)| (needs + n, running + r))
         } else {
@@ -191,8 +192,7 @@ impl OxiApp {
             )
         });
         // Pinned projects keep a quiet pin at the right edge.
-        let pin_badge = pinned;
-        let badge_w = if pin_badge { 14.0 } else { 0.0 }
+        let badge_w = if pinned { 14.0 } else { 0.0 }
             + if needs_you > 0 { 12.0 } else { 0.0 }
             + if running_hidden > 0 {
                 16.0 + count_galley.as_ref().map_or(0.0, |g| g.size().x + 2.0)
@@ -221,10 +221,7 @@ impl OxiApp {
                     );
                 };
                 // A remote workspace: its folder name, then the host in muted type.
-                let (name, host) = match root_label.split_once(" · ") {
-                    Some((name, host)) if remote => (name, Some(host)),
-                    _ => (root_label.as_str(), None),
-                };
+                let (name, host) = split_project_label(&root_label, remote);
                 if project_header {
                     let color = if remote_status.is_some() {
                         c_text_faint()
@@ -276,7 +273,7 @@ impl OxiApp {
         if !show_actions && badge_w > 0.0 {
             let cy = rect.center().y;
             let mut x = rect.right() - 6.0;
-            if pin_badge {
+            if pinned {
                 ui.painter().text(
                     egui::pos2(x, cy),
                     egui::Align2::RIGHT_CENTER,
@@ -398,11 +395,7 @@ impl OxiApp {
             if project_header {
                 self.switch_to_project(wi);
             } else {
-                self.select_workspace(wi);
-                if self.conv.active_workspace == wi {
-                    self.reveal_chat_view();
-                    self.focus_active_view_next_frame();
-                }
+                self.open_checkout(wi);
             }
             sidebar_changed = true;
         } else if fold_clicked || (response.clicked() && !action_hovered) {
@@ -410,20 +403,13 @@ impl OxiApp {
             if remote_status.is_some() {
                 self.retry_remote(wi);
             }
-            if checkout_row {
-                let folds = &mut self.conv.workspaces[wi].folded_groups;
-                if folded {
-                    folds.retain(|key| key != "checkout");
-                } else {
-                    folds.push("checkout".into());
-                }
-            } else {
-                self.conv.workspaces[wi].sidebar_folded = !folded;
-            }
-            if let Some(pi) = parent.filter(|pi| *pi != wi) {
+            // Unfolding a row kept under a folded project unfolds the project too.
+            if let Some(pi) = parent
+                && folded
+            {
                 self.conv.workspaces[pi].sidebar_folded = false;
             }
-            self.sync_workspaces_to_settings();
+            self.set_sidebar_row_folded(wi, checkout_row, !folded);
         }
         // Dropping another project on a pinned one pins it above, or below a folded one when
         // released over its lower half (an unfolded project's chats follow its row). Unpinned
@@ -445,16 +431,16 @@ impl OxiApp {
         }
         let ws_running = (0..n_sessions).any(|si| self.session_row_is_running(wi, si));
         let worktree = self.conv.workspaces[wi].worktree.clone();
-        let mut tip = match &worktree {
-            Some(info) => format!(
+        let mut tip: Vec<String> = match &worktree {
+            Some(info) => vec![format!(
                 "Worktree · {}\nProject: {}\nMerge into: {}\nFolder: {}\nRight-click for merge and removal",
                 info.branch,
                 info.main_root.display(),
                 info.main_branch,
                 root_path,
-            ),
-            None if project_header => root_path.clone(),
-            None => String::new(),
+            )],
+            None if project_header => vec![root_path.clone()],
+            None => Vec::new(),
         };
         if needs_you + running_hidden > 0 {
             let mut parts = Vec::new();
@@ -464,19 +450,20 @@ impl OxiApp {
             if running_hidden > 0 {
                 parts.push(format!("{running_hidden} running"));
             }
-            tip.push_str(&format!("\n{}", parts.join(" · ")));
+            tip.push(parts.join(" · "));
         }
         if project_header {
-            tip.push_str(if pinned {
-                "\nClick to open · drag to reorder or unpin · right-click for more"
+            let hint = if pinned {
+                "Click to open · drag to reorder or unpin · right-click for more"
             } else {
-                "\nClick to open · drag to pin · right-click for more"
-            });
+                "Click to open · drag to pin · right-click for more"
+            };
+            tip.push(hint.into());
         }
         let response = if tip.is_empty() || dragging_any {
             response
         } else {
-            response.on_hover_text(tip)
+            response.on_hover_text(tip.join("\n"))
         };
         response.context_menu(|ui| {
             sidebar_menu_heading(ui, kind, &root_label, &root_path);
@@ -612,8 +599,8 @@ impl OxiApp {
                 });
             }
             let trees = self.sidebar_row_worktrees(worktrees, folded, q, ui.ctx());
-            for child in trees.listed {
-                if self.render_sidebar_worktree_child(ui, child, wi, q) {
+            for child in trees.rows {
+                if self.render_sidebar_worktree_child(ui, child, wi, folded, q) {
                     return true;
                 }
             }
@@ -626,26 +613,23 @@ impl OxiApp {
             }
             return sidebar_changed;
         }
-        // Folding hides the normal chat list; the chat currently open in the main view stays.
-        // Unfolded, in-progress chats and chats that need attention stay visible too.
-        let mut visible_sessions = 0usize;
         let mut row_advance: Option<f32> = None;
         let row = self.sidebar_row_chats(wi, folded, q, ui.ctx());
+        let no_chats = row.rows.is_empty();
         let searching = !q.is_empty();
         // A checkout or work tree row with no chats under it is a stop of its own
         // (`sidebar_stops`).
         #[cfg(test)]
-        if row.listed.is_empty() && parent.is_some() && !searching && !self.conv.sidebar.history {
+        if no_chats && parent.is_some() && !searching && !self.conv.sidebar.history {
             self.conv
                 .sidebar
                 .drawn_stops
                 .push(super::stepping::SidebarStop::Row(wi));
         }
-        for si in row.listed {
+        for si in row.rows {
             if sidebar_changed || self.conv.workspaces[wi].sessions.get(si).is_none() {
                 return true;
             }
-            visible_sessions += 1;
             #[cfg(test)]
             self.conv
                 .sidebar
@@ -988,7 +972,7 @@ impl OxiApp {
         }
         // A project with no chats to list is just its header: its open/closed folder already
         // says whether it is unfolded. Only an empty search explains itself, with a way out.
-        if visible_sessions == 0 && searching {
+        if no_chats && searching {
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
                 ui.label(

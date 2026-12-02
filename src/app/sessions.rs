@@ -184,7 +184,7 @@ impl OxiApp {
             pinned: Vec::new(),
             archived: Vec::new(),
             folded_groups: Vec::new(),
-            added_at: Some(crate::settings::unix_secs(std::time::SystemTime::now())),
+            added_at: Some(crate::settings::unix_now()),
             worktree,
         });
         self.select_workspace(self.conv.workspaces.len() - 1);

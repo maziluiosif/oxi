@@ -444,7 +444,7 @@ impl Default for AppSettings {
 
 mod migration;
 mod persistence;
-pub(crate) use migration::unix_secs;
+pub(crate) use migration::unix_now;
 mod query;
 mod types;
 

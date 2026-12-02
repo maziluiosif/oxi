@@ -815,20 +815,22 @@ fn tab_key(
     None
 }
 
-fn digit(key: egui::Key) -> Option<usize> {
-    use egui::Key;
-    Some(match key {
-        Key::Num1 => 1,
-        Key::Num2 => 2,
-        Key::Num3 => 3,
-        Key::Num4 => 4,
-        Key::Num5 => 5,
-        Key::Num6 => 6,
-        Key::Num7 => 7,
-        Key::Num8 => 8,
-        Key::Num9 => 9,
-        _ => return None,
-    })
+/// The digit keys 1…9, in order.
+pub(crate) const DIGIT_KEYS: [egui::Key; 9] = [
+    egui::Key::Num1,
+    egui::Key::Num2,
+    egui::Key::Num3,
+    egui::Key::Num4,
+    egui::Key::Num5,
+    egui::Key::Num6,
+    egui::Key::Num7,
+    egui::Key::Num8,
+    egui::Key::Num9,
+];
+
+/// The digit 1…9 `key` types.
+pub(crate) fn digit(key: egui::Key) -> Option<usize> {
+    DIGIT_KEYS.iter().position(|&k| k == key).map(|at| at + 1)
 }
 
 /// Pinned "Chat" pill on the left of the editor tab bar so returning to the active conversation

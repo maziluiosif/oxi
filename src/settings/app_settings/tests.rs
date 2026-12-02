@@ -798,7 +798,7 @@ fn a_project_saved_without_added_at_dates_from_its_folder() {
     let dir = std::env::temp_dir().join(format!("oxi-added-{}", rand::random::<u64>()));
     std::fs::create_dir_all(&dir).unwrap();
     let meta = std::fs::metadata(&dir).unwrap();
-    let made = unix_secs(meta.created().or_else(|_| meta.modified()).unwrap());
+    let made = super::migration::unix_secs(meta.created().or_else(|_| meta.modified()).unwrap());
     let mut s = AppSettings {
         workspaces: vec![WorkspaceEntry {
             root_path: dir.to_string_lossy().into_owned(),

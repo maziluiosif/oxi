@@ -665,21 +665,7 @@ impl OxiApp {
 /// Takes a Ctrl+digit press (Ctrl alone: no Alt, which is AltGr on Windows, nor Shift or Cmd)
 /// out of the input and returns its digit, 1…9. The physical key decides, so layouts that type
 /// digits with Shift (AZERTY) still work.
-pub(crate) fn take_project_digit(input: &mut egui::InputState) -> Option<usize> {
-    let digit = |key: Key| {
-        Some(match key {
-            Key::Num1 => 1,
-            Key::Num2 => 2,
-            Key::Num3 => 3,
-            Key::Num4 => 4,
-            Key::Num5 => 5,
-            Key::Num6 => 6,
-            Key::Num7 => 7,
-            Key::Num8 => 8,
-            Key::Num9 => 9,
-            _ => return None,
-        })
-    };
+fn take_project_digit(input: &mut egui::InputState) -> Option<usize> {
     let pressed = |event: &egui::Event| match event {
         egui::Event::Key {
             key,
@@ -688,7 +674,7 @@ pub(crate) fn take_project_digit(input: &mut egui::InputState) -> Option<usize> 
             modifiers,
             ..
         } if modifiers.ctrl && !modifiers.alt && !modifiers.shift && !modifiers.mac_cmd => {
-            digit(physical_key.unwrap_or(*key))
+            super::file_explorer::digit(physical_key.unwrap_or(*key))
         }
         _ => None,
     };

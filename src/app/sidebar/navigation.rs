@@ -111,6 +111,7 @@ impl OxiApp {
             || self.split_partner_peek() == Some(key)
             || self.conv.sidebar.renaming_session == Some((wi, si))
             || self.session_row_is_running(wi, si)
+            || self.session_row_has_error(wi, si)
             || self.run_state(key).is_some_and(|run| {
                 run.completion_unseen
                     || (run.pending_approval.is_some()
@@ -133,23 +134,15 @@ impl OxiApp {
             .any(|si| self.sidebar_session_kept_when_folded(wi, si))
     }
 
-    /// Whether workspace `wi`'s chat list is unfolded in the sidebar: neither its project nor
-    /// its own row (a work tree, or the main checkout beside work trees) is folded. Search and
-    /// History unfold everything, but this answers for the daily list.
-    pub(super) fn sidebar_chats_expanded(&self, wi: usize, parents: &[Option<usize>]) -> bool {
-        let workspaces = &self.conv.workspaces;
-        match parents.get(wi).copied().flatten() {
-            Some(parent) => !workspaces[parent].sidebar_folded && !workspaces[wi].sidebar_folded,
-            None => {
-                let has_worktrees = parents.contains(&Some(wi));
-                !workspaces[wi].sidebar_folded
-                    && !(has_worktrees
-                        && workspaces[wi]
-                            .folded_groups
-                            .iter()
-                            .any(|key| key == "checkout"))
-            }
-        }
+    /// Whether workspace `wi`'s chat list is drawn unfolded in the sidebar: neither its project
+    /// nor its own row (a work tree, or the main checkout beside work trees) is folded, and it
+    /// has a row at all. Search and History unfold everything, but this answers for the daily
+    /// list.
+    pub(super) fn sidebar_chats_expanded(&self, wi: usize) -> bool {
+        let (top, checkout_row) = self.sidebar_row_place(wi);
+        !self.conv.workspaces[top].sidebar_folded
+            && !self.sidebar_row_own_folded(wi, checkout_row)
+            && !self.sidebar_hides_worktree(wi)
     }
 
     pub(super) fn sidebar_session_in_history_period(&self, wi: usize, si: usize) -> bool {
@@ -166,10 +159,9 @@ impl OxiApp {
         ui.label(strong_rich("History", FS_SMALL, c_text_strong()));
         ui.add_space(4.0);
         let projects: Vec<_> = self
-            .sidebar_order()
+            .sidebar_projects()
             .into_iter()
-            .filter(|(_, parent)| parent.is_none())
-            .map(|(wi, _)| self.conv.workspaces[wi].root_path.clone())
+            .map(|wi| self.conv.workspaces[wi].root_path.clone())
             .collect();
         let selected = self
             .conv

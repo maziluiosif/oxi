@@ -196,10 +196,10 @@ pub struct WorkspaceEntry {
     /// Session files pinned to the top of this workspace's chat list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned: Vec<String>,
-    /// Session files archived: listed under a folded "Archived" group at the end.
+    /// Session files archived: listed only in History and search.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub archived: Vec<String>,
-    /// Sidebar date groups ("today", "older", …) folded in this workspace's chat list.
+    /// Persisted sidebar folds; `checkout` folds the main branch. Legacy date keys are ignored.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folded_groups: Vec<String>,
     /// When the project or work tree was added to oxi, in Unix seconds: the sidebar's "Date

@@ -271,7 +271,7 @@ fn render_shortcuts(ui: &mut Ui) {
     } else {
         "Ctrl+Shift+PgDn / PgUp"
     };
-    let shortcuts: [(String, &str); 43] = [
+    let shortcuts: [(String, &str); 44] = [
         (format!("{cmd}N"), "New chat"),
         (format!("{cmd},"), "Settings"),
         (format!("{cmd}."), "Stop the running reply"),
@@ -294,6 +294,7 @@ fn render_shortcuts(ui: &mut Ui) {
         ),
         ("Hold Space".into(), "Dictate (when voice is on)"),
         (format!("{cmd}B"), "Show or hide chats"),
+        (format!("{cmd}{shift}E"), "Search chats"),
         (
             project_digits.into(),
             "Open the 1st…9th project in the sidebar",
@@ -304,7 +305,7 @@ fn render_shortcuts(ui: &mut Ui) {
         ),
         (
             more_less.into(),
-            "Show more / less of the open project: unfold, then 10 older chats at a time",
+            "Unfold / fold the open project, then its checkout or work tree",
         ),
         (format!("{cmd}E"), "Show or hide the file explorer"),
         (format!("{cmd}{shift}B"), "Show or hide source control"),

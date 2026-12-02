@@ -377,8 +377,13 @@ fn folder_added_at(path: &std::path::Path) -> Option<i64> {
     Some(unix_secs(time))
 }
 
+/// Now, in whole seconds since the Unix epoch: the `added_at` of a new project or work tree.
+pub(crate) fn unix_now() -> i64 {
+    unix_secs(std::time::SystemTime::now())
+}
+
 /// `time` in whole seconds since the Unix epoch (negative before it).
-pub(crate) fn unix_secs(time: std::time::SystemTime) -> i64 {
+pub(super) fn unix_secs(time: std::time::SystemTime) -> i64 {
     match time.duration_since(std::time::UNIX_EPOCH) {
         Ok(after) => i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
         Err(before) => -i64::try_from(before.duration().as_secs()).unwrap_or(i64::MAX),
