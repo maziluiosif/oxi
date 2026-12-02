@@ -1462,6 +1462,7 @@ impl OxiApp {
             pinned: Vec::new(),
             archived: Vec::new(),
             folded_groups: Vec::new(),
+            added_at: Some(crate::settings::unix_secs(std::time::SystemTime::now())),
             worktree: crate::git::worktree::info(path),
         });
         self.sync_workspaces_to_settings();
@@ -2036,6 +2037,7 @@ mod tests {
             pinned: Vec::new(),
             archived: Vec::new(),
             folded_groups: Vec::new(),
+            added_at: None,
             worktree: None,
         }];
         app.conv.active_workspace = 0;

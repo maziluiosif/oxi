@@ -183,6 +183,7 @@ impl OxiApp {
             pinned: entry.pinned.clone(),
             archived: entry.archived.clone(),
             folded_groups: entry.folded_groups.clone(),
+            added_at: entry.added_at,
             worktree: (!crate::remote::is_remote(&entry.root_path))
                 .then(|| crate::git::worktree::info(std::path::Path::new(&entry.root_path)))
                 .flatten(),
@@ -203,6 +204,7 @@ impl OxiApp {
                     pinned: Vec::new(),
                     archived: Vec::new(),
                     folded_groups: Vec::new(),
+                    added_at: Some(crate::settings::unix_secs(std::time::SystemTime::now())),
                 }),
             );
         }
@@ -705,6 +707,7 @@ impl OxiApp {
             pinned: Vec::new(),
             archived: Vec::new(),
             folded_groups: Vec::new(),
+            added_at: None,
             worktree: None,
         }
     }

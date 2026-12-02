@@ -152,21 +152,6 @@ impl OxiApp {
         }
     }
 
-    pub(super) fn sidebar_workspace_has_recent_chats(
-        &self,
-        wi: usize,
-        ctx: &egui::Context,
-    ) -> bool {
-        sidebar_session_order(&self.conv.workspaces[wi])
-            .iter()
-            .any(|&(si, group)| {
-                !self.sidebar_hides_placeholder(wi, si)
-                    && (matches!(group, SidebarGroup::Pinned | SidebarGroup::Today)
-                        || self.sidebar_session_needs_visibility(wi, si, ctx))
-            })
-            || wi == self.conv.active_workspace
-    }
-
     pub(super) fn sidebar_session_in_history_period(&self, wi: usize, si: usize) -> bool {
         let day =
             chrono::DateTime::<chrono::Local>::from(self.conv.workspaces[wi].sessions[si].modified)

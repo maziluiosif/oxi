@@ -471,8 +471,8 @@ impl OxiApp {
             match step {
                 SidebarStep::Next => self.step_sidebar(ctx, false),
                 SidebarStep::Previous => self.step_sidebar(ctx, true),
-                SidebarStep::More => self.sidebar_show_more(ctx),
-                SidebarStep::Less => self.sidebar_show_less(ctx),
+                SidebarStep::More => self.sidebar_show_more(),
+                SidebarStep::Less => self.sidebar_show_less(),
             }
         }
         if goto_chat && pickers_free {

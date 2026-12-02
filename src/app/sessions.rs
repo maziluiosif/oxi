@@ -184,6 +184,7 @@ impl OxiApp {
             pinned: Vec::new(),
             archived: Vec::new(),
             folded_groups: Vec::new(),
+            added_at: Some(crate::settings::unix_secs(std::time::SystemTime::now())),
             worktree,
         });
         self.select_workspace(self.conv.workspaces.len() - 1);
@@ -245,21 +246,19 @@ impl OxiApp {
                 pinned: w.pinned.clone(),
                 archived: w.archived.clone(),
                 folded_groups: w.folded_groups.clone(),
+                added_at: w.added_at,
             })
             .collect();
-        // A removed project drops its pin and slot, so re-adding it starts unpinned at the end.
+        // A removed project drops its pin, so re-adding it starts unpinned.
         let open: std::collections::HashSet<&str> = self
             .conv
             .workspaces
             .iter()
             .map(|w| w.root_path.as_str())
             .collect();
-        let settings = &mut self.conv.settings;
-        settings
+        self.conv
+            .settings
             .pinned_projects
-            .retain(|root| open.contains(root.as_str()));
-        settings
-            .project_order
             .retain(|root| open.contains(root.as_str()));
         self.sync_active_session_to_settings();
         if let Err(e) = self.conv.settings.save() {
@@ -735,6 +734,7 @@ mod rename_tests {
             pinned: vec![],
             archived: Vec::new(),
             folded_groups: vec![],
+            added_at: None,
             worktree: None,
         }];
         app.conv.active_workspace = 0;

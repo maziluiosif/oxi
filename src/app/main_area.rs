@@ -18,6 +18,12 @@ impl OxiApp {
             ui.set_min_height(full_h);
             ui.spacing_mut().item_spacing.x = 0.0;
 
+            // The chat list holds its order only while it is under the pointer.
+            if !self.conv.sidebar.open
+                || !matches!(self.conv.sidebar.mode, super::state::SidebarMode::Chats)
+            {
+                self.conv.sidebar.held_order = None;
+            }
             if self.conv.sidebar.open {
                 let w = self.conv.sidebar.width.clamp(SIDEBAR_W_MIN, SIDEBAR_W_MAX);
                 // Like the chat/git split below, the sidebar owns an exact column. A long session

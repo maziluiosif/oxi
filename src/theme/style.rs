@@ -123,6 +123,8 @@ pub const ICON_INFO: &str = "\u{f05a}";
 pub const ICON_CLOSE: &str = "\u{f00d}";
 /// Affirmative / done (commit button, tool enable check) — nf-fa-check.
 pub const ICON_CHECK: &str = "\u{f00c}";
+/// Section options in the sidebar: filter and sort (`nf-fa-sliders`).
+pub const ICON_SLIDERS: &str = "\u{f1de}";
 /// Copy to clipboard (code block header) — nf-fa-copy.
 pub const ICON_COPY: &str = "\u{f0c5}";
 /// Gear / cog — settings entry points and the empty-state settings button (`nf-fa-gear`).

@@ -313,6 +313,10 @@ impl AppSettings {
                 .find(|w| w.root_path == entry.root_path)
             {
                 Some(kept) => {
+                    kept.added_at = match (kept.added_at, entry.added_at) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
                     for (into, from) in [
                         (&mut kept.pinned, entry.pinned),
                         (&mut kept.archived, entry.archived),
@@ -328,14 +332,18 @@ impl AppSettings {
                 None => workspaces.push(entry),
             }
         }
-        self.workspaces = workspaces;
-        for roots in [&mut self.pinned_projects, &mut self.project_order] {
-            let mut seen = std::collections::HashSet::new();
-            roots.retain_mut(|root| {
-                *root = crate::session_store::normalize_root(root);
-                seen.insert(root.clone())
-            });
+        // Entries saved before `added_at` existed date from their folder's creation.
+        for entry in &mut workspaces {
+            if entry.added_at.is_none() {
+                entry.added_at = folder_added_at(std::path::Path::new(&entry.root_path));
+            }
         }
+        self.workspaces = workspaces;
+        let mut seen = std::collections::HashSet::new();
+        self.pinned_projects.retain_mut(|root| {
+            *root = crate::session_store::normalize_root(root);
+            seen.insert(root.clone())
+        });
         let preferences = std::mem::take(&mut self.acp_workspace_preferences);
         // `/a/b` sorts before `/a/b/`, so a preference saved without the slash wins.
         for (root, preference) in preferences {
@@ -357,5 +365,22 @@ impl AppSettings {
         {
             self.last_active_session_file = None;
         }
+    }
+}
+
+/// When folder `path` was made, in Unix seconds, for a project saved before oxi noted when it
+/// was added: its creation time, or its last change where the file system keeps no creation
+/// time. `None` when neither can be read.
+fn folder_added_at(path: &std::path::Path) -> Option<i64> {
+    let meta = std::fs::metadata(path).ok()?;
+    let time = meta.created().or_else(|_| meta.modified()).ok()?;
+    Some(unix_secs(time))
+}
+
+/// `time` in whole seconds since the Unix epoch (negative before it).
+pub(crate) fn unix_secs(time: std::time::SystemTime) -> i64 {
+    match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
+        Err(before) => -i64::try_from(before.duration().as_secs()).unwrap_or(i64::MAX),
     }
 }

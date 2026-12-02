@@ -408,6 +408,8 @@ pub struct Workspace {
     pub folded_groups: Vec<String>,
     /// Set when the folder is a linked git work tree (see `worktrees.rs`).
     pub worktree: Option<crate::git::worktree::WorktreeInfo>,
+    /// When it was added to oxi, in Unix seconds (see `WorkspaceEntry::added_at`).
+    pub added_at: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -746,13 +748,26 @@ pub struct SidebarState {
     /// Scroll the open chat's row into view on the sidebar's next frame: set when a shortcut
     /// steps to another chat or project, so the sidebar follows.
     pub reveal_active: bool,
-    /// Per workspace root, how many older chats its row lists in place (⌥⌘↓ or its "Show
-    /// older" link, ten at a time) until ⌥⌘↑ takes them back. Not saved.
-    pub older_shown: std::collections::HashMap<String, usize>,
+    /// The order of projects, work trees and chats held while the pointer is over the
+    /// sidebar or a project is dragged, so rows don't move under the pointer. `None` follows
+    /// the sort live.
+    pub held_order: Option<HeldSidebarOrder>,
     /// Stops the last sidebar frame drew, top to bottom, so tests can check that
     /// `sidebar_stops` walks the same rows.
     #[cfg(test)]
     pub drawn_stops: Vec<super::sidebar::stepping::SidebarStop>,
+}
+
+/// The sidebar's order frozen while the pointer is over it (`SidebarState::held_order`).
+/// Rows it has not seen (made while it holds) lead their list in their live order.
+#[derive(Default, Debug)]
+pub struct HeldSidebarOrder {
+    /// Unpinned project roots, top to bottom.
+    pub projects: Vec<String>,
+    /// Per project root, its work tree roots, top to bottom.
+    pub worktrees: std::collections::HashMap<String, Vec<String>>,
+    /// Per checkout root, its saved chats' files, top to bottom.
+    pub chats: std::collections::HashMap<String, Vec<String>>,
 }
 
 /// Workspace file explorer tree.
