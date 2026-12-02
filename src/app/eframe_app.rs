@@ -438,12 +438,13 @@ impl OxiApp {
                 .retain(|event| !matches!(event, egui::Event::Key { key: Key::Tab, .. }));
             Some(i.modifiers.shift)
         });
-        // Tab-style switching (⌥⌘← / → through the sidebar's chats and folded projects). While a
-        // document shows, `handle_editor_tab_keys` has already taken these keys for its tabs.
+        // Tab-style switching (⌥⌘← / → through the sidebar's chats and chatless rows, ⌥⌘↓ / ↑
+        // to show more or less of the open chat's project). While a document shows,
+        // `handle_editor_tab_keys` has already taken ← / → for its tabs.
         let sidebar_step = ctx.input_mut(super::sidebar::stepping::take_sidebar_step);
-        // ⌥⌘↑ / ⌥⌘↓ (Ctrl+Alt+Up / Down elsewhere) step through the chat's prompts while the
-        // transcript shows. Off macOS the editor's Add Caret Above/Below use the same keys, so
-        // they are only taken (and kept from the composer) when no document is open.
+        // ⌥⇧⌘↑ / ⌥⇧⌘↓ (Ctrl+Shift+Alt+Up / Down elsewhere) step through the chat's prompts while
+        // the transcript shows (kept off ⌥⌘↑ / ↓, which fold/unfold the sidebar project, and
+        // Ctrl+Alt+Up / Down, which add editor carets off macOS).
         let prompt_step = if terminal_focused
             || self.conv.settings_page.open
             || self.conv.editor.file_picker_open
@@ -514,8 +515,13 @@ impl OxiApp {
         if let Some(step) = sidebar_step
             && pickers_free
         {
-            let back = step == super::sidebar::stepping::SidebarStep::Previous;
-            self.step_sidebar(ctx, back);
+            use super::sidebar::stepping::SidebarStep;
+            match step {
+                SidebarStep::Next => self.step_sidebar(ctx, false),
+                SidebarStep::Previous => self.step_sidebar(ctx, true),
+                SidebarStep::More => self.sidebar_show_more(),
+                SidebarStep::Less => self.sidebar_show_less(),
+            }
         }
         if goto_chat && pickers_free {
             self.open_file_picker_with("#");
@@ -712,21 +718,7 @@ impl OxiApp {
 /// Takes a Ctrl+digit press (Ctrl alone: no Alt, which is AltGr on Windows, nor Shift or Cmd)
 /// out of the input and returns its digit, 1…9. The physical key decides, so layouts that type
 /// digits with Shift (AZERTY) still work.
-pub(crate) fn take_project_digit(input: &mut egui::InputState) -> Option<usize> {
-    let digit = |key: Key| {
-        Some(match key {
-            Key::Num1 => 1,
-            Key::Num2 => 2,
-            Key::Num3 => 3,
-            Key::Num4 => 4,
-            Key::Num5 => 5,
-            Key::Num6 => 6,
-            Key::Num7 => 7,
-            Key::Num8 => 8,
-            Key::Num9 => 9,
-            _ => return None,
-        })
-    };
+fn take_project_digit(input: &mut egui::InputState) -> Option<usize> {
     let pressed = |event: &egui::Event| match event {
         egui::Event::Key {
             key,
@@ -735,7 +727,7 @@ pub(crate) fn take_project_digit(input: &mut egui::InputState) -> Option<usize> 
             modifiers,
             ..
         } if modifiers.ctrl && !modifiers.alt && !modifiers.shift && !modifiers.mac_cmd => {
-            digit(physical_key.unwrap_or(*key))
+            super::file_explorer::digit(physical_key.unwrap_or(*key))
         }
         _ => None,
     };

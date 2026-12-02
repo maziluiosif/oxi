@@ -140,6 +140,7 @@ impl OxiApp {
 
     /// Show workspace `path` in the sidebar (adding it when new) and make it active.
     pub(crate) fn open_workspace_path(&mut self, path: String) {
+        let path = crate::session_store::normalize_root(&path);
         if let Some(i) = self
             .conv
             .workspaces
@@ -161,6 +162,7 @@ impl OxiApp {
             pinned: Vec::new(),
             archived: Vec::new(),
             folded_groups: Vec::new(),
+            added_at: Some(crate::settings::unix_now()),
             worktree,
         });
         self.select_workspace(self.conv.workspaces.len() - 1);
@@ -222,21 +224,19 @@ impl OxiApp {
                 pinned: w.pinned.clone(),
                 archived: w.archived.clone(),
                 folded_groups: w.folded_groups.clone(),
+                added_at: w.added_at,
             })
             .collect();
-        // A removed project drops its pin and slot, so re-adding it starts unpinned at the end.
+        // A removed project drops its pin, so re-adding it starts unpinned.
         let open: std::collections::HashSet<&str> = self
             .conv
             .workspaces
             .iter()
             .map(|w| w.root_path.as_str())
             .collect();
-        let settings = &mut self.conv.settings;
-        settings
+        self.conv
+            .settings
             .pinned_projects
-            .retain(|root| open.contains(root.as_str()));
-        settings
-            .project_order
             .retain(|root| open.contains(root.as_str()));
         self.sync_active_session_to_settings();
         if let Err(e) = self.conv.settings.save() {
@@ -274,12 +274,22 @@ impl OxiApp {
         }
     }
 
-    pub(crate) fn rename_session(&mut self, idx: usize, new_title: String) {
+    /// Rename chat `key`, wherever it is: the open project may have changed since the rename
+    /// began.
+    pub(crate) fn rename_session(&mut self, key: super::SessionKey, new_title: String) {
         let title = new_title.trim().to_string();
-        if title.is_empty() || idx >= self.active_workspace().sessions.len() {
+        let super::SessionKey {
+            workspace_idx: wi,
+            session_idx: si,
+        } = key;
+        let exists = self
+            .conv
+            .workspaces
+            .get(wi)
+            .is_some_and(|ws| si < ws.sessions.len());
+        if title.is_empty() || !exists {
             return;
         }
-        let key = self.session_key(self.conv.active_workspace, idx);
         if self
             .run_state(key)
             .is_some_and(|state| state.waiting_response)
@@ -294,20 +304,16 @@ impl OxiApp {
         // Saving writes the whole transcript: a chat that was never opened isn't loaded yet,
         // and saving it as it stands would replace its history with nothing.
         self.ensure_session_loaded(key);
-        let session = &self.active_workspace().sessions[idx];
+        let workspace = &mut self.conv.workspaces[wi];
+        let session = &mut workspace.sessions[si];
         if session.session_file.is_some() && !session.messages_loaded {
             self.conv.sidebar.notice =
                 Some("Could not rename the chat: its history isn't loaded yet.".into());
             return;
         }
-        self.active_workspace_mut().sessions[idx].title = title;
-        let root_path = self.active_workspace().root_path.clone();
-        if let Err(e) = session_store::save_session_messages(
-            &root_path,
-            &mut self.active_workspace_mut().sessions[idx],
-        ) {
-            self.run_state_mut(self.active_session_key()).stream_error =
-                Some(format!("Rename chat: {e}"));
+        session.title = title;
+        if let Err(e) = session_store::save_session_messages(&workspace.root_path, session) {
+            self.run_state_mut(key).stream_error = Some(format!("Rename chat: {e}"));
         }
     }
 
@@ -624,6 +630,7 @@ mod rename_tests {
             pinned: vec![],
             archived: Vec::new(),
             folded_groups: vec![],
+            added_at: None,
             worktree: None,
         }];
         app.conv.active_workspace = 0;
@@ -637,7 +644,8 @@ mod rename_tests {
         session.messages_loaded = false;
         let file = session.session_file.clone().unwrap();
 
-        app.rename_session(1, "Renamed".into());
+        let key = app.session_key(0, 1);
+        app.rename_session(key, "Renamed".into());
 
         assert_eq!(app.conv.workspaces[0].sessions[1].title, "Renamed");
         let saved = crate::session_store::load_session_messages(&file).unwrap();

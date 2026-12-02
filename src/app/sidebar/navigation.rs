@@ -382,6 +382,7 @@ impl OxiApp {
             || self.split_partner_peek() == Some(key)
             || self.conv.sidebar.renaming_session == Some((wi, si))
             || self.session_row_is_running(wi, si)
+            || self.session_row_has_error(wi, si)
             || self.run_state(key).is_some_and(|run| {
                 run.completion_unseen
                     || (run.pending_approval.is_some()
@@ -404,38 +405,15 @@ impl OxiApp {
             .any(|si| self.sidebar_session_kept_when_folded(wi, si))
     }
 
-    /// Whether workspace `wi`'s chat list is unfolded in the sidebar: neither its project nor
-    /// its own row (a work tree, or the main checkout beside work trees) is folded. Search and
-    /// History unfold everything, but this answers for the daily list.
-    pub(super) fn sidebar_chats_expanded(&self, wi: usize, parents: &[Option<usize>]) -> bool {
-        let workspaces = &self.conv.workspaces;
-        match parents.get(wi).copied().flatten() {
-            Some(parent) => !workspaces[parent].sidebar_folded && !workspaces[wi].sidebar_folded,
-            None => {
-                let has_worktrees = parents.contains(&Some(wi));
-                !workspaces[wi].sidebar_folded
-                    && !(has_worktrees
-                        && workspaces[wi]
-                            .folded_groups
-                            .iter()
-                            .any(|key| key == "checkout"))
-            }
-        }
-    }
-
-    pub(super) fn sidebar_workspace_has_recent_chats(
-        &self,
-        wi: usize,
-        ctx: &egui::Context,
-    ) -> bool {
-        sidebar_session_order(&self.conv.workspaces[wi])
-            .iter()
-            .any(|&(si, group)| {
-                !self.sidebar_hides_placeholder(wi, si)
-                    && (matches!(group, SidebarGroup::Pinned | SidebarGroup::Today)
-                        || self.sidebar_session_needs_visibility(wi, si, ctx))
-            })
-            || wi == self.conv.active_workspace
+    /// Whether workspace `wi`'s chat list is drawn unfolded in the sidebar: neither its project
+    /// nor its own row (a work tree, or the main checkout beside work trees) is folded, and it
+    /// has a row at all. Search and History unfold everything, but this answers for the daily
+    /// list.
+    pub(super) fn sidebar_chats_expanded(&self, wi: usize) -> bool {
+        let (top, checkout_row) = self.sidebar_row_place(wi);
+        !self.conv.workspaces[top].sidebar_folded
+            && !self.sidebar_row_own_folded(wi, checkout_row)
+            && !self.sidebar_hides_worktree(wi)
     }
 
     pub(super) fn sidebar_session_in_history_period(&self, wi: usize, si: usize) -> bool {
@@ -452,18 +430,24 @@ impl OxiApp {
         ui.label(strong_rich("History", FS_SMALL, c_text_strong()));
         ui.add_space(4.0);
         let projects: Vec<_> = self
-            .sidebar_order()
+            .sidebar_projects()
             .into_iter()
-            .filter(|(_, parent)| parent.is_none())
-            .map(|(wi, _)| self.conv.workspaces[wi].root_path.clone())
+            .map(|wi| {
+                let root = self.conv.workspaces[wi].root_path.clone();
+                (root, self.sidebar_project_label(wi))
+            })
             .collect();
-        let selected = self
-            .conv
-            .sidebar
-            .history_project
-            .as_deref()
-            .map(workspace_sidebar_label)
-            .unwrap_or_else(|| "All projects".into());
+        let selected = match &self.conv.sidebar.history_project {
+            Some(picked) => projects
+                .iter()
+                .find(|(root, _)| root == picked)
+                // Removed since it was picked.
+                .map_or_else(
+                    || workspace_sidebar_label(picked),
+                    |(_, label)| label.clone(),
+                ),
+            None => "All projects".into(),
+        };
         let menu_w = ui.available_width().max(80.0);
         let picked = crate::ui::select_menu::SelectMenu::new("sidebar_history_project", &selected)
             .framed(menu_w)
@@ -473,11 +457,11 @@ impl OxiApp {
                     "All projects",
                     self.conv.sidebar.history_project.is_none(),
                 ));
-                for root in &projects {
+                for (root, label) in &projects {
                     let is_sel =
                         self.conv.sidebar.history_project.as_deref() == Some(root.as_str());
                     opts.push(crate::ui::select_menu::SelectOption::new(
-                        workspace_sidebar_label(root),
+                        label.as_str(),
                         is_sel,
                     ));
                 }
@@ -487,7 +471,7 @@ impl OxiApp {
             self.conv.sidebar.history_project = if idx == 0 {
                 None
             } else {
-                projects.get(idx - 1).cloned()
+                projects.get(idx - 1).map(|(root, _)| root.clone())
             };
         }
         ui.add_space(6.0);

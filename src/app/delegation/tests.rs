@@ -139,6 +139,7 @@ fn lead_app(root: &Path) -> (OxiApp, SessionKey) {
         pinned: Vec::new(),
         archived: Vec::new(),
         folded_groups: Vec::new(),
+        added_at: None,
         worktree: None,
     }];
     app.conv.active_workspace = 0;

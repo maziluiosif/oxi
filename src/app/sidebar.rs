@@ -15,8 +15,8 @@ use crate::theme::*;
 use crate::ui::chrome::sidebar_text_field;
 
 use super::OxiApp;
-use projects::{ProjectDrag, ProjectSlot};
-use stepping::Listing;
+use super::commands::shortcut_label;
+use projects::{ProjectDrag, ProjectSection, ProjectSlot};
 
 impl OxiApp {
     /// Sidebar list and controls.
@@ -24,6 +24,10 @@ impl OxiApp {
         ui.set_min_width(ui.max_rect().width());
         self.poll_sidebar_branches(ui.ctx());
         self.sidebar_follow_active_project();
+        // The clip rect is the whole column, margins included.
+        let hold = ui.rect_contains_pointer(ui.clip_rect())
+            || egui::DragAndDrop::has_payload_of_type::<ProjectDrag>(ui.ctx());
+        self.hold_sidebar_order(hold);
 
         // One row on top: the toolbar, or the search field in its place while searching.
         if self.conv.sidebar.search_open || !self.conv.sidebar.search.is_empty() {
@@ -97,9 +101,9 @@ impl OxiApp {
             ui.set_height(CONTROL_HEIGHT);
             // New chat takes only what its label (and shortcut, when there is room) needs;
             // its menu sits right next to it, search and add project at the far end.
-            let key = shortcut_text("⌘N", "Ctrl+N");
+            let key = shortcut_label(egui::Modifiers::COMMAND, egui::Key::N);
             let shortcut = ui.painter().layout_job(crate::ui::chrome::shortcut_job(
-                key,
+                &key,
                 FS_TINY,
                 c_text_faint(),
             ));
@@ -189,7 +193,10 @@ impl OxiApp {
                         }
                     });
 
-                let search_key = shortcut_text("⇧⌘E", "Ctrl+Shift+E");
+                let search_key = shortcut_label(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::E,
+                );
                 let search =
                     crate::ui::chrome::icon_button_plain(ui, ICON_SEARCH, CONTROL_HEIGHT, false);
                 search.widget_info(|| {
@@ -318,44 +325,31 @@ impl OxiApp {
         if self.render_sidebar_inbox(ui, show_inbox) {
             return;
         }
-        let order = self.sidebar_order();
-        let tops = self.sidebar_projects();
+        let tops = self.sidebar_listed_projects();
         let dragging = egui::DragAndDrop::has_payload_of_type::<ProjectDrag>(ui.ctx());
         let any_pinned = tops.iter().any(|&wi| self.project_is_pinned(wi));
-        // No section titles: pinned projects come first, each with a pin, and a hairline
-        // ends them. Rows take drops above and below them for their own part; only pinning
-        // the first project needs a strip of its own, shown while a project is dragged.
+        // Two titled sections: Pinned (only with a pinned project, or as the place to pin the
+        // first one while a project is dragged) in drag order, then Projects, sorted.
         let in_pinned = any_pinned || dragging;
-        if dragging
-            && !any_pinned
-            && self.render_sidebar_section_header(ui, "Pinned", Some("Drop here to pin"), true)
-        {
-            return;
+        if in_pinned {
+            let title = self.render_sidebar_section_header(ui, ProjectSection::Pinned, !any_pinned);
+            if self.pinned_header_drop(ui, title) {
+                return;
+            }
         }
-        let mut projects_header = false;
+        let mut projects_title = None;
         // The active project's header row and where its block ends, for the sticky copy.
         let mut sticky = None;
         for &wi in &tops {
-            if !projects_header && !self.project_is_pinned(wi) {
-                if in_pinned && self.render_project_drop_end(ui, true) {
+            let pinned = self.project_is_pinned(wi);
+            if projects_title.is_none() && !pinned {
+                if in_pinned && self.render_pinned_drop_end(ui) {
                     return;
                 }
-                if self.render_sidebar_section_break(ui, in_pinned) {
-                    return;
-                }
-                projects_header = true;
+                projects_title =
+                    Some(self.render_sidebar_section_header(ui, ProjectSection::Projects, false));
             }
-            let children = self.sidebar_worktrees(&order, wi);
-            if self.conv.sidebar.history
-                && self
-                    .conv
-                    .sidebar
-                    .history_project
-                    .as_ref()
-                    .is_some_and(|root| root != &self.conv.workspaces[wi].root_path)
-            {
-                continue;
-            }
+            let children = self.sidebar_worktrees(wi);
             let top = ui.cursor().min;
             let width = ui.available_width();
             #[cfg(test)]
@@ -374,13 +368,17 @@ impl OxiApp {
                     .drawn_stops
                     .push(stepping::SidebarStop::Project(wi));
             }
-            // The header row takes drops above it; the chats under an unfolded project take
-            // drops after it, so it never has to be folded first.
+            // A pinned project's header row takes drops above it; the chats under it, if
+            // unfolded, take drops after it, so it never has to be folded first.
             let chats = egui::Rect::from_min_max(
                 top + egui::vec2(0.0, 1.0 + SIDEBAR_ROW_H),
                 egui::pos2(top.x + width, ui.cursor().min.y),
             );
-            if dragging && chats.height() > 4.0 && self.project_drop_after_block(ui, wi, chats) {
+            if dragging
+                && pinned
+                && chats.height() > 4.0
+                && self.project_drop_after_block(ui, wi, chats)
+            {
                 return;
             }
             if self.sidebar_top_project(self.conv.active_workspace) == wi {
@@ -392,15 +390,22 @@ impl OxiApp {
                 sticky = Some((wi, header, ui.cursor().min.y));
             }
         }
-        if !projects_header {
-            if in_pinned && self.render_project_drop_end(ui, true) {
+        if projects_title.is_none() {
+            if in_pinned && self.render_pinned_drop_end(ui) {
                 return;
             }
-            if self.render_sidebar_section_break(ui, in_pinned) {
-                return;
+            // Empty, it stays as the place to unpin; History filtered to a pinned project
+            // needs it only while one is dragged.
+            if dragging || self.sidebar_history_project().is_none() {
+                projects_title =
+                    Some(self.render_sidebar_section_header(ui, ProjectSection::Projects, false));
             }
         }
-        self.render_project_drop_end(ui, false);
+        if let Some(title) = projects_title
+            && self.projects_section_drop(ui, title)
+        {
+            return;
+        }
         self.project_drag_autoscroll(ui);
         if let Some((wi, header, block_bottom)) = sticky {
             self.render_sticky_project_header(ui, wi, header, block_bottom);
@@ -413,12 +418,9 @@ impl OxiApp {
         ui: &mut egui::Ui,
         wi: usize,
         parent: usize,
+        parent_folded: bool,
         q: &str,
     ) -> bool {
-        let parent_folded = self.sidebar_worktree_parent_folded(parent, q);
-        if parent_folded && !self.sidebar_workspace_has_kept_chats(wi) {
-            return false;
-        }
         let mut sidebar_changed = false;
         ui.horizontal(|ui| {
             let (guide, _) = ui.allocate_exact_size(egui::vec2(16.0, 22.0), Sense::hover());
@@ -499,22 +501,22 @@ impl OxiApp {
     }
 }
 
-/// Ordering and daily visibility, independent of the saved archive state.
+/// Where a chat sorts in its list: pinned ones lead, archived ones (listed only in History
+/// and search) trail.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum SidebarGroup {
     Pinned,
-    Today,
-    Older,
+    Chats,
     Archived,
 }
 
 impl SidebarGroup {
-    fn for_time(modified: std::time::SystemTime, today: chrono::NaiveDate) -> Self {
-        let day = chrono::DateTime::<chrono::Local>::from(modified).date_naive();
-        if day >= today {
-            Self::Today
-        } else {
-            Self::Older
+    /// The group of chat `si` of `ws`.
+    fn of(ws: &super::state::Workspace, si: usize) -> Self {
+        match &ws.sessions[si].session_file {
+            Some(file) if ws.archived.contains(file) => Self::Archived,
+            Some(file) if ws.pinned.contains(file) => Self::Pinned,
+            _ => Self::Chats,
         }
     }
 }
@@ -527,26 +529,17 @@ impl OxiApp {
         let Some(workspace) = self.conv.workspaces.get(wi) else {
             return;
         };
-        let order: Vec<usize> = sidebar_session_order(workspace)
+        let order: Vec<usize> = self
+            .sidebar_session_order(wi)
             .into_iter()
             .map(|(si, _)| si)
             .filter(|&si| !self.sidebar_hides_placeholder(wi, si))
             .collect();
-        let Some(next) = cycled(&order, workspace.active, back) else {
+        let Some(next) = stepping::stepped(&order, workspace.active, back) else {
             return;
         };
         self.select_session_in_workspace(wi, next);
         self.reveal_chat_view();
-    }
-}
-
-/// The entry after (or before) `current` in `order`, wrapping; `None` with nothing to move to.
-/// `mac` on macOS, `other` elsewhere: a shortcut as the platform writes it.
-fn shortcut_text(mac: &'static str, other: &'static str) -> &'static str {
-    if cfg!(target_os = "macos") {
-        mac
-    } else {
-        other
     }
 }
 
@@ -579,59 +572,4 @@ fn menu_toggle(ui: &mut Ui, size: egui::Vec2, icon: &str, label: &str) -> egui::
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(label)
-}
-
-fn cycled(order: &[usize], current: usize, back: bool) -> Option<usize> {
-    if order.len() < 2 {
-        return None;
-    }
-    let n = order.len();
-    let at = order.iter().position(|&si| si == current).unwrap_or(0);
-    Some(order[if back { (at + n - 1) % n } else { (at + 1) % n }])
-}
-
-/// Rows in display order: pinned chats first, then by recency bucket. The sort is stable, so
-/// within a bucket chats keep their stored (most-recent-first) order.
-fn sidebar_session_order(ws: &super::state::Workspace) -> Vec<(usize, SidebarGroup)> {
-    let today = chrono::Local::now().date_naive();
-    let mut order: Vec<(usize, SidebarGroup)> = ws
-        .sessions
-        .iter()
-        .enumerate()
-        .map(|(si, session)| {
-            let pinned = session
-                .session_file
-                .as_ref()
-                .is_some_and(|f| ws.pinned.contains(f));
-            let archived = session
-                .session_file
-                .as_ref()
-                .is_some_and(|f| ws.archived.contains(f));
-            let group = if archived {
-                SidebarGroup::Archived
-            } else if pinned {
-                SidebarGroup::Pinned
-            } else {
-                SidebarGroup::for_time(session.modified, today)
-            };
-            (si, group)
-        })
-        .collect();
-    order.sort_by_key(|&(_, group)| group);
-    order
-}
-
-#[cfg(test)]
-mod cycle_tests {
-    use super::cycled;
-
-    #[test]
-    fn ctrl_tab_walks_the_listed_order_and_wraps() {
-        // Sidebar order (pinned first) differs from storage order.
-        let order = [2, 0, 1];
-        assert_eq!(cycled(&order, 2, false), Some(0));
-        assert_eq!(cycled(&order, 1, false), Some(2), "wraps to the top");
-        assert_eq!(cycled(&order, 2, true), Some(1), "wraps to the bottom");
-        assert_eq!(cycled(&[0], 0, false), None, "nothing to switch to");
-    }
 }

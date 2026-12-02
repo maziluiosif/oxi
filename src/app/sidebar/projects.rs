@@ -1,13 +1,19 @@
-//! Project sections: pinned projects, manual order (drag or menu), labels and the workspace actions.
+//! Project sections: Pinned (in drag order) and Projects; how projects, work trees and chats
+//! sort (by date created or last activity), labels and the workspace actions.
 //!
 //! Order and pins are display only. Running chats, pending actions and every `SessionKey`
-//! address a workspace by its index in `conv.workspaces`, so that vector is never reordered;
-//! the sidebar sorts its rows from `settings.pinned_projects` and `settings.project_order`.
+//! address a workspace by its index in `conv.workspaces`, so that vector and each workspace's
+//! `sessions` are never reordered; the sidebar sorts its rows from `settings.pinned_projects`
+//! and `settings.sidebar_sort`.
 
-use super::super::state::Workspace;
+use std::cmp::Reverse;
+use std::time::SystemTime;
+
+use super::super::state::{HeldSidebarOrder, Workspace};
 use super::*;
+use crate::settings::SidebarSort;
 
-/// Where [`OxiApp::place_project`] puts a project inside its section.
+/// Where [`OxiApp::place_pinned_project`] puts a project among the pinned ones.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ProjectSlot {
     Start,
@@ -16,64 +22,57 @@ pub(super) enum ProjectSlot {
     After(String),
 }
 
-/// Drag payload of a project row being reordered.
+/// Drag payload of a project row being moved: reordered among the pinned projects, or
+/// pinned or unpinned.
 #[derive(Clone)]
 pub(super) struct ProjectDrag {
     pub root: String,
     pub label: String,
+    pub pinned: bool,
 }
 
-/// The main workspace each linked checkout is drawn under (`None` for top-level rows).
-pub(super) fn sidebar_parents(workspaces: &[Workspace]) -> Vec<Option<usize>> {
-    workspaces
-        .iter()
-        .map(|ws| {
-            ws.worktree.as_ref().and_then(|info| {
-                workspaces.iter().position(|candidate| {
-                    candidate.worktree.is_none()
-                        && std::path::Path::new(&candidate.root_path).starts_with(&info.main_root)
-                })
-            })
-        })
-        .collect()
+/// One of the sidebar's two project sections.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum ProjectSection {
+    Pinned,
+    Projects,
 }
 
-/// Sidebar rows in display order, each with the project it is drawn under. Pinned projects
-/// come first in pin order, then projects in their manual order, then the rest in the order
-/// they were added; linked checkouts follow their main workspace.
-pub(super) fn sidebar_workspace_order(
-    workspaces: &[Workspace],
-    pinned: &[String],
-    manual: &[String],
-) -> Vec<(usize, Option<usize>)> {
-    let parents = sidebar_parents(workspaces);
-    let rank = |wi: usize| {
-        let root = &workspaces[wi].root_path;
-        match pinned.iter().position(|r| r == root) {
-            Some(at) => (0, at),
-            None => (
-                1,
-                manual.iter().position(|r| r == root).unwrap_or(usize::MAX),
-            ),
-        }
+/// The main workspace linked checkout `wi` is drawn under (`None` for a top-level row).
+pub(super) fn sidebar_parent(workspaces: &[Workspace], wi: usize) -> Option<usize> {
+    let info = workspaces.get(wi)?.worktree.as_ref()?;
+    workspaces.iter().position(|candidate| {
+        candidate.worktree.is_none()
+            && std::path::Path::new(&candidate.root_path).starts_with(&info.main_root)
+    })
+}
+
+/// `added_at` (Unix seconds) as a time.
+fn added_time(added_at: Option<i64>) -> Option<SystemTime> {
+    let secs = u64::try_from(added_at?).ok()?;
+    Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+}
+
+/// When a chat was made: the time its file is named after (`session-<nanos>.jsonl`, named on
+/// its first save), its last change for a file named otherwise (an imported one), and `now`
+/// for one not saved yet.
+pub(super) fn chat_created(session: &crate::model::Session, now: SystemTime) -> SystemTime {
+    let Some(file) = &session.session_file else {
+        return now;
     };
-    let mut tops: Vec<usize> = (0..workspaces.len())
-        .filter(|&wi| parents[wi].is_none())
-        .collect();
-    // Stable: projects without a manual slot keep the order they were added in.
-    tops.sort_by_key(|&wi| rank(wi));
-    let mut order = Vec::with_capacity(workspaces.len());
-    for wi in tops {
-        order.push((wi, None));
-        order.extend(
-            parents
-                .iter()
-                .enumerate()
-                .filter(|(_, parent)| **parent == Some(wi))
-                .map(|(child, _)| (child, Some(wi))),
-        );
-    }
-    order
+    std::path::Path::new(file)
+        .file_stem()
+        .and_then(|stem| stem.to_str()?.strip_prefix("session-")?.parse::<u64>().ok())
+        .map_or(session.modified, |nanos| {
+            SystemTime::UNIX_EPOCH + std::time::Duration::from_nanos(nanos)
+        })
+}
+
+/// Where `id` sits in a `held` order: rows it has never seen (or with no id) first, at 0,
+/// then held rows in held order. A stable sort by this keeps the live order among new rows.
+fn held_rank(held: &[String], id: Option<&str>) -> usize {
+    id.and_then(|id| held.iter().position(|h| h == id))
+        .map_or(0, |at| at + 1)
 }
 
 /// `section` (root paths in display order) with `root` moved to `slot`.
@@ -96,41 +95,212 @@ fn placed(mut section: Vec<String>, root: &str, slot: &ProjectSlot) -> Vec<Strin
 }
 
 impl OxiApp {
-    pub(crate) fn sidebar_order(&self) -> Vec<(usize, Option<usize>)> {
-        sidebar_workspace_order(
-            &self.conv.workspaces,
-            &self.conv.settings.pinned_projects,
-            &self.conv.settings.project_order,
-        )
-    }
-
-    /// Project roots in sidebar order, pinned first: the rows Ctrl+1…9 and "Go to Project…"
-    /// pick from. The hidden scratch workspace is left out.
+    /// Projects in sidebar order, by workspace index: pinned ones in pin order, then the
+    /// others by `settings.sidebar_sort` (or as held under the pointer). Ctrl+1…9 and "Go to
+    /// Project…" pick from these. The hidden scratch workspace is left out.
     pub(crate) fn sidebar_projects(&self) -> Vec<usize> {
-        self.sidebar_order()
-            .into_iter()
-            .filter(|&(wi, parent)| parent.is_none() && !(self.conv.no_workspace && wi == 0))
-            .map(|(wi, _)| wi)
-            .collect()
+        let workspaces = &self.conv.workspaces;
+        let parents: Vec<Option<usize>> = (0..workspaces.len())
+            .map(|wi| sidebar_parent(workspaces, wi))
+            .collect();
+        let mut projects: Vec<usize> = (0..workspaces.len())
+            .filter(|&wi| parents[wi].is_none() && !self.is_scratch_workspace(wi))
+            .collect();
+        let now = SystemTime::now();
+        // Every sort is stable: ties keep the order projects were added in.
+        projects.sort_by_cached_key(|&wi| {
+            Reverse(match self.conv.settings.sidebar_sort {
+                SidebarSort::DateCreated => added_time(workspaces[wi].added_at),
+                SidebarSort::LastActivity => (0..parents.len())
+                    .filter(|&w| w == wi || parents[w] == Some(wi))
+                    .filter_map(|w| self.sidebar_row_activity(w, now))
+                    .max(),
+            })
+        });
+        if let Some(held) = &self.conv.sidebar.held_order {
+            projects.sort_by_key(|&wi| held_rank(&held.projects, Some(&workspaces[wi].root_path)));
+        }
+        let pinned = &self.conv.settings.pinned_projects;
+        projects.sort_by_key(|&wi| {
+            pinned
+                .iter()
+                .position(|root| *root == workspaces[wi].root_path)
+                .unwrap_or(usize::MAX)
+        });
+        projects
     }
 
-    /// The work trees listed under project `wi`, in sidebar `order`. An Orchestrator
-    /// worker's work tree shows with its lead chat instead, unless it is the open checkout.
-    /// The sidebar, ⌥⌘← / → and opening a project all use this, so they agree.
-    pub(crate) fn sidebar_worktrees(
-        &self,
-        order: &[(usize, Option<usize>)],
-        wi: usize,
-    ) -> Vec<usize> {
+    /// The projects the sidebar lists now: all of them, or in History the one it is filtered to.
+    pub(super) fn sidebar_listed_projects(&self) -> Vec<usize> {
+        let mut projects = self.sidebar_projects();
+        if let Some(root) = self.sidebar_history_project() {
+            projects.retain(|&wi| self.conv.workspaces[wi].root_path == root);
+        }
+        projects
+    }
+
+    /// The only project History lists, when it is open and filtered to one.
+    pub(super) fn sidebar_history_project(&self) -> Option<&str> {
+        self.conv
+            .sidebar
+            .history_project
+            .as_deref()
+            .filter(|_| self.conv.sidebar.history)
+    }
+
+    /// The stand-in workspace open while the user has none of their own.
+    fn is_scratch_workspace(&self, wi: usize) -> bool {
+        self.conv.no_workspace && wi == 0
+    }
+
+    /// The chats of checkout `wi` in sidebar order, each with its group: pinned first, then
+    /// the rest, then archived ones (listed only in History and search). Within a group,
+    /// newest first by `settings.sidebar_sort`, or as held under the pointer.
+    pub(super) fn sidebar_session_order(&self, wi: usize) -> Vec<(usize, SidebarGroup)> {
+        let ws = &self.conv.workspaces[wi];
+        let mut order: Vec<(usize, SidebarGroup)> = (0..ws.sessions.len())
+            .map(|si| (si, SidebarGroup::of(ws, si)))
+            .collect();
+        let sort = self.conv.settings.sidebar_sort;
+        let now = SystemTime::now();
+        order.sort_by_cached_key(|&(si, group)| {
+            let session = &ws.sessions[si];
+            let time = match sort {
+                SidebarSort::DateCreated => chat_created(session, now),
+                SidebarSort::LastActivity => session.modified,
+            };
+            (group, Reverse(time))
+        });
+        if let Some(held) = self
+            .conv
+            .sidebar
+            .held_order
+            .as_ref()
+            .and_then(|held| held.chats.get(&ws.root_path))
+        {
+            order.sort_by_key(|&(si, group)| {
+                (
+                    group,
+                    held_rank(held, ws.sessions[si].session_file.as_deref()),
+                )
+            });
+        }
         order
-            .iter()
-            .filter(|(_, parent)| *parent == Some(wi))
-            .map(|&(child, _)| child)
-            .filter(|&child| {
-                child == self.conv.active_workspace
-                    || !self.hidden_worker_workspace(&self.conv.workspaces[child].root_path)
+    }
+
+    /// Holds the order of projects, work trees and chats while the pointer is over the
+    /// sidebar or a project is dragged, so a row never moves away from under the pointer;
+    /// the sort catches up once it leaves. Called at the top of each sidebar frame.
+    pub(super) fn hold_sidebar_order(&mut self, hold: bool) {
+        if !hold {
+            self.conv.sidebar.held_order = None;
+            return;
+        }
+        if self.conv.sidebar.held_order.is_some() {
+            return;
+        }
+        let root = |w: usize| self.conv.workspaces[w].root_path.clone();
+        let projects = self.sidebar_projects();
+        let mut held = HeldSidebarOrder::default();
+        for &wi in &projects {
+            let trees = self.sidebar_worktrees(wi);
+            held.worktrees
+                .insert(root(wi), trees.into_iter().map(root).collect());
+        }
+        held.projects = projects.into_iter().map(root).collect();
+        for (wi, ws) in self.conv.workspaces.iter().enumerate() {
+            let chats = self
+                .sidebar_session_order(wi)
+                .into_iter()
+                .filter_map(|(si, _)| ws.sessions[si].session_file.clone())
+                .collect();
+            held.chats.insert(root(wi), chats);
+        }
+        self.conv.sidebar.held_order = Some(held);
+    }
+
+    /// When row `wi` (a project's own checkout or a work tree) was last active: its newest
+    /// saved chat that isn't archived, now while a chat in it runs or needs you, and never
+    /// earlier than when it was added.
+    /// `now` is read once per sort, so rows that are live tie and keep their order.
+    fn sidebar_row_activity(&self, wi: usize, now: SystemTime) -> Option<SystemTime> {
+        let workspace = &self.conv.workspaces[wi];
+        let mut newest = added_time(workspace.added_at);
+        for (si, session) in workspace.sessions.iter().enumerate() {
+            let live = self.session_row_is_running(wi, si)
+                || self
+                    .run_state(self.session_key(wi, si))
+                    .is_some_and(|run| run.completion_unseen || run.pending_approval.is_some());
+            if live {
+                return Some(now);
+            }
+            // The blank stand-in every checkout opens with says nothing about use.
+            let Some(file) = &session.session_file else {
+                continue;
+            };
+            if !workspace.archived.contains(file) {
+                newest = newest.max(Some(session.modified));
+            }
+        }
+        newest
+    }
+
+    /// The work trees drawn under project `wi`, unsorted. An Orchestrator worker's work tree
+    /// shows with its lead chat instead, unless it is the open checkout.
+    fn sidebar_worktree_rows(&self, wi: usize) -> impl Iterator<Item = usize> + '_ {
+        let workspaces = &self.conv.workspaces;
+        let root = std::path::Path::new(&workspaces[wi].root_path);
+        (0..workspaces.len()).filter(move |&child| {
+            // Cheap check first: only a work tree of this repository can have `wi` as parent.
+            workspaces[child]
+                .worktree
+                .as_ref()
+                .is_some_and(|info| root.starts_with(&info.main_root))
+                && sidebar_parent(workspaces, child) == Some(wi)
+                && !self.sidebar_hides_worktree(child)
+        })
+    }
+
+    /// Whether `wi` is an Orchestrator worker's work tree that gets no row under its project.
+    pub(super) fn sidebar_hides_worktree(&self, wi: usize) -> bool {
+        wi != self.conv.active_workspace
+            && self.hidden_worker_workspace(&self.conv.workspaces[wi].root_path)
+            && sidebar_parent(&self.conv.workspaces, wi).is_some()
+    }
+
+    /// The work trees under project `wi`, sorted by `settings.sidebar_sort` (or as held under
+    /// the pointer); the daily list shows the first five (`sidebar_row_worktrees`). The
+    /// sidebar, ⌥⌘← / → and opening a project all use this, so they agree.
+    pub(crate) fn sidebar_worktrees(&self, wi: usize) -> Vec<usize> {
+        let workspaces = &self.conv.workspaces;
+        let now = SystemTime::now();
+        let mut children: Vec<usize> = self.sidebar_worktree_rows(wi).collect();
+        children.sort_by_cached_key(|&child| {
+            Reverse(match self.conv.settings.sidebar_sort {
+                SidebarSort::DateCreated => added_time(workspaces[child].added_at),
+                SidebarSort::LastActivity => self.sidebar_row_activity(child, now),
             })
-            .collect()
+        });
+        if let Some(held) = self
+            .conv
+            .sidebar
+            .held_order
+            .as_ref()
+            .and_then(|held| held.worktrees.get(&workspaces[wi].root_path))
+        {
+            children.sort_by_key(|&child| held_rank(held, Some(&workspaces[child].root_path)));
+        }
+        children
+    }
+
+    /// Where workspace `wi` is listed: the project row above it (itself for a project), and
+    /// whether its chats sit under a checkout row of their own there, beside work trees.
+    pub(super) fn sidebar_row_place(&self, wi: usize) -> (usize, bool) {
+        let top = self.sidebar_top_project(wi);
+        let checkout_row = wi == top
+            && self.conv.workspaces[wi].worktree.is_none()
+            && self.sidebar_worktree_rows(wi).next().is_some();
+        (top, checkout_row)
     }
 
     /// Open project `wi` at the checkout last used in it and that checkout's last chat, unless
@@ -147,11 +317,16 @@ impl OxiApp {
             .last_checkout
             .get(&self.conv.workspaces[wi].root_path)
             .map(String::as_str);
-        let worktrees = self.sidebar_worktrees(&self.sidebar_order(), wi);
+        let worktrees = self.sidebar_worktrees(wi);
         let target = project_checkout_to_open(&self.conv.workspaces, wi, &worktrees, remembered);
-        self.select_workspace(target);
+        self.open_checkout(target);
+    }
+
+    /// Open checkout `wi` at its last chat, as clicking its row does.
+    pub(super) fn open_checkout(&mut self, wi: usize) {
+        self.select_workspace(wi);
         // Switching is refused while a file has unsaved changes; the editor stays then.
-        if self.conv.active_workspace == target {
+        if self.conv.active_workspace == wi {
             self.reveal_chat_view();
             self.focus_active_view_next_frame();
         }
@@ -181,70 +356,31 @@ impl OxiApp {
     /// The project row `wi` is listed under: itself for a project, its repository for a work
     /// tree.
     pub(crate) fn sidebar_top_project(&self, wi: usize) -> usize {
-        // Only work trees have a parent row; skip the scan for everything else.
-        if self
-            .conv
-            .workspaces
-            .get(wi)
-            .is_none_or(|ws| ws.worktree.is_none())
-        {
-            return wi;
-        }
-        sidebar_parents(&self.conv.workspaces)
-            .get(wi)
-            .copied()
-            .flatten()
-            .unwrap_or(wi)
+        sidebar_parent(&self.conv.workspaces, wi).unwrap_or(wi)
     }
 
-    /// Project roots in one sidebar section, in display order.
-    fn sidebar_section_roots(&self, pinned: bool) -> Vec<String> {
-        self.sidebar_order()
-            .into_iter()
-            .filter(|&(wi, parent)| {
-                parent.is_none()
-                    && !(self.conv.no_workspace && wi == 0)
-                    && self.project_is_pinned(wi) == pinned
-            })
-            .map(|(wi, _)| self.conv.workspaces[wi].root_path.clone())
-            .collect()
-    }
-
-    /// Move project `root` into the pinned or the unpinned section, at `slot`.
-    pub(super) fn place_project(&mut self, root: &str, pinned: bool, slot: ProjectSlot) {
-        let section = placed(self.sidebar_section_roots(pinned), root, &slot);
-        let settings = &mut self.conv.settings;
-        if pinned {
-            settings.pinned_projects = section;
-        } else {
-            settings.pinned_projects.retain(|r| r != root);
-            settings.project_order = section;
-        }
+    /// Pin project `root` at `slot` among the pinned projects.
+    pub(super) fn place_pinned_project(&mut self, root: &str, slot: ProjectSlot) {
+        let pinned = std::mem::take(&mut self.conv.settings.pinned_projects);
+        self.conv.settings.pinned_projects = placed(pinned, root, &slot);
         self.sync_workspaces_to_settings();
     }
 
     pub(super) fn set_project_pinned(&mut self, wi: usize, pinned: bool) {
         let root = self.conv.workspaces[wi].root_path.clone();
         if pinned {
-            self.place_project(&root, true, ProjectSlot::End);
+            self.place_pinned_project(&root, ProjectSlot::End);
         } else {
-            // Back to the slot it had before it was pinned, if it was ever placed.
-            self.conv.settings.pinned_projects.retain(|r| r != &root);
-            self.sync_workspaces_to_settings();
+            self.unpin_project(&root);
         }
     }
 
-    /// Neighbours of project `wi` within its section: (previous, next) root paths.
-    pub(super) fn project_neighbours(&self, wi: usize) -> (Option<String>, Option<String>) {
-        let root = &self.conv.workspaces[wi].root_path;
-        let section = self.sidebar_section_roots(self.project_is_pinned(wi));
-        let Some(at) = section.iter().position(|r| r == root) else {
-            return (None, None);
-        };
-        (
-            at.checked_sub(1).map(|prev| section[prev].clone()),
-            section.get(at + 1).cloned(),
-        )
+    /// Unpin project `root`: the sort decides where it goes among the other projects.
+    fn unpin_project(&mut self, root: &str) {
+        self.conv.settings.pinned_projects.retain(|r| r != root);
+        // Place it now: held, it would jump once the pointer leaves the sidebar.
+        self.conv.sidebar.held_order = None;
+        self.sync_workspaces_to_settings();
     }
 
     /// The project's name as the sidebar shows it: the folder name alone, like the breadcrumb,
@@ -255,7 +391,7 @@ impl OxiApp {
         let clash = self.conv.workspaces.iter().enumerate().any(|(other, ws)| {
             other != wi
                 && ws.worktree.is_none()
-                && !(self.conv.no_workspace && other == 0)
+                && !self.is_scratch_workspace(other)
                 && workspace_short_label(&ws.root_path) == short
         });
         if clash {
@@ -296,14 +432,10 @@ impl OxiApp {
     /// folds the one left behind and unfolds the new one. Runs once per switch, so a project
     /// unfolded by hand stays open until the next switch away from it.
     pub(super) fn sidebar_follow_active_project(&mut self) {
-        let Some(top) = self
-            .conv
-            .workspaces
-            .get(self.conv.active_workspace)
-            .map(|_| self.sidebar_top_project(self.conv.active_workspace))
-        else {
+        let top = self.sidebar_top_project(self.conv.active_workspace);
+        if top >= self.conv.workspaces.len() {
             return;
-        };
+        }
         let root = self.conv.workspaces[top].root_path.clone();
         let previous = self.conv.sidebar.focused_project.replace(root.clone());
         if !self.conv.settings.sidebar_focus_active_project {
@@ -332,69 +464,176 @@ impl OxiApp {
         }
     }
 
-    /// Where the unpinned projects start: a hairline under the pinned ones (nothing when none
-    /// are pinned). While a project is dragged the hairline takes drops for the top of the
-    /// unpinned projects; it keeps its height, so rows don't jump when a drag starts.
-    pub(super) fn render_sidebar_section_break(&mut self, ui: &mut Ui, after_pinned: bool) -> bool {
-        if !after_pinned {
-            return false;
-        }
-        let (rect, target) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), 2.0 * SPACE_XS + 1.0),
-            Sense::hover(),
-        );
-        ui.painter().hline(
-            egui::Rangef::new(rect.left() + 6.0, rect.right() - 6.0),
-            rect.center().y,
-            Stroke::new(1.0, c_border_subtle()),
-        );
-        self.project_drop_target(ui, &target, rect.center().y, false, ProjectSlot::Start)
-    }
-
-    /// Small caps section title, shown as "Pinned · Drop here to pin" while a project is
-    /// dragged and none is pinned yet: the drop target that pins it.
+    /// A section title in small caps, like "Needs you" and "Running". Projects has its
+    /// options button (Sort by) at the right edge. While a project is dragged and none is
+    /// pinned yet, the Pinned title reads "Pinned · Drop here to pin". Returns the title
+    /// row's rect, for the section's drop target.
     pub(super) fn render_sidebar_section_header(
         &mut self,
         ui: &mut Ui,
-        label: &str,
-        hint: Option<&str>,
-        pinned: bool,
-    ) -> bool {
+        section: ProjectSection,
+        drop_hint: bool,
+    ) -> egui::Rect {
         ui.add_space(SPACE_XS);
-        let row = ui.horizontal(|ui| {
-            ui.set_height(SIDEBAR_HEADER_H);
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(label)
-                    .size(FS_TINY)
-                    .color(c_sidebar_section()),
-            );
-            if let Some(hint) = hint {
-                ui.label(RichText::new(hint).size(FS_TINY).color(c_text_faint()));
-            }
-        });
-        let rect = row.response.rect;
-        let target = ui.interact(
-            rect,
-            ui.id().with(("sidebar_section_drop", pinned)),
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), SIDEBAR_HEADER_H),
             Sense::hover(),
         );
-        self.project_drop_target(ui, &target, rect.bottom(), pinned, ProjectSlot::Start)
+        let title = match section {
+            ProjectSection::Pinned => "Pinned",
+            ProjectSection::Projects => "Projects",
+        };
+        response.widget_info(|| {
+            let label = if drop_hint {
+                format!("{title} · Drop here to pin")
+            } else {
+                title.to_owned()
+            };
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label)
+        });
+        let painter = ui.painter();
+        let title_galley = painter.layout_no_wrap(
+            title.to_owned(),
+            FontId::proportional(FS_TINY),
+            c_sidebar_section(),
+        );
+        let text_y = rect.center().y - title_galley.size().y * 0.5;
+        let title_w = title_galley.size().x;
+        painter.galley(
+            egui::pos2(rect.left() + 6.0, text_y),
+            title_galley,
+            c_sidebar_section(),
+        );
+        if drop_hint {
+            painter.text(
+                egui::pos2(rect.left() + 6.0 + title_w + 6.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                "Drop here to pin",
+                FontId::proportional(FS_TINY),
+                c_text_faint(),
+            );
+            return rect;
+        }
+        if section == ProjectSection::Projects {
+            self.render_projects_options(ui, rect);
+        }
+        rect
     }
 
-    /// Thin strip after a section's last project, so a project can be dropped at the end.
-    pub(super) fn render_project_drop_end(&mut self, ui: &mut Ui, pinned: bool) -> bool {
+    /// The options button at the right of the Projects title, and its menu: "Sort by", which
+    /// orders unpinned projects and every project's work trees and chats. It shows while the
+    /// title is hovered or its menu is open.
+    fn render_projects_options(&mut self, ui: &mut Ui, title: egui::Rect) {
+        const BUTTON_W: f32 = 22.0;
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(title.right() - 2.0 - BUTTON_W, title.top()),
+            egui::pos2(title.right() - 2.0, title.bottom()),
+        );
+        let response = ui.interact(
+            rect,
+            ui.id().with("sidebar_projects_options"),
+            Sense::click(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                ui.is_enabled(),
+                "Projects options",
+            )
+        });
+        let popup_id = egui::Popup::default_response_id(&response);
+        let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+        let dragging = egui::DragAndDrop::has_payload_of_type::<ProjectDrag>(ui.ctx());
+        let shown = open || (ui.rect_contains_pointer(title) && !dragging);
+        if shown {
+            if open || response.hovered() {
+                ui.painter().rect_filled(
+                    rect.shrink2(egui::vec2(0.0, 2.0)),
+                    CornerRadius::same(RADIUS_CHIP),
+                    if open { c_row_active() } else { c_row_hover() },
+                );
+            }
+            crate::ui::chrome::keyboard_focus_ring(ui, &response, CornerRadius::same(RADIUS_CHIP));
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                ICON_SLIDERS,
+                FontId::new(FS_TINY, icon_font()),
+                if open || response.hovered() {
+                    c_accent()
+                } else {
+                    c_text_faint()
+                },
+            );
+        }
+        let response = if shown {
+            response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Sort projects, work trees and chats")
+        } else {
+            response
+        };
+        egui::Popup::from_toggle_button_response(&response)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_min_width(140.0);
+                section_menu_title(ui, "Sort by");
+                let sort = self.conv.settings.sidebar_sort;
+                let mut picked = None;
+                for option in SidebarSort::ALL {
+                    if checked_menu_item(ui, option.label(), option == sort) {
+                        picked = Some(option);
+                    }
+                }
+                if let Some(sort) = picked {
+                    self.conv.settings.sidebar_sort = sort;
+                    // Show the new order now, not once the pointer leaves the sidebar.
+                    self.conv.sidebar.held_order = None;
+                    self.save_settings_quietly();
+                    ui.close();
+                }
+            });
+    }
+
+    /// The Pinned title takes drops for the top of the pinned projects.
+    pub(super) fn pinned_header_drop(&mut self, ui: &Ui, title: egui::Rect) -> bool {
+        let target = ui.interact(title, ui.id().with("sidebar_pinned_drop"), Sense::hover());
+        self.project_drop_target(ui, &target, title.bottom(), Some(ProjectSlot::Start))
+    }
+
+    /// Thin strip after the last pinned project, so a project can be pinned at the end. It
+    /// keeps its height when nothing is dragged, so rows don't jump when a drag starts.
+    pub(super) fn render_pinned_drop_end(&mut self, ui: &mut Ui) -> bool {
+        let (rect, target) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), Sense::hover());
         if !egui::DragAndDrop::has_payload_of_type::<ProjectDrag>(ui.ctx()) {
             return false;
         }
-        let (rect, target) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), Sense::hover());
-        self.project_drop_target(ui, &target, rect.top() + 1.0, pinned, ProjectSlot::End)
+        self.project_drop_target(ui, &target, rect.top() + 1.0, Some(ProjectSlot::End))
     }
 
-    /// Drop target over the chats of unfolded project `wi`: a project released there goes
-    /// right after it, marked by a line under its last row.
+    /// The whole Projects section, title to end, takes a pinned project to unpin it, marked
+    /// by a line under the title: the sort decides where it lands, so there is no slot.
+    pub(super) fn projects_section_drop(&mut self, ui: &mut Ui, title: egui::Rect) -> bool {
+        if !egui::DragAndDrop::has_payload_of_type::<ProjectDrag>(ui.ctx()) {
+            return false;
+        }
+        // Room below the last project, so the section is easy to hit.
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::hover());
+        let section = egui::Rect::from_min_max(
+            title.left_top(),
+            egui::pos2(title.right(), ui.cursor().min.y),
+        );
+        let target = ui.interact(
+            section,
+            ui.id().with("sidebar_projects_drop"),
+            Sense::hover(),
+        );
+        self.project_drop_target(ui, &target, title.bottom(), None)
+    }
+
+    /// Drop target over the chats of unfolded pinned project `wi`: a project released there
+    /// goes right after it, marked by a line under its last row.
     pub(super) fn project_drop_after_block(
         &mut self,
         ui: &Ui,
@@ -402,7 +641,6 @@ impl OxiApp {
         chats: egui::Rect,
     ) -> bool {
         let root = self.conv.workspaces[wi].root_path.clone();
-        let pinned = self.project_is_pinned(wi);
         let target = ui.interact(
             chats,
             egui::Id::new(("sidebar_project_block_drop", wi)),
@@ -412,8 +650,7 @@ impl OxiApp {
             ui,
             &target,
             chats.bottom() - 0.5,
-            pinned,
-            ProjectSlot::After(root),
+            Some(ProjectSlot::After(root)),
         )
     }
 
@@ -445,18 +682,20 @@ impl OxiApp {
     }
 
     /// Shared drop handling: an accent line at `line_y` while a project hovers `target`, and
-    /// the move on release. Returns whether the order changed.
+    /// the move on release. `slot` places it among the pinned projects; `None` unpins it,
+    /// and the Projects sort decides where it goes. Returns whether anything moved.
     pub(super) fn project_drop_target(
         &mut self,
         ui: &Ui,
         target: &egui::Response,
         line_y: f32,
-        pinned: bool,
-        slot: ProjectSlot,
+        slot: Option<ProjectSlot>,
     ) -> bool {
         let excluded = |drag: &ProjectDrag| match &slot {
-            ProjectSlot::Before(root) | ProjectSlot::After(root) => *root == drag.root,
-            ProjectSlot::Start | ProjectSlot::End => false,
+            Some(ProjectSlot::Before(root) | ProjectSlot::After(root)) => *root == drag.root,
+            Some(ProjectSlot::Start | ProjectSlot::End) => false,
+            // Projects has no order of its own to drop into.
+            None => !drag.pinned,
         };
         if target
             .dnd_hover_payload::<ProjectDrag>()
@@ -471,13 +710,15 @@ impl OxiApp {
         if let Some(drag) = target.dnd_release_payload::<ProjectDrag>()
             && !excluded(&drag)
         {
-            self.place_project(&drag.root, pinned, slot);
+            match slot {
+                Some(slot) => self.place_pinned_project(&drag.root, slot),
+                None => self.unpin_project(&drag.root),
+            }
             return true;
         }
         false
     }
 
-    /// The project name following the pointer while a project row is dragged.
     /// While the active project's header row is scrolled out of view and its chats are still
     /// on screen, a copy of the row stays pinned to the top of the list; clicking it scrolls
     /// back to the real one. The next project's rows push it off as they arrive.
@@ -544,9 +785,7 @@ impl OxiApp {
             FontId::new(FS_TINY, icon_font()),
             self.sidebar_project_color(wi),
         );
-        let name = label
-            .split_once(" · ")
-            .map_or(label.as_str(), |(name, _)| name);
+        let (name, _) = split_project_label(&label, self.is_remote_workspace(wi));
         let mut job = egui::text::LayoutJob::simple_singleline(
             name.to_string(),
             FontId::new(FS_SMALL, strong_font()),
@@ -567,6 +806,7 @@ impl OxiApp {
         }
     }
 
+    /// The project name following the pointer while a project row is dragged.
     pub(super) fn render_project_drag_preview(&self, ctx: &egui::Context) {
         let Some(drag) = egui::DragAndDrop::payload::<ProjectDrag>(ctx) else {
             return;
@@ -595,6 +835,63 @@ impl OxiApp {
                     });
             });
     }
+}
+
+/// A project label as its name and, for a remote project, its host.
+pub(super) fn split_project_label(label: &str, remote: bool) -> (&str, Option<&str>) {
+    match label.split_once(" · ") {
+        Some((name, host)) if remote => (name, Some(host)),
+        _ => (label, None),
+    }
+}
+
+/// A group title inside a section's options menu.
+fn section_menu_title(ui: &mut Ui, title: &str) {
+    ui.add_space(2.0);
+    ui.label(
+        RichText::new(title)
+            .size(FS_TINY)
+            .color(c_sidebar_section()),
+    );
+}
+
+/// A menu item with a check before it when it is the current choice. Returns whether it was
+/// clicked.
+fn checked_menu_item(ui: &mut Ui, label: &str, checked: bool) -> bool {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        // Unchecked items keep an invisible check, so every label starts at the same x.
+        ICON_CHECK,
+        0.0,
+        egui::TextFormat {
+            font_id: FontId::new(FS_TINY, icon_font()),
+            color: if checked {
+                c_accent()
+            } else {
+                Color32::TRANSPARENT
+            },
+            ..Default::default()
+        },
+    );
+    job.append(
+        label,
+        8.0,
+        egui::TextFormat {
+            font_id: FontId::proportional(FS_SMALL),
+            color: if checked { c_text_strong() } else { c_text() },
+            ..Default::default()
+        },
+    );
+    let response = ui.add(egui::Button::new(job).frame_when_inactive(false));
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::RadioButton,
+            ui.is_enabled(),
+            checked,
+            label,
+        )
+    });
+    response.clicked()
 }
 
 /// The checkout to open for project `wi`: the `remembered` one if it still exists, else the
@@ -642,6 +939,7 @@ mod tests {
             pinned: Vec::new(),
             archived: Vec::new(),
             folded_groups: Vec::new(),
+            added_at: None,
             worktree: main_root.map(|main| WorktreeInfo {
                 branch: "oxi/task".into(),
                 main_root: main.into(),
@@ -666,9 +964,8 @@ mod tests {
             workspace("/trees/new", Some("/repo")),
             workspace("/trees/elsewhere", Some("/other")),
         ];
-        let parents = sidebar_parents(&workspaces);
         let trees: Vec<usize> = (0..workspaces.len())
-            .filter(|&w| parents[w] == Some(0) && w != 0)
+            .filter(|&w| sidebar_parent(&workspaces, w) == Some(0))
             .collect();
         let pick =
             |ws: &[Workspace], remembered| project_checkout_to_open(ws, 0, &trees, remembered);
@@ -709,25 +1006,21 @@ mod tests {
         list.iter().map(|r| r.to_string()).collect()
     }
 
+    fn parents(workspaces: &[Workspace]) -> Vec<Option<usize>> {
+        (0..workspaces.len())
+            .map(|wi| sidebar_parent(workspaces, wi))
+            .collect()
+    }
+
     #[test]
-    fn linked_workspaces_follow_their_parent_without_changing_indices() {
+    fn linked_workspaces_are_drawn_under_their_main_checkout() {
         let workspaces = vec![
             workspace("/repo-a", None),
             workspace("/repo-b", None),
             workspace("/trees/b", Some("/repo-b")),
-            workspace("/trees/a-one", Some("/repo-a")),
-            workspace("/trees/a-two", Some("/repo-a")),
+            workspace("/trees/a", Some("/repo-a")),
         ];
-        assert_eq!(
-            sidebar_workspace_order(&workspaces, &[], &[]),
-            vec![
-                (0, None),
-                (3, Some(0)),
-                (4, Some(0)),
-                (1, None),
-                (2, Some(1)),
-            ]
-        );
+        assert_eq!(parents(&workspaces), [None, None, Some(1), Some(0)]);
     }
 
     #[test]
@@ -738,29 +1031,43 @@ mod tests {
             workspace("/trees/child", Some("/repo")),
             workspace("/repo/src", None),
         ];
-        assert_eq!(
-            sidebar_workspace_order(&workspaces, &[], &[]),
-            vec![(0, None), (1, None), (3, None), (2, Some(3)),]
-        );
+        assert_eq!(parents(&workspaces), [None, None, Some(3), None]);
     }
 
     #[test]
-    fn pinned_projects_lead_then_manual_order_then_the_rest() {
-        let workspaces = vec![
-            workspace("/a", None),
-            workspace("/b", None),
-            workspace("/c", None),
-            workspace("/trees/c", Some("/c")),
-            workspace("/d", None),
-        ];
-        let pinned = roots(&["/d", "/c"]);
-        // "/a" has no manual slot, so it follows the placed projects.
-        let manual = roots(&["/b", "/d"]);
+    fn only_a_remote_label_splits_off_its_host() {
+        assert_eq!(split_project_label("api · box", true), ("api", Some("box")));
+        assert_eq!(split_project_label("api · box", false), ("api · box", None));
+        assert_eq!(split_project_label("api", true), ("api", None));
+    }
+
+    #[test]
+    fn a_chat_dates_from_its_file_name() {
+        let now = SystemTime::now();
+        let mut session = crate::app::OxiApp::blank_session("Saved");
+        session.modified = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(99);
+        session.session_file = Some("/chats/session-5000000000.jsonl".into());
         assert_eq!(
-            sidebar_workspace_order(&workspaces, &pinned, &manual),
-            vec![(4, None), (2, None), (3, Some(2)), (1, None), (0, None)],
-            "work trees travel with their pinned project; indices never change"
+            chat_created(&session, now),
+            SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5)
         );
+        session.session_file = Some("/chats/imported.jsonl".into());
+        assert_eq!(
+            chat_created(&session, now),
+            session.modified,
+            "named otherwise: its last change"
+        );
+        session.session_file = None;
+        assert_eq!(chat_created(&session, now), now, "not saved yet: now");
+    }
+
+    #[test]
+    fn held_rows_keep_their_place_and_new_ones_lead() {
+        let held = roots(&["/b", "/a"]);
+        assert_eq!(held_rank(&held, Some("/b")), 1);
+        assert_eq!(held_rank(&held, Some("/a")), 2);
+        assert_eq!(held_rank(&held, Some("/new")), 0);
+        assert_eq!(held_rank(&held, None), 0);
     }
 
     #[test]

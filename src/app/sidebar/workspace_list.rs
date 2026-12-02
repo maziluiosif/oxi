@@ -1,5 +1,7 @@
 //! Project and checkout headers, daily chat rows and their context menus.
 
+use super::projects::split_project_label;
+use super::stepping::more_link_label;
 use super::*;
 
 impl OxiApp {
@@ -65,7 +67,7 @@ impl OxiApp {
         let (needs_you, running_hidden) = if folded {
             let hidden = &self.conv.sidebar.hidden_activity;
             std::iter::once(wi)
-                .chain(worktrees.iter().copied().filter(|_| project_header))
+                .chain(worktrees.iter().copied())
                 .filter_map(|w| hidden.get(&w))
                 .fold((0, 0), |(needs, running), &(n, r)| (needs + n, running + r))
         } else {
@@ -78,7 +80,8 @@ impl OxiApp {
         const GLYPH_W: f32 = 18.0;
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), Sense::hover());
-        // Project rows drag to reorder; a click opens the project, the leading chevron folds it.
+        // Project rows drag to pin, unpin or reorder pinned ones; a click opens the project,
+        // the leading chevron folds it.
         let sense = if project_header {
             Sense::click_and_drag()
         } else {
@@ -103,6 +106,7 @@ impl OxiApp {
                 ProjectDrag {
                     root: root_path.clone(),
                     label: root_label.clone(),
+                    pinned,
                 },
             );
         }
@@ -187,10 +191,8 @@ impl OxiApp {
                 c_text_muted(),
             )
         });
-        // Pinned projects keep a quiet pin at the right edge: with no section labels, it is
-        // what sets them apart from the rest.
-        let pin_badge = pinned;
-        let badge_w = if pin_badge { 14.0 } else { 0.0 }
+        // Pinned projects keep a quiet pin at the right edge.
+        let badge_w = if pinned { 14.0 } else { 0.0 }
             + if needs_you > 0 { 12.0 } else { 0.0 }
             + if running_hidden > 0 {
                 16.0 + count_galley.as_ref().map_or(0.0, |g| g.size().x + 2.0)
@@ -219,10 +221,7 @@ impl OxiApp {
                     );
                 };
                 // A remote workspace: its folder name, then the host in muted type.
-                let (name, host) = match root_label.split_once(" · ") {
-                    Some((name, host)) if remote => (name, Some(host)),
-                    _ => (root_label.as_str(), None),
-                };
+                let (name, host) = split_project_label(&root_label, remote);
                 if project_header {
                     let color = if remote_status.is_some() {
                         c_text_faint()
@@ -274,7 +273,7 @@ impl OxiApp {
         if !show_actions && badge_w > 0.0 {
             let cy = rect.center().y;
             let mut x = rect.right() - 6.0;
-            if pin_badge {
+            if pinned {
                 ui.painter().text(
                     egui::pos2(x, cy),
                     egui::Align2::RIGHT_CENTER,
@@ -396,11 +395,7 @@ impl OxiApp {
             if project_header {
                 self.switch_to_project(wi);
             } else {
-                self.select_workspace(wi);
-                if self.conv.active_workspace == wi {
-                    self.reveal_chat_view();
-                    self.focus_active_view_next_frame();
-                }
+                self.open_checkout(wi);
             }
             sidebar_changed = true;
         } else if fold_clicked || (response.clicked() && !action_hovered) {
@@ -408,24 +403,18 @@ impl OxiApp {
             if remote_status.is_some() {
                 self.retry_remote(wi);
             }
-            if checkout_row {
-                let folds = &mut self.conv.workspaces[wi].folded_groups;
-                if folded {
-                    folds.retain(|key| key != "checkout");
-                } else {
-                    folds.push("checkout".into());
-                }
-            } else {
-                self.conv.workspaces[wi].sidebar_folded = !folded;
-            }
-            if let Some(pi) = parent.filter(|pi| *pi != wi) {
+            // Unfolding a row kept under a folded project unfolds the project too.
+            if let Some(pi) = parent
+                && folded
+            {
                 self.conv.workspaces[pi].sidebar_folded = false;
             }
-            self.sync_workspaces_to_settings();
+            self.set_sidebar_row_folded(wi, checkout_row, !folded);
         }
-        // Dropping another project here puts it above this one, or below a folded one when
-        // released over its lower half (an unfolded project's chats follow its row).
-        if project_header && !dragging_this && !sidebar_changed {
+        // Dropping another project on a pinned one pins it above, or below a folded one when
+        // released over its lower half (an unfolded project's chats follow its row). Unpinned
+        // projects have no order to drop into: their section takes the drop as a whole.
+        if project_header && pinned && !dragging_this && !sidebar_changed {
             let after = folded
                 && ui
                     .ctx()
@@ -436,22 +425,22 @@ impl OxiApp {
             } else {
                 (rect.top() - 0.5, ProjectSlot::Before(root_path.clone()))
             };
-            if self.project_drop_target(ui, &response, line_y, pinned, slot) {
+            if self.project_drop_target(ui, &response, line_y, Some(slot)) {
                 return true;
             }
         }
         let ws_running = (0..n_sessions).any(|si| self.session_row_is_running(wi, si));
         let worktree = self.conv.workspaces[wi].worktree.clone();
-        let mut tip = match &worktree {
-            Some(info) => format!(
+        let mut tip: Vec<String> = match &worktree {
+            Some(info) => vec![format!(
                 "Worktree · {}\nProject: {}\nMerge into: {}\nFolder: {}\nRight-click for merge and removal",
                 info.branch,
                 info.main_root.display(),
                 info.main_branch,
                 root_path,
-            ),
-            None if project_header => root_path.clone(),
-            None => String::new(),
+            )],
+            None if project_header => vec![root_path.clone()],
+            None => Vec::new(),
         };
         if needs_you + running_hidden > 0 {
             let mut parts = Vec::new();
@@ -461,15 +450,20 @@ impl OxiApp {
             if running_hidden > 0 {
                 parts.push(format!("{running_hidden} running"));
             }
-            tip.push_str(&format!("\n{}", parts.join(" · ")));
+            tip.push(parts.join(" · "));
         }
         if project_header {
-            tip.push_str("\nClick to open · drag to reorder · right-click to pin or move");
+            let hint = if pinned {
+                "Click to open · drag to reorder or unpin · right-click for more"
+            } else {
+                "Click to open · drag to pin · right-click for more"
+            };
+            tip.push(hint.into());
         }
         let response = if tip.is_empty() || dragging_any {
             response
         } else {
-            response.on_hover_text(tip)
+            response.on_hover_text(tip.join("\n"))
         };
         response.context_menu(|ui| {
             sidebar_menu_heading(ui, kind, &root_label, &root_path);
@@ -571,21 +565,6 @@ impl OxiApp {
                     self.set_project_pinned(wi, !pinned);
                     ui.close();
                 }
-                let (prev, next) = self.project_neighbours(wi);
-                let moves = [
-                    ("Move up", prev.clone().map(ProjectSlot::Before)),
-                    ("Move down", next.map(ProjectSlot::After)),
-                    ("Move to top", prev.map(|_| ProjectSlot::Start)),
-                ];
-                for (label, slot) in moves {
-                    let enabled = slot.is_some();
-                    if ui.add_enabled(enabled, egui::Button::new(label)).clicked()
-                        && let Some(slot) = slot
-                    {
-                        self.place_project(&root_path, pinned, slot);
-                        ui.close();
-                    }
-                }
             }
             ui.separator();
             let label = if worktree.is_some() { "Close worktree in sidebar" } else { "Remove workspace" };
@@ -619,58 +598,38 @@ impl OxiApp {
                     });
                 });
             }
-            let (visible, other): (Vec<_>, Vec<_>) =
-                worktrees.iter().copied().partition(|&child| {
-                    searching_all || self.sidebar_workspace_has_recent_chats(child, ui.ctx())
-                });
-            for child in visible {
-                if self.render_sidebar_worktree_child(ui, child, wi, q) {
+            let trees = self.sidebar_row_worktrees(worktrees, folded, q, ui.ctx());
+            for child in trees.rows {
+                if self.render_sidebar_worktree_child(ui, child, wi, folded, q) {
                     return true;
                 }
             }
-            if !other.is_empty() && !folded {
-                let id = super::stepping::other_worktrees_id(wi);
-                let mut open = ui.data_mut(|d| *d.get_persisted_mut_or_insert_with(id, || false));
-                if sidebar_quiet_link(
-                    ui,
-                    &format!("Other worktrees · {}", other.len()),
-                    Some(open),
-                )
-                .clicked()
-                {
-                    open = !open;
-                    ui.data_mut(|d| d.insert_persisted(id, open));
-                }
-                if open {
-                    for child in other {
-                        if !sidebar_changed {
-                            sidebar_changed = self.render_sidebar_worktree_child(ui, child, wi, q);
-                        }
-                    }
-                }
+            if trees.more > 0
+                && sidebar_quiet_link(ui, &more_link_label(trees.more, "worktree"))
+                    .on_hover_text("Open the project in History")
+                    .clicked()
+            {
+                self.open_project_history(wi);
             }
             return sidebar_changed;
         }
-        // Folding hides the normal chat list; the chat currently open in the main view stays.
-        // Unfolded, in-progress chats and chats that need attention stay visible too.
-        let mut visible_sessions = 0usize;
-        let mut hidden_older_sessions = 0usize;
         let mut row_advance: Option<f32> = None;
-        let order = sidebar_session_order(&self.conv.workspaces[wi]);
+        let row = self.sidebar_row_chats(wi, folded, q, ui.ctx());
+        let no_chats = row.rows.is_empty();
         let searching = !q.is_empty();
-        for (si, group) in order {
+        // A checkout or work tree row with no chats under it is a stop of its own
+        // (`sidebar_stops`).
+        #[cfg(test)]
+        if no_chats && parent.is_some() && !searching && !self.conv.sidebar.history {
+            self.conv
+                .sidebar
+                .drawn_stops
+                .push(super::stepping::SidebarStop::Row(wi));
+        }
+        for si in row.rows {
             if sidebar_changed || self.conv.workspaces[wi].sessions.get(si).is_none() {
                 return true;
             }
-            match self.sidebar_session_listing(wi, si, group, folded, q, ui.ctx()) {
-                Listing::Listed => {}
-                Listing::Older => {
-                    hidden_older_sessions += 1;
-                    continue;
-                }
-                Listing::Hidden => continue,
-            }
-            visible_sessions += 1;
             #[cfg(test)]
             self.conv
                 .sidebar
@@ -805,7 +764,7 @@ impl OxiApp {
                             ) {
                                 Some(true) => {
                                     let draft = self.conv.sidebar.rename_draft.clone();
-                                    self.rename_session(si, draft);
+                                    self.rename_session(self.session_key(wi, si), draft);
                                     self.conv.sidebar.renaming_session = None;
                                     sidebar_changed = true;
                                 }
@@ -1004,28 +963,16 @@ impl OxiApp {
                 return true;
             }
         }
-        if hidden_older_sessions > 0 && !folded && !searching && !self.conv.sidebar.history {
-            let label = format!(
-                "Show {hidden_older_sessions} older chat{}…",
-                if hidden_older_sessions == 1 { "" } else { "s" }
-            );
-            if sidebar_quiet_link(ui, &label, None)
-                .on_hover_text("Open History filtered to this project")
+        if row.more > 0
+            && sidebar_quiet_link(ui, &more_link_label(row.more, "chat"))
+                .on_hover_text("Open the project in History")
                 .clicked()
-            {
-                self.conv.sidebar.history = true;
-                let project_root = match parent {
-                    Some(pi) => self.conv.workspaces[pi].root_path.clone(),
-                    None => self.conv.workspaces[wi].root_path.clone(),
-                };
-                self.conv.sidebar.history_project = Some(project_root);
-                self.conv.sidebar.history_days = None;
-            }
-            ui.add_space(2.0);
+        {
+            self.open_project_history(parent.unwrap_or(wi));
         }
         // A project with no chats to list is just its header: its open/closed folder already
         // says whether it is unfolded. Only an empty search explains itself, with a way out.
-        if visible_sessions == 0 && hidden_older_sessions == 0 && searching {
+        if no_chats && searching {
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
                 ui.label(
@@ -1041,6 +988,13 @@ impl OxiApp {
             ui.add_space(4.0);
         }
         sidebar_changed
+    }
+
+    /// History, showing only project `wi`'s chats, of any age: where "Show N more…" leads.
+    fn open_project_history(&mut self, wi: usize) {
+        self.conv.sidebar.history = true;
+        self.conv.sidebar.history_project = Some(self.conv.workspaces[wi].root_path.clone());
+        self.conv.sidebar.history_days = None;
     }
 
     /// Whether clicking this project, checkout or work tree row would land where you already
@@ -1251,53 +1205,29 @@ impl OxiApp {
     }
 }
 
-/// A quiet link row under a project's chats ("Show 4 older chats…", "Other worktrees · 2"):
-/// small faint text that only brightens on hover, so it never reads as a section header.
-/// `open` adds a disclosure chevron.
-fn sidebar_quiet_link(ui: &mut Ui, label: &str, open: Option<bool>) -> egui::Response {
+/// A quiet link row under a list ("Show 4 more chats…"): small faint text that only
+/// brightens on hover, so it never reads as a section header.
+fn sidebar_quiet_link(ui: &mut Ui, label: &str) -> egui::Response {
     const INDENT: f32 = 12.0;
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), Sense::click());
-    response.widget_info(|| match open {
-        Some(open) => egui::WidgetInfo::selected(
-            egui::WidgetType::CollapsingHeader,
-            ui.is_enabled(),
-            open,
-            label,
-        ),
-        None => egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), label),
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), label));
     let hovered = response.hovered() || response.has_focus();
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     crate::ui::chrome::keyboard_focus_ring(ui, &response, CornerRadius::same(RADIUS_ROW));
-    let ink = if hovered {
-        c_text_muted()
-    } else {
-        c_text_faint()
-    };
-    let mut x = rect.left() + INDENT;
-    if let Some(open) = open {
-        ui.painter().text(
-            egui::pos2(x, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            if open {
-                ICON_ANGLE_DOWN
-            } else {
-                ICON_CHEVRON_RIGHT
-            },
-            FontId::new(FS_TINY - 2.5, icon_font()),
-            ink,
-        );
-        x += 11.0;
-    }
     ui.painter().text(
-        egui::pos2(x, rect.center().y),
+        egui::pos2(rect.left() + INDENT, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
         FontId::proportional(FS_TINY),
-        ink,
+        if hovered {
+            c_text_muted()
+        } else {
+            c_text_faint()
+        },
     );
     response
 }

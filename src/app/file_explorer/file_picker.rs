@@ -1109,17 +1109,6 @@ impl OxiApp {
             })
             .collect();
         ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        let digits = [
-            egui::Key::Num1,
-            egui::Key::Num2,
-            egui::Key::Num3,
-            egui::Key::Num4,
-            egui::Key::Num5,
-            egui::Key::Num6,
-            egui::Key::Num7,
-            egui::Key::Num8,
-            egui::Key::Num9,
-        ];
         ranked
             .into_iter()
             .map(|(_, slot, wi, label)| PickerEntry {
@@ -1127,7 +1116,7 @@ impl OxiApp {
                 primary: label,
                 secondary: self.conv.workspaces[wi].root_path.clone(),
                 secondary_matches: Vec::new(),
-                trailing: digits
+                trailing: super::editor_tabs::DIGIT_KEYS
                     .get(slot)
                     .map(|&key| shortcut_label(egui::Modifiers::CTRL, key))
                     .unwrap_or_default(),

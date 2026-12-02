@@ -73,8 +73,8 @@ fn request_prompt_jump(ctx: &egui::Context, scroll_id: egui::Id, jump: PromptJum
 }
 
 impl OxiApp {
-    /// ⌥⌘↑ / ⌥⌘↓ (Ctrl+Alt+Up / Down elsewhere): scroll the active transcript to the previous
-    /// or next user prompt.
+    /// ⌥⇧⌘↑ / ⌥⇧⌘↓ (Ctrl+Shift+Alt+Up / Down elsewhere): scroll the active transcript to the
+    /// previous or next user prompt.
     pub(crate) fn request_user_prompt_step(&mut self, ctx: &egui::Context, back: bool) {
         request_prompt_jump(
             ctx,
@@ -1370,16 +1370,18 @@ fn prompt_clearance(find_open: bool) -> f32 {
     }
 }
 
-/// The modifiers of the prompt-step keys: ⌥⌘ on macOS, Ctrl+Alt elsewhere.
+/// The modifiers of the prompt-step keys: ⌥⇧⌘ on macOS, Ctrl+Shift+Alt elsewhere.
 pub(crate) fn prompt_step_modifiers() -> egui::Modifiers {
     if cfg!(target_os = "macos") {
         egui::Modifiers::MAC_CMD
             .plus(egui::Modifiers::COMMAND)
             .plus(egui::Modifiers::ALT)
+            .plus(egui::Modifiers::SHIFT)
     } else {
         egui::Modifiers::CTRL
             .plus(egui::Modifiers::COMMAND)
             .plus(egui::Modifiers::ALT)
+            .plus(egui::Modifiers::SHIFT)
     }
 }
 

@@ -44,6 +44,12 @@ impl OxiApp {
             ui.set_min_height(full_h);
             ui.spacing_mut().item_spacing.x = 0.0;
 
+            // The chat list holds its order only while it is under the pointer.
+            if !self.conv.sidebar.open
+                || !matches!(self.conv.sidebar.mode, super::state::SidebarMode::Chats)
+            {
+                self.conv.sidebar.held_order = None;
+            }
             if self.conv.sidebar.open {
                 let w = self.conv.sidebar.width.clamp(SIDEBAR_W_MIN, SIDEBAR_W_MAX);
                 // Like the chat/git split below, the sidebar owns an exact column. A long session
@@ -485,8 +491,7 @@ impl OxiApp {
                 .data_mut(|d| d.remove::<(super::state::SessionKey, String)>(rename_id));
             let trimmed = new_title.trim().to_owned();
             if !trimmed.is_empty() && trimmed != self.active_session().title {
-                let si = self.active_workspace().active;
-                self.rename_session(si, trimmed);
+                self.rename_session(active_key, trimmed);
                 crate::ui::chrome::show_toast(ui.ctx(), "Chat renamed");
             }
         } else if start_rename {
@@ -779,12 +784,11 @@ impl OxiApp {
     /// Projects in sidebar order, each followed by its linked work trees (the same ones the
     /// sidebar lists under it).
     fn workspace_switcher_rows(&self) -> Vec<SwitcherRow> {
-        let order = self.sidebar_order();
         let active = self.conv.active_workspace;
         let mut rows = Vec::new();
         for wi in self.sidebar_projects() {
             let color = self.sidebar_project_color(wi);
-            let worktrees = self.sidebar_worktrees(&order, wi);
+            let worktrees = self.sidebar_worktrees(wi);
             rows.push(SwitcherRow {
                 wi,
                 label: self.sidebar_project_label(wi),

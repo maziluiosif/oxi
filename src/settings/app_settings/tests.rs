@@ -768,3 +768,108 @@ fn disabled_providers_hide_configured_provider_without_losing_credentials() {
     assert!(s.is_provider_enabled(LlmProviderKind::OpenAi));
     assert!(s.provider_is_configured(LlmProviderKind::OpenAi, &oauth));
 }
+
+#[test]
+fn a_work_tree_saved_with_and_without_a_trailing_slash_is_one_workspace() {
+    let dir = std::env::temp_dir().join(format!("oxi-slash-{}", rand::random::<u64>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let plain = dir.to_string_lossy().into_owned();
+    let slashed = format!("{plain}/");
+    let entry = |root: &str, pinned: &str, added_at| WorkspaceEntry {
+        root_path: root.to_owned(),
+        folded: false,
+        pinned: vec![pinned.to_owned()],
+        archived: Vec::new(),
+        folded_groups: Vec::new(),
+        added_at,
+    };
+    let mut s = AppSettings {
+        workspaces: vec![
+            entry(&plain, "a.jsonl", Some(200)),
+            entry(&slashed, "b.jsonl", Some(100)),
+        ],
+        last_active_workspace_root_path: Some(slashed.clone()),
+        ..AppSettings::default()
+    };
+    let config = crate::model::SessionConfig::from_provider(s.active_config());
+    s.acp_workspace_preferences.insert(
+        slashed.clone(),
+        AcpWorkspacePreference {
+            config,
+            plan_mode: true,
+        },
+    );
+    s.normalize();
+    assert_eq!(s.workspaces.len(), 1);
+    assert_eq!(s.workspaces[0].root_path, plain);
+    assert_eq!(s.workspaces[0].pinned, ["a.jsonl", "b.jsonl"]);
+    assert_eq!(
+        s.workspaces[0].added_at,
+        Some(100),
+        "the earlier of the two"
+    );
+    assert_eq!(s.last_active_workspace_root_path.as_deref(), Some(&*plain));
+    assert!(s.acp_workspace_preferences[&plain].plan_mode);
+    assert!(!s.acp_workspace_preferences.contains_key(&slashed));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_project_saved_without_added_at_dates_from_its_folder() {
+    let dir = std::env::temp_dir().join(format!("oxi-added-{}", rand::random::<u64>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let meta = std::fs::metadata(&dir).unwrap();
+    let made = super::migration::unix_secs(meta.created().or_else(|_| meta.modified()).unwrap());
+    let mut s = AppSettings {
+        workspaces: vec![WorkspaceEntry {
+            root_path: dir.to_string_lossy().into_owned(),
+            folded: false,
+            pinned: Vec::new(),
+            archived: Vec::new(),
+            folded_groups: Vec::new(),
+            added_at: None,
+        }],
+        ..AppSettings::default()
+    };
+    s.normalize();
+    assert_eq!(s.workspaces[0].added_at, Some(made));
+    // Set once, it is kept as it is.
+    s.workspaces[0].added_at = Some(42);
+    s.normalize();
+    assert_eq!(s.workspaces[0].added_at, Some(42));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn sidebar_sort_round_trips_and_defaults_to_last_activity() {
+    assert_eq!(
+        AppSettings::default().sidebar_sort,
+        SidebarSort::LastActivity
+    );
+    let sort: SidebarSort = serde_json::from_value(serde_json::json!("date_created")).unwrap();
+    assert_eq!(sort, SidebarSort::DateCreated);
+    assert_eq!(
+        serde_json::to_value(SidebarSort::LastActivity).unwrap(),
+        "last_activity"
+    );
+}
+
+#[test]
+fn fold_keys_of_the_old_date_groups_are_dropped() {
+    let dir = std::env::temp_dir().join(format!("oxi-folds-{}", rand::random::<u64>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = AppSettings {
+        workspaces: vec![WorkspaceEntry {
+            root_path: dir.to_string_lossy().into_owned(),
+            folded: false,
+            pinned: Vec::new(),
+            archived: Vec::new(),
+            folded_groups: vec!["today".into(), CHECKOUT_FOLD.into(), "older".into()],
+            added_at: None,
+        }],
+        ..AppSettings::default()
+    };
+    s.normalize();
+    assert_eq!(s.workspaces[0].folded_groups, [CHECKOUT_FOLD]);
+    let _ = std::fs::remove_dir_all(dir);
+}

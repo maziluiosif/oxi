@@ -3,7 +3,6 @@
 //! project's color and name, so work running elsewhere stays one click away without repeating
 //! rows the sidebar already shows.
 
-use super::projects::sidebar_parents;
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,12 +31,12 @@ pub(crate) struct ActivityItem {
 
 impl OxiApp {
     /// Working or waiting chats whose rows are not drawn in place: their project or work tree
-    /// is folded, and they are not the chat open in the main view.
+    /// is folded (or an Orchestrator worker's, which has no row), and they are not the chat
+    /// open in the main view.
     pub(crate) fn sidebar_offscreen_activity(&self) -> Vec<ActivityItem> {
-        let parents = sidebar_parents(&self.conv.workspaces);
         let mut items = Vec::new();
         for (wi, workspace) in self.conv.workspaces.iter().enumerate() {
-            if self.sidebar_chats_expanded(wi, &parents) {
+            if self.sidebar_chats_expanded(wi) {
                 continue;
             }
             for (si, session) in workspace.sessions.iter().enumerate() {

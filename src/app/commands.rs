@@ -257,16 +257,20 @@ fn build_menus() -> Vec<MenuSpec> {
     };
     let jump = if MAC { ctrl } else { Modifiers::ALT };
     // Tab-style switching: the editors' and browsers' tab keys walk the sidebar's chats and
-    // folded projects (see `sidebar::stepping`).
+    // the rows that list none (see `sidebar::stepping`).
     let (step_chat, next_chat, previous_chat) = if MAC {
         (cmd().plus(Modifiers::ALT), Key::ArrowRight, Key::ArrowLeft)
     } else {
         (cmd(), Key::PageDown, Key::PageUp)
     };
+    let (show_more_less, show_more, show_less) = if MAC {
+        (cmd().plus(Modifiers::ALT), Key::ArrowDown, Key::ArrowUp)
+    } else {
+        (cmd_shift(), Key::PageDown, Key::PageUp)
+    };
     let move_line = if MAC { cmd().plus(ctrl) } else { cmd_shift() };
-    // ⌥⌘↑ / ⌥⌘↓ (Ctrl+Alt+Up / Down elsewhere) step through the chat's prompts. Off macOS the
-    // editor's Add Caret Above/Below share the keys; the chat takes them only while no document
-    // shows (see `handle_global_shortcuts`).
+    // ⌥⇧⌘↑ / ⌥⇧⌘↓ (Ctrl+Shift+Alt+Up / Down elsewhere) step through the chat's prompts without
+    // colliding with Show More/Less of Project (⌥⌘↓ / ↑ on macOS) or Add Caret Above/Below.
     let prompt_step = super::conversation::prompt_step_modifiers();
     let bracket = if MAC { ctrl } else { cmd() };
     // Ctrl+G is Find Next outside macOS; Go to Line is `:` in the picker there.
@@ -546,6 +550,8 @@ fn build_menus() -> Vec<MenuSpec> {
                 )),
                 c(keys("Next Chat in Sidebar", step_chat, next_chat)),
                 c(keys("Previous Chat in Sidebar", step_chat, previous_chat)),
+                c(keys("Show More of Project", show_more_less, show_more)),
+                c(keys("Show Less of Project", show_more_less, show_less)),
                 Separator,
                 c(keys("Stop Response", cmd(), Key::Period)),
                 Separator,

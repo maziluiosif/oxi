@@ -675,35 +675,33 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             for i in 0..400 {
                 let mut session =
                     OxiApp::blank_session(format!("Earlier chat number {i} about retries"));
-                session.messages_loaded = false;
+                // A blank chat with no file or messages gets no row.
+                session.messages = vec![message(MsgRole::User, "retries", vec![])];
                 app.conv.workspaces[wi].sessions.push(session);
             }
+            // The daily list stops at ten; History lists them all.
+            app.conv.sidebar.history = true;
         }
         rec.harness.run_steps(3);
+        assert!(
+            rec.harness
+                .query_all_by_label("Earlier chat number 399 about retries")
+                .count()
+                > 0,
+            "the long history is listed"
+        );
         rec.still("sidebar-400");
         rec.app().conv.sidebar.search = "csv".into();
         rec.harness.run_steps(3);
         rec.still("sidebar-search");
         rec.app().conv.sidebar.search.clear();
-        // Folded date group: the header keeps its count, the rows are hidden.
-        {
-            let app = rec.app();
-            let wi = app.conv.active_workspace;
-            app.conv.workspaces[wi].folded_groups = vec!["today".into()];
-        }
-        rec.harness.run_steps(3);
-        rec.still("sidebar-folded-group");
-        {
-            let app = rec.app();
-            let wi = app.conv.active_workspace;
-            app.conv.workspaces[wi].folded_groups.clear();
-        }
         rec.profile("400 chats idle", false);
         rec.profile("400 chats hover", true);
         {
             let app = rec.app();
             let wi = app.conv.active_workspace;
             app.conv.workspaces[wi].sessions.truncate(5);
+            app.conv.sidebar.history = false;
         }
         {
             let app = rec.app();
@@ -2104,6 +2102,36 @@ impl Recorder<'_> {
         selected
     }
 
+    /// Press at `from` and move to `target` in steps, still holding the button.
+    fn drag_to(&mut self, from: egui::Pos2, target: egui::Pos2) {
+        self.harness.event(Event::PointerMoved(from));
+        self.harness.step();
+        self.primary_button(from, true);
+        self.harness.step();
+        for i in 1..=8 {
+            let t = i as f32 / 8.0;
+            self.harness
+                .event(Event::PointerMoved(from + (target - from) * t));
+            self.harness.step();
+        }
+        self.harness.run_steps(2);
+    }
+
+    /// Release the drag of `drag_to`.
+    fn drop_at(&mut self, pos: egui::Pos2) {
+        self.primary_button(pos, false);
+        self.harness.run_steps(4);
+    }
+
+    fn primary_button(&mut self, pos: egui::Pos2, pressed: bool) {
+        self.harness.event(Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+    }
+
     /// Frames with no input, or with the pointer wandering over the window.
     fn profile(&mut self, label: &str, hover: bool) {
         self.measure(label, 200, |i, _| {
@@ -3431,6 +3459,7 @@ fn review_acp_ui(rec: &mut Recorder<'_>) {
             pinned: vec![],
             archived: Vec::new(),
             folded_groups: vec![],
+            added_at: None,
             worktree: None,
         });
         let second = app.conv.workspaces.len() - 1;
@@ -3522,6 +3551,7 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
             pinned: Vec::new(),
             archived: Vec::new(),
             folded_groups: Vec::new(),
+            added_at: None,
             worktree: None,
         });
         rec.app().conv.workspaces.len() - 1
@@ -3587,14 +3617,36 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
             "visible: {label}"
         );
     }
-    // No section titles: a pin and a hairline set the pinned projects apart.
+    // Pinned and Projects have titles, like "Needs you" and "Running".
     for label in ["Pinned", "Projects"] {
-        assert_eq!(
-            rec.harness.query_all_by_label(label).count(),
-            0,
-            "no section title: {label}"
+        assert!(
+            rec.harness.query_all_by_label(label).count() > 0,
+            "section title: {label}"
         );
     }
+    // The Projects options: how projects, work trees and chats sort.
+    rec.harness.get_by_label("Projects").hover();
+    rec.harness.run_steps(3);
+    rec.harness.get_by_label("Projects options").click();
+    rec.harness.run_steps(3);
+    for label in ["Date created", "Last activity"] {
+        assert!(
+            rec.harness.query_all_by_label(label).count() > 0,
+            "menu item: {label}"
+        );
+    }
+    rec.still("projects-options-menu");
+    rec.harness.get_by_label("Date created").click();
+    rec.harness.run_steps(3);
+    assert_eq!(
+        rec.app().conv.settings.sidebar_sort,
+        crate::settings::SidebarSort::DateCreated
+    );
+    assert_eq!(
+        rec.harness.query_all_by_label("Last activity").count(),
+        0,
+        "picking closes the menu"
+    );
 
     // The search field stands in for the toolbar: its button or the shortcut opens it,
     // Escape clears it and brings the toolbar back.
@@ -3674,54 +3726,49 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
     rec.harness.run_steps(3);
     rec.still("projects-hover");
 
-    // Drag "blog" above the demo project.
+    // Drag "blog" above the pinned api-server: it is pinned there.
     let from = rec.harness.get_by_label("Project blog").rect().center();
-    let to_label = format!(
-        "Project {}",
-        crate::theme::workspace_sidebar_label(&rec.project.to_string_lossy())
-    );
-    let to = rec.harness.get_by_label(&to_label).rect();
+    let to = rec.harness.get_by_label("Project api-server").rect();
     let target = egui::pos2(to.center().x, to.top() + 3.0);
-    rec.harness.event(egui::Event::PointerMoved(from));
-    rec.harness.step();
-    rec.harness.event(egui::Event::PointerButton {
-        pos: from,
-        button: egui::PointerButton::Primary,
-        pressed: true,
-        modifiers: Default::default(),
-    });
-    rec.harness.step();
-    for i in 1..=8 {
-        let t = i as f32 / 8.0;
-        rec.harness
-            .event(egui::Event::PointerMoved(from + (target - from) * t));
-        rec.harness.step();
-    }
-    rec.harness.run_steps(2);
+    rec.drag_to(from, target);
     rec.still("projects-dragging");
-    // With a project pinned, a drag adds no headers: the rows stay where they were.
-    assert_eq!(rec.harness.query_all_by_label("Pinned").count(), 0);
-    rec.harness.event(egui::Event::PointerButton {
-        pos: target,
-        button: egui::PointerButton::Primary,
-        pressed: false,
-        modifiers: Default::default(),
-    });
-    rec.harness.run_steps(4);
+    // With a project pinned, a drag adds no hint: the rows stay where they were.
+    assert_eq!(
+        rec.harness
+            .query_all_by_label("Pinned · Drop here to pin")
+            .count(),
+        0
+    );
+    rec.drop_at(target);
     let app = rec.app();
     let order: Vec<String> = app
-        .sidebar_order()
+        .sidebar_projects()
         .into_iter()
-        .filter(|(_, parent)| parent.is_none())
-        .map(|(wi, _)| crate::theme::workspace_sidebar_label(&app.conv.workspaces[wi].root_path))
+        .map(|wi| crate::theme::workspace_sidebar_label(&app.conv.workspaces[wi].root_path))
         .collect();
     println!("PROJECT ORDER after drag: {order:?}");
     assert_eq!(
-        app.conv.settings.project_order.first(),
-        Some(&app.conv.workspaces[blog].root_path),
-        "blog dropped at the top of Projects"
+        app.conv.settings.pinned_projects,
+        [
+            app.conv.workspaces[blog].root_path.clone(),
+            app.conv.workspaces[api].root_path.clone()
+        ],
+        "blog pinned above api-server"
     );
     rec.still("projects-dropped");
+
+    // Dragged back into Projects, it is unpinned; the sort places it.
+    let from = rec.harness.get_by_label("Project blog").rect().center();
+    let target = rec.harness.get_by_label("Projects").rect().center();
+    rec.drag_to(from, target);
+    rec.still("projects-unpinning");
+    rec.drop_at(target);
+    let app = rec.app();
+    assert_eq!(
+        app.conv.settings.pinned_projects,
+        [app.conv.workspaces[api].root_path.clone()],
+        "blog unpinned"
+    );
 
     // Clicking a project opens it, which folds the one left behind.
     let first = 0;
@@ -3749,7 +3796,6 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
         !rec.app().conv.workspaces[blog].sidebar_folded,
         "new project unfolds"
     );
-    let _ = twin;
     rec.still("projects-switched");
 
     // The chevron folds a project without opening it.
@@ -3783,8 +3829,16 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
             app.conv.workspaces[blog].sessions.push(session);
         }
     }
-    rec.harness.set_size(egui::vec2(1100.0, 560.0));
+    // The project lists five of them, so a short window is what scrolls its row away.
+    rec.harness.set_size(egui::vec2(1100.0, 340.0));
     rec.harness.run_steps(3);
+    assert!(
+        rec.harness
+            .query_all_by_label("Show 21 more chats…")
+            .count()
+            > 0,
+        "the rest wait behind a link"
+    );
     assert_eq!(
         rec.harness
             .query_all_by_label("Scroll to project blog")
@@ -3793,7 +3847,7 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
         "no sticky row while the project row is on screen"
     );
     let over_sidebar =
-        rec.harness.get_by_label("Project blog").rect().center() + egui::vec2(0.0, 80.0);
+        rec.harness.get_by_label("Project blog").rect().center() - egui::vec2(0.0, 80.0);
     rec.harness.event(egui::Event::PointerMoved(over_sidebar));
     for _ in 0..6 {
         rec.harness.event(egui::Event::MouseWheel {
@@ -3816,6 +3870,8 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
     rec.harness.get_by_label("Scroll to project blog").click();
     rec.harness.run_steps(6);
     rec.still("projects-sticky-clicked");
+    rec.harness.set_size(egui::vec2(1100.0, 720.0));
+    rec.harness.run_steps(3);
 
     // Ctrl+1 opens the first project in the sidebar: the pinned api-server.
     rec.harness
@@ -3840,30 +3896,9 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
         .unwrap()
         .rect()
         .center();
-    rec.harness.event(egui::Event::PointerMoved(from));
-    rec.harness.step();
-    rec.harness.event(egui::Event::PointerButton {
-        pos: from,
-        button: egui::PointerButton::Primary,
-        pressed: true,
-        modifiers: Default::default(),
-    });
-    rec.harness.step();
-    for i in 1..=8 {
-        let t = i as f32 / 8.0;
-        rec.harness
-            .event(egui::Event::PointerMoved(from + (target - from) * t));
-        rec.harness.step();
-    }
-    rec.harness.run_steps(2);
+    rec.drag_to(from, target);
     rec.still("projects-drop-after-block");
-    rec.harness.event(egui::Event::PointerButton {
-        pos: target,
-        button: egui::PointerButton::Primary,
-        pressed: false,
-        modifiers: Default::default(),
-    });
-    rec.harness.run_steps(4);
+    rec.drop_at(target);
     let app = rec.app();
     let pins = &app.conv.settings.pinned_projects;
     println!("PINS after block drop: {pins:?}");
@@ -3976,6 +4011,8 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
         "New worktree for {}",
         crate::theme::workspace_short_label(&root)
     );
+    // Its hover actions show while the pointer is over the project row.
+    let project_row = format!("Project {}", crate::theme::workspace_short_label(&root));
     // Exercise the daily list and full history using the actual rendered sidebar.
     for (title, pinned, archived, today) in [
         ("Pinned sidebar example", true, false, false),
@@ -4014,6 +4051,8 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
         ws.sessions.push(session);
     }
     rec.harness.run_steps(4);
+    // The seeded chats fill the five rows: the oldest chat waits behind the "Show N more…"
+    // link, and archived ones show only in History.
     for title in ["Pinned sidebar example", "Today sidebar example"] {
         assert!(
             rec.harness.query_all_by_label(title).count() > 0,
@@ -4132,6 +4171,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
             pinned: Vec::new(),
             archived: Vec::new(),
             folded_groups: Vec::new(),
+            added_at: None,
             worktree: Some(crate::git::worktree::WorktreeInfo {
                 branch: branch.into(),
                 main_root: root.clone().into(),
@@ -4140,9 +4180,14 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
         });
     }
     rec.harness.run_steps(4);
-    rec.harness.get_by_label("Other worktrees · 2").click();
-    rec.harness.run_steps(3);
-    rec.still("other-worktrees-expanded");
+    // Work trees list whether or not they have chats yet.
+    assert!(
+        rec.harness
+            .query_all_by_label("Worktree oxi/fix-sidebar")
+            .count()
+            > 0
+    );
+    rec.still("worktrees-listed");
     {
         rec.harness.get_by_label("Hide sidebar").click();
         rec.harness.run_steps(3);
@@ -4177,12 +4222,6 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
                     .count(),
                 0
             );
-            assert_eq!(
-                rec.harness
-                    .query_all_by_label("Other worktrees · 2")
-                    .count(),
-                0
-            );
             assert_eq!(rec.harness.query_all_by_label("oxi/fix-sidebar").count(), 0);
             rec.still(&format!("worktrees-folded-{width}-{scale}"));
         }
@@ -4191,6 +4230,8 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     rec.app().conv.sidebar.width = 250.0;
     let before = rec.app().conv.workspaces.len();
     rec.harness.run_steps(3);
+    rec.harness.get_by_label(&project_row).hover();
+    rec.harness.run_steps(2);
     rec.harness.get_by_label(&worktree_action).click();
     rec.harness.run_steps(3);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -4320,16 +4361,20 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     running_session.messages.push(streaming);
     rec.app().conv.workspaces[1].sessions.push(running_session);
     rec.harness.run_steps(3);
-    assert!(rec.harness.query_all_by_label("oxi/fix-sidebar").count() > 0);
+    // A folded project's running chat moves to the Running section, its work tree row stays
+    // hidden.
+    assert_eq!(rec.harness.query_all_by_label("oxi/fix-sidebar").count(), 0);
     assert!(
         rec.harness
-            .query_all_by_label("Running in folded worktree")
+            .query_all_by_label_contains("Running in folded worktree")
             .count()
             > 0
     );
     rec.still("worktrees-active-folded");
     // A single click still creates directly while the project is folded.
     let before = rec.app().conv.workspaces.len();
+    rec.harness.get_by_label(&project_row).hover();
+    rec.harness.run_steps(2);
     rec.harness.get_by_label(&worktree_action).click();
     let deadline = Instant::now() + Duration::from_secs(10);
     while rec.app().conv.workspaces.len() == before && Instant::now() < deadline {
