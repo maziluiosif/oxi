@@ -404,7 +404,7 @@ pub struct Workspace {
     pub pinned: Vec<String>,
     /// Session files archived (see `WorkspaceEntry::archived`).
     pub archived: Vec<String>,
-    /// Persisted sidebar folds; `checkout` folds the main branch. Legacy date keys are ignored.
+    /// Persisted sidebar folds (see `WorkspaceEntry::folded_groups`).
     pub folded_groups: Vec<String>,
     /// Set when the folder is a linked git work tree (see `worktrees.rs`).
     pub worktree: Option<crate::git::worktree::WorktreeInfo>,

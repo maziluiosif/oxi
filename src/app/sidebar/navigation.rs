@@ -161,15 +161,22 @@ impl OxiApp {
         let projects: Vec<_> = self
             .sidebar_projects()
             .into_iter()
-            .map(|wi| self.conv.workspaces[wi].root_path.clone())
+            .map(|wi| {
+                let root = self.conv.workspaces[wi].root_path.clone();
+                (root, self.sidebar_project_label(wi))
+            })
             .collect();
-        let selected = self
-            .conv
-            .sidebar
-            .history_project
-            .as_deref()
-            .map(workspace_sidebar_label)
-            .unwrap_or_else(|| "All projects".into());
+        let selected = match &self.conv.sidebar.history_project {
+            Some(picked) => projects
+                .iter()
+                .find(|(root, _)| root == picked)
+                // Removed since it was picked.
+                .map_or_else(
+                    || workspace_sidebar_label(picked),
+                    |(_, label)| label.clone(),
+                ),
+            None => "All projects".into(),
+        };
         let menu_w = ui.available_width().max(80.0);
         let picked = crate::ui::select_menu::SelectMenu::new("sidebar_history_project", &selected)
             .framed(menu_w)
@@ -179,11 +186,11 @@ impl OxiApp {
                     "All projects",
                     self.conv.sidebar.history_project.is_none(),
                 ));
-                for root in &projects {
+                for (root, label) in &projects {
                     let is_sel =
                         self.conv.sidebar.history_project.as_deref() == Some(root.as_str());
                     opts.push(crate::ui::select_menu::SelectOption::new(
-                        workspace_sidebar_label(root),
+                        label.as_str(),
                         is_sel,
                     ));
                 }
@@ -193,7 +200,7 @@ impl OxiApp {
             self.conv.sidebar.history_project = if idx == 0 {
                 None
             } else {
-                projects.get(idx - 1).cloned()
+                projects.get(idx - 1).map(|(root, _)| root.clone())
             };
         }
         ui.add_space(6.0);

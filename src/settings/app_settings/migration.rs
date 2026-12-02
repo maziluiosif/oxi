@@ -308,6 +308,8 @@ impl AppSettings {
                 continue;
             }
             entry.root_path = crate::session_store::normalize_root(&entry.root_path);
+            // Chats used to fold by date too ("today", "older", …).
+            entry.folded_groups.retain(|key| key == CHECKOUT_FOLD);
             match workspaces
                 .iter_mut()
                 .find(|w| w.root_path == entry.root_path)

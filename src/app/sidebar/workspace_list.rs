@@ -764,7 +764,7 @@ impl OxiApp {
                             ) {
                                 Some(true) => {
                                     let draft = self.conv.sidebar.rename_draft.clone();
-                                    self.rename_session(si, draft);
+                                    self.rename_session(self.session_key(wi, si), draft);
                                     self.conv.sidebar.renaming_session = None;
                                     sidebar_changed = true;
                                 }

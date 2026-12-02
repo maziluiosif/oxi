@@ -54,11 +54,11 @@ fn added_time(added_at: Option<i64>) -> Option<SystemTime> {
 }
 
 /// When a chat was made: the time its file is named after (`session-<nanos>.jsonl`, named on
-/// its first save), its last change for a file named otherwise (an imported one), and now
+/// its first save), its last change for a file named otherwise (an imported one), and `now`
 /// for one not saved yet.
-pub(super) fn chat_created(session: &crate::model::Session) -> SystemTime {
+pub(super) fn chat_created(session: &crate::model::Session, now: SystemTime) -> SystemTime {
     let Some(file) = &session.session_file else {
-        return SystemTime::now();
+        return now;
     };
     std::path::Path::new(file)
         .file_stem()
@@ -106,13 +106,14 @@ impl OxiApp {
         let mut projects: Vec<usize> = (0..workspaces.len())
             .filter(|&wi| parents[wi].is_none() && !self.is_scratch_workspace(wi))
             .collect();
+        let now = SystemTime::now();
         // Every sort is stable: ties keep the order projects were added in.
         projects.sort_by_cached_key(|&wi| {
             Reverse(match self.conv.settings.sidebar_sort {
                 SidebarSort::DateCreated => added_time(workspaces[wi].added_at),
                 SidebarSort::LastActivity => (0..parents.len())
                     .filter(|&w| w == wi || parents[w] == Some(wi))
-                    .filter_map(|w| self.sidebar_row_activity(w))
+                    .filter_map(|w| self.sidebar_row_activity(w, now))
                     .max(),
             })
         });
@@ -161,10 +162,11 @@ impl OxiApp {
             .map(|si| (si, SidebarGroup::of(ws, si)))
             .collect();
         let sort = self.conv.settings.sidebar_sort;
+        let now = SystemTime::now();
         order.sort_by_cached_key(|&(si, group)| {
             let session = &ws.sessions[si];
             let time = match sort {
-                SidebarSort::DateCreated => chat_created(session),
+                SidebarSort::DateCreated => chat_created(session, now),
                 SidebarSort::LastActivity => session.modified,
             };
             (group, Reverse(time))
@@ -220,7 +222,8 @@ impl OxiApp {
     /// When row `wi` (a project's own checkout or a work tree) was last active: its newest
     /// saved chat that isn't archived, now while a chat in it runs or needs you, and never
     /// earlier than when it was added.
-    pub(super) fn sidebar_row_activity(&self, wi: usize) -> Option<SystemTime> {
+    /// `now` is read once per sort, so rows that are live tie and keep their order.
+    fn sidebar_row_activity(&self, wi: usize, now: SystemTime) -> Option<SystemTime> {
         let workspace = &self.conv.workspaces[wi];
         let mut newest = added_time(workspace.added_at);
         for (si, session) in workspace.sessions.iter().enumerate() {
@@ -229,7 +232,7 @@ impl OxiApp {
                     .run_state(self.session_key(wi, si))
                     .is_some_and(|run| run.completion_unseen || run.pending_approval.is_some());
             if live {
-                return Some(SystemTime::now());
+                return Some(now);
             }
             // The blank stand-in every checkout opens with says nothing about use.
             let Some(file) = &session.session_file else {
@@ -270,11 +273,12 @@ impl OxiApp {
     /// sidebar, ⌥⌘← / → and opening a project all use this, so they agree.
     pub(super) fn sidebar_worktrees(&self, wi: usize) -> Vec<usize> {
         let workspaces = &self.conv.workspaces;
+        let now = SystemTime::now();
         let mut children: Vec<usize> = self.sidebar_worktree_rows(wi).collect();
         children.sort_by_cached_key(|&child| {
             Reverse(match self.conv.settings.sidebar_sort {
                 SidebarSort::DateCreated => added_time(workspaces[child].added_at),
-                SidebarSort::LastActivity => self.sidebar_row_activity(child),
+                SidebarSort::LastActivity => self.sidebar_row_activity(child, now),
             })
         });
         if let Some(held) = self
@@ -1039,24 +1043,22 @@ mod tests {
 
     #[test]
     fn a_chat_dates_from_its_file_name() {
+        let now = SystemTime::now();
         let mut session = crate::app::OxiApp::blank_session("Saved");
         session.modified = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(99);
         session.session_file = Some("/chats/session-5000000000.jsonl".into());
         assert_eq!(
-            chat_created(&session),
+            chat_created(&session, now),
             SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5)
         );
         session.session_file = Some("/chats/imported.jsonl".into());
         assert_eq!(
-            chat_created(&session),
+            chat_created(&session, now),
             session.modified,
             "named otherwise: its last change"
         );
         session.session_file = None;
-        assert!(
-            chat_created(&session) > session.modified,
-            "not saved yet: now"
-        );
+        assert_eq!(chat_created(&session, now), now, "not saved yet: now");
     }
 
     #[test]

@@ -16,6 +16,7 @@
 
 use super::*;
 use crate::app::state::SessionKey;
+use crate::settings::CHECKOUT_FOLD;
 
 /// How many chats a checkout, and how many work trees a project, list in the daily list
 /// before a "Show N more…" link.
@@ -68,7 +69,10 @@ impl OxiApp {
     pub(super) fn sidebar_row_own_folded(&self, wi: usize, checkout_row: bool) -> bool {
         let workspace = &self.conv.workspaces[wi];
         if checkout_row {
-            workspace.folded_groups.iter().any(|key| key == "checkout")
+            workspace
+                .folded_groups
+                .iter()
+                .any(|key| key == CHECKOUT_FOLD)
         } else {
             workspace.sidebar_folded
         }
@@ -308,9 +312,9 @@ impl OxiApp {
     pub(super) fn set_sidebar_row_folded(&mut self, wi: usize, checkout_row: bool, fold: bool) {
         if checkout_row {
             let folds = &mut self.conv.workspaces[wi].folded_groups;
-            folds.retain(|key| key != "checkout");
+            folds.retain(|key| key != CHECKOUT_FOLD);
             if fold {
-                folds.push("checkout".into());
+                folds.push(CHECKOUT_FOLD.into());
             }
         } else {
             self.conv.workspaces[wi].sidebar_folded = fold;
@@ -1284,5 +1288,56 @@ mod tests {
         assert!(!inbox(&app, 3, 0), "the worker's own shows with its lead");
         crate::theme::apply_theme(&ctx, "dark");
         assert_walk_matches_drawing(&mut app, &ctx, "a waiting chat in a hidden work tree");
+    }
+
+    #[test]
+    fn a_rename_lands_on_its_own_chat_after_switching_projects() {
+        let dir = std::env::temp_dir().join(format!("oxi-step-rename-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = app();
+        for (wi, name) in [(0, "a"), (2, "c")] {
+            app.conv.workspaces[wi].sessions = (1..=2)
+                .map(|n| {
+                    let title = format!("{}{n}", name.to_uppercase());
+                    let mut session = chat(&title, name, 10 * n);
+                    let file = dir.join(format!("{name}{n}.jsonl"));
+                    session.session_file = Some(file.to_string_lossy().into_owned());
+                    session
+                })
+                .collect();
+        }
+        app.conv.sidebar.renaming_session = Some((0, 1));
+        app.conv.sidebar.rename_draft = "Renamed".into();
+        let mut harness = sidebar_harness(app);
+        harness.state_mut().switch_to_project(2);
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(2);
+        let title = |wi: usize| &harness.state().conv.workspaces[wi].sessions[1].title;
+        assert_eq!(harness.state().conv.active_workspace, 2);
+        assert_eq!(title(0), "Renamed");
+        assert_eq!(title(2), "C2");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn live_projects_keep_the_order_they_were_added_in() {
+        let mut app = app();
+        app.conv.settings.sidebar_sort = crate::settings::SidebarSort::LastActivity;
+        for wi in 0..3 {
+            app.run_state_mut(key(wi, 0)).completion_unseen = true;
+        }
+        assert_eq!(app.sidebar_projects(), [0, 1, 2]);
+    }
+
+    #[test]
+    fn historys_project_menu_names_projects_as_the_sidebar_does() {
+        let mut app = app();
+        app.conv.sidebar.history = true;
+        app.conv.sidebar.history_project = Some("/tmp/oxi-step-c".into());
+        let harness = sidebar_harness(app);
+        let named = |name: &str| harness.query_all_by_label(name).count();
+        assert_eq!(named("tmp/oxi-step-c"), 0);
+        assert!(named("oxi-step-c") > 0);
     }
 }

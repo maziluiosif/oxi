@@ -420,8 +420,7 @@ impl OxiApp {
                 .data_mut(|d| d.remove::<(super::state::SessionKey, String)>(rename_id));
             let trimmed = new_title.trim().to_owned();
             if !trimmed.is_empty() && trimmed != self.active_session().title {
-                let si = self.active_workspace().active;
-                self.rename_session(si, trimmed);
+                self.rename_session(active_key, trimmed);
                 crate::ui::chrome::show_toast(ui.ctx(), "Chat renamed");
             }
         } else if start_rename {

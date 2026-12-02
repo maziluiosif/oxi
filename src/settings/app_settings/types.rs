@@ -187,6 +187,9 @@ impl Default for DictationSettings {
     }
 }
 
+/// The `folded_groups` key of a project's main checkout row.
+pub const CHECKOUT_FOLD: &str = "checkout";
+
 /// One persisted sidebar workspace and its folded state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceEntry {
@@ -199,7 +202,7 @@ pub struct WorkspaceEntry {
     /// Session files archived: listed only in History and search.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub archived: Vec<String>,
-    /// Persisted sidebar folds; `checkout` folds the main branch. Legacy date keys are ignored.
+    /// Sidebar folds: [`CHECKOUT_FOLD`] when the main checkout beside work trees is folded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folded_groups: Vec<String>,
     /// When the project or work tree was added to oxi, in Unix seconds: the sidebar's "Date

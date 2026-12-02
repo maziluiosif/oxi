@@ -832,3 +832,23 @@ fn sidebar_sort_round_trips_and_defaults_to_last_activity() {
         "last_activity"
     );
 }
+
+#[test]
+fn fold_keys_of_the_old_date_groups_are_dropped() {
+    let dir = std::env::temp_dir().join(format!("oxi-folds-{}", rand::random::<u64>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = AppSettings {
+        workspaces: vec![WorkspaceEntry {
+            root_path: dir.to_string_lossy().into_owned(),
+            folded: false,
+            pinned: Vec::new(),
+            archived: Vec::new(),
+            folded_groups: vec!["today".into(), CHECKOUT_FOLD.into(), "older".into()],
+            added_at: None,
+        }],
+        ..AppSettings::default()
+    };
+    s.normalize();
+    assert_eq!(s.workspaces[0].folded_groups, [CHECKOUT_FOLD]);
+    let _ = std::fs::remove_dir_all(dir);
+}
