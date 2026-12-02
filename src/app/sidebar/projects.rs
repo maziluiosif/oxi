@@ -269,7 +269,7 @@ impl OxiApp {
     }
 
     /// The work trees under project `wi`, sorted by `settings.sidebar_sort` (or as held under
-    /// the pointer); the daily list shows the first ten (`sidebar_row_worktrees`). The
+    /// the pointer); the daily list shows the first five (`sidebar_row_worktrees`). The
     /// sidebar, ⌥⌘← / → and opening a project all use this, so they agree.
     pub(super) fn sidebar_worktrees(&self, wi: usize) -> Vec<usize> {
         let workspaces = &self.conv.workspaces;

@@ -3802,12 +3802,12 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
             app.conv.workspaces[blog].sessions.push(session);
         }
     }
-    // The project lists ten of them, so a short window is what scrolls its row away.
-    rec.harness.set_size(egui::vec2(1100.0, 400.0));
+    // The project lists five of them, so a short window is what scrolls its row away.
+    rec.harness.set_size(egui::vec2(1100.0, 340.0));
     rec.harness.run_steps(3);
     assert!(
         rec.harness
-            .query_all_by_label("Show 16 more chats…")
+            .query_all_by_label("Show 21 more chats…")
             .count()
             > 0,
         "the rest wait behind a link"
@@ -3843,6 +3843,8 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
     rec.harness.get_by_label("Scroll to project blog").click();
     rec.harness.run_steps(6);
     rec.still("projects-sticky-clicked");
+    rec.harness.set_size(egui::vec2(1100.0, 720.0));
+    rec.harness.run_steps(3);
 
     // Ctrl+1 opens the first project in the sidebar: the pinned api-server.
     rec.harness
@@ -4022,24 +4024,21 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
         ws.sessions.push(session);
     }
     rec.harness.run_steps(4);
-    // Fewer than ten chats: all listed, whatever their age; archived ones only in History.
-    for title in [
-        "Pinned sidebar example",
-        "Today sidebar example",
-        "Hidden history example",
-    ] {
+    // The seeded chats fill the five rows: the oldest chat waits behind the "Show N more…"
+    // link, and archived ones show only in History.
+    for title in ["Pinned sidebar example", "Today sidebar example"] {
         assert!(
             rec.harness.query_all_by_label(title).count() > 0,
             "visible: {title}"
         );
     }
-    assert_eq!(
-        rec.harness
-            .query_all_by_label("Archived history example")
-            .count(),
-        0,
-        "hidden: archived"
-    );
+    for title in ["Hidden history example", "Archived history example"] {
+        assert_eq!(
+            rec.harness.query_all_by_label(title).count(),
+            0,
+            "hidden: {title}"
+        );
+    }
     rec.still("sidebar-daily");
     rec.harness.get_by_label("History").click();
     rec.harness.run_steps(3);

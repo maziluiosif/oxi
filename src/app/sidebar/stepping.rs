@@ -1,8 +1,8 @@
 //! Which rows the sidebar lists, and tab-style switching through them.
 //!
-//! The daily list shows every project, the first ten work trees of each and the first ten
+//! The daily list shows every project, the first five work trees of each and the first five
 //! chats of each checkout, in `settings.sidebar_sort` order. Rows that need you (pinned,
-//! open, running, waiting) are listed past the ten, in their place; the rest wait behind a
+//! open, running, waiting) are listed past the five, in their place; the rest wait behind a
 //! "Show N more…" link that opens the project in History. Search and History list all.
 //!
 //! ⌥⌘→ / ⌥⌘← (Ctrl+PgDn / PgUp elsewhere) open the next or previous row the sidebar shows, top
@@ -20,7 +20,7 @@ use crate::settings::CHECKOUT_FOLD;
 
 /// How many chats a checkout, and how many work trees a project, list in the daily list
 /// before a "Show N more…" link.
-pub(super) const ROW_LIMIT: usize = 10;
+pub(super) const ROW_LIMIT: usize = 5;
 
 /// What a list in the sidebar shows: a checkout's chats, or a project's work trees.
 #[derive(PartialEq, Eq, Debug)]
@@ -137,7 +137,7 @@ impl OxiApp {
         }
     }
 
-    /// The chats row `wi` lists, in order: in the daily list the first ten, plus any past
+    /// The chats row `wi` lists, in order: in the daily list the first five, plus any past
     /// them that are pinned, open, running or need you; in search and History all that match.
     pub(super) fn sidebar_row_chats(
         &mut self,
@@ -163,7 +163,7 @@ impl OxiApp {
     }
 
     /// The work trees a project lists of its `worktrees` (sorted): in the daily list the first
-    /// ten, plus any past them that are open or hold a chat that runs or needs you; with the
+    /// five, plus any past them that are open or hold a chat that runs or needs you; with the
     /// project `folded`, only those with the open chat. Search and History list all.
     pub(super) fn sidebar_row_worktrees(
         &self,
@@ -719,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    fn a_checkout_lists_ten_chats_and_keeps_the_ones_that_need_you() {
+    fn a_checkout_lists_five_chats_and_keeps_the_ones_that_need_you() {
         let mut app = app();
         let ctx = egui::Context::default();
         // `/c`: 25 chats, newest first by index; the oldest is pinned, one finished unseen.
@@ -734,15 +734,15 @@ mod tests {
         assert_eq!(
             row.rows,
             std::iter::once(24)
-                .chain(0..8)
+                .chain(0..3)
                 .chain([20])
                 .collect::<Vec<_>>(),
-            "the pinned chat leads; the unseen one keeps its place past the ten"
+            "the pinned chat leads; the unseen one keeps its place past the five"
         );
-        assert_eq!(row.more, 15);
-        assert_eq!(more_link_label(row.more, "chat"), "Show 15 more chats…");
+        assert_eq!(row.more, 20);
+        assert_eq!(more_link_label(row.more, "chat"), "Show 20 more chats…");
         crate::theme::apply_theme(&ctx, "dark");
-        assert_walk_matches_drawing(&mut app, &ctx, "a checkout past its ten chats");
+        assert_walk_matches_drawing(&mut app, &ctx, "a checkout past its five chats");
 
         app.conv.sidebar.search = "chat".into();
         let row = app.sidebar_row_chats(2, false, "chat", &ctx);
@@ -760,7 +760,7 @@ mod tests {
     }
 
     #[test]
-    fn a_project_lists_ten_work_trees_and_keeps_the_open_and_busy_ones() {
+    fn a_project_lists_five_work_trees_and_keeps_the_open_and_busy_ones() {
         let mut app = app();
         let ctx = egui::Context::default();
         // `/a` gets twelve work trees, each made after the one before.
@@ -785,19 +785,19 @@ mod tests {
         let listed = app.sidebar_row_worktrees(&worktrees, false, "", &ctx);
         assert_eq!(
             listed.rows,
-            (3..12).rev().chain([0]).map(tree).collect::<Vec<_>>(),
-            "nine, then the busy one in its place"
+            (8..12).rev().chain([0]).map(tree).collect::<Vec<_>>(),
+            "four, then the busy one in its place"
         );
-        assert_eq!(listed.more, 2);
+        assert_eq!(listed.more, 7);
         assert_eq!(more_link_label(1, "worktree"), "Show 1 more worktree…");
         crate::theme::apply_theme(&ctx, "dark");
-        assert_walk_matches_drawing(&mut app, &ctx, "a project past its ten work trees");
+        assert_walk_matches_drawing(&mut app, &ctx, "a project past its five work trees");
 
         // The open checkout is listed too.
         app.select_session_in_workspace(tree(1), 0);
         let listed = app.sidebar_row_worktrees(&worktrees, false, "", &ctx);
         assert!(listed.rows.contains(&tree(1)));
-        assert_eq!((listed.rows.len(), listed.more), (10, 2));
+        assert_eq!((listed.rows.len(), listed.more), (5, 7));
         // Search lists them all.
         assert_eq!(
             app.sidebar_row_worktrees(&worktrees, false, "x", &ctx)
@@ -1180,7 +1180,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_chat_past_the_ten_stays_listed() {
+    fn a_failed_chat_past_the_limit_stays_listed() {
         let mut app = app();
         let ctx = egui::Context::default();
         let sessions = (0..25u64)
