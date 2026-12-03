@@ -204,6 +204,57 @@ impl OxiApp {
         });
     }
 
+    /// Whether the turns before `key`'s last prompt are enough to summarize, so "Compact &
+    /// retry" can free room for that prompt.
+    pub(crate) fn can_compact_before_last_prompt(&self, key: SessionKey) -> bool {
+        let messages = &self.session_by_key(key).messages;
+        let Some(last_prompt) = user_turn_starts(messages).last().copied() else {
+            return false;
+        };
+        self.conv.compaction.is_none()
+            && compaction_split_len(&messages[..last_prompt], COMPACT_KEEP_RECENT_TURNS).is_some()
+    }
+
+    /// After "conversation too long": drop the failed turn, summarize the older ones, then send
+    /// the same prompt (with its attachments) again.
+    pub(crate) fn compact_and_retry(&mut self) {
+        let key = self.active_session_key();
+        if self.active_waiting_response()
+            || self.compaction_active_for(key)
+            || !self.can_compact_before_last_prompt(key)
+        {
+            return;
+        }
+        let Some(user_idx) = self.last_user_prompt_index() else {
+            return;
+        };
+        let user = self.active_session().messages[user_idx].clone();
+        let text = self
+            .run_state(key)
+            .and_then(|run| run.last_user_prompt.clone())
+            .unwrap_or(user.text);
+        let mut images = Vec::new();
+        let mut texts = Vec::new();
+        for attachment in user.attachments {
+            match attachment {
+                crate::model::UserAttachment::Image { mime, data } => images.push((mime, data)),
+                other => texts.push(other),
+            }
+        }
+        self.active_session_mut().messages.truncate(user_idx);
+        self.invalidate_wire_cache(key);
+        self.reset_acp_session(key);
+        self.run_state_mut(key).stream_error = None;
+        self.start_compaction(
+            key,
+            Some(QueuedSend {
+                text,
+                images,
+                texts,
+            }),
+        );
+    }
+
     /// Drain the in-flight compaction each frame. On success, replace the summarized prefix
     /// with a single summary message, persist, invalidate the wire cache, and auto-send any
     /// queued message.

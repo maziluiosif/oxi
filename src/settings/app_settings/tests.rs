@@ -749,6 +749,27 @@ fn normalize_migrates_oxi_tool_confirmation_from_file_edit_and_legacy_approval()
 }
 
 #[test]
+fn disabled_providers_hide_configured_provider_without_losing_credentials() {
+    let mut s = AppSettings::default();
+    s.provider_mut(LlmProviderKind::OpenAi).api_key = "sk-test".into();
+    let oauth = crate::oauth::OAuthStore::default();
+    assert!(s.is_provider_enabled(LlmProviderKind::OpenAi));
+    assert!(s.provider_is_configured(LlmProviderKind::OpenAi, &oauth));
+
+    s.set_provider_enabled(LlmProviderKind::OpenAi, false);
+    assert!(!s.is_provider_enabled(LlmProviderKind::OpenAi));
+    assert!(!s.provider_is_configured(LlmProviderKind::OpenAi, &oauth));
+    assert_eq!(s.provider(LlmProviderKind::OpenAi).api_key, "sk-test");
+
+    // Idempotent disable and re-enable.
+    s.set_provider_enabled(LlmProviderKind::OpenAi, false);
+    assert_eq!(s.disabled_providers.len(), 1);
+    s.set_provider_enabled(LlmProviderKind::OpenAi, true);
+    assert!(s.is_provider_enabled(LlmProviderKind::OpenAi));
+    assert!(s.provider_is_configured(LlmProviderKind::OpenAi, &oauth));
+}
+
+#[test]
 fn a_work_tree_saved_with_and_without_a_trailing_slash_is_one_workspace() {
     let dir = std::env::temp_dir().join(format!("oxi-slash-{}", rand::random::<u64>()));
     std::fs::create_dir_all(&dir).unwrap();

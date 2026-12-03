@@ -5,10 +5,9 @@ use eframe::egui::{self, Ui};
 use crate::settings::{DrawWhiteSpace, EDITOR_FONT_SIZE_MAX, EDITOR_FONT_SIZE_MIN, EditorSettings};
 use crate::theme::*;
 use crate::ui::chrome::{
-    SECTION_GAP, setting_row, setting_select, setting_switch, settings_section,
+    SECTION_GAP, setting_row, setting_segmented, setting_switch, settings_section,
     settings_section_title,
 };
-use crate::ui::select_menu::SelectOption;
 
 use super::super::OxiApp;
 
@@ -89,20 +88,19 @@ impl OxiApp {
                 None,
             );
             let current = prefs.draw_white_space;
-            if let Some(mode) = setting_select(
+            let ws_labels: Vec<&str> = DrawWhiteSpace::ALL.iter().map(|m| m.label()).collect();
+            let ws_idx = DrawWhiteSpace::ALL
+                .iter()
+                .position(|m| *m == current)
+                .unwrap_or(0);
+            if let Some(i) = setting_segmented(
                 ui,
                 "editor_draw_white_space",
                 "Draw white space",
                 None,
-                current.label(),
-                || {
-                    DrawWhiteSpace::ALL
-                        .iter()
-                        .map(|mode| SelectOption::new(mode.label(), *mode == current))
-                        .collect()
-                },
-            )
-            .and_then(|i| DrawWhiteSpace::ALL.get(i))
+                &ws_labels,
+                ws_idx,
+            ) && let Some(mode) = DrawWhiteSpace::ALL.get(i)
             {
                 prefs.draw_white_space = *mode;
             }

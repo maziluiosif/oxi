@@ -271,7 +271,7 @@ impl OxiApp {
     /// The work trees under project `wi`, sorted by `settings.sidebar_sort` (or as held under
     /// the pointer); the daily list shows the first five (`sidebar_row_worktrees`). The
     /// sidebar, ⌥⌘← / → and opening a project all use this, so they agree.
-    pub(super) fn sidebar_worktrees(&self, wi: usize) -> Vec<usize> {
+    pub(crate) fn sidebar_worktrees(&self, wi: usize) -> Vec<usize> {
         let workspaces = &self.conv.workspaces;
         let now = SystemTime::now();
         let mut children: Vec<usize> = self.sidebar_worktree_rows(wi).collect();
@@ -404,7 +404,7 @@ impl OxiApp {
     /// Project `wi`'s color. Projects claim their preferred hue in the order they were added;
     /// one already taken moves on to the next free hue, so up to eight open projects never
     /// share a color, and a project's color only changes if one added before it closes.
-    pub(super) fn sidebar_project_color(&self, wi: usize) -> egui::Color32 {
+    pub(crate) fn sidebar_project_color(&self, wi: usize) -> egui::Color32 {
         let colors = project_tag_colors();
         let mut taken = [false; 8];
         let mut mine = project_tag_slot(&self.conv.workspaces[wi].root_path);

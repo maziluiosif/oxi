@@ -111,8 +111,10 @@ pub fn strong_rich(text: impl Into<String>, size: f32, color: egui::Color32) -> 
 
 /// Models & providers (settings nav) — nf-md-cube_outline.
 pub const ICON_PROVIDERS: &str = "\u{f01a7}";
-/// Tools & safety (settings nav) — nf-md-shield_check_outline.
+/// Permissions & safety (settings nav) — nf-md-shield_check_outline.
 pub const ICON_AGENT: &str = "\u{f0cc8}";
+/// Tools & MCP (settings nav) — nf-fa-wrench.
+pub const ICON_TOOLS: &str = "\u{f0ad}";
 /// Appearance (settings nav) — nf-fa-adjust (half-filled circle, matches ◐).
 pub const ICON_APPEARANCE: &str = "\u{f042}";
 /// Prompts (settings nav) — nf-fa-pencil.
@@ -208,6 +210,27 @@ pub const ICON_TASKS: &str = "\u{f0756}";
 /// Checklist item states — nf-fa-circle_o / nf-fa-dot_circle_o.
 pub const ICON_CIRCLE: &str = "\u{f10c}";
 pub const ICON_DOT_CIRCLE: &str = "\u{f192}";
+/// Favorites (model picker) — nf-md-star / nf-md-star_outline.
+pub const ICON_STAR: &str = "\u{f04ce}";
+pub const ICON_STAR_OUTLINE: &str = "\u{f04d2}";
+/// Permission levels — nf-md-lock_outline, nf-md-lock_open_variant_outline, nf-md-pencil_outline,
+/// nf-md-asterisk, nf-md-shield_outline.
+pub const ICON_LOCK: &str = "\u{f0341}";
+pub const ICON_LOCK_OPEN: &str = "\u{f0fc7}";
+pub const ICON_PENCIL: &str = "\u{f0cb6}";
+pub const ICON_ASTERISK: &str = "\u{f06c4}";
+pub const ICON_SHIELD: &str = "\u{f0499}";
+/// Thinking / reasoning level — nf-md-brain.
+pub const ICON_BRAIN: &str = "\u{f09d1}";
+/// Fast mode — nf-md-lightning_bolt.
+pub const ICON_BOLT: &str = "\u{f140b}";
+/// Evidence mode (verified proof) — nf-md-check_decagram_outline.
+pub const ICON_VERIFIED: &str = "\u{f1740}";
+/// Keyboard shortcuts — nf-md-keyboard_outline.
+pub const ICON_KEYBOARD: &str = "\u{f097b}";
+/// Storage — nf-md-harddisk.
+pub const ICON_HARDDISK: &str = "\u{f02ca}";
+
 
 /// Small loading indicator (avoids default large `interact_size` spinners).
 pub fn small_spinner(ui: &mut egui::Ui) {
@@ -811,11 +834,14 @@ pub(crate) fn font_definitions(sel: &FontSelection) -> FontDefinitions {
     // Dedicated icon family — used only for tool pill glyphs.
     // Keeps Nerd Font PUA codepoints out of the proportional/monospace fallback chains
     // so they never accidentally substitute real text characters.
+    // Inter comes after it only as the replacement-glyph source: the Nerd Font has no `?` or
+    // `◻`, so egui drew a missing icon as nothing (and logged a warning on every font build).
+    // Inter has no PUA codepoints, so it never stands in for a real icon.
     fonts
         .families
         .entry(FontFamily::Name("icons".into()))
         .or_default()
-        .push("symbols_nerd_font_mono".to_string());
+        .extend(["symbols_nerd_font_mono", "inter"].map(String::from));
 
     fonts
 }

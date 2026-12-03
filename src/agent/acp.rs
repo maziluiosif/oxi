@@ -71,10 +71,13 @@ mod antigravity;
 mod backend;
 #[path = "acp/claude_native.rs"]
 mod claude_native;
+#[path = "acp/cli_manage.rs"]
+pub mod cli_manage;
 #[path = "acp/codex_native.rs"]
 mod codex_native;
 #[path = "acp/install.rs"]
 mod install;
+pub use install::{AdapterUsage, remove_dormant as remove_dormant_adapters, usage as adapter_usage};
 
 /// The `claude` binary bundled with oxi's managed install of the Claude adapter, if any.
 pub(crate) fn bundled_claude_cli() -> Option<std::path::PathBuf> {
@@ -236,6 +239,37 @@ impl Agents {
             .entry(session_key.to_owned())
             .or_default()
             .clone()
+    }
+
+    /// Stop idle subprocesses whose backend matches `kind` (called after a CLI update or
+    /// sign-in/sign-out so the next turn launches the fresh binary/credentials). Busy agents
+    /// keep running uninterrupted.
+    async fn stop_idle_for_provider(&self, kind: crate::settings::LlmProviderKind) {
+        let keys: Vec<String> = self
+            .conns
+            .lock()
+            .await
+            .iter()
+            .filter_map(|(key, conn)| {
+                if conn.busy() || conn.activity().background() {
+                    return None;
+                }
+                let matches_kind = matches!(
+                    (kind, conn),
+                    (
+                        crate::settings::LlmProviderKind::ClaudeCodeAcp,
+                        ManagedConn::Claude(_)
+                    ) | (
+                        crate::settings::LlmProviderKind::CodexAcp,
+                        ManagedConn::Codex(_)
+                    ) | (_, ManagedConn::Acp(_))
+                );
+                matches_kind.then(|| key.clone())
+            })
+            .collect();
+        for key in keys {
+            self.stop(&key).await;
+        }
     }
 
     /// Stop the session's agent. Its session stays resumable and its options stay shown.
@@ -470,6 +504,9 @@ enum AcpCommand {
     Stop {
         session_key: String,
     },
+    RecycleIdleForProvider {
+        kind: crate::settings::LlmProviderKind,
+    },
 }
 
 /// Show a turn the agent started on its own (see [`autonomous`]) the way a prompted one is
@@ -526,7 +563,7 @@ impl AcpManager {
                     tokio::spawn(async move {
                         let mut force = true;
                         loop {
-                            if install::update_installed(force).await {
+                            if install::update_installed(force, false).await {
                                 agents.refresh_outdated().await;
                             }
                             force = false;
@@ -674,6 +711,9 @@ impl AcpManager {
                         AcpCommand::Stop { session_key } => {
                             agents.stop(&session_key).await;
                         }
+                        AcpCommand::RecycleIdleForProvider { kind } => {
+                            agents.stop_idle_for_provider(kind).await;
+                        }
                     }
                 }
             });
@@ -774,6 +814,13 @@ impl AcpManager {
         let _ = self.tx.send(AcpCommand::Stop {
             session_key: session_key.to_string(),
         });
+    }
+
+    /// Stop idle subprocesses for `kind` so the next prompt uses an updated binary or new login.
+    pub fn recycle_idle_for_provider(&self, kind: crate::settings::LlmProviderKind) {
+        let _ = self
+            .tx
+            .send(AcpCommand::RecycleIdleForProvider { kind });
     }
 }
 
@@ -1394,7 +1441,10 @@ async fn spawn_conn(
                     ResumeOutcome::AuthRequired | ResumeOutcome::Failed => None,
                 }
             }
-            ResumeOutcome::Failed => None,
+            ResumeOutcome::Failed => {
+                note_resume_failed(session_key, resume_notice("The agent", ""));
+                None
+            }
         },
         None => None,
     };
@@ -1561,6 +1611,39 @@ async fn authenticate_antigravity(
     })?
     .map_err(|e| format!("Antigravity authentication failed: {e}"))?;
     Ok(())
+}
+
+/// Chats whose agent could not reopen its earlier session and started a fresh one (fed oxi's
+/// copy of the chat instead), with what to tell the user. Read by the app once per turn.
+static RESUME_NOTICES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Remember that `session_key`'s agent lost its own session; see [`take_resume_notice`].
+pub(crate) fn note_resume_failed(session_key: &str, message: String) {
+    let mut notices = RESUME_NOTICES.lock().unwrap_or_else(|e| e.into_inner());
+    notices.retain(|(key, _)| key != session_key);
+    notices.push((session_key.to_string(), message));
+}
+
+/// The notice for `session_key`, once.
+pub fn take_resume_notice(session_key: &str) -> Option<String> {
+    let mut notices = RESUME_NOTICES.lock().unwrap_or_else(|e| e.into_inner());
+    let at = notices.iter().position(|(key, _)| key == session_key)?;
+    Some(notices.remove(at).1)
+}
+
+/// The sentence shown when an agent's earlier session could not be reopened.
+pub(crate) fn resume_notice(agent: &str, error: &str) -> String {
+    if error.contains("in use by another") {
+        format!(
+            "This {agent} session is open in another {agent} client (CLI, app or IDE), so oxi \
+             started a fresh one and gave it this chat's history."
+        )
+    } else {
+        format!(
+            "{agent} couldn't reopen its earlier session, so it continues from oxi's copy of this \
+             chat. It may have lost details of earlier tool output."
+        )
+    }
 }
 
 /// Reattach to a previous agent session so it keeps its conversation context: `session/resume`

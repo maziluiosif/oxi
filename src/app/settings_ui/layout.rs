@@ -32,10 +32,11 @@ const SETTINGS_NAV: &[SettingsNavGroup] = &[
         ],
     },
     SettingsNavGroup {
-        caption: "AI",
+        caption: "AI & Agents",
         items: &[
-            (SettingsTab::Providers, ICON_PROVIDERS, "Models"),
-            (SettingsTab::Agent, ICON_AGENT, "Agent tools"),
+            (SettingsTab::Providers, ICON_PROVIDERS, "Providers"),
+            (SettingsTab::Agent, ICON_TOOLS, "Tools & MCP"),
+            (SettingsTab::Permissions, ICON_AGENT, "Permissions"),
             (SettingsTab::Prompts, ICON_PROMPTS, "Prompts"),
         ],
     },
@@ -47,8 +48,11 @@ const SETTINGS_NAV: &[SettingsNavGroup] = &[
         ],
     },
     SettingsNavGroup {
-        caption: "",
-        items: &[(SettingsTab::About, ICON_INFO, "About")],
+        caption: "System",
+        items: &[
+            (SettingsTab::Storage, ICON_HARDDISK, "Storage"),
+            (SettingsTab::About, ICON_INFO, "About"),
+        ],
     },
 ];
 
@@ -97,8 +101,6 @@ impl OxiApp {
                     || cur.notify_in_background != orig.notify_in_background
                     || cur.keep_awake_while_working != orig.keep_awake_while_working
                     || cur.steer_follow_ups != orig.steer_follow_ups
-                    || cur.auto_title_chats != orig.auto_title_chats
-                    || cur.auto_update != orig.auto_update
                     || cur.activity_log_enabled != orig.activity_log_enabled
             }
             SettingsTab::Editor => {
@@ -108,6 +110,7 @@ impl OxiApp {
             SettingsTab::Providers => {
                 cur.active_provider != orig.active_provider
                     || cur.providers != orig.providers
+                    || cur.disabled_providers != orig.disabled_providers
                     || cur.local_hf != orig.local_hf
                     || cur.router != orig.router
                     || cur.orchestrator != orig.orchestrator
@@ -121,20 +124,25 @@ impl OxiApp {
                 cur.tools_enabled != orig.tools_enabled
                     || cur.web_search_backend != orig.web_search_backend
                     || cur.searxng_url != orig.searxng_url
-                    || cur.require_write_edit_approval != orig.require_write_edit_approval
+                    || cur.mcp_servers != orig.mcp_servers
+                    || cur.computer_use != orig.computer_use
+            }
+            SettingsTab::Permissions => {
+                cur.require_write_edit_approval != orig.require_write_edit_approval
                     || cur.require_bash_approval != orig.require_bash_approval
                     || cur.bash_allowlist != orig.bash_allowlist
                     || cur.workspace_tool_allowlist != orig.workspace_tool_allowlist
                     || cur.oxi_tool_confirmation != orig.oxi_tool_confirmation
                     || cur.max_tool_rounds != orig.max_tool_rounds
                     || cur.bash_timeout_cap_secs != orig.bash_timeout_cap_secs
-                    || cur.mcp_servers != orig.mcp_servers
-                    || cur.computer_use != orig.computer_use
+                    || cur.acp_idle_minutes != orig.acp_idle_minutes
+                    || cur.acp_max_live_agents != orig.acp_max_live_agents
             }
             SettingsTab::Prompts => {
                 cur.system_prompt != orig.system_prompt
                     || cur.include_agents_md != orig.include_agents_md
                     || cur.include_oxi_rules != orig.include_oxi_rules
+                    || cur.auto_title_chats != orig.auto_title_chats
                     || cur.commit_msg_provider != orig.commit_msg_provider
                     || cur.commit_msg_model_id != orig.commit_msg_model_id
                     || cur.commit_msg_system_prompt != orig.commit_msg_system_prompt
@@ -147,7 +155,8 @@ impl OxiApp {
                     || cur.git_use_system_cli != orig.git_use_system_cli
                     || cur.git_executable != orig.git_executable
             }
-            SettingsTab::Server | SettingsTab::About => false,
+            SettingsTab::Server | SettingsTab::Storage => false,
+            SettingsTab::About => cur.auto_update != orig.auto_update,
         }
     }
 
@@ -220,6 +229,7 @@ impl OxiApp {
     pub(crate) fn close_settings_page(&mut self) {
         self.conv.settings_page.original = None;
         self.conv.settings_page.exit_prompt = None;
+        self.conv.settings_page.provider_detail_open = false;
         self.conv.settings_page.open = false;
         self.focus_active_view_next_frame();
     }
@@ -349,10 +359,19 @@ impl OxiApp {
                         } else {
                             full_h
                         };
-                        // One scroll position per tab: switching from a long page scrolled
-                        // down used to open the next one halfway down.
+                        // One scroll position per tab (and per provider detail view so drilling
+                        // into a provider always opens at the top while returning to the list
+                        // restores where you were).
+                        let provider_scroll_key = (self.conv.settings_page.tab
+                            == SettingsTab::Providers
+                            && self.conv.settings_page.provider_detail_open)
+                            .then_some(self.conv.settings_page.provider_tab);
                         ScrollArea::vertical()
-                            .id_salt(("settings_page_scroll", self.conv.settings_page.tab))
+                            .id_salt((
+                                "settings_page_scroll",
+                                self.conv.settings_page.tab,
+                                provider_scroll_key,
+                            ))
                             .max_height(scroll_h)
                             .auto_shrink([false, false])
                             .scroll_bar_visibility(
@@ -558,11 +577,46 @@ impl OxiApp {
         }
         ui.add_space(SPACE_SM);
 
-        let search = crate::ui::chrome::sidebar_text_field(
-            ui,
-            &mut self.conv.settings_page.search,
-            "Search settings\u{2026}",
-        );
+        let search = if self.conv.settings_page.search.is_empty() {
+            crate::ui::chrome::sidebar_text_field(
+                ui,
+                &mut self.conv.settings_page.search,
+                "Search settings\u{2026}",
+            )
+        } else {
+            let mut clear_clicked = false;
+            let resp = ui
+                .horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let field_w = (ui.available_width() - CONTROL_HEIGHT - 2.0).max(60.0);
+                    let resp = ui
+                        .allocate_ui_with_layout(
+                            egui::vec2(field_w, CONTROL_HEIGHT),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.set_width(field_w);
+                                crate::ui::chrome::sidebar_text_field(
+                                    ui,
+                                    &mut self.conv.settings_page.search,
+                                    "Search settings\u{2026}",
+                                )
+                            },
+                        )
+                        .inner;
+                    if crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, CONTROL_HEIGHT, false)
+                        .on_hover_text("Clear search")
+                        .clicked()
+                    {
+                        clear_clicked = true;
+                    }
+                    resp
+                })
+                .inner;
+            if clear_clicked {
+                self.conv.settings_page.search.clear();
+            }
+            resp
+        };
         if std::mem::take(&mut self.conv.settings_page.focus_search) {
             search.request_focus();
         }
@@ -623,6 +677,9 @@ impl OxiApp {
                 let dirty = self.settings_tab_dirty(*tab);
                 let response = settings_nav_row(ui, icon, label, selected, dirty);
                 if response.clicked() {
+                    if *tab == SettingsTab::Providers {
+                        self.conv.settings_page.provider_detail_open = false;
+                    }
                     self.conv.settings_page.tab = *tab;
                 }
                 ui.add_space(1.0);
@@ -657,6 +714,7 @@ impl OxiApp {
                 });
                 self.conv.settings_page.tab = SettingsTab::Providers;
                 self.conv.settings_page.provider_tab = kind;
+                self.conv.settings_page.provider_detail_open = true;
                 if let Some(card) = card {
                     crate::ui::chrome::request_settings_reveal(ctx, card);
                 }
@@ -669,12 +727,14 @@ impl OxiApp {
         match self.conv.settings_page.tab {
             SettingsTab::Providers => self.render_settings_providers_panel(ui),
             SettingsTab::Agent => self.render_settings_agent_panel(ui),
+            SettingsTab::Permissions => self.render_settings_permissions_panel(ui),
             SettingsTab::GitHub => self.render_settings_github_panel(ui),
             SettingsTab::Prompts => self.render_settings_prompts_panel(ui),
             SettingsTab::Voice => self.render_settings_voice_panel(ui),
             SettingsTab::Editor => self.render_settings_editor_panel(ui),
             SettingsTab::Appearance => self.render_settings_appearance_panel(ui),
             SettingsTab::Server => self.render_settings_server_panel(ui),
+            SettingsTab::Storage => self.render_settings_storage_panel(ui),
             SettingsTab::About => self.render_settings_about_panel(ui),
         }
     }
@@ -688,12 +748,24 @@ pub(super) fn active_pill(ui: &mut Ui, text: &str) {
     status_pill(ui, text, c_accent(), tint(32), tint(90));
 }
 
+pub(super) fn success_pill(ui: &mut Ui, text: &str) {
+    let c = c_success();
+    let tint = |alpha| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha);
+    status_pill(ui, text, c, tint(28), tint(86));
+}
+
+pub(super) fn warning_pill(ui: &mut Ui, text: &str) {
+    let c = c_warning_fg();
+    let tint = |alpha| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha);
+    status_pill(ui, text, c, tint(28), tint(86));
+}
+
 pub(super) fn inactive_pill(ui: &mut Ui, text: &str) {
     status_pill(
         ui,
         text,
         c_text_muted(),
-        c_bg_elevated_2(),
+        c_bg_main(),
         c_border_subtle(),
     );
 }

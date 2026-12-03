@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 fn document(path: PathBuf) -> EditorDocument {
     EditorDocument {
+        pinned: false,
         markdown_preview_open: false,
         path,
         is_scratchpad: false,

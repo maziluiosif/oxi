@@ -86,6 +86,11 @@ pub(crate) fn is_managed_installed() -> bool {
     binary(&root()).is_file()
 }
 
+pub(super) fn managed_binary_if_installed() -> Option<PathBuf> {
+    let bin = binary(&root());
+    bin.is_file().then_some(bin)
+}
+
 /// The installed Antigravity CLI (`agy`) when it supports the native `agy acp` subcommand
 /// (CLI v1.5+). Checked once per binary path and cached for the process lifetime.
 async fn installed_cli_acp() -> Option<PathBuf> {

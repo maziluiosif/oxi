@@ -172,17 +172,17 @@ pub struct RouterSettings {
     /// Monthly cap for pay-per-use spend across providers, in USD. `0` = no cap.
     #[serde(default)]
     pub monthly_budget_usd: f64,
-    /// Read Claude Code's OAuth token (keychain / `~/.claude/.credentials.json`) to query the
-    /// subscription usage that `/usage` shows. Opt-in: it reads another app's credential.
-    #[serde(default)]
+    /// Ask the `claude` CLI for its `/usage` subscription quota summary. Enabled by default;
+    /// configurable under Settings → Providers → Claude Code.
+    #[serde(default = "default_true")]
     pub read_claude_code_usage: bool,
     /// Read Codex CLI's token (`~/.codex/auth.json`) to query the usage `/status` shows, for
-    /// Codex (ACP). Opt-in for the same reason.
-    #[serde(default)]
+    /// Codex CLI. Enabled by default; configurable under Settings → Providers → Codex CLI.
+    #[serde(default = "default_true")]
     pub read_codex_cli_usage: bool,
-    /// Ask the `agy` CLI for its `/usage` quota summary, for Antigravity (ACP). Opt-in for the
-    /// same reason.
-    #[serde(default)]
+    /// Ask the `agy` CLI for its `/usage` quota summary, for Antigravity. Enabled by default;
+    /// configurable under Settings → Providers → Antigravity.
+    #[serde(default = "default_true")]
     pub read_antigravity_usage: bool,
     /// Retry on the next-best provider when the chosen one is rate limited or out of quota.
     #[serde(default = "default_true")]
@@ -200,9 +200,9 @@ impl Default for RouterSettings {
             providers: BTreeMap::new(),
             reserve_pct: default_reserve_pct(),
             monthly_budget_usd: 0.0,
-            read_claude_code_usage: false,
-            read_codex_cli_usage: false,
-            read_antigravity_usage: false,
+            read_claude_code_usage: true,
+            read_codex_cli_usage: true,
+            read_antigravity_usage: true,
             failover: true,
             wait_for_quota: true,
         }
@@ -252,5 +252,26 @@ mod tests {
         let roundtrip: RouterSettings =
             serde_json::from_str(&serde_json::to_string(&disabled).unwrap()).unwrap();
         assert_eq!(roundtrip, disabled);
+    }
+
+    #[test]
+    fn subscription_usage_reads_default_on_and_can_be_disabled() {
+        let def = RouterSettings::default();
+        assert!(def.read_claude_code_usage);
+        assert!(def.read_codex_cli_usage);
+        assert!(def.read_antigravity_usage);
+
+        let from_empty: RouterSettings = serde_json::from_str("{}").unwrap();
+        assert!(from_empty.read_claude_code_usage);
+        assert!(from_empty.read_codex_cli_usage);
+        assert!(from_empty.read_antigravity_usage);
+
+        let off: RouterSettings = serde_json::from_str(
+            r#"{"read_claude_code_usage":false,"read_codex_cli_usage":false,"read_antigravity_usage":false}"#,
+        )
+        .unwrap();
+        assert!(!off.read_claude_code_usage);
+        assert!(!off.read_codex_cli_usage);
+        assert!(!off.read_antigravity_usage);
     }
 }

@@ -39,6 +39,8 @@ pub(crate) enum AppAction {
     ChatSplit,
     WorktreeSplit,
     FocusSplitPane,
+    PreviousUserPrompt,
+    NextUserPrompt,
     ToggleSplitMirror,
     CloseSplit,
     CloseAllEditorTabs,
@@ -153,6 +155,14 @@ fn run(label: &'static str, action: AppAction) -> Command {
     }
 }
 
+/// An [`AppAction`] that also has keys (shown in menus and the shortcuts sheet).
+fn keys_run(label: &'static str, action: AppAction, modifiers: Modifiers, key: Key) -> Command {
+    Command {
+        shortcut: Some((modifiers, key)),
+        ..run(label, action)
+    }
+}
+
 impl Command {
     fn palette(mut self, title: &'static str) -> Self {
         self.palette = Some(title);
@@ -259,6 +269,9 @@ fn build_menus() -> Vec<MenuSpec> {
         (cmd_shift(), Key::PageDown, Key::PageUp)
     };
     let move_line = if MAC { cmd().plus(ctrl) } else { cmd_shift() };
+    // ⌥⇧⌘↑ / ⌥⇧⌘↓ (Ctrl+Shift+Alt+Up / Down elsewhere) step through the chat's prompts without
+    // colliding with Show More/Less of Project (⌥⌘↓ / ↑ on macOS) or Add Caret Above/Below.
+    let prompt_step = super::conversation::prompt_step_modifiers();
     let bracket = if MAC { ctrl } else { cmd() };
     // Ctrl+G is Find Next outside macOS; Go to Line is `:` in the picker there.
     let goto_line = if MAC {
@@ -527,7 +540,7 @@ fn build_menus() -> Vec<MenuSpec> {
         MenuSpec {
             title: "Chat",
             entries: vec![
-                c(run("Attach Image…", AttachImage)),
+                c(run("Attach Files…", AttachImage)),
                 Separator,
                 c(keys("Next Chat", Modifiers::CTRL, Key::Tab)),
                 c(keys(
@@ -542,9 +555,23 @@ fn build_menus() -> Vec<MenuSpec> {
                 Separator,
                 c(keys("Stop Response", cmd(), Key::Period)),
                 Separator,
+                // Run directly rather than replayed: off macOS these keys also add editor
+                // carets, so a replay could land in a focused document.
+                c(Command {
+                    shortcut: Some((prompt_step, Key::ArrowUp)),
+                    ..run("Previous User Prompt", PreviousUserPrompt)
+                }),
+                c(Command {
+                    shortcut: Some((prompt_step, Key::ArrowDown)),
+                    ..run("Next User Prompt", NextUserPrompt)
+                }),
+                Separator,
                 c(run("New Chat Side by Side", ChatSplit)),
                 c(run("New Work Tree Chat Side by Side", WorktreeSplit)),
-                c(run("Focus Other Split Pane", FocusSplitPane)),
+                c(Command {
+                    shortcut: Some((cmd(), Key::Backslash)),
+                    ..run("Focus Other Split Pane", FocusSplitPane)
+                }),
                 c(run("Send to Both Split Panes", ToggleSplitMirror)),
                 c(run("Close Split View", CloseSplit)),
                 Separator,
@@ -554,7 +581,12 @@ fn build_menus() -> Vec<MenuSpec> {
         MenuSpec {
             title: "Help",
             entries: vec![
-                c(run("Keyboard Shortcuts", KeyboardShortcuts)),
+                c(keys_run(
+                    "Keyboard Shortcuts",
+                    KeyboardShortcuts,
+                    cmd_shift(),
+                    Key::Slash,
+                )),
                 Separator,
                 c(run("oxi Website", Website)),
                 c(run("Release Notes", ReleaseNotes)),
@@ -614,6 +646,7 @@ pub(crate) fn shortcut_label(modifiers: Modifiers, key: Key) -> String {
         Key::Comma => ",",
         Key::Period => ".",
         Key::Slash => "/",
+        Key::Backslash => "\\",
         Key::OpenBracket => "[",
         Key::CloseBracket => "]",
         Key::Space => "Space",
@@ -747,15 +780,12 @@ impl OxiApp {
                 self.open_settings_page();
                 self.ensure_update_checked(ctx, true);
             }
-            AppAction::KeyboardShortcuts => {
-                self.conv.settings_page.tab = SettingsTab::About;
-                self.open_settings_page();
-            }
+            AppAction::KeyboardShortcuts => self.toggle_shortcuts_sheet(),
             AppAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             AppAction::OpenFolder => self.open_workspace_folder(),
             AppAction::ConnectRemote => self.open_remote_dialog(),
             AppAction::ExportChat => self.export_active_session_markdown(),
-            AppAction::AttachImage => self.pick_image_attachment(),
+            AppAction::AttachImage => self.pick_attachments(),
             AppAction::ActivityLog => super::activity_window::toggle_activity_window(ctx),
             AppAction::GotoLine => {
                 if self.conv.editor.active_document().is_some() {
@@ -778,6 +808,16 @@ impl OxiApp {
             AppAction::ChatSplit => self.new_chat_split(),
             AppAction::WorktreeSplit => self.start_worktree_split(),
             AppAction::FocusSplitPane => self.focus_split_partner(),
+            AppAction::PreviousUserPrompt | AppAction::NextUserPrompt => {
+                // Only where the transcript shows; never touches editor carets.
+                let diff_shown = self.conv.diff_view.open && self.conv.git.diff.is_some();
+                if !self.conv.settings_page.open
+                    && self.conv.editor.active_document().is_none()
+                    && !diff_shown
+                {
+                    self.request_user_prompt_step(ctx, action == AppAction::PreviousUserPrompt);
+                }
+            }
             AppAction::ToggleSplitMirror => self.toggle_split_mirror(),
             AppAction::CloseSplit => self.close_split(),
             AppAction::GotoProject => self.open_file_picker_with("%"),

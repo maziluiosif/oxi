@@ -33,6 +33,7 @@ impl OxiApp {
             .and_then(|metadata| metadata.modified())
             .ok();
         self.conv.editor.documents.push(EditorDocument {
+            pinned: false,
             markdown_preview_open: false,
             path,
             is_scratchpad: true,
@@ -172,6 +173,7 @@ impl OxiApp {
         reveal_in_explorer: bool,
     ) {
         self.conv.editor.documents.push(EditorDocument {
+            pinned: false,
             markdown_preview_open: false,
             path: safe_path.clone(),
             is_scratchpad: false,

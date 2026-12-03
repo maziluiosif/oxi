@@ -75,6 +75,7 @@ fn code(key: Key) -> Option<Code> {
         Key::Comma => Code::Comma,
         Key::Period => Code::Period,
         Key::Slash => Code::Slash,
+        Key::Backslash => Code::Backslash,
         Key::OpenBracket => Code::BracketLeft,
         Key::CloseBracket => Code::BracketRight,
         Key::Space => Code::Space,

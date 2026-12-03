@@ -84,6 +84,7 @@ impl eframe::App for OxiApp {
         self.drain_ssh_test(ctx);
         self.pin_observed_host_keys();
         self.drain_oauth(ctx);
+        self.drain_cli_agents(ctx);
         self.ensure_update_checked(ctx, false);
         self.drain_update_check(ctx);
         self.drain_update_install();
@@ -215,6 +216,7 @@ impl eframe::App for OxiApp {
         self.render_pr_dialog(ui.ctx());
         self.render_remote_dialog(ui.ctx());
         self.render_editor_prompt(ui.ctx());
+        self.render_shortcuts_sheet(ui.ctx());
         crate::ui::image_viewer::show(ui.ctx());
         crate::ui::text_attachment::show(
             ui.ctx(),
@@ -343,8 +345,15 @@ impl OxiApp {
         if self.confirm_prompt_open() {
             return;
         }
+        self.handle_shortcuts_sheet_key(ctx);
         let cmd = Modifiers::COMMAND;
         let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+        // A focused terminal pane (or its find bar) owns Escape, Find Next/Previous, Cmd/Ctrl+\
+        // and the prompt-stepping arrows: they go to the PTY or the terminal's own find bar.
+        // The panel is not drawn while Settings is open, so its focus flag is stale there.
+        let terminal_focused = self.conv.terminal_panel.open
+            && !self.conv.settings_page.open
+            && self.terminal_ui.had_focus_last_frame;
         let (
             new_chat,
             toggle_term,
@@ -411,6 +420,9 @@ impl OxiApp {
                 i.modifiers.matches_exact(cmd.plus(Modifiers::ALT)) && i.key_pressed(Key::L),
             )
         });
+        let find_next = find_next && !terminal_focused;
+        let find_previous = find_previous && !terminal_focused;
+        let escape = escape && !terminal_focused;
 
         // Sublime's Ctrl+Tab cycles tabs; here it walks the chats. The Tab presses are taken out
         // of the input so a focused composer or editor never sees them.
@@ -430,6 +442,42 @@ impl OxiApp {
         // to show more or less of the open chat's project). While a document shows,
         // `handle_editor_tab_keys` has already taken ← / → for its tabs.
         let sidebar_step = ctx.input_mut(super::sidebar::stepping::take_sidebar_step);
+        // ⌥⇧⌘↑ / ⌥⇧⌘↓ (Ctrl+Shift+Alt+Up / Down elsewhere) step through the chat's prompts while
+        // the transcript shows (kept off ⌥⌘↑ / ↓, which fold/unfold the sidebar project, and
+        // Ctrl+Alt+Up / Down, which add editor carets off macOS).
+        let prompt_step = if terminal_focused
+            || self.conv.settings_page.open
+            || self.conv.editor.file_picker_open
+            || self.conv.editor.active_document().is_some()
+            || (self.conv.diff_view.open && self.conv.git.diff.is_some())
+        {
+            None
+        } else {
+            ctx.input_mut(|i| {
+                let modifiers = super::conversation::prompt_step_modifiers();
+                if i.consume_key(modifiers, Key::ArrowUp) {
+                    Some(true)
+                } else if i.consume_key(modifiers, Key::ArrowDown) {
+                    Some(false)
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(back) = prompt_step {
+            self.request_user_prompt_step(ctx, back);
+        }
+        // Cmd/Ctrl+\ moves focus to the other chat of a split view. The press is taken out of
+        // the input so it never reaches a text field (or a PTY, as 0x1c) later this frame.
+        if !terminal_focused
+            && !self.conv.settings_page.open
+            && !self.conv.editor.file_picker_open
+            && self.conv.split.is_some()
+            && ctx
+                .input_mut(|i| i.modifiers.matches_exact(cmd) && i.consume_key(cmd, Key::Backslash))
+        {
+            self.focus_split_partner();
+        }
         let goto_chat =
             ctx.input(|i| i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::O));
         let search_chats =
@@ -633,6 +681,11 @@ impl OxiApp {
             } else if !self.conv.settings_page.search.is_empty() {
                 // First Escape clears a settings search; the next one leaves.
                 self.conv.settings_page.search.clear();
+            } else if self.conv.settings_page.tab == super::state::SettingsTab::Providers
+                && self.conv.settings_page.provider_detail_open
+            {
+                // First Escape returns from a provider detail page to the Providers list.
+                self.conv.settings_page.provider_detail_open = false;
             } else if self.settings_dirty() {
                 self.request_settings_exit(super::state::SettingsExitAction::BackToChat);
             } else {

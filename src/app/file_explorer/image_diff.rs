@@ -14,7 +14,7 @@ use super::super::OxiApp;
 use super::DiffSource;
 use super::media_view::{file_size_label, human_size, image_uri, paint_checkerboard};
 use crate::theme::*;
-use crate::ui::diff_view::{segment, toolbar_icon};
+use crate::ui::diff_view::{path_title_job, segment, toolbar_icon, toolbar_title};
 
 const TOOLBAR_H: f32 = 32.0;
 const CAPTION_H: f32 = 26.0;
@@ -198,17 +198,9 @@ impl OxiApp {
             UiBuilder::new()
                 .id_salt("image_diff_toolbar")
                 .max_rect(toolbar_rect.shrink2(vec2(10.0, 0.0)))
-                .layout(Layout::left_to_right(Align::Center)),
+                .layout(Layout::right_to_left(Align::Center)),
         );
         toolbar.set_clip_rect(toolbar_rect.intersect(ui.clip_rect()));
-        toolbar.spacing_mut().item_spacing.x = 6.0;
-        let (dir, name) = relative.rsplit_once('/').unwrap_or(("", relative.as_str()));
-        toolbar.label(RichText::new(name).size(FS_SMALL).color(c_text_strong()));
-        if !dir.is_empty() {
-            toolbar.add(
-                egui::Label::new(RichText::new(dir).size(FS_TINY).color(c_text_faint())).truncate(),
-            );
-        }
         toolbar.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             if toolbar_icon(ui, ICON_CLOSE, "Close diff, keep the image open", true).clicked() {
@@ -241,6 +233,7 @@ impl OxiApp {
                     .size(FS_TINY)
                     .color(c_text_muted()),
             );
+            toolbar_title(ui, path_title_job(&relative));
         });
         ctx.data_mut(|d| d.insert_temp(swipe_id, swipe));
         ui.painter().hline(

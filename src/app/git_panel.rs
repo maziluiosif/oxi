@@ -34,6 +34,26 @@ pub const GIT_W_MIN: f32 = 240.0;
 pub const GIT_W_MAX: f32 = 640.0;
 
 impl OxiApp {
+    /// Send a working-tree review in the active chat, keeping the composer's draft.
+    fn review_working_tree(&mut self, ctx: &egui::Context) {
+        let prompt = concat!(
+            "Review the current uncommitted changes in this workspace. Check the staged and ",
+            "unstaged diffs and any untracked files. Look for bugs, regressions, and missed cases. ",
+            "Do not edit files. List findings most severe first, with file and line references ",
+            "and suggested fixes. If you find no issues, say so.",
+        );
+        self.reveal_chat_view();
+        self.focus_active_view_next_frame();
+        let draft = std::mem::replace(&mut self.conv.composer.input, prompt.to_owned());
+        let images = std::mem::take(&mut self.conv.composer.pending_images);
+        let texts = std::mem::take(&mut self.conv.composer.pending_texts);
+        self.send_message_opts(false);
+        self.conv.composer.input = draft;
+        self.conv.composer.pending_images = images;
+        self.conv.composer.pending_texts = texts;
+        ctx.request_repaint();
+    }
+
     /// Render the right-side git column (allocated after the chat area).
     pub(crate) fn render_git_panel(&mut self, ui: &mut Ui, full_h: f32) {
         let _ = full_h;

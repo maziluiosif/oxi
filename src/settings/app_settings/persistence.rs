@@ -159,6 +159,39 @@ impl AppSettings {
         crate::fsutil::write_atomic_private(&path, json.as_bytes())
     }
 
+    /// Settings from an exported file (see Settings → Storage), keeping this computer's
+    /// secrets: API keys, the GitHub token and MCP secrets live in the keychain and are never
+    /// in an export, so they would otherwise be lost on Save.
+    pub(crate) fn imported_from(bytes: &[u8], current: &Self) -> Result<Self, String> {
+        let value: Value =
+            serde_json::from_slice(bytes).map_err(|e| format!("not a settings file ({e})"))?;
+        if value.get("providers").is_none() {
+            return Err("this file isn't an oxi settings export".into());
+        }
+        let (mut settings, _) = Self::from_current_value(value);
+        settings.normalize();
+        settings.remember_fallbacks();
+        for (kind, config) in settings.providers.iter_mut() {
+            if config.api_key.is_empty()
+                && let Some(here) = current.providers.get(kind)
+            {
+                config.api_key = here.api_key.clone();
+            }
+        }
+        settings.github_token = current.github_token.clone();
+        for server in &mut settings.mcp_servers {
+            if let Some(here) = current.mcp_servers.iter().find(|s| s.name == server.name) {
+                if server.bearer_token.is_empty() {
+                    server.bearer_token = here.bearer_token.clone();
+                }
+                if server.env.is_empty() {
+                    server.env = here.env.clone();
+                }
+            }
+        }
+        Ok(settings)
+    }
+
     /// The `settings.json` text for these settings, with anything this version could not read
     /// put back as it was (see [`UnreadableSettings`]).
     pub(crate) fn to_json_string(&self) -> Result<String, String> {

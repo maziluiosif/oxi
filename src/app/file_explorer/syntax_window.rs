@@ -18,18 +18,23 @@ pub(super) struct LineWindow {
 }
 
 pub(super) fn line_window(galley: &Galley, galley_pos: Pos2, viewport: Rect) -> LineWindow {
-    let mut line = 0usize;
+    let local_top = viewport.top() - galley_pos.y;
+    let local_bottom = viewport.bottom() - galley_pos.y;
+    let first_row = galley
+        .rows
+        .partition_point(|placed| placed.rect().bottom() < local_top);
+    let mut line = galley.rows[..first_row]
+        .iter()
+        .filter(|placed| placed.ends_with_newline)
+        .count();
     let mut first = None;
-    let mut last = 0usize;
-    for (index, placed) in galley.rows.iter().enumerate() {
-        if index > 0 && galley.rows[index - 1].ends_with_newline {
+    let mut last = line;
+    for (offset, placed) in galley.rows[first_row..].iter().enumerate() {
+        let index = first_row + offset;
+        if offset > 0 && galley.rows[index - 1].ends_with_newline {
             line += 1;
         }
-        let rect = placed.rect().translate(galley_pos.to_vec2());
-        if rect.bottom() < viewport.top() {
-            continue;
-        }
-        if rect.top() > viewport.bottom() {
+        if placed.rect().top() > local_bottom {
             break;
         }
         first.get_or_insert(line);

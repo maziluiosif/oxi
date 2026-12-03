@@ -1,100 +1,330 @@
-//! Provider selection settings page.
+//! Providers settings page: Waku-style grouped overview with instant master-detail drill-down.
+
+use eframe::egui::{self, Align, Layout, RichText, Stroke, Ui};
+
+use crate::agent::acp::cli_manage::{CliAuthState, CliProbeInfo};
+use crate::settings::LlmProviderKind;
+use crate::theme::*;
+use crate::ui::chrome::{
+    card_divider_color, card_frame, flat_button_icon, primary_button, settings_card_header,
+    settings_section_title, toggle,
+};
 
 use super::super::OxiApp;
-use super::provider_catalog::{PROVIDER_GROUPS, provider_blurb};
-use crate::settings::LlmProviderKind;
-use crate::ui::chrome::{setting_row, settings_section, settings_section_title};
-use crate::ui::select_menu::{SelectMenu, SelectOption};
-use eframe::egui::{self, Ui};
+use super::provider_catalog::provider_blurb;
+use super::provider_cli::{
+    ProviderDot, ProviderRowSpec, paint_provider_badge, provider_display_name,
+    render_provider_list_row,
+};
+
+const AUTOMATIC_PROVIDERS: &[LlmProviderKind] = &[
+    LlmProviderKind::Router,
+    LlmProviderKind::Orchestrator,
+];
+
+const LOCAL_PROVIDERS: &[LlmProviderKind] = &[
+    LlmProviderKind::LocalHf,
+    LlmProviderKind::RemoteHf,
+    LlmProviderKind::Ollama,
+    LlmProviderKind::LmStudio,
+    LlmProviderKind::LlamaCpp,
+];
+
+const HOSTED_PROVIDERS: &[LlmProviderKind] = &[
+    LlmProviderKind::GptCodex,
+    LlmProviderKind::OpenAi,
+    LlmProviderKind::OpenRouter,
+    LlmProviderKind::CustomAnthropic,
+    LlmProviderKind::AzureOpenAi,
+    LlmProviderKind::OpenCodeGo,
+    LlmProviderKind::MetaMuse,
+];
+
+#[derive(Clone, Default)]
+struct ProviderOverviewSnapshot {
+    configured: Vec<LlmProviderKind>,
+    available: Vec<LlmProviderKind>,
+    codex_oauth_signed_in: bool,
+}
 
 impl OxiApp {
     pub(super) fn render_settings_providers_panel(&mut self, ui: &mut Ui) {
+        if self.conv.settings_page.provider_detail_open {
+            self.render_provider_detail_page(ui);
+        } else {
+            self.render_providers_overview_page(ui);
+        }
+    }
+
+    fn render_providers_overview_page(&mut self, ui: &mut Ui) {
         settings_section_title(
             ui,
-            "Models",
+            "Providers",
             Some(
-                "Where your models run. The active provider is used for new chats; each chat can switch in the composer.",
+                "Coding agents, local runtimes, and hosted APIs. Click any provider to configure, sign in, or make it active.",
             ),
         );
 
+        let overview = self.cached_provider_overview(ui.ctx());
+
+        self.render_coding_agents_card(ui);
+
+        self.render_provider_group_card(
+            ui,
+            "Hosted APIs",
+            "Direct cloud providers using your own API keys or ChatGPT OAuth.",
+            HOSTED_PROVIDERS,
+            &overview,
+        );
+
+        self.render_provider_group_card(
+            ui,
+            "Local / self-hosted",
+            "Run open models on this computer, on your LAN, or over SSH without API keys.",
+            LOCAL_PROVIDERS,
+            &overview,
+        );
+
+        self.render_provider_group_card(
+            ui,
+            "Automatic",
+            "Route turns automatically or coordinate parallel worker agents across your ready providers.",
+            AUTOMATIC_PROVIDERS,
+            &overview,
+        );
+    }
+
+    fn render_provider_group_card(
+        &mut self,
+        ui: &mut Ui,
+        title: &str,
+        help: &str,
+        kinds: &[LlmProviderKind],
+        overview: &ProviderOverviewSnapshot,
+    ) {
         let active = self.conv.settings.active_provider;
-        let configured = self.cached_configured_providers(ui.ctx());
-        let provider = self.conv.settings_page.provider_tab;
+        let mut clicked: Option<LlmProviderKind> = None;
+        let mut toggled: Option<(LlmProviderKind, bool)> = None;
 
-        if !configured.is_empty() {
-            settings_section(
-                ui,
-                "Configured providers",
-                Some("Quick switch between ready providers. Click any pill to edit its settings."),
-                |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                        for &kind in &configured {
-                            let is_selected = kind == provider;
-                            let is_active = kind == active;
-                            let resp = configured_provider_pill(
-                                ui,
-                                crate::app::composer::composer_provider_label(kind),
-                                is_selected,
-                                is_active,
-                            )
-                            .on_hover_text(if is_active {
-                                format!("{} — active default for new chats", kind.label())
-                            } else {
-                                format!("{} — configured & ready", kind.label())
-                            });
-                            if resp.clicked() {
-                                self.conv.settings_page.provider_tab = kind;
-                            }
-                        }
-                    });
-                },
-            );
-        }
+        card_frame().show(ui, |ui| {
+            settings_card_header(ui, title, Some(help));
 
-        let provider = self.conv.settings_page.provider_tab;
-        settings_section(ui, "Provider", None, |ui| {
-            let kinds: Vec<LlmProviderKind> = PROVIDER_GROUPS
-                .iter()
-                .flat_map(|(_, providers)| providers.iter().copied())
-                .collect();
-            let picked = setting_row(ui, provider.label(), Some(provider_blurb(provider)), |ui| {
-                if active == provider {
-                    super::layout::active_pill(ui, "Active");
-                } else if crate::ui::chrome::primary_button(ui, "Make active")
-                    .on_hover_text("Use this provider for new chats")
-                    .clicked()
-                {
-                    self.conv.settings.active_provider = provider;
+            for &kind in kinds {
+                let y = ui.cursor().top();
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    y,
+                    Stroke::new(1.0, card_divider_color()),
+                );
+
+                let available = overview.available.contains(&kind);
+                let enabled = self.conv.settings.is_provider_enabled(kind);
+                let dot = if available && (kind.is_pseudo() || enabled) {
+                    ProviderDot::Ready
+                } else {
+                    ProviderDot::Muted
+                };
+                let subline = self.non_cli_provider_subline(kind, available, overview);
+                let toggle_enabled = if kind.is_pseudo() {
+                    None
+                } else {
+                    (available || !enabled).then_some(enabled)
+                };
+
+                let outcome = render_provider_list_row(
+                    ui,
+                    ProviderRowSpec {
+                        kind,
+                        title: provider_display_name(kind),
+                        version: None,
+                        subline,
+                        busy_status: None,
+                        dot,
+                        active: kind == active,
+                        badge_active: available,
+                        toggle_enabled,
+                    },
+                );
+                if outcome.clicked {
+                    clicked = Some(kind);
                 }
-                ui.add_space(8.0);
-                SelectMenu::new("settings_provider", "All providers")
-                    .framed(170.0)
-                    .show(ui, || {
-                        let mut options = Vec::new();
-                        for (group, providers) in PROVIDER_GROUPS {
-                            for &kind in *providers {
-                                let mut option = SelectOption::new(
-                                    dropdown_label(kind, active, &configured),
-                                    kind == provider,
-                                )
-                                .group(Some((*group).to_owned()));
-                                if let Some(hint) =
-                                    chip_hint(kind == active, chip_state(kind, &configured))
-                                {
-                                    option = option.detail(hint);
-                                }
-                                options.push(option);
-                            }
-                        }
-                        options
-                    })
-            });
-            if let Some(kind) = picked.and_then(|i| kinds.get(i)) {
-                self.conv.settings_page.provider_tab = *kind;
+                if let Some(new_enabled) = outcome.toggled_enabled {
+                    toggled = Some((kind, new_enabled));
+                }
             }
         });
 
+        if let Some(kind) = clicked {
+            self.conv.settings_page.provider_tab = kind;
+            self.conv.settings_page.provider_detail_open = true;
+        }
+        if let Some((kind, enabled)) = toggled {
+            self.conv.settings.set_provider_enabled(kind, enabled);
+        }
+    }
+
+    fn render_provider_detail_page(&mut self, ui: &mut Ui) {
+        let provider = self.conv.settings_page.provider_tab;
+        let active = self.conv.settings.active_provider;
+        let overview = self.cached_provider_overview(ui.ctx());
+
+        // ── Back to Providers overview ──
+        ui.horizontal(|ui| {
+            let back = flat_button_icon(
+                ui,
+                ICON_CHEVRON_LEFT,
+                "Providers",
+                FS_SMALL,
+                egui::vec2(104.0, CONTROL_HEIGHT),
+                c_text_muted(),
+            )
+            .on_hover_text("Back to all providers (Esc)");
+            if back.clicked() {
+                self.conv.settings_page.provider_detail_open = false;
+            }
+        });
+        ui.add_space(6.0);
+
+        // ── Provider hero header (badge + title + version + blurb, Active/Make active + toggle) ──
+        let cli_probe = provider
+            .is_acp()
+            .then(|| {
+                self.conv
+                    .settings_page
+                    .cli_agents
+                    .probes
+                    .get(&provider)
+                    .cloned()
+            })
+            .flatten();
+        let enabled = self.conv.settings.is_provider_enabled(provider);
+        let available = if provider.is_acp() {
+            cli_probe.as_ref().is_some_and(CliProbeInfo::installed)
+                || overview.available.contains(&provider)
+        } else {
+            overview.available.contains(&provider)
+        };
+        let dot = if !available || (!provider.is_pseudo() && !enabled) {
+            ProviderDot::Muted
+        } else if matches!(
+            cli_probe.as_ref().map(|p| &p.auth),
+            Some(CliAuthState::SignedOut)
+        ) {
+            ProviderDot::Warning
+        } else {
+            ProviderDot::Ready
+        };
+
+        let header_full = ui.available_rect_before_wrap();
+        let top = ui.cursor().top();
+        let mut make_active_clicked = false;
+        let mut toggled_enabled: Option<bool> = None;
+
+        let mut right_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("provider_detail_actions", provider.slug()))
+                .max_rect(egui::Rect::from_min_max(
+                    egui::pos2(header_full.left(), top),
+                    egui::pos2(header_full.right(), top + 80.0),
+                ))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        right_ui.set_min_height(36.0);
+        right_ui.spacing_mut().item_spacing.x = 10.0;
+        if !provider.is_pseudo() && (available || !enabled) {
+            let mut on = enabled;
+            if toggle(&mut right_ui, &mut on, "")
+                .on_hover_text(if on {
+                    "Shown in the composer picker. Turn off to hide it."
+                } else {
+                    "Hidden from the composer picker. Turn on to show it."
+                })
+                .changed()
+            {
+                toggled_enabled = Some(on);
+            }
+            right_ui.label(
+                RichText::new(if on { "In picker" } else { "Hidden" })
+                    .size(FS_TINY)
+                    .color(if on { c_text_muted() } else { c_text_faint() }),
+            );
+        }
+        if active == provider {
+            super::layout::active_pill(&mut right_ui, "Active");
+        } else if primary_button(&mut right_ui, "Make active")
+            .on_hover_text("Use this provider for new chats")
+            .clicked()
+        {
+            make_active_clicked = true;
+        }
+        let right_rect = right_ui.min_rect();
+        let left_max_x = (right_rect.left() - 16.0).max(header_full.left() + 140.0);
+
+        let mut left_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("provider_detail_title", provider.slug()))
+                .max_rect(egui::Rect::from_min_max(
+                    egui::pos2(header_full.left(), top),
+                    egui::pos2(left_max_x, top + 140.0),
+                ))
+                .layout(Layout::left_to_right(Align::Min)),
+        );
+        left_ui.spacing_mut().item_spacing.x = 12.0;
+        let (badge_rect, _) = left_ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
+        paint_provider_badge(
+            &left_ui,
+            badge_rect,
+            provider,
+            available,
+            dot,
+            c_bg_main(),
+        );
+        left_ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(strong_rich(
+                    provider_display_name(provider),
+                    FS_H1,
+                    c_text_strong(),
+                ));
+                if let Some(version) = cli_probe.as_ref().and_then(|p| p.version.as_deref()) {
+                    ui.label(
+                        RichText::new(format!("v{version}"))
+                            .size(FS_SMALL)
+                            .monospace()
+                            .color(c_text_muted()),
+                    );
+                }
+            });
+            ui.add(
+                egui::Label::new(
+                    RichText::new(provider_blurb(provider))
+                        .size(FS_SMALL)
+                        .color(c_text_muted()),
+                )
+                .wrap()
+                .selectable(false),
+            );
+        });
+        let left_rect = left_ui.min_rect();
+        let bottom = left_rect.bottom().max(right_rect.bottom()) + 16.0;
+        ui.advance_cursor_after_rect(egui::Rect::from_min_max(
+            header_full.min,
+            egui::pos2(header_full.right(), bottom),
+        ));
+
+        if make_active_clicked {
+            self.conv.settings.active_provider = provider;
+            if !provider.is_pseudo() && !self.conv.settings.is_provider_enabled(provider) {
+                self.conv.settings.set_provider_enabled(provider, true);
+            }
+        }
+        if let Some(on) = toggled_enabled {
+            self.conv.settings.set_provider_enabled(provider, on);
+        }
+
+        // ── Provider-specific cards (immediately in view at the top!) ──
         if provider == LlmProviderKind::Router {
             self.render_router_settings(ui);
             return;
@@ -103,28 +333,201 @@ impl OxiApp {
             self.render_orchestrator_settings(ui);
             return;
         }
+        if provider.is_acp() {
+            self.render_cli_agent_section(ui, provider);
+        }
         self.render_provider_config(ui, provider);
 
         if provider == LlmProviderKind::GptCodex {
             self.render_codex_oauth_section(ui);
         }
     }
-}
 
-impl OxiApp {
+    fn non_cli_provider_subline(
+        &self,
+        kind: LlmProviderKind,
+        available: bool,
+        overview: &ProviderOverviewSnapshot,
+    ) -> String {
+        let cfg = self.conv.settings.provider(kind);
+        let model_count = self
+            .conv
+            .fetched_models
+            .get(&kind)
+            .map(|f| f.models.len())
+            .filter(|&n| n > 0);
+        let count_part = model_count.map(|n| {
+            if n == 1 {
+                "1 model".to_owned()
+            } else {
+                format!("{n} models")
+            }
+        });
+
+        match kind {
+            LlmProviderKind::Router => {
+                let strategy = self.conv.settings.provider(kind).model_id.trim();
+                let strategy = if strategy.is_empty() {
+                    "balanced"
+                } else {
+                    strategy
+                };
+                let ready = overview
+                    .configured
+                    .iter()
+                    .filter(|k| !k.is_pseudo())
+                    .count();
+                if ready == 0 {
+                    format!("{strategy}  \u{00b7}  Configure a provider first")
+                } else if ready == 1 {
+                    format!("{strategy}  \u{00b7}  1 ready provider")
+                } else {
+                    format!("{strategy}  \u{00b7}  {ready} ready providers")
+                }
+            }
+            LlmProviderKind::Orchestrator => {
+                let lead = self.conv.settings.orchestrator.lead_provider;
+                let lead_name = provider_display_name(lead);
+                if available {
+                    format!("Lead: {lead_name}  \u{00b7}  Multi-agent workers")
+                } else {
+                    format!("Lead: {lead_name} (not configured)")
+                }
+            }
+            LlmProviderKind::LocalHf => {
+                let port = self.conv.settings.local_hf.runtime_port;
+                if available {
+                    let mut parts = vec![format!("127.0.0.1:{port}")];
+                    if !cfg.model_id.trim().is_empty() && cfg.model_id != kind.default_model_id() {
+                        parts.push(cfg.model_id.clone());
+                    }
+                    if let Some(c) = count_part {
+                        parts.push(c);
+                    }
+                    parts.join("  \u{00b7}  ")
+                } else {
+                    format!("Not configured  \u{00b7}  Local llama-server on port {port}")
+                }
+            }
+            LlmProviderKind::RemoteHf => {
+                if let Some(ssh) = cfg.ssh_config().filter(|s| !s.host.trim().is_empty()) {
+                    let target = if ssh.user.trim().is_empty() {
+                        ssh.host.clone()
+                    } else {
+                        format!("{}@{}", ssh.user, ssh.host)
+                    };
+                    format!("ssh {target}  \u{00b7}  port {}", ssh.remote_runtime_port)
+                } else {
+                    "Not configured  \u{00b7}  SSH llama-server".to_owned()
+                }
+            }
+            LlmProviderKind::Ollama | LlmProviderKind::LmStudio | LlmProviderKind::LlamaCpp => {
+                let endpoint = if let Some(ssh) =
+                    cfg.ssh_config().filter(|s| !s.host.trim().is_empty())
+                {
+                    format!("ssh {}:{}", ssh.host, ssh.remote_runtime_port)
+                } else {
+                    cfg.effective_base_url()
+                };
+                if available {
+                    let mut parts = vec![endpoint];
+                    if !cfg.model_id.trim().is_empty() {
+                        parts.push(cfg.model_id.clone());
+                    }
+                    if let Some(c) = count_part {
+                        parts.push(c);
+                    }
+                    parts.join("  \u{00b7}  ")
+                } else {
+                    format!("Not configured  \u{00b7}  {endpoint}")
+                }
+            }
+            LlmProviderKind::GptCodex => {
+                if overview.codex_oauth_signed_in {
+                    let mut parts = vec!["Signed in with ChatGPT".to_owned()];
+                    if !cfg.model_id.trim().is_empty() {
+                        parts.push(cfg.model_id.clone());
+                    }
+                    if let Some(c) = count_part {
+                        parts.push(c);
+                    }
+                    parts.join("  \u{00b7}  ")
+                } else if available {
+                    let mut parts = vec!["API key configured".to_owned()];
+                    if !cfg.model_id.trim().is_empty() {
+                        parts.push(cfg.model_id.clone());
+                    }
+                    if let Some(c) = count_part {
+                        parts.push(c);
+                    }
+                    parts.join("  \u{00b7}  ")
+                } else {
+                    "Not signed in  \u{00b7}  ChatGPT OAuth or OpenAI API key".to_owned()
+                }
+            }
+            LlmProviderKind::AzureOpenAi => {
+                if available {
+                    let mut parts = vec![compact_endpoint(&cfg.effective_base_url())];
+                    if !cfg.model_id.trim().is_empty() {
+                        parts.push(cfg.model_id.clone());
+                    }
+                    parts.join("  \u{00b7}  ")
+                } else {
+                    "Not configured  \u{00b7}  Azure deployment endpoint & key".to_owned()
+                }
+            }
+            _ => {
+                let endpoint = compact_endpoint(&cfg.effective_base_url());
+                if available {
+                    let mut parts = vec![endpoint];
+                    if !cfg.model_id.trim().is_empty() {
+                        parts.push(cfg.model_id.clone());
+                    }
+                    if let Some(c) = count_part {
+                        parts.push(c);
+                    }
+                    parts.join("  \u{00b7}  ")
+                } else {
+                    format!("No API key  \u{00b7}  {endpoint}")
+                }
+            }
+        }
+    }
+
     /// Cache discovery on a worker, including keychain access and login-shell PATH lookup.
     /// Key by provider config so edits/session switches cannot reuse another config's result.
     pub(in crate::app) fn cached_configured_providers(
         &self,
         ctx: &egui::Context,
     ) -> Vec<LlmProviderKind> {
+        self.cached_provider_overview(ctx).configured
+    }
+
+    /// Like [`Self::cached_configured_providers`], but `None` until the first discovery for
+    /// the current settings has finished (an empty list then means "none found").
+    pub(in crate::app) fn configured_providers_if_known(
+        &self,
+        ctx: &egui::Context,
+    ) -> Option<Vec<LlmProviderKind>> {
+        let (snapshot, known) = self.cached_provider_overview_known(ctx);
+        known.then_some(snapshot.configured)
+    }
+
+    fn cached_provider_overview(&self, ctx: &egui::Context) -> ProviderOverviewSnapshot {
+        self.cached_provider_overview_known(ctx).0
+    }
+
+    fn cached_provider_overview_known(
+        &self,
+        ctx: &egui::Context,
+    ) -> (ProviderOverviewSnapshot, bool) {
         use std::hash::{Hash, Hasher};
         use std::sync::{Arc, Mutex};
         use std::time::{Duration, Instant};
 
         #[derive(Default)]
         struct Discovery {
-            result: Option<(Instant, Vec<LlmProviderKind>)>,
+            result: Option<(Instant, ProviderOverviewSnapshot)>,
             running: bool,
         }
         let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -138,22 +541,51 @@ impl OxiApp {
             config.model_id.hash(&mut hash);
             config.ssh_config().map(|ssh| &ssh.host).hash(&mut hash);
         }
+        self.conv.settings.disabled_providers.hash(&mut hash);
+        self.conv
+            .settings
+            .orchestrator
+            .lead_provider
+            .hash(&mut hash);
         let id = egui::Id::new(("settings_configured_providers", hash.finish()));
         let cache = ctx.data_mut(|data| {
             data.get_temp_mut_or_default::<Arc<Mutex<Discovery>>>(id)
                 .clone()
         });
         let mut discovery = cache.lock().unwrap_or_else(|e| e.into_inner());
-        let kinds = discovery
+        let known = discovery.result.is_some();
+        let snapshot = discovery
             .result
             .as_ref()
-            .map(|(_, kinds)| kinds.clone())
+            .map(|(_, snap)| snap.clone())
             .unwrap_or_default();
+        // Poll every 2 s only while an OAuth or CLI install/login flow is actively running on
+        // the Providers tab. Otherwise refresh when the window regains focus (e.g. after running
+        // `claude login` in a terminal) or when stale on a user-driven frame — never wake an
+        // idle app on a timer.
+        let on_providers_tab = self.conv.settings_page.open
+            && self.conv.settings_page.tab == crate::app::state::SettingsTab::Providers;
+        let active_auth_flow = on_providers_tab
+            && (self.conv.settings_page.oauth_busy
+                || !self.conv.settings_page.cli_agents.busy.is_empty()
+                || self.conv.settings_page.cli_agents.probing);
+        let focus_regained = on_providers_tab
+            && ctx.input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::WindowFocused(true)))
+            });
+        let every = if active_auth_flow {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_secs(60)
+        };
         if !discovery.running
-            && discovery
-                .result
-                .as_ref()
-                .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(2))
+            && (focus_regained
+                || discovery
+                    .result
+                    .as_ref()
+                    .is_none_or(|(at, _)| at.elapsed() >= every))
         {
             discovery.running = true;
             let settings = self.conv.settings.clone();
@@ -161,116 +593,28 @@ impl OxiApp {
             let cache = cache.clone();
             std::thread::spawn(move || {
                 let oauth = crate::oauth::load_oauth_store();
-                let kinds = settings.configured_provider_kinds(&oauth);
+                let snap = ProviderOverviewSnapshot {
+                    configured: settings.configured_provider_kinds(&oauth),
+                    available: settings.available_provider_kinds(&oauth),
+                    codex_oauth_signed_in: oauth.openai_codex.is_some(),
+                };
                 let mut discovery = cache.lock().unwrap_or_else(|e| e.into_inner());
-                discovery.result = Some((Instant::now(), kinds));
+                discovery.result = Some((Instant::now(), snap));
                 discovery.running = false;
                 ctx.request_repaint();
             });
         }
-        ctx.request_repaint_after(Duration::from_secs(2));
-        kinds
+        if active_auth_flow {
+            ctx.request_repaint_after(every);
+        }
+        (snapshot, known)
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ChipState {
-    /// Local servers and agents that handle their own sign-in: nothing to show.
-    Neutral,
-    /// A hosted API with a key / OAuth token available.
-    Ready,
-    /// A hosted API with no credentials yet.
-    NeedsKey,
-}
-
-fn chip_state(provider: LlmProviderKind, configured: &[LlmProviderKind]) -> ChipState {
-    let hosted = PROVIDER_GROUPS
-        .iter()
-        .find(|(label, _)| *label == "Hosted APIs")
-        .is_some_and(|(_, kinds)| kinds.contains(&provider));
-    if !hosted {
-        ChipState::Neutral
-    } else if configured.contains(&provider) {
-        ChipState::Ready
-    } else {
-        ChipState::NeedsKey
-    }
-}
-
-fn dropdown_label(
-    provider: LlmProviderKind,
-    active: LlmProviderKind,
-    configured: &[LlmProviderKind],
-) -> String {
-    let mut label = provider.label().to_string();
-    if provider == active {
-        label.push_str("  · active");
-    } else if chip_state(provider, configured) == ChipState::NeedsKey {
-        label.push_str("  · no key");
-    }
-    label
-}
-
-/// Hover text for a provider in the picker.
-fn chip_hint(active: bool, state: ChipState) -> Option<&'static str> {
-    match (active, state) {
-        (true, _) => Some("Active for new chats"),
-        (false, ChipState::Ready) => Some("Credentials found"),
-        (false, ChipState::NeedsKey) => Some("No API key yet"),
-        (false, ChipState::Neutral) => None,
-    }
-}
-
-fn configured_provider_pill(
-    ui: &mut Ui,
-    label: &str,
-    selected: bool,
-    active: bool,
-) -> egui::Response {
-    use crate::theme::*;
-    let font = egui::FontId::proportional(FS_SMALL);
-    let text_col = if selected { c_text_strong() } else { c_text() };
-    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, text_col));
-    let size = egui::vec2(galley.size().x + 28.0, CONTROL_HEIGHT);
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    resp.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            ui.is_enabled(),
-            selected,
-            label,
-        )
-    });
-    let hovered = resp.hovered() || resp.has_focus();
-    if hovered {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let radius = egui::CornerRadius::same(RADIUS_CHIP);
-    let (fill, border) = if selected {
-        (c_pill_selected_bg(), c_pill_selected_border())
-    } else if hovered {
-        (c_row_hover(), c_border())
-    } else {
-        (c_bg_input(), c_border_subtle())
-    };
-    ui.painter().rect_filled(rect, radius, fill);
-    ui.painter().rect_stroke(
-        rect,
-        radius,
-        egui::Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
-    crate::ui::chrome::keyboard_focus_ring(ui, &resp, radius);
-    let dot_col = if active { c_accent() } else { c_success() };
-    ui.painter().circle_filled(
-        egui::pos2(rect.left() + 10.0, rect.center().y),
-        3.0,
-        dot_col,
-    );
-    ui.painter().galley(
-        egui::pos2(rect.left() + 18.0, rect.center().y - galley.size().y * 0.5),
-        galley,
-        text_col,
-    );
-    resp
+fn compact_endpoint(url: &str) -> String {
+    url.trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_owned()
 }

@@ -218,6 +218,7 @@ fn compact(file: &mut File, path: &Path, receipts: &[String], queued: &[String])
         .and_then(|_| file.write_all(text.as_bytes()))
         .and_then(|()| file.sync_data());
     if let Err(e) = written {
+        let e = crate::fsutil::note_write_error(path, e);
         log::warn!("run journal {}: {e}", path.display());
     }
     text.is_empty()
@@ -323,7 +324,10 @@ impl TurnJournal {
     pub fn start(session_file: &str, prompt: &str, request: Option<&str>) -> Option<Self> {
         let path = path_for(session_file);
         let mut file = open(&path)
-            .map_err(|e| log::warn!("run journal {}: {e}", path.display()))
+            .map_err(|e| {
+                let e = crate::fsutil::note_write_error(&path, e);
+                log::warn!("run journal {}: {e}", path.display())
+            })
             .ok()?;
         if !lock(&file, &path) {
             return None;
@@ -364,6 +368,7 @@ impl TurnJournal {
             .and_then(|_| self.file.write_all(line(record).as_bytes()))
             .and_then(|()| if sync { self.file.sync_data() } else { Ok(()) });
         if let Err(e) = written {
+            let e = crate::fsutil::note_write_error(&self.path, e);
             log::warn!("run journal {}: {e}", self.path.display());
         }
     }

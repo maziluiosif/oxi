@@ -288,3 +288,173 @@ fn selection_covers_each_row_a_line_wraps_into() {
     // Within the first row only.
     assert_eq!(super::paint::selection_spans(&galley, 0, 2, 20.0).len(), 1);
 }
+
+fn text_shapes(output: &egui::FullOutput) -> Vec<(String, Rect, bool)> {
+    fn collect(shape: &Shape, out: &mut Vec<(String, Rect, bool)>) {
+        match shape {
+            Shape::Text(text) => {
+                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                out.push((text.galley.text().to_owned(), rect, text.galley.elided));
+            }
+            Shape::Vec(shapes) => {
+                for s in shapes {
+                    collect(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        collect(&clipped.shape, &mut out);
+    }
+    out
+}
+
+fn themed_ctx() -> egui::Context {
+    let ctx = egui::Context::default();
+    crate::theme::apply_theme(&ctx, "dark");
+    ctx
+}
+
+#[test]
+fn toolbar_truncates_long_commit_summary_before_buttons() {
+    let mut slot = None;
+    let long_msg = "Refactor diff toolbar layout so extremely long commit summaries truncate cleanly with an ellipsis instead of overlapping Wrap Split Inline";
+    let patch = format!(
+        "commit abcdef1234567890\nAuthor: Ana <a@b>\nDate:   Mon\n\n    {long_msg}\n\n\
+         diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n-old\n+new\n keep\n"
+    );
+    DiffView::sync(&mut slot, &patch);
+    let view = slot.as_mut().unwrap();
+
+    let ctx = themed_ctx();
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(520.0, 240.0))),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            view.show(ui, "", &|_| true, &[], false);
+        });
+    });
+
+    let shapes = text_shapes(&output);
+    let (_, title_rect, elided) = shapes
+        .iter()
+        .find(|(text, rect, _)| text.starts_with("abcdef1") && rect.top() < TOOLBAR_H)
+        .expect("commit toolbar title should be painted");
+    assert!(elided, "long commit summary should be elided with ellipsis");
+
+    let leftmost_control_x = shapes
+        .iter()
+        .filter(|(text, rect, _)| {
+            rect.top() < TOOLBAR_H
+                && matches!(text.as_str(), "Inline" | "Split" | "Wrap" | "+1" | "−1")
+        })
+        .map(|(_, rect, _)| rect.left())
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        leftmost_control_x.is_finite(),
+        "toolbar controls should be painted"
+    );
+    assert!(
+        title_rect.right() < leftmost_control_x,
+        "title right ({}) must stay strictly left of toolbar controls ({leftmost_control_x})",
+        title_rect.right()
+    );
+}
+
+#[test]
+fn toolbar_and_file_header_truncate_long_paths_without_overlap() {
+    let mut slot = None;
+    let long_path = "crates/very/deeply/nested/workspace/module/subdirectory/extremely_long_diff_target_filename_for_testing_truncation.rs";
+    let patch = format!(
+        "diff --git a/{long_path} b/{long_path}\n--- a/{long_path}\n+++ b/{long_path}\n@@ -1,2 +1,2 @@\n-old\n+new\n keep\n\
+         diff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -1,2 +1,2 @@\n-x\n+y\n z\n"
+    );
+    DiffView::sync(&mut slot, &patch);
+    let view = slot.as_mut().unwrap();
+
+    let ctx = themed_ctx();
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(440.0, 240.0))),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            view.show(ui, "Working Tree", &|_| true, &[], false);
+        });
+    });
+
+    let shapes = text_shapes(&output);
+    let (_, header_rect, header_elided) = shapes
+        .iter()
+        .find(|(text, rect, _)| {
+            text.contains("extremely_long_diff_target_filename") && rect.top() >= TOOLBAR_H
+        })
+        .expect("file header title should be painted");
+    assert!(header_elided, "long file header path should be elided");
+
+    let header_stats_left = shapes
+        .iter()
+        .filter(|(text, rect, _)| {
+            (rect.center().y - header_rect.center().y).abs() < 6.0
+                && matches!(text.as_str(), "+1" | "−1")
+        })
+        .map(|(_, rect, _)| rect.left())
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        header_rect.right() < header_stats_left,
+        "file header path right ({}) must stay left of stats ({header_stats_left})",
+        header_rect.right()
+    );
+}
+
+#[test]
+fn toolbar_truncates_long_single_file_path_before_buttons() {
+    let mut slot = None;
+    let long_path = "crates/very/deeply/nested/workspace/module/subdirectory/extremely_long_diff_target_filename_for_testing_truncation.rs";
+    let patch = format!(
+        "diff --git a/{long_path} b/{long_path}\n--- a/{long_path}\n+++ b/{long_path}\n@@ -1,2 +1,2 @@\n-old\n+new\n keep\n"
+    );
+    DiffView::sync(&mut slot, &patch);
+    let view = slot.as_mut().unwrap();
+
+    let ctx = themed_ctx();
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(520.0, 240.0))),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            view.show(ui, "Working Tree", &|_| true, &[], false);
+        });
+    });
+
+    let shapes = text_shapes(&output);
+    let (_, title_rect, elided) = shapes
+        .iter()
+        .find(|(text, rect, _)| {
+            text.contains("extremely_long_diff_target_filename") && rect.top() < TOOLBAR_H
+        })
+        .expect("single-file toolbar title should be painted");
+    assert!(elided, "long file path in toolbar should be elided");
+
+    let leftmost_control_x = shapes
+        .iter()
+        .filter(|(text, rect, _)| {
+            rect.top() < TOOLBAR_H
+                && matches!(
+                    text.as_str(),
+                    "Working Tree" | "Inline" | "Split" | "Wrap" | "+1" | "−1"
+                )
+        })
+        .map(|(_, rect, _)| rect.left())
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        title_rect.right() < leftmost_control_x,
+        "single-file toolbar title right ({}) must stay left of controls ({leftmost_control_x})",
+        title_rect.right()
+    );
+}

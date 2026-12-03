@@ -46,12 +46,14 @@ pub enum SettingsTab {
     #[default]
     Providers,
     Agent,
+    Permissions,
     GitHub,
     Prompts,
     Voice,
     Editor,
     Appearance,
     Server,
+    Storage,
     About,
 }
 
@@ -279,6 +281,7 @@ pub enum FileOperation {
 }
 
 pub struct EditorDocument {
+    pub pinned: bool,
     /// Keep a separate live Markdown preview tab open for this document.
     pub markdown_preview_open: bool,
     pub path: PathBuf,
@@ -334,6 +337,41 @@ impl EditorDocument {
 }
 
 impl EditorState {
+    /// Move a tab to its final index while keeping every selection on the same document.
+    pub fn move_document(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.documents.len() || to >= self.documents.len() {
+            return;
+        }
+        let document = self.documents.remove(from);
+        self.documents.insert(to, document);
+        let remap = |selected: Option<usize>| {
+            selected.map(|index| {
+                if index == from {
+                    to
+                } else if from < index && index <= to {
+                    index - 1
+                } else if to <= index && index < from {
+                    index + 1
+                } else {
+                    index
+                }
+            })
+        };
+        self.active = remap(self.active);
+        self.hidden_active = remap(self.hidden_active);
+        self.file_picker_previous_active = remap(self.file_picker_previous_active);
+    }
+
+    pub fn toggle_document_pin(&mut self, index: usize) {
+        let Some(document) = self.documents.get(index) else {
+            return;
+        };
+        let pinned = !document.pinned;
+        let prefix = self.documents.partition_point(|document| document.pinned);
+        self.documents[index].pinned = pinned;
+        self.move_document(index, if pinned { prefix } else { prefix - 1 });
+    }
+
     /// Remove a tab without changing the visible document when another tab is closed.
     pub fn remove_document(&mut self, index: usize) {
         if index >= self.documents.len() {
@@ -773,6 +811,9 @@ pub struct HeldSidebarOrder {
 /// Workspace file explorer tree.
 #[derive(Default)]
 pub struct ExplorerState {
+    pub filter: String,
+    pub filter_open: bool,
+    pub focus_filter: bool,
     /// Directories expanded in the workspace explorer. Children are read only when expanded.
     pub expanded: HashSet<PathBuf>,
     /// Workspace roots are open by default; this records roots explicitly folded by the user.
@@ -807,6 +848,9 @@ pub struct SettingsPageState {
     /// Focus the search field next frame (Cmd/Ctrl+F on the Settings page).
     pub focus_search: bool,
     pub provider_tab: LlmProviderKind,
+    /// When true, Settings → Providers shows the detail page for `provider_tab` instead of the
+    /// grouped Waku-style provider list.
+    pub provider_detail_open: bool,
     pub oauth_busy: bool,
     pub oauth_last_message: Option<String>,
     /// Draft (in-memory only) SSH passwords for Remote SSH compute targets, keyed by
@@ -820,6 +864,8 @@ pub struct SettingsPageState {
     pub ssh_test_rx: Option<std::sync::mpsc::Receiver<SshTestMsg>>,
     /// Settings → Server: the oxi server on this machine and phone pairing.
     pub server: super::settings_ui::server_panel::ServerPanel,
+    /// Settings → Models: background probe, update, and login state for coding-agent CLIs.
+    pub cli_agents: super::settings_ui::provider_cli::CliAgentsState,
 }
 
 /// The diff view that replaces the chat while a file/commit diff is open.
@@ -912,6 +958,9 @@ pub struct GitUiState {
     pub tab: crate::app::git_panel::GitTab,
     pub commit_message: String,
     pub new_branch: String,
+    pub changes_tree_view: bool,
+    /// Folder folds are independent in Staged and Changes.
+    pub collapsed_change_dirs: std::collections::HashSet<String>,
     /// A safe branch delete in flight: if git refuses it as unmerged, the panel asks
     /// whether to force it.
     pub pending_branch_delete: Option<String>,
@@ -920,6 +969,9 @@ pub struct GitUiState {
     /// Set while a commit-message generation is in flight: we've asked the git worker for
     /// the diff and are waiting for it to come back so we can kick off the LLM completion.
     pub commit_gen_pending: bool,
+    /// When true, once the generated commit message finishes, automatically stage (if needed)
+    /// and commit with it.
+    pub commit_after_gen: bool,
     /// Receiver for the in-flight commit-message completion (deltas + terminal Done).
     /// `Some` while generating; cleared when the run finishes.
     pub commit_gen_rx: Option<std::sync::mpsc::Receiver<crate::agent::CompleteEvent>>,
@@ -956,6 +1008,11 @@ pub struct UpdateCheckState {
     pub result: Option<Result<crate::update::ReleaseInfo, String>>,
     /// Channel for the update-check result (drained each frame).
     pub rx: Option<std::sync::mpsc::Receiver<UpdateMsg>>,
+    /// The update this launch is on probation for (its backup is kept, see
+    /// [`crate::update::note_launch`]).
+    pub probation: Option<crate::update::Pending>,
+    /// The "previous launches didn't last" banner was dismissed.
+    pub probation_dismissed: bool,
 }
 
 pub struct ConversationState {
@@ -974,6 +1031,11 @@ pub struct ConversationState {
     pub terminal_panel: TerminalPanelState,
     pub settings: AppSettings,
     pub settings_page: SettingsPageState,
+    /// First launch (no settings.json yet): once provider discovery finishes, switch to a coding
+    /// agent found on this computer instead of greeting the user with "needs an API key".
+    pub first_run_pick_pending: bool,
+    /// The keyboard shortcuts sheet is open (see `shortcuts_overlay`).
+    pub shortcuts_open: bool,
     pub diff_view: DiffViewState,
     pub transcript: TranscriptState,
     /// Work tree create/merge operations running in the background.
