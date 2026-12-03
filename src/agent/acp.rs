@@ -84,6 +84,12 @@ pub(crate) fn bundled_claude_cli() -> Option<std::path::PathBuf> {
     install::bundled_claude_cli()
 }
 
+/// Under `cfg(test)`, refuse to run a real agent CLI: `program` is a name or a resolved path.
+/// Fakes written into the temp folder still run.
+pub(crate) fn refuse_real_agent_cli_in_tests(program: &std::path::Path) -> Result<(), String> {
+    backend::refuse_real_program_in_tests(&program.to_string_lossy())
+}
+
 /// Whether oxi's managed standalone Antigravity ACP server is already downloaded on disk.
 pub(crate) fn antigravity_installed() -> bool {
     antigravity::is_managed_installed()
@@ -1309,6 +1315,7 @@ async fn spawn_conn(
         ..
     } = *spec;
     let command_line = command_line.trim();
+    backend::refuse_real_agent_in_tests(command_line)?;
     if command_line.is_empty() {
         return Err(
             "ACP agent command is empty. Configure it in Settings → Models & providers."

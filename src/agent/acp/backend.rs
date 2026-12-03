@@ -205,9 +205,114 @@ fn is_runnable_file(path: &Path) -> bool {
     }
 }
 
+/// Programs that run a real coding agent on the developer's own sign-in, or fetch one (`npx`).
+/// Tests talk to fake agents: Python scripts run by `crate::agent::test_python_executable`.
+#[cfg(test)]
+const REAL_AGENT_PROGRAMS: &[&str] = &[
+    "claude",
+    "claude-agent-acp",
+    "claude-code-acp",
+    "codex",
+    "codex-acp",
+    "agent",
+    "cursor-agent",
+    "agy",
+    "agy_acp_server",
+    "agy_acp_server.par",
+    "copilot",
+    "opencode",
+    "gemini",
+    "npx",
+    "npm",
+    "pnpm",
+    "bunx",
+    "yarn",
+];
+
+#[cfg(test)]
+static REAL_AGENTS_ALLOWED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Let this test process launch real agents. Only for `#[ignore]`d live tests, which are run
+/// on purpose and spend real prompts.
+#[cfg(test)]
+pub(super) fn allow_real_agents() {
+    REAL_AGENTS_ALLOWED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Under `cfg(test)`, refuse to launch a real agent. A test that forgot its fake agent, or whose
+/// settings were reloaded under it, falls back to the default command, which would otherwise
+/// start the developer's Claude Code (or Codex…) and send it the test's prompts. A fake CLI
+/// written into the temp folder (a `claude` script, so the native backend is picked) is fine.
+pub(super) fn refuse_real_agent_in_tests(command_line: &str) -> Result<(), String> {
+    let words = split_shell_words(command_line);
+    refuse_real_program_in_tests(words.first().map(String::as_str).unwrap_or_default())
+}
+
+/// [`refuse_real_agent_in_tests`] for a program alone (a name or a resolved path), as the
+/// one-shot helper CLIs run it.
+pub(super) fn refuse_real_program_in_tests(program: &str) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        if REAL_AGENTS_ALLOWED.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(());
+        }
+        let stem = binary_stem(program);
+        let temp = std::env::temp_dir();
+        let in_temp = |path: &Path| {
+            path.starts_with(&temp) || temp.canonicalize().is_ok_and(|t| path.starts_with(t))
+        };
+        let fixture = Path::new(program).is_absolute()
+            && Path::new(program)
+                .canonicalize()
+                .is_ok_and(|path| in_temp(&path));
+        if !fixture && REAL_AGENT_PROGRAMS.contains(&stem.as_str()) {
+            return Err(format!(
+                "Tests must not launch a real agent (`{}`): give the test a fake agent, \
+                 or call `allow_real_agents()` in an #[ignore]d live test",
+                program.trim()
+            ));
+        }
+    }
+    let _ = program;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tests_cannot_launch_real_agents() {
+        for command in [
+            crate::settings::ProviderConfig::DEFAULT_ACP_COMMAND,
+            crate::settings::ProviderConfig::LEGACY_CLAUDE_ACP_COMMAND,
+            crate::settings::ProviderConfig::DEFAULT_CODEX_ACP_COMMAND,
+            crate::settings::ProviderConfig::LEGACY_CODEX_ACP_COMMAND,
+            crate::settings::ProviderConfig::DEFAULT_CURSOR_ACP_COMMAND,
+            crate::settings::ProviderConfig::DEFAULT_MUSE_ACP_COMMAND,
+            crate::settings::ProviderConfig::DEFAULT_COPILOT_ACP_COMMAND,
+            crate::settings::ProviderConfig::DEFAULT_OPENCODE_ACP_COMMAND,
+            crate::settings::ProviderConfig::DEFAULT_ANTIGRAVITY_ACP_COMMAND,
+            "/Users/u/.local/bin/claude --chrome",
+            r#""C:\Program Files\Claude\claude.exe""#,
+        ] {
+            assert!(refuse_real_agent_in_tests(command).is_err(), "{command}");
+        }
+        let fake = format!(
+            "{} agent.py",
+            crate::agent::test_python_executable().display()
+        );
+        assert!(refuse_real_agent_in_tests(&fake).is_ok());
+        // A fake `claude` CLI in the temp folder stands in for the real one.
+        let dir = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-fake-cli", "d");
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake_cli = dir.join("claude");
+        std::fs::write(&fake_cli, "").unwrap();
+        let line = format!("\"{}\" --verbose", fake_cli.display());
+        assert!(refuse_real_agent_in_tests(&line).is_ok(), "{line}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn detects_native_and_acp_backends() {

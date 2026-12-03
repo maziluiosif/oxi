@@ -7,7 +7,7 @@
 //! clicking the item do the same thing, decided by the existing handlers where focus is.
 
 use std::collections::HashMap;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 
 use eframe::egui::{self, Key, Modifiers};
 use muda::accelerator::{Accelerator, Code, Modifiers as AccelModifiers};
@@ -207,11 +207,14 @@ impl MenuBar {
         }
 
         let (sender, events) = mpsc::channel();
+        let sender = Mutex::new(sender);
         let repaint = ctx.clone();
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            let _ = sender.send(event.id);
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+            if let Ok(sender) = sender.lock() {
+                let _ = sender.send(event.id);
+            }
             repaint.request_repaint();
-        }));
+        })));
         Some(Self {
             _menu: menu,
             actions: b.actions,
