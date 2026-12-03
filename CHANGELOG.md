@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.50.0] - 2026-12-03
+
+### Added
+- **Sidebar:** Pin projects to a dedicated section, sort unpinned projects by date or activity, and show ten chats per project with 'Show more' for older ones.
+- **Sidebar:** Switch between chats with ⌥⌘← / → (or Ctrl+PgDn/PgUp), expand or collapse projects with ⌥⌘↓ / ⌥⌘↑, and search chats with ⇧⌘E.
+- **Sidebar:** One-row toolbar with 'New chat' menu, search field, and project management options.
+- **Composer:** Unified model picker with provider icons, favorites, and search instead of separate dropdowns.
+- **Composer:** Attach and drop images, documents (PDF/Office/ODF), and text files as mentions or inline attachments.
+- **Composer:** Dedicated thinking and permissions pickers with chip toggles for Plan and Evidence modes (Shift+Tab for Plan mode).
+- **Approval cards:** Flag destructive commands and disable Enter-to-allow on risky actions.
+- **Error handling:** Classify errors to surface targeted recovery actions (compact & retry, storage cleanup, settings) and show disk-full and session-resume notices.
+- **Settings:** Reorganized tools and permissions view with unified provider management and CLI updates.
+- **Editor:** Tab pinning, drag-reorder, and inline tree operations in the file explorer.
+- **Terminal:** Smart tab titles, inline rename, send-to-chat, find, and split panes.
+- **Git:** Unified branch filter and create, changes tree with review, and search exclude globs.
+- **Chat:** Resizable split view, prompt jumping, outline, and find substring highlights.
+- **Keyboard shortcuts:** Added sheet documenting all keyboard shortcuts.
+
+### Changed
+- **Sidebar:** Projects now display with per-project colors and branch tags; chats, branches, and projects have distinct styling.
+- **Sidebar:** Clicking a project opens it; the chevron folds it instead of dragging to reorder.
+- **Sidebar:** 'Needs you' and 'Running' sections now list waiting and running chats from folded projects.
+- **Sidebar:** Ctrl+1…9 and 'Go to Project…' open projects; ⌥⌘← / → now only unfold and fold (no older chat paging).
+- **Settings:** Moved subscription usage to providers view.
+- **Editor:** Minimap now scales to viewport width and clips long unwrapped lines.
+- **Editor:** Layout and minimap work deferred while typing in large files.
+
+### Fixed
+- **Sidebar:** Work trees created from repository root no longer appear twice when launched from different paths.
+- **Sidebar:** Unpinned projects now move to their sorted place immediately instead of jumping when the pointer leaves.
+- **Sidebar:** Chats that stopped with errors stay listed past the limit.
+- **Sidebar:** Clicking a folded project's checkout row now unfolds only that row.
+- **Sidebar:** Orchestrator worker hidden work trees no longer cause waiting chats to list twice.
+- **Sidebar:** Folded checkout tooltips no longer start with a blank line.
+- **Sidebar:** Remote project host names are cut off correctly in the sticky row.
+- **Sidebar:** Renaming chats now works correctly when switching projects mid-rename.
+- **Sidebar:** Renaming remote chats uses the server's rename method.
+- **Sidebar:** Deleting a chat in another project no longer skips Orchestrator teardown.
+- **Sidebar:** Approval card no longer reads Enter/Esc from sidebar search or rename.
+- **Editor:** Fixed text overflow in diff view and box width issues.
+- **Git:** Index copy age is now preserved so same-size edits are detected on Linux.
+- **macOS:** Menu bar event handler adapted for muda 0.22.
+
+
 ## [1.49.0] - 2026-11-25
 
 ### Added
@@ -1533,7 +1577,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.49.0...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.50.0...HEAD
+[1.50.0]: https://github.com/maziluiosif/oxi/compare/v1.49.0...v1.50.0
 [1.49.0]: https://github.com/maziluiosif/oxi/compare/v1.48.0...v1.49.0
 [1.48.0]: https://github.com/maziluiosif/oxi/compare/v1.47.1...v1.48.0
 [1.47.1]: https://github.com/maziluiosif/oxi/compare/v1.47.0...v1.47.1
