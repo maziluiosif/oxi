@@ -2,7 +2,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
 
 use super::*;
 
@@ -120,6 +119,7 @@ fn spawn_branch_watcher(
 ) -> (Receiver<Branches>, Option<BranchWatcher>) {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
+    use std::time::Duration;
 
     let (tx, rx) = mpsc::channel();
     let mut pipe_fds = [-1i32; 2];
