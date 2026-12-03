@@ -1987,6 +1987,7 @@ async fn spawn_codex_process(
     ),
     String,
 > {
+    super::backend::refuse_real_agent_in_tests(command_line)?;
     let words = split_shell_words(command_line);
     let program_word = words.first().map(String::as_str).unwrap_or("codex");
     let bin = resolve_cli_binary(program_word, &[".local/bin", ".codex/bin"], None)
