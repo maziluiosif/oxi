@@ -1136,6 +1136,10 @@ pub(super) async fn spawn_conn(
             Ok(conn) => return Ok(conn),
             Err(e) => {
                 log::warn!("claude --resume {resume_id} failed, starting fresh session: {e}");
+                super::note_resume_failed(
+                    spec.session_key,
+                    super::resume_notice("Claude Code", &e),
+                );
             }
         }
     }

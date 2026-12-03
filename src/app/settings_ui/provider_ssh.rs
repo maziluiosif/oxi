@@ -6,8 +6,8 @@ use crate::app::task_runner::spawn_async_task;
 use crate::settings::{ComputeLocation, LlmProviderKind, SshConfig};
 use crate::theme::*;
 use crate::ui::chrome::{
-    alert_banner, card_frame, field_label_first, ghost_button, pill_tab, settings_card_header,
-    settings_password_field, settings_text_field_width,
+    alert_banner, card_frame, field_label_first, ghost_button, segmented_control,
+    settings_card_header, settings_password_field, settings_text_field_width,
 };
 
 use super::super::{OxiApp, SshTestMsg};
@@ -34,20 +34,24 @@ impl OxiApp {
                 self.conv.settings.provider(kind).location,
                 ComputeLocation::RemoteSsh(_)
             );
-            if kind != LlmProviderKind::RemoteHf {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if pill_tab(ui, "Local", !is_remote) && is_remote {
-                        self.conv.settings.provider_mut(kind).location = ComputeLocation::Local;
-                    }
-                    if pill_tab(ui, "Remote (SSH)", is_remote) && !is_remote {
-                        self.conv.settings.provider_mut(kind).location =
-                            ComputeLocation::RemoteSsh(SshConfig {
-                                remote_runtime_port: kind.default_remote_runtime_port(),
-                                ..SshConfig::default()
-                            });
-                    }
-                });
+            if kind != LlmProviderKind::RemoteHf
+                && let Some(picked) = segmented_control(
+                    ui,
+                    ("compute_target", kind.slug()),
+                    &["Local", "Remote (SSH)"],
+                    usize::from(is_remote),
+                    None,
+                )
+            {
+                if picked == 0 && is_remote {
+                    self.conv.settings.provider_mut(kind).location = ComputeLocation::Local;
+                } else if picked == 1 && !is_remote {
+                    self.conv.settings.provider_mut(kind).location =
+                        ComputeLocation::RemoteSsh(SshConfig {
+                            remote_runtime_port: kind.default_remote_runtime_port(),
+                            ..SshConfig::default()
+                        });
+                }
             }
 
             if let ComputeLocation::RemoteSsh(cfg) =

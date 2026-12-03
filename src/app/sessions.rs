@@ -3,34 +3,11 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 
-use eframe::egui;
-
 use super::state::Workspace;
 use crate::session_store;
 use crate::theme::{MAX_IMAGE_ATTACHMENT_BYTES, MAX_PENDING_IMAGES};
 
 use super::OxiApp;
-
-fn mime_for_image_path(path: &Path) -> Option<&'static str> {
-    let ext = path.extension()?.to_str()?.to_lowercase();
-    Some(match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        _ => return None,
-    })
-}
-
-fn mime_from_image_format(f: image::ImageFormat) -> &'static str {
-    match f {
-        image::ImageFormat::Png => "image/png",
-        image::ImageFormat::Jpeg => "image/jpeg",
-        image::ImageFormat::Gif => "image/gif",
-        image::ImageFormat::WebP => "image/webp",
-        _ => "image/png",
-    }
-}
 
 pub(crate) fn delete_session_file_from_disk(path: &Path) -> Result<(), String> {
     let mut trash_error: Option<String> = None;
@@ -162,6 +139,7 @@ impl OxiApp {
 
     /// Show workspace `path` in the sidebar (adding it when new) and make it active.
     pub(crate) fn open_workspace_path(&mut self, path: String) {
+        let path = crate::session_store::normalize_root(&path);
         if let Some(i) = self
             .conv
             .workspaces
@@ -183,6 +161,7 @@ impl OxiApp {
             pinned: Vec::new(),
             archived: Vec::new(),
             folded_groups: Vec::new(),
+            added_at: Some(crate::settings::unix_now()),
             worktree,
         });
         self.select_workspace(self.conv.workspaces.len() - 1);
@@ -244,52 +223,25 @@ impl OxiApp {
                 pinned: w.pinned.clone(),
                 archived: w.archived.clone(),
                 folded_groups: w.folded_groups.clone(),
+                added_at: w.added_at,
             })
             .collect();
+        // A removed project drops its pin, so re-adding it starts unpinned.
+        let open: std::collections::HashSet<&str> = self
+            .conv
+            .workspaces
+            .iter()
+            .map(|w| w.root_path.as_str())
+            .collect();
+        self.conv
+            .settings
+            .pinned_projects
+            .retain(|root| open.contains(root.as_str()));
         self.sync_active_session_to_settings();
         if let Err(e) = self.conv.settings.save() {
             self.run_state_mut(self.active_session_key()).stream_error =
                 Some(format!("Save settings: {e}"));
         }
-    }
-
-    pub(crate) fn pick_image_attachment(&mut self) {
-        if self.conv.composer.pending_images.len() >= MAX_PENDING_IMAGES {
-            self.notify_composer(format!("At most {MAX_PENDING_IMAGES} images per message"));
-            return;
-        }
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"])
-            .pick_file()
-        else {
-            return;
-        };
-        let Ok(bytes) = std::fs::read(&path) else {
-            self.notify_composer("Failed to read image file");
-            return;
-        };
-        if bytes.len() > MAX_IMAGE_ATTACHMENT_BYTES {
-            self.notify_composer(format!(
-                "Image too large (max {} MB)",
-                MAX_IMAGE_ATTACHMENT_BYTES / (1024 * 1024)
-            ));
-            return;
-        }
-        let mime = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| match e.to_lowercase().as_str() {
-                "png" => "image/png",
-                "jpg" | "jpeg" => "image/jpeg",
-                "gif" => "image/gif",
-                "webp" => "image/webp",
-                _ => "image/png",
-            })
-            .unwrap_or("image/png");
-        self.conv
-            .composer
-            .pending_images
-            .push((mime.to_string(), bytes));
     }
 
     /// Attach an image currently stored in the OS clipboard (see [`clipboard_image_png`]).
@@ -321,77 +273,46 @@ impl OxiApp {
         }
     }
 
-    pub(crate) fn consume_dropped_files(&mut self, ctx: &egui::Context) {
-        let dropped: Vec<egui::DroppedFile> = ctx.input(|i| i.raw.dropped_files.clone());
-        if dropped.is_empty() {
-            return;
-        }
-        for file in dropped {
-            if self.conv.composer.pending_images.len() >= MAX_PENDING_IMAGES {
-                self.notify_composer(format!("At most {MAX_PENDING_IMAGES} images per message"));
-                break;
-            }
-            let bytes: Vec<u8> = match (&file.bytes, &file.path) {
-                (Some(b), _) => b.to_vec(),
-                (_, Some(path)) => match std::fs::read(path) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        self.notify_composer(format!("Could not read dropped file: {e}"));
-                        continue;
-                    }
-                },
-                _ => continue,
-            };
-            if bytes.is_empty() {
-                continue;
-            }
-            if bytes.len() > MAX_IMAGE_ATTACHMENT_BYTES {
-                self.notify_composer(format!(
-                    "Image too large (max {} MB)",
-                    MAX_IMAGE_ATTACHMENT_BYTES / (1024 * 1024)
-                ));
-                continue;
-            }
-            if image::load_from_memory(&bytes).is_err() {
-                self.notify_composer("Only PNG, JPEG, GIF, or WebP images can be attached.");
-                continue;
-            }
-            let mime = file
-                .path
-                .as_ref()
-                .and_then(|p| mime_for_image_path(p))
-                .or_else(|| image::guess_format(&bytes).ok().map(mime_from_image_format))
-                .unwrap_or("image/png");
-            self.conv
-                .composer
-                .pending_images
-                .push((mime.to_string(), bytes));
-            self.conv.composer.notice = None;
-        }
-    }
-
-    pub(crate) fn rename_session(&mut self, idx: usize, new_title: String) {
+    /// Rename chat `key`, wherever it is: the open project may have changed since the rename
+    /// began.
+    pub(crate) fn rename_session(&mut self, key: super::SessionKey, new_title: String) {
         let title = new_title.trim().to_string();
-        if title.is_empty() || idx >= self.active_workspace().sessions.len() {
+        let super::SessionKey {
+            workspace_idx: wi,
+            session_idx: si,
+        } = key;
+        let exists = self
+            .conv
+            .workspaces
+            .get(wi)
+            .is_some_and(|ws| si < ws.sessions.len());
+        if title.is_empty() || !exists {
             return;
         }
-        let key = self.session_key(self.conv.active_workspace, idx);
         if self
             .run_state(key)
             .is_some_and(|state| state.waiting_response)
         {
             return;
         }
-        self.active_workspace_mut().sessions[idx].title = title;
-        let root_path = self.active_workspace().root_path.clone();
+        // The server renames a remote chat on its own copy, so its history needn't be here.
         if self.is_remote_key(key) {
-            self.remote_save_session(key);
-        } else if let Err(e) = session_store::save_session_messages(
-            &root_path,
-            &mut self.active_workspace_mut().sessions[idx],
-        ) {
-            self.run_state_mut(self.active_session_key()).stream_error =
-                Some(format!("Rename chat: {e}"));
+            self.remote_rename_chat(key, title);
+            return;
+        }
+        // Saving writes the whole transcript: a chat that was never opened isn't loaded yet,
+        // and saving it as it stands would replace its history with nothing.
+        self.ensure_session_loaded(key);
+        let workspace = &mut self.conv.workspaces[wi];
+        let session = &mut workspace.sessions[si];
+        if session.session_file.is_some() && !session.messages_loaded {
+            self.conv.sidebar.notice =
+                Some("Could not rename the chat: its history isn't loaded yet.".into());
+            return;
+        }
+        session.title = title;
+        if let Err(e) = session_store::save_session_messages(&workspace.root_path, session) {
+            self.run_state_mut(key).stream_error = Some(format!("Rename chat: {e}"));
         }
     }
 
@@ -447,10 +368,12 @@ impl OxiApp {
         }
     }
 
-    pub(crate) fn delete_session(&mut self, idx: usize) {
+    /// Delete chat `idx` of the active workspace. False when it stays: out of range, or
+    /// answering a turn.
+    pub(crate) fn delete_session(&mut self, idx: usize) -> bool {
         let active_key = self.active_session_key();
         if idx >= self.active_workspace().sessions.len() {
-            return;
+            return false;
         }
         let deleting_last_session = self.active_workspace().sessions.len() == 1;
         let delete_key = self.session_key(active_key.workspace_idx, idx);
@@ -458,7 +381,7 @@ impl OxiApp {
             .run_state(delete_key)
             .is_some_and(|state| state.waiting_response)
         {
-            return;
+            return false;
         }
 
         let session_file = self.active_workspace().sessions[idx].session_file.clone();
@@ -560,6 +483,7 @@ impl OxiApp {
         }
         self.persist_active_session_selection();
         self.run_state_mut(self.active_session_key()).stream_error = None;
+        true
     }
 
     /// Removes a workspace from the sidebar. Doesn't touch its files on disk (chats
@@ -678,4 +602,54 @@ pub(crate) fn clipboard_image_png() -> Result<Option<Vec<u8>>, String> {
         ));
     }
     Ok(Some(bytes))
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::super::state::Workspace;
+    use super::OxiApp;
+    use crate::model::ChatMessage;
+
+    #[test]
+    fn renaming_a_chat_that_was_never_opened_keeps_its_saved_history() {
+        crate::secrets::use_mock_store();
+        let dir =
+            std::env::temp_dir().join(format!("oxi-rename-unopened-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        let mut app = OxiApp::new();
+        app.conv.workspaces = vec![Workspace {
+            root_path: root.clone(),
+            sessions: ["Open", "Unopened"]
+                .iter()
+                .map(|t| OxiApp::blank_session(*t))
+                .collect(),
+            active: 0,
+            sidebar_folded: false,
+            pinned: vec![],
+            archived: Vec::new(),
+            folded_groups: vec![],
+            added_at: None,
+            worktree: None,
+        }];
+        app.conv.active_workspace = 0;
+        app.conv.no_workspace = false;
+        app.flow.sessions.clear();
+        let session = &mut app.conv.workspaces[0].sessions[1];
+        session.messages.push(ChatMessage::user("keep me", &[]));
+        crate::session_store::save_session_messages(&root, session).unwrap();
+        // As listed at startup: known on disk, history not read yet.
+        session.messages.clear();
+        session.messages_loaded = false;
+        let file = session.session_file.clone().unwrap();
+
+        let key = app.session_key(0, 1);
+        app.rename_session(key, "Renamed".into());
+
+        assert_eq!(app.conv.workspaces[0].sessions[1].title, "Renamed");
+        let saved = crate::session_store::load_session_messages(&file).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].text, "keep me");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

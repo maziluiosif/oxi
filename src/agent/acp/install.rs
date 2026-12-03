@@ -67,6 +67,10 @@ const ADAPTERS: [Adapter; 5] = [
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// Superseded versions older than this are deleted.
 const PRUNE_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// An adapter no chat has launched for this long is left alone by the background updates and
+/// offered for removal in Settings → Storage. Claude Code and Codex moved to their native CLIs,
+/// so their adapters (hundreds of MB each) would otherwise be re-downloaded forever.
+const DORMANT_AFTER: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
 const VIEW_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -114,6 +118,25 @@ impl Adapter {
             .join(" ")
     }
 
+    /// Note that a chat launched this adapter (its `used` file's mtime).
+    fn mark_used(&self) {
+        let _ = crate::fsutil::write_atomic(&self.root().join("used"), b"");
+    }
+
+    fn last_used(&self) -> Option<SystemTime> {
+        std::fs::metadata(self.root().join("used"))
+            .and_then(|m| m.modified())
+            .ok()
+    }
+
+    /// Installed but not launched for [`DORMANT_AFTER`] (or never since oxi started keeping
+    /// track): not worth updating, and safe to remove; a launch reinstalls it.
+    fn dormant(&self) -> bool {
+        self.last_used()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .is_none_or(|age| age >= DORMANT_AFTER)
+    }
+
     /// Serializes installs and updates of this adapter within the process.
     fn lock(&self) -> Arc<AsyncMutex<()>> {
         type Locks = std::sync::Mutex<HashMap<&'static str, Arc<AsyncMutex<()>>>>;
@@ -158,6 +181,7 @@ pub(super) async fn resolve_command(command_line: &str) -> Result<String, String
     let Some(adapter) = adapter_for(command_line) else {
         return Ok(command_line.to_string());
     };
+    adapter.mark_used();
     if let Some(bin) = adapter.installed_bin() {
         return Ok(adapter.launch_line(shell_quote(&bin)));
     }
@@ -243,12 +267,16 @@ fn first_word(command_line: &str) -> Option<String> {
 }
 
 /// Update every adapter that has a managed install and hasn't been checked recently (or every one,
-/// when `force`), then prune superseded versions. Silent: failures only reach stderr. Whether a
-/// new version was installed.
-pub(super) async fn update_installed(force: bool) -> bool {
+/// when `force`), then prune superseded versions. Dormant adapters are skipped unless
+/// `include_dormant` (the user asked for the update). Silent: failures only reach stderr.
+/// Whether a new version was installed.
+pub(super) async fn update_installed(force: bool, include_dormant: bool) -> bool {
     let mut installed = false;
     for adapter in &ADAPTERS {
-        if adapter.installed_bin().is_none() || !(force || check_due(adapter)) {
+        if adapter.installed_bin().is_none()
+            || (adapter.dormant() && !include_dormant)
+            || !(force || check_due(adapter))
+        {
             continue;
         }
         let lock = adapter.lock();
@@ -263,6 +291,41 @@ pub(super) async fn update_installed(force: bool) -> bool {
         prune(adapter);
     }
     installed
+}
+
+/// One managed adapter install, for Settings → Storage.
+#[derive(Clone, Debug)]
+pub struct AdapterUsage {
+    pub package: &'static str,
+    pub bytes: u64,
+    pub dormant: bool,
+}
+
+/// Every managed adapter that has files on disk, with its size. Walks the folders: call it off
+/// the UI thread.
+pub fn usage() -> Vec<AdapterUsage> {
+    ADAPTERS
+        .iter()
+        .filter(|a| a.root().is_dir())
+        .map(|a| AdapterUsage {
+            package: a.package,
+            bytes: crate::fsutil::dir_size(&a.root()),
+            dormant: a.dormant(),
+        })
+        .collect()
+}
+
+/// Delete the dormant adapters' installs. A chat that needs one later installs it again.
+/// Returns the bytes freed.
+pub fn remove_dormant() -> u64 {
+    let mut freed = 0;
+    for adapter in ADAPTERS.iter().filter(|a| a.root().is_dir() && a.dormant()) {
+        let bytes = crate::fsutil::dir_size(&adapter.root());
+        if std::fs::remove_dir_all(adapter.root()).is_ok() {
+            freed += bytes;
+        }
+    }
+    freed
 }
 
 fn check_due(adapter: &Adapter) -> bool {

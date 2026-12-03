@@ -79,10 +79,10 @@ const ENTRIES: &[Entry] = &[
         "Name new chats with this model",
         "chat title naming",
     ),
-    // Tools & safety
+    // Tools & MCP
     (
         SettingsTab::Agent,
-        "Enabled tools",
+        "Built-in tools",
         "Enabled tools",
         "read grep find ls bash edit write delete web_search web_fetch codebase_search task todo scratchpad git",
     ),
@@ -91,54 +91,6 @@ const ENTRIES: &[Entry] = &[
         "MCP servers",
         "MCP servers",
         "model context protocol stdio http server",
-    ),
-    (
-        SettingsTab::Agent,
-        "Approvals",
-        "Ask before file changes",
-        "approval permission confirm write edit",
-    ),
-    (
-        SettingsTab::Agent,
-        "Approvals",
-        "Ask before commands",
-        "approval permission confirm bash command shell",
-    ),
-    (
-        SettingsTab::Agent,
-        "Approvals",
-        "Always allowed commands",
-        "allowlist bash whitelist",
-    ),
-    (
-        SettingsTab::Agent,
-        "Ask before oxi tools",
-        "Ask before oxi tools",
-        "oxi tools confirmation approval permission mcp orchestrator delegation notes chat evidence",
-    ),
-    (
-        SettingsTab::Agent,
-        "Limits",
-        "Max tool calls per run",
-        "limit loop",
-    ),
-    (
-        SettingsTab::Agent,
-        "Limits",
-        "Bash timeout cap (seconds)",
-        "seconds limit",
-    ),
-    (
-        SettingsTab::Agent,
-        "Limits",
-        "Max ACP agents running",
-        "limit external agents",
-    ),
-    (
-        SettingsTab::Agent,
-        "Limits",
-        "Stop idle ACP agents after (minutes)",
-        "idle reaper minutes",
     ),
     (
         SettingsTab::Agent,
@@ -151,6 +103,55 @@ const ENTRIES: &[Entry] = &[
         "Web search",
         "Web search backend",
         "searxng duckduckgo internet",
+    ),
+    // Permissions
+    (
+        SettingsTab::Permissions,
+        "Approvals",
+        "File changes",
+        "ask approval permission confirm write edit auto",
+    ),
+    (
+        SettingsTab::Permissions,
+        "Approvals",
+        "Shell commands",
+        "ask approval permission confirm bash command shell auto",
+    ),
+    (
+        SettingsTab::Permissions,
+        "Approvals",
+        "Always allowed commands",
+        "allowlist bash whitelist",
+    ),
+    (
+        SettingsTab::Permissions,
+        "Oxi tool permissions",
+        "Oxi tool permissions",
+        "ask before oxi tools confirmation approval permission mcp orchestrator delegation notes chat evidence auto",
+    ),
+    (
+        SettingsTab::Permissions,
+        "Limits",
+        "Max tool calls per run",
+        "limit loop",
+    ),
+    (
+        SettingsTab::Permissions,
+        "Limits",
+        "Bash timeout cap (seconds)",
+        "seconds limit",
+    ),
+    (
+        SettingsTab::Permissions,
+        "Limits",
+        "Max ACP agents running",
+        "limit external agents",
+    ),
+    (
+        SettingsTab::Permissions,
+        "Limits",
+        "Stop idle ACP agents after (minutes)",
+        "idle reaper minutes",
     ),
     // GitHub
     (
@@ -309,6 +310,19 @@ const ENTRIES: &[Entry] = &[
         "Send follow-ups into the running response",
         "steer queue follow up interrupt mid-turn",
     ),
+    // Storage
+    (
+        SettingsTab::Storage,
+        "Disk usage",
+        "Disk usage",
+        "storage space disk full clean free cache logs adapters evidence images",
+    ),
+    (
+        SettingsTab::Storage,
+        "Settings backup",
+        "Export settings",
+        "backup export import move another computer sync",
+    ),
     // About
     (
         SettingsTab::About,
@@ -393,9 +407,9 @@ const PROVIDER_ENTRIES: &[ProviderEntry] = &[
     ),
     (
         Some(LlmProviderKind::Orchestrator),
-        "Tool confirmations",
-        "Tool confirmations",
-        "orchestrator approval permission confirmation oxi tools spawn_workers merge_worker message_worker stop_worker worker_status worker_diff team",
+        "Tool permissions",
+        "Tool permissions",
+        "orchestrator approval permission confirmation oxi tools spawn_workers merge_worker message_worker stop_worker worker_status worker_diff team auto ask",
     ),
     (
         Some(LlmProviderKind::Router),
@@ -428,9 +442,27 @@ const PROVIDER_ENTRIES: &[ProviderEntry] = &[
         "router wait quota reset",
     ),
     (
+        Some(LlmProviderKind::ClaudeCodeAcp),
+        "CLI & account",
+        "Read subscription usage",
+        "claude usage quota limits subscription /usage",
+    ),
+    (
+        Some(LlmProviderKind::CodexAcp),
+        "CLI & account",
+        "Read subscription usage",
+        "codex usage quota limits subscription /status",
+    ),
+    (
+        Some(LlmProviderKind::AntigravityAcp),
+        "CLI & account",
+        "Read subscription usage",
+        "antigravity agy usage quota limits subscription /usage",
+    ),
+    (
         Some(LlmProviderKind::Router),
         "Usage & quota",
-        "Read subscription usage",
+        "Usage & quota",
         "router claude codex antigravity agy usage quota limits",
     ),
     (
@@ -443,14 +475,16 @@ const PROVIDER_ENTRIES: &[ProviderEntry] = &[
 
 pub(super) fn tab_title(tab: SettingsTab) -> &'static str {
     match tab {
-        SettingsTab::Providers => "Models",
+        SettingsTab::Providers => "Providers",
         SettingsTab::Prompts => "Prompts",
-        SettingsTab::Agent => "Agent tools",
+        SettingsTab::Agent => "Tools & MCP",
+        SettingsTab::Permissions => "Permissions",
         SettingsTab::GitHub => "Git & GitHub",
         SettingsTab::Voice => "Voice",
         SettingsTab::Editor => "Editor & terminal",
         SettingsTab::Appearance => "General",
         SettingsTab::Server => "Server & phone",
+        SettingsTab::Storage => "Storage",
         SettingsTab::About => "About",
     }
 }
@@ -485,22 +519,22 @@ pub(super) fn search(query: &str) -> Vec<SettingsHit> {
         ));
     }
     for info in crate::settings::OXI_TOOLS {
-        let page = tab_title(SettingsTab::Agent);
+        let page = tab_title(SettingsTab::Permissions);
         let group = info.group.label();
         let haystack = format!(
-            "{} {} {} Ask before oxi tools confirmation approval permission mcp {}",
-            info.name, info.description, group, page
+            "{} {} {} {} Oxi tool permissions confirmation approval permission mcp auto ask {}",
+            info.name, info.label, info.description, group, page
         )
         .to_lowercase();
         if matches(&haystack) {
             hits.push((
-                rank(info.name, &terms),
+                rank(info.name, &terms).min(rank(info.label, &terms)),
                 SettingsHit {
                     label: info.name,
                     page,
                     card: Some(group),
                     target: SettingsTarget::Page {
-                        tab: SettingsTab::Agent,
+                        tab: SettingsTab::Permissions,
                         card: Some(info.name),
                     },
                 },
@@ -548,11 +582,13 @@ pub(super) fn search(query: &str) -> Vec<SettingsHit> {
         SettingsTab::Providers,
         SettingsTab::Prompts,
         SettingsTab::Agent,
+        SettingsTab::Permissions,
         SettingsTab::GitHub,
         SettingsTab::Voice,
         SettingsTab::Editor,
         SettingsTab::Appearance,
         SettingsTab::Server,
+        SettingsTab::Storage,
         SettingsTab::About,
     ] {
         let page = tab_title(tab);
@@ -589,9 +625,13 @@ fn rank(label: &str, terms: &[String]) -> u8 {
 /// Words a provider goes by that its label doesn't spell out.
 fn kind_keywords(kind: LlmProviderKind) -> &'static str {
     match kind {
-        LlmProviderKind::ClaudeCodeAcp => "anthropic acp agent subscription",
-        LlmProviderKind::CodexAcp | LlmProviderKind::GptCodex => "openai chatgpt gpt",
-        LlmProviderKind::AntigravityAcp => "google gemini agy acp agent subscription",
+        LlmProviderKind::ClaudeCodeAcp => {
+            "anthropic acp agent subscription cli login sign in update"
+        }
+        LlmProviderKind::CodexAcp | LlmProviderKind::GptCodex => {
+            "openai chatgpt gpt cli login sign in update"
+        }
+        LlmProviderKind::AntigravityAcp => "google gemini agy acp agent subscription cli update",
         LlmProviderKind::Router => "auto routing quota",
         LlmProviderKind::Orchestrator => "lead team workers parallel agents worktree delegate",
         _ => "",
@@ -657,8 +697,8 @@ mod tests {
                 search(query).iter().any(|hit| matches!(
                     hit.target,
                     SettingsTarget::Page {
-                        tab: SettingsTab::Agent,
-                        card: Some("Ask before oxi tools"),
+                        tab: SettingsTab::Permissions,
+                        card: Some("Oxi tool permissions"),
                     }
                 )),
                 "{query}"
@@ -676,7 +716,7 @@ mod tests {
                         && matches!(
                             hit.target,
                             SettingsTarget::Page {
-                                tab: SettingsTab::Agent,
+                                tab: SettingsTab::Permissions,
                                 card: Some(c),
                             } if c == tool
                         )
@@ -690,7 +730,7 @@ mod tests {
                     hit.target,
                     SettingsTarget::Provider {
                         kind: Some(LlmProviderKind::Orchestrator),
-                        card: Some("Tool confirmations"),
+                        card: Some("Tool permissions"),
                     }
                 )),
                 "{query}"

@@ -158,6 +158,32 @@ impl OxiApp {
         }
     }
 
+    /// Put the previous version back and offer to restart into it.
+    pub(crate) fn revert_update(&mut self) {
+        match crate::update::revert_update() {
+            Ok(path) => {
+                let version = self
+                    .conv
+                    .update
+                    .probation
+                    .take()
+                    .map(|p| p.from)
+                    .unwrap_or_default();
+                self.conv.update.install = UpdateInstall::Ready { version, path };
+                crate::ui::chrome::show_toast(
+                    &self.conv.git_ctx,
+                    "Previous version restored; restart to use it",
+                );
+            }
+            Err(error) => {
+                self.conv.update.install = UpdateInstall::Failed {
+                    version: String::new(),
+                    error: format!("Revert failed: {error}"),
+                };
+            }
+        }
+    }
+
     /// Quit through the normal close path (unsaved-changes prompt included), then start the
     /// installed update.
     pub(crate) fn restart_to_update(&mut self, ctx: &egui::Context) {

@@ -1,0 +1,13 @@
+<svg height="64" viewBox="0 0 24 24" width="64" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="orch-grad" x1="3" y1="3" x2="21" y2="21" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7DD3FC"/>
+      <stop offset="1" stop-color="#0284C7"/>
+    </linearGradient>
+  </defs>
+  <path fill="none" stroke="url(#orch-grad)" stroke-width="2" stroke-linecap="round" d="M12 8.5V5.8M9 13.7l-2.6 1.5M15 13.7l2.6 1.5"/>
+  <circle cx="12" cy="12" r="3.6" fill="url(#orch-grad)"/>
+  <circle cx="12" cy="4.2" r="2.3" fill="url(#orch-grad)"/>
+  <circle cx="5.2" cy="16.2" r="2.3" fill="url(#orch-grad)"/>
+  <circle cx="18.8" cy="16.2" r="2.3" fill="url(#orch-grad)"/>
+</svg>

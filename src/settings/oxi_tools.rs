@@ -30,13 +30,14 @@ impl OxiToolGroup {
             Self::Orchestrator => "Orchestrator",
             Self::Delegation => "Delegation",
             Self::NotesAndChat => "Notes & chat",
-            Self::Other => "Other",
+            Self::Other => "Evidence",
         }
     }
 }
 
 pub struct OxiToolInfo {
     pub name: &'static str,
+    pub label: &'static str,
     pub group: OxiToolGroup,
     pub description: &'static str,
     /// Asks by default. [`FOLLOWS_FILE_EDIT_APPROVAL`] tools default to the file-edit switch.
@@ -47,6 +48,7 @@ pub struct OxiToolInfo {
 
 const fn tool(
     name: &'static str,
+    label: &'static str,
     group: OxiToolGroup,
     asks_by_default: bool,
     read_only: bool,
@@ -54,6 +56,7 @@ const fn tool(
 ) -> OxiToolInfo {
     OxiToolInfo {
         name,
+        label,
         group,
         description,
         asks_by_default,
@@ -67,6 +70,7 @@ use OxiToolGroup::{Delegation, NotesAndChat, Orchestrator, Other};
 pub const OXI_TOOLS: &[OxiToolInfo] = &[
     tool(
         "team",
+        "List team",
         Orchestrator,
         false,
         true,
@@ -74,6 +78,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "spawn_workers",
+        "Spawn workers",
         Orchestrator,
         true,
         false,
@@ -81,6 +86,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "worker_status",
+        "Check worker status",
         Orchestrator,
         false,
         true,
@@ -88,6 +94,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "worker_diff",
+        "Read worker diff",
         Orchestrator,
         false,
         true,
@@ -95,14 +102,23 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "message_worker",
+        "Message worker",
         Orchestrator,
         true,
         false,
         "Sends a worker a follow-up.",
     ),
-    tool("stop_worker", Orchestrator, true, false, "Stops a worker."),
+    tool(
+        "stop_worker",
+        "Stop worker",
+        Orchestrator,
+        true,
+        false,
+        "Stops a worker.",
+    ),
     tool(
         "merge_worker",
+        "Merge worker changes",
         Orchestrator,
         true,
         false,
@@ -110,6 +126,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "delegate_task",
+        "Delegate task",
         Delegation,
         true,
         false,
@@ -117,6 +134,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "task_status",
+        "Check task status",
         Delegation,
         false,
         true,
@@ -124,6 +142,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "task_cancel",
+        "Cancel task",
         Delegation,
         false,
         false,
@@ -131,6 +150,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "todo_write",
+        "Update checklist",
         NotesAndChat,
         false,
         true,
@@ -138,6 +158,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "scratchpad_read",
+        "Read scratchpad",
         NotesAndChat,
         false,
         true,
@@ -145,6 +166,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "scratchpad",
+        "Edit scratchpad",
         NotesAndChat,
         true,
         false,
@@ -152,6 +174,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "chat_read",
+        "Read chat history",
         NotesAndChat,
         false,
         true,
@@ -159,6 +182,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "chat_search",
+        "Search saved chats",
         NotesAndChat,
         false,
         true,
@@ -166,6 +190,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "learn_rules",
+        "Save learned rules",
         NotesAndChat,
         true,
         false,
@@ -173,6 +198,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "evidence_capture",
+        "Capture screenshot or video",
         Other,
         false,
         true,
@@ -180,6 +206,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "evidence_run",
+        "Run verification check",
         Other,
         false,
         true,
@@ -187,6 +214,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "evidence_add",
+        "Attach proof file",
         Other,
         false,
         true,
@@ -194,6 +222,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "evidence_base_checkout",
+        "Checkout baseline copy",
         Other,
         false,
         true,
@@ -201,6 +230,7 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
     ),
     tool(
         "evidence_submit",
+        "Submit evidence",
         Other,
         false,
         true,

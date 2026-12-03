@@ -20,7 +20,9 @@ const HEADER_H: f32 = 24.0;
 const LIST_MAX_H: f32 = 360.0;
 /// At least this many rows stay visible, even when the window is short.
 const MIN_ROWS: f32 = 3.0;
-const POPUP_MAX_W: f32 = 380.0;
+const POPUP_MAX_W: f32 = 420.0;
+/// Room for an option's leading icon (see [`SelectOption::icon`]).
+const ICON_COL_W: f32 = 26.0;
 /// Lists this short are scanned at a glance; a search field would only get in the way.
 const SEARCH_MIN_OPTIONS: usize = 4;
 const CHEVRON_W: f32 = 14.0;
@@ -42,6 +44,10 @@ pub struct SelectOption {
     /// Section header shown above the first option of each group.
     pub group: Option<String>,
     pub selected: bool,
+    /// Glyph (icon font) before the label, e.g. a lock for a permission level.
+    pub icon: Option<&'static str>,
+    /// Small outlined tag after the label, e.g. "Default".
+    pub badge: Option<String>,
 }
 
 impl SelectOption {
@@ -62,6 +68,16 @@ impl SelectOption {
         self.group = group;
         self
     }
+
+    pub fn icon(mut self, icon: &'static str) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn badge(mut self, badge: impl Into<String>) -> Self {
+        self.badge = Some(badge.into());
+        self
+    }
 }
 
 /// Per-popup state while it is open.
@@ -77,6 +93,8 @@ struct MenuState {
 pub struct SelectMenu<'a> {
     id: Id,
     text: &'a str,
+    /// Glyph (icon font) before the closed button's label.
+    icon: Option<&'a str>,
     hover: &'a str,
     empty_text: &'a str,
     max_w: f32,
@@ -84,6 +102,8 @@ pub struct SelectMenu<'a> {
     /// Fixed button width for a framed, form-style button (Settings); `None` is the quiet
     /// composer button.
     framed: Option<f32>,
+    /// Long lists get a search field; short, structured ones (levels) read better without.
+    searchable: bool,
 }
 
 impl<'a> SelectMenu<'a> {
@@ -91,23 +111,38 @@ impl<'a> SelectMenu<'a> {
         Self {
             id: Id::new(("select_menu", id_salt)),
             text,
+            icon: None,
             hover: "",
             empty_text: "No matches",
             max_w: 160.0,
             min_popup_w: 180.0,
             framed: None,
+            searchable: true,
         }
+    }
+
+    /// A glyph before the closed button's label, so the control says what it is without a
+    /// word ("🔒 Ask" for permissions, a brain for the thinking level).
+    pub fn icon(mut self, icon: &'a str) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// No search field, however long the list.
+    pub fn searchable(mut self, searchable: bool) -> Self {
+        self.searchable = searchable;
+        self
+    }
+
+    /// The list is at least `width` wide.
+    pub fn min_popup_width(mut self, width: f32) -> Self {
+        self.min_popup_w = width;
+        self
     }
 
     /// Hover text for the closed button.
     pub fn hover(mut self, hover: &'a str) -> Self {
         self.hover = hover;
-        self
-    }
-
-    /// Message when there are no options yet (search misses still say "No matches").
-    pub fn empty_text(mut self, text: &'a str) -> Self {
-        self.empty_text = text;
         self
     }
 
@@ -132,7 +167,7 @@ impl<'a> SelectMenu<'a> {
         let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
         let button = match self.framed {
             Some(width) => framed_button(ui, self.id, self.text, width, open),
-            None => quiet_button(ui, self.id, self.text, self.max_w, open),
+            None => quiet_button_with_icon(ui, self.id, self.icon, self.text, self.max_w, open),
         };
         let button = if self.hover.is_empty() || open {
             button
@@ -190,7 +225,14 @@ impl<'a> SelectMenu<'a> {
             .frame(popup_frame().inner_margin(Margin::same(4)))
             .show(|ui| {
                 ui.set_width(width);
-                picked = list(ui, &options, popup_id, room, self.empty_text);
+                picked = list(
+                    ui,
+                    &options,
+                    popup_id,
+                    room,
+                    self.empty_text,
+                    self.searchable,
+                );
             });
         if picked.is_some() {
             egui::Popup::close_id(ui.ctx(), popup_id);
@@ -212,6 +254,18 @@ fn popup_width(ui: &Ui, options: &[SelectOption], min_w: f32) -> f32 {
                 )
                 .size()
                 .x;
+            let badge_w = o.badge.as_ref().map_or(0.0, |b| {
+                ui.painter()
+                    .layout_no_wrap(
+                        b.clone(),
+                        egui::FontId::proportional(FS_TINY),
+                        c_text_faint(),
+                    )
+                    .size()
+                    .x
+                    + 18.0
+            });
+            let label_w = label_w + badge_w;
             if o.detail.is_empty() {
                 label_w
             } else {
@@ -229,8 +283,13 @@ fn popup_width(ui: &Ui, options: &[SelectOption], min_w: f32) -> f32 {
             }
         })
         .fold(0.0, f32::max);
+    let icons = if options.iter().any(|o| o.icon.is_some()) {
+        ICON_COL_W
+    } else {
+        0.0
+    };
     // Row padding on both sides plus the check mark column.
-    (widest + 2.0 * 10.0 + 28.0).clamp(min_w, POPUP_MAX_W)
+    (widest + icons + 2.0 * 10.0 + 28.0).clamp(min_w, POPUP_MAX_W)
 }
 
 /// Id of the list a [`SelectMenu`] built with `id_salt` opens, for [`overflow_menu`].
@@ -345,6 +404,7 @@ fn list(
     popup_id: Id,
     room: f32,
     empty_text: &str,
+    searchable: bool,
 ) -> Option<usize> {
     let mut state = ui
         .ctx()
@@ -359,7 +419,7 @@ fn list(
     let before_typing = filter(options, &state.query);
     let picked = handle_keys(ui, &mut state, &before_typing, popup_id);
     let mut search_h = 0.0;
-    if options.len() >= SEARCH_MIN_OPTIONS {
+    if searchable && options.len() >= SEARCH_MIN_OPTIONS {
         let search = search_field(ui, popup_id, &mut state.query);
         search_h = search.rect.height() + ui.spacing().item_spacing.y;
         if search.changed() {
@@ -387,6 +447,7 @@ fn list(
         .min(LIST_MAX_H)
         .min((room - search_h - 16.0).max(MIN_ROWS * ROW_H));
 
+    let has_icons = options.iter().any(|o| o.icon.is_some());
     let mut clicked = None;
     egui::ScrollArea::vertical()
         .id_salt(popup_id.with("scroll"))
@@ -417,7 +478,7 @@ fn list(
                     group_header(ui, option.group.as_deref().unwrap_or_default());
                 }
                 last_group = Some(&option.group);
-                let resp = option_row(ui, option, n == state.highlighted);
+                let resp = option_row(ui, option, n == state.highlighted, has_icons);
                 if n == state.highlighted && state.scroll {
                     resp.scroll_to_me(None);
                 }
@@ -548,7 +609,7 @@ fn group_header(ui: &mut Ui, label: &str) {
     );
 }
 
-fn option_row(ui: &mut Ui, option: &SelectOption, highlighted: bool) -> Response {
+fn option_row(ui: &mut Ui, option: &SelectOption, highlighted: bool, has_icons: bool) -> Response {
     let h = row_height(option);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -565,19 +626,59 @@ fn option_row(ui: &mut Ui, option: &SelectOption, highlighted: bool) -> Response
         painter.rect_filled(rect, CornerRadius::same(RADIUS_ROW), c_row_hover());
     }
     let check_w = 24.0;
-    let text_w = (rect.width() - 20.0 - check_w).max(0.0);
+    let icon_w = if has_icons { ICON_COL_W } else { 0.0 };
+    let left = rect.left() + 10.0 + icon_w;
+    if let Some(icon) = option.icon {
+        painter.text(
+            egui::pos2(rect.left() + 10.0 + icon_w * 0.4, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            icon,
+            egui::FontId::new(FS_BODY, icon_font()),
+            if option.selected {
+                c_text_strong()
+            } else {
+                c_text_muted()
+            },
+        );
+    }
+    let badge = option.badge.as_ref().map(|b| {
+        painter.layout_no_wrap(
+            b.clone(),
+            egui::FontId::proportional(FS_TINY),
+            c_text_muted(),
+        )
+    });
+    let badge_w = badge.as_ref().map_or(0.0, |g| g.size().x + 18.0);
+    let text_w = (rect.width() - 20.0 - check_w - icon_w).max(0.0);
     let mut job = egui::text::LayoutJob::single_section(
         option.label.clone(),
         egui::TextFormat::simple(egui::FontId::proportional(FS_BODY), c_text()),
     );
-    job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((text_w - badge_w).max(0.0));
     let galley = painter.layout_job(job);
+    // The badge sits right after the label, on the label's line.
+    let paint_badge = |label_pos: egui::Pos2, label_size: egui::Vec2| {
+        if let Some(badge) = badge.clone() {
+            let pad = egui::vec2(6.0, 1.5);
+            let min = egui::pos2(
+                label_pos.x + label_size.x + 8.0,
+                label_pos.y + (label_size.y - badge.size().y) * 0.5 - pad.y,
+            );
+            let badge_rect = egui::Rect::from_min_size(min, badge.size() + 2.0 * pad);
+            painter.rect_stroke(
+                badge_rect,
+                CornerRadius::same(4),
+                Stroke::new(1.0, c_border()),
+                egui::StrokeKind::Inside,
+            );
+            painter.galley(min + pad, badge, c_text_muted());
+        }
+    };
     if option.detail.is_empty() {
-        painter.galley(
-            egui::pos2(rect.left() + 10.0, rect.center().y - galley.size().y * 0.5),
-            galley,
-            c_text(),
-        );
+        let pos = egui::pos2(left, rect.center().y - galley.size().y * 0.5);
+        let size = galley.size();
+        painter.galley(pos, galley, c_text());
+        paint_badge(pos, size);
     } else {
         let mut detail_job = egui::text::LayoutJob::single_section(
             option.detail.clone(),
@@ -588,9 +689,11 @@ fn option_row(ui: &mut Ui, option: &SelectOption, highlighted: bool) -> Response
         let total_h = galley.size().y + 1.0 + detail_galley.size().y;
         let top_y = rect.center().y - total_h * 0.5;
         let label_h = galley.size().y;
-        painter.galley(egui::pos2(rect.left() + 10.0, top_y), galley, c_text());
+        let label_size = galley.size();
+        painter.galley(egui::pos2(left, top_y), galley, c_text());
+        paint_badge(egui::pos2(left, top_y), label_size);
         painter.galley(
-            egui::pos2(rect.left() + 10.0, top_y + label_h + 1.0),
+            egui::pos2(left, top_y + label_h + 1.0),
             detail_galley,
             c_text_faint(),
         );
@@ -619,6 +722,92 @@ pub(crate) fn select_button_width(ui: &Ui, text: &str, max_w: f32) -> f32 {
         c_text_muted(),
     );
     (label.size().x + CHEVRON_W + 2.0 * ui.spacing().button_padding.x).min(max_w)
+}
+
+/// [`select_button_width`] for a button with a leading glyph.
+pub(crate) fn select_button_width_with_icon(ui: &Ui, text: &str, max_w: f32) -> f32 {
+    (select_button_width(ui, text, f32::INFINITY) + BUTTON_ICON_W).min(max_w)
+}
+
+/// Width a button's leading glyph takes, gap included.
+const BUTTON_ICON_W: f32 = 17.0;
+
+fn quiet_button_with_icon(
+    ui: &mut Ui,
+    id: Id,
+    icon: Option<&str>,
+    text: &str,
+    max_w: f32,
+    open: bool,
+) -> Response {
+    let Some(icon) = icon else {
+        return quiet_button(ui, id, text, max_w, open);
+    };
+    let max_w = max_w.min(ui.available_width()).max(1.0);
+    let pad = ui.spacing().button_padding;
+    let color = if open { c_text_strong() } else { c_text() };
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat::simple(egui::FontId::proportional(FS_SMALL), color),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(
+        (max_w - CHEVRON_W - BUTTON_ICON_W - 2.0 * pad.x).max(0.0),
+    );
+    let galley = ui.painter().layout_job(job);
+    let height = ui
+        .spacing()
+        .interact_size
+        .y
+        .max(galley.size().y + 2.0 * pad.y);
+    let size = egui::vec2(
+        (galley.size().x + CHEVRON_W + BUTTON_ICON_W + 2.0 * pad.x).min(max_w),
+        height,
+    );
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let resp = ui.interact(rect, id.with("button"), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), text)
+    });
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        if open || resp.hovered() || resp.has_focus() {
+            painter.rect_filled(
+                rect,
+                CornerRadius::same(RADIUS_BUTTON),
+                if open { c_row_active() } else { c_row_hover() },
+            );
+        }
+        painter.text(
+            egui::pos2(rect.left() + pad.x + 6.0, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            icon,
+            egui::FontId::new(FS_SMALL + 1.0, icon_font()),
+            if open || resp.hovered() {
+                color
+            } else {
+                c_text_muted()
+            },
+        );
+        let text_pos = egui::pos2(
+            rect.left() + pad.x + BUTTON_ICON_W,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        painter.galley(text_pos, galley, color);
+        painter.text(
+            egui::pos2(rect.right() - pad.x - CHEVRON_W * 0.5, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            if open { ICON_ANGLE_UP } else { ICON_ANGLE_DOWN },
+            egui::FontId::new(9.0, icon_font()),
+            if resp.hovered() || open {
+                color
+            } else {
+                c_text_faint()
+            },
+        );
+    }
+    crate::ui::chrome::keyboard_focus_ring(ui, &resp, CornerRadius::same(RADIUS_BUTTON));
+    resp
 }
 
 fn quiet_button(ui: &mut Ui, id: Id, text: &str, max_w: f32, open: bool) -> Response {

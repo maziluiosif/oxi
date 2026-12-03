@@ -9,8 +9,10 @@ use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Color32, Event, EventFilter, FontId, Key, PointerButton, Pos2, Rect, Sense, Stroke,
@@ -22,6 +24,62 @@ use vt100::MouseProtocolMode as MMode;
 #[path = "terminal/encoding.rs"]
 mod encoding;
 use encoding::{button_base, ctrl_byte, encode_mouse, key_sequence, ordered_selection, vt_color};
+
+/// One text match inside a terminal's scrollback + live grid.
+/// `logical_row` matches [`TerminalSelection`]: `0..rows` are live viewport rows and negative
+/// values (`-max_offset..-1`) are scrollback rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TerminalFindMatch {
+    pub logical_row: i64,
+    pub col_start: u16,
+    /// Exclusive ending column in terminal grid cells.
+    pub col_end: u16,
+}
+
+/// Optional match highlights passed into [`TerminalSession::ui_with_find`].
+pub struct TerminalFindOverlay<'a> {
+    pub matches: &'a [TerminalFindMatch],
+    pub active_match: Option<usize>,
+}
+
+/// Interaction outcome from rendering a terminal surface for one frame.
+pub struct TerminalUiResponse {
+    pub response: egui::Response,
+    pub focused: bool,
+    pub interacted: bool,
+}
+
+/// Minimum interval before re-querying the same foreground process group leader.
+#[cfg(unix)]
+const FG_PROC_REFRESH_INTERVAL: Duration = Duration::from_millis(1500);
+/// Minimum interval before re-querying after a process group leader change.
+#[cfg(unix)]
+const FG_PROC_MIN_INTERVAL: Duration = Duration::from_millis(250);
+
+#[cfg(unix)]
+#[derive(Default)]
+struct ForegroundProcCache {
+    last_checked: Option<Instant>,
+    last_pgid: Option<i32>,
+    cached_name: Option<String>,
+}
+
+/// Captures OSC 0 / OSC 2 window titles reported by the shell or running program.
+#[derive(Default)]
+struct TerminalCallbacks {
+    window_title: Option<String>,
+}
+
+impl vt100::Callbacks for TerminalCallbacks {
+    fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
+        let text = String::from_utf8_lossy(title).into_owned();
+        self.window_title = if text.trim().is_empty() {
+            None
+        } else {
+            Some(text)
+        };
+    }
+}
 
 /// Mouse tracking carried between frames so we can report drags / motion.
 #[derive(Default)]
@@ -88,7 +146,15 @@ const SCROLLBACK: usize = 5000;
 /// A live PTY session plus its parsed screen state.
 pub struct TerminalSession {
     pub(crate) process: Option<TerminalProcess>,
-    parser: Arc<Mutex<vt100::Parser>>,
+    /// User-defined tab title set via double-click / context menu inline rename.
+    pub custom_title: Option<String>,
+    /// Short name of the spawned shell/program (e.g. `zsh`, `bash`, `ssh`, `pwsh`) used as a
+    /// smart fallback when no custom title, OSC title, or foreground command is active.
+    shell_name: Option<String>,
+    parser: Arc<Mutex<vt100::Parser<TerminalCallbacks>>>,
+    /// Monotonic counter bumped on every PTY output chunk or resize so find caches know when to
+    /// re-scan.
+    output_generation: Arc<AtomicU64>,
     /// Writes here are forwarded to the shell's stdin. Shared with the reader thread so it can
     /// answer terminal status queries emitted by Windows ConPTY.
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
@@ -100,6 +166,17 @@ pub struct TerminalSession {
     /// prompt from a running command.
     #[cfg(unix)]
     shell_pid: Option<u32>,
+    /// Throttled cache for the foreground process name on Linux (`/proc/<pgid>/comm`) and macOS
+    /// (`libc::proc_name`), avoiding repeated syscalls on every frame.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fg_proc_cache: Mutex<ForegroundProcCache>,
+    /// Non-blocking async cache for other Unix platforms where reading a process name spawns `ps`.
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    fg_proc_cache: Arc<Mutex<ForegroundProcCache>>,
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    fg_proc_in_flight: Arc<AtomicBool>,
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    repaint_ctx: egui::Context,
     rows: u16,
     cols: u16,
     mouse: MouseState,
@@ -140,23 +217,23 @@ impl TerminalSession {
                 }
             }
             cmd.env("TERM", "xterm-256color");
-            return Self::spawn_builder(ctx, cmd, rows, cols, None);
+            return Self::spawn_builder(ctx, cmd, rows, cols, None, Some("ssh".to_string()));
         }
         let cwd = shell_cwd(cwd);
         #[cfg(windows)]
-        let mut cmd = match windows_terminal {
+        let (mut cmd, shell_name) = match windows_terminal {
             WindowsTerminal::Cmd => {
                 // Use the actual Windows command processor and bypass cmd AutoRun entries.
                 let shell = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
                 let mut cmd = CommandBuilder::new(shell);
                 cmd.arg("/D");
-                cmd
+                (cmd, Some("cmd".to_string()))
             }
             WindowsTerminal::PowerShell => {
                 let mut cmd = CommandBuilder::new("powershell.exe");
                 cmd.arg("-NoLogo");
                 cmd.arg("-NoExit");
-                cmd
+                (cmd, Some("powershell".to_string()))
             }
             WindowsTerminal::Wsl => {
                 if !wsl_available() {
@@ -169,11 +246,14 @@ impl TerminalSession {
                     cmd.arg("--cd");
                     cmd.arg(&cwd);
                 }
-                cmd
+                (cmd, Some("wsl".to_string()))
             }
         };
         #[cfg(not(windows))]
-        let mut cmd = CommandBuilder::new_default_prog();
+        let (mut cmd, shell_name) = (
+            CommandBuilder::new_default_prog(),
+            default_unix_shell_name(),
+        );
         if !cwd.trim().is_empty() {
             #[cfg(windows)]
             if windows_terminal != WindowsTerminal::Wsl {
@@ -186,7 +266,7 @@ impl TerminalSession {
         #[cfg(windows)]
         cmd.env("PROMPT", "$P$G ");
 
-        Self::spawn_builder(ctx, cmd, rows, cols, None)
+        Self::spawn_builder(ctx, cmd, rows, cols, None, shell_name)
     }
 
     pub(crate) fn spawn_command(
@@ -195,7 +275,7 @@ impl TerminalSession {
         limit: usize,
     ) -> Result<(Self, TerminalProcess), String> {
         let process = TerminalProcess::new(limit);
-        let terminal = Self::spawn_builder(ctx, cmd, 24, 100, Some(process.clone()))?;
+        let terminal = Self::spawn_builder(ctx, cmd, 24, 100, Some(process.clone()), None)?;
         Ok((terminal, process))
     }
 
@@ -205,6 +285,7 @@ impl TerminalSession {
         rows: u16,
         cols: u16,
         process: Option<TerminalProcess>,
+        shell_name: Option<String>,
     ) -> Result<Self, String> {
         let rows = rows.max(1);
         let cols = cols.max(1);
@@ -234,13 +315,22 @@ impl TerminalSession {
                 .map_err(|e| format!("pty writer: {e}"))?,
         ));
 
-        let parser = Arc::new(Mutex::new(vt100::Parser::new(rows, cols, SCROLLBACK)));
+        let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
+            rows,
+            cols,
+            SCROLLBACK,
+            TerminalCallbacks::default(),
+        )));
+        let output_generation = Arc::new(AtomicU64::new(0));
         let alive = Arc::new(AtomicBool::new(true));
 
         let parser_rd = parser.clone();
+        let output_gen_rd = output_generation.clone();
         let writer_rd = writer.clone();
         let alive_rd = alive.clone();
-        let ctx = ctx.clone();
+        #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+        let repaint_ctx = ctx.clone();
+        let reader_ctx = ctx.clone();
         let capture = process.clone();
         std::thread::Builder::new()
             .name("oxi-pty-reader".to_string())
@@ -260,6 +350,7 @@ impl TerminalSession {
                             } else {
                                 None
                             };
+                            output_gen_rd.fetch_add(1, Ordering::Relaxed);
 
                             // portable-pty 0.9 enables ConPTY's Win32 input mode. ConPTY emits
                             // DSR requests during startup and waits for a reply; vt100 parses the
@@ -286,12 +377,12 @@ impl TerminalSession {
                                 // across two pipe reads so old output cannot trigger repeat replies.
                                 query_tail.drain(..query_tail.len() - 3);
                             }
-                            ctx.request_repaint();
+                            reader_ctx.request_repaint();
                         }
                     }
                 }
                 alive_rd.store(false, Ordering::SeqCst);
-                ctx.request_repaint();
+                reader_ctx.request_repaint();
             })
             .map_err(|e| format!("spawn reader thread: {e}"))?;
 
@@ -320,12 +411,23 @@ impl TerminalSession {
 
         Ok(Self {
             process,
+            custom_title: None,
+            shell_name,
             parser,
+            output_generation,
             writer,
             master: pair.master,
             alive,
             #[cfg(unix)]
             shell_pid,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            fg_proc_cache: Mutex::new(ForegroundProcCache::default()),
+            #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+            fg_proc_cache: Arc::new(Mutex::new(ForegroundProcCache::default())),
+            #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+            fg_proc_in_flight: Arc::new(AtomicBool::new(false)),
+            #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+            repaint_ctx,
             rows,
             cols,
             mouse: MouseState::default(),
@@ -337,6 +439,162 @@ impl TerminalSession {
 
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Monotonic counter incremented whenever PTY output is processed or the grid resizes.
+    pub fn output_generation(&self) -> u64 {
+        self.output_generation.load(Ordering::Relaxed)
+    }
+
+    /// Whether a terminal app currently owns mouse reporting (e.g. vim, tmux, htop).
+    pub fn mouse_reporting_active(&self) -> bool {
+        self.parser
+            .lock()
+            .map(|p| p.screen().mouse_protocol_mode() != MMode::None)
+            .unwrap_or(false)
+    }
+
+    /// Smart tab display title for this terminal:
+    /// 1. User-defined `custom_title` (if non-empty),
+    /// 2. ACP agent label (`Agent {n}`) for managed agent command terminals,
+    /// 3. Concise vt100 OSC title (`parser.screen().title()`),
+    /// 4. On Unix, throttled foreground process name when a job is running,
+    /// 5. Spawned shell basename (`zsh`, `bash`, `ssh`, …),
+    /// 6. Fallback `Shell {fallback_index + 1}`.
+    pub fn display_title(&self, fallback_index: usize) -> String {
+        let osc_title = self
+            .parser
+            .lock()
+            .ok()
+            .and_then(|p| p.callbacks().window_title.clone());
+        let fg_process = if self
+            .custom_title
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty())
+            || self.process.is_some()
+            || osc_title.as_deref().and_then(concise_osc_title).is_some()
+        {
+            None
+        } else {
+            self.foreground_process_name()
+        };
+        format_display_title(
+            self.custom_title.as_deref(),
+            osc_title.as_deref(),
+            fg_process.as_deref(),
+            self.shell_name.as_deref(),
+            self.process.is_some(),
+            fallback_index,
+        )
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn foreground_process_name(&self) -> Option<String> {
+        if !self.has_foreground_job() {
+            if let Ok(mut cache) = self.fg_proc_cache.lock() {
+                cache.last_pgid = None;
+                cache.cached_name = None;
+            }
+            return None;
+        }
+        let pgid = self.master.process_group_leader()?;
+        if let Ok(mut cache) = self.fg_proc_cache.lock() {
+            let now = Instant::now();
+            if let Some(last) = cache.last_checked {
+                let elapsed = now.saturating_duration_since(last);
+                if (cache.last_pgid == Some(pgid) && elapsed < FG_PROC_REFRESH_INTERVAL)
+                    || elapsed < FG_PROC_MIN_INTERVAL
+                {
+                    return cache.cached_name.clone();
+                }
+            }
+            let queried = query_unix_process_name_fast(pgid);
+            cache.last_checked = Some(now);
+            cache.last_pgid = Some(pgid);
+            cache.cached_name = queried.clone();
+            return queried;
+        }
+        None
+    }
+
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    fn foreground_process_name(&self) -> Option<String> {
+        if !self.has_foreground_job() {
+            if let Ok(mut cache) = self.fg_proc_cache.lock() {
+                cache.last_pgid = None;
+                cache.cached_name = None;
+            }
+            return None;
+        }
+        let pgid = self.master.process_group_leader()?;
+        let (cached, needs_refresh) = {
+            let Ok(mut cache) = self.fg_proc_cache.lock() else {
+                return None;
+            };
+            let now = Instant::now();
+            let cached = if cache.last_pgid == Some(pgid) {
+                cache.cached_name.clone()
+            } else {
+                None
+            };
+            let needs_refresh = match cache.last_checked {
+                Some(last) => {
+                    let elapsed = now.saturating_duration_since(last);
+                    if cache.last_pgid == Some(pgid) {
+                        elapsed >= FG_PROC_REFRESH_INTERVAL
+                    } else {
+                        elapsed >= FG_PROC_MIN_INTERVAL
+                    }
+                }
+                None => true,
+            };
+            if needs_refresh
+                && self
+                    .fg_proc_in_flight
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                cache.last_checked = Some(now);
+                (cached, true)
+            } else {
+                (cached, false)
+            }
+        };
+
+        if needs_refresh {
+            let cache_bg = self.fg_proc_cache.clone();
+            let in_flight_bg = self.fg_proc_in_flight.clone();
+            let ctx_bg = self.repaint_ctx.clone();
+            if std::thread::Builder::new()
+                .name("oxi-pty-proc".to_string())
+                .spawn(move || {
+                    let queried = query_unix_process_name_ps(pgid);
+                    let changed = if let Ok(mut cache) = cache_bg.lock() {
+                        let prev = cache.cached_name.clone();
+                        cache.last_checked = Some(Instant::now());
+                        cache.last_pgid = Some(pgid);
+                        cache.cached_name = queried;
+                        cache.cached_name != prev
+                    } else {
+                        false
+                    };
+                    in_flight_bg.store(false, Ordering::Release);
+                    if changed {
+                        ctx_bg.request_repaint();
+                    }
+                })
+                .is_err()
+            {
+                self.fg_proc_in_flight.store(false, Ordering::Release);
+            }
+        }
+
+        cached
+    }
+
+    #[cfg(not(unix))]
+    fn foreground_process_name(&self) -> Option<String> {
+        None
     }
 
     /// Whether a command is running in the foreground rather than the shell sitting at its
@@ -367,6 +625,44 @@ impl TerminalSession {
         self.send(text.as_bytes());
     }
 
+    /// Extract the last non-empty visible/scrollback lines up to `max_lines`, trimmed cleanly.
+    pub fn recent_output_snippet(&self, max_lines: usize) -> Option<String> {
+        let mut parser = self.parser.lock().ok()?;
+        extract_recent_output(parser.screen_mut(), max_lines)
+    }
+
+    /// Case-insensitively scan all scrollback + live rows for `query`, returning
+    /// `(matches, scrollback_len, rows)` so callers can keep an active match anchored as new lines
+    /// scroll into scrollback.
+    pub(crate) fn find_matches_with_scrollback(
+        &self,
+        query: &str,
+    ) -> (Vec<TerminalFindMatch>, usize, u16) {
+        let Ok(mut parser) = self.parser.lock() else {
+            return (Vec::new(), 0, 0);
+        };
+        scan_screen_matches_with_scrollback(parser.screen_mut(), query)
+    }
+
+    /// Scroll the terminal viewport so `logical_row` is visible (centering it when off-screen).
+    pub fn scroll_to_logical_row(&mut self, logical_row: i64) {
+        let Ok(mut parser) = self.parser.lock() else {
+            return;
+        };
+        let screen = parser.screen_mut();
+        let (rows, _) = screen.size();
+        let saved = screen.scrollback();
+        screen.set_scrollback(usize::MAX);
+        let max_scrollback = screen.scrollback();
+        let target =
+            scroll_offset_for_logical_row(logical_row, rows, max_scrollback, self.scroll_offset);
+        screen.set_scrollback(target);
+        self.scroll_offset = screen.scrollback();
+        // If `set_scrollback` didn't clamp to `target`, `self.scroll_offset` still reflects the
+        // effective offset; `saved` is superseded intentionally.
+        let _ = saved;
+    }
+
     /// Send raw bytes to the shell.
     fn send(&mut self, bytes: &[u8]) {
         if let Ok(mut writer) = self.writer.lock() {
@@ -393,10 +689,18 @@ impl TerminalSession {
         if let Ok(mut p) = self.parser.lock() {
             p.screen_mut().set_size(rows, cols);
         }
+        self.output_generation.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Render the terminal into `rect` and forward keyboard input when focused.
-    pub fn ui(&mut self, ui: &mut Ui, rect: Rect, focus_next_frame: &mut bool) {
+    /// Render the terminal into `rect` with optional find-match highlights, returning the
+    /// interaction response and focus state.
+    pub fn ui_with_find(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        focus_next_frame: &mut bool,
+        find: Option<TerminalFindOverlay<'_>>,
+    ) -> TerminalUiResponse {
         let font = FontId::monospace(TERM_FONT_SIZE);
         let (cell_w, cell_h) = ui.fonts_mut(|f| {
             (
@@ -415,6 +719,7 @@ impl TerminalSession {
             resp.request_focus();
             *focus_next_frame = false;
         }
+        let interacted = resp.clicked() || resp.drag_started() || resp.secondary_clicked();
         if resp.clicked() || resp.drag_started() {
             resp.request_focus();
         }
@@ -448,7 +753,12 @@ impl TerminalSession {
             self.handle_input(ui);
         }
 
-        self.paint_grid(ui, rect, &font, cell_w, cell_h, focused);
+        self.paint_grid(ui, rect, &font, cell_w, cell_h, focused, find);
+        TerminalUiResponse {
+            response: resp,
+            focused,
+            interacted,
+        }
     }
 
     fn handle_input(&mut self, ui: &mut Ui) {
@@ -479,6 +789,10 @@ impl TerminalSession {
                     modifiers,
                     ..
                 } => {
+                    if modifiers.command && key == Key::F && !modifiers.shift && !modifiers.alt {
+                        // Reserved for Find in Terminal; never forward Ctrl+F to the shell.
+                        continue;
+                    }
                     if modifiers.command && key == Key::C && self.selection.is_some() {
                         if let Some(text) = self.selected_text() {
                             ui.ctx().copy_text(text);
@@ -756,7 +1070,8 @@ impl TerminalSession {
         }
     }
 
-    fn selected_text(&self) -> Option<String> {
+    /// Return the currently selected terminal text, if any non-whitespace characters are selected.
+    pub fn selected_text(&self) -> Option<String> {
         let selection = self.selection?;
         if selection.anchor == selection.focus {
             return None;
@@ -813,7 +1128,7 @@ impl TerminalSession {
             }
         }
         screen.set_scrollback(saved_offset);
-        (!output.is_empty()).then_some(output)
+        (!output.trim().is_empty()).then_some(output)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -825,6 +1140,7 @@ impl TerminalSession {
         cell_w: f32,
         cell_h: f32,
         focused: bool,
+        find: Option<TerminalFindOverlay<'_>>,
     ) {
         let painter = ui.painter_at(rect);
         let Ok(parser) = self.parser.lock() else {
@@ -865,6 +1181,33 @@ impl TerminalSession {
         // Draw after ANSI backgrounds but before text, at exact terminal cell heights.
         let backgrounds_slot = painter.add(egui::Shape::Noop);
         let mut backgrounds = Vec::new();
+        if let Some(overlay) = find {
+            let subtle_fill = theme::c_accent().linear_multiply(0.22);
+            let active_fill = theme::c_accent().linear_multiply(0.48);
+            let active_stroke = Stroke::new(1.0, theme::c_accent());
+            for (idx, m) in overlay.matches.iter().enumerate() {
+                let visible_row = m.logical_row + self.scroll_offset as i64;
+                if visible_row < 0 || visible_row >= i64::from(rows) {
+                    continue;
+                }
+                let left = m.col_start.min(cols);
+                let right = m.col_end.min(cols);
+                if right <= left {
+                    continue;
+                }
+                let match_rect = Rect::from_min_max(
+                    rect.left_top() + egui::vec2(left as f32 * cell_w, visible_row as f32 * cell_h),
+                    rect.left_top()
+                        + egui::vec2(right as f32 * cell_w, (visible_row + 1) as f32 * cell_h),
+                );
+                if overlay.active_match == Some(idx) {
+                    painter.rect_filled(match_rect, 2.0, active_fill);
+                    painter.rect_stroke(match_rect, 2.0, active_stroke, egui::StrokeKind::Inside);
+                } else {
+                    painter.rect_filled(match_rect, 2.0, subtle_fill);
+                }
+            }
+        }
         crate::ui::text_selection::paint_selection(
             &painter,
             &selection_rects,
@@ -1035,5 +1378,557 @@ impl Drop for TerminalSession {
     }
 }
 
+/// Short basename of `$SHELL` on Unix (e.g. `/bin/zsh` -> `zsh`).
+#[cfg(not(windows))]
+fn default_unix_shell_name() -> Option<String> {
+    let raw = std::env::var("SHELL").ok()?;
+    normalize_process_name(&raw)
+}
+
+/// Query the short executable name for a foreground process group leader on Linux directly
+/// via `/proc/{pgid}/comm` (microseconds, no fork/exec).
+#[cfg(target_os = "linux")]
+fn query_unix_process_name_fast(pgid: i32) -> Option<String> {
+    if pgid <= 0 {
+        return None;
+    }
+    let comm = std::fs::read_to_string(format!("/proc/{pgid}/comm")).ok()?;
+    normalize_process_name(&comm)
+}
+
+/// Query the short executable name for a foreground process group leader on macOS via
+/// `libc::proc_name` (single kernel syscall, no fork/exec).
+#[cfg(target_os = "macos")]
+fn query_unix_process_name_fast(pgid: i32) -> Option<String> {
+    if pgid <= 0 {
+        return None;
+    }
+    let mut buf = [0u8; 256];
+    // SAFETY: `buf` is valid for `buf.len()` writable bytes and `proc_name` writes at most
+    // `buffersize` bytes, returning the number of bytes written (<= 0 on error).
+    let len = unsafe {
+        libc::proc_name(
+            pgid as libc::c_int,
+            buf.as_mut_ptr().cast::<libc::c_void>(),
+            buf.len() as u32,
+        )
+    };
+    if len <= 0 {
+        return None;
+    }
+    let bytes = &buf[..(len as usize).min(buf.len())];
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    let text = String::from_utf8_lossy(&bytes[..end]);
+    normalize_process_name(&text)
+}
+
+/// Fallback lookup for other Unix platforms (called strictly on a background thread, never on
+/// the UI thread).
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn query_unix_process_name_ps(pgid: i32) -> Option<String> {
+    if pgid <= 0 {
+        return None;
+    }
+    let output = std::process::Command::new("ps")
+        .args(["-o", "comm=", "-p", &pgid.to_string()])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    normalize_process_name(&text)
+}
+
+fn normalize_process_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches('-');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed).trim();
+    if base.is_empty() {
+        return None;
+    }
+    Some(truncate_title(base, 24))
+}
+
+/// Condense a vt100 OSC title into a concise tab label (<= 24 chars).
+fn concise_osc_title(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Strip common `user@host: path` prefixes emitted by interactive shells.
+    let without_host = if let Some((prefix, rest)) = trimmed.split_once(':') {
+        if prefix.contains('@') && !prefix.contains(' ') && !rest.trim().is_empty() {
+            rest.trim()
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    // Condense standalone paths to their tail segment, preserving `/` and `~`.
+    let candidate = if !without_host.contains(' ')
+        && (without_host.contains('/') || without_host.contains('\\'))
+    {
+        let cleaned = without_host.trim_end_matches(['/', '\\']);
+        if cleaned.is_empty() {
+            "/"
+        } else {
+            cleaned
+                .rsplit(['/', '\\'])
+                .next()
+                .filter(|seg| !seg.is_empty())
+                .unwrap_or(without_host)
+        }
+    } else {
+        without_host
+    };
+    let candidate = candidate.trim();
+    if candidate.is_empty() {
+        return None;
+    }
+    Some(truncate_title(candidate, 24))
+}
+
+fn truncate_title(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let taken: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        let mut out: String = taken.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    } else {
+        taken
+    }
+}
+
+/// Resolve the display title with priority:
+/// custom title > agent label > concise OSC title > foreground process > shell name > `Shell {n}`.
+pub(crate) fn format_display_title(
+    custom_title: Option<&str>,
+    osc_title: Option<&str>,
+    fg_process: Option<&str>,
+    shell_name: Option<&str>,
+    is_agent: bool,
+    fallback_index: usize,
+) -> String {
+    if let Some(custom) = custom_title.map(str::trim).filter(|t| !t.is_empty()) {
+        return truncate_title(custom, 32);
+    }
+    if is_agent {
+        return format!("Agent {}", fallback_index + 1);
+    }
+    if let Some(osc) = osc_title.and_then(concise_osc_title) {
+        return osc;
+    }
+    if let Some(fg) = fg_process.and_then(normalize_process_name) {
+        return fg;
+    }
+    if let Some(shell) = shell_name.and_then(normalize_process_name) {
+        return shell;
+    }
+    format!("Shell {}", fallback_index + 1)
+}
+
+fn read_screen_row(screen: &vt100::Screen, visible_row: u16, cols: u16) -> String {
+    let mut line = String::new();
+    for col in 0..cols {
+        let Some(cell) = screen.cell(visible_row, col) else {
+            continue;
+        };
+        if !cell.is_wide_continuation() {
+            let contents = cell.contents();
+            line.push_str(if contents.is_empty() { " " } else { contents });
+        }
+    }
+    line.trim_end().to_string()
+}
+
+/// Extract up to `max_lines` of the most recent output across scrollback + live rows,
+/// skipping empty rows below the prompt and trimming leading/trailing blank lines.
+pub(crate) fn extract_recent_output(
+    screen: &mut vt100::Screen,
+    max_lines: usize,
+) -> Option<String> {
+    if max_lines == 0 {
+        return None;
+    }
+    let (rows, cols) = screen.size();
+    if rows == 0 || cols == 0 {
+        return None;
+    }
+    let saved_offset = screen.scrollback();
+    screen.set_scrollback(usize::MAX);
+    let max_offset = screen.scrollback();
+
+    let min_logical = -(max_offset as i64);
+    let mut chunk_end_logical = i64::from(rows) - 1;
+    let mut found_non_empty = false;
+    let mut collected_rev: Vec<String> = Vec::new();
+
+    while chunk_end_logical >= min_logical && collected_rev.len() < max_lines {
+        let requested_offset = (i64::from(rows) - 1 - chunk_end_logical).max(0) as usize;
+        screen.set_scrollback(requested_offset);
+        let actual_offset = screen.scrollback() as i64;
+        let mut lowest_processed: Option<i64> = None;
+
+        for visible_row in (0..rows).rev() {
+            let logical_row = i64::from(visible_row) - actual_offset;
+            if logical_row > chunk_end_logical || logical_row < min_logical {
+                continue;
+            }
+            lowest_processed = Some(logical_row);
+            let line = read_screen_row(screen, visible_row, cols);
+            if !found_non_empty {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                found_non_empty = true;
+            }
+            collected_rev.push(line);
+            if collected_rev.len() >= max_lines {
+                break;
+            }
+        }
+        match lowest_processed {
+            Some(lowest) if lowest <= chunk_end_logical => {
+                chunk_end_logical = lowest - 1;
+            }
+            _ => break,
+        }
+    }
+    screen.set_scrollback(saved_offset);
+
+    collected_rev.reverse();
+    let mut slice = collected_rev.as_slice();
+    while slice.first().is_some_and(|line| line.trim().is_empty()) {
+        slice = &slice[1..];
+    }
+    while slice.last().is_some_and(|line| line.trim().is_empty()) {
+        slice = &slice[..slice.len() - 1];
+    }
+    if slice.is_empty() {
+        return None;
+    }
+    Some(slice.join("\n"))
+}
+
+/// Case-insensitively scan all scrollback + live rows for `query`, ordered oldest to newest.
+#[cfg(test)]
+pub(crate) fn scan_screen_matches(
+    screen: &mut vt100::Screen,
+    query: &str,
+) -> Vec<TerminalFindMatch> {
+    scan_screen_matches_with_scrollback(screen, query).0
+}
+
+/// Case-insensitively scan all scrollback + live rows for `query`, ordered oldest to newest,
+/// returning `(matches, max_scrollback, rows)`.
+pub(crate) fn scan_screen_matches_with_scrollback(
+    screen: &mut vt100::Screen,
+    query: &str,
+) -> (Vec<TerminalFindMatch>, usize, u16) {
+    let needle = query.to_lowercase();
+    let (rows, cols) = screen.size();
+    if needle.is_empty() || rows == 0 || cols == 0 {
+        return (Vec::new(), 0, rows);
+    }
+    let saved_offset = screen.scrollback();
+    screen.set_scrollback(usize::MAX);
+    let max_offset = screen.scrollback();
+
+    let mut matches = Vec::new();
+    let mut next_logical = -(max_offset as i64);
+    let end_logical = i64::from(rows) - 1;
+    let mut lower_line = String::new();
+    let mut byte_spans: Vec<(u16, u16)> = Vec::new();
+
+    while next_logical <= end_logical {
+        let offset = if next_logical < 0 {
+            (-next_logical) as usize
+        } else {
+            0
+        };
+        screen.set_scrollback(offset);
+        let actual_offset = screen.scrollback() as i64;
+        let prev_next = next_logical;
+
+        for visible_row in 0..rows {
+            let logical_row = i64::from(visible_row) - actual_offset;
+            if logical_row < next_logical {
+                continue;
+            }
+            next_logical = logical_row + 1;
+
+            let Some(last_non_empty_col) = (0..cols).rev().find(|&col| {
+                screen
+                    .cell(visible_row, col)
+                    .is_some_and(|c| !c.contents().is_empty())
+            }) else {
+                continue;
+            };
+
+            lower_line.clear();
+            byte_spans.clear();
+            for col in 0..=last_non_empty_col {
+                let Some(cell) = screen.cell(visible_row, col) else {
+                    continue;
+                };
+                if cell.is_wide_continuation() {
+                    continue;
+                }
+                let width: u16 = if cell.is_wide() { 2 } else { 1 };
+                let end_col = col.saturating_add(width);
+                let contents = cell.contents();
+                let s = if contents.is_empty() { " " } else { contents };
+                for ch in s.chars() {
+                    for lc in ch.to_lowercase() {
+                        let before = lower_line.len();
+                        lower_line.push(lc);
+                        for _ in before..lower_line.len() {
+                            byte_spans.push((col, end_col));
+                        }
+                    }
+                }
+            }
+
+            let mut search_from = 0;
+            while let Some(rel) = lower_line[search_from..].find(&needle) {
+                let start = search_from + rel;
+                let end = start + needle.len();
+                if start < byte_spans.len() && end > start && end <= byte_spans.len() {
+                    matches.push(TerminalFindMatch {
+                        logical_row,
+                        col_start: byte_spans[start].0,
+                        col_end: byte_spans[end - 1].1,
+                    });
+                }
+                search_from = end;
+            }
+        }
+        if next_logical == prev_next {
+            break;
+        }
+    }
+
+    screen.set_scrollback(saved_offset);
+    (matches, max_offset, rows)
+}
+
+/// Compute the target `scroll_offset` that keeps `logical_row` visible in a `rows`-tall viewport.
+/// If already visible at `current_offset`, returns `current_offset`; otherwise centers the row.
+pub(crate) fn scroll_offset_for_logical_row(
+    logical_row: i64,
+    rows: u16,
+    max_scrollback: usize,
+    current_offset: usize,
+) -> usize {
+    let clamped_current = current_offset.min(max_scrollback);
+    let vis_top = -(clamped_current as i64);
+    let vis_bot = i64::from(rows.saturating_sub(1)) - (clamped_current as i64);
+    if logical_row >= vis_top && logical_row <= vis_bot {
+        return clamped_current;
+    }
+    let desired = (i64::from(rows) / 2) - logical_row;
+    desired.clamp(0, max_scrollback as i64) as usize
+}
+
 #[cfg(test)]
 mod acp_process_tests;
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn find_scans_scrollback_and_visible_rows_case_insensitively() {
+        let mut parser = vt100::Parser::new(4, 30, 100);
+        // Push 6 lines into a 4-row screen so lines 1..=3 scroll into scrollback.
+        parser.process(
+            b"line1 Error: boom\r\nline2 ok\r\nline3 ERROR here and error!\r\nline4 ok\r\nline5 ok\r\nline6 error tail",
+        );
+        // Set a non-zero scrollback before scanning to verify it is preserved.
+        parser.screen_mut().set_scrollback(1);
+        let matches = scan_screen_matches(parser.screen_mut(), "ERROR");
+        assert_eq!(parser.screen().scrollback(), 1);
+        assert_eq!(
+            matches,
+            vec![
+                TerminalFindMatch {
+                    logical_row: -2,
+                    col_start: 6,
+                    col_end: 11,
+                },
+                TerminalFindMatch {
+                    logical_row: 0,
+                    col_start: 6,
+                    col_end: 11,
+                },
+                TerminalFindMatch {
+                    logical_row: 0,
+                    col_start: 21,
+                    col_end: 26,
+                },
+                TerminalFindMatch {
+                    logical_row: 3,
+                    col_start: 6,
+                    col_end: 11,
+                },
+            ]
+        );
+        assert!(scan_screen_matches(parser.screen_mut(), "").is_empty());
+    }
+
+    #[test]
+    fn scroll_offset_centers_offscreen_matches_and_preserves_visible_ones() {
+        // 24-row screen with 100 lines of scrollback.
+        // Visible at offset 0: rows 0..=23.
+        assert_eq!(scroll_offset_for_logical_row(5, 24, 100, 0), 0);
+        // Match at logical_row -50 should center at visible row 12 => offset = 12 - (-50) = 62.
+        assert_eq!(scroll_offset_for_logical_row(-50, 24, 100, 0), 62);
+        // Already visible at offset 62 (covers -62..=-39).
+        assert_eq!(scroll_offset_for_logical_row(-45, 24, 100, 62), 62);
+        // Oldest scrollback line clamps to max_scrollback.
+        assert_eq!(scroll_offset_for_logical_row(-100, 24, 100, 0), 100);
+        // Live bottom row clamps to 0.
+        assert_eq!(scroll_offset_for_logical_row(22, 24, 100, 80), 0);
+    }
+
+    #[test]
+    fn recent_output_snippet_trims_and_respects_max_lines() {
+        let mut parser = vt100::Parser::new(6, 40, 50);
+        // Empty screen returns None.
+        assert_eq!(extract_recent_output(parser.screen_mut(), 40), None);
+
+        // Write lines with indentation and trailing spaces, leaving trailing empty rows below.
+        parser.process(b"first line   \r\n  indented line  \r\n\r\nlast line   ");
+        assert_eq!(
+            extract_recent_output(parser.screen_mut(), 40).as_deref(),
+            Some("first line\n  indented line\n\nlast line")
+        );
+        // Cap to last 2 lines (drops leading blank line from window too).
+        assert_eq!(
+            extract_recent_output(parser.screen_mut(), 2).as_deref(),
+            Some("last line")
+        );
+
+        // Scroll past viewport and verify scrollback lines are included.
+        let mut big = vt100::Parser::new(3, 30, 50);
+        big.process(b"r1\r\nr2\r\nr3\r\nr4\r\nr5");
+        big.screen_mut().set_scrollback(2);
+        assert_eq!(
+            extract_recent_output(big.screen_mut(), 4).as_deref(),
+            Some("r2\nr3\nr4\nr5")
+        );
+        // Scrollback offset must be preserved.
+        assert_eq!(big.screen().scrollback(), 2);
+    }
+
+    #[test]
+    fn display_title_priority_and_osc_condensing() {
+        // 1. Custom title beats everything (including OSC and agent).
+        assert_eq!(
+            format_display_title(
+                Some("  Backend Server  "),
+                Some("user@host: ~/code/oxi"),
+                Some("cargo"),
+                Some("zsh"),
+                true,
+                0,
+            ),
+            "Backend Server"
+        );
+        // Blank custom title falls through to OSC title.
+        assert_eq!(
+            format_display_title(
+                Some("   "),
+                Some("manu@macbook: /Users/manu/code/oxi"),
+                Some("cargo"),
+                Some("zsh"),
+                false,
+                0,
+            ),
+            "oxi"
+        );
+        // Long OSC title is capped cleanly at 24 chars with ellipsis.
+        let long = format_display_title(
+            None,
+            Some("cargo test --workspace --all-targets --nocapture"),
+            None,
+            Some("zsh"),
+            false,
+            0,
+        );
+        assert_eq!(long.chars().count(), 24);
+        assert!(long.ends_with('…'));
+
+        // Without OSC title, foreground process wins over shell name.
+        assert_eq!(
+            format_display_title(
+                None,
+                Some(""),
+                Some("/usr/bin/cargo"),
+                Some("zsh"),
+                false,
+                0
+            ),
+            "cargo"
+        );
+        // Without fg process, shell name wins over generic fallback.
+        assert_eq!(
+            format_display_title(None, None, None, Some("/bin/zsh"), false, 0),
+            "zsh"
+        );
+        // When nothing is known, fall back to `Shell {n}`.
+        assert_eq!(
+            format_display_title(None, None, None, None, false, 2),
+            "Shell 3"
+        );
+        // Agent terminal without custom title uses `Agent {n}`.
+        assert_eq!(
+            format_display_title(None, Some("ignored"), None, None, true, 1),
+            "Agent 2"
+        );
+    }
+
+    #[test]
+    fn osc_callbacks_capture_window_title_sequences() {
+        let mut parser = vt100::Parser::new_with_callbacks(4, 30, 10, TerminalCallbacks::default());
+        assert_eq!(parser.callbacks().window_title, None);
+        parser.process(b"\x1b]2;manu@host: ~/code/oxi\x07");
+        assert_eq!(
+            parser.callbacks().window_title.as_deref(),
+            Some("manu@host: ~/code/oxi")
+        );
+        assert_eq!(
+            format_display_title(
+                None,
+                parser.callbacks().window_title.as_deref(),
+                None,
+                Some("zsh"),
+                false,
+                0,
+            ),
+            "oxi"
+        );
+        parser.process(b"\x1b]0;cargo test\x07");
+        assert_eq!(
+            parser.callbacks().window_title.as_deref(),
+            Some("cargo test")
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn fast_unix_process_name_reads_current_pid_without_spawning_ps() {
+        let name = query_unix_process_name_fast(std::process::id() as i32);
+        assert!(
+            name.as_deref().is_some_and(|n| !n.is_empty()),
+            "expected non-empty process name for current pid, got {name:?}"
+        );
+        assert_eq!(query_unix_process_name_fast(0), None);
+        assert_eq!(query_unix_process_name_fast(-1), None);
+    }
+}

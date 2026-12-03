@@ -52,6 +52,13 @@ pub struct AppSettings {
     /// entry, so lookups through [`AppSettings::provider`] are infallible.
     #[serde(default)]
     pub providers: BTreeMap<LlmProviderKind, ProviderConfig>,
+    /// Providers explicitly toggled off in Settings → Models. Hidden from composer/router
+    /// pickers while preserving their configuration and detection state.
+    #[serde(default)]
+    pub disabled_providers: Vec<LlmProviderKind>,
+    /// Models starred in the composer's model picker, as `<provider slug>/<model id>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub favorite_models: Vec<String>,
     /// Single editable system prompt template.
     pub system_prompt: String,
     /// Include root-level `AGENTS.md` project instructions in the agent system prompt when present.
@@ -188,6 +195,16 @@ pub struct AppSettings {
     /// Launching from a project folder adds it at runtime even if missing here.
     #[serde(default)]
     pub workspaces: Vec<WorkspaceEntry>,
+    /// Project roots in the sidebar's Pinned section, in their drag order. Display only:
+    /// chats keep addressing workspaces by their index in `workspaces`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_projects: Vec<String>,
+    /// Order of the sidebar's unpinned projects, work trees and chats.
+    #[serde(default)]
+    pub sidebar_sort: SidebarSort,
+    /// Collapse the previously active project in the sidebar when switching to another one.
+    #[serde(default = "default_true")]
+    pub sidebar_focus_active_project: bool,
     /// Last active workspace root path, used to reopen the conversation the user last had open.
     #[serde(default)]
     pub last_active_workspace_root_path: Option<String>,
@@ -369,6 +386,8 @@ impl Default for AppSettings {
             active_provider: LlmProviderKind::OpenAi,
             acp_workspace_preferences: BTreeMap::new(),
             providers,
+            disabled_providers: Vec::new(),
+            favorite_models: Vec::new(),
             system_prompt: crate::agent::prompt::DEFAULT_AGENT_SYSTEM_PROMPT.to_string(),
             include_agents_md: default_include_agents_md(),
             include_oxi_rules: default_include_oxi_rules(),
@@ -407,6 +426,9 @@ impl Default for AppSettings {
             commit_msg_system_prompt: default_commit_msg_system_prompt(),
             auto_title_chats: default_auto_title_chats(),
             workspaces: Vec::new(),
+            pinned_projects: Vec::new(),
+            sidebar_sort: SidebarSort::default(),
+            sidebar_focus_active_project: true,
             last_active_workspace_root_path: None,
             last_active_session_file: None,
             dictation: DictationSettings::default(),
@@ -431,13 +453,14 @@ impl Default for AppSettings {
 
 mod migration;
 mod persistence;
+pub(crate) use migration::unix_now;
 mod query;
 mod types;
 
 pub use types::{
-    DEFAULT_MCP_TIMEOUT_SECS, DictationSettings, DrawWhiteSpace, EDITOR_FONT_SIZE_DEFAULT,
-    EDITOR_FONT_SIZE_MAX, EDITOR_FONT_SIZE_MIN, EditorSettings, LocalHfSettings, McpServerConfig,
-    McpTransport, WindowsTerminal, WorkspaceEntry,
+    CHECKOUT_FOLD, DEFAULT_MCP_TIMEOUT_SECS, DictationSettings, DrawWhiteSpace,
+    EDITOR_FONT_SIZE_DEFAULT, EDITOR_FONT_SIZE_MAX, EDITOR_FONT_SIZE_MIN, EditorSettings,
+    LocalHfSettings, McpServerConfig, McpTransport, SidebarSort, WindowsTerminal, WorkspaceEntry,
 };
 
 #[cfg(test)]

@@ -1,14 +1,140 @@
 //! Editor tab strip and tab-level actions.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use eframe::egui::scroll_area::ScrollBarVisibility;
+use eframe::egui::scroll_area::{DragScroll, ScrollBarVisibility, ScrollSource};
 use eframe::egui::{self, Align, FontId, Frame, Layout, Margin, ScrollArea, Ui};
 
 use crate::theme::*;
 use crate::ui::chrome::icon_glyph_rich;
 
-use super::super::{OxiApp, state::FileOperation};
+use super::super::{EditorDocument, OxiApp, state::FileOperation};
+
+const LAST_ACTIVE_TAB: &str = "editor_tabs_last_active";
+
+fn disambiguated_tab_labels(paths: &[&Path]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|&path| {
+            let Some(name) = path.file_name() else {
+                return path.display().to_string();
+            };
+            let mut peers = paths
+                .iter()
+                .copied()
+                .filter(|&other| other != path && other.file_name() == Some(name))
+                .peekable();
+            if peers.peek().is_none() {
+                return name.to_string_lossy().into_owned();
+            }
+            let components = path.components().collect::<Vec<_>>();
+            let mut peers = peers.collect::<Vec<_>>();
+            for start in (0..components.len() - 1).rev() {
+                let suffix = components[start..].iter().collect::<PathBuf>();
+                peers.retain(|other| other.ends_with(&suffix));
+                if peers.is_empty() || start == 0 {
+                    return suffix
+                        .to_string_lossy()
+                        .replace(std::path::MAIN_SEPARATOR, "/");
+                }
+            }
+            name.to_string_lossy().into_owned()
+        })
+        .collect()
+}
+
+fn copy_path_label(root: &Path, path: &Path) -> String {
+    if let Ok(relative) = path.strip_prefix(root) {
+        return relative.display().to_string();
+    }
+    if !crate::vfs::is_remote(root)
+        && let Ok(canonical_root) = root.canonicalize()
+        && let Ok(relative) = path.strip_prefix(canonical_root)
+    {
+        return relative.display().to_string();
+    }
+    path.display().to_string()
+}
+
+#[derive(Clone, Copy)]
+enum BulkTabClose {
+    All,
+    Others(usize),
+    RightOf(usize),
+}
+
+impl BulkTabClose {
+    fn includes(self, index: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::Others(origin) => index != origin,
+            Self::RightOf(origin) => index > origin,
+        }
+    }
+}
+
+struct DocumentTabDrag(PathBuf);
+
+fn document_tab_drop(
+    ui: &Ui,
+    target: &egui::Response,
+    documents: &[EditorDocument],
+    index: usize,
+) -> Option<(usize, usize)> {
+    let pointer = ui.input(|input| input.pointer.interact_pos())?;
+    let before = pointer.x < target.rect.center().x;
+    let insertion = if before { index } else { index + 1 };
+    let destination = |drag: &DocumentTabDrag| {
+        let from = documents.iter().position(|doc| doc.path == drag.0)?;
+        let to = insertion - usize::from(from < insertion);
+        (from != to && documents[from].pinned == documents[index].pinned).then_some((from, to))
+    };
+    if ui.input(|input| input.pointer.primary_released())
+        && let Some(drag) = target.dnd_release_payload::<DocumentTabDrag>()
+    {
+        return destination(&drag);
+    }
+    if target
+        .dnd_hover_payload::<DocumentTabDrag>()
+        .is_some_and(|drag| destination(&drag).is_some())
+    {
+        let clip = ui.clip_rect();
+        let x = if before {
+            target.rect.left() + 1.0
+        } else {
+            target.rect.right() - 1.0
+        };
+        if clip.width() >= 2.0 {
+            ui.painter().vline(
+                x.clamp(clip.left() + 1.0, clip.right() - 1.0),
+                target.rect.y_range().shrink(7.0),
+                egui::Stroke::new(2.0, c_accent()),
+            );
+        }
+    }
+    None
+}
+
+fn scroll_while_dragging_tabs(ui: &Ui) {
+    if !egui::DragAndDrop::has_payload_of_type::<DocumentTabDrag>(ui.ctx()) {
+        return;
+    }
+    if let Some(pointer) = ui.input(|input| input.pointer.hover_pos()) {
+        let clip = ui.clip_rect();
+        if clip.contains(pointer) {
+            const EDGE: f32 = 18.0;
+            let left = (EDGE - (pointer.x - clip.left())).max(0.0);
+            let right = (EDGE - (clip.right() - pointer.x)).max(0.0);
+            if left != right {
+                ui.scroll_with_delta_animation(
+                    egui::vec2((left - right) * 0.6, 0.0),
+                    egui::style::ScrollAnimation::none(),
+                );
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+}
 
 impl OxiApp {
     pub(super) fn render_editor_tabs(&mut self, ui: &mut Ui) {
@@ -21,7 +147,9 @@ impl OxiApp {
         let mut diff_request: Option<(usize, Option<super::DiffSource>)> = None;
         let mut select_git_diff = false;
         let mut close_git_diff = false;
-        let mut close_all = false;
+        let mut bulk_close = None;
+        let mut toggle_pin = None;
+        let mut reorder = None;
         let mut new_file = false;
         let mut navigate_back = false;
         let mut navigate_forward = false;
@@ -46,6 +174,20 @@ impl OxiApp {
         let mut return_to_chat = false;
         let mut toggle_split_chat = false;
         let workspace_root = PathBuf::from(&self.active_workspace().root_path);
+        let tab_paths = self
+            .conv
+            .editor
+            .documents
+            .iter()
+            .map(|document| {
+                if document.is_scratchpad {
+                    Path::new("Scratchpad")
+                } else {
+                    document.path.as_path()
+                }
+            })
+            .collect::<Vec<_>>();
+        let tab_labels = disambiguated_tab_labels(&tab_paths);
         let markdown_available = !git_diff_active
             && self
                 .conv
@@ -118,40 +260,46 @@ impl OxiApp {
                         .id_salt("editor_tabs")
                         .max_width(tab_strip_width)
                         .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+                        .scroll_source(ScrollSource {
+                            drag: DragScroll::Never,
+                            ..ScrollSource::default()
+                        })
                         .show(ui, |ui| {
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 0.0;
                                 for (index, document) in
                                     self.conv.editor.documents.iter().enumerate()
                                 {
-                                    let name = if document.is_scratchpad {
-                                        std::borrow::Cow::Borrowed("Scratchpad")
-                                    } else {
-                                        document
-                                            .path
-                                            .file_name()
-                                            .unwrap_or_default()
-                                            .to_string_lossy()
-                                    };
+                                    let name = &tab_labels[index];
                                     let label = match &document.diff {
                                         Some(diff) => std::borrow::Cow::Owned(format!(
                                             "{name} ({})",
                                             diff.source.tab_label()
                                         )),
-                                        None => name.clone(),
+                                        None => std::borrow::Cow::Borrowed(name.as_str()),
                                     };
                                     let active = !git_diff_active
                                         && !self.conv.editor.markdown_preview_active
                                         && self.conv.editor.active == Some(index);
                                     let tab = editor_tab(
                                         ui,
-                                        ui.id().with(("editor_tab", index)),
+                                        ui.id().with(("editor_tab", &document.path)),
                                         &label,
                                         active,
                                         document.is_dirty(),
+                                        EditorTabKind::Document {
+                                            pinned: document.pinned,
+                                        },
                                     );
                                     let response = tab.response;
-                                    if tab.close_clicked || response.middle_clicked() {
+                                    if response.drag_started_by(egui::PointerButton::Primary) {
+                                        response.dnd_set_drag_payload(DocumentTabDrag(
+                                            document.path.clone(),
+                                        ));
+                                    }
+                                    if tab.close_clicked
+                                        || (!document.pinned && response.middle_clicked())
+                                    {
                                         close = Some(index);
                                     } else if response.clicked() {
                                         select = Some(index);
@@ -167,6 +315,7 @@ impl OxiApp {
                                         })
                                     };
                                     response.context_menu(|ui| {
+                                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                         let save_label = if document.is_scratchpad {
                                             "Save As…"
                                         } else {
@@ -217,38 +366,86 @@ impl OxiApp {
                                                 ui.close();
                                             }
                                         }
+                                        if ui.button("Copy Relative Path").clicked() {
+                                            ui.ctx().copy_text(copy_path_label(
+                                                &workspace_root,
+                                                &document.path,
+                                            ));
+                                            ui.close();
+                                        }
+                                        ui.separator();
+                                        let pin_label = if document.pinned {
+                                            "Unpin Tab"
+                                        } else {
+                                            "Pin Tab"
+                                        };
+                                        if ui.button(pin_label).clicked() {
+                                            toggle_pin = Some(index);
+                                            ui.close();
+                                        }
                                         if ui.button("Close").clicked() {
                                             close = Some(index);
                                             ui.close();
                                         }
+                                        if ui
+                                            .button("Close Others")
+                                            .on_hover_text(
+                                                "Keeps pinned tabs and tabs with unsaved edits",
+                                            )
+                                            .clicked()
+                                        {
+                                            bulk_close = Some(BulkTabClose::Others(index));
+                                            ui.close();
+                                        }
+                                        if ui
+                                            .button("Close to the Right")
+                                            .on_hover_text(
+                                                "Keeps pinned tabs and tabs with unsaved edits",
+                                            )
+                                            .clicked()
+                                        {
+                                            bulk_close = Some(BulkTabClose::RightOf(index));
+                                            ui.close();
+                                        }
                                         if ui.button("Close All Tabs").clicked() {
-                                            close_all = true;
+                                            bulk_close = Some(BulkTabClose::All);
                                             ui.close();
                                         }
                                     });
+                                    let mut drop_target = response;
                                     if document.markdown_preview_open
                                         && document.supports_markdown_preview()
                                     {
                                         let label = format!("{name} (Preview)");
                                         let tab = editor_tab(
                                             ui,
-                                            ui.id().with(("markdown_preview_tab", index)),
+                                            ui.id().with(("markdown_preview_tab", &document.path)),
                                             &label,
                                             !git_diff_active
                                                 && self.conv.editor.markdown_preview_active
                                                 && self.conv.editor.active == Some(index),
                                             false,
+                                            EditorTabKind::Auxiliary,
                                         );
                                         if tab.close_clicked || tab.response.middle_clicked() {
                                             close_preview = Some(index);
                                         } else if tab.response.clicked() {
                                             select_preview = Some(index);
                                         }
-                                        tab.response.on_hover_text(
+                                        let preview = tab.response.on_hover_text(
                                             "Markdown preview · includes unsaved changes",
                                         );
+                                        drop_target = drop_target.union(preview);
                                     }
+                                    reorder = document_tab_drop(
+                                        ui,
+                                        &drop_target,
+                                        &self.conv.editor.documents,
+                                        index,
+                                    )
+                                    .or(reorder);
                                 }
+                                scroll_while_dragging_tabs(ui);
 
                                 // Git diff pseudo-tab: keeps the diff one click away from the
                                 // editable file tabs instead of replacing the whole chat area.
@@ -260,6 +457,7 @@ impl OxiApp {
                                         &label,
                                         git_diff_active,
                                         false,
+                                        EditorTabKind::Auxiliary,
                                     );
                                     let response = tab.response;
                                     if tab.close_clicked || response.middle_clicked() {
@@ -298,16 +496,8 @@ impl OxiApp {
                         )
                         .ui(ui, |ui| {
                             ui.set_min_width(180.0);
-                            for (index, document) in self.conv.editor.documents.iter().enumerate() {
-                                let name = if document.is_scratchpad {
-                                    std::borrow::Cow::Borrowed("Scratchpad")
-                                } else {
-                                    document
-                                        .path
-                                        .file_name()
-                                        .unwrap_or_default()
-                                        .to_string_lossy()
-                                };
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                            for (index, name) in tab_labels.iter().enumerate() {
                                 if ui
                                     .selectable_label(
                                         !git_diff_active
@@ -322,9 +512,9 @@ impl OxiApp {
                                 }
                             }
                             if !self.conv.editor.documents.is_empty() || git_diff_tab {
-                                crate::ui::chrome::hairline(ui);
+                                ui.separator();
                                 if ui.button("Close All Tabs").clicked() {
-                                    close_all = true;
+                                    bulk_close = Some(BulkTabClose::All);
                                     ui.close();
                                 }
                             }
@@ -418,6 +608,16 @@ impl OxiApp {
         }
         if reveal {
             self.reveal_active_file();
+            if let Some(path) = self
+                .conv
+                .editor
+                .active_document()
+                .map(|doc| doc.path.clone())
+            {
+                self.conv.explorer.filter.clear();
+                self.conv.explorer.filter_open = false;
+                self.reveal_editor_file_in_explorer(&path);
+            }
         }
         match diff_request {
             Some((index, Some(source))) => self.open_document_diff(index, source),
@@ -426,9 +626,29 @@ impl OxiApp {
         }
         if let Some(index) = close {
             self.request_close_editor_tab(index);
+        } else if let Some(action) = bulk_close {
+            self.close_tabs_from_strip(action);
+        } else if let Some(index) = toggle_pin {
+            let was_active = self.conv.editor.active == Some(index);
+            self.conv.editor.toggle_document_pin(index);
+            if was_active {
+                ui.data_mut(|data| data.remove::<egui::Id>(egui::Id::new(LAST_ACTIVE_TAB)));
+            }
+        } else if let Some((from, to)) = reorder {
+            self.conv.editor.move_document(from, to);
         }
-        if close_all {
+    }
+
+    fn close_tabs_from_strip(&mut self, action: BulkTabClose) {
+        if matches!(action, BulkTabClose::All) {
             self.request_close_all_editor_tabs();
+            return;
+        }
+        for index in (0..self.conv.editor.documents.len()).rev() {
+            let document = &self.conv.editor.documents[index];
+            if action.includes(index) && !document.pinned && !document.is_dirty() {
+                self.request_close_editor_tab(index);
+            }
         }
     }
 
@@ -625,14 +845,29 @@ struct EditorTab {
     close_clicked: bool,
 }
 
+enum EditorTabKind {
+    Document { pinned: bool },
+    Auxiliary,
+}
+
 /// One Sublime-style tab. The active tab takes the editor's background and merges into it;
 /// a hovered tab lights up within its own outline only (no pill spilling into the editor).
 /// The close button shows on the active and hovered tabs; an unsaved tab shows a dot there
 /// instead until hovered.
-fn editor_tab(ui: &mut Ui, id: egui::Id, label: &str, active: bool, dirty: bool) -> EditorTab {
+fn editor_tab(
+    ui: &mut Ui,
+    id: egui::Id,
+    label: &str,
+    active: bool,
+    dirty: bool,
+    kind: EditorTabKind,
+) -> EditorTab {
     const PADDING_LEFT: f32 = 10.0;
     const CLOSE_SLOT: f32 = 24.0;
     const TOP_INSET: f32 = 8.0;
+    let pinned = matches!(kind, EditorTabKind::Document { pinned: true });
+    let label_inset = PADDING_LEFT + if pinned { 15.0 } else { 0.0 };
+    let right_slot = if pinned { 14.0 } else { CLOSE_SLOT };
     let font = FontId::proportional(FS_SMALL);
     // PLACEHOLDER so the paint-time active/hovered/muted text color applies below.
     let galley = ui.fonts_mut(|fonts| {
@@ -640,11 +875,16 @@ fn editor_tab(ui: &mut Ui, id: egui::Id, label: &str, active: bool, dirty: bool)
     });
     // A short name still gets a tab wide enough to hit comfortably, but no wider: a roomy
     // minimum left most of a short tab empty and pushed later tabs out of view.
-    const MIN_WIDTH: f32 = 84.0;
-    let width = (galley.rect.width() + PADDING_LEFT + CLOSE_SLOT).max(MIN_WIDTH);
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(width, ui.available_height()),
-        egui::Sense::click(),
+    let width =
+        (galley.rect.width() + label_inset + right_slot).max(if pinned { 64.0 } else { 84.0 });
+    let (_, rect) = ui.allocate_space(egui::vec2(width, ui.available_height()));
+    let response = ui.interact(
+        rect,
+        id,
+        match kind {
+            EditorTabKind::Document { .. } => egui::Sense::click_and_drag(),
+            EditorTabKind::Auxiliary => egui::Sense::click(),
+        },
     );
     response.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -657,7 +897,7 @@ fn editor_tab(ui: &mut Ui, id: egui::Id, label: &str, active: bool, dirty: bool)
     if active {
         // A tab activated from elsewhere (Ctrl+Tab, Goto Anything, the explorer) may sit
         // outside the scrolled strip: bring it into view once, when it becomes the active one.
-        let slot = egui::Id::new("editor_tabs_last_active");
+        let slot = egui::Id::new(LAST_ACTIVE_TAB);
         let previous = ui.data(|data| data.get_temp::<egui::Id>(slot));
         if previous != Some(id) {
             ui.data_mut(|data| data.insert_temp(slot, id));
@@ -694,12 +934,36 @@ fn editor_tab(ui: &mut Ui, id: egui::Id, label: &str, active: bool, dirty: bool)
     };
     ui.painter().galley(
         egui::pos2(
-            body.left() + PADDING_LEFT,
+            body.left() + label_inset,
             rect.center().y - galley.size().y / 2.0,
         ),
         galley,
         text_color,
     );
+
+    if pinned {
+        ui.painter().text(
+            egui::pos2(body.left() + PADDING_LEFT, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            ICON_PIN,
+            FontId::new(FS_TINY, icon_font()),
+            if active { c_accent() } else { c_text_muted() },
+        );
+        if dirty {
+            ui.painter().circle_filled(
+                egui::pos2(body.right() - right_slot / 2.0, rect.center().y),
+                2.5,
+                text_color,
+            );
+        }
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        return EditorTab {
+            response,
+            close_clicked: false,
+        };
+    }
 
     let close_rect = egui::Rect::from_center_size(
         egui::pos2(body.right() - CLOSE_SLOT / 2.0, rect.center().y),
@@ -815,20 +1079,22 @@ fn tab_key(
     None
 }
 
-fn digit(key: egui::Key) -> Option<usize> {
-    use egui::Key;
-    Some(match key {
-        Key::Num1 => 1,
-        Key::Num2 => 2,
-        Key::Num3 => 3,
-        Key::Num4 => 4,
-        Key::Num5 => 5,
-        Key::Num6 => 6,
-        Key::Num7 => 7,
-        Key::Num8 => 8,
-        Key::Num9 => 9,
-        _ => return None,
-    })
+/// The digit keys 1…9, in order.
+pub(crate) const DIGIT_KEYS: [egui::Key; 9] = [
+    egui::Key::Num1,
+    egui::Key::Num2,
+    egui::Key::Num3,
+    egui::Key::Num4,
+    egui::Key::Num5,
+    egui::Key::Num6,
+    egui::Key::Num7,
+    egui::Key::Num8,
+    egui::Key::Num9,
+];
+
+/// The digit 1…9 `key` types.
+pub(crate) fn digit(key: egui::Key) -> Option<usize> {
+    DIGIT_KEYS.iter().position(|&k| k == key).map(|at| at + 1)
 }
 
 /// Pinned "Chat" pill on the left of the editor tab bar so returning to the active conversation
@@ -975,6 +1241,396 @@ mod tab_key_tests {
         assert_eq!(
             tab_key(Key::Num9, None, Modifiers::ALT, false),
             Some(TabKey::Nth(9))
+        );
+    }
+}
+
+#[cfg(test)]
+mod tab_tests {
+    use super::*;
+    use crate::app::state::EditorState;
+    use egui_kittest::kittest::Queryable;
+
+    fn labels(paths: &[&str]) -> Vec<String> {
+        let paths = paths.iter().map(Path::new).collect::<Vec<_>>();
+        disambiguated_tab_labels(&paths)
+    }
+
+    #[test]
+    fn tab_labels_only_add_parents_when_needed() {
+        assert!(labels(&[]).is_empty());
+        assert_eq!(labels(&["src/app/main.rs"]), ["main.rs"]);
+        assert_eq!(
+            labels(&["src/app/mod.rs", "src/ui/mod.rs", "src/app/main.rs"]),
+            ["app/mod.rs", "ui/mod.rs", "main.rs"]
+        );
+        assert_eq!(
+            labels(&["a/x/mod.rs", "b/x/mod.rs", "src/c/mod.rs", "r/x/lib.rs"]),
+            ["a/x/mod.rs", "b/x/mod.rs", "c/mod.rs", "lib.rs"]
+        );
+    }
+
+    #[test]
+    fn tab_labels_handle_suffix_paths_repeated_paths_and_unnamed_paths() {
+        assert_eq!(
+            labels(&[
+                "x/mod.rs",
+                "src/x/mod.rs",
+                "src/x/mod.rs",
+                "other/mod.rs",
+                "",
+            ]),
+            [
+                "x/mod.rs",
+                "src/x/mod.rs",
+                "src/x/mod.rs",
+                "other/mod.rs",
+                ""
+            ]
+        );
+        assert_eq!(labels(&["a/main.rs", "a/main.rs"]), ["main.rs", "main.rs"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tab_labels_can_include_the_root() {
+        assert_eq!(
+            labels(&["/x/mod.rs", "x/mod.rs", "/src/x/mod.rs", "/"]),
+            ["/x/mod.rs", "x/mod.rs", "src/x/mod.rs", "/"]
+        );
+    }
+
+    fn editor() -> EditorState {
+        EditorState {
+            documents: ["a", "b", "c", "d"]
+                .map(|path| EditorDocument {
+                    pinned: false,
+                    markdown_preview_open: false,
+                    path: path.into(),
+                    is_scratchpad: false,
+                    content: String::new(),
+                    saved_content: String::new(),
+                    disk_modified: None,
+                    externally_modified: false,
+                    syntax_state: None,
+                    content_revision: 0,
+                    dirty: false,
+                    layout_cache: Default::default(),
+                    minimap_cache: None,
+                    viewport_width_bits: None,
+                    viewport_anchor_line: 0,
+                    media: None,
+                    diff: None,
+                    view: Default::default(),
+                })
+                .into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn moving_tabs_preserves_each_selected_document() {
+        for (from, to, expected) in [
+            (0, 2, ["b", "c", "a", "d"]),
+            (3, 0, ["d", "a", "b", "c"]),
+            (1, 1, ["a", "b", "c", "d"]),
+            (4, 1, ["a", "b", "c", "d"]),
+            (2, 4, ["a", "b", "c", "d"]),
+        ] {
+            for index in 0..4 {
+                let mut editor = editor();
+                editor.active = Some(index);
+                editor.hidden_active = Some(3 - index);
+                editor.file_picker_previous_active = Some((index + 1) % 4);
+                editor.markdown_preview_active = true;
+                let path_at = |editor: &EditorState, index: Option<usize>| {
+                    editor.documents[index.unwrap()].path.clone()
+                };
+                let active = path_at(&editor, editor.active);
+                let hidden = path_at(&editor, editor.hidden_active);
+                let picker = path_at(&editor, editor.file_picker_previous_active);
+                editor.move_document(from, to);
+                assert_eq!(
+                    editor
+                        .documents
+                        .iter()
+                        .map(|doc| doc.path.as_path())
+                        .collect::<Vec<_>>(),
+                    expected.map(Path::new)
+                );
+                assert_eq!(path_at(&editor, editor.active), active);
+                assert_eq!(path_at(&editor, editor.hidden_active), hidden);
+                assert_eq!(path_at(&editor, editor.file_picker_previous_active), picker);
+                assert!(editor.markdown_preview_active);
+            }
+        }
+        let mut editor = editor();
+        editor.move_document(1, 3);
+        assert_eq!(editor.active, None);
+        assert_eq!(editor.hidden_active, None);
+        assert_eq!(editor.file_picker_previous_active, None);
+    }
+
+    #[test]
+    fn toggling_pin_moves_tabs_to_the_group_boundary() {
+        let mut editor = editor();
+        editor.active = Some(2);
+        editor.hidden_active = Some(1);
+        editor.file_picker_previous_active = Some(0);
+        editor.toggle_document_pin(2);
+        editor.toggle_document_pin(3);
+        assert_eq!(editor.active, Some(0));
+        assert_eq!(editor.hidden_active, Some(3));
+        assert_eq!(editor.file_picker_previous_active, Some(2));
+        assert_eq!(
+            editor
+                .documents
+                .iter()
+                .map(|doc| (doc.path.as_path(), doc.pinned))
+                .collect::<Vec<_>>(),
+            [
+                (Path::new("c"), true),
+                (Path::new("d"), true),
+                (Path::new("a"), false),
+                (Path::new("b"), false)
+            ]
+        );
+        editor.toggle_document_pin(0);
+        assert_eq!(editor.active, Some(1));
+        assert_eq!(editor.hidden_active, Some(3));
+        assert_eq!(editor.file_picker_previous_active, Some(2));
+        assert_eq!(editor.documents[0].path, Path::new("d"));
+        assert!(editor.documents[0].pinned);
+        assert_eq!(editor.documents[1].path, Path::new("c"));
+        assert!(!editor.documents[1].pinned);
+    }
+
+    #[test]
+    fn tab_strip_drag_reorders_only_within_the_same_pin_group() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.conv.editor = editor();
+        app.conv.editor.documents[0].pinned = true;
+        app.conv.editor.documents[1].pinned = true;
+        app.conv.editor.active = Some(0);
+        let mut theme_ready = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1_000.0, 100.0))
+            .build_ui_state(
+                |ui, app| {
+                    if !theme_ready {
+                        crate::theme::apply_theme(ui.ctx(), "dark");
+                        theme_ready = true;
+                        return;
+                    }
+                    app.render_editor_tabs(ui);
+                },
+                app,
+            );
+        harness.run_steps(3);
+
+        for (from, target, expected) in [
+            ("a", "b", ["b", "a", "c", "d"]),
+            ("c", "a", ["b", "a", "c", "d"]),
+            ("c", "d", ["b", "a", "d", "c"]),
+        ] {
+            let from = harness.get_by_label(from).rect().center();
+            let target = harness.get_by_label(target).rect().center() + egui::vec2(5.0, 0.0);
+            harness.event(egui::Event::PointerMoved(from));
+            harness.run_steps(1);
+            harness.event(egui::Event::PointerButton {
+                pos: from,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(1);
+            harness.event(egui::Event::PointerMoved(target));
+            harness.run_steps(2);
+            harness.event(egui::Event::PointerButton {
+                pos: target,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(2);
+            let editor = &harness.state().conv.editor;
+            assert_eq!(
+                editor
+                    .documents
+                    .iter()
+                    .map(|doc| doc.path.as_path())
+                    .collect::<Vec<_>>(),
+                expected.map(Path::new)
+            );
+            assert_eq!(editor.active_document().unwrap().path, Path::new("a"));
+        }
+    }
+
+    #[test]
+    fn tab_strip_bulk_close_preserves_pins_and_unsaved_edits() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        for (action, expected) in [
+            (BulkTabClose::Others(3), vec!["a", "c", "d"]),
+            (BulkTabClose::RightOf(1), vec!["a", "b", "c"]),
+        ] {
+            app.conv.editor = editor();
+            app.conv.editor.documents[0].pinned = true;
+            app.conv.editor.documents[2].dirty = true;
+            app.close_tabs_from_strip(action);
+            assert_eq!(
+                app.conv
+                    .editor
+                    .documents
+                    .iter()
+                    .map(|doc| doc.path.as_path())
+                    .collect::<Vec<_>>(),
+                expected.into_iter().map(Path::new).collect::<Vec<_>>()
+            );
+            assert!(app.conv.editor.documents[0].pinned);
+            assert!(
+                app.conv
+                    .editor
+                    .documents
+                    .iter()
+                    .any(|doc| doc.path == Path::new("c") && doc.is_dirty())
+            );
+        }
+    }
+
+    #[test]
+    fn tab_strip_close_all_prompts_and_saves_only_unpinned_tabs() {
+        use crate::app::state::EditorPrompt;
+
+        struct TestRoot(PathBuf);
+        impl Drop for TestRoot {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = TestRoot(crate::fsutil::unique_temp_path(
+            &std::env::temp_dir(),
+            "oxi-close-all",
+            "d",
+        ));
+        std::fs::create_dir(&root.0).unwrap();
+        let pinned = root.0.join("pinned.txt");
+        let unpinned = root.0.join("unpinned.txt");
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.conv.editor = editor();
+        for (index, path) in [pinned.clone(), unpinned.clone()].into_iter().enumerate() {
+            std::fs::write(&path, "original\n").unwrap();
+            let document = &mut app.conv.editor.documents[index];
+            document.path = path;
+            document.pinned = index == 0;
+            document.saved_content = "original\n".into();
+            document.content = "edited\n".into();
+            document.dirty = true;
+        }
+        app.conv.editor.active = Some(0);
+        app.close_tabs_from_strip(BulkTabClose::All);
+        assert!(matches!(
+            app.conv.editor.prompt,
+            Some(EditorPrompt::CloseAll)
+        ));
+        assert_eq!(app.conv.editor.documents.len(), 4);
+
+        let mut theme_ready = false;
+        let mut harness = egui_kittest::Harness::builder().build_ui_state(
+            |ui, app| {
+                if !theme_ready {
+                    crate::theme::apply_theme(ui.ctx(), "dark");
+                    theme_ready = true;
+                    return;
+                }
+                app.render_editor_prompt(ui.ctx());
+            },
+            app,
+        );
+        harness.run_steps(3);
+        assert!(harness.query_by_label(pinned.to_str().unwrap()).is_none());
+        assert!(harness.query_by_label(unpinned.to_str().unwrap()).is_some());
+        harness.get_by_label("Save all & close").click();
+        harness.run_steps(3);
+
+        let editor = &harness.state().conv.editor;
+        assert!(editor.prompt.is_none());
+        assert_eq!(editor.documents.len(), 1);
+        let remaining = editor.active_document().unwrap();
+        assert_eq!(remaining.path, pinned);
+        assert!(remaining.is_dirty());
+        assert_eq!(std::fs::read_to_string(pinned).unwrap(), "original\n");
+        assert_eq!(std::fs::read_to_string(unpinned).unwrap(), "edited\n");
+
+        harness.state_mut().close_tabs_from_strip(BulkTabClose::All);
+        assert!(harness.state().conv.editor.prompt.is_none());
+        assert_eq!(harness.state().conv.editor.documents.len(), 1);
+    }
+
+    #[test]
+    fn open_tabs_and_tab_context_menus_stay_compact() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.conv.editor = editor();
+        app.conv.editor.active = Some(0);
+        let mut theme_ready = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1_000.0, 400.0))
+            .build_ui_state(
+                |ui, app| {
+                    if !theme_ready {
+                        crate::theme::apply_theme(ui.ctx(), "dark");
+                        theme_ready = true;
+                        return;
+                    }
+                    app.render_editor_tabs(ui);
+                },
+                app,
+            );
+        harness.run_steps(3);
+
+        // Open the "Open tabs" dropdown button (chevron icon at the end of the tab strip).
+        harness.get_by_label(ICON_ANGLE_DOWN).click();
+        harness.run_steps(3);
+
+        let close_all = harness.get_by_label("Close All Tabs").rect();
+        assert!(
+            close_all.width() < 260.0,
+            "open tabs menu inflated to {:.1}px wide",
+            close_all.width()
+        );
+        assert!(
+            close_all.height() <= 30.0,
+            "Close All Tabs wrapped to {:.1}px tall",
+            close_all.height()
+        );
+
+        // Dismiss and verify the tab right-click context menu also stays compact.
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(2);
+        let tab_pos = harness.get_by_label("a").rect().center();
+        harness.event(egui::Event::PointerMoved(tab_pos));
+        harness.event(egui::Event::PointerButton {
+            pos: tab_pos,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.event(egui::Event::PointerButton {
+            pos: tab_pos,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(3);
+
+        let tab_menu_close_all = harness.get_by_label("Close All Tabs").rect();
+        assert!(
+            tab_menu_close_all.width() < 260.0,
+            "tab context menu inflated to {:.1}px wide",
+            tab_menu_close_all.width()
         );
     }
 }

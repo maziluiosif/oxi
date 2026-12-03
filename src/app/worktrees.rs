@@ -225,6 +225,7 @@ impl OxiApp {
             pinned: Vec::new(),
             archived: Vec::new(),
             folded_groups: Vec::new(),
+            added_at: Some(crate::settings::unix_now()),
             worktree,
         });
         let wi = self.conv.workspaces.len() - 1;

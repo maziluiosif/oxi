@@ -26,6 +26,9 @@ pub(crate) const SEARCH_FIELD_ID: &str = "project_search_query";
 /// egui temp-data key the editor's context menu sets to run Find References next frame.
 pub(crate) const FIND_REFERENCES_REQUEST: &str = "find_references_request";
 const REPLACE_FIELD_ID: &str = "project_search_replace";
+const INCLUDE_FIELD_ID: &str = "project_search_include";
+const EXCLUDE_FIELD_ID: &str = "project_search_exclude";
+const RESULTS_FOCUS_ID: &str = "project_search_results_focus";
 /// Pause after the last keystroke before searching, so typing a word runs one search, not five.
 const DEBOUNCE: Duration = Duration::from_millis(180);
 /// Hits kept across the workspace; a one-letter query would otherwise list the whole tree.
@@ -50,6 +53,81 @@ pub(crate) struct FileHits {
     pub path: PathBuf,
     pub display: String,
     pub hits: Vec<LineHit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchRow {
+    File(usize),
+    Hit(usize, usize),
+}
+
+struct SearchJump {
+    path: PathBuf,
+    range: Range<usize>,
+    line: usize,
+}
+
+fn visible_search_rows(files: &[FileHits], collapsed: &HashSet<PathBuf>) -> Vec<SearchRow> {
+    let mut rows = Vec::new();
+    for (file_index, file) in files.iter().enumerate() {
+        rows.push(SearchRow::File(file_index));
+        if !collapsed.contains(&file.path) {
+            rows.extend(
+                (0..file.hits.len()).map(|hit_index| SearchRow::Hit(file_index, hit_index)),
+            );
+        }
+    }
+    rows
+}
+
+fn step_search_row(selected: Option<usize>, len: usize, forward: bool) -> Option<usize> {
+    let last = len.checked_sub(1)?;
+    Some(match (selected, forward) {
+        (None, true) => 0,
+        (None, false) => last,
+        (Some(row), true) => row.saturating_add(1).min(last),
+        (Some(row), false) => row.min(last).saturating_sub(1),
+    })
+}
+
+/// Take result navigation before a focused search field handles the same keys.
+fn take_search_navigation(ui: &Ui, mut has_selection: bool) -> Vec<egui::Key> {
+    let mut keys = Vec::new();
+    ui.input_mut(|input| {
+        input.events.retain(|event| {
+            let egui::Event::Key {
+                key,
+                modifiers,
+                pressed: true,
+                repeat,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            if !modifiers.is_none() {
+                return true;
+            }
+            match key {
+                egui::Key::ArrowDown | egui::Key::ArrowUp => has_selection = true,
+                egui::Key::Enter if has_selection => {
+                    if *repeat {
+                        return false;
+                    }
+                }
+                _ => return true,
+            }
+            keys.push(*key);
+            false
+        });
+    });
+    if keys
+        .iter()
+        .any(|key| matches!(key, egui::Key::ArrowDown | egui::Key::ArrowUp))
+    {
+        ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+    }
+    keys
 }
 
 enum SearchMsg {
@@ -83,6 +161,7 @@ struct SearchKey {
     query: String,
     options: FindOptions,
     include: String,
+    exclude: String,
 }
 
 #[derive(Default)]
@@ -91,6 +170,8 @@ pub(crate) struct ProjectSearchState {
     pub replacement: String,
     /// Comma-separated globs (`*.rs, src/**`) limiting which files are searched.
     pub include: String,
+    /// Comma-separated globs or path substrings for files to skip.
+    pub exclude: String,
     pub options: FindOptions,
     pub replace_open: bool,
     pub focus_query: bool,
@@ -104,6 +185,10 @@ pub(crate) struct ProjectSearchState {
     truncated: bool,
     error: Option<String>,
     collapsed: HashSet<PathBuf>,
+    selected_row: Option<usize>,
+    scroll_to_selected: bool,
+    focus_results: bool,
+    pending_remote_hit: Option<(String, SearchJump)>,
     /// Outcome of the last Replace All, shown under the fields.
     notice: Option<String>,
 }
@@ -116,6 +201,29 @@ impl ProjectSearchState {
         self.truncated = false;
         self.error = None;
         self.collapsed.clear();
+        self.clear_selection();
+    }
+
+    fn clear_selection(&mut self) {
+        self.selected_row = None;
+        self.scroll_to_selected = false;
+    }
+
+    fn toggle_file(&mut self, index: usize) {
+        let path = &self.files[index].path;
+        if !self.collapsed.remove(path) {
+            self.collapsed.insert(path.clone());
+        }
+    }
+
+    fn jump_to_hit(&self, file: usize, hit: usize) -> SearchJump {
+        let file = &self.files[file];
+        let hit = &file.hits[hit];
+        SearchJump {
+            path: file.path.clone(),
+            range: hit.range.clone(),
+            line: hit.line,
+        }
     }
 
     pub(crate) fn total_hits(&self) -> (usize, usize) {
@@ -176,9 +284,17 @@ fn read_text(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// `include` globs; a pattern without a glob character matches as a path substring.
 fn include_filter(include: &str) -> impl Fn(&str) -> bool + use<> {
-    let patterns: Vec<Result<glob::Pattern, String>> = include
+    path_filter(include, true)
+}
+
+fn exclude_filter(exclude: &str) -> impl Fn(&str) -> bool + use<> {
+    path_filter(exclude, false)
+}
+
+/// A pattern without a glob character matches as a path substring.
+fn path_filter(input: &str, match_empty: bool) -> impl Fn(&str) -> bool + use<> {
+    let patterns: Vec<Result<glob::Pattern, String>> = input
         .split(',')
         .map(str::trim)
         .filter(|pattern| !pattern.is_empty())
@@ -191,7 +307,7 @@ fn include_filter(include: &str) -> impl Fn(&str) -> bool + use<> {
         })
         .collect();
     move |display: &str| {
-        patterns.is_empty()
+        (match_empty && patterns.is_empty())
             || patterns.iter().any(|pattern| match pattern {
                 Ok(glob) => {
                     glob.matches(display)
@@ -269,13 +385,14 @@ fn run_text_search(
         return;
     }
     let included = include_filter(&key.include);
+    let excluded = exclude_filter(&key.exclude);
     let mut found = 0;
     for path in walk_files(root) {
         if cancel.load(Ordering::Relaxed) {
             return;
         }
         let display = display_path(root, &path);
-        if !included(&display) {
+        if !included(&display) || excluded(&display) {
             continue;
         }
         let content = match overrides.get(&path) {
@@ -322,6 +439,7 @@ pub(crate) fn search_json(root: &Path, params: &serde_json::Value) -> serde_json
             whole_word: params["whole_word"].as_bool().unwrap_or(false),
         },
         include: params["include"].as_str().unwrap_or_default().to_string(),
+        exclude: params["exclude"].as_str().unwrap_or_default().to_string(),
     };
     let (sender, receiver) = std::sync::mpsc::channel();
     run_text_search(
@@ -366,6 +484,7 @@ fn remote_text_search(
         "case_sensitive": key.options.case_sensitive,
         "whole_word": key.options.whole_word,
         "include": key.include,
+        "exclude": key.exclude,
     });
     let result = crate::remote::client::call(host, "fs.search", params, Duration::from_secs(60));
     if cancel.load(Ordering::Relaxed) {
@@ -376,8 +495,13 @@ fn remote_text_search(
         return;
     };
     let number = |v: &serde_json::Value| v.as_u64().unwrap_or(0) as usize;
+    let excluded = exclude_filter(&key.exclude);
     for file in result["files"].as_array().into_iter().flatten() {
         let display = file["display"].as_str().unwrap_or_default().to_string();
+        // Older workspace servers may ignore the exclude parameter.
+        if excluded(&display) {
+            continue;
+        }
         let hits = file["hits"]
             .as_array()
             .into_iter()
@@ -478,6 +602,7 @@ impl OxiApp {
         search.edited_at = None;
         search.notice = None;
         search.kind = Some(ResultsKind::References(target.name.clone()));
+        search.focus_results = true;
         search.running = Some(spawn_search(ctx, move |cancel, sender| {
             let emit = |path: PathBuf, content: &str, ranges: Vec<Range<usize>>| {
                 if ranges.is_empty() {
@@ -565,6 +690,7 @@ impl OxiApp {
             query: search.query.clone(),
             options: search.options,
             include: search.include.clone(),
+            exclude: search.exclude.clone(),
         };
         if search.searched.as_ref() == Some(&key) {
             return;
@@ -598,7 +724,7 @@ impl OxiApp {
     }
 
     /// Open `path` at `hit`, recording the jump in the back history like Go to Definition.
-    fn open_search_hit(&mut self, path: PathBuf, range: Range<usize>, line: usize) {
+    fn open_search_hit(&mut self, jump: SearchJump) {
         if let Some(current) = self.conv.editor.active_document() {
             let byte =
                 char_index_to_byte(&current.content, self.conv.editor.navigation_cursor_char);
@@ -608,22 +734,35 @@ impl OxiApp {
                 .push((current.path.clone(), byte..byte));
             self.conv.editor.navigation_forward.clear();
         }
-        self.open_editor_file_only(path.clone());
+        self.conv.project_search.pending_remote_hit = None;
+        self.open_editor_file_only(jump.path.clone());
+        if !self.reveal_search_hit(&jump)
+            && crate::vfs::is_remote(&jump.path)
+            && self.conv.editor.error.is_none()
+        {
+            // Opening an SSH file can complete on a later frame.
+            self.conv.project_search.pending_remote_hit =
+                Some((self.active_workspace().root_path.clone(), jump));
+        }
+    }
+
+    fn reveal_search_hit(&mut self, jump: &SearchJump) -> bool {
         let Some(document) = self.conv.editor.active_document() else {
-            return;
+            return false;
         };
-        if document.path != path {
-            return;
+        if document.path != jump.path {
+            return false;
         }
         // The file may have changed since the search: fall back to the hit's line.
-        let range = if document.content.get(range.clone()).is_some() {
-            range
+        let range = if document.content.get(jump.range.clone()).is_some() {
+            jump.range.clone()
         } else {
-            let start = super::file_picker::line_start(&document.content, line);
+            let start = super::file_picker::line_start(&document.content, jump.line);
             start..start
         };
-        self.conv.editor.navigation_target = Some((path, range));
-        self.conv.editor.focus_editor_next_frame = true;
+        self.conv.editor.navigation_target = Some((jump.path.clone(), range));
+        self.focus_active_view_next_frame();
+        true
     }
 
     /// Replace every match of the current query in the listed files: open documents are edited
@@ -701,6 +840,30 @@ impl OxiApp {
     pub(crate) fn render_project_search(&mut self, ui: &mut Ui) {
         ui.set_min_width(ui.max_rect().width());
         self.update_project_search(ui.ctx());
+        if let Some((root, jump)) = self.conv.project_search.pending_remote_hit.take()
+            && self.active_workspace().root_path == root
+            && !self.reveal_search_hit(&jump)
+            && self.conv.editor.error.is_none()
+        {
+            self.conv.project_search.pending_remote_hit = Some((root, jump));
+        }
+        let results_focus = ui.interact(
+            ui.max_rect(),
+            egui::Id::new(RESULTS_FOCUS_ID),
+            Sense::focusable_noninteractive(),
+        );
+        if std::mem::take(&mut self.conv.project_search.focus_results) {
+            results_focus.request_focus();
+        }
+        ui.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                results_focus.id,
+                egui::EventFilter {
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
 
         ui.horizontal(|ui| {
             // Same 24 px toolbar as the Explorer and the chat list, so modes line up.
@@ -747,6 +910,8 @@ impl OxiApp {
                             search.collapsed =
                                 search.files.iter().map(|file| file.path.clone()).collect();
                         }
+                        search.clear_selection();
+                        results_focus.request_focus();
                     }
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -762,10 +927,33 @@ impl OxiApp {
             Some(ResultsKind::References(name)) => Some(name.clone()),
             _ => None,
         };
+        let focus_in_search = ui.memory(|memory| {
+            memory.allows_interaction(ui.layer_id())
+                && memory.focused().is_some_and(|id| {
+                    [
+                        SEARCH_FIELD_ID,
+                        INCLUDE_FIELD_ID,
+                        EXCLUDE_FIELD_ID,
+                        RESULTS_FOCUS_ID,
+                    ]
+                    .into_iter()
+                    .any(|field| id == egui::Id::new(field))
+                })
+        });
+        let search = &self.conv.project_search;
+        let search_keyboard = focus_in_search
+            && self.conv.confirm_prompt.is_none()
+            && self.conv.editor.prompt.is_none()
+            && !self.conv.editor.file_picker_open;
+        let keys = if search_keyboard && !search.files.is_empty() && search.edited_at.is_none() {
+            take_search_navigation(ui, search.selected_row.is_some())
+        } else {
+            Vec::new()
+        };
         if let Some(name) = &references {
             self.render_references_header(ui, name);
         } else {
-            self.render_search_fields(ui);
+            self.render_search_fields(ui, search_keyboard);
         }
         ui.add_space(6.0);
 
@@ -818,47 +1006,96 @@ impl OxiApp {
             ui.add_space(4.0);
         }
 
+        self.render_search_results(ui, &results_focus, keys);
+    }
+
+    fn render_search_results(
+        &mut self,
+        ui: &mut Ui,
+        results_focus: &egui::Response,
+        keys: Vec<egui::Key>,
+    ) {
+        let search = &mut self.conv.project_search;
+        let mut rows = visible_search_rows(&search.files, &search.collapsed);
+        search.selected_row = search.selected_row.filter(|&row| row < rows.len());
         let mut open = None;
-        let mut toggle = None;
+        if search.edited_at.is_none() {
+            for key in keys {
+                match key {
+                    egui::Key::ArrowDown | egui::Key::ArrowUp => {
+                        search.selected_row = step_search_row(
+                            search.selected_row,
+                            rows.len(),
+                            key == egui::Key::ArrowDown,
+                        );
+                        search.scroll_to_selected = true;
+                    }
+                    egui::Key::Enter => match search.selected_row.map(|row| rows[row]) {
+                        Some(SearchRow::File(file)) => {
+                            search.toggle_file(file);
+                            rows = visible_search_rows(&search.files, &search.collapsed);
+                        }
+                        Some(SearchRow::Hit(file, hit)) => {
+                            open = Some(search.jump_to_hit(file, hit));
+                            break;
+                        }
+                        None => {}
+                    },
+                    _ => {}
+                }
+            }
+        }
+        let mut clicked_row = None;
+        let scroll = std::mem::take(&mut search.scroll_to_selected);
         ScrollArea::vertical()
             .id_salt("project_search_results")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let search = &self.conv.project_search;
                 let width = ui.available_width();
-                for file in &search.files {
-                    let collapsed = search.collapsed.contains(&file.path);
+                for (index, row) in rows.into_iter().enumerate() {
                     let (rect, response) =
                         ui.allocate_exact_size(egui::vec2(width, ROW_H), Sense::click());
+                    let selected = search.selected_row == Some(index);
+                    if selected && scroll {
+                        response.scroll_to_me(None);
+                    }
                     if ui.is_rect_visible(rect) {
-                        paint_file_row(ui, rect, response.hovered(), file, collapsed);
-                    }
-                    if response.on_hover_text(&file.display).clicked() {
-                        toggle = Some(file.path.clone());
-                    }
-                    if collapsed {
-                        continue;
-                    }
-                    for hit in &file.hits {
-                        let (rect, response) =
-                            ui.allocate_exact_size(egui::vec2(width, ROW_H), Sense::click());
-                        if ui.is_rect_visible(rect) {
-                            paint_hit_row(ui, rect, response.hovered(), hit);
+                        paint_row_background(ui, rect, response.hovered(), selected);
+                        match row {
+                            SearchRow::File(file) => {
+                                let file = &search.files[file];
+                                paint_file_row(
+                                    ui,
+                                    rect,
+                                    file,
+                                    search.collapsed.contains(&file.path),
+                                );
+                                response.clone().on_hover_text(&file.display);
+                            }
+                            SearchRow::Hit(file, hit) => {
+                                let hit = &search.files[file].hits[hit];
+                                paint_hit_row(ui, rect, hit);
+                                response.clone().on_hover_text(format!("Line {}", hit.line));
+                            }
                         }
-                        if response.clicked() {
-                            open = Some((file.path.clone(), hit.range.clone(), hit.line));
-                        }
+                    }
+                    if response.clicked() {
+                        clicked_row = Some((index, row));
                     }
                 }
             });
-        if let Some(path) = toggle {
-            let collapsed = &mut self.conv.project_search.collapsed;
-            if !collapsed.remove(&path) {
-                collapsed.insert(path);
+        if let Some((index, row)) = clicked_row {
+            search.selected_row = Some(index);
+            match row {
+                SearchRow::File(file) => {
+                    search.toggle_file(file);
+                    results_focus.request_focus();
+                }
+                SearchRow::Hit(file, hit) => open = Some(search.jump_to_hit(file, hit)),
             }
         }
-        if let Some((path, range, line)) = open {
-            self.open_search_hit(path, range, line);
+        if let Some(jump) = open {
+            self.open_search_hit(jump);
         }
     }
 
@@ -891,7 +1128,7 @@ impl OxiApp {
         });
     }
 
-    fn render_search_fields(&mut self, ui: &mut Ui) {
+    fn render_search_fields(&mut self, ui: &mut Ui, search_keyboard: bool) {
         const FIELD_H: f32 = 26.0;
         const TOGGLE: f32 = 22.0;
         let search = &mut self.conv.project_search;
@@ -933,9 +1170,16 @@ impl OxiApp {
             toggles_w,
             search.error.is_some(),
         );
-        if std::mem::take(&mut search.focus_query) {
+        let focus_query = std::mem::take(&mut search.focus_query);
+        if focus_query {
             response.request_focus();
             select_all(ui.ctx(), query_id, &search.query);
+        }
+        if focus_query
+            || response.gained_focus()
+            || response.clicked_by(egui::PointerButton::Primary)
+        {
+            search.clear_selection();
         }
         let mut changed = response.changed();
         let toggles = [
@@ -975,15 +1219,6 @@ impl OxiApp {
                 changed = true;
             }
         }
-        let enter = (response.has_focus() || response.lost_focus())
-            && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        if enter {
-            // Enter searches right away instead of waiting out the debounce.
-            search.edited_at = Some(Instant::now() - DEBOUNCE);
-            search.searched = None;
-            response.request_focus();
-        }
-
         if search.replace_open {
             ui.add_space(4.0);
             let (row, _) = ui.allocate_exact_size(egui::vec2(width, FIELD_H), Sense::hover());
@@ -1024,24 +1259,51 @@ impl OxiApp {
             }
         }
 
-        ui.add_space(4.0);
-        let (row, _) = ui.allocate_exact_size(egui::vec2(width, FIELD_H), Sense::hover());
-        let field = Rect::from_min_max(egui::pos2(field_left, row.top()), row.right_bottom());
-        let include = query_field(
-            ui,
-            field,
-            egui::Id::new("project_search_include"),
-            &mut search.include,
-            "Files to include (*.rs, src/)",
-            0.0,
-            false,
-        );
-        changed |= include.changed();
+        let mut enter = search_keyboard && finish_search_field(ui, &response);
+        for (id, value, hint) in [
+            (
+                INCLUDE_FIELD_ID,
+                &mut search.include,
+                "Files to include (*.rs, src/)",
+            ),
+            (
+                EXCLUDE_FIELD_ID,
+                &mut search.exclude,
+                "Files to exclude (*.lock, target/**)",
+            ),
+        ] {
+            ui.add_space(4.0);
+            let (row, _) = ui.allocate_exact_size(egui::vec2(width, FIELD_H), Sense::hover());
+            let field = Rect::from_min_max(egui::pos2(field_left, row.top()), row.right_bottom());
+            let edit = query_field(ui, field, egui::Id::new(id), value, hint, 0.0, false);
+            changed |= edit.changed();
+            enter |= search_keyboard && finish_search_field(ui, &edit);
+        }
         if changed {
             search.edited_at = Some(Instant::now());
             search.notice = None;
+            search.clear_selection();
             ui.ctx().request_repaint_after(DEBOUNCE);
         }
+        if enter {
+            // With no result selected, Enter applies the fields immediately.
+            search.edited_at = Some(Instant::now() - DEBOUNCE);
+            search.searched = None;
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+fn finish_search_field(ui: &Ui, response: &egui::Response) -> bool {
+    if (response.has_focus() || response.lost_focus())
+        && ui.input_mut(|input| {
+            input.modifiers.is_none() && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+        })
+    {
+        response.request_focus();
+        true
+    } else {
+        false
     }
 }
 
@@ -1060,15 +1322,21 @@ fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
     state.store(ctx, id);
 }
 
-fn paint_row_background(ui: &Ui, rect: Rect, hovered: bool) {
-    if hovered {
-        ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(RADIUS_ROW), c_row_hover());
+fn paint_row_background(ui: &Ui, rect: Rect, hovered: bool, selected: bool) {
+    if selected || hovered {
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::same(RADIUS_ROW),
+            if selected {
+                c_row_active()
+            } else {
+                c_row_hover()
+            },
+        );
     }
 }
 
-fn paint_file_row(ui: &Ui, rect: Rect, hovered: bool, file: &FileHits, collapsed: bool) {
-    paint_row_background(ui, rect, hovered);
+fn paint_file_row(ui: &Ui, rect: Rect, file: &FileHits, collapsed: bool) {
     let painter = ui.painter_at(rect);
     let center_y = rect.center().y;
     let mut x = rect.left() + 4.0;
@@ -1127,8 +1395,7 @@ fn paint_file_row(ui: &Ui, rect: Rect, hovered: bool, file: &FileHits, collapsed
     );
 }
 
-fn paint_hit_row(ui: &Ui, rect: Rect, hovered: bool, hit: &LineHit) {
-    paint_row_background(ui, rect, hovered);
+fn paint_hit_row(ui: &Ui, rect: Rect, hit: &LineHit) {
     let painter = ui.painter_at(rect);
     let x = rect.left() + 26.0;
     let font = FontId::monospace(FS_TINY);
@@ -1148,13 +1415,6 @@ fn paint_hit_row(ui: &Ui, rect: Rect, hovered: bool, hit: &LineHit) {
         galley,
         c_text(),
     );
-    let _ = ui
-        .interact(
-            rect,
-            ui.id().with(("search_hit_tip", hit.range.start)),
-            Sense::hover(),
-        )
-        .on_hover_text(format!("Line {}", hit.line));
 }
 
 #[cfg(test)]
@@ -1188,7 +1448,179 @@ mod tests {
     }
 
     #[test]
-    fn text_search_respects_gitignore_and_open_buffers() {
+    fn include_and_exclude_match_globs_and_substrings() {
+        let include = include_filter("*.rs, *.lock, docs/");
+        let exclude = exclude_filter(" *.lock, tests/**, generated, ");
+        let paths = [
+            "src/app.rs",
+            "tools/Cargo.lock",
+            "tests/cases/widget.rs",
+            "src/generated_widget.rs",
+            "docs/guide.txt",
+            "image.png",
+        ];
+        assert_eq!(
+            paths
+                .into_iter()
+                .filter(|path| include(path) && !exclude(path))
+                .collect::<Vec<_>>(),
+            ["src/app.rs", "docs/guide.txt"],
+        );
+        assert!(!exclude_filter(" , ")("src/app.rs"));
+    }
+
+    #[test]
+    fn search_row_steps_across_files_and_skips_collapsed_hits() {
+        let files = ["a", "b", "c"].map(|name| FileHits {
+            path: PathBuf::from(name),
+            display: name.into(),
+            hits: line_hits("two hits", &[0..3, 4..8]),
+        });
+        let mut collapsed = HashSet::from([PathBuf::from("b")]);
+        let rows = visible_search_rows(&files, &collapsed);
+        assert_eq!(
+            rows,
+            [
+                SearchRow::File(0),
+                SearchRow::Hit(0, 0),
+                SearchRow::Hit(0, 1),
+                SearchRow::File(1),
+                SearchRow::File(2),
+                SearchRow::Hit(2, 0),
+                SearchRow::Hit(2, 1),
+            ]
+        );
+        let mut selected = None;
+        for expected in &rows {
+            selected = step_search_row(selected, rows.len(), true);
+            assert_eq!(rows[selected.unwrap()], *expected);
+        }
+        assert_eq!(step_search_row(selected, rows.len(), true), selected);
+        selected = None;
+        for expected in rows.iter().rev() {
+            selected = step_search_row(selected, rows.len(), false);
+            assert_eq!(rows[selected.unwrap()], *expected);
+        }
+        assert_eq!(step_search_row(selected, rows.len(), false), selected);
+        assert_eq!(step_search_row(selected, 0, true), None);
+
+        collapsed.clear();
+        let expanded = visible_search_rows(&files, &collapsed);
+        let next = step_search_row(Some(3), expanded.len(), true).unwrap();
+        assert_eq!(expanded[next], SearchRow::Hit(1, 0));
+    }
+
+    #[test]
+    fn search_navigation_consumes_plain_keys_only_when_handled() {
+        use egui::{Key, Modifiers};
+
+        let key = |key, modifiers, pressed| egui::Event::Key {
+            key,
+            modifiers,
+            physical_key: None,
+            pressed,
+            repeat: false,
+        };
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                events: vec![
+                    key(Key::Enter, Modifiers::NONE, true),
+                    key(Key::Enter, Modifiers::NONE, false),
+                    key(Key::ArrowUp, Modifiers::SHIFT, true),
+                    key(Key::ArrowDown, Modifiers::NONE, true),
+                    key(Key::Enter, Modifiers::NONE, true),
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                assert_eq!(
+                    take_search_navigation(ui, false),
+                    [Key::ArrowDown, Key::Enter]
+                );
+                assert_eq!(
+                    ui.input(|input| input.events.clone()),
+                    [
+                        key(Key::Enter, Modifiers::NONE, true),
+                        key(Key::Enter, Modifiers::NONE, false),
+                        key(Key::ArrowUp, Modifiers::SHIFT, true),
+                    ],
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn search_navigation_requires_focus_and_reentering_query_clears_selection() {
+        use egui_kittest::kittest::{By, Queryable};
+
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        let root = app.active_workspace().root_path.clone();
+        let search = &mut app.conv.project_search;
+        search.query = "needle".into();
+        search.searched = Some(SearchKey {
+            root,
+            query: search.query.clone(),
+            options: search.options,
+            include: String::new(),
+            exclude: String::new(),
+        });
+        search.files.push(FileHits {
+            path: "test.txt".into(),
+            display: "test.txt".into(),
+            hits: Vec::new(),
+        });
+        let mut theme_ready = false;
+        let mut harness = egui_kittest::Harness::builder().build_ui_state(
+            |ui, app| {
+                if !theme_ready {
+                    crate::theme::apply_theme(ui.ctx(), "dark");
+                    theme_ready = true;
+                    return;
+                }
+                app.render_project_search(ui);
+            },
+            app,
+        );
+        harness.run_steps(3);
+        assert!(harness.ctx.memory(|m| m.focused()).is_none());
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run_steps(1);
+        assert!(harness.state().conv.project_search.selected_row.is_none());
+
+        let query_id = egui::Id::new(SEARCH_FIELD_ID);
+        let query = By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .value("needle");
+        harness.get(query.clone()).click();
+        harness.run_steps(2);
+        assert!(harness.ctx.memory(|m| m.has_focus(query_id)));
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run_steps(1);
+        assert_eq!(harness.state().conv.project_search.selected_row, Some(0));
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(1);
+        assert!(
+            harness
+                .state()
+                .conv
+                .project_search
+                .collapsed
+                .contains(Path::new("test.txt"))
+        );
+
+        harness.get(query).click();
+        harness.run_steps(2);
+        assert!(harness.state().conv.project_search.selected_row.is_none());
+        harness.key_down(egui::Key::Enter);
+        harness.run_steps(1);
+        assert!(harness.ctx.memory(|m| m.has_focus(query_id)));
+        assert!(harness.state().conv.project_search.searched.is_none());
+    }
+
+    #[test]
+    fn text_search_respects_gitignore_open_buffers_and_path_filters() {
         let root = std::env::temp_dir().join(format!(
             "oxi-project-search-{}",
             std::time::SystemTime::now()
@@ -1201,12 +1633,18 @@ mod tests {
         std::fs::write(root.join("dist/out.js"), "needle").unwrap();
         std::fs::write(root.join("a.txt"), "needle\nneedle").unwrap();
         std::fs::write(root.join("b.txt"), "nothing").unwrap();
-        let overrides = HashMap::from([(root.join("b.txt"), "unsaved needle".to_owned())]);
+        std::fs::write(root.join("c.rs"), "needle").unwrap();
+        std::fs::write(root.join("generated.txt"), "nothing").unwrap();
+        let overrides = HashMap::from([
+            (root.join("b.txt"), "unsaved needle".to_owned()),
+            (root.join("generated.txt"), "excluded needle".to_owned()),
+        ]);
         let key = SearchKey {
             root: String::new(),
             query: "needle".into(),
             options: FindOptions::default(),
-            include: String::new(),
+            include: "*.txt, *.js".into(),
+            exclude: "generated".into(),
         };
         let (sender, receiver) = std::sync::mpsc::channel();
         run_text_search(&root, &key, &overrides, &AtomicBool::new(false), &sender);
