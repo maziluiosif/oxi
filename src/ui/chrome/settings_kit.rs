@@ -325,7 +325,8 @@ pub fn segmented_control(
                 egui::StrokeKind::Inside,
             );
         } else if hovered {
-            ui.painter().rect_filled(seg_rect, seg_radius, c_row_hover());
+            ui.painter()
+                .rect_filled(seg_rect, seg_radius, c_row_hover());
         }
         keyboard_focus_ring(ui, &resp, seg_radius);
 
@@ -343,9 +344,7 @@ pub fn segmented_control(
         } else {
             FontId::proportional(FS_TINY)
         };
-        let galley = ui
-            .painter()
-            .layout_no_wrap(opt.to_owned(), font, text_col);
+        let galley = ui.painter().layout_no_wrap(opt.to_owned(), font, text_col);
         ui.painter()
             .galley(seg_rect.center() - galley.size() * 0.5, galley, text_col);
 

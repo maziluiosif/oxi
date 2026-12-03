@@ -50,11 +50,16 @@ pub(super) fn mode_toggle(
 ) -> egui::Response {
     let resp = if on {
         ui.add(
-            Button::new(crate::ui::chrome::icon_label_job(icon, label, FS_SMALL, c_accent()))
-                .fill(c_pill_selected_bg())
-                .stroke(Stroke::new(1.0, c_pill_selected_border()))
-                .corner_radius(CornerRadius::same(255))
-                .min_size(egui::vec2(0.0, ATTACH_DIAM)),
+            Button::new(crate::ui::chrome::icon_label_job(
+                icon,
+                label,
+                FS_SMALL,
+                c_accent(),
+            ))
+            .fill(c_pill_selected_bg())
+            .stroke(Stroke::new(1.0, c_pill_selected_border()))
+            .corner_radius(CornerRadius::same(255))
+            .min_size(egui::vec2(0.0, ATTACH_DIAM)),
         )
     } else {
         crate::ui::chrome::icon_button_core(
@@ -763,7 +768,11 @@ impl OxiApp {
             budget -= ATTACH_DIAM + 6.0;
         }
         // Plan and Evidence: a glyph while off, a labelled accent chip while on.
-        let plan_w = if self.plan_mode_on() { 62.0 } else { ATTACH_DIAM };
+        let plan_w = if self.plan_mode_on() {
+            62.0
+        } else {
+            ATTACH_DIAM
+        };
         let show_plan = budget >= 48.0 + plan_w + 6.0;
         if show_plan {
             budget -= plan_w + 6.0;

@@ -21,7 +21,10 @@ static DISK_FULL_PATH: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new
 /// Whether `error` means there is no room left to write.
 pub fn is_disk_full(error: &std::io::Error) -> bool {
     use std::io::ErrorKind;
-    if matches!(error.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) {
+    if matches!(
+        error.kind(),
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded
+    ) {
         return true;
     }
     match error.raw_os_error() {
@@ -58,7 +61,10 @@ pub fn note_write_ok() {
 pub fn disk_full() -> Option<(u64, Option<PathBuf>)> {
     let at = DISK_FULL_AT.load(std::sync::atomic::Ordering::Relaxed);
     (at != 0).then(|| {
-        let path = DISK_FULL_PATH.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let path = DISK_FULL_PATH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         (at, path)
     })
 }

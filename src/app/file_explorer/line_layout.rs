@@ -196,9 +196,10 @@ pub(crate) fn layout(
                     let slice_end = new_mid_end.saturating_sub(1);
                     if new_mid_start <= slice_end {
                         let mut pos = new_mid_start;
-                        for nl in
-                            memchr::memchr_iter(b'\n', &job.text.as_bytes()[new_mid_start..slice_end])
-                        {
+                        for nl in memchr::memchr_iter(
+                            b'\n',
+                            &job.text.as_bytes()[new_mid_start..slice_end],
+                        ) {
                             let abs = new_mid_start + nl;
                             mid_paragraphs.push(pos..abs);
                             pos = abs + 1;
@@ -227,7 +228,9 @@ pub(crate) fn layout(
                 }
                 let replace_head = if tail_start_old == previous.paragraphs.len()
                     && keep_head > 0
-                    && mid_paragraphs.first().is_some_and(|r| r.start < new_mid_start)
+                    && mid_paragraphs
+                        .first()
+                        .is_some_and(|r| r.start < new_mid_start)
                 {
                     keep_head - 1
                 } else {
@@ -259,12 +262,28 @@ pub(crate) fn layout(
                 (previous.paragraphs, previous.galleys)
             } else {
                 let paragraphs = paragraph_ranges(&job.text, previous.paragraphs.len() + 1);
-                let galleys = rebuild_galleys(&job, &paragraphs, Some(&previous), prefix, suffix, hanging, &mut lay_out);
+                let galleys = rebuild_galleys(
+                    &job,
+                    &paragraphs,
+                    Some(&previous),
+                    prefix,
+                    suffix,
+                    hanging,
+                    &mut lay_out,
+                );
                 (paragraphs, galleys)
             }
         } else {
             let paragraphs = paragraph_ranges(&job.text, previous.paragraphs.len() + 1);
-            let galleys = rebuild_galleys(&job, &paragraphs, Some(&previous), prefix, suffix, hanging, &mut lay_out);
+            let galleys = rebuild_galleys(
+                &job,
+                &paragraphs,
+                Some(&previous),
+                prefix,
+                suffix,
+                hanging,
+                &mut lay_out,
+            );
             (paragraphs, galleys)
         }
     } else {

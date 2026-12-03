@@ -143,9 +143,8 @@ impl<'a> ModelPicker<'a> {
         }
         let models = models();
         let screen = ui.ctx().content_rect();
-        let room = (button.rect.top() - screen.top())
-            .max(screen.bottom() - button.rect.bottom())
-            - 16.0;
+        let room =
+            (button.rect.top() - screen.top()).max(screen.bottom() - button.rect.bottom()) - 16.0;
         let height = POPUP_MAX_H.min(room).max(200.0);
         let width = POPUP_W.min(screen.width() - 16.0).max(300.0);
         let mut events = Vec::new();
@@ -222,10 +221,7 @@ impl<'a> ModelPicker<'a> {
             paint_provider_icon(ui.ctx(), &painter, badge, self.provider, IconTone::Active);
             if show_label {
                 painter.galley(
-                    egui::pos2(
-                        badge.right() + 6.0,
-                        rect.center().y - galley.size().y * 0.5,
-                    ),
+                    egui::pos2(badge.right() + 6.0, rect.center().y - galley.size().y * 0.5),
                     galley,
                     color,
                 );
@@ -320,10 +316,7 @@ fn body(
                 scroll: true,
             };
             let rows = visible(models, providers, &state);
-            state.highlighted = rows
-                .iter()
-                .position(|&i| models[i].selected)
-                .unwrap_or(0);
+            state.highlighted = rows.iter().position(|&i| models[i].selected).unwrap_or(0);
             if let Tab::Provider(p) = tab {
                 events.push(PickerEvent::ShowProvider(p));
             }
@@ -401,21 +394,26 @@ fn body(
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut rail, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                let fav = rail_item(ui, state.tab == Tab::Favorites, "Favorites", |painter, r, on, hovered| {
-                    painter.text(
-                        r.center(),
-                        egui::Align2::CENTER_CENTER,
-                        if on { ICON_STAR } else { ICON_STAR_OUTLINE },
-                        egui::FontId::new(15.0, icon_font()),
-                        if on {
-                            c_accent()
-                        } else if hovered {
-                            c_text_strong()
-                        } else {
-                            c_text_muted()
-                        },
-                    );
-                });
+                let fav = rail_item(
+                    ui,
+                    state.tab == Tab::Favorites,
+                    "Favorites",
+                    |painter, r, on, hovered| {
+                        painter.text(
+                            r.center(),
+                            egui::Align2::CENTER_CENTER,
+                            if on { ICON_STAR } else { ICON_STAR_OUTLINE },
+                            egui::FontId::new(15.0, icon_font()),
+                            if on {
+                                c_accent()
+                            } else if hovered {
+                                c_text_strong()
+                            } else {
+                                c_text_muted()
+                            },
+                        );
+                    },
+                );
                 if fav.clicked() {
                     state.tab = Tab::Favorites;
                     state.query.clear();
@@ -503,7 +501,10 @@ fn body(
                     if n == state.highlighted && state.scroll {
                         resp.scroll_to_me(None);
                     }
-                    if resp.hovered() && ui.ctx().input(|inp| inp.pointer.delta() != egui::Vec2::ZERO)
+                    if resp.hovered()
+                        && ui
+                            .ctx()
+                            .input(|inp| inp.pointer.delta() != egui::Vec2::ZERO)
                     {
                         state.highlighted = n;
                     }
@@ -634,7 +635,8 @@ fn model_row(
     let line_y = top + name_h + 2.0 + FS_TINY * 0.65;
     let mut x = left;
     if let Some(provider) = provider {
-        let icon = egui::Rect::from_center_size(egui::pos2(x + 6.0, line_y), egui::vec2(12.0, 12.0));
+        let icon =
+            egui::Rect::from_center_size(egui::pos2(x + 6.0, line_y), egui::vec2(12.0, 12.0));
         paint_provider_icon(ui.ctx(), painter, icon, provider.kind, IconTone::Active);
         x += 17.0;
     }
@@ -650,7 +652,11 @@ fn model_row(
     detail.wrap = egui::text::TextWrapping::truncate_at_width((text_w - (x - left)).max(0.0));
     let detail = painter.layout_job(detail);
     let detail_h = detail.size().y;
-    painter.galley(egui::pos2(x, line_y - detail_h * 0.5), detail, c_text_muted());
+    painter.galley(
+        egui::pos2(x, line_y - detail_h * 0.5),
+        detail,
+        c_text_muted(),
+    );
 
     if model.selected {
         painter.text(

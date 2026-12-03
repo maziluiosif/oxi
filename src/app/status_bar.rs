@@ -34,7 +34,11 @@ impl OxiApp {
                     let mac = cfg!(target_os = "macos");
                     let key_b = if mac { "\u{2318}B" } else { "Ctrl+B" };
                     let key_e = if mac { "\u{2318}E" } else { "Ctrl+E" };
-                    let key_sf = if mac { "\u{2318}\u{21e7}F" } else { "Ctrl+Shift+F" };
+                    let key_sf = if mac {
+                        "\u{2318}\u{21e7}F"
+                    } else {
+                        "Ctrl+Shift+F"
+                    };
                     let key_comma = if mac { "\u{2318}," } else { "Ctrl+," };
                     let key_term = if mac { "\u{2318}`" } else { "Ctrl+`" };
 

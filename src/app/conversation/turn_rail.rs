@@ -235,11 +235,9 @@ pub(super) fn render_turn_rail(
 
             // Quiet at rest; fuller when hovered so a dense column of ticks doesn't compete
             // with prose while reading.
-            let rail_vis = ui.ctx().animate_bool_with_time(
-                area_id.with("vis"),
-                hovered_local.is_some(),
-                0.15,
-            );
+            let rail_vis =
+                ui.ctx()
+                    .animate_bool_with_time(area_id.with("vis"), hovered_local.is_some(), 0.15);
             let idle_alpha = egui::lerp(0.28..=0.65, rail_vis);
             let active_alpha = egui::lerp(0.55..=1.0, rail_vis);
             let idle_col = c_text_faint().linear_multiply(idle_alpha);
@@ -309,13 +307,9 @@ pub(super) fn render_turn_rail(
                         ui.spacing_mut().item_spacing.y = 5.0;
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(format!(
-                                    "Turn {} of {}",
-                                    global_i + 1,
-                                    marks.len()
-                                ))
-                                .size(FS_TINY)
-                                .color(c_text_faint()),
+                                RichText::new(format!("Turn {} of {}", global_i + 1, marks.len()))
+                                    .size(FS_TINY)
+                                    .color(c_text_faint()),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),

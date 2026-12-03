@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Color32, CornerRadius, FontId, Layout, RichText, Sense, Stroke, Ui};
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, FontId, Layout, RichText, Sense, Stroke, Ui,
+};
 
 use crate::agent::acp::cli_manage::{
     self, CODING_AGENTS, CliAuthState, CliProbeInfo, expected_binary, install_hint,
@@ -387,8 +389,7 @@ impl OxiApp {
         self.ensure_cli_agents_probed(ui.ctx());
 
         // Keep the relative timestamp ("Checked just now" → "Checked 1m ago") fresh while focused.
-        if self.conv.settings_page.cli_agents.checked_at.is_some()
-            && ui.ctx().input(|i| i.focused)
+        if self.conv.settings_page.cli_agents.checked_at.is_some() && ui.ctx().input(|i| i.focused)
         {
             ui.ctx().request_repaint_after(Duration::from_secs(30));
         }
@@ -580,9 +581,12 @@ impl OxiApp {
                 None if probing => format!("Checking {}\u{2026}", provider_display_name(kind)),
                 None => format!("{} not detected", provider_display_name(kind)),
             };
-            let path_help = if let Some(path) = probe.as_ref().and_then(CliProbeInfo::display_path) {
+            let path_help = if let Some(path) = probe.as_ref().and_then(CliProbeInfo::display_path)
+            {
                 match probe.as_ref().and_then(|p| p.update_method.as_ref()) {
-                    Some(method) => format!("{path}  \u{00b7}  Updates via `{}`", method.command_hint()),
+                    Some(method) => {
+                        format!("{path}  \u{00b7}  Updates via `{}`", method.command_hint())
+                    }
                     None => path,
                 }
             } else {
@@ -694,10 +698,7 @@ impl OxiApp {
                         active_pill(ui, "Signed in");
                     } else {
                         if ui
-                            .add_enabled(
-                                installed && !is_busy,
-                                primary_button_widget("Sign in"),
-                            )
+                            .add_enabled(installed && !is_busy, primary_button_widget("Sign in"))
                             .on_hover_text(match kind {
                                 LlmProviderKind::ClaudeCodeAcp => "Run `claude auth login`",
                                 LlmProviderKind::CodexAcp => "Run `codex login`",
@@ -1212,11 +1213,26 @@ mod tests {
 
     #[test]
     fn formats_checked_ago_strings() {
-        assert_eq!(format_checked_ago(Duration::from_secs(0)), "Checked just now");
-        assert_eq!(format_checked_ago(Duration::from_secs(44)), "Checked just now");
-        assert_eq!(format_checked_ago(Duration::from_secs(60)), "Checked 1m ago");
-        assert_eq!(format_checked_ago(Duration::from_secs(185)), "Checked 3m ago");
-        assert_eq!(format_checked_ago(Duration::from_secs(7200)), "Checked 2h ago");
+        assert_eq!(
+            format_checked_ago(Duration::from_secs(0)),
+            "Checked just now"
+        );
+        assert_eq!(
+            format_checked_ago(Duration::from_secs(44)),
+            "Checked just now"
+        );
+        assert_eq!(
+            format_checked_ago(Duration::from_secs(60)),
+            "Checked 1m ago"
+        );
+        assert_eq!(
+            format_checked_ago(Duration::from_secs(185)),
+            "Checked 3m ago"
+        );
+        assert_eq!(
+            format_checked_ago(Duration::from_secs(7200)),
+            "Checked 2h ago"
+        );
     }
 
     #[test]

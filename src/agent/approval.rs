@@ -135,7 +135,10 @@ pub fn bash_command_allowlisted(command: &str, allowlist: &[String]) -> bool {
 /// errs toward flagging, since the cost of a false alarm is one click instead of Enter.
 pub fn destructive_reason(name: &str, summary: &str) -> Option<&'static str> {
     let tool = name.to_ascii_lowercase();
-    if ["delete", "remove", "rmdir"].iter().any(|w| tool.contains(w)) {
+    if ["delete", "remove", "rmdir"]
+        .iter()
+        .any(|w| tool.contains(w))
+    {
         return Some("Deletes files");
     }
     // Normalize whitespace and case so `rm  -Rf`, `git push   -f` and `DROP table` all match.
@@ -196,20 +199,29 @@ pub fn destructive_reason(name: &str, summary: &str) -> Option<&'static str> {
     {
         return Some("Discards uncommitted changes");
     }
-    if git_sub("branch") && (summary.contains(" -D") || (has_word("--delete") && has_word("--force"))) {
+    if git_sub("branch")
+        && (summary.contains(" -D") || (has_word("--delete") && has_word("--force")))
+    {
         return Some("Force-deletes a branch");
     }
     if git_sub("stash") && (has_word("drop") || has_word("clear")) {
         return Some("Drops stashed changes");
     }
-    if ["drop table", "drop database", "drop schema", "truncate table"]
-        .iter()
-        .any(|s| cmd.contains(s))
+    if [
+        "drop table",
+        "drop database",
+        "drop schema",
+        "truncate table",
+    ]
+    .iter()
+    .any(|s| cmd.contains(s))
     {
         return Some("Deletes database data");
     }
     if has_word("mkfs")
-        || words.iter().any(|w| w.starts_with("mkfs.") || w.starts_with("if=/dev/"))
+        || words
+            .iter()
+            .any(|w| w.starts_with("mkfs.") || w.starts_with("if=/dev/"))
         || cmd.contains(">/dev/sd")
         || cmd.contains("> /dev/sd")
         || cmd.contains("> /dev/disk")
@@ -226,9 +238,9 @@ pub fn destructive_reason(name: &str, summary: &str) -> Option<&'static str> {
         return Some("Changes permissions recursively");
     }
     if (has_word("curl") || has_word("wget"))
-        && ["sh", "bash", "zsh"].iter().any(|shell| {
-            cmd.contains(&format!("| {shell}")) || cmd.contains(&format!("|{shell}"))
-        })
+        && ["sh", "bash", "zsh"]
+            .iter()
+            .any(|shell| cmd.contains(&format!("| {shell}")) || cmd.contains(&format!("|{shell}")))
     {
         return Some("Runs a script straight from the internet");
     }
@@ -817,7 +829,10 @@ mod tests {
         ] {
             assert!(destructive_reason("bash", cmd).is_some(), "{cmd}");
         }
-        assert_eq!(destructive_reason("delete_file", "src/a.rs"), Some("Deletes files"));
+        assert_eq!(
+            destructive_reason("delete_file", "src/a.rs"),
+            Some("Deletes files")
+        );
     }
 
     #[test]

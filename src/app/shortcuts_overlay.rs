@@ -23,9 +23,17 @@ fn contextual() -> Vec<(&'static str, String, &'static str)> {
         ("Composer", "Enter".into(), "Send the message"),
         ("Composer", format!("{shift}Enter"), "New line"),
         ("Composer", "↑ / ↓".into(), "Previous / next sent message"),
-        ("Composer", format!("{shift}Tab"), "Turn plan mode on or off"),
+        (
+            "Composer",
+            format!("{shift}Tab"),
+            "Turn plan mode on or off",
+        ),
         ("Composer", "@".into(), "Mention a file or folder"),
-        ("Composer", "/".into(), "Commands (/plan, /evidence, /compact, /learn…)"),
+        (
+            "Composer",
+            "/".into(),
+            "Commands (/plan, /evidence, /compact, /learn…)",
+        ),
         (
             "Composer",
             format!("{cmd}Enter"),
@@ -36,15 +44,31 @@ fn contextual() -> Vec<(&'static str, String, &'static str)> {
             format!("{cmd}{shift}Enter"),
             "Steer the first queued message into the reply",
         ),
-        ("Composer", format!("{alt}↑"), "Edit the last queued message"),
-        ("Composer", format!("{cmd}{alt}Enter"), "Send, then start another chat"),
+        (
+            "Composer",
+            format!("{alt}↑"),
+            "Edit the last queued message",
+        ),
+        (
+            "Composer",
+            format!("{cmd}{alt}Enter"),
+            "Send, then start another chat",
+        ),
         (
             "Composer",
             format!("{cmd}{shift}S"),
             "Stash the draft / bring the last one back",
         ),
-        ("Composer", "Hold Space".into(), "Dictate (when voice is on)"),
-        ("Approvals", "Enter / Esc".into(), "Allow / deny (risky commands take a click)"),
+        (
+            "Composer",
+            "Hold Space".into(),
+            "Dictate (when voice is on)",
+        ),
+        (
+            "Approvals",
+            "Enter / Esc".into(),
+            "Allow / deny (risky commands take a click)",
+        ),
         (
             "Editor",
             if mac { "⌥ drag" } else { "Alt drag" }.into(),
@@ -155,10 +179,7 @@ impl OxiApp {
 }
 
 fn render_rows(ui: &mut Ui, query: &str, max_h: f32) {
-    let words: Vec<String> = query
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .collect();
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let rows: Vec<_> = rows()
         .into_iter()
         .filter(|(section, keys, label)| {

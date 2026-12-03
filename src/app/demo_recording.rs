@@ -4674,9 +4674,10 @@ fn review_composer_pickers(rec: &mut Recorder<'_>) {
     rec.harness.run_steps(2);
     // Shift+Tab back through the rail to Favorites.
     for _ in 0..8 {
-        if rec.label_center("Star a model to keep it here, across providers.").is_some()
-            || rec.label_center("Sonnet 5.5").is_some()
-                && rec.label_center("Opus 5.5").is_none()
+        if rec
+            .label_center("Star a model to keep it here, across providers.")
+            .is_some()
+            || rec.label_center("Sonnet 5.5").is_some() && rec.label_center("Opus 5.5").is_none()
         {
             break;
         }
@@ -4718,13 +4719,21 @@ fn review_composer_pickers(rec: &mut Recorder<'_>) {
         app.run_state_mut(key).evidence_mode.toggle();
     }
     // oxi's own agent: permission levels come from the approval settings.
-    rec.app().set_active_session_provider(LlmProviderKind::OpenRouter);
+    rec.app()
+        .set_active_session_provider(LlmProviderKind::OpenRouter);
     rec.harness.run_steps(3);
-    egui::Popup::open_id(&rec.harness.ctx, crate::ui::select_menu::popup_id("permission"));
+    egui::Popup::open_id(
+        &rec.harness.ctx,
+        crate::ui::select_menu::popup_id("permission"),
+    );
     rec.harness.run_steps(3);
     rec.still("pickers-oxi-permissions");
-    egui::Popup::close_id(&rec.harness.ctx, crate::ui::select_menu::popup_id("permission"));
-    rec.app().set_active_session_provider(LlmProviderKind::ClaudeCodeAcp);
+    egui::Popup::close_id(
+        &rec.harness.ctx,
+        crate::ui::select_menu::popup_id("permission"),
+    );
+    rec.app()
+        .set_active_session_provider(LlmProviderKind::ClaudeCodeAcp);
     rec.harness.run_steps(2);
 
     let png = |w: u32, h: u32, shade: u8| {

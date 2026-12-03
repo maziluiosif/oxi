@@ -17,10 +17,8 @@ use super::provider_cli::{
     render_provider_list_row,
 };
 
-const AUTOMATIC_PROVIDERS: &[LlmProviderKind] = &[
-    LlmProviderKind::Router,
-    LlmProviderKind::Orchestrator,
-];
+const AUTOMATIC_PROVIDERS: &[LlmProviderKind] =
+    &[LlmProviderKind::Router, LlmProviderKind::Orchestrator];
 
 const LOCAL_PROVIDERS: &[LlmProviderKind] = &[
     LlmProviderKind::LocalHf,
@@ -270,15 +268,9 @@ impl OxiApp {
                 .layout(Layout::left_to_right(Align::Min)),
         );
         left_ui.spacing_mut().item_spacing.x = 12.0;
-        let (badge_rect, _) = left_ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
-        paint_provider_badge(
-            &left_ui,
-            badge_rect,
-            provider,
-            available,
-            dot,
-            c_bg_main(),
-        );
+        let (badge_rect, _) =
+            left_ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
+        paint_provider_badge(&left_ui, badge_rect, provider, available, dot, c_bg_main());
         left_ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             ui.horizontal(|ui| {
@@ -422,13 +414,12 @@ impl OxiApp {
                 }
             }
             LlmProviderKind::Ollama | LlmProviderKind::LmStudio | LlmProviderKind::LlamaCpp => {
-                let endpoint = if let Some(ssh) =
-                    cfg.ssh_config().filter(|s| !s.host.trim().is_empty())
-                {
-                    format!("ssh {}:{}", ssh.host, ssh.remote_runtime_port)
-                } else {
-                    cfg.effective_base_url()
-                };
+                let endpoint =
+                    if let Some(ssh) = cfg.ssh_config().filter(|s| !s.host.trim().is_empty()) {
+                        format!("ssh {}:{}", ssh.host, ssh.remote_runtime_port)
+                    } else {
+                        cfg.effective_base_url()
+                    };
                 if available {
                     let mut parts = vec![endpoint];
                     if !cfg.model_id.trim().is_empty() {

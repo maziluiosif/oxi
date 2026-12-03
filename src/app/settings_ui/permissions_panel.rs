@@ -156,10 +156,8 @@ impl OxiApp {
                         .count();
                     let g_auto = group_tools.len().saturating_sub(g_ask);
                     let badge = format!("{g_ask} ask \u{00b7} {g_auto} auto");
-                    let reveals: Vec<&str> = group_tools
-                        .iter()
-                        .flat_map(|t| [t.name, t.label])
-                        .collect();
+                    let reveals: Vec<&str> =
+                        group_tools.iter().flat_map(|t| [t.name, t.label]).collect();
                     settings_disclosure_badge(ui, group.label(), Some(&badge), &reveals, |ui| {
                         render_oxi_tool_confirm_group(ui, &mut self.conv.settings, group);
                     });

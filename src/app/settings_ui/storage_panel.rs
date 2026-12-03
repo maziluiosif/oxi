@@ -463,7 +463,11 @@ impl OxiApp {
                     return;
                 };
                 for row in &scan.rows {
-                    let label = format!("{}  \u{00b7}  {}", item_label(row.item), fmt_bytes(row.bytes));
+                    let label = format!(
+                        "{}  \u{00b7}  {}",
+                        item_label(row.item),
+                        fmt_bytes(row.bytes)
+                    );
                     setting_row(ui, &label, Some(&row.detail), |ui| {
                         if row.reclaimable > 0 {
                             let text = match row.item {

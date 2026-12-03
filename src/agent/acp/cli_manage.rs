@@ -124,10 +124,14 @@ pub fn install_hint(kind: LlmProviderKind) -> &'static str {
         LlmProviderKind::CodexAcp => {
             "Install Codex CLI: brew install --cask codex  or  npm i -g @openai/codex"
         }
-        LlmProviderKind::AntigravityAcp => "Install Antigravity CLI: brew install --cask antigravity-cli",
+        LlmProviderKind::AntigravityAcp => {
+            "Install Antigravity CLI: brew install --cask antigravity-cli"
+        }
         LlmProviderKind::CursorAcp => "Install Cursor CLI (`agent`) from cursor.com/cli",
         LlmProviderKind::CopilotAcp => "Install GitHub Copilot CLI: npm i -g @github/copilot",
-        LlmProviderKind::OpenCodeAcp => "Install OpenCode: brew install opencode  or  npm i -g opencode-ai",
+        LlmProviderKind::OpenCodeAcp => {
+            "Install OpenCode: brew install opencode  or  npm i -g opencode-ai"
+        }
         LlmProviderKind::MuseCodeAcp => "Install Muse Code CLI (`muse`) and run `muse login`",
         _ => "",
     }
@@ -142,7 +146,9 @@ pub fn supports_cli_login(kind: LlmProviderKind) -> bool {
 }
 
 /// Probe every coding agent concurrently so Settings → Refresh stays fast.
-pub async fn probe_all_agents(configs: Vec<(LlmProviderKind, ProviderConfig)>) -> Vec<CliProbeInfo> {
+pub async fn probe_all_agents(
+    configs: Vec<(LlmProviderKind, ProviderConfig)>,
+) -> Vec<CliProbeInfo> {
     let futs = configs
         .into_iter()
         .map(|(kind, cfg)| async move { probe_agent(kind, &cfg).await });
@@ -223,15 +229,11 @@ async fn resolve_agent_binary(kind: LlmProviderKind, cfg: &ProviderConfig) -> Op
             }
             None
         }
-        LlmProviderKind::CopilotAcp => {
-            resolve_cli_binary("copilot", &[".local/bin"], None).await
-        }
+        LlmProviderKind::CopilotAcp => resolve_cli_binary("copilot", &[".local/bin"], None).await,
         LlmProviderKind::OpenCodeAcp => {
             resolve_cli_binary("opencode", &[".local/bin", ".opencode/bin"], None).await
         }
-        LlmProviderKind::MuseCodeAcp => {
-            resolve_cli_binary("muse", &[".local/bin"], None).await
-        }
+        LlmProviderKind::MuseCodeAcp => resolve_cli_binary("muse", &[".local/bin"], None).await,
         _ => None,
     }
 }

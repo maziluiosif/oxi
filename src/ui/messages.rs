@@ -717,7 +717,11 @@ fn render_handoff_note(
 /// The Router's pick for a turn: one quiet line ("Router → Claude Code · sonnet · Balanced"),
 /// with why it picked it and the runners-up on hover. A failover stays visible.
 fn render_route_note(ui: &mut Ui, route: &crate::model::RouteNote) {
-    let mut title = format!("Router \u{2192} {} \u{00b7} {}", route.provider.label(), route.model);
+    let mut title = format!(
+        "Router \u{2192} {} \u{00b7} {}",
+        route.provider.label(),
+        route.model
+    );
     if !route.effort.is_empty() {
         title.push_str(&format!(" \u{00b7} {} effort", route.effort));
     }
@@ -730,8 +734,7 @@ fn render_route_note(ui: &mut Ui, route: &crate::model::RouteNote) {
                 c_accent(),
             ));
             ui.add(
-                Label::new(RichText::new(title).size(FS_SMALL).color(c_text_muted()))
-                    .truncate(),
+                Label::new(RichText::new(title).size(FS_SMALL).color(c_text_muted())).truncate(),
             );
             if !route.strategy.is_empty() {
                 ui.label(
@@ -758,9 +761,7 @@ fn render_route_note(ui: &mut Ui, route: &crate::model::RouteNote) {
         hover.push_str(&route.alternatives.join("\n"));
     }
     if !hover.is_empty() {
-        response
-            .interact(egui::Sense::hover())
-            .on_hover_text(hover);
+        response.interact(egui::Sense::hover()).on_hover_text(hover);
     }
     if let Some(from) = &route.failover_from {
         ui.add(

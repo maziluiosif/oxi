@@ -324,11 +324,7 @@ pub fn settings_nav_row(
         egui::Align2::CENTER_CENTER,
         icon,
         FontId::new(FS_SMALL, icon_font()),
-        if selected {
-            c_accent()
-        } else {
-            c_text_faint()
-        },
+        if selected { c_accent() } else { c_text_faint() },
     );
     let right_reserve = if dirty { 54.0 } else { 40.0 };
     let mut job = egui::text::LayoutJob::simple_singleline(

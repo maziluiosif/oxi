@@ -98,8 +98,13 @@ impl OxiApp {
                 settings: true,
                 ..ErrorActions::default()
             };
-            match dismissible_error(ui, ErrorCategory::Network, "Connection problem", &e, actions)
-            {
+            match dismissible_error(
+                ui,
+                ErrorCategory::Network,
+                "Connection problem",
+                &e,
+                actions,
+            ) {
                 Some(ErrorAction::Dismiss) => self.conn.connect_error = None,
                 Some(ErrorAction::OpenSettings) => self.open_provider_settings_for_active(),
                 _ => {}
@@ -162,7 +167,11 @@ impl OxiApp {
             .inner_margin(Margin::symmetric(12, 9))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(strong_rich("This update may be broken", FS_SMALL, c_text_strong()));
+                ui.label(strong_rich(
+                    "This update may be broken",
+                    FS_SMALL,
+                    c_text_strong(),
+                ));
                 ui.label(RichText::new(&detail).size(FS_SMALL).color(c_text()));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -202,8 +211,9 @@ impl OxiApp {
                  Last failed write: {}",
                 path.display()
             ),
-            None => "Chats, drafts and settings can't be saved until some space is freed."
-                .to_string(),
+            None => {
+                "Chats, drafts and settings can't be saved until some space is freed.".to_string()
+            }
         };
         let actions = ErrorActions {
             storage: true,
@@ -273,7 +283,12 @@ impl OxiApp {
                 ICON_WARNING,
                 crate::theme::c_error_fg(),
             ),
-            None => (crate::theme::c_info_bg(), c_accent(), ICON_AGENT, c_accent()),
+            None => (
+                crate::theme::c_info_bg(),
+                c_accent(),
+                ICON_AGENT,
+                c_accent(),
+            ),
         };
         Frame::new()
             .fill(card_fill)
@@ -284,7 +299,9 @@ impl OxiApp {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 7.0;
-                    ui.label(crate::ui::chrome::icon_glyph_rich(icon, FS_SMALL, icon_color));
+                    ui.label(crate::ui::chrome::icon_glyph_rich(
+                        icon, FS_SMALL, icon_color,
+                    ));
                     ui.label(strong_rich(
                         approval_question(&pa.name),
                         FS_SMALL,
@@ -473,16 +490,16 @@ impl OxiApp {
             // already installed and signed in on this computer are offered first.
             self.first_run_pick_agent(ui.ctx());
             let provider = self.conv.settings.active_provider;
-            let found_agents: Vec<crate::settings::LlmProviderKind> = if self.active_provider_ready()
-            {
-                Vec::new()
-            } else {
-                self.cached_configured_providers(ui.ctx())
-                    .into_iter()
-                    .filter(|k| PREFERRED_AGENTS.contains(k) && *k != provider)
-                    .take(3)
-                    .collect()
-            };
+            let found_agents: Vec<crate::settings::LlmProviderKind> =
+                if self.active_provider_ready() {
+                    Vec::new()
+                } else {
+                    self.cached_configured_providers(ui.ctx())
+                        .into_iter()
+                        .filter(|k| PREFERRED_AGENTS.contains(k) && *k != provider)
+                        .take(3)
+                        .collect()
+                };
             if !self.active_provider_ready() {
                 Frame::new()
                     .fill(crate::theme::c_warning_bg())
@@ -548,8 +565,7 @@ impl OxiApp {
                                 .clicked()
                             {
                                 self.open_settings_page();
-                                self.conv.settings_page.tab =
-                                    super::state::SettingsTab::Providers;
+                                self.conv.settings_page.tab = super::state::SettingsTab::Providers;
                                 self.conv.settings_page.provider_tab = provider;
                                 self.conv.settings_page.provider_detail_open = true;
                             }
@@ -1293,7 +1309,10 @@ impl OxiApp {
                 // margin, dock it centered right above the composer's top border.
                 let gutter_room = scroll_output.inner_rect.right() - col_right;
                 let pos = if gutter_room >= BTN + 20.0 {
-                    egui::pos2(col_right + 12.0, scroll_output.inner_rect.bottom() - composer_h)
+                    egui::pos2(
+                        col_right + 12.0,
+                        scroll_output.inner_rect.bottom() - composer_h,
+                    )
                 } else {
                     egui::pos2(center_x - BTN * 0.5, bottom_y - BTN)
                 };

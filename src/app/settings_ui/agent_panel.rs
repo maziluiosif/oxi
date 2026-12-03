@@ -8,9 +8,9 @@ use crate::settings::{ALL_TOOL_NAMES, DEFAULT_MCP_TIMEOUT_SECS, McpServerConfig,
 use crate::theme::*;
 use crate::ui::chrome::{
     alert_banner, card_divider_color, field_hint, field_label, ghost_button, ghost_button_icon,
-    segmented_control, setting_block, setting_item, setting_row, setting_segmented,
-    setting_switch, settings_disclosure_badge, settings_password_field, settings_section,
-    settings_section_title, settings_text_area, settings_text_field, settings_text_field_width,
+    segmented_control, setting_block, setting_item, setting_row, setting_segmented, setting_switch,
+    settings_disclosure_badge, settings_password_field, settings_section, settings_section_title,
+    settings_text_area, settings_text_field, settings_text_field_width,
 };
 use eframe::egui::{self, Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Ui};
 use serde_json::{Value, json};
@@ -129,10 +129,7 @@ impl OxiApp {
                     }
                     WebSearchBackend::SearXng => "Your own instance, with JSON output enabled.",
                 };
-                let labels: Vec<&str> = WebSearchBackend::ALL
-                    .iter()
-                    .map(|b| b.label())
-                    .collect();
+                let labels: Vec<&str> = WebSearchBackend::ALL.iter().map(|b| b.label()).collect();
                 let selected = WebSearchBackend::ALL
                     .iter()
                     .position(|b| *b == current)

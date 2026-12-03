@@ -167,9 +167,9 @@ impl OxiApp {
         let key = self.active_session_key();
         let session = self.session_by_key(key);
         let cfg = self.effective_active_config();
-        let has_reported = session
-            .agent_context
-            .is_some_and(|(provider, _, size)| cfg.is_acp() && provider == cfg.provider && size > 0);
+        let has_reported = session.agent_context.is_some_and(|(provider, _, size)| {
+            cfg.is_acp() && provider == cfg.provider && size > 0
+        });
         let empty_chat = session.messages.is_empty() && !has_reported;
         let pct = if empty_chat || max_tokens == 0 {
             0.0

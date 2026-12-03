@@ -231,7 +231,6 @@ pub const ICON_KEYBOARD: &str = "\u{f097b}";
 /// Storage — nf-md-harddisk.
 pub const ICON_HARDDISK: &str = "\u{f02ca}";
 
-
 /// Small loading indicator (avoids default large `interact_size` spinners).
 pub fn small_spinner(ui: &mut egui::Ui) {
     spinner(ui, 13.0, super::palette::c_text_muted());

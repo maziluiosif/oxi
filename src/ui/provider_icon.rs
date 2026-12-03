@@ -7,8 +7,8 @@
 
 use std::borrow::Cow;
 
-use eframe::egui::{self, Color32, CornerRadius, Image, ImageSource, Rect, Stroke, Vec2};
 use eframe::egui::load::{Bytes, TexturePoll};
+use eframe::egui::{self, Color32, CornerRadius, Image, ImageSource, Rect, Stroke, Vec2};
 
 use crate::settings::LlmProviderKind;
 use crate::theme::{active_palette, c_text_faint, c_text_muted, c_text_strong, strong_font};
@@ -356,7 +356,10 @@ mod tests {
                                     for (i, kind) in LlmProviderKind::ALL.iter().enumerate() {
                                         egui::Frame::new()
                                             .fill(crate::theme::c_bg_elevated())
-                                            .stroke(Stroke::new(1.0, crate::theme::c_border_subtle()))
+                                            .stroke(Stroke::new(
+                                                1.0,
+                                                crate::theme::c_border_subtle(),
+                                            ))
                                             .corner_radius(CornerRadius::same(8))
                                             .inner_margin(egui::Margin::symmetric(10, 8))
                                             .show(ui, |ui| {

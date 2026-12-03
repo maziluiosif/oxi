@@ -13,12 +13,12 @@ use eframe::egui::Ui;
 use serde_json::{Value, json};
 
 use crate::agent::acp::config_options::{self, AcpConfigKind, AcpConfigOption};
-use crate::theme::{
-    ICON_ASTERISK, ICON_BOLT, ICON_BRAIN, ICON_LOCK, ICON_LOCK_OPEN, ICON_PENCIL, ICON_SHIELD,
-};
 use crate::app::composer_helpers::short_model_label;
 use crate::app::task_runner::spawn_async_task;
 use crate::settings::LlmProviderKind;
+use crate::theme::{
+    ICON_ASTERISK, ICON_BOLT, ICON_BRAIN, ICON_LOCK, ICON_LOCK_OPEN, ICON_PENCIL, ICON_SHIELD,
+};
 use crate::ui::model_picker::{ModelPicker, PickerEvent, PickerModel, PickerProvider};
 use crate::ui::select_menu::{SelectMenu, SelectOption, labeled_switch};
 
@@ -72,8 +72,10 @@ fn is_permission_mode(option: &AcpConfigOption) -> bool {
     } else {
         option.category.as_str()
     };
-    matches!(kind, "mode" | "collaboration_mode" | "permission_mode" | "approval_mode")
-        && matches!(option.kind, AcpConfigKind::Select { .. })
+    matches!(
+        kind,
+        "mode" | "collaboration_mode" | "permission_mode" | "approval_mode"
+    ) && matches!(option.kind, AcpConfigKind::Select { .. })
 }
 
 /// The agent's fast-mode switch, shown as the thinking picker's "Speed" section.
@@ -84,7 +86,10 @@ fn is_fast_switch(option: &AcpConfigOption) -> bool {
 
 /// Options with a picker of their own; the rest get a generic control each.
 fn has_own_picker(option: &AcpConfigOption) -> bool {
-    option.is_model() || option.is_thought_level() || is_permission_mode(option) || is_fast_switch(option)
+    option.is_model()
+        || option.is_thought_level()
+        || is_permission_mode(option)
+        || is_fast_switch(option)
 }
 
 /// How one permission level reads in the composer, whichever agent names it: (label, glyph,
@@ -348,7 +353,11 @@ impl OxiApp {
             let width = crate::ui::select_menu::select_button_width_with_icon(
                 ui,
                 &label,
-                if compact { COMPACT_LEVEL_W } else { PERMISSION_W },
+                if compact {
+                    COMPACT_LEVEL_W
+                } else {
+                    PERMISSION_W
+                },
             );
             controls.push((ComposerSelector::Permission, width, 3));
         }
@@ -398,7 +407,11 @@ impl OxiApp {
         match kind {
             LlmProviderKind::Router => {
                 let strategy = crate::settings::RouterStrategy::from_id(
-                    &self.conv.settings.provider(LlmProviderKind::Router).model_id,
+                    &self
+                        .conv
+                        .settings
+                        .provider(LlmProviderKind::Router)
+                        .model_id,
                 );
                 format!("Router \u{00b7} {}", strategy.label())
             }
@@ -536,7 +549,11 @@ impl OxiApp {
     }
 
     /// The model the chat uses now, as the id [`Self::picker_models_for`] lists it under.
-    fn picker_current_id(&self, kind: LlmProviderKind, active_options: &[AcpConfigOption]) -> String {
+    fn picker_current_id(
+        &self,
+        kind: LlmProviderKind,
+        active_options: &[AcpConfigOption],
+    ) -> String {
         let settings = &self.conv.settings;
         match kind {
             LlmProviderKind::Router => crate::settings::RouterStrategy::from_id(
@@ -635,7 +652,11 @@ impl OxiApp {
                         continue;
                     };
                     let empty = self.picker_models_for(kind, options).len() <= 1;
-                    let loading = self.conv.fetched_models.get(&kind).is_some_and(|f| f.loading);
+                    let loading = self
+                        .conv
+                        .fetched_models
+                        .get(&kind)
+                        .is_some_and(|f| f.loading);
                     if empty && !loading && !kind.is_pseudo() && kind != active {
                         if matches!(kind, LlmProviderKind::LocalHf | LlmProviderKind::RemoteHf) {
                             self.refresh_local_hf_model_choices();
@@ -686,7 +707,10 @@ impl OxiApp {
             }
         }
         self.save_settings_quietly();
-        if switching && !kind.is_pseudo() && !matches!(kind, LlmProviderKind::LocalHf | LlmProviderKind::RemoteHf) {
+        if switching
+            && !kind.is_pseudo()
+            && !matches!(kind, LlmProviderKind::LocalHf | LlmProviderKind::RemoteHf)
+        {
             self.spawn_model_fetch(ctx, kind);
         }
     }
@@ -761,7 +785,11 @@ impl OxiApp {
         } else {
             return None;
         };
-        Some(if fast { format!("{level} \u{00b7} Fast") } else { level })
+        Some(if fast {
+            format!("{level} \u{00b7} Fast")
+        } else {
+            level
+        })
     }
 
     /// Thinking level, plus the agent's fast mode as a "Speed" section.
@@ -927,14 +955,22 @@ impl OxiApp {
         let picked = SelectMenu::new("permission", &label)
             .icon(icon)
             .hover("Permissions: what runs without asking you first")
-            .max_width(if compact { COMPACT_LEVEL_W } else { PERMISSION_W })
+            .max_width(if compact {
+                COMPACT_LEVEL_W
+            } else {
+                PERMISSION_W
+            })
             .min_popup_width(320.0)
             .searchable(false)
             .show(ui, || {
                 let mut rows = Vec::new();
                 match &option {
                     Some(option) => {
-                        if let AcpConfigKind::Select { current, values: list } = &option.kind {
+                        if let AcpConfigKind::Select {
+                            current,
+                            values: list,
+                        } = &option.kind
+                        {
                             for v in list.iter().filter(|v| v.value != "plan") {
                                 let (name, icon, description) =
                                     permission_look(&v.value, &v.name, &v.description);

@@ -3,7 +3,6 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 
-
 use super::state::Workspace;
 use crate::session_store;
 use crate::theme::{MAX_IMAGE_ATTACHMENT_BYTES, MAX_PENDING_IMAGES};

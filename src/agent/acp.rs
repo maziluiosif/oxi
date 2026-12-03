@@ -77,7 +77,9 @@ pub mod cli_manage;
 mod codex_native;
 #[path = "acp/install.rs"]
 mod install;
-pub use install::{AdapterUsage, remove_dormant as remove_dormant_adapters, usage as adapter_usage};
+pub use install::{
+    AdapterUsage, remove_dormant as remove_dormant_adapters, usage as adapter_usage,
+};
 
 /// The `claude` binary bundled with oxi's managed install of the Claude adapter, if any.
 pub(crate) fn bundled_claude_cli() -> Option<std::path::PathBuf> {
@@ -824,9 +826,7 @@ impl AcpManager {
 
     /// Stop idle subprocesses for `kind` so the next prompt uses an updated binary or new login.
     pub fn recycle_idle_for_provider(&self, kind: crate::settings::LlmProviderKind) {
-        let _ = self
-            .tx
-            .send(AcpCommand::RecycleIdleForProvider { kind });
+        let _ = self.tx.send(AcpCommand::RecycleIdleForProvider { kind });
     }
 }
 

@@ -761,13 +761,7 @@ pub(super) fn warning_pill(ui: &mut Ui, text: &str) {
 }
 
 pub(super) fn inactive_pill(ui: &mut Ui, text: &str) {
-    status_pill(
-        ui,
-        text,
-        c_text_muted(),
-        c_bg_main(),
-        c_border_subtle(),
-    );
+    status_pill(ui, text, c_text_muted(), c_bg_main(), c_border_subtle());
 }
 
 /// Painted at a fixed size: a Frame inside a right-to-left row stretches to the row height.

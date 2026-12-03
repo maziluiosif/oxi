@@ -495,10 +495,8 @@ impl OxiApp {
                                 // Check the incremental layout cache before cloning the full
                                 // document string into a `LayoutJob`: on a keystroke frame
                                 // `TextEdit` lays out the previous text first, which matches.
-                                let galley = if let Some(cached) = layout_cache
-                                    .lines
-                                    .as_ref()
-                                    .and_then(|lines| {
+                                let galley = if let Some(cached) =
+                                    layout_cache.lines.as_ref().and_then(|lines| {
                                         lines.cached_if_unchanged(
                                             text.as_str(),
                                             wrap_width,
@@ -1011,15 +1009,13 @@ impl OxiApp {
                         output.response.context_menu(|ui| {
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                             let menu_button = |ui: &mut Ui, label: &str, shortcut: &str| {
-                                ui.add(
-                                    egui::Button::new(label).gap(8.0).right_text(
-                                        egui::WidgetText::from(crate::ui::chrome::shortcut_job(
-                                            shortcut,
-                                            FS_SMALL,
-                                            c_text_muted(),
-                                        )),
-                                    ),
-                                )
+                                ui.add(egui::Button::new(label).gap(8.0).right_text(
+                                    egui::WidgetText::from(crate::ui::chrome::shortcut_job(
+                                        shortcut,
+                                        FS_SMALL,
+                                        c_text_muted(),
+                                    )),
+                                ))
                             };
                             if navigation_supported
                                 && menu_button(ui, "Go to Definition", "F12").clicked()
@@ -2218,7 +2214,11 @@ mod tests {
 
         // First open without selection so egui caches the narrower context-menu Area width.
         right_click(&mut harness);
-        assert!(harness.query_by_label_contains("Go to Definition").is_some());
+        assert!(
+            harness
+                .query_by_label_contains("Go to Definition")
+                .is_some()
+        );
         assert!(
             harness
                 .query_by_label_contains("Add Selection to Chat")
@@ -2252,9 +2252,7 @@ mod tests {
             "Find References",
             "Add Selection to Chat",
         ] {
-            let rect = harness
-                .get_by_label_contains(label)
-                .rect();
+            let rect = harness.get_by_label_contains(label).rect();
             assert!(
                 rect.height() <= 30.0,
                 "context menu option {label:?} wrapped onto multiple lines (height = {:.1}px, width = {:.1}px)",
