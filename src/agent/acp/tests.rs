@@ -210,6 +210,7 @@ fn approval_settings_cover_acp_tools_like_oxi_tools() {
 #[test]
 #[ignore]
 fn acp_end_to_end_applies_model() {
+    super::backend::allow_real_agents();
     let mgr = AcpManager::spawn();
     let (ev_tx, ev_rx) = channel::<AgentEvent>();
     let (_appr_tx, appr_rx) = channel::<ApprovalDecision>();
@@ -866,6 +867,7 @@ fn plan_file_edits_are_part_of_planning() {
 #[test]
 #[ignore]
 fn acp_live_features() {
+    super::backend::allow_real_agents();
     let Ok(command_line) = std::env::var("OXI_ACP_E2E_CMD") else {
         return;
     };
