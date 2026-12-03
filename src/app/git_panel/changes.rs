@@ -1,6 +1,8 @@
 //! Header (branch status, pull/push/fetch), tab strip, the "Changes" tab (commit
 //! composer, staged/unstaged lists), and the full-area diff viewer.
 
+use std::collections::BTreeMap;
+
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Layout, RichText, ScrollArea, Sense, Ui,
@@ -11,6 +13,69 @@ use crate::theme::*;
 
 use super::super::OxiApp;
 use super::GitTab;
+use super::refs::single_line_galley;
+
+const CHANGE_INDENT: f32 = 12.0;
+const MAX_CHANGE_INDENT: f32 = 60.0;
+
+#[derive(Default)]
+struct ChangeTree<'a> {
+    dirs: Vec<ChangeDir<'a>>,
+    files: Vec<&'a GitEntry>,
+}
+
+struct ChangeDir<'a> {
+    label: String,
+    path: String,
+    tree: ChangeTree<'a>,
+}
+
+fn build_change_tree(entries: &[GitEntry]) -> ChangeTree<'_> {
+    #[derive(Default)]
+    struct Node<'a> {
+        dirs: BTreeMap<&'a str, Node<'a>>,
+        files: Vec<&'a GitEntry>,
+    }
+
+    fn compact<'a>(node: Node<'a>, prefix: &str) -> ChangeTree<'a> {
+        let dirs = node
+            .dirs
+            .into_iter()
+            .map(|(name, mut child)| {
+                let mut label = name.to_owned();
+                while child.files.is_empty() && child.dirs.len() == 1 {
+                    let (name, grandchild) = child.dirs.pop_first().expect("single child");
+                    label.push('/');
+                    label.push_str(name);
+                    child = grandchild;
+                }
+                let path = if prefix.is_empty() {
+                    label.clone()
+                } else {
+                    format!("{prefix}/{label}")
+                };
+                let tree = compact(child, &path);
+                ChangeDir { label, path, tree }
+            })
+            .collect();
+        ChangeTree {
+            dirs,
+            files: node.files,
+        }
+    }
+
+    let mut root = Node::default();
+    for entry in entries {
+        let mut node = &mut root;
+        if let Some((directory, _)) = entry.path.rsplit_once('/') {
+            for name in directory.split('/') {
+                node = node.dirs.entry(name).or_default();
+            }
+        }
+        node.files.push(entry);
+    }
+    compact(root, "")
+}
 
 impl OxiApp {
     pub(super) fn render_git_header(&mut self, ui: &mut Ui) {
@@ -180,37 +245,60 @@ impl OxiApp {
         let gen_active = self.commit_gen_active();
         let staged_empty = self.conv.git.staged.is_empty();
         let unstaged_empty = self.conv.git.unstaged.is_empty();
+        let has_changes = !staged_empty || !unstaged_empty;
         let stage_all_on_commit = staged_empty && !unstaged_empty;
         let msg_empty = self.conv.git_ui.commit_message.trim().is_empty();
-        let can_commit = (!staged_empty || !unstaged_empty) && !msg_empty;
+        let can_commit = has_changes && !msg_empty;
+        let generate_and_commit_mode = has_changes && msg_empty;
         let cmd_enter = commit_edit.has_focus()
             && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
         let mut do_commit = cmd_enter && can_commit;
+        let mut do_generate_and_commit = false;
+        let key = self.active_session_key();
+        let chat_busy = self.active_waiting_response()
+            || self.compaction_active_for(key)
+            || self.setup_holding_agent(key.workspace_idx).is_some();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-            let commit_label = if stage_all_on_commit {
-                "Stage all & Commit"
+            let (commit_icon, commit_label, commit_enabled) = if generate_and_commit_mode {
+                if gen_active && self.conv.git_ui.commit_after_gen {
+                    ("", "Generating & committing…", false)
+                } else {
+                    (ICON_MAGIC, "Generate & Commit", !gen_active)
+                }
+            } else if stage_all_on_commit {
+                (ICON_CHECK, "Stage all & Commit", can_commit)
             } else {
-                "Commit"
+                (ICON_CHECK, "Commit", can_commit)
             };
             let commit_resp = ui
                 .add_enabled(
-                    can_commit,
-                    crate::ui::chrome::primary_button_icon_widget(ICON_CHECK, commit_label),
+                    commit_enabled,
+                    crate::ui::chrome::primary_button_icon_widget(commit_icon, commit_label),
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(if stage_all_on_commit {
+                .on_hover_text(if generate_and_commit_mode {
+                    if stage_all_on_commit {
+                        "Stage all unstaged files, generate a commit message, and commit"
+                    } else {
+                        "Generate a commit message from the staged diff and commit"
+                    }
+                } else if stage_all_on_commit {
                     "Stage all unstaged files and commit (Cmd/Ctrl+Enter)"
                 } else {
                     "Commit staged changes (Cmd/Ctrl+Enter)"
                 })
-                .on_disabled_hover_text(if staged_empty && unstaged_empty {
+                .on_disabled_hover_text(if !has_changes {
                     "No changes to commit"
                 } else {
-                    "Write or generate a commit message"
+                    "Generating commit message…"
                 });
             if commit_resp.clicked() {
-                do_commit = true;
+                if generate_and_commit_mode {
+                    do_generate_and_commit = true;
+                } else {
+                    do_commit = true;
+                }
             }
             let (gen_icon, gen_label) = if gen_active {
                 ("", "Generating…")
@@ -222,36 +310,50 @@ impl OxiApp {
                 gen_icon,
                 gen_label,
                 false,
-                !gen_active,
+                !gen_active && has_changes,
             )
             .on_hover_text(
-                "Generate a commit message from the staged diff with the configured model",
+                "Generate a commit message from the diff into the box without committing",
             )
+            .on_disabled_hover_text(if !has_changes {
+                "No changes to summarize"
+            } else {
+                "Generating commit message…"
+            })
             .clicked()
             {
                 // Ask the worker for the diff; the response handler starts the LLM run.
+                self.conv.git_ui.commit_after_gen = false;
                 self.conv.git_ui.commit_gen_error = None;
                 self.conv.git_ui.commit_gen_pending = true;
                 self.request(GitOp::CollectCommitDiff);
             }
-        });
-        if do_commit {
-            if stage_all_on_commit {
-                let paths: Vec<String> = self
-                    .conv
-                    .git
-                    .unstaged
-                    .iter()
-                    .map(|e| e.path.clone())
-                    .collect();
-                if !paths.is_empty() {
-                    self.request(GitOp::Stage(paths));
-                }
+            if crate::ui::chrome::ghost_button_icon_enabled(
+                ui,
+                ICON_SEARCH,
+                "Review",
+                false,
+                !(staged_empty && unstaged_empty || chat_busy),
+            )
+            .on_hover_text("Ask agent to review uncommitted changes")
+            .on_disabled_hover_text(if staged_empty && unstaged_empty {
+                "No changes to review"
+            } else {
+                "Wait for the active chat to be ready"
+            })
+            .clicked()
+            {
+                self.review_working_tree(ui.ctx());
             }
-            let msg = self.conv.git_ui.commit_message.trim().to_owned();
-            self.request(GitOp::Commit(msg));
-            self.conv.git_ui.commit_message.clear();
-            crate::ui::chrome::show_toast(ui.ctx(), "Committed changes");
+        });
+        if do_generate_and_commit {
+            self.conv.git_ui.commit_after_gen = true;
+            self.conv.git_ui.commit_gen_error = None;
+            self.conv.git_ui.commit_gen_pending = true;
+            self.request(GitOp::CollectCommitDiff);
+        }
+        if do_commit {
+            self.commit_changes_with_message(ui.ctx());
         }
 
         if let Some(err) = self.conv.git_ui.commit_gen_error.clone() {
@@ -309,10 +411,95 @@ impl OxiApp {
     fn render_section(&mut self, ui: &mut Ui, title: &str, entries: &[GitEntry], staged: bool) {
         self.render_section_header(ui, title, entries, staged);
         ui.add_space(2.0);
-        let total = entries.len();
-        for (i, entry) in entries.iter().enumerate() {
-            ui.push_id((title, i), |ui| {
-                self.render_change_row(ui, entry, staged, i, total);
+        ui.push_id(title, |ui| {
+            if self.conv.git_ui.changes_tree_view {
+                self.render_change_tree(ui, &build_change_tree(entries), staged, 0.0);
+            } else {
+                for entry in entries {
+                    ui.push_id(&entry.path, |ui| {
+                        self.render_change_row(ui, entry, staged, 0.0);
+                    });
+                }
+            }
+        });
+    }
+
+    fn render_change_tree(
+        &mut self,
+        ui: &mut Ui,
+        tree: &ChangeTree<'_>,
+        staged: bool,
+        indent: f32,
+    ) {
+        for dir in &tree.dirs {
+            let key = format!("{staged}/{}", dir.path);
+            let collapsed = self.conv.git_ui.collapsed_change_dirs.contains(&key);
+            let (rect, response) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), SIDEBAR_ROW_H),
+                Sense::click(),
+            );
+            if ui.is_rect_visible(rect) {
+                let painter = ui.painter_at(rect);
+                if response.hovered() {
+                    painter.rect_filled(rect, RADIUS_ROW, c_row_hover());
+                }
+                let (chevron, folder) = if collapsed {
+                    (ICON_CHEVRON_RIGHT, ICON_FOLDER)
+                } else {
+                    (ICON_ANGLE_DOWN, ICON_FOLDER_OPEN)
+                };
+                let x = rect.left() + 6.0 + indent;
+                let y = rect.center().y;
+                painter.text(
+                    egui::pos2(x + 7.0, y),
+                    egui::Align2::CENTER_CENTER,
+                    chevron,
+                    FontId::new(FS_TINY, icon_font()),
+                    c_text_faint(),
+                );
+                let icon = painter.text(
+                    egui::pos2(x + 16.0, y),
+                    egui::Align2::LEFT_CENTER,
+                    folder,
+                    FontId::new(FS_SMALL, icon_font()),
+                    c_text_muted(),
+                );
+                let left = icon.right() + 5.0;
+                let label = single_line_galley(
+                    ui,
+                    &dir.label,
+                    FontId::proportional(FS_SMALL),
+                    c_text(),
+                    rect.right() - 6.0 - left,
+                );
+                painter.galley(egui::pos2(left, y - label.size().y / 2.0), label, c_text());
+            }
+            let clicked = response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(&dir.path)
+                .clicked();
+            let collapsed = if clicked {
+                if collapsed {
+                    self.conv.git_ui.collapsed_change_dirs.remove(&key);
+                } else {
+                    self.conv.git_ui.collapsed_change_dirs.insert(key);
+                }
+                !collapsed
+            } else {
+                collapsed
+            };
+            if !collapsed {
+                self.render_change_tree(
+                    ui,
+                    &dir.tree,
+                    staged,
+                    (indent + CHANGE_INDENT).min(MAX_CHANGE_INDENT),
+                );
+            }
+        }
+        for entry in &tree.files {
+            ui.push_id(&entry.path, |ui| {
+                self.render_change_row(ui, entry, staged, indent);
             });
         }
     }
@@ -357,6 +544,19 @@ impl OxiApp {
                     self.request(GitOp::Stage(paths));
                 }
             }
+            if staged || self.conv.git.staged.is_empty() {
+                let (icon, tooltip) = if self.conv.git_ui.changes_tree_view {
+                    (ICON_MENU, "Switch to flat list")
+                } else {
+                    (ICON_FOLDER, "Switch to tree view")
+                };
+                if crate::ui::chrome::icon_button_inline(ui, icon, FS_TINY, c_text_faint())
+                    .on_hover_text(tooltip)
+                    .clicked()
+                {
+                    self.conv.git_ui.changes_tree_view = !self.conv.git_ui.changes_tree_view;
+                }
+            }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add(
                     egui::Label::new(strong_rich(title.to_uppercase(), FS_TINY, c_text_faint()))
@@ -366,14 +566,7 @@ impl OxiApp {
         });
     }
 
-    fn render_change_row(
-        &mut self,
-        ui: &mut Ui,
-        entry: &GitEntry,
-        staged: bool,
-        _i: usize,
-        _total: usize,
-    ) {
+    fn render_change_row(&mut self, ui: &mut Ui, entry: &GitEntry, staged: bool, indent: f32) {
         let full_w = ui.available_width();
         let mut open_file = false;
         let (rect, response) =
@@ -419,6 +612,9 @@ impl OxiApp {
             rect.shrink2(egui::vec2(6.0, 0.0)),
             Layout::left_to_right(Align::Center),
             |ui| {
+                if indent > 0.0 {
+                    ui.add_space(indent);
+                }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     // Action button: stage (when unstaged) / unstage (when staged)
                     if staged {
@@ -476,7 +672,7 @@ impl OxiApp {
                         0.0,
                         TextFormat::simple(FontId::proportional(FS_SMALL), c_text()),
                     );
-                    if let Some(d) = dir {
+                    if let Some(d) = dir.filter(|_| indent == 0.0) {
                         job.append(
                             d,
                             8.0,
@@ -600,6 +796,43 @@ mod layout_tests {
     use super::*;
 
     #[test]
+    fn change_tree_compacts_directory_chains_and_keeps_each_file() {
+        let entries = [
+            "README.md",
+            "src/app/sidebar/list.rs",
+            "src/app/sidebar/row.rs",
+            "src/app/main.rs",
+            "tests/ui/cases/render.rs",
+        ]
+        .map(|path| GitEntry {
+            path: path.into(),
+            status: 'M',
+        });
+        let tree = build_change_tree(&entries);
+        assert_eq!(tree.files[0].path, "README.md");
+        let [src, tests] = tree.dirs.as_slice() else {
+            panic!("expected src and tests folders");
+        };
+        assert_eq!(src.label, "src/app");
+        assert_eq!(src.tree.files[0].path, "src/app/main.rs");
+        let sidebar = &src.tree.dirs[0];
+        assert_eq!(sidebar.label, "sidebar");
+        assert_eq!(sidebar.path, "src/app/sidebar");
+        assert_eq!(
+            sidebar
+                .tree
+                .files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            ["src/app/sidebar/list.rs", "src/app/sidebar/row.rs"],
+        );
+        assert_eq!(tests.label, "tests/ui/cases");
+        assert_eq!(tests.tree.files[0].path, "tests/ui/cases/render.rs");
+        assert!(build_change_tree(&[]).dirs.is_empty());
+    }
+
+    #[test]
     fn git_rows_keep_bulk_actions_inside_narrow_panels() {
         for width in [224.0, 284.0, 624.0] {
             for scale in [1.0, 1.25, 1.5, 2.0] {
@@ -635,7 +868,7 @@ mod layout_tests {
                                 Sense::hover(),
                             );
                             fixed_row_ui(ui, rect, Layout::right_to_left(Align::Center), |ui| {
-                                for icon in [ICON_TRASH, ICON_PLUS] {
+                                for icon in [ICON_TRASH, ICON_PLUS, ICON_FOLDER] {
                                     let response = crate::ui::chrome::icon_button_inline(
                                         ui,
                                         icon,

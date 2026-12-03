@@ -1,16 +1,18 @@
-//! Settings → Providers → Orchestrator: the lead agent the user talks to, and the team it may
-//! hand work to (see `crate::orchestrator`).
+//! Settings → Providers → Orchestrator: the lead agent the user talks to, the team it may
+//! hand work to, and clear `[ Auto | Ask ]` permissions for orchestrator tools.
 
 use super::super::OxiApp;
-use super::agent_panel::render_oxi_tool_confirm_group;
-use crate::settings::{LlmProviderKind, MAX_WORKERS_LIMIT, OxiToolGroup, WorkerSlot};
+use super::super::state::SettingsTab;
+use super::permissions_panel::render_oxi_tool_confirm_group;
+use super::provider_cli::{ProviderDot, paint_provider_badge, provider_display_name};
+use crate::settings::{LlmProviderKind, MAX_WORKERS_LIMIT, OXI_TOOLS, OxiToolGroup, WorkerSlot};
 use crate::theme::*;
 use crate::ui::chrome::{
-    card_frame, field_hint, hairline, setting_row, setting_select, settings_card_header,
-    settings_section, settings_text_field_width,
+    card_divider_color, card_frame, field_hint, ghost_button, setting_row, setting_select,
+    settings_card_header, settings_section, settings_text_field_width,
 };
 use crate::ui::select_menu::{SelectMenu, SelectOption};
-use eframe::egui::{self, Align, Layout, RichText, Ui};
+use eframe::egui::{self, Align, Layout, RichText, Stroke, Ui};
 
 impl OxiApp {
     pub(super) fn render_orchestrator_settings(&mut self, ui: &mut Ui) {
@@ -25,13 +27,33 @@ impl OxiApp {
     }
 
     fn render_orchestrator_confirmations_card(&mut self, ui: &mut Ui) {
+        let mut open_all_permissions = false;
+        let orch_tools: Vec<_> = OXI_TOOLS
+            .iter()
+            .filter(|t| t.group == OxiToolGroup::Orchestrator)
+            .collect();
+        let ask_count = orch_tools
+            .iter()
+            .filter(|t| self.conv.settings.oxi_tool_asks(t.name))
+            .count();
+        let auto_count = orch_tools.len().saturating_sub(ask_count);
+        let summary = format!("{ask_count} ask \u{00b7} {auto_count} auto");
+
         settings_section(
             ui,
-            "Tool confirmations",
+            "Tool permissions",
             Some(
-                "Controls when oxi asks before the lead runs orchestrator tools. Agents in auto-approve/bypass mode, or agents that do not ask permission for MCP tools, will not prompt. All oxi tools can also be configured in Agent tools.",
+                "Choose whether the lead agent runs each orchestrator tool automatically (Auto) or pauses for your approval (Ask). Agents in auto-approve/bypass mode skip these prompts.",
             ),
             |ui| {
+                setting_row(ui, "Orchestrator tools", Some(&summary), |ui| {
+                    if ghost_button(ui, "All permissions \u{2192}", false)
+                        .on_hover_text("Open Settings → Permissions to configure every tool")
+                        .clicked()
+                    {
+                        open_all_permissions = true;
+                    }
+                });
                 render_oxi_tool_confirm_group(
                     ui,
                     &mut self.conv.settings,
@@ -39,6 +61,11 @@ impl OxiApp {
                 );
             },
         );
+
+        if open_all_permissions {
+            self.conv.settings_page.provider_detail_open = false;
+            self.conv.settings_page.tab = SettingsTab::Permissions;
+        }
     }
 
     fn render_orchestrator_lead_card(&mut self, ui: &mut Ui, agents: &[LlmProviderKind]) {
@@ -52,7 +79,7 @@ impl OxiApp {
             ui,
             "Lead",
             Some(
-                "The agent you talk to. It plans, hands work to the team below (in parallel work trees when several agents edit at once), follows them and merges their changes into the workspace as uncommitted changes.",
+                "The agent you talk to. It plans, delegates work to the team below (in parallel work trees when several agents edit at once), follows progress, and merges changes back as uncommitted edits.",
             ),
             |ui| {
                 if let Some(i) = setting_select(
@@ -60,11 +87,11 @@ impl OxiApp {
                     "orchestrator_lead",
                     "Lead agent",
                     None,
-                    current.label(),
+                    provider_display_name(current),
                     || {
                         leads
                             .iter()
-                            .map(|k| SelectOption::new(k.label(), *k == current))
+                            .map(|k| SelectOption::new(provider_display_name(*k), *k == current))
                             .collect()
                     },
                 ) && leads[i] != current
@@ -82,7 +109,7 @@ impl OxiApp {
                 setting_row(
                     ui,
                     "Lead model",
-                    Some("Empty: the model selected for that agent."),
+                    Some("Empty uses the model selected for that agent."),
                     |ui| {
                         settings_text_field_width(
                             ui,
@@ -95,7 +122,7 @@ impl OxiApp {
                 setting_row(
                     ui,
                     "Workers at once",
-                    Some("Per lead chat. Each one is an agent session of its own."),
+                    Some("Per lead chat. Each worker runs in its own agent session."),
                     |ui| {
                         ui.spacing_mut().slider_width = 120.0;
                         ui.add(egui::Slider::new(
@@ -114,7 +141,7 @@ impl OxiApp {
                 ui,
                 "Team",
                 Some(
-                    "Who the lead may start workers on. A note tells it what each is good at; a model limits it to that model (empty: the agent's selected model, others allowed). The lead sees each subscription's quota left and falls back to other available subscriptions when one runs out.",
+                    "Agents the lead may spawn as workers. Add notes to guide which agent handles what, or pin a model. The lead checks quota and falls back to other enabled members when one runs out.",
                 ),
             );
             let now = crate::router::quota::now_secs();
@@ -139,91 +166,170 @@ impl OxiApp {
                 .collect();
             let orch = &mut self.conv.settings.orchestrator;
             if orch.workers.is_empty() {
-                ui.label(
-                    RichText::new(
-                        "Every configured agent, with its selected model. Customize to pick agents, models and notes.",
-                    )
-                    .size(FS_SMALL)
-                    .color(c_text_muted()),
+                let y = ui.cursor().top();
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    y,
+                    Stroke::new(1.0, card_divider_color()),
                 );
-                ui.add_space(6.0);
-                if crate::ui::chrome::mini_button(ui, "Customize").clicked() {
-                    orch.workers = agents
-                        .iter()
-                        .copied()
-                        .filter(|k| k.is_acp())
-                        .map(|provider| WorkerSlot {
-                            provider,
-                            model: String::new(),
-                            note: String::new(),
-                            enabled: true,
-                        })
-                        .collect();
-                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(
+                            "Using every configured coding agent with its selected model.",
+                        )
+                        .size(FS_SMALL)
+                        .color(c_text_muted()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ghost_button(ui, "Customize team", false).clicked() {
+                            orch.workers = agents
+                                .iter()
+                                .copied()
+                                .filter(|k| k.is_acp())
+                                .map(|provider| WorkerSlot {
+                                    provider,
+                                    model: String::new(),
+                                    note: String::new(),
+                                    enabled: true,
+                                })
+                                .collect();
+                        }
+                    });
+                });
+                ui.add_space(4.0);
                 return;
             }
             let mut remove = None;
             for (i, slot) in orch.workers.iter_mut().enumerate() {
-                if i > 0 {
-                    hairline(ui);
-                }
+                let y = ui.cursor().top();
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    y,
+                    Stroke::new(1.0, card_divider_color()),
+                );
+                ui.add_space(10.0);
                 ui.push_id(("orchestrator_slot", i), |ui| {
                     ui.horizontal(|ui| {
-                        crate::ui::chrome::toggle(
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let (badge_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                        let dot = if slot.enabled {
+                            ProviderDot::Ready
+                        } else {
+                            ProviderDot::Muted
+                        };
+                        paint_provider_badge(
                             ui,
-                            &mut slot.enabled,
-                            strong_rich(slot.provider.label(), FS_SMALL, c_text_strong()),
+                            badge_rect,
+                            slot.provider,
+                            slot.enabled,
+                            dot,
+                            c_bg_elevated(),
                         );
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(strong_rich(
+                                provider_display_name(slot.provider),
+                                FS_SMALL,
+                                if slot.enabled {
+                                    c_text_strong()
+                                } else {
+                                    c_text_muted()
+                                },
+                            ));
+                            if slot.enabled {
+                                if let Some((text, color, hover)) =
+                                    slot_quota_badge(slot.provider, &selected_models[i], now)
+                                {
+                                    ui.label(RichText::new(text).size(FS_TINY).color(color))
+                                        .on_hover_text(hover);
+                                } else {
+                                    ui.label(
+                                        RichText::new("Included in team")
+                                            .size(FS_TINY)
+                                            .color(c_text_muted()),
+                                    );
+                                }
+                            } else {
+                                ui.label(
+                                    RichText::new("Paused \u{00b7} won't be assigned work")
+                                        .size(FS_TINY)
+                                        .color(c_text_faint()),
+                                );
+                            }
+                        });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
                             if crate::ui::chrome::dismiss_button(ui)
                                 .on_hover_text("Remove from the team")
                                 .clicked()
                             {
                                 remove = Some(i);
                             }
-                            if slot.enabled
-                                && let Some((text, color, hover)) =
-                                    slot_quota_badge(slot.provider, &selected_models[i], now)
-                            {
-                                ui.add_space(6.0);
-                                ui.label(RichText::new(text).size(FS_TINY).color(color))
-                                    .on_hover_text(hover);
-                            }
-                        });
-                    });
-                    if !slot.enabled {
-                        return;
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new("Model").size(FS_TINY).color(c_text_muted()));
-                            settings_text_field_width(ui, &mut slot.model, "any (selected)", 170.0);
-                        });
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new("Note for the lead").size(FS_TINY).color(c_text_muted()));
-                            let width = (ui.available_width() - 8.0).clamp(160.0, 420.0);
-                            settings_text_field_width(
-                                ui,
-                                &mut slot.note,
-                                "e.g. backend, tests, reviews",
-                                width,
+                            crate::ui::chrome::toggle(ui, &mut slot.enabled, "").on_hover_text(
+                                if slot.enabled {
+                                    "Pause this agent (keep its note without assigning work)"
+                                } else {
+                                    "Include this agent in the orchestrator team"
+                                },
                             );
                         });
                     });
+                    if slot.enabled {
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_space(36.0);
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("Model override")
+                                        .size(FS_TINY)
+                                        .color(c_text_muted()),
+                                );
+                                settings_text_field_width(
+                                    ui,
+                                    &mut slot.model,
+                                    "default (selected)",
+                                    170.0,
+                                );
+                            });
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("Strengths / note for the lead")
+                                        .size(FS_TINY)
+                                        .color(c_text_muted()),
+                                );
+                                let width = (ui.available_width() - 8.0).clamp(160.0, 380.0);
+                                settings_text_field_width(
+                                    ui,
+                                    &mut slot.note,
+                                    "e.g. backend, tests, reviews",
+                                    width,
+                                );
+                            });
+                        });
+                    }
                 });
+                ui.add_space(10.0);
             }
             if let Some(i) = remove {
                 orch.workers.remove(i);
             }
-            ui.add_space(8.0);
+            let y = ui.cursor().top();
+            ui.painter().hline(
+                ui.max_rect().x_range(),
+                y,
+                Stroke::new(1.0, card_divider_color()),
+            );
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let picked = SelectMenu::new("orchestrator_add_agent", "Add agent…")
+                let picked = SelectMenu::new("orchestrator_add_agent", "Add agent\u{2026}")
                     .framed(180.0)
                     .show(ui, || {
                         agents
                             .iter()
-                            .map(|k| SelectOption::new(k.label(), false))
+                            .map(|k| SelectOption::new(provider_display_name(*k), false))
                             .collect()
                     });
                 if let Some(i) = picked {
@@ -234,8 +340,8 @@ impl OxiApp {
                         enabled: true,
                     });
                 }
-                if crate::ui::chrome::mini_button(ui, "Use every agent")
-                    .on_hover_text("Back to every configured agent with its selected model")
+                if ghost_button(ui, "Use every agent", false)
+                    .on_hover_text("Reset to every configured agent with its selected model")
                     .clicked()
                 {
                     self.conv.settings.orchestrator.workers.clear();
@@ -245,6 +351,7 @@ impl OxiApp {
                 ui,
                 "Add an agent twice to offer it with two models (e.g. a fast one and a strong one).",
             );
+            ui.add_space(2.0);
         });
     }
 }
@@ -295,9 +402,9 @@ fn slot_quota_badge(
             }
         }
         let hover = if hover_parts.is_empty() {
-            "Out of quota — oxi will fall back to another enabled team member".to_string()
+            "Out of quota \u{2014} oxi will fall back to another enabled team member".to_string()
         } else {
-            hover_parts.join(" · ")
+            hover_parts.join(" \u{00b7} ")
         };
         return Some(("Out of quota".to_string(), c_error_fg(), hover));
     }
@@ -340,5 +447,5 @@ fn slot_quota_badge(
     } else {
         c_text_muted()
     };
-    Some((parts.join(" · "), color, hover_parts.join("\n")))
+    Some((parts.join(" \u{00b7} "), color, hover_parts.join("\n")))
 }

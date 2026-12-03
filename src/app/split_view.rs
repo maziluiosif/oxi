@@ -29,6 +29,37 @@ pub(crate) struct SplitView {
     pub mirror: bool,
     /// The partner's scroll and transcript caches; swapped with the active ones on focus.
     transcript: TranscriptState,
+    /// Share of the width (less the gap) the left pane gets; dragged on the divider, reset to
+    /// even by double-clicking it. Belongs to the sides, so focus swaps keep it.
+    pub split_ratio: f32,
+}
+
+const DEFAULT_SPLIT_RATIO: f32 = 0.50;
+
+/// The left pane's width for `ratio` of `total` (the gap taken out first), kept so both panes
+/// are at least `PANE_MIN_W` wide when there is room for that.
+fn split_left_width(total: f32, ratio: f32) -> f32 {
+    let usable = (total - GAP).max(0.0);
+    usable * effective_split_ratio(total, ratio)
+}
+
+/// The ratio drawn in `total`: the stored one clamped so both panes fit. The stored ratio is
+/// left alone, so a window that narrows for a moment gets the user's split back when it widens.
+fn effective_split_ratio(total: f32, stored: f32) -> f32 {
+    let (lo, hi) = split_ratio_bounds(total);
+    let ratio = if stored.is_finite() {
+        stored
+    } else {
+        DEFAULT_SPLIT_RATIO
+    };
+    ratio.clamp(lo, hi)
+}
+
+/// The ratios that keep both panes at least `PANE_MIN_W` wide in `total`.
+fn split_ratio_bounds(total: f32) -> (f32, f32) {
+    let usable = (total - GAP).max(1.0);
+    let lo = (PANE_MIN_W / usable).min(0.5);
+    (lo, 1.0 - lo)
 }
 
 const HEADER_H: f32 = 26.0;
@@ -101,7 +132,13 @@ impl OxiApp {
 
     fn open_split(&mut self, partner: ChatRef, partner_on_right: bool) {
         let mirror = self.conv.split.as_ref().is_some_and(|split| split.mirror);
+        let split_ratio = self
+            .conv
+            .split
+            .as_ref()
+            .map_or(DEFAULT_SPLIT_RATIO, |split| split.split_ratio);
         self.conv.split = Some(SplitView {
+            split_ratio,
             partner,
             partner_on_right,
             mirror,
@@ -275,20 +312,43 @@ impl OxiApp {
         let Some(partner) = self.split_partner_key() else {
             return false;
         };
-        let partner_on_right = self.conv.split.as_ref().is_some_and(|s| s.partner_on_right);
-        let half = (area.width() - GAP) * 0.5;
-        let left = Rect::from_min_size(area.min, egui::vec2(half, area.height()));
+        let Some(split) = self.conv.split.as_mut() else {
+            return false;
+        };
+        let partner_on_right = split.partner_on_right;
+        let left_w = split_left_width(area.width(), split.split_ratio);
+        let left = Rect::from_min_size(area.min, egui::vec2(left_w, area.height()));
         let right = Rect::from_min_max(egui::pos2(left.right() + GAP, area.top()), area.max);
         let (active_rect, partner_rect) = if partner_on_right {
             (left, right)
         } else {
             (right, left)
         };
-        ui.painter().vline(
-            left.right() + GAP * 0.5,
-            area.y_range(),
-            Stroke::new(1.0, c_border_subtle()),
-        );
+
+        // The gap between the panes is the divider: drag to resize, double-click for even.
+        let gap = Rect::from_min_max(egui::pos2(left.right(), area.top()), right.left_bottom());
+        let mut gap_ui = ui.new_child(egui::UiBuilder::new().id_salt("split_gap").max_rect(gap));
+        let (lo, hi) = split_ratio_bounds(area.width());
+        // Hand the splitter the clamped ratio so a drag starts from what is shown, but store it
+        // only when the user moves the divider: a narrow frame must not overwrite their split.
+        let mut effective_ratio = effective_split_ratio(area.width(), split.split_ratio);
+        if crate::ui::chrome::vertical_splitter(
+            &mut gap_ui,
+            egui::Id::new("split_view_divider"),
+            area.left(),
+            area.width(),
+            area.top(),
+            area.height(),
+            GAP,
+            PANE_MIN_W,
+            PANE_MIN_W,
+            lo,
+            hi,
+            DEFAULT_SPLIT_RATIO,
+            &mut effective_ratio,
+        ) {
+            split.split_ratio = effective_ratio;
+        }
 
         // Each side keeps its id, so a chat's scroll position survives a focus swap.
         let side = |on_right: bool| {
@@ -380,7 +440,7 @@ impl OxiApp {
             body_ui.set_clip_rect(body.intersect(ui.clip_rect()));
             let style = (*body_ui.style()).clone();
             let column_w = crate::theme::chat_column_center_width(body.width(), &style);
-            app.render_conversation(&mut body_ui, column_w, body.height(), 12.0);
+            app.render_conversation(&mut body_ui, column_w, body.height(), 12.0, true);
         });
 
         // The transcript is a preview until focused: this catches clicks (and hover) above it.
@@ -512,4 +572,54 @@ fn paint_partner_footer(ui: &Ui, rect: Rect, status: &str, hovered: bool) {
         FontId::proportional(FS_SMALL),
         c_text_muted(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn even_split_by_default() {
+        let total = 1000.0;
+        let left = split_left_width(total, DEFAULT_SPLIT_RATIO);
+        assert!((left - (total - GAP) * 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn ratio_keeps_both_panes_at_least_min_width() {
+        let total = 1000.0;
+        for ratio in [0.0, 0.05, 0.2, 0.8, 0.95, 1.0, -3.0, 7.0, f32::NAN] {
+            let left = split_left_width(total, ratio);
+            let right = total - GAP - left;
+            assert!(left >= PANE_MIN_W - 0.01, "left {left} for {ratio}");
+            assert!(right >= PANE_MIN_W - 0.01, "right {right} for {ratio}");
+        }
+        // Within bounds the ratio is used as is.
+        let left = split_left_width(total, 0.6);
+        assert!((left - (total - GAP) * 0.6).abs() < 0.01);
+    }
+
+    #[test]
+    fn stored_ratio_survives_a_narrow_frame() {
+        let stored = 0.70;
+        let wide = 2000.0;
+        let narrow = PANE_MIN_W * 2.0 + GAP;
+        // Narrow: drawn even, but the stored ratio is not touched without a drag.
+        assert!((effective_split_ratio(narrow, stored) - 0.5).abs() < 1e-4);
+        assert!((split_left_width(narrow, stored) - (narrow - GAP) * 0.5).abs() < 0.01);
+        // Widened again: the user's 70/30 split comes back.
+        assert!((effective_split_ratio(wide, stored) - 0.70).abs() < 1e-6);
+        assert!((split_left_width(wide, stored) - (wide - GAP) * 0.70).abs() < 0.01);
+        assert_eq!(effective_split_ratio(wide, f32::NAN), DEFAULT_SPLIT_RATIO);
+    }
+
+    #[test]
+    fn ratio_bounds_at_the_narrowest_split() {
+        // Exactly room for two minimum panes: the only ratio left is the even one.
+        let total = PANE_MIN_W * 2.0 + GAP;
+        let (lo, hi) = split_ratio_bounds(total);
+        assert!((lo - 0.5).abs() < 1e-4 && (hi - 0.5).abs() < 1e-4);
+        let left = split_left_width(total, 0.9);
+        assert!((left - PANE_MIN_W).abs() < 0.01);
+    }
 }

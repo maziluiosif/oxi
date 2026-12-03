@@ -762,15 +762,119 @@ fn serve_once(shared: &Arc<Shared>) -> Result<(), String> {
 
 fn ssh_error(errors: &Mutex<Vec<String>>, fallback: &str) -> String {
     let errors = errors.lock().unwrap_or_else(|e| e.into_inner());
-    let text = errors
+    describe_ssh_failure(&errors, fallback)
+}
+
+/// The message shown when the link fails, from the last lines ssh and the remote side printed.
+///
+/// The remote `oxi` logs to stderr too, so its `INFO` records ("oxi 1.34.0 starting…") land in
+/// the same pipe; they are dropped, and a remote `WARN`/`ERROR` keeps only its message. Known
+/// ssh failures become one plain sentence instead of ssh's own wording.
+fn describe_ssh_failure(lines: &[String], fallback: &str) -> String {
+    let kept: Vec<String> = lines
         .iter()
-        .filter(|l| !l.trim().is_empty())
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if text.is_empty() {
-        fallback.to_string()
+        .filter_map(|line| strip_log_record(line.trim()))
+        .filter(|line| !line.is_empty())
+        .collect();
+    let text = kept.join(" ");
+    let lower = text.to_ascii_lowercase();
+    let has = |needle: &str| lower.contains(needle);
+    let friendly = if has("could not resolve hostname") || has("name or service not known") {
+        Some("unknown host name; check the host in ~/.ssh/config")
+    } else if has("permission denied") {
+        Some("the SSH key was rejected; check that `ssh -o BatchMode=yes <host> true` works")
+    } else if has("host key verification failed") {
+        Some("the host key isn't trusted yet; connect once with ssh in a terminal to accept it")
+    } else if has("connection refused") {
+        Some("SSH refused the connection; is Remote Login (sshd) on?")
+    } else if has("can't assign requested address") || has("network is unreachable") {
+        Some("no network route to the host; check your connection or VPN")
+    } else if has("timed out") {
+        // Before "broken pipe": ssh prints that too once a timed-out link is torn down.
+        Some("the host didn't answer (timed out); is it awake and on the network?")
+    } else if has("connection reset") || has("broken pipe") {
+        Some("the connection was reset")
     } else {
-        text
+        None
+    };
+    match friendly {
+        Some(message) => message.to_string(),
+        None if text.is_empty() => fallback.to_string(),
+        None => text,
+    }
+}
+
+/// `None` for an `oxi` log record below WARN, the bare message for a WARN/ERROR record, and the
+/// line unchanged when it isn't a log record (ssh's own output).
+fn strip_log_record(line: &str) -> Option<String> {
+    // `2026-11-05 20:07:04.530 INFO  oxi::logging: message`
+    let mut parts = line.splitn(4, ' ');
+    let (Some(date), Some(time), Some(rest)) = (parts.next(), parts.next(), parts.next()) else {
+        return Some(line.to_string());
+    };
+    let is_date = date.len() == 10 && date.as_bytes()[4] == b'-' && date.as_bytes()[7] == b'-';
+    let is_time = time.len() >= 8 && time.as_bytes()[2] == b':';
+    if !(is_date && is_time) {
+        return Some(line.to_string());
+    }
+    let level = rest.trim();
+    let message = parts.next().unwrap_or("").trim_start();
+    match level {
+        "WARN" | "ERROR" => {
+            let message = message
+                .split_once(": ")
+                .filter(|(target, _)| !target.contains(' '))
+                .map_or(message, |(_, msg)| msg);
+            Some(message.to_string())
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod failure_text_tests {
+    use super::describe_ssh_failure;
+
+    fn lines(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn remote_info_records_never_reach_the_message() {
+        let got = describe_ssh_failure(
+            &lines(&[
+                "2026-11-05 20:07:04.530 INFO  oxi::logging: oxi 1.34.0 starting on macos/aarch64",
+                "Read from remote host manus-mac-mini: Operation timed out",
+                "client_loop: send disconnect: Broken pipe",
+            ]),
+            "the connection closed",
+        );
+        assert!(!got.contains("INFO"), "{got}");
+        assert!(!got.contains("1.34.0"), "{got}");
+        assert!(got.contains("timed out"), "{got}");
+    }
+
+    #[test]
+    fn only_log_noise_falls_back() {
+        let got = describe_ssh_failure(
+            &lines(&["2026-11-05 20:07:04.530 INFO  oxi::headless::daemon: headless up"]),
+            "the connection closed",
+        );
+        assert_eq!(got, "the connection closed");
+    }
+
+    #[test]
+    fn remote_errors_keep_their_message() {
+        let got = describe_ssh_failure(
+            &lines(&["2026-11-05 20:07:04.530 ERROR oxi::headless: cannot open the chat store"]),
+            "x",
+        );
+        assert_eq!(got, "cannot open the chat store");
+    }
+
+    #[test]
+    fn unknown_ssh_text_is_kept() {
+        let got = describe_ssh_failure(&lines(&["kex_exchange_identification: banner"]), "x");
+        assert_eq!(got, "kex_exchange_identification: banner");
     }
 }

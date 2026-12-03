@@ -1118,6 +1118,7 @@ pub(super) async fn spawn_conn(
     spec: &LaunchSpec<'_>,
     mcp_servers: Vec<McpServerConfig>,
 ) -> Result<ClaudeConn, String> {
+    super::backend::refuse_real_agent_in_tests(spec.command_line)?;
     if !spec.cwd.is_dir() {
         return Err(format!(
             "Claude Code workspace does not exist or is not a directory: {}",
@@ -1135,6 +1136,10 @@ pub(super) async fn spawn_conn(
             Ok(conn) => return Ok(conn),
             Err(e) => {
                 log::warn!("claude --resume {resume_id} failed, starting fresh session: {e}");
+                super::note_resume_failed(
+                    spec.session_key,
+                    super::resume_notice("Claude Code", &e),
+                );
             }
         }
     }

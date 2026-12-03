@@ -16,8 +16,10 @@ mod local_hf_messages;
 mod local_hf_panel;
 mod local_hf_runtime;
 mod orchestrator_panel;
+mod permissions_panel;
 mod prompts_panel;
 mod provider_catalog;
+pub(crate) mod provider_cli;
 mod provider_models;
 mod provider_oauth;
 mod provider_panel;
@@ -26,6 +28,7 @@ mod providers_panel;
 mod router_panel;
 mod search;
 pub(crate) mod server_panel;
+mod storage_panel;
 mod terminal_panel;
 
 pub(super) use provider_catalog::PROVIDER_GROUPS;

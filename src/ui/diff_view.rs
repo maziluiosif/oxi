@@ -29,7 +29,7 @@ use eframe::egui::{
 use crate::theme::*;
 
 use paint::{commit_height, fits_unwrapped, line_galley, line_job};
-pub(crate) use paint::{segment, toolbar_icon};
+pub(crate) use paint::{path_title_job, segment, toolbar_icon, toolbar_title};
 use parse::parse;
 pub(crate) use parse::word_diff;
 use rows::{build_rows, row_file};
@@ -441,7 +441,7 @@ impl DiffView {
             UiBuilder::new()
                 .id_salt("diff_toolbar")
                 .max_rect(toolbar_rect.shrink2(vec2(10.0, 0.0)))
-                .layout(Layout::left_to_right(Align::Center)),
+                .layout(Layout::right_to_left(Align::Center)),
         );
         toolbar.set_clip_rect(toolbar_rect.intersect(ui.clip_rect()));
         if let Some(a) = self.toolbar(&mut toolbar, source, split_possible, can_open, wrap) {

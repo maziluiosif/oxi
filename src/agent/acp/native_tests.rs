@@ -1291,6 +1291,7 @@ for line in sys.stdin:
 #[test]
 #[ignore]
 fn codex_acp_session_resumes_in_native_app_server() {
+    super::backend::allow_real_agents();
     use crate::settings::ProviderConfig;
 
     let dir = TempDir::new("oxi-codex-acp-upgrade");
@@ -1371,6 +1372,7 @@ fn codex_acp_session_resumes_in_native_app_server() {
 #[test]
 #[ignore]
 fn codex_native_live_plan_mode() {
+    super::backend::allow_real_agents();
     let dir = TempDir::new("oxi-codex-live-plan");
     let session_key = format!("mem:codex-live-plan:{}", rand::random::<u64>());
     let command = crate::settings::ProviderConfig::DEFAULT_CODEX_ACP_COMMAND;
@@ -1434,6 +1436,7 @@ fn codex_native_live_plan_mode() {
 #[test]
 #[ignore]
 fn codex_native_live_smoke() {
+    super::backend::allow_real_agents();
     use crate::settings::ProviderConfig;
 
     let dir = TempDir::new("oxi-codex-live");
@@ -1529,6 +1532,7 @@ fn codex_native_live_smoke() {
 #[test]
 #[ignore]
 fn claude_native_live_smoke() {
+    super::backend::allow_real_agents();
     let dir = TempDir::new("oxi-claude-live");
     let session_key = format!("mem:claude-live:{}", rand::random::<u64>());
     let rt = crate::runtime::runtime().unwrap();
@@ -1590,6 +1594,9 @@ fn claude_native_live_smoke() {
 #[cfg(unix)]
 #[test]
 fn claude_background_command_stays_running_and_its_followup_turn_is_attached() {
+    let _live = crate::agent::acp::LIVE_REGISTRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new("oxi-claude-bg");
     let script = r#"#!/usr/bin/env python3
 import sys, json, threading, time

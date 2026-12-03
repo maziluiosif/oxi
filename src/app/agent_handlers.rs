@@ -34,6 +34,15 @@ impl OxiApp {
                 }
                 match rx.try_recv() {
                     Ok(ev) => {
+                        // The agent's first event comes after it (re)connected: say when it
+                        // could not reopen its earlier session.
+                        if processed == 0
+                            && key == self.active_session_key()
+                            && let Some(notice) =
+                                crate::agent::acp::take_resume_notice(&self.acp_session_key(key))
+                        {
+                            self.notify_composer(notice);
+                        }
                         self.apply_agent_event(ctx, key, ev);
                         processed += 1;
                         repainted = true;

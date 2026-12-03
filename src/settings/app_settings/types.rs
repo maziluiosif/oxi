@@ -187,6 +187,9 @@ impl Default for DictationSettings {
     }
 }
 
+/// The `folded_groups` key of a project's main checkout row.
+pub const CHECKOUT_FOLD: &str = "checkout";
+
 /// One persisted sidebar workspace and its folded state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceEntry {
@@ -196,12 +199,42 @@ pub struct WorkspaceEntry {
     /// Session files pinned to the top of this workspace's chat list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned: Vec<String>,
-    /// Session files archived: listed under a folded "Archived" group at the end.
+    /// Session files archived: listed only in History and search.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub archived: Vec<String>,
-    /// Sidebar date groups ("today", "older", …) folded in this workspace's chat list.
+    /// Sidebar folds: [`CHECKOUT_FOLD`] when the main checkout beside work trees is folded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folded_groups: Vec<String>,
+    /// When the project or work tree was added to oxi, in Unix seconds: the sidebar's "Date
+    /// created" sort, and a floor under its last activity so a new one sorts near the top.
+    /// Entries saved before this existed are filled in from the folder's creation time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_at: Option<i64>,
+}
+
+/// How the sidebar orders unpinned projects, the work trees under every project, and the
+/// chats under every checkout. Both run newest first; pinned projects keep their drag order
+/// and pinned chats lead their list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarSort {
+    /// When it was made: `WorkspaceEntry::added_at` for projects and work trees, the
+    /// timestamp in a chat's file name for chats.
+    DateCreated,
+    /// Most recent chat first (a running chat counts as now).
+    #[default]
+    LastActivity,
+}
+
+impl SidebarSort {
+    pub const ALL: [Self; 2] = [Self::DateCreated, Self::LastActivity];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DateCreated => "Date created",
+            Self::LastActivity => "Last activity",
+        }
+    }
 }
 
 /// What the editor draws for spaces and tabs (Sublime's `draw_white_space`).

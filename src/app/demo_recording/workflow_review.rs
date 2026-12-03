@@ -125,6 +125,7 @@ fn add_worktree(rec: &mut Recorder<'_>) -> (usize, std::path::PathBuf) {
         pinned: Vec::new(),
         archived: Vec::new(),
         folded_groups: Vec::new(),
+        added_at: None,
         worktree: crate::git::worktree::info(&folder),
     });
     (app.conv.workspaces.len() - 1, folder)

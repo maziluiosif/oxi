@@ -1,25 +1,29 @@
-//! Settings building blocks: titled sections holding label-left / control-right rows, so every
-//! settings page is laid out the same way and uses the controls the chat already uses (the
-//! composer's [`SelectMenu`](crate::ui::select_menu::SelectMenu), the same switch, the same
-//! text fields).
+//! Settings building blocks: elevated rounded cards holding label-left / control-right rows,
+//! segmented controls, explicit `[ Auto | Ask ]` permission selectors, and disclosures with
+//! live summary badges.
 
-use eframe::egui::{self, Align, Layout, RichText, Sense, Stroke, Ui, UiBuilder};
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, FontId, Layout, RichText, Sense, Stroke, Ui, UiBuilder,
+};
 
-use super::{card_frame, settings_card_header, settings_reveal_flash, toggle};
+use super::{
+    card_divider_color, card_frame, keyboard_focus_ring, settings_card_header,
+    settings_reveal_flash, toggle,
+};
 use crate::theme::*;
 use crate::ui::select_menu::{SelectMenu, SelectOption};
 
 /// Vertical padding above and below each row's content.
-const ROW_PAD: f32 = 9.0;
+const ROW_PAD: f32 = 10.0;
 /// Gap between a row's text and its control.
 const ROW_GAP: f32 = 20.0;
 /// Space between two sections on a page.
-pub const SECTION_GAP: f32 = 30.0;
+pub const SECTION_GAP: f32 = 20.0;
 /// Width of select and short text controls on the right of a row.
 pub const CONTROL_W: f32 = 220.0;
 
-/// A titled group of rows: one card, the title and an optional one-line description at its
-/// top, rows separated by hairlines.
+/// A titled group of rows: one elevated card, the title and an optional one-line description at
+/// its top, rows separated by hairlines.
 pub fn settings_section<R>(
     ui: &mut Ui,
     title: &str,
@@ -41,16 +45,17 @@ fn row_separator(ui: &mut Ui) {
         ui.painter().hline(
             ui.max_rect().x_range(),
             y,
-            Stroke::new(1.0, c_border_subtle()),
+            Stroke::new(1.0, card_divider_color()),
         );
     }
 }
 
-/// The label + description column of a row, in `rect`.
-fn row_text(
+/// The label + optional monospace code tag + description column of a row, in `rect`.
+fn row_text_tagged(
     ui: &mut Ui,
     rect: egui::Rect,
     label: &str,
+    code_tag: Option<&str>,
     help: Option<&str>,
     id: egui::Id,
 ) -> egui::Rect {
@@ -61,11 +66,22 @@ fn row_text(
             .layout(Layout::top_down(Align::Min)),
     );
     text_ui.spacing_mut().item_spacing.y = 2.0;
-    text_ui.add(
-        egui::Label::new(RichText::new(label).size(FS_SMALL).color(c_text()))
-            .wrap()
-            .selectable(false),
-    );
+    if let Some(tag) = code_tag.filter(|t| !t.is_empty()) {
+        text_ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
+            ui.add(
+                egui::Label::new(RichText::new(label).size(FS_SMALL).color(c_text()))
+                    .selectable(false),
+            );
+            paint_code_tag(ui, tag);
+        });
+    } else {
+        text_ui.add(
+            egui::Label::new(RichText::new(label).size(FS_SMALL).color(c_text()))
+                .wrap()
+                .selectable(false),
+        );
+    }
     if let Some(help) = help.filter(|help| !help.is_empty()) {
         text_ui.add(
             egui::Label::new(RichText::new(help).size(FS_TINY).color(c_text_muted()))
@@ -76,6 +92,26 @@ fn row_text(
     text_ui.min_rect()
 }
 
+/// Subtle rounded monospace tag (e.g. `spawn_workers`) rendered beside a human-readable title.
+pub fn paint_code_tag(ui: &mut Ui, text: &str) {
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        FontId::monospace(FS_TINY - 0.5),
+        c_text_muted(),
+    );
+    let size = egui::vec2(galley.size().x + 10.0, 17.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(4),
+        c_bg_main(),
+        Stroke::new(1.0, card_divider_color()),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter()
+        .galley(rect.center() - galley.size() * 0.5, galley, c_text_muted());
+}
+
 /// One setting: label and optional description on the left, `control` on the right (laid out
 /// right to left, so add the rightmost widget first).
 pub fn setting_row<R>(
@@ -84,8 +120,18 @@ pub fn setting_row<R>(
     help: Option<&str>,
     control: impl FnOnce(&mut Ui) -> R,
 ) -> R {
+    setting_row_tagged(ui, label, None, help, control)
+}
+
+fn setting_row_tagged<R>(
+    ui: &mut Ui,
+    label: &str,
+    code_tag: Option<&str>,
+    help: Option<&str>,
+    control: impl FnOnce(&mut Ui) -> R,
+) -> R {
     row_separator(ui);
-    let id = ui.id().with(("setting_row", label));
+    let id = ui.id().with(("setting_row", label, code_tag));
     let flash = ui.painter().add(egui::Shape::Noop);
     let full = ui.available_rect_before_wrap();
     let top = ui.cursor().top();
@@ -106,15 +152,16 @@ pub fn setting_row<R>(
     } else {
         full.right()
     };
-    // Center the label's first line on a typical control (switch, select, field ~24px).
+    // Center the label's first line on a typical control (switch, select, field ~26px).
     let label_nudge = 4.0;
-    let text_rect = row_text(
+    let text_rect = row_text_tagged(
         ui,
         egui::Rect::from_min_max(
             egui::pos2(full.left(), content_top + label_nudge),
             egui::pos2(text_right.max(full.left() + 60.0), content_top + 4000.0),
         ),
         label,
+        code_tag,
         help,
         id,
     );
@@ -124,6 +171,9 @@ pub fn setting_row<R>(
         egui::pos2(full.right(), bottom),
     );
     settings_reveal_flash(ui, label, text_rect, flash);
+    if let Some(tag) = code_tag {
+        settings_reveal_flash(ui, tag, text_rect, flash);
+    }
     ui.advance_cursor_after_rect(row);
     inner
 }
@@ -141,10 +191,11 @@ pub fn setting_block<R>(
     let flash = ui.painter().add(egui::Shape::Noop);
     let full = ui.available_rect_before_wrap();
     let id = ui.id().with(("setting_block", label));
-    let text_rect = row_text(
+    let text_rect = row_text_tagged(
         ui,
         egui::Rect::from_min_max(full.min, egui::pos2(full.right(), full.top() + 4000.0)),
         label,
+        None,
         help,
         id,
     );
@@ -192,6 +243,175 @@ pub fn setting_select(
     })
 }
 
+/// Compact pill-track segmented control for 2–4 mutually exclusive choices.
+/// Returns `Some(new_index)` when the user selects a different option.
+pub fn segmented_control(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    options: &[&str],
+    selected: usize,
+    accent_index: Option<usize>,
+) -> Option<usize> {
+    if options.is_empty() {
+        return None;
+    }
+    const PAD: f32 = 2.0;
+    const H: f32 = CONTROL_HEIGHT;
+    const MIN_SEG_W: f32 = 52.0;
+
+    let mut widths = Vec::with_capacity(options.len());
+    for &opt in options {
+        let g = ui.painter().layout_no_wrap(
+            opt.to_owned(),
+            FontId::new(FS_TINY, strong_font()),
+            Color32::PLACEHOLDER,
+        );
+        widths.push((g.size().x + 18.0).max(MIN_SEG_W));
+    }
+    let seg_w = widths.into_iter().fold(MIN_SEG_W, f32::max);
+    let total_w = seg_w * options.len() as f32 + PAD * 2.0;
+
+    let (track_rect, _) = ui.allocate_exact_size(egui::vec2(total_w, H), Sense::hover());
+    ui.painter().rect(
+        track_rect,
+        CornerRadius::same(RADIUS_BUTTON),
+        c_bg_main(),
+        Stroke::new(1.0, card_divider_color()),
+        egui::StrokeKind::Inside,
+    );
+
+    let mut picked = None;
+    let base_id = ui.id().with(("segmented", id_salt));
+    for (i, &opt) in options.iter().enumerate() {
+        let seg_rect = egui::Rect::from_min_size(
+            egui::pos2(
+                track_rect.left() + PAD + i as f32 * seg_w,
+                track_rect.top() + PAD,
+            ),
+            egui::vec2(seg_w, H - PAD * 2.0),
+        );
+        let resp = ui.interact(seg_rect, base_id.with(i), Sense::click());
+        let is_selected = i == selected;
+        let is_accented = is_selected && accent_index == Some(i);
+        let hovered = ui.is_enabled() && (resp.hovered() || resp.has_focus());
+
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::RadioButton,
+                ui.is_enabled(),
+                is_selected,
+                opt,
+            )
+        });
+
+        let seg_radius = CornerRadius::same(RADIUS_BUTTON.saturating_sub(2));
+        if is_accented {
+            let accent = c_accent();
+            let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 34);
+            let stroke = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 120);
+            ui.painter().rect(
+                seg_rect,
+                seg_radius,
+                fill,
+                Stroke::new(1.0, stroke),
+                egui::StrokeKind::Inside,
+            );
+        } else if is_selected {
+            ui.painter().rect(
+                seg_rect,
+                seg_radius,
+                c_bg_elevated_2(),
+                Stroke::new(1.0, c_border()),
+                egui::StrokeKind::Inside,
+            );
+        } else if hovered {
+            ui.painter()
+                .rect_filled(seg_rect, seg_radius, c_row_hover());
+        }
+        keyboard_focus_ring(ui, &resp, seg_radius);
+
+        let text_col = if is_accented {
+            c_accent()
+        } else if is_selected {
+            c_text_strong()
+        } else if hovered {
+            c_text()
+        } else {
+            c_text_muted()
+        };
+        let font = if is_selected {
+            FontId::new(FS_TINY, strong_font())
+        } else {
+            FontId::proportional(FS_TINY)
+        };
+        let galley = ui.painter().layout_no_wrap(opt.to_owned(), font, text_col);
+        ui.painter()
+            .galley(seg_rect.center() - galley.size() * 0.5, galley, text_col);
+
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() && !is_selected {
+            picked = Some(i);
+        }
+    }
+    picked
+}
+
+/// A pick-one setting rendered as an inline segmented pill control (best for 2–3 short choices).
+pub fn setting_segmented(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    label: &str,
+    help: Option<&str>,
+    options: &[&str],
+    selected: usize,
+) -> Option<usize> {
+    setting_row(ui, label, help, |ui| {
+        segmented_control(ui, id_salt, options, selected, None)
+    })
+}
+
+/// Explicit `[ Auto | Ask ]` permission selector.
+/// `asks = false` selects `Auto` (run without asking); `asks = true` selects `Ask` (prompt first).
+/// Returns `true` when changed.
+pub fn permission_segmented(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    asks: &mut bool,
+) -> bool {
+    let selected = usize::from(*asks);
+    let resp = ui.horizontal(|ui| {
+        segmented_control(ui, ("perm", id_salt), &["Auto", "Ask"], selected, Some(1))
+    });
+    resp.response.on_hover_text(if *asks {
+        "Ask: pauses and requests your approval before running"
+    } else {
+        "Auto: runs automatically without prompting"
+    });
+    if let Some(new_idx) = resp.inner {
+        *asks = new_idx == 1;
+        true
+    } else {
+        false
+    }
+}
+
+/// A permission setting row with human-readable title, optional monospace tool name tag,
+/// description, and an explicit `[ Auto | Ask ]` segmented selector on the right.
+pub fn setting_permission_row(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    label: &str,
+    code_tag: Option<&str>,
+    help: Option<&str>,
+    asks: &mut bool,
+) -> bool {
+    setting_row_tagged(ui, label, code_tag, help, |ui| {
+        permission_segmented(ui, id_salt, asks)
+    })
+}
+
 /// A whole-number setting typed into a short field. Empty input means `empty`.
 pub fn setting_number(
     ui: &mut Ui,
@@ -234,6 +454,17 @@ pub fn settings_disclosure(
     reveals: &[&str],
     add_contents: impl FnOnce(&mut Ui),
 ) {
+    settings_disclosure_badge(ui, title, None, reveals, add_contents);
+}
+
+/// Like [`settings_disclosure`], with a subtle right-aligned summary badge (e.g. `4 ask · 3 auto`).
+pub fn settings_disclosure_badge(
+    ui: &mut Ui,
+    title: &str,
+    badge: Option<&str>,
+    reveals: &[&str],
+    add_contents: impl FnOnce(&mut Ui),
+) {
     row_separator(ui);
     let id = ui.id().with(("settings_disclosure", title));
     let mut open = ui.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(id));
@@ -247,7 +478,7 @@ pub fn settings_disclosure(
     }
     ui.add_space(4.0);
     let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), Sense::click());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
     let hovered = response.hovered() || response.has_focus();
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -258,9 +489,13 @@ pub fn settings_disclosure(
         );
     }
     super::keyboard_focus_ring(ui, &response, egui::CornerRadius::same(RADIUS_ROW));
-    let color = if hovered { c_text() } else { c_text_muted() };
+    let color = if hovered || open {
+        c_text()
+    } else {
+        c_text_muted()
+    };
     ui.painter().text(
-        egui::pos2(rect.left() + 5.0, rect.center().y),
+        egui::pos2(rect.left() + 6.0, rect.center().y),
         egui::Align2::CENTER_CENTER,
         if open {
             ICON_ANGLE_DOWN
@@ -273,13 +508,43 @@ pub fn settings_disclosure(
     let flash = ui.painter().add(egui::Shape::Noop);
     let galley = ui.painter().layout_no_wrap(
         title.to_owned(),
-        egui::FontId::proportional(FS_SMALL),
+        if open {
+            FontId::new(FS_SMALL, strong_font())
+        } else {
+            FontId::proportional(FS_SMALL)
+        },
         color,
     );
-    let text_pos = egui::pos2(rect.left() + 16.0, rect.center().y - galley.size().y * 0.5);
+    let text_pos = egui::pos2(rect.left() + 18.0, rect.center().y - galley.size().y * 0.5);
     let text_rect = egui::Rect::from_min_size(text_pos, galley.size());
     ui.painter().galley(text_pos, galley, color);
     settings_reveal_flash(ui, title, text_rect, flash);
+
+    if let Some(badge) = badge.filter(|b| !b.is_empty()) {
+        let bg_galley = ui.painter().layout_no_wrap(
+            badge.to_owned(),
+            FontId::proportional(FS_TINY),
+            c_text_muted(),
+        );
+        let pill_size = egui::vec2(bg_galley.size().x + 14.0, 20.0);
+        let pill_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - pill_size.x * 0.5 - 2.0, rect.center().y),
+            pill_size,
+        );
+        ui.painter().rect(
+            pill_rect,
+            CornerRadius::same(255),
+            c_bg_main(),
+            Stroke::new(1.0, card_divider_color()),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().galley(
+            pill_rect.center() - bg_galley.size() * 0.5,
+            bg_galley,
+            c_text_muted(),
+        );
+    }
+
     if response.clicked() {
         open = !open;
     }

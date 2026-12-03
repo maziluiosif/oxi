@@ -210,6 +210,7 @@ fn approval_settings_cover_acp_tools_like_oxi_tools() {
 #[test]
 #[ignore]
 fn acp_end_to_end_applies_model() {
+    super::backend::allow_real_agents();
     let mgr = AcpManager::spawn();
     let (ev_tx, ev_rx) = channel::<AgentEvent>();
     let (_appr_tx, appr_rx) = channel::<ApprovalDecision>();
@@ -866,6 +867,7 @@ fn plan_file_edits_are_part_of_planning() {
 #[test]
 #[ignore]
 fn acp_live_features() {
+    super::backend::allow_real_agents();
     let Ok(command_line) = std::env::var("OXI_ACP_E2E_CMD") else {
         return;
     };
@@ -2041,6 +2043,9 @@ for line in sys.stdin:
 
 #[test]
 fn antigravity_background_command_is_tracked_across_end_turn_until_wakeup_completes_it() {
+    let _live = crate::agent::acp::LIVE_REGISTRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!("oxi-acp-agy-bg-{}", rand::random::<u64>()));
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("agent.py");

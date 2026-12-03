@@ -96,6 +96,10 @@ pub fn create_at(cwd: &Path, base: Option<&str>) -> Result<PathBuf, String> {
                 .and_then(|r| c.strip_prefix(r).ok().map(Path::to_path_buf))
         })
         .unwrap_or_default();
+    // `join("")` would add a trailing separator, and `/a/b/` is not the workspace `/a/b`.
+    if relative.as_os_str().is_empty() {
+        return Ok(folder);
+    }
     Ok(folder.join(relative))
 }
 
@@ -454,6 +458,12 @@ mod tests {
         let (_guard, root) = init();
         let folder = create(&root).unwrap();
         let _cleanup = TempRepo(folder.clone());
+        // The sidebar tells workspaces apart by this string: `/x/` would list `/x` twice.
+        assert!(
+            !folder.to_string_lossy().ends_with(std::path::is_separator),
+            "{}",
+            folder.display()
+        );
         let info = info(&folder).unwrap();
         assert!(info.branch.starts_with("oxi/"), "{}", info.branch);
         assert_eq!(

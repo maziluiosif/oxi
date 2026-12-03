@@ -7,7 +7,7 @@
 //! clicking the item do the same thing, decided by the existing handlers where focus is.
 
 use std::collections::HashMap;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 
 use eframe::egui::{self, Key, Modifiers};
 use muda::accelerator::{Accelerator, Code, Modifiers as AccelModifiers};
@@ -75,6 +75,7 @@ fn code(key: Key) -> Option<Code> {
         Key::Comma => Code::Comma,
         Key::Period => Code::Period,
         Key::Slash => Code::Slash,
+        Key::Backslash => Code::Backslash,
         Key::OpenBracket => Code::BracketLeft,
         Key::CloseBracket => Code::BracketRight,
         Key::Space => Code::Space,
@@ -83,6 +84,10 @@ fn code(key: Key) -> Option<Code> {
         Key::Num0 => Code::Digit0,
         Key::ArrowUp => Code::ArrowUp,
         Key::ArrowDown => Code::ArrowDown,
+        Key::ArrowLeft => Code::ArrowLeft,
+        Key::ArrowRight => Code::ArrowRight,
+        Key::PageUp => Code::PageUp,
+        Key::PageDown => Code::PageDown,
         Key::F2 => Code::F2,
         Key::F3 => Code::F3,
         Key::F5 => Code::F5,
@@ -202,11 +207,14 @@ impl MenuBar {
         }
 
         let (sender, events) = mpsc::channel();
+        let sender = Mutex::new(sender);
         let repaint = ctx.clone();
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            let _ = sender.send(event.id);
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+            if let Ok(sender) = sender.lock() {
+                let _ = sender.send(event.id);
+            }
             repaint.request_repaint();
-        }));
+        })));
         Some(Self {
             _menu: menu,
             actions: b.actions,

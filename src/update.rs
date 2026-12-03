@@ -192,6 +192,97 @@ pub async fn download_and_install(
     }
 
     install_archive(&bytes, &target)?;
+    write_pending(&Pending {
+        from: APP_VERSION.to_string(),
+        to: info.version.clone(),
+        attempts: 0,
+    });
+    Ok(target)
+}
+
+/// An update that replaced the install but hasn't yet run long enough to be trusted. While it
+/// exists, the previous install stays next to the new one (`<install>.old`) so it can be put
+/// back with one click.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct Pending {
+    pub from: String,
+    pub to: String,
+    /// Launches of the new version that never reached [`HEALTHY_AFTER`].
+    pub attempts: u32,
+}
+
+/// A new version that keeps running this long counts as working; its backup goes away then.
+pub const HEALTHY_AFTER: std::time::Duration = std::time::Duration::from_secs(90);
+
+fn pending_path() -> PathBuf {
+    crate::app_dirs::data_dir().join("update-pending.json")
+}
+
+fn read_pending() -> Option<Pending> {
+    serde_json::from_slice(&fs::read(pending_path()).ok()?).ok()
+}
+
+fn write_pending(pending: &Pending) {
+    if let Ok(json) = serde_json::to_vec_pretty(pending) {
+        let _ = crate::fsutil::write_atomic(&pending_path(), &json);
+    }
+}
+
+/// The update this launch is on probation for, with this launch counted, when the backup of the
+/// previous version is still there. Called once at startup.
+pub fn note_launch() -> Option<Pending> {
+    let mut pending = read_pending()?;
+    let backup = running_install().map(|t| old_copy_path(&t));
+    if pending.to != APP_VERSION || !backup.as_ref().is_some_and(|b| b.exists()) {
+        // Not running the new version (the update waits for a restart), or nothing to go
+        // back to.
+        if pending.to != APP_VERSION && pending.from != APP_VERSION {
+            let _ = fs::remove_file(pending_path());
+        }
+        return None;
+    }
+    pending.attempts += 1;
+    write_pending(&pending);
+    Some(pending)
+}
+
+/// The new version has run for [`HEALTHY_AFTER`]: drop the backup and the probation.
+pub fn confirm_healthy() {
+    if read_pending().is_some_and(|p| p.to == APP_VERSION) {
+        if let Some(target) = running_install() {
+            remove_path(&old_copy_path(&target));
+        }
+        let _ = fs::remove_file(pending_path());
+    }
+}
+
+/// The version a revert would go back to, while its backup exists.
+pub fn revertible() -> Option<Pending> {
+    let pending = read_pending().filter(|p| p.to == APP_VERSION)?;
+    let target = running_install()?;
+    old_copy_path(&target).exists().then_some(pending)
+}
+
+/// Put the previous version back in place of this one; it starts on the next launch (see
+/// [`request_relaunch`]). Returns the install path.
+pub fn revert_update() -> Result<PathBuf, String> {
+    let target = running_install().ok_or("this build is not a release install")?;
+    let old = old_copy_path(&target);
+    if !old.exists() {
+        return Err("the previous version is no longer there".into());
+    }
+    let mut broken = target.file_name().unwrap_or_default().to_os_string();
+    broken.push(".broken");
+    let broken = target.with_file_name(broken);
+    remove_path(&broken);
+    fs::rename(&target, &broken).map_err(|e| format!("cannot move {}: {e}", target.display()))?;
+    if let Err(e) = fs::rename(&old, &target) {
+        let _ = fs::rename(&broken, &target);
+        return Err(format!("cannot restore {}: {e}", old.display()));
+    }
+    // Windows can't delete the running exe; it goes at the next start like `.old` used to.
+    remove_path(&broken);
+    let _ = fs::remove_file(pending_path());
     Ok(target)
 }
 
@@ -258,8 +349,8 @@ fn swap_in(new: &Path, target: &Path) -> Result<(), String> {
         let _ = fs::rename(&old, target);
         return Err(format!("cannot replace {}: {e}", target.display()));
     }
-    // Windows keeps the running exe locked; `cleanup_previous_install` removes it next launch.
-    remove_path(&old);
+    // The previous install stays as `<install>.old` until the new one has proven itself (see
+    // [`confirm_healthy`]), so a broken release can be reverted without a download.
     Ok(())
 }
 
@@ -277,11 +368,16 @@ fn remove_path(path: &Path) {
     }
 }
 
-/// Remove the copy an update moved aside (Windows cannot delete a running exe). Called at startup.
+/// Tidy what an earlier update or revert left: a `.broken` copy (Windows cannot delete a running
+/// exe), and an `.old` backup no update is on probation for. Called at startup.
 pub fn cleanup_previous_install() {
-    if cfg!(windows)
-        && let Some(target) = running_install()
-    {
+    let Some(target) = running_install() else {
+        return;
+    };
+    let mut broken = target.file_name().unwrap_or_default().to_os_string();
+    broken.push(".broken");
+    remove_path(&target.with_file_name(broken));
+    if read_pending().is_none() {
         remove_path(&old_copy_path(&target));
     }
 }
@@ -406,7 +502,7 @@ mod tests {
     }
 
     #[test]
-    fn swap_replaces_target_and_leaves_no_old_copy() {
+    fn swap_replaces_target_and_keeps_rollback_backup() {
         let dir = std::env::temp_dir().join(format!("oxi-swap-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("staging")).unwrap();
@@ -415,7 +511,9 @@ mod tests {
         fs::write(dir.join("staging/oxi"), "new").unwrap();
         swap_in(&dir.join("staging/oxi"), &target).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "new");
-        assert!(!old_copy_path(&target).exists());
+        // The previous install stays as `<target>.old` for one-click rollback until the new
+        // version runs long enough to be confirmed healthy.
+        assert_eq!(fs::read_to_string(old_copy_path(&target)).unwrap(), "old");
         // A missing new copy leaves the install untouched.
         assert!(swap_in(&dir.join("staging/oxi"), &target).is_err());
         assert_eq!(fs::read_to_string(&target).unwrap(), "new");

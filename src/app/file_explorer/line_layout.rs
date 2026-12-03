@@ -14,13 +14,41 @@ use eframe::egui::{self, Galley, text::LayoutJob};
 
 /// The paragraph galleys of the last text laid out, and what they were laid out for.
 pub(crate) struct LineLayout {
-    text: String,
     paragraphs: Vec<Range<usize>>,
     galleys: Vec<Arc<Galley>>,
-    /// The assembled galley for `text`. `TextEdit` lays the document out twice per frame (before
-    /// and after applying input), and the first call nearly always repeats the previous text.
+    /// The assembled galley for the last text (`merged.job.text` owns the text, avoiding a
+    /// second multi-megabyte copy alongside the galley). `TextEdit` lays the document out twice
+    /// per frame (before and after applying input), and the first call nearly always repeats the
+    /// previous text.
     merged: Arc<Galley>,
     key: LayoutKey,
+}
+
+impl LineLayout {
+    /// Return the cached merged galley without allocating a `LayoutJob` when `text` and layout
+    /// parameters match the previous layout.
+    pub(crate) fn cached_if_unchanged(
+        &self,
+        text: &str,
+        wrap_width: f32,
+        pixels_per_point: f32,
+        hanging: bool,
+        folds: u64,
+    ) -> Option<Arc<Galley>> {
+        let wrap_width = if wrap_width.is_finite() {
+            wrap_width.round()
+        } else {
+            wrap_width
+        };
+        let key = LayoutKey {
+            hanging: hanging && wrap_width.is_finite(),
+            folds,
+            wrap_width_bits: wrap_width.to_bits(),
+            pixels_per_point_bits: pixels_per_point.to_bits(),
+            fonts_generation: crate::theme::fonts_generation(),
+        };
+        (self.key == key && self.merged.job.text == text).then(|| Arc::clone(&self.merged))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -115,80 +143,155 @@ pub(crate) fn layout(
     let previous = cache.take().filter(|previous| previous.key == key);
     if let Some(unchanged) = previous
         .as_ref()
-        .filter(|previous| previous.text == job.text)
+        .filter(|previous| previous.merged.job.text == job.text)
     {
         let merged = Arc::clone(&unchanged.merged);
         *cache = previous;
         return merged;
     }
 
-    let paragraphs = paragraph_ranges(
-        &job.text,
-        previous
-            .as_ref()
-            .map_or(0, |previous| previous.paragraphs.len() + 1),
-    );
-    // Bytes shared with the previous text at the start and at the end. A paragraph whose text
-    // and closing (or opening) newline lie inside them is unchanged, with no need to compare it.
-    let (new_len, old_len) = (
-        job.text.len(),
-        previous.as_ref().map_or(0, |previous| previous.text.len()),
-    );
-    let (prefix, suffix) = previous.as_ref().map_or((0, 0), |previous| {
-        let prefix =
-            crate::text_diff::common_prefix_len(previous.text.as_bytes(), job.text.as_bytes());
+    let new_len = job.text.len();
+    let (paragraphs, galleys) = if let Some(mut previous) = previous {
+        let old_text = previous.merged.job.text.as_str();
+        let old_len = old_text.len();
+        let prefix = crate::text_diff::common_prefix_len(old_text.as_bytes(), job.text.as_bytes());
         let suffix = crate::text_diff::common_suffix_len(
-            previous.text.as_bytes(),
+            old_text.as_bytes(),
             job.text.as_bytes(),
             old_len.min(new_len) - prefix,
         );
-        (prefix, suffix)
-    });
-    let mut galleys = Vec::with_capacity(paragraphs.len());
-    for (index, range) in paragraphs.iter().enumerate() {
-        if let Some(previous) = &previous {
-            // Its newline is shared and is not the old text's last byte (which egui folds into
-            // the last paragraph), so the old paragraph at the same index is identical.
-            if range.end < prefix && range.end + 1 < old_len {
-                galleys.push(Arc::clone(&previous.galleys[index]));
-                continue;
-            }
-            // The newline before it is shared, so is everything after: same paragraph, counted
-            // from the end.
-            if range.start > new_len - suffix {
-                let old = previous.paragraphs.len() + index - paragraphs.len();
-                galleys.push(Arc::clone(&previous.galleys[old]));
-                continue;
-            }
-        }
-        let text = &job.text[range.clone()];
-        let reused = previous.as_ref().and_then(|previous| {
-            // Paragraphs before an edit keep their index; those after it keep their distance
-            // from the end. Either way the text must match exactly.
-            let same = |old: usize| {
-                (previous.text.get(previous.paragraphs[old].clone()) == Some(text))
-                    .then(|| Arc::clone(&previous.galleys[old]))
-            };
-            let from_start = (index < previous.paragraphs.len()).then_some(index);
-            let from_end = (previous.paragraphs.len() + index).checked_sub(paragraphs.len());
-            // The first paragraph also carries the job's leading space and first-row height.
-            from_start.and_then(same).or_else(|| {
-                from_end
-                    .filter(|old| (*old == 0) == (index == 0))
-                    .and_then(same)
-            })
-        });
-        galleys.push(reused.unwrap_or_else(|| {
-            let paragraph = paragraph_job(&job, text, index == 0);
-            if hanging {
-                hanging_paragraph(paragraph, &mut lay_out)
+        // Binary-search the leading and trailing paragraphs that are guaranteed untouched by
+        // the edit, so a keystroke in a 40k-line file only scans and updates the 1–2 edited
+        // paragraphs instead of rescanning the whole document and cloning 40k `Arc<Galley>`s.
+        let keep_head = previous
+            .paragraphs
+            .partition_point(|r| r.end < prefix && r.end + 1 < old_len && r.end + 1 < new_len);
+        let old_suffix_byte = old_len - suffix;
+        // Trailing paragraphs start strictly after `old_suffix_byte` (so their opening newline
+        // is shared) and never include paragraph 0 (which carries first-row spacing) unless
+        // kept in `keep_head`.
+        let tail_start_old = previous
+            .paragraphs
+            .partition_point(|r| r.start <= old_suffix_byte)
+            .max(keep_head)
+            .max(usize::from(keep_head == 0));
+        // Only splice incrementally when the suffix boundary is clean; edge cases (e.g.
+        // empty/single-paragraph docs or edits touching the final newline) use the general path.
+        if tail_start_old <= previous.paragraphs.len() {
+            let new_mid_start = if keep_head == 0 {
+                0
             } else {
-                lay_out(paragraph)
+                previous.paragraphs[keep_head - 1].end + 1
+            };
+            let delta = new_len as isize - old_len as isize;
+            let new_mid_end = if tail_start_old < previous.paragraphs.len() {
+                (previous.paragraphs[tail_start_old].start as isize + delta) as usize
+            } else {
+                new_len
+            };
+            if new_mid_start <= new_mid_end && new_mid_end <= new_len {
+                let mut mid_paragraphs = Vec::new();
+                if tail_start_old < previous.paragraphs.len() {
+                    // `new_mid_end` points right after the newline before `tail_start_old`.
+                    let slice_end = new_mid_end.saturating_sub(1);
+                    if new_mid_start <= slice_end {
+                        let mut pos = new_mid_start;
+                        for nl in memchr::memchr_iter(
+                            b'\n',
+                            &job.text.as_bytes()[new_mid_start..slice_end],
+                        ) {
+                            let abs = new_mid_start + nl;
+                            mid_paragraphs.push(pos..abs);
+                            pos = abs + 1;
+                        }
+                        mid_paragraphs.push(pos..slice_end);
+                    }
+                } else {
+                    // Middle reaches EOF: match `paragraph_ranges` trailing-newline rule.
+                    let slice = &job.text.as_bytes()[new_mid_start..new_len];
+                    let mut pos = new_mid_start;
+                    for nl in memchr::memchr_iter(b'\n', slice) {
+                        let abs = new_mid_start + nl;
+                        mid_paragraphs.push(pos..abs);
+                        pos = abs + 1;
+                    }
+                    if pos < new_len {
+                        mid_paragraphs.push(pos..new_len);
+                    } else if let Some(last) = mid_paragraphs.last_mut() {
+                        last.end += 1;
+                    } else if keep_head > 0 && new_mid_start == new_len {
+                        // Everything after `keep_head - 1`'s newline was deleted, leaving a
+                        // trailing `\n` that egui folds into the previous paragraph.
+                        let prev_start = previous.paragraphs[keep_head - 1].start;
+                        mid_paragraphs.push(prev_start..new_len);
+                    }
+                }
+                let replace_head = if tail_start_old == previous.paragraphs.len()
+                    && keep_head > 0
+                    && mid_paragraphs
+                        .first()
+                        .is_some_and(|r| r.start < new_mid_start)
+                {
+                    keep_head - 1
+                } else {
+                    keep_head
+                };
+                let mut mid_galleys = Vec::with_capacity(mid_paragraphs.len());
+                for (offset, range) in mid_paragraphs.iter().enumerate() {
+                    let index = replace_head + offset;
+                    let text = &job.text[range.clone()];
+                    let paragraph = paragraph_job(&job, text, index == 0);
+                    mid_galleys.push(if hanging {
+                        hanging_paragraph(paragraph, &mut lay_out)
+                    } else {
+                        lay_out(paragraph)
+                    });
+                }
+                if delta != 0 {
+                    for range in &mut previous.paragraphs[tail_start_old..] {
+                        range.start = (range.start as isize + delta) as usize;
+                        range.end = (range.end as isize + delta) as usize;
+                    }
+                }
+                previous
+                    .paragraphs
+                    .splice(replace_head..tail_start_old, mid_paragraphs);
+                previous
+                    .galleys
+                    .splice(replace_head..tail_start_old, mid_galleys);
+                (previous.paragraphs, previous.galleys)
+            } else {
+                let paragraphs = paragraph_ranges(&job.text, previous.paragraphs.len() + 1);
+                let galleys = rebuild_galleys(
+                    &job,
+                    &paragraphs,
+                    Some(&previous),
+                    prefix,
+                    suffix,
+                    hanging,
+                    &mut lay_out,
+                );
+                (paragraphs, galleys)
             }
-        }));
-    }
+        } else {
+            let paragraphs = paragraph_ranges(&job.text, previous.paragraphs.len() + 1);
+            let galleys = rebuild_galleys(
+                &job,
+                &paragraphs,
+                Some(&previous),
+                prefix,
+                suffix,
+                hanging,
+                &mut lay_out,
+            );
+            (paragraphs, galleys)
+        }
+    } else {
+        let paragraphs = paragraph_ranges(&job.text, 0);
+        let galleys = rebuild_galleys(&job, &paragraphs, None, 0, 0, hanging, &mut lay_out);
+        (paragraphs, galleys)
+    };
 
-    let text = job.text.clone();
     let shown: Vec<Arc<Galley>>;
     let visible: &[Arc<Galley>] = if hidden.is_empty() {
         &galleys
@@ -206,7 +309,7 @@ pub(crate) fn layout(
             .collect();
         &shown
     };
-    let merged = if galleys.len() == 1 && paragraphs[0] == (0..text.len()) {
+    let merged = if galleys.len() == 1 && paragraphs[0] == (0..new_len) {
         // A single paragraph: exactly what egui returns for it.
         Arc::clone(&galleys[0])
     } else if galleys.is_empty() {
@@ -215,13 +318,63 @@ pub(crate) fn layout(
         Arc::new(Galley::concat(Arc::new(job), visible, pixels_per_point))
     };
     *cache = Some(LineLayout {
-        text,
         paragraphs,
         galleys,
         merged: Arc::clone(&merged),
         key,
     });
     merged
+}
+
+fn rebuild_galleys(
+    job: &LayoutJob,
+    paragraphs: &[Range<usize>],
+    previous: Option<&LineLayout>,
+    prefix: usize,
+    suffix: usize,
+    hanging: bool,
+    lay_out: &mut impl FnMut(LayoutJob) -> Arc<Galley>,
+) -> Vec<Arc<Galley>> {
+    let new_len = job.text.len();
+    let old_len = previous.map_or(0, |p| p.merged.job.text.len());
+    let mut galleys = Vec::with_capacity(paragraphs.len());
+    for (index, range) in paragraphs.iter().enumerate() {
+        if let Some(previous) = previous {
+            if range.end < prefix && range.end + 1 < old_len {
+                galleys.push(Arc::clone(&previous.galleys[index]));
+                continue;
+            }
+            if range.start > new_len - suffix {
+                let old = previous.paragraphs.len() + index - paragraphs.len();
+                galleys.push(Arc::clone(&previous.galleys[old]));
+                continue;
+            }
+        }
+        let text = &job.text[range.clone()];
+        let reused = previous.and_then(|previous| {
+            let old_text = previous.merged.job.text.as_str();
+            let same = |old: usize| {
+                (old_text.get(previous.paragraphs[old].clone()) == Some(text))
+                    .then(|| Arc::clone(&previous.galleys[old]))
+            };
+            let from_start = (index < previous.paragraphs.len()).then_some(index);
+            let from_end = (previous.paragraphs.len() + index).checked_sub(paragraphs.len());
+            from_start.and_then(same).or_else(|| {
+                from_end
+                    .filter(|old| (*old == 0) == (index == 0))
+                    .and_then(same)
+            })
+        });
+        galleys.push(reused.unwrap_or_else(|| {
+            let paragraph = paragraph_job(job, text, index == 0);
+            if hanging {
+                hanging_paragraph(paragraph, lay_out)
+            } else {
+                lay_out(paragraph)
+            }
+        }));
+    }
+    galleys
 }
 
 /// Lay out one paragraph (no `\n` inside, except a trailing one) so that its soft-wrapped rows

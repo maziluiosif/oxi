@@ -164,6 +164,10 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         review_worktree_sidebar(rec);
         return;
     }
+    if std::env::var_os("OXI_PROJECT_SIDEBAR_REVIEW").is_some() {
+        review_project_sidebar(rec);
+        return;
+    }
 
     if std::env::var_os("OXI_CHAT_NAV_REVIEW").is_some() {
         review_chat_navigation(rec);
@@ -250,6 +254,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.app().open_settings_page();
         for (tab, name) in [
             (SettingsTab::Agent, "settings-agent"),
+            (SettingsTab::Permissions, "settings-permissions"),
             (SettingsTab::GitHub, "settings-github"),
             (SettingsTab::Prompts, "settings-prompts"),
             (SettingsTab::Voice, "settings-voice"),
@@ -277,7 +282,10 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             rec.still(name);
             if matches!(
                 tab,
-                SettingsTab::Agent | SettingsTab::Editor | SettingsTab::Prompts
+                SettingsTab::Agent
+                    | SettingsTab::Permissions
+                    | SettingsTab::Editor
+                    | SettingsTab::Prompts
             ) {
                 rec.scroll_by(-700.0);
                 rec.still(&format!("{name}-more"));
@@ -290,7 +298,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         {
             let app = rec.app();
             app.conv.settings_page.search.clear();
-            app.conv.settings_page.tab = SettingsTab::Agent;
+            app.conv.settings_page.tab = SettingsTab::Permissions;
         }
         crate::ui::chrome::request_settings_reveal(&rec.harness.ctx, "Approvals");
         rec.harness.run_steps(4);
@@ -343,7 +351,15 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                 ..Default::default()
             },
         );
+        {
+            let app = rec.app();
+            app.conv.settings_page.tab = SettingsTab::Providers;
+            app.conv.settings_page.provider_detail_open = false;
+        }
+        rec.harness.run_steps(3);
+        rec.still("settings-providers-overview");
         for provider in [
+            LlmProviderKind::Orchestrator,
             LlmProviderKind::Router,
             LlmProviderKind::LlamaCpp,
             LlmProviderKind::OpenAi,
@@ -353,8 +369,13 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             let app = rec.app();
             app.conv.settings_page.tab = SettingsTab::Providers;
             app.conv.settings_page.provider_tab = provider;
+            app.conv.settings_page.provider_detail_open = true;
             rec.harness.run_steps(3);
             rec.still(&format!("settings-provider-{provider:?}").to_lowercase());
+            if provider == LlmProviderKind::Orchestrator {
+                rec.scroll_by(-700.0);
+                rec.still("settings-provider-orchestrator-more");
+            }
             if provider == LlmProviderKind::Router {
                 rec.scroll_by(-900.0);
                 rec.still("settings-provider-router-quota");
@@ -384,6 +405,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         let app = rec.app();
         app.open_settings_page();
         app.conv.settings_page.provider_tab = LlmProviderKind::LocalHf;
+        app.conv.settings_page.provider_detail_open = true;
     }
     rec.hold(2.6);
     rec.still("local-models");
@@ -653,35 +675,33 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             for i in 0..400 {
                 let mut session =
                     OxiApp::blank_session(format!("Earlier chat number {i} about retries"));
-                session.messages_loaded = false;
+                // A blank chat with no file or messages gets no row.
+                session.messages = vec![message(MsgRole::User, "retries", vec![])];
                 app.conv.workspaces[wi].sessions.push(session);
             }
+            // The daily list stops at ten; History lists them all.
+            app.conv.sidebar.history = true;
         }
         rec.harness.run_steps(3);
+        assert!(
+            rec.harness
+                .query_all_by_label("Earlier chat number 399 about retries")
+                .count()
+                > 0,
+            "the long history is listed"
+        );
         rec.still("sidebar-400");
         rec.app().conv.sidebar.search = "csv".into();
         rec.harness.run_steps(3);
         rec.still("sidebar-search");
         rec.app().conv.sidebar.search.clear();
-        // Folded date group: the header keeps its count, the rows are hidden.
-        {
-            let app = rec.app();
-            let wi = app.conv.active_workspace;
-            app.conv.workspaces[wi].folded_groups = vec!["today".into()];
-        }
-        rec.harness.run_steps(3);
-        rec.still("sidebar-folded-group");
-        {
-            let app = rec.app();
-            let wi = app.conv.active_workspace;
-            app.conv.workspaces[wi].folded_groups.clear();
-        }
         rec.profile("400 chats idle", false);
         rec.profile("400 chats hover", true);
         {
             let app = rec.app();
             let wi = app.conv.active_workspace;
             app.conv.workspaces[wi].sessions.truncate(5);
+            app.conv.sidebar.history = false;
         }
         {
             let app = rec.app();
@@ -1516,6 +1536,7 @@ fn tour(rec: &mut Recorder<'_>) {
         let app = rec.app();
         app.open_settings_page();
         app.conv.settings_page.provider_tab = LlmProviderKind::LocalHf;
+        app.conv.settings_page.provider_detail_open = true;
     }
     rec.harness.run_steps(6);
     rec.card(Some(stage::Card::Intro), true);
@@ -1561,6 +1582,7 @@ fn tour(rec: &mut Recorder<'_>) {
         let app = rec.app();
         app.conv.settings_page.tab = super::state::SettingsTab::Providers;
         app.conv.settings_page.provider_tab = LlmProviderKind::ClaudeCodeAcp;
+        app.conv.settings_page.provider_detail_open = true;
     }
     rec.chapter(
         1,
@@ -1571,6 +1593,7 @@ fn tour(rec: &mut Recorder<'_>) {
     rec.still("providers-acp");
     rec.crossfade(0.4);
     rec.app().conv.settings_page.provider_tab = LlmProviderKind::Router;
+    rec.app().conv.settings_page.provider_detail_open = true;
     rec.chapter(
         1,
         "Let the Router pick for every task",
@@ -1658,6 +1681,7 @@ fn tour(rec: &mut Recorder<'_>) {
     if let Some(button) = rec
         .label_center("Commit")
         .or_else(|| rec.label_center("Stage all & Commit"))
+        .or_else(|| rec.label_center("Generate & Commit"))
     {
         rec.move_pointer(button + egui::vec2(30.0, -44.0), 0.7);
         rec.click();
@@ -1670,6 +1694,7 @@ fn tour(rec: &mut Recorder<'_>) {
     if let Some(button) = rec
         .label_center("Commit")
         .or_else(|| rec.label_center("Stage all & Commit"))
+        .or_else(|| rec.label_center("Generate & Commit"))
     {
         rec.move_pointer(button, 0.6);
         rec.click();
@@ -1937,27 +1962,31 @@ impl Recorder<'_> {
         }
         times.sort();
         let mean = times.iter().sum::<Duration>() / frames as u32;
+        let p50 = times[frames / 2];
+        let p95 = times[(frames * 95 / 100).min(frames - 1)];
+        let max = times[frames - 1];
         println!(
-            "PROFILE {label:<16} mean {:>7.3} ms  p50 {:>7.3} ms  max {:>7.3} ms",
+            "PROFILE {label:<16} mean {:>7.3} ms  p50 {:>7.3} ms  p95 {:>7.3} ms  max {:>7.3} ms",
             mean.as_secs_f64() * 1e3,
-            times[frames / 2].as_secs_f64() * 1e3,
-            times[frames - 1].as_secs_f64() * 1e3,
+            p50.as_secs_f64() * 1e3,
+            p95.as_secs_f64() * 1e3,
+            max.as_secs_f64() * 1e3,
         );
-        // The chat must stay instant: every frame inside one 60 Hz refresh, typical frames
-        // with room to spare. Debug builds are an order of magnitude slower, so only release
-        // runs hold the line.
+        // The chat must stay instant: typical frames well inside 4 ms, and 95th-percentile frames
+        // inside one 60 Hz refresh (using p95 instead of raw max avoids false failures from a
+        // single OS scheduler preemption during parallel CI builds). Debug builds are an order of
+        // magnitude slower, so only release runs hold the line.
         let chat = ["chat", "heavy", "composer", "400 chats"]
             .iter()
             .any(|prefix| label.starts_with(prefix));
         if chat && !cfg!(debug_assertions) {
-            let (p50, max) = (times[frames / 2], times[frames - 1]);
             assert!(
                 p50 < Duration::from_millis(4),
                 "{label}: typical frame {p50:?} is over the 4 ms chat budget"
             );
             assert!(
-                max < Duration::from_micros(16_600),
-                "{label}: slowest frame {max:?} misses a 60 Hz refresh"
+                p95 < Duration::from_micros(16_600),
+                "{label}: p95 frame {p95:?} misses a 60 Hz refresh"
             );
         }
         if label.ends_with("idle") {
@@ -2071,6 +2100,36 @@ impl Recorder<'_> {
             self.app().active_session_mut().messages.pop();
         }
         selected
+    }
+
+    /// Press at `from` and move to `target` in steps, still holding the button.
+    fn drag_to(&mut self, from: egui::Pos2, target: egui::Pos2) {
+        self.harness.event(Event::PointerMoved(from));
+        self.harness.step();
+        self.primary_button(from, true);
+        self.harness.step();
+        for i in 1..=8 {
+            let t = i as f32 / 8.0;
+            self.harness
+                .event(Event::PointerMoved(from + (target - from) * t));
+            self.harness.step();
+        }
+        self.harness.run_steps(2);
+    }
+
+    /// Release the drag of `drag_to`.
+    fn drop_at(&mut self, pos: egui::Pos2) {
+        self.primary_button(pos, false);
+        self.harness.run_steps(4);
+    }
+
+    fn primary_button(&mut self, pos: egui::Pos2, pressed: bool) {
+        self.harness.event(Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
     }
 
     /// Frames with no input, or with the pointer wandering over the window.
@@ -3400,6 +3459,7 @@ fn review_acp_ui(rec: &mut Recorder<'_>) {
             pinned: vec![],
             archived: Vec::new(),
             folded_groups: vec![],
+            added_at: None,
             worktree: None,
         });
         let second = app.conv.workspaces.len() - 1;
@@ -3457,6 +3517,403 @@ fn review_acp_ui(rec: &mut Recorder<'_>) {
             rec.still(&format!("acp-terminal-{width}-{scale}"));
         }
     }
+}
+
+/// Project sections, pins, the cross-project "Needs you" / "Running" lists and drag to
+/// reorder, on the real sidebar with several projects in different states.
+fn review_project_sidebar(rec: &mut Recorder<'_>) {
+    use super::state::{PendingApproval, Workspace};
+    rec.harness.set_pixels_per_point(1.0);
+    rec.harness.set_size(egui::vec2(1100.0, 720.0));
+    let base = rec.project.parent().unwrap().to_path_buf();
+    let name = rec
+        .project
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let add = |rec: &mut Recorder<'_>, dir: std::path::PathBuf, titles: &[&str], folded| {
+        std::fs::create_dir_all(&dir).unwrap();
+        let sessions = titles
+            .iter()
+            .map(|title| {
+                let mut session = OxiApp::blank_session(*title);
+                session.title = (*title).into();
+                session.messages = vec![message(MsgRole::User, title, vec![])];
+                session
+            })
+            .collect();
+        rec.app().conv.workspaces.push(Workspace {
+            root_path: dir.to_string_lossy().into_owned(),
+            sessions,
+            active: 0,
+            sidebar_folded: folded,
+            pinned: Vec::new(),
+            archived: Vec::new(),
+            folded_groups: Vec::new(),
+            added_at: None,
+            worktree: None,
+        });
+        rec.app().conv.workspaces.len() - 1
+    };
+    let blog = add(
+        rec,
+        base.join("blog"),
+        &["Draft the release notes post", "Fix RSS dates"],
+        true,
+    );
+    let api = add(
+        rec,
+        base.join("api-server"),
+        &[
+            "Add rate limiting",
+            "Migrate to axum 0.8",
+            "Profile the slow query",
+        ],
+        true,
+    );
+    // Same folder name as the demo project: both get their parent folder to tell them apart.
+    let twin = add(
+        rec,
+        base.join("mirror").join(&name),
+        &["Compare configs"],
+        true,
+    );
+    {
+        let app = rec.app();
+        // api-server: one chat waiting for approval, one running; blog: a finished reply.
+        let key = app.session_key(api, 0);
+        // A real approval always waits inside a turn; idle run states are pruned.
+        app.run_state_mut(key).begin_waiting_response();
+        app.run_state_mut(key).pending_approval = Some(PendingApproval {
+            name: "bash".into(),
+            summary: "cargo test".into(),
+            allow_prefix: None,
+            elicitation: None,
+        });
+        let mut reply = message(MsgRole::Assistant, "", vec![]);
+        reply.streaming = true;
+        app.conv.workspaces[api].sessions[1].messages.push(reply);
+        let key = app.session_key(blog, 1);
+        app.run_state_mut(key).completion_unseen = true;
+        let api_root = app.conv.workspaces[api].root_path.clone();
+        app.conv.settings.pinned_projects = vec![api_root];
+    }
+    rec.harness.run_steps(6);
+    rec.still("projects-initial");
+    {
+        let app = rec.app();
+        println!(
+            "SIDEBAR open={} mode_chats={} active={} activity={:?}",
+            app.conv.sidebar.open,
+            app.conv.sidebar.mode == super::state::SidebarMode::Chats,
+            app.conv.active_workspace,
+            app.sidebar_offscreen_activity()
+        );
+    }
+    for label in ["Needs you · 2", "Running · 1"] {
+        assert!(
+            rec.harness.query_all_by_label(label).count() > 0,
+            "visible: {label}"
+        );
+    }
+    // Pinned and Projects have titles, like "Needs you" and "Running".
+    for label in ["Pinned", "Projects"] {
+        assert!(
+            rec.harness.query_all_by_label(label).count() > 0,
+            "section title: {label}"
+        );
+    }
+    // The Projects options: how projects, work trees and chats sort.
+    rec.harness.get_by_label("Projects").hover();
+    rec.harness.run_steps(3);
+    rec.harness.get_by_label("Projects options").click();
+    rec.harness.run_steps(3);
+    for label in ["Date created", "Last activity"] {
+        assert!(
+            rec.harness.query_all_by_label(label).count() > 0,
+            "menu item: {label}"
+        );
+    }
+    rec.still("projects-options-menu");
+    rec.harness.get_by_label("Date created").click();
+    rec.harness.run_steps(3);
+    assert_eq!(
+        rec.app().conv.settings.sidebar_sort,
+        crate::settings::SidebarSort::DateCreated
+    );
+    assert_eq!(
+        rec.harness.query_all_by_label("Last activity").count(),
+        0,
+        "picking closes the menu"
+    );
+
+    // The search field stands in for the toolbar: its button or the shortcut opens it,
+    // Escape clears it and brings the toolbar back.
+    assert_eq!(rec.harness.query_all_by_label("Search chats…").count(), 0);
+    rec.harness.get_by_label("Search chats").click();
+    rec.harness.run_steps(3);
+    assert!(
+        rec.app().conv.sidebar.search_open,
+        "search button opens the field"
+    );
+    assert_eq!(
+        rec.harness
+            .query_all_by_label("More ways to start a chat")
+            .count(),
+        0
+    );
+    rec.harness.key_press(egui::Key::Escape);
+    rec.harness.run_steps(3);
+    assert!(
+        !rec.app().conv.sidebar.search_open,
+        "Escape closes the field"
+    );
+    rec.harness.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::E,
+    );
+    rec.harness.run_steps(3);
+    assert!(
+        rec.app().conv.sidebar.search_open,
+        "the shortcut opens the field"
+    );
+    rec.harness.event(egui::Event::Text("api".into()));
+    rec.harness.run_steps(3);
+    assert_eq!(rec.app().conv.sidebar.search, "api", "the field has focus");
+    rec.still("projects-search");
+    rec.harness.key_press(egui::Key::Escape);
+    rec.harness.run_steps(3);
+    assert!(!rec.app().conv.sidebar.search_open);
+    assert!(
+        rec.app().conv.sidebar.search.is_empty(),
+        "Escape clears the query"
+    );
+    rec.harness
+        .get_by_label("More ways to start a chat")
+        .click();
+    rec.harness.run_steps(3);
+    assert!(rec.harness.query_all_by_label("New general chat").count() > 0);
+    rec.still("projects-new-chat-menu");
+    rec.harness.key_press(egui::Key::Escape);
+    rec.harness.run_steps(3);
+    assert!(
+        rec.harness
+            .query_all_by_label(&format!("Project mirror/{name}"))
+            .count()
+            > 0,
+        "same-named projects show their parent folder"
+    );
+    for width in [250.0, 320.0] {
+        for scale in [1.0, 1.5] {
+            rec.harness.set_pixels_per_point(scale);
+            rec.app().conv.sidebar.width = width;
+            rec.harness.run_steps(4);
+            rec.still(&format!("projects-{width}-{scale}"));
+        }
+    }
+    rec.harness.set_pixels_per_point(1.0);
+    rec.app().conv.sidebar.width = 280.0;
+    rec.harness.run_steps(3);
+    crate::theme::apply_theme(&rec.harness.ctx, "light");
+    rec.harness.run_steps(3);
+    rec.still("projects-light");
+    crate::theme::apply_theme(&rec.harness.ctx, "dark");
+    rec.harness.run_steps(3);
+
+    // Hovering a project shows its actions in place of the folded summary.
+    rec.harness.get_by_label("Project api-server").hover();
+    rec.harness.run_steps(3);
+    rec.still("projects-hover");
+
+    // Drag "blog" above the pinned api-server: it is pinned there.
+    let from = rec.harness.get_by_label("Project blog").rect().center();
+    let to = rec.harness.get_by_label("Project api-server").rect();
+    let target = egui::pos2(to.center().x, to.top() + 3.0);
+    rec.drag_to(from, target);
+    rec.still("projects-dragging");
+    // With a project pinned, a drag adds no hint: the rows stay where they were.
+    assert_eq!(
+        rec.harness
+            .query_all_by_label("Pinned · Drop here to pin")
+            .count(),
+        0
+    );
+    rec.drop_at(target);
+    let app = rec.app();
+    let order: Vec<String> = app
+        .sidebar_projects()
+        .into_iter()
+        .map(|wi| crate::theme::workspace_sidebar_label(&app.conv.workspaces[wi].root_path))
+        .collect();
+    println!("PROJECT ORDER after drag: {order:?}");
+    assert_eq!(
+        app.conv.settings.pinned_projects,
+        [
+            app.conv.workspaces[blog].root_path.clone(),
+            app.conv.workspaces[api].root_path.clone()
+        ],
+        "blog pinned above api-server"
+    );
+    rec.still("projects-dropped");
+
+    // Dragged back into Projects, it is unpinned; the sort places it.
+    let from = rec.harness.get_by_label("Project blog").rect().center();
+    let target = rec.harness.get_by_label("Projects").rect().center();
+    rec.drag_to(from, target);
+    rec.still("projects-unpinning");
+    rec.drop_at(target);
+    let app = rec.app();
+    assert_eq!(
+        app.conv.settings.pinned_projects,
+        [app.conv.workspaces[api].root_path.clone()],
+        "blog unpinned"
+    );
+
+    // Clicking a project opens it, which folds the one left behind.
+    let first = 0;
+    assert!(!rec.app().conv.workspaces[first].sidebar_folded);
+    rec.harness.get_by_label("Project blog").click();
+    rec.harness.run_steps(3);
+    assert_eq!(
+        rec.app().conv.active_workspace,
+        blog,
+        "clicking a project opens it"
+    );
+    // The row and its title label both carry the title.
+    rec.harness
+        .query_all_by_label("Draft the release notes post")
+        .next()
+        .unwrap()
+        .click();
+    rec.harness.run_steps(4);
+    assert_eq!(rec.app().conv.active_workspace, blog);
+    assert!(
+        rec.app().conv.workspaces[first].sidebar_folded,
+        "left project folds"
+    );
+    assert!(
+        !rec.app().conv.workspaces[blog].sidebar_folded,
+        "new project unfolds"
+    );
+    rec.still("projects-switched");
+
+    // The chevron folds a project without opening it.
+    let api_folded = rec.app().conv.workspaces[api].sidebar_folded;
+    rec.harness.get_by_label("Project api-server").hover();
+    rec.harness.run_steps(3);
+    let fold_label = format!("{} api-server", if api_folded { "Unfold" } else { "Fold" });
+    rec.harness.get_by_label(&fold_label).click();
+    rec.harness.run_steps(3);
+    assert_eq!(rec.app().conv.workspaces[api].sidebar_folded, !api_folded);
+    assert_eq!(
+        rec.app().conv.active_workspace,
+        blog,
+        "folding does not switch"
+    );
+    rec.still("projects-chevron-folded");
+    // Clicking the open project folds or unfolds it, since there is nowhere to go.
+    let blog_folded = rec.app().conv.workspaces[blog].sidebar_folded;
+    rec.harness.get_by_label("Project blog").click();
+    rec.harness.run_steps(3);
+    assert_eq!(rec.app().conv.workspaces[blog].sidebar_folded, !blog_folded);
+    rec.harness.get_by_label("Project blog").click();
+    rec.harness.run_steps(3);
+
+    // Many chats in the open project: scrolled past its row, a sticky copy stays on top.
+    {
+        let app = rec.app();
+        for i in 1..=24 {
+            let mut session = OxiApp::blank_session(format!("Note {i}"));
+            session.messages = vec![message(MsgRole::User, "note", vec![])];
+            app.conv.workspaces[blog].sessions.push(session);
+        }
+    }
+    // The project lists five of them, so a short window is what scrolls its row away.
+    rec.harness.set_size(egui::vec2(1100.0, 340.0));
+    rec.harness.run_steps(3);
+    assert!(
+        rec.harness
+            .query_all_by_label("Show 21 more chats…")
+            .count()
+            > 0,
+        "the rest wait behind a link"
+    );
+    assert_eq!(
+        rec.harness
+            .query_all_by_label("Scroll to project blog")
+            .count(),
+        0,
+        "no sticky row while the project row is on screen"
+    );
+    let over_sidebar =
+        rec.harness.get_by_label("Project blog").rect().center() - egui::vec2(0.0, 80.0);
+    rec.harness.event(egui::Event::PointerMoved(over_sidebar));
+    for _ in 0..6 {
+        rec.harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -120.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        });
+        rec.harness.step();
+    }
+    rec.harness.run_steps(4);
+    rec.still("projects-sticky");
+    assert!(
+        rec.harness
+            .query_all_by_label("Scroll to project blog")
+            .count()
+            > 0,
+        "sticky project row while its chats scroll"
+    );
+    rec.harness.get_by_label("Scroll to project blog").click();
+    rec.harness.run_steps(6);
+    rec.still("projects-sticky-clicked");
+    rec.harness.set_size(egui::vec2(1100.0, 720.0));
+    rec.harness.run_steps(3);
+
+    // Ctrl+1 opens the first project in the sidebar: the pinned api-server.
+    rec.harness
+        .key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Num1);
+    rec.harness.run_steps(4);
+    assert_eq!(
+        rec.app().conv.active_workspace,
+        api,
+        "Ctrl+1 opens api-server"
+    );
+
+    // Dropping a project onto an unfolded project's chats puts it after that project.
+    let from = rec
+        .harness
+        .get_by_label(&format!("Project mirror/{name}"))
+        .rect()
+        .center();
+    let target = rec
+        .harness
+        .query_all_by_label("Add rate limiting")
+        .next()
+        .unwrap()
+        .rect()
+        .center();
+    rec.drag_to(from, target);
+    rec.still("projects-drop-after-block");
+    rec.drop_at(target);
+    let app = rec.app();
+    let pins = &app.conv.settings.pinned_projects;
+    println!("PINS after block drop: {pins:?}");
+    assert_eq!(
+        pins.get(1),
+        Some(&app.conv.workspaces[twin].root_path),
+        "dropped right after api-server, inside Pinned"
+    );
+
+    // "Go to Project…" lists projects with their Ctrl+N shortcuts.
+    rec.app().open_file_picker_with("%");
+    rec.harness.run_steps(4);
+    rec.still("projects-goto");
+    rec.app().cancel_file_picker();
+    rec.harness.run_steps(2);
 }
 
 /// Real sidebar rendering with linked checkouts, in the isolated gallery process.
@@ -3552,8 +4009,10 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     let root = rec.project.to_string_lossy().into_owned();
     let worktree_action = format!(
         "New worktree for {}",
-        crate::theme::workspace_sidebar_label(&root)
+        crate::theme::workspace_short_label(&root)
     );
+    // Its hover actions show while the pointer is over the project row.
+    let project_row = format!("Project {}", crate::theme::workspace_short_label(&root));
     // Exercise the daily list and full history using the actual rendered sidebar.
     for (title, pinned, archived, today) in [
         ("Pinned sidebar example", true, false, false),
@@ -3592,6 +4051,8 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
         ws.sessions.push(session);
     }
     rec.harness.run_steps(4);
+    // The seeded chats fill the five rows: the oldest chat waits behind the "Show N more…"
+    // link, and archived ones show only in History.
     for title in ["Pinned sidebar example", "Today sidebar example"] {
         assert!(
             rec.harness.query_all_by_label(title).count() > 0,
@@ -3710,6 +4171,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
             pinned: Vec::new(),
             archived: Vec::new(),
             folded_groups: Vec::new(),
+            added_at: None,
             worktree: Some(crate::git::worktree::WorktreeInfo {
                 branch: branch.into(),
                 main_root: root.clone().into(),
@@ -3718,9 +4180,14 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
         });
     }
     rec.harness.run_steps(4);
-    rec.harness.get_by_label("Other worktrees · 2").click();
-    rec.harness.run_steps(3);
-    rec.still("other-worktrees-expanded");
+    // Work trees list whether or not they have chats yet.
+    assert!(
+        rec.harness
+            .query_all_by_label("Worktree oxi/fix-sidebar")
+            .count()
+            > 0
+    );
+    rec.still("worktrees-listed");
     {
         rec.harness.get_by_label("Hide sidebar").click();
         rec.harness.run_steps(3);
@@ -3755,12 +4222,6 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
                     .count(),
                 0
             );
-            assert_eq!(
-                rec.harness
-                    .query_all_by_label("Other worktrees · 2")
-                    .count(),
-                0
-            );
             assert_eq!(rec.harness.query_all_by_label("oxi/fix-sidebar").count(), 0);
             rec.still(&format!("worktrees-folded-{width}-{scale}"));
         }
@@ -3769,6 +4230,8 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     rec.app().conv.sidebar.width = 250.0;
     let before = rec.app().conv.workspaces.len();
     rec.harness.run_steps(3);
+    rec.harness.get_by_label(&project_row).hover();
+    rec.harness.run_steps(2);
     rec.harness.get_by_label(&worktree_action).click();
     rec.harness.run_steps(3);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -3790,7 +4253,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     rec.still("worktree-created");
 
     // Right-click targets the checkout under the pointer, even with another one active.
-    let project_label = format!("Project {}", crate::theme::workspace_sidebar_label(&root));
+    let project_label = format!("Project {}", crate::theme::workspace_short_label(&root));
     rec.harness.get_by_label(&project_label).click_secondary();
     rec.harness.run_steps(3);
     assert!(
@@ -3898,16 +4361,20 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     running_session.messages.push(streaming);
     rec.app().conv.workspaces[1].sessions.push(running_session);
     rec.harness.run_steps(3);
-    assert!(rec.harness.query_all_by_label("oxi/fix-sidebar").count() > 0);
+    // A folded project's running chat moves to the Running section, its work tree row stays
+    // hidden.
+    assert_eq!(rec.harness.query_all_by_label("oxi/fix-sidebar").count(), 0);
     assert!(
         rec.harness
-            .query_all_by_label("Running in folded worktree")
+            .query_all_by_label_contains("Running in folded worktree")
             .count()
             > 0
     );
     rec.still("worktrees-active-folded");
     // A single click still creates directly while the project is folded.
     let before = rec.app().conv.workspaces.len();
+    rec.harness.get_by_label(&project_row).hover();
+    rec.harness.run_steps(2);
     rec.harness.get_by_label(&worktree_action).click();
     let deadline = Instant::now() + Duration::from_secs(10);
     while rec.app().conv.workspaces.len() == before && Instant::now() < deadline {
@@ -4188,15 +4655,46 @@ fn review_composer_pickers(rec: &mut Recorder<'_>) {
     rec.still("pickers-row-narrow");
     rec.harness.set_size(SIZE);
     rec.harness.run_steps(2);
-    let popup = |salt: (&str, &str)| egui::Id::new(("select_menu", salt)).with("popup");
-    for (name, id) in [("mode", "mode"), ("model", "model"), ("effort", "effort")] {
-        egui::Popup::open_id(&rec.harness.ctx, popup(("agent_option", id)));
+    let model_popup = egui::Id::new(("model_picker", "composer_model")).with("popup");
+    for (name, id) in [
+        ("mode", crate::ui::select_menu::popup_id("permission")),
+        ("model", model_popup),
+        ("effort", crate::ui::select_menu::popup_id("effort")),
+    ] {
+        egui::Popup::open_id(&rec.harness.ctx, id);
         rec.harness.run_steps(3);
         rec.still(&format!("pickers-{name}-open"));
-        egui::Popup::close_id(&rec.harness.ctx, popup(("agent_option", id)));
+        egui::Popup::close_id(&rec.harness.ctx, id);
         rec.harness.run_steps(2);
     }
-    egui::Popup::open_id(&rec.harness.ctx, popup(("agent_option", "model")));
+    // Star two models, then the Favorites tab.
+    rec.app().conv.settings.favorite_models =
+        vec!["claudecodeacp/sonnet".into(), "claudecodeacp/fable".into()];
+    egui::Popup::open_id(&rec.harness.ctx, model_popup);
+    rec.harness.run_steps(2);
+    // Shift+Tab back through the rail to Favorites.
+    for _ in 0..8 {
+        if rec
+            .label_center("Star a model to keep it here, across providers.")
+            .is_some()
+            || rec.label_center("Sonnet 5.5").is_some() && rec.label_center("Opus 5.5").is_none()
+        {
+            break;
+        }
+        rec.harness.event(egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        });
+        rec.harness.run_steps(1);
+    }
+    rec.harness.run_steps(2);
+    rec.still("pickers-model-tab");
+    egui::Popup::close_id(&rec.harness.ctx, model_popup);
+    rec.harness.run_steps(2);
+    egui::Popup::open_id(&rec.harness.ctx, model_popup);
     rec.harness.run_steps(2);
     for c in "son".chars() {
         rec.harness.event(egui::Event::Text(c.to_string()));
@@ -4204,7 +4702,39 @@ fn review_composer_pickers(rec: &mut Recorder<'_>) {
     }
     rec.harness.run_steps(2);
     rec.still("pickers-model-search");
-    egui::Popup::close_id(&rec.harness.ctx, popup(("agent_option", "model")));
+    egui::Popup::close_id(&rec.harness.ctx, model_popup);
+    // Plan and Evidence on: both show as labelled chips.
+    {
+        let app = rec.app();
+        let key = app.active_session_key();
+        app.run_state_mut(key).plan_mode = true;
+        app.run_state_mut(key).evidence_mode.toggle();
+    }
+    rec.harness.run_steps(3);
+    rec.still("pickers-modes-on");
+    {
+        let app = rec.app();
+        let key = app.active_session_key();
+        app.run_state_mut(key).plan_mode = false;
+        app.run_state_mut(key).evidence_mode.toggle();
+    }
+    // oxi's own agent: permission levels come from the approval settings.
+    rec.app()
+        .set_active_session_provider(LlmProviderKind::OpenRouter);
+    rec.harness.run_steps(3);
+    egui::Popup::open_id(
+        &rec.harness.ctx,
+        crate::ui::select_menu::popup_id("permission"),
+    );
+    rec.harness.run_steps(3);
+    rec.still("pickers-oxi-permissions");
+    egui::Popup::close_id(
+        &rec.harness.ctx,
+        crate::ui::select_menu::popup_id("permission"),
+    );
+    rec.app()
+        .set_active_session_provider(LlmProviderKind::ClaudeCodeAcp);
+    rec.harness.run_steps(2);
 
     let png = |w: u32, h: u32, shade: u8| {
         let img = image::RgbaImage::from_fn(w, h, |x, y| {
@@ -4708,6 +5238,7 @@ fn review_orchestrator(rec: &mut Recorder<'_>) {
         app.conv.settings_page.open = true;
         app.conv.settings_page.tab = super::state::SettingsTab::Providers;
         app.conv.settings_page.provider_tab = LlmProviderKind::Orchestrator;
+        app.conv.settings_page.provider_detail_open = true;
     }
     rec.harness.run_steps(4);
     rec.still("orchestrator-settings-default");

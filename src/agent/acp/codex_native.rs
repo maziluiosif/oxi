@@ -943,8 +943,14 @@ pub(super) async fn spawn_conn(
                 let id = res["thread"]["id"].as_str().unwrap_or(&tid).to_owned();
                 thread_res = Some((id, res, false));
             }
-            Ok(Err(e)) => log::warn!("codex thread/resume {tid} failed, starting fresh: {e}"),
-            Err(_) => log::warn!("codex thread/resume {tid} timed out, starting fresh"),
+            Ok(Err(e)) => {
+                log::warn!("codex thread/resume {tid} failed, starting fresh: {e}");
+                super::note_resume_failed(spec.session_key, super::resume_notice("Codex", &e));
+            }
+            Err(_) => {
+                log::warn!("codex thread/resume {tid} timed out, starting fresh");
+                super::note_resume_failed(spec.session_key, super::resume_notice("Codex", ""));
+            }
         }
     }
     let (thread_id, res, needs_history) = match thread_res {
@@ -1987,6 +1993,7 @@ async fn spawn_codex_process(
     ),
     String,
 > {
+    super::backend::refuse_real_agent_in_tests(command_line)?;
     let words = split_shell_words(command_line);
     let program_word = words.first().map(String::as_str).unwrap_or("codex");
     let bin = resolve_cli_binary(program_word, &[".local/bin", ".codex/bin"], None)

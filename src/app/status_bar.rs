@@ -28,6 +28,19 @@ impl OxiApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
+                    let file_shown = self.conv.editor.active.is_some()
+                        && !self.conv.settings_page.open
+                        && !self.conv.editor.diff_tab_active;
+                    let mac = cfg!(target_os = "macos");
+                    let key_b = if mac { "\u{2318}B" } else { "Ctrl+B" };
+                    let key_e = if mac { "\u{2318}E" } else { "Ctrl+E" };
+                    let key_sf = if mac {
+                        "\u{2318}\u{21e7}F"
+                    } else {
+                        "Ctrl+Shift+F"
+                    };
+                    let key_comma = if mac { "\u{2318}," } else { "Ctrl+," };
+                    let key_term = if mac { "\u{2318}`" } else { "Ctrl+`" };
 
                     // Settings takes over the window, so no sidebar view reads as active.
                     let settings_on = self.conv.settings_page.open;
@@ -36,9 +49,9 @@ impl OxiApp {
                         && self.conv.sidebar.mode == crate::app::state::SidebarMode::Chats;
                     if crate::ui::chrome::icon_button_plain(ui, ICON_MENU, 20.0, sidebar_on)
                         .on_hover_text(if sidebar_on {
-                            "Chats view active — click to hide (Cmd/Ctrl+B)"
+                            format!("Chats view active — click to hide ({key_b})")
                         } else {
-                            "Chats view (Cmd/Ctrl+B)"
+                            format!("Chats view ({key_b})")
                         })
                         .clicked()
                     {
@@ -52,9 +65,9 @@ impl OxiApp {
                         && self.conv.sidebar.mode == crate::app::state::SidebarMode::Explorer;
                     if crate::ui::chrome::icon_button_plain(ui, ICON_EXPLORER, 20.0, explorer_on)
                         .on_hover_text(if explorer_on {
-                            "Files explorer active — click to hide (Cmd/Ctrl+E)"
+                            format!("Files explorer active — click to hide ({key_e})")
                         } else {
-                            "Files explorer (Cmd/Ctrl+E)"
+                            format!("Files explorer ({key_e})")
                         })
                         .clicked()
                     {
@@ -68,9 +81,9 @@ impl OxiApp {
                         && self.conv.sidebar.mode == crate::app::state::SidebarMode::Search;
                     if crate::ui::chrome::icon_button_plain(ui, ICON_SEARCH, 20.0, search_on)
                         .on_hover_text(if search_on {
-                            "Search view active — click to hide (Cmd/Ctrl+Shift+F)"
+                            format!("Search view active — click to hide ({key_sf})")
                         } else {
-                            "Search in files (Cmd/Ctrl+Shift+F)"
+                            format!("Search in files ({key_sf})")
                         })
                         .clicked()
                     {
@@ -84,18 +97,15 @@ impl OxiApp {
                     // sidebar hidden.
                     if crate::ui::chrome::icon_button_plain(ui, ICON_SETTINGS, 20.0, settings_on)
                         .on_hover_text(if settings_on {
-                            "Close settings (Esc)"
+                            "Close settings (Esc)".to_string()
                         } else {
-                            "Settings (Cmd/Ctrl+,)"
+                            format!("Settings ({key_comma})")
                         })
                         .clicked()
                     {
                         self.toggle_settings_page();
                     }
 
-                    let file_shown = self.conv.editor.active.is_some()
-                        && !self.conv.settings_page.open
-                        && !self.conv.editor.diff_tab_active;
                     if file_shown || !settings_on {
                         status_bar_divider(ui);
                     }
@@ -129,7 +139,7 @@ impl OxiApp {
                         }
                         let term_on = self.conv.terminal_panel.open;
                         if crate::ui::chrome::icon_button_plain(ui, ICON_TERMINAL, 20.0, term_on)
-                            .on_hover_text("Toggle terminal panel (Cmd/Ctrl+`)")
+                            .on_hover_text(format!("Toggle terminal panel ({key_term})"))
                             .clicked()
                         {
                             self.request_settings_exit(

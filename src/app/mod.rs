@@ -10,6 +10,7 @@ use crate::settings::AppSettings;
 
 mod activity_window;
 mod agent_handlers;
+mod attachments;
 pub(crate) mod chat_search;
 mod chat_status;
 mod chat_sync;
@@ -51,6 +52,7 @@ mod rewind;
 mod selection_to_chat;
 pub(crate) mod sessions;
 mod settings_ui;
+mod shortcuts_overlay;
 mod sidebar;
 mod split_view;
 mod state;
@@ -79,9 +81,13 @@ pub struct OxiApp {
     pub terminals: Vec<crate::terminal::TerminalSession>,
     /// Index into `terminals` of the tab shown in the panel.
     pub active_terminal: usize,
-    /// Shells left behind by a workspace switch while a command was still running, keyed by
-    /// workspace root; restored when that workspace becomes active again.
+    /// Shells preserved across workspace switches, keyed by workspace root; restored when that
+    /// workspace becomes active again.
     pub parked_terminals: std::collections::HashMap<String, Vec<crate::terminal::TerminalSession>>,
+    /// Recency order (oldest first, newest last) for `parked_terminals` LRU eviction.
+    pub parked_terminal_lru: Vec<String>,
+    /// Transient UI state for the bottom terminal panel (split pane, inline tab rename, find bar).
+    pub(crate) terminal_ui: terminal_panel::TerminalUiState,
     /// Shared async executor for all agent runs.
     pub agent_executor: crate::agent::runner::AgentExecutor,
     /// SSH tunnels for `RemoteSsh` provider configs (e.g. Ollama/LM Studio on a LAN host).
@@ -167,6 +173,7 @@ impl OxiApp {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
         let root_path = cwd.to_string_lossy().to_string();
+        let first_run = !AppSettings::config_path().exists();
         let settings = AppSettings::load();
         crate::agent::activity_log::set_enabled(settings.activity_log_enabled);
         let git_open = settings.git_open;
@@ -183,6 +190,7 @@ impl OxiApp {
             pinned: entry.pinned.clone(),
             archived: entry.archived.clone(),
             folded_groups: entry.folded_groups.clone(),
+            added_at: entry.added_at,
             worktree: (!crate::remote::is_remote(&entry.root_path))
                 .then(|| crate::git::worktree::info(std::path::Path::new(&entry.root_path)))
                 .flatten(),
@@ -203,6 +211,7 @@ impl OxiApp {
                     pinned: Vec::new(),
                     archived: Vec::new(),
                     folded_groups: Vec::new(),
+                    added_at: Some(crate::settings::unix_now()),
                 }),
             );
         }
@@ -260,9 +269,11 @@ impl OxiApp {
                 },
                 settings: settings.clone(),
                 settings_page: state::SettingsPageState {
-                    provider_tab: crate::settings::LlmProviderKind::OpenAi,
+                    provider_tab: settings.active_provider,
                     ..Default::default()
                 },
+                first_run_pick_pending: first_run,
+                shortcuts_open: false,
                 diff_view: state::DiffViewState::default(),
                 transcript: state::TranscriptState::default(),
                 worktree_ops: Vec::new(),
@@ -304,7 +315,18 @@ impl OxiApp {
                 },
                 local_model_rxs: Vec::new(),
                 local_runtime: None,
-                update: state::UpdateCheckState::default(),
+                update: state::UpdateCheckState {
+                    probation: crate::update::note_launch().inspect(|_| {
+                        // Running this long proves the update: its backup can go.
+                        let _ = std::thread::Builder::new()
+                            .name("oxi-update-probation".into())
+                            .spawn(|| {
+                                std::thread::sleep(crate::update::HEALTHY_AFTER);
+                                crate::update::confirm_healthy();
+                            });
+                    }),
+                    ..Default::default()
+                },
                 compaction: None,
                 voice_ui: crate::app::state::VoiceUiState {
                     downloaded: crate::voice_models::load_manifest().models,
@@ -316,6 +338,8 @@ impl OxiApp {
             terminals: Vec::new(),
             active_terminal: 0,
             parked_terminals: Default::default(),
+            parked_terminal_lru: Vec::new(),
+            terminal_ui: Default::default(),
             agent_executor: crate::agent::runner::AgentExecutor::new()
                 .expect("failed to initialize shared agent runtime"),
             tunnels: crate::compute::TunnelManager::spawn(),
@@ -571,6 +595,7 @@ impl OxiApp {
             return;
         }
         self.capture_active_session_config();
+        self.remember_project_checkout();
         self.conv.sidebar.notice = None;
         self.conv
             .editor
@@ -624,6 +649,7 @@ impl OxiApp {
         self.capture_active_session_config();
         self.conv.sidebar.notice = None;
         if workspace_changed {
+            self.remember_project_checkout();
             self.conv
                 .editor
                 .documents
@@ -703,6 +729,7 @@ impl OxiApp {
             pinned: Vec::new(),
             archived: Vec::new(),
             folded_groups: Vec::new(),
+            added_at: None,
             worktree: None,
         }
     }
@@ -930,6 +957,10 @@ mod keep_awake_tests {
 
     #[test]
     fn working_covers_running_turns_but_not_one_waiting_for_approval() {
+        // Other tests' live ACP agents count as working through the shared registry.
+        let _live = crate::agent::acp::LIVE_REGISTRY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
         app.flow.sessions.clear();
@@ -961,6 +992,10 @@ mod keep_awake_tests {
 
     #[test]
     fn background_subagents_count_until_they_stop_or_wait_for_approval() {
+        // Other tests' live ACP agents count as working through the shared registry.
+        let _live = crate::agent::acp::LIVE_REGISTRY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
         app.flow.sessions.clear();

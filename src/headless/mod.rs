@@ -352,6 +352,10 @@ struct Server {
     keep_awake: crate::keep_awake::KeepAwake,
     /// Recent `prompt.send` request ids and the chat each went to, newest last.
     receipts: VecDeque<(String, String)>,
+    /// Keep `settings` as a test set them. Tests share one settings file, and reloading it when
+    /// another test saves would drop a fake agent for the default (real) one.
+    #[cfg(test)]
+    settings_pinned: bool,
 }
 
 /// `prompt.send` request ids remembered in memory.
@@ -384,11 +388,17 @@ impl Server {
             last_disk_check: Instant::now(),
             keep_awake: Default::default(),
             receipts: VecDeque::new(),
+            #[cfg(test)]
+            settings_pinned: false,
         }
     }
 
     /// Pick up settings changed in the app (keys, providers, approvals) since the last turn.
     fn refresh_settings(&mut self) {
+        #[cfg(test)]
+        if self.settings_pinned {
+            return;
+        }
         let mtime = settings_mtime();
         if mtime != self.settings_mtime {
             self.settings = AppSettings::load();
@@ -398,6 +408,11 @@ impl Server {
 
     /// Change the settings file without clobbering edits the app made since it was read.
     fn update_settings(&mut self, change: impl FnOnce(&mut AppSettings) -> bool) {
+        #[cfg(test)]
+        if self.settings_pinned {
+            change(&mut self.settings);
+            return;
+        }
         let mut settings = AppSettings::load();
         if change(&mut settings)
             && let Err(e) = settings.save()
@@ -2462,55 +2477,8 @@ fn message_json(message: &ChatMessage) -> Value {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_retransmitted_prompt_is_recognized_and_a_lost_turn_is_reported() {
-        crate::secrets::use_mock_store();
-        let root = crate::app_dirs::test_root().join("headless-retransmit");
-        std::fs::create_dir_all(&root).unwrap();
-        let root = root.canonicalize().unwrap().to_string_lossy().to_string();
-        let server = || {
-            let (tx, _rx) = mpsc::channel();
-            Server::new(tx, AgentExecutor::new().unwrap(), false)
-        };
-        let mut first = server();
-        let sent = first
-            .send_prompt(&json!({"root": root, "text": "hello", "requestId": "r1"}))
-            .unwrap();
-        let chat = sent["chat"].as_str().unwrap().to_string();
-        assert!(sent.get("duplicate").is_none());
-        // The reply was lost, so the client does not know the chat yet and sends it again.
-        let again = first
-            .send_prompt(&json!({"root": root, "text": "hello", "requestId": "r1"}))
-            .unwrap();
-        assert_eq!(
-            (again["chat"].as_str(), again["duplicate"].as_bool()),
-            (Some(chat.as_str()), Some(true))
-        );
-        // The server process goes away with the turn running.
-        drop(first);
-
-        let mut second = server();
-        let again = second
-            .send_prompt(&json!({"root": root, "chat": chat, "text": "hello", "requestId": "r1"}))
-            .unwrap();
-        assert_eq!(
-            again["duplicate"], true,
-            "the chat's journal remembers the request"
-        );
-        assert_eq!(again["running"], false);
-        let reloaded = second.load_chat(&root, &chat).unwrap();
-
-        let note = crate::model::last_answer(&reloaded.session.messages).unwrap_or_default();
-        assert!(note.contains("*Interrupted:"), "{note}");
-        let _ = std::fs::remove_file(&chat);
-        let _ = std::fs::remove_file(session_store::run_journal::path_for(&chat));
-    }
-
-    /// A remote client's picks reach the agent on the server, the bug being a composer showing
-    /// "Bypass permissions" over an agent that stayed in its default mode and kept asking.
-    #[test]
-    fn agent_options_picked_in_a_client_reach_the_agent_on_the_server() {
-        const AGENT: &str = r#"
+    /// A fake agent in Claude Code's place: replies `mode=<its mode option>` to every prompt.
+    const FAKE_AGENT: &str = r#"
 import json, sys
 mode = 'default'
 def send(v):
@@ -2535,15 +2503,17 @@ for line in sys.stdin:
     elif 'id' in m:
         send(dict(id=m['id'], result={}))
 "#;
+
+    /// A server whose chats run [`FAKE_AGENT`], with settings pinned so it stays, and the
+    /// workspace `name` its chats run in.
+    fn fake_agent_server(tx: Sender<Input>, name: &str) -> (Server, String) {
         crate::secrets::use_mock_store();
-        let root = crate::app_dirs::test_root().join("headless-agent-options");
+        let root = crate::app_dirs::test_root().join(name);
         std::fs::create_dir_all(&root).unwrap();
         let script = root.join("agent.py");
-        std::fs::write(&script, AGENT).unwrap();
-        let root = root.canonicalize().unwrap().to_string_lossy().to_string();
-
-        let (tx, rx) = mpsc::channel();
-        let mut server = Server::new(tx.clone(), AgentExecutor::new().unwrap(), false);
+        std::fs::write(&script, FAKE_AGENT).unwrap();
+        let mut server = Server::new(tx, AgentExecutor::new().unwrap(), false);
+        server.settings_pinned = true;
         let kind = LlmProviderKind::ClaudeCodeAcp;
         server.settings.active_provider = kind;
         server.settings.provider_mut(kind).acp_command = format!(
@@ -2551,6 +2521,56 @@ for line in sys.stdin:
             crate::agent::test_python_executable().display(),
             script.display()
         );
+        let root = root.canonicalize().unwrap().to_string_lossy().to_string();
+        (server, root)
+    }
+
+    #[test]
+    fn a_retransmitted_prompt_is_recognized_and_a_lost_turn_is_reported() {
+        let server = || {
+            let (tx, _rx) = mpsc::channel();
+            fake_agent_server(tx, "headless-retransmit")
+        };
+        let (mut first, root) = server();
+        let sent = first
+            .send_prompt(&json!({"root": root, "text": "hello", "requestId": "r1"}))
+            .unwrap();
+        let chat = sent["chat"].as_str().unwrap().to_string();
+        assert!(sent.get("duplicate").is_none());
+        // The reply was lost, so the client does not know the chat yet and sends it again.
+        let again = first
+            .send_prompt(&json!({"root": root, "text": "hello", "requestId": "r1"}))
+            .unwrap();
+        assert_eq!(
+            (again["chat"].as_str(), again["duplicate"].as_bool()),
+            (Some(chat.as_str()), Some(true))
+        );
+        // The server process goes away with the turn running.
+        drop(first);
+
+        let (mut second, _) = server();
+        let again = second
+            .send_prompt(&json!({"root": root, "chat": chat, "text": "hello", "requestId": "r1"}))
+            .unwrap();
+        assert_eq!(
+            again["duplicate"], true,
+            "the chat's journal remembers the request"
+        );
+        assert_eq!(again["running"], false);
+        let reloaded = second.load_chat(&root, &chat).unwrap();
+
+        let note = crate::model::last_answer(&reloaded.session.messages).unwrap_or_default();
+        assert!(note.contains("*Interrupted:"), "{note}");
+        let _ = std::fs::remove_file(&chat);
+        let _ = std::fs::remove_file(session_store::run_journal::path_for(&chat));
+    }
+
+    /// A remote client's picks reach the agent on the server, the bug being a composer showing
+    /// "Bypass permissions" over an agent that stayed in its default mode and kept asking.
+    #[test]
+    fn agent_options_picked_in_a_client_reach_the_agent_on_the_server() {
+        let (tx, rx) = mpsc::channel();
+        let (mut server, root) = fake_agent_server(tx.clone(), "headless-agent-options");
         config_options::set_listener(move |chat, options| {
             let _ = tx.send(Input::AgentOptions {
                 chat: chat.to_owned(),

@@ -1,7 +1,13 @@
-//! The composer's pickers: provider, model (or Router strategy) and thinking level. An ACP
-//! agent that advertises its own session config options (permission mode, model, effort, fast
-//! mode, agent persona…) gets those instead, exactly as it lists them, so new agent options
-//! show up without changes here.
+//! The composer's pickers, left to right:
+//!
+//! - **Model**: one button for provider and model (see [`crate::ui::model_picker`]); under the
+//!   Router it picks the strategy, under the Orchestrator the lead agent.
+//! - **Thinking**: a brain glyph and the level, with the agent's fast mode as a "Speed" section.
+//! - **Permissions**: a lock glyph and the level (Supervised / Auto-accept edits / Auto / Full
+//!   access), from the agent's mode option or, for oxi's own agent, the approval settings.
+//!
+//! Glyphs say what each control is, so "Auto" can't be read as either of them. Any other option
+//! an ACP agent advertises still gets its own dropdown or switch, as it lists it.
 
 use eframe::egui::Ui;
 use serde_json::{Value, json};
@@ -10,44 +16,42 @@ use crate::agent::acp::config_options::{self, AcpConfigKind, AcpConfigOption};
 use crate::app::composer_helpers::short_model_label;
 use crate::app::task_runner::spawn_async_task;
 use crate::settings::LlmProviderKind;
+use crate::theme::{
+    ICON_ASTERISK, ICON_BOLT, ICON_BRAIN, ICON_LOCK, ICON_LOCK_OPEN, ICON_PENCIL, ICON_SHIELD,
+};
+use crate::ui::model_picker::{ModelPicker, PickerEvent, PickerModel, PickerProvider};
 use crate::ui::select_menu::{SelectMenu, SelectOption, labeled_switch};
 
 use super::super::OxiApp;
-use super::{composer_provider_groups, composer_provider_label};
+use super::composer_provider_groups;
 
 /// Widest the thinking-level dropdown gets.
-const EFFORT_W: f32 = 72.0;
+const EFFORT_W: f32 = 120.0;
+/// Widest the permission dropdown gets ("Auto-accept edits").
+const PERMISSION_W: f32 = 150.0;
 /// Widest an agent option other than model / effort gets ("Accept edits", "Bypass permissions").
 const AGENT_OPTION_W: f32 = 110.0;
+/// Compact caps drop the label of the thinking and permission pickers to their glyph + a
+/// short word.
+const COMPACT_LEVEL_W: f32 = 84.0;
 const GAP: f32 = 6.0;
 
-/// Size caps for the composer's selectors: roomy when the bar has space, compact otherwise.
+/// Size caps for the composer's selectors: roomy when the bar has space, compact otherwise
+/// (shorter level labels, narrower model button).
 #[derive(Clone, Copy)]
 struct SelectorCaps {
-    provider_w: f32,
     model_w: f32,
-    model_chars: usize,
 }
 
 impl SelectorCaps {
-    const ROOMY: Self = Self {
-        provider_w: 160.0,
-        model_w: 240.0,
-        model_chars: 64,
-    };
-    const COMPACT: Self = Self {
-        provider_w: 104.0,
-        model_w: 130.0,
-        model_chars: 18,
-    };
+    const ROOMY: Self = Self { model_w: 240.0 };
+    const COMPACT: Self = Self { model_w: 150.0 };
 }
 
 enum ComposerSelector {
     Agent(usize),
-    Model,
     Effort,
-    Router,
-    Lead,
+    Permission,
 }
 
 /// The id of the dropdown list `control` opens.
@@ -55,12 +59,83 @@ fn selector_popup_id(control: &ComposerSelector, options: &[AcpConfigOption]) ->
     use crate::ui::select_menu::popup_id;
     match control {
         ComposerSelector::Agent(index) => popup_id(("agent_option", &options[*index].id)),
-        ComposerSelector::Model => popup_id("model"),
         ComposerSelector::Effort => popup_id("effort"),
-        ComposerSelector::Router => popup_id("router_strategy"),
-        ComposerSelector::Lead => popup_id("orchestrator_lead"),
+        ComposerSelector::Permission => popup_id("permission"),
     }
 }
+
+/// The agent's permission option: its `mode` select (plan aside, which oxi's Plan toggle
+/// drives).
+fn is_permission_mode(option: &AcpConfigOption) -> bool {
+    let kind = if option.category.is_empty() {
+        option.id.as_str()
+    } else {
+        option.category.as_str()
+    };
+    matches!(
+        kind,
+        "mode" | "collaboration_mode" | "permission_mode" | "approval_mode"
+    ) && matches!(option.kind, AcpConfigKind::Select { .. })
+}
+
+/// The agent's fast-mode switch, shown as the thinking picker's "Speed" section.
+fn is_fast_switch(option: &AcpConfigOption) -> bool {
+    matches!(option.kind, AcpConfigKind::Boolean(_))
+        && (option.id == "fast" || option.name.to_ascii_lowercase().contains("fast"))
+}
+
+/// Options with a picker of their own; the rest get a generic control each.
+fn has_own_picker(option: &AcpConfigOption) -> bool {
+    option.is_model()
+        || option.is_thought_level()
+        || is_permission_mode(option)
+        || is_fast_switch(option)
+}
+
+/// How one permission level reads in the composer, whichever agent names it: (label, glyph,
+/// description). Unknown agent values keep the agent's own name and description.
+fn permission_look(value: &str, name: &str, description: &str) -> (String, &'static str, String) {
+    let known = |label: &str, icon, text: &str| (label.to_string(), icon, text.to_string());
+    match value {
+        "default" | "ask" | "supervised" | "untrusted" | "on-request" => known(
+            "Supervised",
+            ICON_LOCK,
+            "Ask before commands and file changes",
+        ),
+        "acceptEdits" | "accept_edits" | "auto_edit" | "autoEdit" => known(
+            "Auto-accept edits",
+            ICON_PENCIL,
+            "Edits run without asking; commands still ask",
+        ),
+        "auto" => known(
+            "Auto",
+            ICON_ASTERISK,
+            "A reviewer approves routine actions; risky ones still ask",
+        ),
+        "bypassPermissions" | "full_access" | "full-access" | "yolo" | "never" => known(
+            "Full access",
+            ICON_LOCK_OPEN,
+            "Commands and edits run without asking",
+        ),
+        _ => (
+            if name.is_empty() {
+                value.to_string()
+            } else {
+                name.to_string()
+            },
+            ICON_SHIELD,
+            description.to_string(),
+        ),
+    }
+}
+
+/// oxi's own agent (API and local models) has no mode option: its permission level is the two
+/// approval settings. (files ask, shell ask) → index into [`OXI_PERMISSION_LEVELS`].
+const OXI_PERMISSION_LEVELS: [(&str, bool, bool); 3] = [
+    ("default", true, true),
+    ("acceptEdits", false, true),
+    ("bypassPermissions", false, false),
+];
 
 /// Where a failed agent-option change leaves its error for the UI thread.
 fn option_error_id() -> eframe::egui::Id {
@@ -81,8 +156,6 @@ fn is_plan_switch(option: &AcpConfigOption) -> bool {
 fn agent_option_width(option: &AcpConfigOption, model_w: f32) -> f32 {
     if option.is_model() {
         model_w
-    } else if option.is_thought_level() {
-        EFFORT_W
     } else {
         AGENT_OPTION_W
     }
@@ -150,15 +223,9 @@ impl OxiApp {
             .filter(|options| !options.is_empty())
     }
 
-    /// The agent's mode picker already shows plan mode, so the separate pill would repeat it.
-    pub(super) fn agent_shows_plan_mode(&self) -> bool {
-        self.active_agent_options()
-            .is_some_and(|options| options.iter().any(is_plan_switch))
-    }
-
-    /// Provider dropdown (only providers the user has configured), then either the agent's own
-    /// options or model + thinking level. Each hugs its label up to a cap, so short names keep
-    /// the chevron close and long ones truncate instead of growing the bar.
+    /// The model picker (provider and model in one), then thinking level, permissions and any
+    /// other option the agent offers. Each hugs its label up to a cap; when the bar is too
+    /// narrow the least important ones move into a `···` menu, and the model picker truncates.
     pub(super) fn render_model_selector(&mut self, ui: &mut Ui) {
         if let Some(error) = ui
             .ctx()
@@ -171,29 +238,24 @@ impl OxiApp {
             return;
         }
         let options = self.active_agent_options().unwrap_or_default();
-        // Roomy caps first: a wide composer shows "OpenRouter" and the full model name. Only
-        // when those don't fit do the compact caps (and then the overflow menu) kick in.
-        let provider_label = composer_provider_label(self.conv.settings.active_provider);
+        let model_label = self.model_button_label(&options);
         let roomy = SelectorCaps::ROOMY;
         let mut caps = SelectorCaps::COMPACT;
         let mut controls = self.selector_controls(ui, &options, roomy);
-        let roomy_provider_w =
-            crate::ui::select_menu::select_button_width(ui, provider_label, roomy.provider_w);
+        let roomy_model_w = crate::ui::model_picker::button_width(ui, &model_label, roomy.model_w);
         if controls
             .iter()
             .map(|(_, width, _)| width + GAP)
             .sum::<f32>()
-            + roomy_provider_w
+            + roomy_model_w
             <= budget
         {
             caps = roomy;
         } else {
             controls = self.selector_controls(ui, &options, caps);
         }
-        // Remove secondary options one by one into an overflow popup. The provider is the last
-        // selector left; its label truncates within the remaining width instead of wrapping.
         const OVERFLOW_W: f32 = 26.0;
-        let provider_min = budget.min(48.0);
+        let model_min = budget.min(52.0);
         let mut hidden_controls = Vec::new();
         while controls
             .iter()
@@ -204,7 +266,7 @@ impl OxiApp {
             } else {
                 OVERFLOW_W + GAP
             }
-            + provider_min
+            + model_min
             > budget
         {
             let Some(index) = controls
@@ -223,25 +285,24 @@ impl OxiApp {
         } else {
             OVERFLOW_W + GAP
         };
-        let provider_width = (budget
+        let model_width = (budget
             - controls
                 .iter()
                 .map(|(_, width, _)| width + GAP)
                 .sum::<f32>()
             - overflow_reserve)
-            .clamp(36.0, caps.provider_w);
-        self.render_provider_selector(ui, provider_width);
+            .clamp(52.0, caps.model_w);
+        self.render_model_picker(ui, &options, &model_label, model_width);
+        let compact = caps.model_w < roomy.model_w;
         for (control, width, _) in controls {
             match control {
                 ComposerSelector::Agent(index) => {
                     self.render_agent_options(ui, std::slice::from_ref(&options[index]), width)
                 }
-                ComposerSelector::Model => {
-                    self.render_model_list_selector(ui, width, caps.model_chars)
+                ComposerSelector::Effort => self.render_effort_selector(ui, &options, compact),
+                ComposerSelector::Permission => {
+                    self.render_permission_selector(ui, &options, compact)
                 }
-                ComposerSelector::Effort => self.render_effort_selector(ui, false),
-                ComposerSelector::Router => self.render_router_strategy_selector(ui, width),
-                ComposerSelector::Lead => self.render_orchestrator_lead_selector(ui, width),
             }
         }
         if hidden_controls.is_empty() {
@@ -265,15 +326,11 @@ impl OxiApp {
                             std::slice::from_ref(&options[index]),
                             width.max(120.0),
                         ),
-                        ComposerSelector::Model => {
-                            self.render_model_list_selector(ui, width.max(140.0), 22)
+                        ComposerSelector::Effort => {
+                            self.render_effort_selector(ui, &options, false)
                         }
-                        ComposerSelector::Effort => self.render_effort_selector(ui, false),
-                        ComposerSelector::Router => {
-                            self.render_router_strategy_selector(ui, width.max(140.0))
-                        }
-                        ComposerSelector::Lead => {
-                            self.render_orchestrator_lead_selector(ui, width.max(140.0))
+                        ComposerSelector::Permission => {
+                            self.render_permission_selector(ui, &options, false)
                         }
                     }
                 }
@@ -281,7 +338,7 @@ impl OxiApp {
         );
     }
 
-    /// Every selector the composer would show, with its width under `caps` and its priority
+    /// Every selector after the model picker, with its width under `caps` and its priority
     /// (lower is hidden into the overflow menu first).
     fn selector_controls(
         &self,
@@ -289,8 +346,34 @@ impl OxiApp {
         options: &[AcpConfigOption],
         caps: SelectorCaps,
     ) -> Vec<(ComposerSelector, f32, u8)> {
+        let compact = caps.model_w < SelectorCaps::ROOMY.model_w;
         let mut controls = Vec::new();
+        if let Some((label, _, _)) = self.permission_state(options) {
+            let label = if compact { short_level(&label) } else { label };
+            let width = crate::ui::select_menu::select_button_width_with_icon(
+                ui,
+                &label,
+                if compact {
+                    COMPACT_LEVEL_W
+                } else {
+                    PERMISSION_W
+                },
+            );
+            controls.push((ComposerSelector::Permission, width, 3));
+        }
+        if let Some(label) = self.effort_label(options) {
+            let label = if compact { short_level(&label) } else { label };
+            let width = crate::ui::select_menu::select_button_width_with_icon(
+                ui,
+                &label,
+                if compact { COMPACT_LEVEL_W } else { EFFORT_W },
+            );
+            controls.push((ComposerSelector::Effort, width, 2));
+        }
         for (index, option) in options.iter().enumerate() {
+            if has_own_picker(option) {
+                continue;
+            }
             let width = match &option.kind {
                 AcpConfigKind::Select { .. } => crate::ui::select_menu::select_button_width(
                     ui,
@@ -310,208 +393,626 @@ impl OxiApp {
                         + 2.0 * ui.spacing().button_padding.x
                 }
             };
-            let priority = if self.plan_mode_on() && is_plan_switch(option) {
-                4
-            } else if option.is_model() {
-                3
-            } else if is_plan_switch(option) || option.category == "mode" {
-                2
-            } else if option.is_thought_level() {
-                1
-            } else {
-                0
-            };
-            controls.push((ComposerSelector::Agent(index), width, priority));
-        }
-        if self.conv.settings.active_provider == LlmProviderKind::Router {
-            controls.push((ComposerSelector::Router, 130.0, 3));
-        } else if self.conv.settings.active_provider == LlmProviderKind::Orchestrator {
-            controls.push((ComposerSelector::Lead, 150.0, 3));
-        } else {
-            if !options.iter().any(AcpConfigOption::is_model) {
-                let label = short_model_label(
-                    &self.conv.settings.active_config().model_id,
-                    caps.model_chars,
-                );
-                let width = crate::ui::select_menu::select_button_width(ui, &label, caps.model_w);
-                controls.push((ComposerSelector::Model, width, 3));
-            }
-            if self.active_provider_supports_effort()
-                && !options.iter().any(AcpConfigOption::is_thought_level)
-            {
-                controls.push((ComposerSelector::Effort, EFFORT_W, 1));
-            }
+            controls.push((ComposerSelector::Agent(index), width, 0));
         }
         controls
     }
 
-    fn render_provider_selector(&mut self, ui: &mut Ui, width: f32) {
-        let active_provider = self.conv.settings.active_provider;
-        let configured = self.cached_configured_providers(ui.ctx());
-        let mut kinds = Vec::new();
-        let picked = SelectMenu::new("provider", composer_provider_label(active_provider))
-            .hover(active_provider.label())
-            .empty_text("Configure providers in Settings")
-            .max_width(width)
-            .show(ui, || {
-                let mut options = Vec::new();
-                for (group, providers) in composer_provider_groups(&configured) {
-                    for kind in providers {
-                        kinds.push(kind);
-                        options.push(
-                            SelectOption::new(kind.label(), kind == active_provider)
-                                .group(Some(group.to_string())),
-                        );
-                    }
-                }
-                options
-            });
-        let Some(kind) = picked.map(|i| kinds[i]) else {
-            return;
-        };
-        if kind == active_provider {
-            return;
-        }
-        self.set_active_session_provider(kind);
-        self.save_settings_quietly();
-        // Remote/local HF choices come from its downloaded-model list; `/v1/models` only
-        // reports the one model currently loaded. The Router has strategies, not models.
-        if matches!(kind, LlmProviderKind::LocalHf | LlmProviderKind::RemoteHf) {
-            self.refresh_local_hf_model_choices();
-        } else if !kind.is_pseudo() {
-            self.spawn_model_fetch(ui.ctx(), kind);
-        }
-    }
+    // ── Model picker ─────────────────────────────────────────────────────────────────────
 
-    /// Model within the active provider, from the fetched model list (falling back to just the
-    /// current model id so it's never empty).
-    fn render_model_list_selector(&mut self, ui: &mut Ui, width: f32, model_chars: usize) {
+    /// What the model button says: the model's display name, the Router's strategy or the
+    /// Orchestrator's lead.
+    fn model_button_label(&self, options: &[AcpConfigOption]) -> String {
         let kind = self.conv.settings.active_provider;
-        let current = self.conv.settings.active_config().model_id.clone();
-        let is_hf = matches!(kind, LlmProviderKind::LocalHf | LlmProviderKind::RemoteHf);
-        let label = short_model_label(&current, model_chars);
-        let mut items: Vec<String> = Vec::new();
-        let picked = SelectMenu::new("model", &label)
-            .hover(&current)
-            .max_width(width)
-            .show(ui, || {
-                // Local HF's runtime endpoint only exposes the model currently loaded, so its
-                // list is every downloaded model; refreshing `/v1/models` would otherwise drop
-                // all switch targets but the running one.
-                items = if is_hf {
-                    let downloaded = if kind == LlmProviderKind::RemoteHf {
-                        &self.conv.local_models.remote_downloaded
-                    } else {
-                        &self.conv.local_models.downloaded
-                    };
-                    downloaded.iter().map(|m| m.id.clone()).collect()
-                } else {
-                    self.conv
-                        .fetched_models
-                        .get(&kind)
-                        .map(|f| f.models.clone())
-                        .unwrap_or_default()
-                };
-                if items.is_empty() && !current.is_empty() {
-                    items.push(current.clone());
+        match kind {
+            LlmProviderKind::Router => {
+                let strategy = crate::settings::RouterStrategy::from_id(
+                    &self
+                        .conv
+                        .settings
+                        .provider(LlmProviderKind::Router)
+                        .model_id,
+                );
+                format!("Router \u{00b7} {}", strategy.label())
+            }
+            LlmProviderKind::Orchestrator => format!(
+                "Lead \u{00b7} {}",
+                super::composer_provider_label(self.conv.settings.orchestrator.lead_provider)
+            ),
+            _ => {
+                if let Some(option) = options.iter().find(|o| o.is_model()) {
+                    return agent_option_label(option, false);
                 }
-                // Full ids in the list so near-duplicates can be told apart; the closed button
-                // keeps the short parsed form.
-                items
-                    .iter()
-                    .map(|m| SelectOption::new(m.clone(), m == &current))
-                    .collect()
-            });
-        let Some(model_id) = picked.map(|i| items[i].clone()) else {
-            return;
-        };
-        if model_id == current {
-            return;
-        }
-        if is_hf {
-            // HF selection is a runtime operation, not merely a config edit. Keep the active
-            // id until llama-server confirms the replacement is healthy, so a failed remote
-            // switch can be retried from this list.
-            self.start_selected_local_hf_model(ui.ctx(), &model_id);
-        } else {
-            self.set_active_session_model(model_id);
-            self.save_settings_quietly();
+                let id = &self.conv.settings.active_config().model_id;
+                if id.trim().is_empty() {
+                    super::composer_provider_label(kind).to_string()
+                } else {
+                    short_model_label(id, 64)
+                }
+            }
         }
     }
 
-    /// Under the Orchestrator the model slot picks the lead agent (Settings > Orchestrator has
-    /// its model and the worker pool).
-    fn render_orchestrator_lead_selector(&mut self, ui: &mut Ui, width: f32) {
-        let current = self.conv.settings.orchestrator.lead_provider;
-        let mut kinds: Vec<LlmProviderKind> = self
-            .cached_configured_providers(ui.ctx())
+    /// The providers in the picker's rail: the configured ones in Settings order, plus the
+    /// active one.
+    fn picker_providers(&self, ctx: &eframe::egui::Context) -> Vec<LlmProviderKind> {
+        let configured = self.cached_configured_providers(ctx);
+        let mut kinds: Vec<LlmProviderKind> = composer_provider_groups(&configured)
             .into_iter()
-            .filter(|k| k.is_acp())
+            .flat_map(|(_, providers)| providers)
             .collect();
-        if !kinds.contains(&current) && !current.is_pseudo() {
-            kinds.insert(0, current);
+        let active = self.conv.settings.active_provider;
+        if !kinds.contains(&active) {
+            kinds.insert(0, active);
         }
-        let model = self
+        kinds
+    }
+
+    /// (id, name, detail, can favorite) for every model `kind` offers right now.
+    fn picker_models_for(
+        &self,
+        kind: LlmProviderKind,
+        active_options: &[AcpConfigOption],
+    ) -> Vec<(String, String, String, bool)> {
+        let settings = &self.conv.settings;
+        match kind {
+            LlmProviderKind::Router => {
+                return crate::settings::RouterStrategy::ALL
+                    .iter()
+                    .map(|s| {
+                        (
+                            s.id().to_string(),
+                            format!("{} strategy", s.label()),
+                            s.description().to_string(),
+                            false,
+                        )
+                    })
+                    .collect();
+            }
+            LlmProviderKind::Orchestrator => {
+                let mut leads: Vec<LlmProviderKind> = self
+                    .picker_providers(&self.conv.git_ctx)
+                    .into_iter()
+                    .filter(|k| k.is_acp())
+                    .collect();
+                let current = settings.orchestrator.lead_provider;
+                if !leads.contains(&current) && !current.is_pseudo() {
+                    leads.insert(0, current);
+                }
+                return leads
+                    .into_iter()
+                    .map(|k| {
+                        (
+                            k.slug().to_string(),
+                            format!("Lead: {}", k.label()),
+                            "Talks to you and hands work to your other agents".to_string(),
+                            false,
+                        )
+                    })
+                    .collect();
+            }
+            LlmProviderKind::LocalHf | LlmProviderKind::RemoteHf => {
+                let downloaded = if kind == LlmProviderKind::RemoteHf {
+                    &self.conv.local_models.remote_downloaded
+                } else {
+                    &self.conv.local_models.downloaded
+                };
+                let mut list: Vec<_> = downloaded
+                    .iter()
+                    .map(|m| (m.id.clone(), m.id.clone(), String::new(), true))
+                    .collect();
+                let current = &settings.provider(kind).model_id;
+                if list.is_empty() && !current.is_empty() {
+                    list.push((current.clone(), current.clone(), String::new(), true));
+                }
+                return list;
+            }
+            _ => {}
+        }
+        let config = settings.provider(kind);
+        if config.is_acp() {
+            let options = if kind == settings.active_provider {
+                Some(std::sync::Arc::new(active_options.to_vec()))
+            } else {
+                let session_key = self.acp_session_key(self.active_session_key());
+                config_options::before_launch(&session_key, &config.effective_acp_command())
+            };
+            if let Some(options) = options
+                && let Some(model) = options.iter().find(|o| o.is_model())
+                && let AcpConfigKind::Select { values, .. } = &model.kind
+                && !values.is_empty()
+            {
+                return values
+                    .iter()
+                    .map(|v| (v.value.clone(), v.name.clone(), v.description.clone(), true))
+                    .collect();
+            }
+        }
+        let mut list: Vec<_> = self
             .conv
-            .settings
-            .orchestrator
-            .lead_model
-            .trim()
-            .to_string();
-        let model = if model.is_empty() {
-            self.conv.settings.provider(current).model_id.clone()
-        } else {
-            model
-        };
-        let label = format!("Lead · {}", composer_provider_label(current));
+            .fetched_models
+            .get(&kind)
+            .map(|f| f.models.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|id| (id.clone(), id, String::new(), true))
+            .collect();
+        if list.is_empty() && !config.model_id.trim().is_empty() {
+            list.push((
+                config.model_id.clone(),
+                config.model_id.clone(),
+                String::new(),
+                true,
+            ));
+        }
+        list
+    }
+
+    /// The model the chat uses now, as the id [`Self::picker_models_for`] lists it under.
+    fn picker_current_id(
+        &self,
+        kind: LlmProviderKind,
+        active_options: &[AcpConfigOption],
+    ) -> String {
+        let settings = &self.conv.settings;
+        match kind {
+            LlmProviderKind::Router => crate::settings::RouterStrategy::from_id(
+                &settings.provider(LlmProviderKind::Router).model_id,
+            )
+            .id()
+            .to_string(),
+            LlmProviderKind::Orchestrator => settings.orchestrator.lead_provider.slug().to_string(),
+            _ => active_options
+                .iter()
+                .find(|o| o.is_model())
+                .and_then(|o| match &o.kind {
+                    AcpConfigKind::Select { current, .. } => Some(current.clone()),
+                    AcpConfigKind::Boolean(_) => None,
+                })
+                .unwrap_or_else(|| settings.provider(kind).model_id.clone()),
+        }
+    }
+
+    fn render_model_picker(
+        &mut self,
+        ui: &mut Ui,
+        options: &[AcpConfigOption],
+        label: &str,
+        width: f32,
+    ) {
+        let active = self.conv.settings.active_provider;
+        let kinds = self.picker_providers(ui.ctx());
+        let active_index = kinds.iter().position(|k| *k == active).unwrap_or(0);
+        let providers: Vec<PickerProvider> = kinds
+            .iter()
+            .map(|kind| PickerProvider {
+                kind: *kind,
+                label: kind.label().to_string(),
+                loading: self
+                    .conv
+                    .fetched_models
+                    .get(kind)
+                    .is_some_and(|f| f.loading),
+            })
+            .collect();
         let hover = format!(
-            "The agent you talk to; it hands work to your other agents.\n{} · {model}",
-            current.label()
+            "{} \u{00b7} {}\nSwitch model or provider",
+            active.label(),
+            self.picker_current_id(active, options)
         );
-        let picked = SelectMenu::new("orchestrator_lead", &label)
+        let mut entries: Vec<(LlmProviderKind, String)> = Vec::new();
+        let events = ModelPicker::new("composer_model", label, active)
             .hover(&hover)
             .max_width(width)
-            .show(ui, || {
-                kinds
-                    .iter()
-                    .map(|k| SelectOption::new(k.label(), *k == current))
-                    .collect()
+            .show(ui, active_index, &providers, || {
+                let mut models = Vec::new();
+                for (p, kind) in kinds.iter().enumerate() {
+                    let current = (*kind == active).then(|| self.picker_current_id(*kind, options));
+                    for (id, name, detail, can_favorite) in self.picker_models_for(*kind, options) {
+                        let favorite = can_favorite
+                            && self
+                                .conv
+                                .settings
+                                .favorite_models
+                                .contains(&favorite_key(*kind, &id));
+                        models.push(PickerModel {
+                            provider: p,
+                            name,
+                            detail,
+                            selected: current.as_deref() == Some(id.as_str()),
+                            favorite,
+                            can_favorite,
+                        });
+                        entries.push((*kind, id));
+                    }
+                }
+                models
             });
-        if let Some(kind) = picked.map(|i| kinds[i])
-            && kind != current
-        {
-            let orch = &mut self.conv.settings.orchestrator;
-            orch.lead_provider = kind;
-            orch.lead_model.clear();
-            self.save_settings_quietly();
+        for event in events {
+            match event {
+                PickerEvent::Picked(i) => {
+                    if let Some((kind, id)) = entries.get(i).cloned() {
+                        self.pick_model(ui.ctx(), kind, &id);
+                    }
+                }
+                PickerEvent::ToggleFavorite(i) => {
+                    if let Some((kind, id)) = entries.get(i) {
+                        let key = favorite_key(*kind, id);
+                        let favorites = &mut self.conv.settings.favorite_models;
+                        if let Some(at) = favorites.iter().position(|f| *f == key) {
+                            favorites.remove(at);
+                        } else {
+                            favorites.push(key);
+                        }
+                        self.save_settings_quietly();
+                    }
+                }
+                PickerEvent::ShowProvider(p) => {
+                    let Some(&kind) = kinds.get(p) else {
+                        continue;
+                    };
+                    let empty = self.picker_models_for(kind, options).len() <= 1;
+                    let loading = self
+                        .conv
+                        .fetched_models
+                        .get(&kind)
+                        .is_some_and(|f| f.loading);
+                    if empty && !loading && !kind.is_pseudo() && kind != active {
+                        if matches!(kind, LlmProviderKind::LocalHf | LlmProviderKind::RemoteHf) {
+                            self.refresh_local_hf_model_choices();
+                        } else {
+                            self.spawn_model_fetch(ui.ctx(), kind);
+                        }
+                    }
+                }
+            }
         }
     }
 
-    /// Under the Router the model slot picks the routing strategy (stored as the Router's
-    /// `model_id`, so it is per chat like a model choice).
-    fn render_router_strategy_selector(&mut self, ui: &mut Ui, width: f32) {
-        use crate::settings::RouterStrategy;
-        let current = RouterStrategy::from_id(
-            &self
-                .conv
-                .settings
-                .provider(LlmProviderKind::Router)
-                .model_id,
-        );
-        let picked = SelectMenu::new("router_strategy", current.label())
-            .hover(current.description())
-            .max_width(width)
-            .show(ui, || {
-                RouterStrategy::ALL
-                    .iter()
-                    .map(|s| SelectOption::new(s.label(), *s == current).detail(s.description()))
-                    .collect()
-            });
-        if let Some(strategy) = picked.map(|i| RouterStrategy::ALL[i])
-            && strategy != current
+    /// Switch the chat to `kind` (when it isn't already) and its model to `id`.
+    fn pick_model(&mut self, ctx: &eframe::egui::Context, kind: LlmProviderKind, id: &str) {
+        let switching = kind != self.conv.settings.active_provider;
+        if switching {
+            self.set_active_session_provider(kind);
+        }
+        match kind {
+            LlmProviderKind::Router => {
+                self.set_active_session_model(id.to_string());
+            }
+            LlmProviderKind::Orchestrator => {
+                if let Some(lead) = LlmProviderKind::ALL.iter().find(|k| k.slug() == id) {
+                    let orch = &mut self.conv.settings.orchestrator;
+                    if orch.lead_provider != *lead {
+                        orch.lead_provider = *lead;
+                        orch.lead_model.clear();
+                    }
+                }
+            }
+            LlmProviderKind::LocalHf | LlmProviderKind::RemoteHf => {
+                self.refresh_local_hf_model_choices();
+                if self.conv.settings.provider(kind).model_id != id {
+                    // Starting another GGUF is a runtime operation; the id changes once
+                    // llama-server reports the new model healthy.
+                    self.start_selected_local_hf_model(ctx, id);
+                }
+            }
+            _ => {
+                let model_option = self
+                    .active_agent_options()
+                    .and_then(|options| options.iter().find(|o| o.is_model()).cloned());
+                match model_option {
+                    Some(option) => self.set_agent_option(ctx, &option, json!(id)),
+                    None => self.set_active_session_model(id.to_string()),
+                }
+            }
+        }
+        self.save_settings_quietly();
+        if switching
+            && !kind.is_pseudo()
+            && !matches!(kind, LlmProviderKind::LocalHf | LlmProviderKind::RemoteHf)
         {
-            self.set_active_session_model(strategy.id().to_string());
-            self.save_settings_quietly();
+            self.spawn_model_fetch(ctx, kind);
+        }
+    }
+
+    // ── Thinking level ───────────────────────────────────────────────────────────────────
+
+    /// The levels oxi offers HTTP providers that take an effort: (value, label).
+    fn http_effort_levels(&self) -> Option<&'static [(&'static str, &'static str)]> {
+        if !self.active_provider_supports_effort() {
+            return None;
+        }
+        Some(
+            if matches!(
+                self.conv.settings.active_provider,
+                LlmProviderKind::CustomAnthropic
+                    | LlmProviderKind::ClaudeCodeAcp
+                    | LlmProviderKind::AntigravityAcp
+            ) {
+                &[
+                    ("", "Auto"),
+                    ("low", "Low"),
+                    ("medium", "Medium"),
+                    ("high", "High"),
+                    ("xhigh", "Extra high"),
+                    ("max", "Max"),
+                ]
+            } else {
+                &[
+                    ("", "Auto"),
+                    ("low", "Low"),
+                    ("medium", "Medium"),
+                    ("high", "High"),
+                ]
+            },
+        )
+    }
+
+    /// The thinking button's label ("Medium", "Auto · Fast"), `None` when there is no level to
+    /// pick.
+    fn effort_label(&self, options: &[AcpConfigOption]) -> Option<String> {
+        if matches!(
+            self.conv.settings.active_provider,
+            LlmProviderKind::Router | LlmProviderKind::Orchestrator
+        ) {
+            return None;
+        }
+        let fast = options
+            .iter()
+            .find(|o| is_fast_switch(o))
+            .is_some_and(|o| matches!(o.kind, AcpConfigKind::Boolean(true)));
+        let level = if let Some(option) = options.iter().find(|o| o.is_thought_level()) {
+            let AcpConfigKind::Select { current, values } = &option.kind else {
+                return None;
+            };
+            values
+                .iter()
+                .find(|v| v.value == *current)
+                .map(|v| level_name(&v.value, &v.name))
+                .unwrap_or_else(|| level_name(current, current))
+        } else if let Some(levels) = self.http_effort_levels() {
+            if options.iter().any(|o| o.is_thought_level()) {
+                return None;
+            }
+            let current = self.conv.settings.active_config().effort.clone();
+            levels
+                .iter()
+                .find(|(value, _)| *value == current)
+                .map(|(_, label)| (*label).to_string())
+                .unwrap_or_else(|| "Auto".to_string())
+        } else if options.iter().any(is_fast_switch) {
+            "Standard".to_string()
+        } else {
+            return None;
+        };
+        Some(if fast {
+            format!("{level} \u{00b7} Fast")
+        } else {
+            level
+        })
+    }
+
+    /// Thinking level, plus the agent's fast mode as a "Speed" section.
+    fn render_effort_selector(&mut self, ui: &mut Ui, options: &[AcpConfigOption], compact: bool) {
+        let Some(label) = self.effort_label(options) else {
+            return;
+        };
+        let label = if compact { short_level(&label) } else { label };
+        let thought = options.iter().find(|o| o.is_thought_level()).cloned();
+        let fast = options.iter().find(|o| is_fast_switch(o)).cloned();
+        // (what picking it does) per row, parallel to the options built below.
+        enum Pick {
+            AgentLevel(String),
+            HttpLevel(&'static str),
+            Fast(bool),
+        }
+        let mut picks: Vec<Pick> = Vec::new();
+        let http_levels = if thought.is_none() {
+            self.http_effort_levels()
+        } else {
+            None
+        };
+        let http_current = self.conv.settings.active_config().effort.clone();
+        let picked = SelectMenu::new("effort", &label)
+            .icon(ICON_BRAIN)
+            .hover("Thinking level: how long the model reasons before it answers")
+            .max_width(if compact { COMPACT_LEVEL_W } else { EFFORT_W })
+            .min_popup_width(220.0)
+            .searchable(false)
+            .show(ui, || {
+                let mut rows = Vec::new();
+                let reasoning = Some("Reasoning".to_string());
+                if let Some(option) = &thought
+                    && let AcpConfigKind::Select { current, values } = &option.kind
+                {
+                    for v in values {
+                        let mut row =
+                            SelectOption::new(level_name(&v.value, &v.name), v.value == *current)
+                                .group(reasoning.clone());
+                        if v.value == "default" {
+                            row = row.badge("Default").detail("The model decides");
+                        }
+                        rows.push(row);
+                        picks.push(Pick::AgentLevel(v.value.clone()));
+                    }
+                } else if let Some(levels) = http_levels {
+                    for (value, name) in levels {
+                        let mut row = SelectOption::new(*name, *value == http_current)
+                            .group(reasoning.clone());
+                        if value.is_empty() {
+                            row = row.badge("Default").detail("The model decides");
+                        }
+                        rows.push(row);
+                        picks.push(Pick::HttpLevel(value));
+                    }
+                }
+                if let Some(option) = &fast
+                    && let AcpConfigKind::Boolean(on) = option.kind
+                {
+                    let speed = Some("Speed".to_string());
+                    rows.push(
+                        SelectOption::new("Standard", !on)
+                            .group(speed.clone())
+                            .badge("Default"),
+                    );
+                    picks.push(Pick::Fast(false));
+                    rows.push(
+                        SelectOption::new("Fast", on)
+                            .group(speed)
+                            .icon(ICON_BOLT)
+                            .detail(if option.description.is_empty() {
+                                "Faster output where the plan allows it".to_string()
+                            } else {
+                                option.description.clone()
+                            }),
+                    );
+                    picks.push(Pick::Fast(true));
+                }
+                rows
+            });
+        let Some(pick) = picked.and_then(|i| picks.into_iter().nth(i)) else {
+            return;
+        };
+        match pick {
+            Pick::AgentLevel(value) => {
+                if let Some(option) = &thought {
+                    self.set_agent_option(ui.ctx(), option, json!(value));
+                }
+            }
+            Pick::HttpLevel(value) => {
+                self.set_active_session_effort(value.to_string());
+                self.save_settings_quietly();
+            }
+            Pick::Fast(on) => {
+                if let Some(option) = &fast
+                    && option.kind != AcpConfigKind::Boolean(on)
+                {
+                    self.set_agent_option(ui.ctx(), option, json!(on));
+                }
+            }
+        }
+    }
+
+    // ── Permissions ──────────────────────────────────────────────────────────────────────
+
+    /// (label, glyph, agent option) of the permission level in force; `None` where there is
+    /// no level to pick (Router, Orchestrator).
+    fn permission_state(
+        &self,
+        options: &[AcpConfigOption],
+    ) -> Option<(String, &'static str, Option<AcpConfigOption>)> {
+        if let Some(option) = options.iter().find(|o| is_permission_mode(o)) {
+            let AcpConfigKind::Select { current, values } = &option.kind else {
+                return None;
+            };
+            // In plan mode the agent's mode is "plan"; the level shown is the one it returns to.
+            let current = if current == "plan" {
+                values
+                    .iter()
+                    .find(|v| v.value != "plan")
+                    .map(|v| v.value.as_str())
+                    .unwrap_or("default")
+            } else {
+                current.as_str()
+            };
+            let value = values.iter().find(|v| v.value == current);
+            let (label, icon, _) = permission_look(
+                current,
+                value.map_or("", |v| v.name.as_str()),
+                value.map_or("", |v| v.description.as_str()),
+            );
+            return Some((label, icon, Some(option.clone())));
+        }
+        let kind = self.conv.settings.active_provider;
+        if kind.is_pseudo() || self.conv.settings.active_config().is_acp() {
+            return None;
+        }
+        let files = self.conv.settings.require_write_edit_approval;
+        let shell = self.conv.settings.require_bash_approval;
+        match OXI_PERMISSION_LEVELS
+            .iter()
+            .find(|(_, f, s)| *f == files && *s == shell)
+        {
+            Some((value, _, _)) => {
+                let (label, icon, _) = permission_look(value, "", "");
+                Some((label, icon, None))
+            }
+            None => Some(("Custom".to_string(), ICON_SHIELD, None)),
+        }
+    }
+
+    fn render_permission_selector(
+        &mut self,
+        ui: &mut Ui,
+        options: &[AcpConfigOption],
+        compact: bool,
+    ) {
+        let Some((label, icon, option)) = self.permission_state(options) else {
+            return;
+        };
+        let label = if compact { short_level(&label) } else { label };
+        let mut values: Vec<String> = Vec::new();
+        let picked = SelectMenu::new("permission", &label)
+            .icon(icon)
+            .hover("Permissions: what runs without asking you first")
+            .max_width(if compact {
+                COMPACT_LEVEL_W
+            } else {
+                PERMISSION_W
+            })
+            .min_popup_width(320.0)
+            .searchable(false)
+            .show(ui, || {
+                let mut rows = Vec::new();
+                match &option {
+                    Some(option) => {
+                        if let AcpConfigKind::Select {
+                            current,
+                            values: list,
+                        } = &option.kind
+                        {
+                            for v in list.iter().filter(|v| v.value != "plan") {
+                                let (name, icon, description) =
+                                    permission_look(&v.value, &v.name, &v.description);
+                                rows.push(
+                                    SelectOption::new(name, v.value == *current)
+                                        .icon(icon)
+                                        .detail(description),
+                                );
+                                values.push(v.value.clone());
+                            }
+                        }
+                    }
+                    None => {
+                        let files = self.conv.settings.require_write_edit_approval;
+                        let shell = self.conv.settings.require_bash_approval;
+                        for (value, f, s) in OXI_PERMISSION_LEVELS {
+                            let (name, icon, description) = permission_look(value, "", "");
+                            rows.push(
+                                SelectOption::new(name, f == files && s == shell)
+                                    .icon(icon)
+                                    .detail(description),
+                            );
+                            values.push(value.to_string());
+                        }
+                    }
+                }
+                rows
+            });
+        let Some(value) = picked.and_then(|i| values.get(i).cloned()) else {
+            return;
+        };
+        match option {
+            Some(option) => self.set_agent_option(ui.ctx(), &option, json!(value)),
+            None => {
+                if let Some((_, files, shell)) =
+                    OXI_PERMISSION_LEVELS.iter().find(|(v, _, _)| *v == value)
+                {
+                    self.conv.settings.require_write_edit_approval = *files;
+                    self.conv.settings.require_bash_approval = *shell;
+                    self.save_settings_quietly();
+                }
+            }
         }
     }
 
@@ -531,55 +1032,6 @@ impl OxiApp {
                 | LlmProviderKind::MuseCodeAcp
                 | LlmProviderKind::AntigravityAcp
         )
-    }
-
-    fn render_effort_selector(&mut self, ui: &mut Ui, compact: bool) {
-        let kind = self.conv.settings.active_provider;
-        if !self.active_provider_supports_effort() || compact {
-            return;
-        }
-        let values: &[(&str, &str)] = if matches!(
-            kind,
-            LlmProviderKind::CustomAnthropic
-                | LlmProviderKind::ClaudeCodeAcp
-                | LlmProviderKind::AntigravityAcp
-        ) {
-            &[
-                ("", "Auto"),
-                ("low", "Low"),
-                ("medium", "Medium"),
-                ("high", "High"),
-                ("xhigh", "XHigh"),
-                ("max", "Max"),
-            ]
-        } else {
-            &[
-                ("", "Auto"),
-                ("low", "Low"),
-                ("medium", "Medium"),
-                ("high", "High"),
-            ]
-        };
-        let current = self.conv.settings.provider(kind).effort.clone();
-        let selected = values
-            .iter()
-            .find(|(value, _)| *value == current)
-            .map(|(_, label)| *label)
-            .unwrap_or("Auto");
-        // Short labels so this doesn't grow with "Thinking: …"; capped at EFFORT_W.
-        let picked = SelectMenu::new("effort", selected)
-            .hover("Thinking / reasoning level")
-            .max_width(EFFORT_W)
-            .show(ui, || {
-                values
-                    .iter()
-                    .map(|(value, label)| SelectOption::new(*label, current == *value))
-                    .collect()
-            });
-        if let Some((value, _)) = picked.map(|i| values[i]) {
-            self.set_active_session_effort(value.to_string());
-            self.save_settings_quietly();
-        }
     }
 
     /// One control per option the agent advertised, in its order: a dropdown for a select, a
@@ -709,5 +1161,38 @@ impl OxiApp {
                 ctx.request_repaint();
             },
         );
+    }
+}
+
+/// The favorites key of model `id` of `kind`.
+fn favorite_key(kind: LlmProviderKind, id: &str) -> String {
+    format!("{}/{id}", kind.slug())
+}
+
+/// "Xhigh" and "xhigh" read as "Extra high"; the agent's "Default" reads as "Auto".
+fn level_name(value: &str, name: &str) -> String {
+    match value {
+        "default" | "" => "Auto".to_string(),
+        "xhigh" => "Extra high".to_string(),
+        _ if name.is_empty() => value.to_string(),
+        _ => name.to_string(),
+    }
+}
+
+/// A level's label for the compact bar: "Auto-accept edits" → "Edits", "Supervised" → "Ask".
+fn short_level(label: &str) -> String {
+    let base = label.split(" \u{00b7} ").next().unwrap_or(label);
+    let fast = label.contains(" \u{00b7} Fast");
+    let short = match base {
+        "Supervised" => "Ask",
+        "Auto-accept edits" => "Edits",
+        "Full access" => "Full",
+        "Extra high" => "XHigh",
+        other => other,
+    };
+    if fast {
+        format!("{short} \u{26a1}")
+    } else {
+        short.to_string()
     }
 }

@@ -10,7 +10,11 @@ use crate::git::{BRANCH_REFRESH, GitOp, GitState};
 use super::super::OxiApp;
 use super::super::state::{ConfirmAction, SidebarMode};
 
-const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+/// Full working-tree refresh cadence while the Git panel or a diff tab is open and focused.
+const FULL_REFRESH_INTERVAL: Duration = Duration::from_secs(4);
+/// Branch-only fallback cadence when the Git panel is closed (the `.git` watcher triggers
+/// immediate refreshes on branch switches; this only catches remote ahead/behind drift).
+const BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 
 impl OxiApp {
     /// Toggles the git panel. `None` toggles it on whatever tab it shows; `Some(tab)` switches
@@ -71,6 +75,7 @@ impl OxiApp {
     pub(crate) fn refresh_git_cwd(&mut self) {
         self.conv.git_ui.last_auto_refresh = None;
         self.conv.git_ui.compare = Default::default();
+        self.conv.git_ui.commit_after_gen = false;
         if !self.has_git_workspace() {
             let git_ui = &mut self.conv.git_ui;
             git_ui.tx = None;
@@ -138,11 +143,34 @@ impl OxiApp {
             return;
         }
         let full = self.needs_full_git_snapshot();
-        if let Some((at, previous_full)) = self.conv.git_ui.last_auto_refresh
+        let focus_regained = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::WindowFocused(true)))
+        });
+        let branch_epoch = self.conv.sidebar.branches.change_epoch;
+        let epoch_id = egui::Id::new("git_branch_watcher_epoch");
+        let last_epoch = ctx.data(|d| d.get_temp::<u64>(epoch_id)).unwrap_or(0);
+        let head_changed = branch_epoch != last_epoch;
+        if head_changed {
+            ctx.data_mut(|d| d.insert_temp(epoch_id, branch_epoch));
+        }
+        let interval = if full {
+            FULL_REFRESH_INTERVAL
+        } else {
+            BRANCH_REFRESH_INTERVAL
+        };
+        if !focus_regained
+            && !head_changed
+            && let Some((at, previous_full)) = self.conv.git_ui.last_auto_refresh
             && full == previous_full
-            && let Some(wait) = REFRESH_INTERVAL.checked_sub(at.elapsed())
+            && let Some(wait) = interval.checked_sub(at.elapsed())
         {
-            ctx.request_repaint_after(wait);
+            // Only keep a repaint timer running while the user is actively viewing git state;
+            // when the Git panel is closed, the `.git` watcher and focus-gain handle updates.
+            if full {
+                ctx.request_repaint_after(wait);
+            }
             return;
         }
         self.queue_auto_refresh(full);
@@ -261,6 +289,7 @@ impl OxiApp {
             // The diff collection finished without producing a diff (empty tree or a git
             // error): stop the "Generating…" state instead of leaving it stuck.
             self.conv.git_ui.commit_gen_pending = false;
+            self.conv.git_ui.commit_after_gen = false;
             self.conv.git_ui.commit_gen_error = Some(
                 self.conv
                     .git
@@ -343,12 +372,16 @@ impl OxiApp {
                     ctx.request_repaint();
                 }
                 Ok(crate::agent::CompleteEvent::Done(result)) => {
+                    let auto_commit = std::mem::take(&mut self.conv.git_ui.commit_after_gen);
                     match result {
                         Ok(text) => {
                             let trimmed = text.trim();
                             if !trimmed.is_empty() {
                                 self.conv.git_ui.commit_message = trimmed.to_string();
                                 self.conv.git_ui.commit_gen_stash = None;
+                                if auto_commit {
+                                    self.commit_changes_with_message(ctx);
+                                }
                             } else {
                                 self.restore_commit_gen_stash();
                             }
@@ -366,6 +399,7 @@ impl OxiApp {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     // Worker died without a terminal event: tell the user instead of
                     // silently leaving a half-written (or empty) message behind.
+                    self.conv.git_ui.commit_after_gen = false;
                     self.conv.git_ui.commit_gen_error =
                         Some("Generation stopped unexpectedly.".to_string());
                     self.restore_commit_gen_stash();
@@ -377,6 +411,31 @@ impl OxiApp {
         if done {
             self.conv.git_ui.commit_gen_rx = None;
         }
+    }
+
+    /// Stage all unstaged files (when nothing is staged yet) and commit using the current
+    /// `commit_message`, clearing the field and showing a toast.
+    pub(super) fn commit_changes_with_message(&mut self, ctx: &egui::Context) {
+        let msg = self.conv.git_ui.commit_message.trim().to_owned();
+        if msg.is_empty() {
+            return;
+        }
+        let stage_all = self.conv.git.staged.is_empty() && !self.conv.git.unstaged.is_empty();
+        if stage_all {
+            let paths: Vec<String> = self
+                .conv
+                .git
+                .unstaged
+                .iter()
+                .map(|e| e.path.clone())
+                .collect();
+            if !paths.is_empty() {
+                self.request(GitOp::Stage(paths));
+            }
+        }
+        self.request(GitOp::Commit(msg));
+        self.conv.git_ui.commit_message.clear();
+        crate::ui::chrome::show_toast(ctx, "Committed changes");
     }
 
     /// True while a commit message is being collected or generated.

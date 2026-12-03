@@ -426,6 +426,7 @@ mod tests {
             pinned: vec![],
             archived: Vec::new(),
             folded_groups: vec![],
+            added_at: None,
             worktree: None,
         }
     }
