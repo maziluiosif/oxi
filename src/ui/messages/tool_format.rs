@@ -165,6 +165,7 @@ fn tool_action_label(name: &str) -> String {
         "guardian_review" => "Guardian review",
         "diagnostics" => "Checked",
         "task" => "Sub-agent",
+        "generate_image" => "Generated image",
         _ => return other_tool_label(name),
     }
     .to_string()
@@ -188,6 +189,7 @@ fn tool_running_label(name: &str) -> String {
         "delete" => "Deleting",
         "move" => "Moving",
         "mkdir" => "Creating",
+        "generate_image" => "Generating image",
         "bash" => "Running",
         "grep" => "Searching",
         "codebase_search" => "Searching code",

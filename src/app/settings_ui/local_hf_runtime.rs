@@ -394,7 +394,7 @@ impl OxiApp {
         }
     }
 
-    pub(super) fn start_local_model(
+    pub(crate) fn start_local_model(
         &mut self,
         _ctx: &egui::Context,
         m: local_models::DownloadedModel,
@@ -517,7 +517,7 @@ impl OxiApp {
         );
     }
 
-    pub(super) fn stop_local_model(&mut self) {
+    pub(crate) fn stop_local_model(&mut self) {
         if let Some(mut rt) = self.conv.local_runtime.take() {
             let _ = rt.child.kill();
             let _ = rt.child.wait();

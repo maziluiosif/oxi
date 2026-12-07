@@ -39,9 +39,9 @@ pub fn tool_side_effect(name: &str) -> ToolSideEffect {
         | "chat_search" | "task_status" | "task_cancel" => ToolSideEffect::ReadOnly,
         // Starts another agent, which works on its own: always asked, never in plan mode.
         "delegate_task" => ToolSideEffect::UnknownExternal,
-        "write" | "edit" | "delete" | "move" | "mkdir" | "scratchpad" | "learn_rules" => {
-            ToolSideEffect::WorkspaceMutation
-        }
+        // `generate_image` writes a PNG into the workspace (and may run a CLI or SSH command).
+        "write" | "edit" | "delete" | "move" | "mkdir" | "scratchpad" | "learn_rules"
+        | "generate_image" => ToolSideEffect::WorkspaceMutation,
         // Type-checkers run project build scripts (build.rs, npx), so treat them like bash.
         "bash" | "diagnostics" => ToolSideEffect::Shell,
         // Even command-free evidence tools stay serialized: they allocate ids and write reports.
@@ -62,6 +62,7 @@ mod definitions;
 mod diagnostics;
 mod diff;
 mod file_ops;
+mod image_gen;
 mod paths;
 mod scratchpad;
 mod shell_search;
@@ -107,6 +108,9 @@ pub struct ToolEnv {
     /// The chat's delegation mailbox (see [`crate::delegation`]); `None` where delegating is
     /// not possible (helpers, sub-agents, a headless server).
     pub delegation: Option<std::path::PathBuf>,
+    /// Image generation settings for `generate_image`; `None` where it is unavailable
+    /// (sub-agents, helpers) or turned off in Settings.
+    pub image_gen: Option<Arc<crate::image_gen::ImageGenContext>>,
 }
 
 pub fn run_tool(cwd: &Path, name: &str, args: &Value, env: &ToolEnv) -> ToolResult {
@@ -272,6 +276,7 @@ fn run_tool_inner(
                 "delegate_task" | "task_status" | "task_cancel" => {
                     crate::delegation::call(env.delegation.as_deref(), name, args)
                 }
+                "generate_image" => image_gen::tool_generate_image(cwd, args, env),
                 _ => Err(paths::err("unknown tool")),
             };
             match result {

@@ -35,6 +35,7 @@ const SETTINGS_NAV: &[SettingsNavGroup] = &[
         caption: "AI & Agents",
         items: &[
             (SettingsTab::Providers, ICON_PROVIDERS, "Providers"),
+            (SettingsTab::ImageGen, ICON_IMAGE, "Image generation"),
             (SettingsTab::Agent, ICON_TOOLS, "Tools & MCP"),
             (SettingsTab::Permissions, ICON_AGENT, "Permissions"),
             (SettingsTab::Prompts, ICON_PROMPTS, "Prompts"),
@@ -155,6 +156,7 @@ impl OxiApp {
                     || cur.git_use_system_cli != orig.git_use_system_cli
                     || cur.git_executable != orig.git_executable
             }
+            SettingsTab::ImageGen => cur.image_gen != orig.image_gen,
             SettingsTab::Server | SettingsTab::Storage => false,
             SettingsTab::About => cur.auto_update != orig.auto_update,
         }
@@ -726,6 +728,7 @@ impl OxiApp {
     fn render_settings_body(&mut self, ui: &mut Ui) {
         match self.conv.settings_page.tab {
             SettingsTab::Providers => self.render_settings_providers_panel(ui),
+            SettingsTab::ImageGen => self.render_settings_image_gen_panel(ui),
             SettingsTab::Agent => self.render_settings_agent_panel(ui),
             SettingsTab::Permissions => self.render_settings_permissions_panel(ui),
             SettingsTab::GitHub => self.render_settings_github_panel(ui),

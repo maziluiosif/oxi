@@ -1426,6 +1426,7 @@ fn approval_question(tool: &str) -> String {
         "delete" => "Delete this?".to_string(),
         "move" => "Move this?".to_string(),
         "mkdir" => "Create this folder?".to_string(),
+        "generate_image" => "Generate this image?".to_string(),
         other => format!("Allow {}?", tool_status_label(other)),
     }
 }

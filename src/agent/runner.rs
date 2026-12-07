@@ -190,6 +190,15 @@ fn spawn_agent_attempt(
         let mut system =
             crate::agent::prompt::build_system_prompt_for_workspace(&settings, cwd_ref);
         let mut enabled = settings.tools_enabled.clone();
+        // With image generation off in Settings the tool isn't offered at all.
+        if !settings.image_gen.enabled
+            && let Some(i) = crate::settings::ALL_TOOL_NAMES
+                .iter()
+                .position(|n| *n == "generate_image")
+            && let Some(on) = enabled.get_mut(i)
+        {
+            *on = false;
+        }
         if plan_mode {
             system.push_str(crate::agent::prompt::PLAN_MODE_PROMPT);
             for (on, name) in enabled.iter_mut().zip(crate::settings::ALL_TOOL_NAMES) {
@@ -282,6 +291,13 @@ fn spawn_agent_attempt(
                 && crate::orchestrator::Role::of_session_key(&acp_session_key)
                     != Some(crate::orchestrator::Role::Worker))
             .then(|| crate::delegation::dir_for(&acp_session_key)),
+            image_gen: settings.image_gen.enabled.then(|| {
+                Arc::new(crate::image_gen::ImageGenContext::new(
+                    settings.image_gen.clone(),
+                    Some(cfg.clone()),
+                    Some(tunnels.clone()),
+                ))
+            }),
         };
         let mut gate = ApprovalGate::new(ApprovalPolicy::from_settings(&settings), approval_rx)
             .with_plan_mode(plan_mode)

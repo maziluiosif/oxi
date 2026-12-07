@@ -104,6 +104,7 @@ async fn run_async(req: CompleteRequest, tx: &Sender<CompleteEvent>) -> Result<S
         subagent: None,
         evidence: None,
         delegation: None,
+        image_gen: None,
     };
 
     if cfg.is_acp() {

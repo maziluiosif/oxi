@@ -203,6 +203,8 @@ pub const ICON_SEARCH: &str = "\u{f002}";
 pub const ICON_ACTIVITY: &str = "\u{f0430}";
 /// Evidence mode toggle, captures — nf-fa-camera.
 pub const ICON_CAMERA: &str = "\u{f030}";
+/// Settings → Image generation — nf-fa-image.
+pub const ICON_IMAGE: &str = "\u{f03e}";
 /// Plan mode toggle — nf-md-map_outline.
 pub const ICON_PLAN: &str = "\u{f0982}";
 /// Agent checklist (`todo_write`) — nf-md-format_list_checks.

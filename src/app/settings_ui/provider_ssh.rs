@@ -6,125 +6,239 @@ use crate::app::task_runner::spawn_async_task;
 use crate::settings::{ComputeLocation, LlmProviderKind, SshConfig};
 use crate::theme::*;
 use crate::ui::chrome::{
-    alert_banner, card_frame, field_label_first, ghost_button, segmented_control,
-    settings_card_header, settings_password_field, settings_text_field_width,
+    alert_banner, card_frame, field_label_first, ghost_button, settings_card_header,
+    settings_password_field, settings_text_field_width,
 };
 
 use super::super::{OxiApp, SshTestMsg};
+use super::connection_helpers::HostSuggestion;
 
-impl OxiApp {
-    /// "Local" vs "Remote (SSH)" compute target, shown only for self-hosted runtimes
-    /// (LM Studio / Ollama / Local HF) where running on another host over SSH is meaningful.
-    pub(super) fn render_compute_target_section(&mut self, ui: &mut Ui, kind: LlmProviderKind) {
-        // Remote HF shows this inside its numbered "Connect to the host" step, which already
-        // explains the context, so the card stays terse there.
-        let guided = kind == LlmProviderKind::RemoteHf;
-        card_frame().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            if guided {
-                settings_card_header(ui, "Server", None);
-            } else {
-                settings_card_header(
-                    ui,
-                    "Compute target",
-                    Some("Where the model runtime listens: this machine, or another host via SSH tunnel."),
-                );
-            }
-            let is_remote = matches!(
-                self.conv.settings.provider(kind).location,
-                ComputeLocation::RemoteSsh(_)
-            );
-            if kind != LlmProviderKind::RemoteHf
-                && let Some(picked) = segmented_control(
-                    ui,
-                    ("compute_target", kind.slug()),
-                    &["Local", "Remote (SSH)"],
-                    usize::from(is_remote),
-                    None,
-                )
+/// `user@host` (or just `host`), with a non-default SSH port.
+pub(super) fn ssh_target_label(cfg: &SshConfig) -> String {
+    let mut s = if cfg.user.trim().is_empty() {
+        cfg.host.trim().to_string()
+    } else {
+        format!("{}@{}", cfg.user.trim(), cfg.host.trim())
+    };
+    if cfg.port != 22 {
+        s.push_str(&format!(":{}", cfg.port));
+    }
+    s
+}
+
+/// Fill an SSH target from a suggested host.
+pub(super) fn apply_host_suggestion(cfg: &mut SshConfig, h: &HostSuggestion) {
+    if cfg.host != h.host {
+        // Another host presents another key.
+        cfg.pinned_host_key = None;
+    }
+    cfg.host = h.host.clone();
+    if let Some(user) = &h.user {
+        cfg.user = user.clone();
+    }
+    cfg.port = h.port.unwrap_or(22);
+}
+
+/// Host / port / user (and the runtime port on the remote side) fields.
+pub(super) fn ssh_fields(ui: &mut Ui, cfg: &mut SshConfig, show_remote_port: bool) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            field_label_first(ui, "SSH host");
+            settings_text_field_width(ui, &mut cfg.host, "192.168.1.10 or myhost.local", 220.0);
+        });
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            field_label_first(ui, "SSH port");
+            let mut port_str = cfg.port.to_string();
+            if settings_text_field_width(ui, &mut port_str, "22", 80.0).changed()
+                && let Ok(p) = port_str.trim().parse::<u16>()
             {
-                if picked == 0 && is_remote {
-                    self.conv.settings.provider_mut(kind).location = ComputeLocation::Local;
-                } else if picked == 1 && !is_remote {
-                    self.conv.settings.provider_mut(kind).location =
-                        ComputeLocation::RemoteSsh(SshConfig {
-                            remote_runtime_port: kind.default_remote_runtime_port(),
-                            ..SshConfig::default()
-                        });
-                }
-            }
-
-            if let ComputeLocation::RemoteSsh(cfg) =
-                &mut self.conv.settings.provider_mut(kind).location
-            {
-                if !guided {
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(
-                            "Runs the model on another host (e.g. a machine on your LAN) over SSH. The runtime must listen on 127.0.0.1 there; oxi forwards a local port to it.",
-                        )
-                        .size(FS_TINY)
-                        .color(c_text_faint()),
-                    );
-                    ui.add_space(6.0);
-                }
-
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        field_label_first(ui, "SSH host");
-                        settings_text_field_width(
-                            ui,
-                            &mut cfg.host,
-                            "192.168.1.10 or myhost.local",
-                            220.0,
-                        );
-                    });
-                    ui.add_space(8.0);
-                    ui.vertical(|ui| {
-                        field_label_first(ui, "SSH port");
-                        let mut port_str = cfg.port.to_string();
-                        if settings_text_field_width(ui, &mut port_str, "22", 80.0).changed()
-                            && let Ok(p) = port_str.trim().parse::<u16>()
-                        {
-                            cfg.port = p;
-                        }
-                    });
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        field_label_first(ui, "SSH user");
-                        settings_text_field_width(
-                            ui,
-                            &mut cfg.user,
-                            "Empty uses your login name",
-                            220.0,
-                        );
-                    });
-                    if kind != LlmProviderKind::RemoteHf {
-                        ui.add_space(8.0);
-                        ui.vertical(|ui| {
-                            field_label_first(ui, "Remote runtime port");
-                            let mut rport_str = cfg.remote_runtime_port.to_string();
-                            if settings_text_field_width(ui, &mut rport_str, "11434", 80.0)
-                                .changed()
-                                && let Ok(p) = rport_str.trim().parse::<u16>()
-                            {
-                                cfg.remote_runtime_port = p;
-                            }
-                        });
-                    }
-                });
+                cfg.port = p;
             }
         });
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            field_label_first(ui, "SSH user");
+            settings_text_field_width(ui, &mut cfg.user, "Empty uses your login name", 220.0);
+        });
+        if show_remote_port {
+            ui.add_space(8.0);
+            ui.vertical(|ui| {
+                field_label_first(ui, "Remote runtime port");
+                let mut rport_str = cfg.remote_runtime_port.to_string();
+                if settings_text_field_width(ui, &mut rport_str, "11434", 80.0).changed()
+                    && let Ok(p) = rport_str.trim().parse::<u16>()
+                {
+                    cfg.remote_runtime_port = p;
+                }
+            });
+        }
+    });
+}
 
-        if !matches!(
-            self.conv.settings.provider(kind).location,
-            ComputeLocation::RemoteSsh(_)
-        ) {
+/// Compact green "Connected to …" bar with a toggle button on the right.
+pub(super) fn connected_bar(ui: &mut Ui, text: &str, button: &str, clicked: &mut bool) {
+    let tint = |alpha| {
+        egui::Color32::from_rgba_unmultiplied(
+            c_success().r(),
+            c_success().g(),
+            c_success().b(),
+            alpha,
+        )
+    };
+    egui::Frame::new()
+        .fill(tint(24))
+        .stroke(egui::Stroke::new(1.0, tint(90)))
+        .corner_radius(egui::CornerRadius::same(RADIUS_BUTTON))
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{ICON_CHECK_CIRCLE}  {text}"))
+                        .size(FS_SMALL)
+                        .color(c_success()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ghost_button(ui, button, false).clicked() {
+                        *clicked = true;
+                    }
+                });
+            });
+        });
+    ui.add_space(8.0);
+}
+
+impl OxiApp {
+    /// Remote HF's "Connect to the host" step: once connected it folds into a one-line summary
+    /// with an "Edit connection" toggle, so the page is about picking and running models.
+    pub(super) fn render_compute_target_section(&mut self, ui: &mut Ui, kind: LlmProviderKind) {
+        let connected_port = self
+            .conv
+            .settings_page
+            .ssh_test
+            .get(&kind)
+            .and_then(|s| s.result.as_ref())
+            .and_then(|r| r.as_ref().ok().copied());
+        // A successful model listing over SSH proves the connection as well as a test does.
+        let lm = &self.conv.local_models;
+        let listed = kind == LlmProviderKind::RemoteHf
+            && !lm.remote_list_loading
+            && self
+                .conv
+                .settings
+                .provider(kind)
+                .ssh_config()
+                .is_some_and(|c| {
+                    !c.host.trim().is_empty()
+                        && lm.remote_list_for.as_deref()
+                            == Some(format!("{}@{}:{}", c.user, c.host, c.port).as_str())
+                })
+            && !lm
+                .remote_runtime_status
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Could not list models"));
+        let connected = connected_port.is_some() || listed;
+        let editing = self.conv.settings_page.connection.editing_remote_hf;
+        if connected && !editing {
+            let target = self
+                .conv
+                .settings
+                .provider(kind)
+                .ssh_config()
+                .map(ssh_target_label)
+                .unwrap_or_default();
+            let port = self
+                .conv
+                .settings
+                .provider(kind)
+                .ssh_config()
+                .map(|c| c.remote_runtime_port)
+                .unwrap_or_default();
+            let mut edit = false;
+            connected_bar(
+                ui,
+                &format!("Connected to {target} (port {port})"),
+                "Edit connection",
+                &mut edit,
+            );
+            if edit {
+                self.conv.settings_page.connection.editing_remote_hf = true;
+            }
             return;
         }
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                settings_card_header(ui, "Server", None);
+                if connected {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        if ghost_button(ui, "Done", false).clicked() {
+                            self.conv.settings_page.connection.editing_remote_hf = false;
+                        }
+                    });
+                }
+            });
+            self.render_ssh_host_fields(ui, kind);
+        });
+        card_frame().show(ui, |ui| {
+            settings_card_header(
+                ui,
+                "SSH credentials",
+                Some(
+                    "Your SSH keys (ssh-agent, ~/.ssh/id_*) are tried first; a password is only needed without one. It's stored in the OS keychain, never in settings.json.",
+                ),
+            );
+            self.render_ssh_credentials_body(ui, kind);
+        });
+    }
 
+    /// Host chips (`~/.ssh/config`, other providers, Tailscale), "Reuse host from…" and the
+    /// host / port / user / remote port fields of `kind`'s SSH target.
+    pub(super) fn render_ssh_host_fields(&mut self, ui: &mut Ui, kind: LlmProviderKind) {
+        let hosts = self.host_suggestions(ui.ctx());
+        let sources = super::connection_helpers::ssh_sources(&self.conv.settings, Some(kind));
+        let mut picked: Option<SshConfig> = None;
+        if !sources.is_empty() {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                ui.label(
+                    RichText::new("Reuse host from")
+                        .size(FS_TINY)
+                        .color(c_text_faint()),
+                );
+                for (source, cfg) in &sources {
+                    if super::layout::tool_chip(ui, source.label(), false)
+                        .on_hover_text(ssh_target_label(cfg))
+                        .clicked()
+                    {
+                        picked = Some(cfg.clone());
+                    }
+                }
+            });
+        }
+        let chip = super::connection_helpers::host_chips(ui, "Hosts", &hosts);
+        if let ComputeLocation::RemoteSsh(cfg) = &mut self.conv.settings.provider_mut(kind).location
+        {
+            if let Some(src) = picked {
+                cfg.host = src.host;
+                cfg.user = src.user;
+                cfg.port = src.port;
+                cfg.pinned_host_key = src.pinned_host_key;
+            }
+            if let Some(h) = chip {
+                apply_host_suggestion(cfg, &h);
+            }
+            ui.add_space(8.0);
+            ssh_fields(ui, cfg, kind != LlmProviderKind::RemoteHf);
+        }
+    }
+
+    /// SSH password, "Test connection" and host-key status for `kind` (no card around it).
+    pub(super) fn render_ssh_credentials_body(&mut self, ui: &mut Ui, kind: LlmProviderKind) {
         // Lazily load the saved password (if any) into the in-memory draft on first touch.
         self.conv
             .settings_page
@@ -144,15 +258,7 @@ impl OxiApp {
                     .unwrap_or_default()
                     .to_string()
             });
-
-        card_frame().show(ui, |ui| {
-            settings_card_header(
-                ui,
-                "SSH credentials",
-                Some(
-                    "Your SSH keys (ssh-agent, ~/.ssh/id_*) are tried first; a password is only needed without one. It's stored in the OS keychain, never in settings.json.",
-                ),
-            );
+        {
             field_label_first(ui, "SSH password (optional)");
             let changed = self
                 .conv
@@ -177,7 +283,6 @@ impl OxiApp {
                         Some(format!("Save SSH password: {e}"));
                 }
             }
-
             ui.add_space(8.0);
             // Clone the status out first so rendering it doesn't hold an immutable borrow of
             // `self.conv` while the buttons need `&mut self`.
@@ -256,7 +361,7 @@ impl OxiApp {
             if rerun_test {
                 self.spawn_ssh_test(ui.ctx(), kind);
             }
-        });
+        }
     }
 
     /// Kick off a background SSH "Test connection" check for `kind`'s `RemoteSsh` config,
@@ -319,6 +424,21 @@ impl OxiApp {
         }
         let mut changed = false;
         for (slug, fp) in observed {
+            if slug == crate::settings::IMAGE_GEN_CREDENTIAL_KEY {
+                let ssh = &mut self.conv.settings.image_gen.ssh;
+                if ssh.pinned_host_key.is_none() {
+                    ssh.pinned_host_key = Some(fp.clone());
+                    changed = true;
+                }
+                // Settings → Image generation edits a copy: keep the dirty check quiet.
+                if let Some(orig) = self.conv.settings_page.original.as_mut()
+                    && orig.image_gen.ssh.host == ssh.host
+                    && orig.image_gen.ssh.pinned_host_key.is_none()
+                {
+                    orig.image_gen.ssh.pinned_host_key = Some(fp);
+                }
+                continue;
+            }
             let Some(kind) = LlmProviderKind::ALL.into_iter().find(|k| k.slug() == slug) else {
                 continue;
             };

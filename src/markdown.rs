@@ -76,9 +76,11 @@ impl<'a> Iterator for MarkdownParser<'a> {
                 title,
                 id,
             }) => {
-                let dest_url = self
-                    .base_dir
-                    .and_then(|base| resolve_image_uri(base, &dest_url))
+                let dest_url = decode_file_uri(&dest_url)
+                    .or_else(|| {
+                        self.base_dir
+                            .and_then(|base| resolve_image_uri(base, &dest_url))
+                    })
                     .map_or(dest_url, Into::into);
                 Event::Start(Tag::Image {
                     link_type,
@@ -109,7 +111,20 @@ fn resolve_image_uri(base_dir: &Path, destination: &str) -> Option<String> {
     let resolved = base.join(destination).ok()?;
     // egui's file loader expects a filesystem path after `file://`; it does not
     // percent-decode URL paths. Decode spaces/Unicode before passing it to the loader.
-    let path = resolved.to_file_path().ok()?;
+    loader_file_uri(&resolved.to_file_path().ok()?)
+}
+
+/// A percent-encoded absolute `file://` URI (as written by image generation, so Markdown keeps
+/// a path with spaces in one piece) in the decoded form egui's file loader reads.
+fn decode_file_uri(destination: &str) -> Option<String> {
+    if !destination.starts_with("file://") || !destination.contains('%') {
+        return None;
+    }
+    let path = url::Url::parse(destination).ok()?.to_file_path().ok()?;
+    loader_file_uri(&path)
+}
+
+fn loader_file_uri(path: &Path) -> Option<String> {
     if cfg!(windows) {
         let path = path.to_str()?.replace('\\', "/");
         // The loader treats a URI host as a UNC server. Local drive paths need
@@ -514,6 +529,24 @@ mod image_uri_tests {
         ] {
             assert_eq!(resolve_image_uri(base, destination), None);
         }
+    }
+
+    #[test]
+    fn encoded_absolute_file_uri_is_decoded_for_the_loader() {
+        let path = if cfg!(windows) {
+            Path::new(r"C:\my pics\a (1).png")
+        } else {
+            Path::new("/my pics/a (1).png")
+        };
+        let encoded = crate::image_gen::file_uri(path);
+        let expected = if cfg!(windows) {
+            "file:///C:/my pics/a (1).png"
+        } else {
+            "file:///my pics/a (1).png"
+        };
+        assert_eq!(decode_file_uri(&encoded).as_deref(), Some(expected));
+        assert_eq!(decode_file_uri("file:///plain/path.png"), None);
+        assert_eq!(decode_file_uri("https://x/a%20b.png"), None);
     }
 
     #[cfg(windows)]

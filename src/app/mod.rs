@@ -36,6 +36,7 @@ mod focus_mode;
 mod fork;
 mod frame_stats;
 mod git_panel;
+mod image_gen_chat;
 mod import_sessions;
 mod input_history;
 mod links;
@@ -315,6 +316,7 @@ impl OxiApp {
                 },
                 local_model_rxs: Vec::new(),
                 local_runtime: None,
+                image_gen: Default::default(),
                 update: state::UpdateCheckState {
                     probation: crate::update::note_launch().inspect(|_| {
                         // Running this long proves the update: its backup can go.

@@ -947,6 +947,7 @@ mod tests {
             subagent: None,
             evidence: None,
             delegation: None,
+            image_gen: None,
         };
         let mut messages = vec![json!({"role": "user", "content": "write hello.txt"})];
         let tools = vec![json!({

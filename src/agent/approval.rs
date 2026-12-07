@@ -49,6 +49,7 @@ pub fn approval_summary(name: &str, args: &Option<Value>) -> String {
         "write" | "edit" | "delete" | "mkdir" => &["path", "Path", "file_path", "filePath"],
         "move" => &["from", "From"],
         "scratchpad" => &["mode"],
+        "generate_image" => &["prompt"],
         _ => &[],
     };
     fields
@@ -1025,6 +1026,7 @@ mod tests {
             "move",
             "mkdir",
             "scratchpad",
+            "generate_image",
             "mcp_github_create_issue",
         ] {
             assert!(ApprovalPolicy::new(true, true).requires_approval(t));
