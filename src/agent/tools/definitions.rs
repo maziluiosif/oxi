@@ -301,6 +301,24 @@ pub fn tool_definitions_json(enabled: &[bool], bash_timeout_cap_secs: u32) -> Ve
                     }
                 }
             }),
+            "generate_image" => serde_json::json!({
+                "type": "function",
+                "function": {
+                    "name": "generate_image",
+                    "description": "Generate an image from a text prompt with the user's configured image model (a local or remote diffusion model such as FLUX.2 Klein, or an OpenAI-compatible image API) and save it as a PNG in the workspace (default: .oxi/generated-images/). Can take 10-90 seconds. The result contains a Markdown image link `![...](file://...)`: include that link verbatim in your answer so the user sees the image inline. Write a detailed, visual prompt (subject, style, composition, lighting).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "prompt": { "type": "string", "description": "What the image should show" },
+                            "size": { "type": "string", "description": "WIDTHxHEIGHT, e.g. 1024x1024, 768x768, 1024x768, 768x1024, 512x512 (default from settings)" },
+                            "steps": { "type": "integer", "description": "Diffusion steps, 1-50 (default from settings, usually 4)" },
+                            "seed": { "type": "integer", "description": "Seed for a reproducible result (optional)" },
+                            "output_path": { "type": "string", "description": "Where to save the image, relative to the workspace (optional)" }
+                        },
+                        "required": ["prompt"]
+                    }
+                }
+            }),
             _ => continue,
         };
         out.push(def);

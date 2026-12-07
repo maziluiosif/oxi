@@ -121,6 +121,7 @@ mod live_tests {
             subagent: None,
             evidence: None,
             delegation: None,
+            image_gen: None,
         };
         let tools = crate::agent::tools::tool_definitions_json(&enabled, 30);
         let inbox = SteerInbox::default();

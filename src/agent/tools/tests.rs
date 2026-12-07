@@ -39,6 +39,7 @@ fn all_enabled() -> ToolEnv {
         subagent: None,
         evidence: None,
         delegation: None,
+        image_gen: None,
     }
 }
 

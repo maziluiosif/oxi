@@ -277,7 +277,7 @@ fn tools_enabled_default_all_true() {
 
 #[test]
 fn all_tool_names_has_expected_tools() {
-    assert_eq!(ALL_TOOL_NAMES.len(), 22);
+    assert_eq!(ALL_TOOL_NAMES.len(), 23);
     // Positional flags: new tools are appended after the original ones.
     assert_eq!(
         &ALL_TOOL_NAMES[15..],
@@ -288,7 +288,8 @@ fn all_tool_names_has_expected_tools() {
             "scratchpad",
             "delegate_task",
             "task_status",
-            "task_cancel"
+            "task_cancel",
+            "generate_image"
         ]
     );
     assert!(ALL_TOOL_NAMES.contains(&"bash"));
@@ -872,4 +873,39 @@ fn fold_keys_of_the_old_date_groups_are_dropped() {
     s.normalize();
     assert_eq!(s.workspaces[0].folded_groups, [CHECKOUT_FOLD]);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn settings_without_image_gen_load_with_defaults() {
+    let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+    let obj = value.as_object_mut().unwrap();
+    obj.remove("image_gen");
+    // An older file: one tool flag short (no `generate_image`).
+    obj.insert("tools_enabled".into(), json!(vec![true; 22]));
+    let (mut s, error) = AppSettings::from_current_value(value);
+    assert!(error.is_none());
+    assert!(s.unreadable.is_empty());
+    assert_eq!(s.image_gen, crate::settings::ImageGenSettings::default());
+    s.normalize();
+    assert_eq!(s.tools_enabled.len(), ALL_TOOL_NAMES.len());
+    let i = ALL_TOOL_NAMES
+        .iter()
+        .position(|n| *n == "generate_image")
+        .unwrap();
+    assert!(s.tools_enabled[i]);
+}
+
+#[test]
+fn image_gen_round_trips_without_its_api_key() {
+    let mut s = AppSettings::default();
+    s.image_gen.target = crate::settings::ImageGenTarget::DirectUrl;
+    s.image_gen.base_url = "http://100.121.160.28:8080/v1".into();
+    s.image_gen.api_key = "sk-image-secret".into();
+    let json = s.to_json_string().unwrap();
+    assert!(!json.contains("sk-image-secret"));
+    assert!(json.contains("\"direct_url\""));
+    let (back, error) = AppSettings::from_current_value(serde_json::from_str(&json).unwrap());
+    assert!(error.is_none());
+    assert_eq!(back.image_gen.base_url, s.image_gen.base_url);
+    assert!(back.image_gen.api_key.is_empty());
 }

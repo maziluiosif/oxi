@@ -55,6 +55,7 @@ pub enum SettingsTab {
     Server,
     Storage,
     About,
+    ImageGen,
 }
 
 /// Action to continue after the user resolves an unsaved-settings exit prompt.
@@ -866,6 +867,10 @@ pub struct SettingsPageState {
     pub server: super::settings_ui::server_panel::ServerPanel,
     /// Settings → Models: background probe, update, and login state for coding-agent CLIs.
     pub cli_agents: super::settings_ui::provider_cli::CliAgentsState,
+    /// Connection cards: server probes, host suggestions, address drafts.
+    pub connection: super::settings_ui::connection_helpers::ConnectionUiState,
+    /// Settings → Image generation: SSH password draft, tests.
+    pub image_gen: super::settings_ui::image_gen_panel::ImageGenPanelState,
 }
 
 /// The diff view that replaces the chat while a file/commit diff is open.
@@ -1100,6 +1105,8 @@ pub struct ConversationState {
     /// receiver here would lose the older operation's result and leave its loading flag stuck.
     pub local_model_rxs: Vec<std::sync::mpsc::Receiver<crate::local_models::LocalModelMsg>>,
     pub local_runtime: Option<LocalRuntimeState>,
+    /// `/image` generations in flight (see [`super::image_gen_chat`]).
+    pub image_gen: super::image_gen_chat::ImageGenUiState,
     pub update: UpdateCheckState,
     /// In-flight context compaction (manual `/compact` or automatic pre-send), if any.
     /// At most one runs app-wide; drained each frame. See [`super::compaction`].

@@ -64,6 +64,11 @@ impl AppSettings {
         settings.migrate_secrets_to_keychain();
         let unified = crate::secrets::load_unified();
         settings.github_token = unified.github_token.clone();
+        settings.image_gen.api_key = unified
+            .provider_api_keys
+            .get(super::super::IMAGE_GEN_CREDENTIAL_KEY)
+            .cloned()
+            .unwrap_or_default();
         for server in &mut settings.mcp_servers {
             if let Some(secret) = unified.mcp.get(&server.name) {
                 server.bearer_token = secret.bearer_token.clone();
@@ -122,6 +127,19 @@ impl AppSettings {
                     .insert(slug.to_string(), cfg.api_key.clone());
                 changed = true;
             }
+        }
+        // The image endpoint's key shares the provider-key map under its own slug, which no
+        // provider uses, so the loop above never touches it.
+        let image_slug = super::super::IMAGE_GEN_CREDENTIAL_KEY;
+        if self.image_gen.api_key.is_empty() {
+            if unified.provider_api_keys.remove(image_slug).is_some() {
+                changed = true;
+            }
+        } else if unified.provider_api_keys.get(image_slug) != Some(&self.image_gen.api_key) {
+            unified
+                .provider_api_keys
+                .insert(image_slug.to_string(), self.image_gen.api_key.clone());
+            changed = true;
         }
         if unified.github_token != self.github_token {
             unified.github_token = self.github_token.clone();

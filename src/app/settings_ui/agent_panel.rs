@@ -34,6 +34,7 @@ const TOOL_GROUPS: &[(&str, &[&str])] = &[
     ("Notes", &["scratchpad"]),
     ("Git", &["git_status", "git_diff"]),
     ("Web", &["web_search", "web_fetch"]),
+    ("Media", &["generate_image"]),
 ];
 
 impl OxiApp {

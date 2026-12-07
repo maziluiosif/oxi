@@ -124,6 +124,8 @@ impl OxiApp {
                     },
                 );
                 self.fetch_error(ui, kind);
+            } else if super::provider_connection::uses_connection_card(kind) {
+                self.render_self_hosted_connection(ui, kind);
             } else if kind.has_custom_endpoint() {
                 setting_block(ui, "Base URL", Some("Empty uses the default."), |ui| {
                     settings_text_field(
@@ -239,14 +241,6 @@ impl OxiApp {
                 });
             }
         });
-
-        // ── Compute target ─────────────────────────────────────────────────
-        if matches!(
-            kind,
-            LlmProviderKind::LmStudio | LlmProviderKind::LlamaCpp | LlmProviderKind::Ollama
-        ) {
-            self.render_compute_target_section(ui, kind);
-        }
     }
 
     /// One line on the provider's model fetch (also the ACP launch check), if there is one.

@@ -63,6 +63,7 @@ mod tests {
             subagent: None,
             evidence: None,
             delegation: None,
+            image_gen: None,
             undo_journal: Some(journal.clone()),
         };
         for args in [

@@ -82,6 +82,8 @@ impl eframe::App for OxiApp {
         self.drain_voice(ctx);
         self.drain_voice_models(ctx);
         self.drain_ssh_test(ctx);
+        self.drain_image_jobs(ctx);
+        self.drain_settings_probes(ctx);
         self.pin_observed_host_keys();
         self.drain_oauth(ctx);
         self.drain_cli_agents(ctx);

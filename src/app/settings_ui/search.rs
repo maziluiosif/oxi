@@ -35,6 +35,31 @@ pub(super) struct SettingsHit {
 type Entry = (SettingsTab, &'static str, &'static str, &'static str);
 
 const ENTRIES: &[Entry] = &[
+    // Image generation
+    (
+        SettingsTab::ImageGen,
+        "Image generation",
+        "Enable image generation",
+        "image picture diffusion flux mflux dall-e gpt-image draw generate",
+    ),
+    (
+        SettingsTab::ImageGen,
+        "Image generation",
+        "Image source",
+        "gateway tailscale lan ssh cli mflux server url endpoint",
+    ),
+    (
+        SettingsTab::ImageGen,
+        "Defaults",
+        "Image model, size and steps",
+        "flux2 klein z-image resolution steps",
+    ),
+    (
+        SettingsTab::ImageGen,
+        "Quick test",
+        "Generate test image",
+        "image try preview",
+    ),
     // Server
     (
         SettingsTab::Server,
@@ -383,9 +408,9 @@ const PROVIDER_ENTRIES: &[ProviderEntry] = &[
     ),
     (
         None,
-        "Compute target",
-        "Compute target",
-        "ssh remote host tunnel",
+        "Connection",
+        "This machine / Network / SSH tunnel",
+        "ssh remote host tunnel tailscale lan network port compute target server address test detect",
     ),
     (
         Some(LlmProviderKind::Orchestrator),
@@ -476,6 +501,7 @@ const PROVIDER_ENTRIES: &[ProviderEntry] = &[
 pub(super) fn tab_title(tab: SettingsTab) -> &'static str {
     match tab {
         SettingsTab::Providers => "Providers",
+        SettingsTab::ImageGen => "Image generation",
         SettingsTab::Prompts => "Prompts",
         SettingsTab::Agent => "Tools & MCP",
         SettingsTab::Permissions => "Permissions",
@@ -580,6 +606,7 @@ pub(super) fn search(query: &str) -> Vec<SettingsHit> {
     // Page names themselves, so "voice" or "about" lists the page even past its settings.
     for tab in [
         SettingsTab::Providers,
+        SettingsTab::ImageGen,
         SettingsTab::Prompts,
         SettingsTab::Agent,
         SettingsTab::Permissions,
@@ -686,6 +713,20 @@ mod tests {
                 "{query}"
             );
         }
+        assert!(search("flux").iter().any(|hit| matches!(
+            hit.target,
+            SettingsTarget::Page {
+                tab: SettingsTab::ImageGen,
+                ..
+            }
+        )));
+        assert!(search("tailscale").iter().any(|hit| matches!(
+            hit.target,
+            SettingsTarget::Provider {
+                card: Some("Connection"),
+                ..
+            }
+        )));
         assert!(search("   ").is_empty());
         assert!(search("no such setting zzz").is_empty());
     }

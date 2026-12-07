@@ -137,6 +137,7 @@ fn setup(
             subagent: None,
             evidence: None,
             delegation: None,
+            image_gen: None,
         },
     }
 }
@@ -255,6 +256,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         for (tab, name) in [
             (SettingsTab::Agent, "settings-agent"),
             (SettingsTab::Permissions, "settings-permissions"),
+            (SettingsTab::ImageGen, "settings-image-gen"),
             (SettingsTab::GitHub, "settings-github"),
             (SettingsTab::Prompts, "settings-prompts"),
             (SettingsTab::Voice, "settings-voice"),
@@ -286,6 +288,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                     | SettingsTab::Permissions
                     | SettingsTab::Editor
                     | SettingsTab::Prompts
+                    | SettingsTab::ImageGen
             ) {
                 rec.scroll_by(-700.0);
                 rec.still(&format!("{name}-more"));

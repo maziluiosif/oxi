@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use super::provider::{LlmProviderKind, ProviderConfig, ToolDetail, UiDensity, WebSearchBackend};
 
-pub const ALL_TOOL_NAMES: [&str; 22] = [
+pub const ALL_TOOL_NAMES: [&str; 23] = [
     "read",
     "write",
     "edit",
@@ -30,6 +30,7 @@ pub const ALL_TOOL_NAMES: [&str; 22] = [
     "delegate_task",
     "task_status",
     "task_cancel",
+    "generate_image",
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -261,6 +262,9 @@ pub struct AppSettings {
     /// Text editor preferences.
     #[serde(default)]
     pub editor: EditorSettings,
+    /// Image generation (`/image`, the `generate_image` tool). See [`super::ImageGenSettings`].
+    #[serde(default)]
+    pub image_gen: super::ImageGenSettings,
     /// Parts of `settings.json` this version could not read (usually written by a newer oxi):
     /// kept aside and written back on save, so an older binary never erases them.
     #[serde(skip)]
@@ -446,6 +450,7 @@ impl Default for AppSettings {
             router: super::router::RouterSettings::default(),
             orchestrator: super::orchestrator::OrchestratorSettings::default(),
             editor: EditorSettings::default(),
+            image_gen: super::ImageGenSettings::default(),
             unreadable: Default::default(),
         }
     }

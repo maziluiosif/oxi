@@ -125,6 +125,7 @@ fn fixture() -> (std::path::PathBuf, ToolEnv) {
         undo_journal: None,
         evidence: Some(context),
         delegation: None,
+        image_gen: None,
     };
     (cwd, env)
 }

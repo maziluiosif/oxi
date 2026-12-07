@@ -28,6 +28,10 @@ const LOCAL_COMMANDS: &[(&str, &str)] = &[
         "learn",
         "Turn this chat's corrections into rules later chats start with; /learn <focus> narrows it",
     ),
+    (
+        "image",
+        "Generate an image with your local or remote image model",
+    ),
 ];
 
 const ROW_H: f32 = 26.0;
@@ -69,7 +73,10 @@ fn filter_commands(all: Vec<AcpSlashCommand>, query: &str) -> Vec<AcpSlashComman
 }
 
 /// Local commands an agent's command of the same name can't replace.
-const ALWAYS_LOCAL: &[&str] = &["new", "plan", "evidence", "learn"];
+const ALWAYS_LOCAL: &[&str] = &["new", "plan", "evidence", "learn", "image"];
+
+/// Local commands that need input: Enter completes them instead of running them bare.
+const TAKES_INPUT: &[(&str, &str)] = &[("image", "prompt")];
 
 /// oxi's commands followed by the agent's. `/new` and `/plan` always stay oxi's; an agent
 /// `/compact` replaces oxi's, which can't shrink the context an ACP agent keeps itself.
@@ -81,7 +88,10 @@ fn merge_commands(agent: &[AcpSlashCommand]) -> Vec<AcpSlashCommand> {
         .map(|(name, description)| AcpSlashCommand {
             name: (*name).to_string(),
             description: (*description).to_string(),
-            hint: None,
+            hint: TAKES_INPUT
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, hint)| (*hint).to_string()),
         })
         .collect();
     all.extend(
@@ -335,14 +345,17 @@ mod tests {
         let merged = merge_commands(&[cmd("compact"), cmd("init"), cmd("new"), cmd("plan")]);
         assert_eq!(
             names(&merged),
-            ["new", "plan", "evidence", "learn", "compact", "init"]
+            [
+                "new", "plan", "evidence", "learn", "image", "compact", "init"
+            ]
         );
-        assert_eq!(merged[4].description, "");
+        assert_eq!(merged[5].description, "");
+        assert_eq!(merged[4].hint.as_deref(), Some("prompt"));
         assert!(!merged[1].description.is_empty());
         let local_only = merge_commands(&[]);
         assert_eq!(
             names(&local_only),
-            ["new", "compact", "plan", "evidence", "learn"]
+            ["new", "compact", "plan", "evidence", "learn", "image"]
         );
     }
 }
