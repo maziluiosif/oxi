@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.51.0] - 2026-12-07
+
+### Added
+- **Image generation:** Generate images in chat with `/image` or `/img` command, supporting OpenAI-compatible APIs, local mflux, and remote SSH tunnels.
+- **Image generation:** New settings panel to configure image source, model, size, steps, and test generation with inline preview.
+- **Image generation:** Generated images are stored in `.oxi/generated-images/` and can be clicked to zoom.
+- **Connections:** Unified connection setup for all providers (llama.cpp, Ollama, LM Studio) with three modes: This machine, Network/Tailscale, or SSH Tunnel.
+- **Connections:** Auto-detect model availability and gateway discovery when testing connections.
+- **Connections:** Support for Tailscale peers and `~/.ssh/config` integration for SSH connections.
+- **Local models:** Optional auto-pause and resume of managed local/remote servers to free RAM on resource-constrained systems.
+
+### Fixed
+- **Image generation:** Fixed Windows path separator handling in image generation.
+
+### Security
+- Updated serde_json dependency to address RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
+
 ## [1.50.0] - 2026-12-03
 
 ### Added
@@ -1577,7 +1595,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.50.0...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.51.0...HEAD
+[1.51.0]: https://github.com/maziluiosif/oxi/compare/v1.50.0...v1.51.0
 [1.50.0]: https://github.com/maziluiosif/oxi/compare/v1.49.0...v1.50.0
 [1.49.0]: https://github.com/maziluiosif/oxi/compare/v1.48.0...v1.49.0
 [1.48.0]: https://github.com/maziluiosif/oxi/compare/v1.47.1...v1.48.0
