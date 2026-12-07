@@ -1664,7 +1664,7 @@ mod tests {
     fn default_paths_and_gitignore() {
         let ws = temp_dir("ws");
         let path = default_output_path(Some(&ws), "A red fox", "png");
-        assert!(path.starts_with(ws.join(".oxi/generated-images")));
+        assert!(path.starts_with(ws.join(".oxi").join(GENERATED_DIR)));
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         assert!(
             name.starts_with("img-") && name.ends_with("-a-red-fox.png"),
@@ -1686,7 +1686,8 @@ mod tests {
         }
         assert_eq!(
             display_path(&path, Some(&ws)),
-            Path::new(".oxi/generated-images")
+            Path::new(".oxi")
+                .join(GENERATED_DIR)
                 .join(path.file_name().unwrap())
                 .display()
                 .to_string()
