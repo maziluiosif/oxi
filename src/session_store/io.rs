@@ -44,6 +44,7 @@ pub fn load_session_messages_with_wire(session_file: &str) -> Option<SessionMess
                     "partially recovered session {session_file}: line {} could not be read: {e}",
                     line_idx + 1
                 );
+                keep_damaged_copy(session_file);
                 break;
             }
         };
@@ -58,6 +59,7 @@ pub fn load_session_messages_with_wire(session_file: &str) -> Option<SessionMess
                     "partially recovered session {session_file}: invalid JSON on line {}: {e}",
                     line_idx + 1
                 );
+                keep_damaged_copy(session_file);
                 break;
             }
             Err(_) => return None,
@@ -118,6 +120,22 @@ pub fn load_session_messages_with_wire(session_file: &str) -> Option<SessionMess
         },
         wire,
     ))
+}
+
+/// A chat that loaded only up to a damaged line is rewritten without the rest on its next
+/// save. Keep the original once as `<chat>.jsonl.damaged` (never listed as a chat) so the
+/// turns past the damage can still be recovered by hand.
+fn keep_damaged_copy(session_file: &str) {
+    let mut name = std::ffi::OsString::from(session_file);
+    name.push(".damaged");
+    let backup = std::path::PathBuf::from(name);
+    if backup.exists() {
+        return;
+    }
+    match fs::copy(session_file, &backup) {
+        Ok(_) => log::warn!("kept the damaged chat as {}", backup.display()),
+        Err(e) => log::warn!("could not keep a copy of damaged chat {session_file}: {e}"),
+    }
 }
 
 /// Before this save replaces `path`: when another process (the headless server, a second
@@ -437,6 +455,26 @@ mod tests {
     #[test]
     fn load_session_messages_missing_file_returns_none() {
         assert!(load_session_messages("/nonexistent/path/session.jsonl").is_none());
+    }
+
+    #[test]
+    fn a_damaged_chat_keeps_its_original_once() {
+        let path = temp_file(
+            "damaged.jsonl",
+            b"{\"type\":\"session\",\"id\":\"abc\"}\n\
+              {\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n\
+              {not json\n\
+              {\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"later\"}}\n",
+        );
+        let file = path.to_str().unwrap();
+        assert!(load_session_messages(file).is_some());
+        let backup = format!("{file}.damaged");
+        let original = fs::read(&path).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), original);
+        // A second load leaves the first copy alone.
+        fs::write(&backup, b"first copy").unwrap();
+        assert!(load_session_messages(file).is_some());
+        assert_eq!(fs::read(&backup).unwrap(), b"first copy");
     }
 
     #[test]
