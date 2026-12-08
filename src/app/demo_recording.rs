@@ -537,6 +537,16 @@ fn run_gallery(rec: &mut Recorder<'_>) {
     rec.hold(2.2);
     rec.still("chat");
     if gallery {
+        // The notice after a crash last time.
+        rec.app().conv.sidebar.notice = Some(
+            "oxi hit an internal error last time. \
+         Details: Settings \u{2192} About \u{2192} Open crash log."
+                .to_owned(),
+        );
+        rec.harness.run_steps(3);
+        rec.still("sidebar-notice");
+        rec.app().conv.sidebar.notice = None;
+        rec.harness.run_steps(2);
         {
             use crate::agent::activity_log::{self as activity, ActivityKind};
             activity::set_enabled(true);
