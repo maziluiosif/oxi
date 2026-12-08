@@ -206,13 +206,24 @@ impl OxiApp {
             } else {
                 "Kept in the OS keychain. Empty falls back to the environment variable."
             };
-            setting_block(ui, "API key / token", Some(key_help), |ui| {
-                settings_password_field(
+            let key_status = self.key_status(kind);
+            let edited = setting_block(ui, "API key / token", Some(key_help), |ui| {
+                let r = settings_password_field(
                     ui,
                     &mut self.conv.settings.provider_mut(kind).api_key,
                     key_hint,
-                )
+                );
+                if let Some((text, color)) = key_status {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(text).size(FS_TINY).color(color));
+                }
+                r.changed()
             });
+            if edited {
+                let now = ui.ctx().input(|i| i.time);
+                self.conv.settings_page.key_edited = Some((kind, now));
+            }
+            self.check_edited_key(ui.ctx());
 
             if kind == LlmProviderKind::OpenRouter {
                 settings_disclosure(ui, "OpenRouter headers", &[], |ui| {

@@ -148,6 +148,16 @@ impl OxiApp {
             self.set_active_session_provider(kind);
         }
         self.save_settings_quietly();
+        // A model list that failed for want of a key would otherwise stay failed: the
+        // composer only loads it again when nothing is cached.
+        if !self
+            .conv
+            .fetched_models
+            .get(&kind)
+            .is_some_and(|f| f.loading)
+        {
+            self.conv.fetched_models.remove(&kind);
+        }
         self.conv.composer.input.clear();
         self.conv.composer.key_warned = None;
         let label = kind.label();
@@ -217,8 +227,22 @@ mod tests {
     fn a_bare_provider_key_is_saved_not_sent() {
         let mut app = app();
         let key = fake_key("sk-or-v1-");
+        // The model list had failed for want of a key.
+        app.conv.fetched_models.insert(
+            LlmProviderKind::OpenRouter,
+            crate::app::state::FetchedModels {
+                error: Some("Set an API key to list models.".into()),
+                ..Default::default()
+            },
+        );
         app.conv.composer.input = format!("  {key}\n");
         assert!(app.guard_keys_in_composer());
+        // ...and is loaded again with the new key.
+        assert!(
+            !app.conv
+                .fetched_models
+                .contains_key(&LlmProviderKind::OpenRouter)
+        );
         assert_eq!(
             app.conv
                 .settings
