@@ -459,6 +459,7 @@ impl Default for AppSettings {
 mod migration;
 mod persistence;
 pub(crate) use migration::unix_now;
+pub use persistence::save_error_message;
 mod query;
 mod types;
 
