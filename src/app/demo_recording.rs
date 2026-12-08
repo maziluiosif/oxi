@@ -320,6 +320,12 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.harness.run_steps(3);
         rec.still("settings-save-error");
         rec.app().conv.settings_page.save_error = None;
+        // An automatic save shows a brief "Saved" chip in the corner.
+        let now = rec.harness.ctx.input(|i| i.time);
+        rec.app().conv.settings_page.saved_at = Some(now);
+        rec.harness.run_steps(2);
+        rec.still("settings-saved");
+        rec.app().conv.settings_page.saved_at = None;
         // Search into a provider form: "API key" opens the form and flashes Connection.
         rec.app().conv.settings_page.search = "api key".into();
         rec.harness.run_steps(3);
@@ -383,6 +389,46 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                 rec.scroll_by(-900.0);
                 rec.still("settings-provider-router-quota");
             }
+        }
+        // A pasted key is checked on its own: works, then rejected.
+        {
+            let app = rec.app();
+            let kind = LlmProviderKind::OpenRouter;
+            app.conv.settings_page.provider_tab = kind;
+            app.conv.settings_page.key_edited = None;
+            app.conv.settings.provider_mut(kind).api_key = "gallery-placeholder".into();
+            app.conv.fetched_models.insert(
+                kind,
+                crate::app::state::FetchedModels {
+                    models: vec!["openai/gpt-5.1".into(), "anthropic/claude-sonnet-5".into()],
+                    ..Default::default()
+                },
+            );
+        }
+        rec.harness.run_steps(3);
+        rec.still("settings-provider-key-works");
+        {
+            let app = rec.app();
+            let kind = LlmProviderKind::OpenRouter;
+            app.conv.fetched_models.insert(
+                kind,
+                crate::app::state::FetchedModels {
+                    error: Some(
+                        super::settings_ui::provider_models::friendly_fetch_error(
+                            "models HTTP 401 Unauthorized: {\"error\":{\"message\":\"No auth credentials found\"}}",
+                        ),
+                    ),
+                    ..Default::default()
+                },
+            );
+        }
+        rec.harness.run_steps(3);
+        rec.still("settings-provider-key-rejected");
+        {
+            let app = rec.app();
+            let kind = LlmProviderKind::OpenRouter;
+            app.conv.settings.provider_mut(kind).api_key.clear();
+            app.conv.fetched_models.remove(&kind);
         }
         rec.app().conv.settings_page.tab = SettingsTab::Providers;
         rec.app().conv.settings_page.open = false;
@@ -491,6 +537,16 @@ fn run_gallery(rec: &mut Recorder<'_>) {
     rec.hold(2.2);
     rec.still("chat");
     if gallery {
+        // The notice after a crash last time.
+        rec.app().conv.sidebar.notice = Some(
+            "oxi hit an internal error last time. \
+         Details: Settings \u{2192} About \u{2192} Open crash log."
+                .to_owned(),
+        );
+        rec.harness.run_steps(3);
+        rec.still("sidebar-notice");
+        rec.app().conv.sidebar.notice = None;
+        rec.harness.run_steps(2);
         {
             use crate::agent::activity_log::{self as activity, ActivityKind};
             activity::set_enabled(true);

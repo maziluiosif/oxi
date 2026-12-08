@@ -23,7 +23,7 @@ mod prompts_panel;
 mod provider_catalog;
 pub(crate) mod provider_cli;
 mod provider_connection;
-mod provider_models;
+pub(crate) mod provider_models;
 mod provider_oauth;
 mod provider_panel;
 mod provider_ssh;
