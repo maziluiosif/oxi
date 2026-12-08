@@ -9,6 +9,21 @@ use serde_json::{Map, Value};
 use super::migration::LegacyAppSettings;
 use super::*;
 
+/// Start of the error [`AppSettings::save`] returns when only the keychain failed: the file
+/// itself was written.
+const KEYS_NOT_SAVED: &str =
+    "Settings saved. The keys work until oxi quits, but the OS keychain didn't take them";
+
+/// A save error as one sentence for the user: "Could not save settings: ..." unless the
+/// settings were saved and only the keys weren't.
+pub fn save_error_message(error: &str) -> String {
+    if error.starts_with(KEYS_NOT_SAVED) {
+        error.to_string()
+    } else {
+        format!("Could not save settings: {error}")
+    }
+}
+
 impl AppSettings {
     pub fn config_path() -> PathBuf {
         crate::app_dirs::config_dir().join("settings.json")
@@ -125,6 +140,17 @@ impl AppSettings {
     }
 
     pub fn save(&self) -> Result<(), String> {
+        self.save_to(&Self::config_path(), crate::secrets::save_unified)
+    }
+
+    /// [`Self::save`] with the file and the keychain write passed in. A keychain that refuses
+    /// the keys doesn't stop the rest from being written: they are never in the file, so the
+    /// other settings are kept and only the keys are reported (they still work until quit).
+    fn save_to(
+        &self,
+        path: &std::path::Path,
+        store_secrets: impl FnOnce(&crate::secrets::UnifiedSecrets) -> Result<(), String>,
+    ) -> Result<(), String> {
         let mut unified = crate::secrets::load_unified();
         let mut changed = false;
         for (kind, cfg) in &self.providers {
@@ -175,18 +201,22 @@ impl AppSettings {
             unified.mcp = mcp;
             changed = true;
         }
-        if changed {
-            crate::secrets::save_unified(&unified)
-                .map_err(|e| format!("Could not save credentials to the OS keychain: {e}"))?;
-        }
-        let path = Self::config_path();
+        let keychain_error = if changed {
+            store_secrets(&unified).err()
+        } else {
+            None
+        };
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let json = self.to_json_string()?;
         // Owner-only as defense in depth for the rest of this file (base URLs, model ids,
         // etc.); the actual secrets (API keys) live in the OS keychain, not here.
-        crate::fsutil::write_atomic_private(&path, json.as_bytes())
+        crate::fsutil::write_atomic_private(path, json.as_bytes())?;
+        match keychain_error {
+            Some(e) => Err(format!("{KEYS_NOT_SAVED} ({e}). Try again to keep them.")),
+            None => Ok(()),
+        }
     }
 
     /// Settings from an exported file (see Settings → Storage), keeping this computer's
@@ -464,6 +494,34 @@ fn preserve_unreadable_copy(path: &std::path::Path, error: &serde_json::Error) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_keychain_failure_still_writes_the_settings_file() {
+        crate::secrets::use_mock_store();
+        let dir = std::env::temp_dir().join(format!("oxi-save-keychain-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        let mut settings = AppSettings::default();
+        let kind = LlmProviderKind::OpenAi;
+        settings.provider_mut(kind).model_id = "kept-model".into();
+        settings.provider_mut(kind).api_key = "gallery-placeholder-value".into();
+
+        let err = settings
+            .save_to(&path, |_| Err("access denied".into()))
+            .unwrap_err();
+        assert!(err.starts_with(KEYS_NOT_SAVED), "{err}");
+        assert!(err.contains("access denied"), "{err}");
+        assert_eq!(save_error_message(&err), err);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("kept-model"));
+        assert!(!written.contains("gallery-placeholder-value"));
+
+        // Other failures still read as a failed save.
+        assert_eq!(
+            save_error_message("disk full"),
+            "Could not save settings: disk full"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
