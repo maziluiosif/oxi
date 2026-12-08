@@ -494,11 +494,7 @@ impl OxiApp {
                 if self.active_provider_ready() {
                     Vec::new()
                 } else {
-                    self.cached_configured_providers(ui.ctx())
-                        .into_iter()
-                        .filter(|k| PREFERRED_AGENTS.contains(k) && *k != provider)
-                        .take(3)
-                        .collect()
+                    ready_alternatives(&self.cached_configured_providers(ui.ctx()), provider)
                 };
             if !self.active_provider_ready() {
                 Frame::new()
@@ -539,12 +535,12 @@ impl OxiApp {
                                      agent you are already signed in to."
                                 }
                                 (false, true) => {
-                                    "Paste the key into the message box below, or use an \
-                                     agent already signed in on this computer."
+                                    "Paste the key into the message box below, or use one \
+                                     that is already set up on this computer."
                                 }
                                 (false, false) => {
-                                    "Or use an agent already installed on this computer; it \
-                                     keeps using your own sign-in."
+                                    "Or use one that is already set up on this computer; it \
+                                     keeps using your own sign-in or key."
                                 }
                             })
                             .size(FS_SMALL)
@@ -1518,9 +1514,59 @@ const PREFERRED_AGENTS: [crate::settings::LlmProviderKind; 7] = [
     crate::settings::LlmProviderKind::MuseCodeAcp,
 ];
 
+/// Hosted APIs worth offering when their key is already on this computer (an environment
+/// variable such as `OPENAI_API_KEY`, or one saved earlier). Their default address works as is.
+const KEY_PROVIDERS: [crate::settings::LlmProviderKind; 3] = [
+    crate::settings::LlmProviderKind::OpenAi,
+    crate::settings::LlmProviderKind::OpenRouter,
+    crate::settings::LlmProviderKind::OpenCodeGo,
+];
+
+/// Up to three ready providers to offer instead of `active`, which can't send yet: coding
+/// agents found on this computer first, then hosted APIs whose key is already here.
+fn ready_alternatives(
+    found: &[crate::settings::LlmProviderKind],
+    active: crate::settings::LlmProviderKind,
+) -> Vec<crate::settings::LlmProviderKind> {
+    PREFERRED_AGENTS
+        .iter()
+        .chain(KEY_PROVIDERS.iter())
+        .filter(|k| found.contains(k) && **k != active)
+        .take(3)
+        .copied()
+        .collect()
+}
+
+#[cfg(test)]
+mod ready_alternatives_tests {
+    use super::ready_alternatives;
+    use crate::settings::LlmProviderKind as K;
+
+    #[test]
+    fn agents_come_first_then_hosted_keys() {
+        let found = [K::OpenAi, K::CodexAcp, K::Ollama];
+        assert_eq!(
+            ready_alternatives(&found, K::OpenRouter),
+            vec![K::CodexAcp, K::OpenAi]
+        );
+    }
+
+    #[test]
+    fn a_hosted_key_alone_is_offered_but_never_the_active_one() {
+        assert_eq!(
+            ready_alternatives(&[K::OpenAi], K::OpenRouter),
+            vec![K::OpenAi]
+        );
+        assert!(ready_alternatives(&[K::OpenRouter], K::OpenRouter).is_empty());
+        // A local server's default address is a guess, so it isn't offered on its own.
+        assert!(ready_alternatives(&[K::CustomAnthropic], K::OpenRouter).is_empty());
+    }
+}
+
 impl OxiApp {
     /// On the very first launch, switch to the best coding agent found on this computer as
     /// soon as discovery knows, unless the default provider already works (a key in the env).
+    /// With no agent, a hosted API whose key is already here (`OPENAI_API_KEY`, ...) will do.
     fn first_run_pick_agent(&mut self, ctx: &egui::Context) {
         if !self.conv.first_run_pick_pending {
             return;
@@ -1532,12 +1578,13 @@ impl OxiApp {
         if self.active_provider_ready() {
             return;
         }
-        if let Some(kind) = PREFERRED_AGENTS.iter().find(|k| found.contains(k)) {
-            self.set_active_session_provider(*kind);
+        let active = self.conv.settings.active_provider;
+        if let Some(kind) = ready_alternatives(&found, active).first().copied() {
+            self.set_active_session_provider(kind);
             self.save_settings_quietly();
             crate::ui::chrome::show_toast(
                 ctx,
-                format!("Using {}, found on this computer", kind.label()),
+                format!("Using {}, already set up on this computer", kind.label()),
             );
         }
     }
@@ -1598,6 +1645,43 @@ impl ErrorCategory {
             Self::DiskFull => "Disk full",
             Self::Other => "Something went wrong",
         }
+    }
+
+    /// What to do about it, in plain words, shown above the provider's own wording.
+    fn advice(self) -> Option<&'static str> {
+        Some(match self {
+            Self::ContextTooLong => {
+                "Compact this chat or start a new one, then try again. A model with a bigger \
+                 context window also works."
+            }
+            Self::RateLimit => "Wait a minute and retry, or switch to another agent meanwhile.",
+            Self::Billing => "Add credits with the provider, or continue with another agent.",
+            Self::Auth => "Check the API key, or sign in again, in the provider's settings.",
+            Self::Access => {
+                "This account can't use this model. Pick another model or check \
+                 your plan."
+            }
+            Self::NotFound => "Check the model name and the base URL in the provider's settings.",
+            Self::Network => {
+                "Check the internet connection, or that the provider is running, \
+                 then retry."
+            }
+            Self::DiskFull => "Free some space on this disk, then retry.",
+            Self::Other => return None,
+        })
+    }
+}
+
+/// Longest provider message the error banner shows in full; the rest is on hover.
+const BANNER_DETAIL_CHARS: usize = 400;
+
+/// `detail` cut to [`BANNER_DETAIL_CHARS`] (an HTML error page can run for pages), and
+/// whether it was cut.
+fn banner_detail(detail: &str) -> (std::borrow::Cow<'_, str>, bool) {
+    let detail = detail.trim();
+    match detail.char_indices().nth(BANNER_DETAIL_CHARS) {
+        Some((at, _)) => (format!("{}\u{2026}", detail[..at].trim_end()).into(), true),
+        None => (detail.into(), false),
     }
 }
 
@@ -1786,11 +1870,26 @@ fn dismissible_error(
                     }
                     ui.with_layout(egui::Layout::top_down(Align::Min), |ui| {
                         ui.label(strong_rich(title, FS_SMALL, c_text_strong()));
-                        ui.add(
-                            Label::new(RichText::new(detail).size(FS_SMALL).color(c_text()))
+                        if let Some(advice) = category.advice() {
+                            ui.add(
+                                Label::new(RichText::new(advice).size(FS_SMALL).color(c_text()))
+                                    .wrap(),
+                            );
+                        }
+                        let (shown, cut) = banner_detail(detail);
+                        let color = if category.advice().is_some() {
+                            c_text_muted()
+                        } else {
+                            c_text()
+                        };
+                        let r = ui.add(
+                            Label::new(RichText::new(shown.as_ref()).size(FS_SMALL).color(color))
                                 .wrap()
                                 .selectable(true),
                         );
+                        if cut {
+                            r.on_hover_text(detail);
+                        }
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;

@@ -258,7 +258,7 @@ impl OxiApp {
         // chat's stream-error banner hid them from the view the user is looking at.
         let page = &mut self.conv.settings_page;
         if let Err(e) = self.conv.settings.save() {
-            page.save_error = Some(format!("Could not save settings: {e}"));
+            page.save_error = Some(crate::settings::save_error_message(&e));
             page.save_failed_at = page.last_input_at;
             return false;
         }

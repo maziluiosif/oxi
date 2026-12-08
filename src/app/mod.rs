@@ -259,8 +259,10 @@ impl OxiApp {
                 sidebar: state::SidebarState {
                     open: true,
                     width: settings.sidebar_width,
-                    // A settings file that could not be read is said up front, not just logged.
-                    notice: AppSettings::take_load_problem(),
+                    // A settings file that could not be read, or a crash last time, is said up
+                    // front, not just logged.
+                    notice: AppSettings::take_load_problem()
+                        .or_else(crate::logging::take_crash_notice),
                     ..Default::default()
                 },
                 explorer: state::ExplorerState::default(),
