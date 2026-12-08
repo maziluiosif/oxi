@@ -320,6 +320,12 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.harness.run_steps(3);
         rec.still("settings-save-error");
         rec.app().conv.settings_page.save_error = None;
+        // An automatic save shows a brief "Saved" chip in the corner.
+        let now = rec.harness.ctx.input(|i| i.time);
+        rec.app().conv.settings_page.saved_at = Some(now);
+        rec.harness.run_steps(2);
+        rec.still("settings-saved");
+        rec.app().conv.settings_page.saved_at = None;
         // Search into a provider form: "API key" opens the form and flashes Connection.
         rec.app().conv.settings_page.search = "api key".into();
         rec.harness.run_steps(3);
