@@ -31,4 +31,8 @@ ignore = [
     "RUSTSEC-2026-0370",
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",
+    # chrono is unmaintained (warning, no known vulnerability). oxi uses it
+    # directly for local timestamps and formatting in ~25 files. Revisit by
+    # migrating to jiff or time, the advisory's recommended alternatives.
+    "RUSTSEC-2026-0543",
 ]
