@@ -21,17 +21,29 @@ impl AppSettings {
             Ok(value) => value,
             Err(e) if !bytes.is_empty() => {
                 // Preserve malformed user configuration for diagnosis/recovery instead of
-                // silently making it look as if every setting disappeared.
-                let timestamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
-                let backup = path.with_file_name(format!("settings.corrupt-{timestamp}.json"));
-                match fs::copy(&path, &backup) {
-                    Ok(_) => log::error!(
-                        "invalid settings JSON ({e}); preserved it at {}",
-                        backup.display()
-                    ),
-                    Err(copy_err) => log::error!(
-                        "invalid settings JSON ({e}); could not preserve it: {copy_err}"
-                    ),
+                // silently making it look as if every setting disappeared, and tell the user.
+                match preserve_corrupt_copy(&path, &bytes) {
+                    Ok(backup) => {
+                        log::error!(
+                            "invalid settings JSON ({e}); preserved it at {}",
+                            backup.display()
+                        );
+                        set_load_problem(format!(
+                            "Your settings file could not be read, so oxi started with \
+                             defaults. The old file is kept at {}.",
+                            crate::agent::acp::cli_manage::shorten_home_path(&backup)
+                        ));
+                    }
+                    Err(copy_err) => {
+                        log::error!(
+                            "invalid settings JSON ({e}); could not preserve it: {copy_err}"
+                        );
+                        set_load_problem(
+                            "Your settings file could not be read, so oxi started with \
+                             defaults."
+                                .to_string(),
+                        );
+                    }
                 }
                 serde_json::Value::Null
             }
@@ -389,6 +401,46 @@ fn restore(target: &mut Map<String, Value>, unreadable: &BTreeMap<String, Unread
 /// Keep one copy of a `settings.json` this version can't fully read, per version, so a newer
 /// file is never lost even if something goes wrong later. Launching repeatedly doesn't pile up
 /// copies.
+/// A problem met while loading settings that the user should hear about, taken once by
+/// the app at startup (see `take_load_problem`).
+static LOAD_PROBLEM: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn set_load_problem(message: String) {
+    *LOAD_PROBLEM.lock().unwrap_or_else(|p| p.into_inner()) = Some(message);
+}
+
+impl AppSettings {
+    /// The last settings-load problem worth telling the user about, if any; clears it.
+    pub fn take_load_problem() -> Option<String> {
+        LOAD_PROBLEM
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+    }
+}
+
+/// Copy a settings file that is not valid JSON aside, once: settings are loaded from
+/// several places (git, the server), and each load used to add another identical copy.
+fn preserve_corrupt_copy(path: &std::path::Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("settings.corrupt-")
+                && name.ends_with(".json")
+                && fs::read(entry.path()).is_ok_and(|old| old == bytes)
+            {
+                return Ok(entry.path());
+            }
+        }
+    }
+    let timestamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let backup = path.with_file_name(format!("settings.corrupt-{timestamp}.json"));
+    crate::fsutil::write_atomic_private(&backup, bytes)?;
+    Ok(backup)
+}
+
 fn preserve_unreadable_copy(path: &std::path::Path, error: &serde_json::Error) {
     let backup = path.with_file_name(format!(
         "settings.unreadable-by-{}.json",
@@ -406,5 +458,64 @@ fn preserve_unreadable_copy(path: &std::path::Path, error: &serde_json::Error) {
         Err(copy_err) => {
             log::error!("settings.json: {error}; could not copy it aside: {copy_err}")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "oxi-settings-corrupt-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn corrupt_copies(dir: &std::path::Path) -> usize {
+        fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("settings.corrupt-")
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_broken_file_is_copied_aside_once() {
+        let dir = temp_dir("once");
+        let path = dir.join("settings.json");
+        crate::fsutil::write_atomic(&path, b"{ not json").unwrap();
+        let first = preserve_corrupt_copy(&path, b"{ not json").unwrap();
+        let again = preserve_corrupt_copy(&path, b"{ not json").unwrap();
+        assert_eq!(first, again, "the same broken file reuses its copy");
+        assert_eq!(fs::read(&first).unwrap(), b"{ not json");
+        assert_eq!(corrupt_copies(&dir), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_different_broken_file_gets_its_own_copy() {
+        let dir = temp_dir("different");
+        let path = dir.join("settings.json");
+        crate::fsutil::write_atomic(&dir.join("settings.corrupt-20260101-000000.json"), b"{ old")
+            .unwrap();
+        let copy = preserve_corrupt_copy(&path, b"{ new").unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), b"{ new");
+        assert_eq!(corrupt_copies(&dir), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_load_problem_is_told_once() {
+        set_load_problem("broken".into());
+        assert_eq!(AppSettings::take_load_problem().as_deref(), Some("broken"));
+        assert_eq!(AppSettings::take_load_problem(), None);
     }
 }
