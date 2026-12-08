@@ -690,17 +690,37 @@ impl OxiApp {
     /// environment. Local servers, ACP agents and OAuth-backed providers are assumed ready;
     /// they report their own, more specific errors.
     pub(crate) fn active_provider_ready(&self) -> bool {
-        use crate::settings::LlmProviderKind::*;
         let settings = &self.conv.settings;
         let kind = settings.active_provider;
-        let base_url = settings.provider(kind).base_url.to_ascii_lowercase();
-        let needs_key = match kind {
+        !self.provider_needs_key(kind)
+            || settings.provider_is_configured(kind, &crate::oauth::OAuthStore::default())
+    }
+
+    /// Whether `kind` is a hosted API that certainly needs a key to send (a key may already
+    /// be set; see [`Self::provider_key_missing`]).
+    pub(crate) fn provider_needs_key(&self, kind: crate::settings::LlmProviderKind) -> bool {
+        use crate::settings::LlmProviderKind::*;
+        let base_url = self
+            .conv
+            .settings
+            .provider(kind)
+            .base_url
+            .to_ascii_lowercase();
+        match kind {
             OpenRouter | OpenCodeGo | MetaMuse => true,
             OpenAi => base_url.trim().is_empty() || base_url.contains("api.openai.com"),
             CustomAnthropic => base_url.trim().is_empty() || base_url.contains("anthropic.com"),
             _ => false,
-        };
-        !needs_key || settings.provider_is_configured(kind, &crate::oauth::OAuthStore::default())
+        }
+    }
+
+    /// A hosted API that needs a key and has none, in settings or the environment.
+    pub(crate) fn provider_key_missing(&self, kind: crate::settings::LlmProviderKind) -> bool {
+        self.provider_needs_key(kind)
+            && !self
+                .conv
+                .settings
+                .provider_is_available(kind, &crate::oauth::OAuthStore::default())
     }
 
     pub(crate) fn blank_session(title: impl Into<String>) -> Session {

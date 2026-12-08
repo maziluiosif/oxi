@@ -247,6 +247,8 @@ impl OxiApp {
         self.conv.settings_page.original = None;
         self.conv.settings_page.provider_detail_open = false;
         self.conv.settings_page.open = false;
+        self.conv.settings_page.key_first = None;
+        self.conv.settings_page.focus_key = false;
         self.focus_active_view_next_frame();
     }
 
