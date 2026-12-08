@@ -30,6 +30,10 @@ impl OxiApp {
     }
 
     pub(crate) fn send_message(&mut self) {
+        // A pasted API key is saved to its provider (or held with a warning), not sent.
+        if self.guard_keys_in_composer() {
+            return;
+        }
         // Diff comments go out with the next message the user sends.
         self.attach_review_comments();
         if self.conv.composer.editing_last_prompt.is_some() {

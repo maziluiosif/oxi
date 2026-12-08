@@ -742,6 +742,9 @@ pub struct ComposerState {
     /// Short-lived inline notice under the composer (blocked send, rejected
     /// attachment, …) with the moment it was raised; expires after a few seconds.
     pub notice: Option<(String, Instant)>,
+    /// Fingerprint of a draft held back because it holds an API key or token; sending the
+    /// same draft again goes ahead (see `app::key_guard`).
+    pub key_warned: Option<u64>,
     /// Present while the composer is replacing the last user prompt and its assistant response.
     pub editing_last_prompt: Option<PromptEditState>,
     /// Set when navigation should hand keyboard focus back to the chat composer.
@@ -848,6 +851,8 @@ pub struct SettingsPageState {
     /// `last_input_at` when the last save failed, so a failing save retries only after the
     /// user does something new.
     pub save_failed_at: f64,
+    /// When an automatic save last went through (egui time), for the brief "Saved" chip.
+    pub saved_at: Option<f64>,
     pub open: bool,
     pub tab: SettingsTab,
     /// Settings search query (left nav); results replace the page list while non-empty.

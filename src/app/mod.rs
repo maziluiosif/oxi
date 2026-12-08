@@ -39,6 +39,7 @@ mod git_panel;
 mod image_gen_chat;
 mod import_sessions;
 mod input_history;
+mod key_guard;
 mod links;
 mod main_area;
 pub(crate) mod mentions;
@@ -258,6 +259,8 @@ impl OxiApp {
                 sidebar: state::SidebarState {
                     open: true,
                     width: settings.sidebar_width,
+                    // A settings file that could not be read is said up front, not just logged.
+                    notice: AppSettings::take_load_problem(),
                     ..Default::default()
                 },
                 explorer: state::ExplorerState::default(),
