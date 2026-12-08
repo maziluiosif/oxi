@@ -16,6 +16,18 @@ const SETTINGS_CONTENT_MAX: f32 = 720.0;
 const SAVE_BAR_H: f32 = 52.0;
 /// Quiet time after the last keystroke or click before a settings change is written.
 const AUTOSAVE_QUIET_SECS: f64 = 0.6;
+/// How long the "Saved" chip stays fully visible, then how long it takes to fade out.
+const SAVED_CHIP_HOLD_SECS: f64 = 1.4;
+const SAVED_CHIP_FADE_SECS: f64 = 0.4;
+
+/// Opacity of the "Saved" chip `age` seconds after the save (0 once it has faded out).
+fn saved_chip_alpha(age: f64) -> f32 {
+    if age < SAVED_CHIP_HOLD_SECS {
+        1.0
+    } else {
+        (1.0 - (age - SAVED_CHIP_HOLD_SECS) / SAVED_CHIP_FADE_SECS).clamp(0.0, 1.0) as f32
+    }
+}
 
 /// One settings-sidebar section: a caption + the navigation rows under it.
 struct SettingsNavGroup {
@@ -284,7 +296,59 @@ impl OxiApp {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.0) + 0.02));
             return;
         }
-        self.save_settings_page();
+        if self.save_settings_page() {
+            self.conv.settings_page.saved_at = Some(now);
+        }
+    }
+
+    /// A small "Saved" chip in the page's top-right corner after an automatic save, so a
+    /// change visibly lands without a Save button. Fades out after a moment.
+    fn render_saved_chip(&mut self, ui: &Ui, area: egui::Rect) {
+        let Some(saved_at) = self.conv.settings_page.saved_at else {
+            return;
+        };
+        let age = ui.input(|i| i.time) - saved_at;
+        let alpha = saved_chip_alpha(age);
+        if alpha <= 0.0 || self.conv.settings_page.save_error.is_some() {
+            self.conv.settings_page.saved_at = None;
+            return;
+        }
+        ui.ctx().request_repaint();
+        let w = SETTINGS_CONTENT_MAX.min((area.width() - 64.0).max(0.0));
+        let right = area.center().x + w * 0.5;
+        let y = area.top() + crate::ui::window_chrome::TITLEBAR_H * 0.5;
+        let font = egui::FontId::proportional(FS_SMALL);
+        let icon_font = egui::FontId::new(FS_TINY, icon_font());
+        let painter = ui.painter();
+        let text = painter.layout_no_wrap(
+            "Saved".to_owned(),
+            font,
+            c_text_muted().gamma_multiply(alpha),
+        );
+        let icon = painter.layout_no_wrap(
+            ICON_CHECK.to_owned(),
+            icon_font,
+            c_success().gamma_multiply(alpha),
+        );
+        let gap = 6.0;
+        let pad = egui::vec2(10.0, 4.0);
+        let size = egui::vec2(
+            icon.size().x + gap + text.size().x,
+            text.size().y.max(icon.size().y),
+        ) + pad * 2.0;
+        let rect = egui::Rect::from_min_size(egui::pos2(right - size.x, y - size.y * 0.5), size);
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(255),
+            c_bg_sidebar().gamma_multiply(alpha),
+        );
+        let ic_pos = egui::pos2(rect.left() + pad.x, rect.center().y - icon.size().y * 0.5);
+        let tx_pos = egui::pos2(
+            ic_pos.x + icon.size().x + gap,
+            rect.center().y - text.size().y * 0.5,
+        );
+        painter.galley(ic_pos, icon, c_success());
+        painter.galley(tx_pos, text, c_text_muted());
     }
 
     /// Put back the settings as they were when the page opened (or last saved).
@@ -423,6 +487,8 @@ impl OxiApp {
                         if show_bar {
                             self.render_settings_save_bar(ui);
                         }
+                        let area = ui.max_rect();
+                        self.render_saved_chip(ui, area);
                         ui.expand_to_include_rect(ui.max_rect());
                     });
                     ui.expand_to_include_rect(ui.max_rect());
@@ -871,6 +937,23 @@ mod tests {
         frame(&mut app, &ctx, 1.0 + AUTOSAVE_QUIET_SECS + 0.05, false);
         assert!(!app.settings_dirty(), "saved once the user paused");
         assert!(app.conv.settings_page.save_error.is_none());
+        assert!(
+            app.conv.settings_page.saved_at.is_some(),
+            "the page shows that it saved"
+        );
+    }
+
+    #[test]
+    fn the_saved_chip_holds_then_fades_away() {
+        assert_eq!(saved_chip_alpha(0.0), 1.0);
+        assert_eq!(saved_chip_alpha(SAVED_CHIP_HOLD_SECS - 0.01), 1.0);
+        let mid = saved_chip_alpha(SAVED_CHIP_HOLD_SECS + SAVED_CHIP_FADE_SECS * 0.5);
+        assert!(mid > 0.0 && mid < 1.0);
+        assert_eq!(
+            saved_chip_alpha(SAVED_CHIP_HOLD_SECS + SAVED_CHIP_FADE_SECS + 0.01),
+            0.0
+        );
+        assert_eq!(saved_chip_alpha(60.0), 0.0);
     }
 
     #[test]
