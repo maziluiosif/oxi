@@ -892,7 +892,19 @@ mod tests {
             connect().is_err(),
             "the endpoint is gone once the daemon stopped"
         );
-        let (tx, _rx) = mpsc::channel();
-        assert!(listen(tx).unwrap().is_some(), "the lock is free again");
+        // A child process another test starts holds a copy of every open file between its
+        // fork and exec, the lock included, so allow a moment as `wait_until_stopped` does.
+        let started = Instant::now();
+        let guard = loop {
+            let (tx, _rx) = mpsc::channel();
+            match listen(tx).unwrap() {
+                Some(guard) => break Some(guard),
+                None if started.elapsed() < Duration::from_secs(5) => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                None => break None,
+            }
+        };
+        assert!(guard.is_some(), "the lock is free again");
     }
 }
