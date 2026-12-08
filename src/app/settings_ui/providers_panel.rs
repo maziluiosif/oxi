@@ -6,8 +6,8 @@ use crate::agent::acp::cli_manage::{CliAuthState, CliProbeInfo};
 use crate::settings::LlmProviderKind;
 use crate::theme::*;
 use crate::ui::chrome::{
-    card_divider_color, card_frame, flat_button_icon, primary_button, settings_card_header,
-    settings_section_title, toggle,
+    card_divider_color, card_frame, flat_button_icon, ghost_button, primary_button,
+    settings_card_header, settings_section_title, toggle,
 };
 
 use super::super::OxiApp;
@@ -38,6 +38,13 @@ const HOSTED_PROVIDERS: &[LlmProviderKind] = &[
     LlmProviderKind::MetaMuse,
 ];
 
+/// The model worth naming next to the provider in use: none for Auto/Orchestrator (they pick
+/// per turn) or when nothing is chosen yet.
+fn in_use_model(kind: LlmProviderKind, model_id: &str) -> Option<&str> {
+    let model = model_id.trim();
+    (!kind.is_pseudo() && !model.is_empty()).then_some(model)
+}
+
 #[derive(Clone, Default)]
 struct ProviderOverviewSnapshot {
     configured: Vec<LlmProviderKind>,
@@ -65,6 +72,7 @@ impl OxiApp {
 
         let overview = self.cached_provider_overview(ui.ctx());
 
+        self.render_in_use_card(ui);
         self.render_coding_agents_card(ui);
 
         self.render_provider_group_card(
@@ -90,6 +98,68 @@ impl OxiApp {
             AUTOMATIC_PROVIDERS,
             &overview,
         );
+    }
+
+    /// One line on top of the page: which provider new chats use, its model, and a missing
+    /// key with the fix one click away. The lists below are long; this answers
+    /// "what am I using?" without reading them.
+    fn render_in_use_card(&mut self, ui: &mut Ui) {
+        let kind = self.conv.settings.active_provider;
+        let model = in_use_model(kind, &self.conv.settings.provider(kind).model_id);
+        let ready = self.active_provider_ready();
+        let mut open = false;
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(
+                    RichText::new("New chats use")
+                        .size(FS_SMALL)
+                        .color(c_text_muted()),
+                );
+                ui.label(strong_rich(
+                    provider_display_name(kind),
+                    FS_SMALL,
+                    c_text_strong(),
+                ));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let button = if ready {
+                        ghost_button(ui, "Settings", false)
+                    } else {
+                        primary_button(ui, "Add key")
+                    };
+                    open = button.clicked();
+                    // Only the missing key is certain here; an agent's install and sign-in
+                    // show on its own row below.
+                    if !ready {
+                        ui.label(
+                            RichText::new("Needs an API key")
+                                .size(FS_SMALL)
+                                .color(c_warning_fg()),
+                        );
+                    }
+                    if let Some(model) = model {
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(model)
+                                        .size(FS_SMALL)
+                                        .monospace()
+                                        .color(c_text_muted()),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text("Model new chats start with");
+                        });
+                    }
+                });
+            });
+        });
+        if open {
+            self.conv.settings_page.provider_tab = kind;
+            self.conv.settings_page.provider_detail_open = true;
+        }
     }
 
     fn render_provider_group_card(
@@ -608,4 +678,19 @@ fn compact_endpoint(url: &str) -> String {
         .trim_start_matches("http://")
         .trim_end_matches('/')
         .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_use_model_names_only_a_chosen_model() {
+        assert_eq!(
+            in_use_model(LlmProviderKind::OpenRouter, " some/model "),
+            Some("some/model")
+        );
+        assert_eq!(in_use_model(LlmProviderKind::OpenRouter, "  "), None);
+        assert_eq!(in_use_model(LlmProviderKind::Router, "some/model"), None);
+    }
 }
