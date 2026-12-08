@@ -1,0 +1,281 @@
+use super::*;
+
+// ── External session listing & import (`thread/list` + `thread/read`) ────────
+
+pub(super) const MAX_IMPORT_PAGES: usize = 5;
+
+pub(in crate::agent::acp) async fn list_sessions(
+    req: &AcpImport,
+) -> Result<Vec<ExternalSession>, String> {
+    let (mut child, stdin, stdout, stderr) =
+        spawn_codex_process(&req.command_line, &req.cwd, &req.env, &[], None, None).await?;
+    let stdin = Arc::new(AsyncMutex::new(stdin));
+    let pending: Pending = Arc::new(AsyncMutex::new(HashMap::new()));
+    let turn_ctx: Arc<AsyncMutex<Option<CodexTurnCtx>>> = Arc::new(AsyncMutex::new(None));
+    let next_id = Arc::new(AtomicI64::new(1));
+    let alive = Arc::new(AtomicBool::new(true));
+    let activity = Arc::new(reaper::Activity::new());
+    let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
+    let _stderr = tokio::spawn(drain_stderr(stderr, stderr_tail));
+    let _reader = tokio::spawn(read_loop(
+        stdout,
+        pending.clone(),
+        turn_ctx,
+        alive,
+        activity,
+        String::new(),
+    ));
+
+    let res = async {
+        codex_request(
+            &stdin,
+            &next_id,
+            &pending,
+            "initialize",
+            json!({
+                "clientInfo": { "name": "oxi", "title": "oxi", "version": env!("CARGO_PKG_VERSION") },
+                "capabilities": { "experimentalApi": true, "requestAttestation": false }
+            }),
+        )
+        .await?;
+        write_line(
+            &stdin,
+            &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+        )
+        .await?;
+
+        let known = sessions::known_ids();
+        let mut out = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_IMPORT_PAGES {
+            let mut params = json!({
+                "cwd": req.cwd.to_string_lossy(),
+                "limit": 50,
+            });
+            if let Some(c) = &cursor {
+                params["cursor"] = json!(c);
+            }
+            let page = tokio::time::timeout(
+                Duration::from_secs(30),
+                codex_request(&stdin, &next_id, &pending, "thread/list", params),
+            )
+            .await
+            .map_err(|_| "Codex took too long to list sessions.".to_string())??;
+            for t in page["data"].as_array().into_iter().flatten() {
+                let Some(id) = t["id"].as_str() else { continue };
+                if known.contains(id) {
+                    continue;
+                }
+                let title = t["name"]
+                    .as_str()
+                    .or_else(|| t["preview"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Untitled session")
+                    .to_owned();
+                let updated_at = t["updatedAt"]
+                    .as_i64()
+                    .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
+                    .map(|dt| dt.to_rfc3339());
+                out.push(ExternalSession {
+                    session_id: id.to_owned(),
+                    title,
+                    updated_at,
+                });
+            }
+            cursor = page["nextCursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+    .await;
+    let _ = child.kill().await;
+    res
+}
+
+pub(in crate::agent::acp) async fn load_session(
+    req: &AcpImport,
+    session_id: &str,
+) -> Result<Vec<ChatMessage>, String> {
+    let (mut child, stdin, stdout, stderr) =
+        spawn_codex_process(&req.command_line, &req.cwd, &req.env, &[], None, None).await?;
+    let stdin = Arc::new(AsyncMutex::new(stdin));
+    let pending: Pending = Arc::new(AsyncMutex::new(HashMap::new()));
+    let turn_ctx: Arc<AsyncMutex<Option<CodexTurnCtx>>> = Arc::new(AsyncMutex::new(None));
+    let next_id = Arc::new(AtomicI64::new(1));
+    let alive = Arc::new(AtomicBool::new(true));
+    let activity = Arc::new(reaper::Activity::new());
+    let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
+    let _stderr = tokio::spawn(drain_stderr(stderr, stderr_tail));
+    let _reader = tokio::spawn(read_loop(
+        stdout,
+        pending.clone(),
+        turn_ctx,
+        alive,
+        activity,
+        String::new(),
+    ));
+
+    let res = async {
+        codex_request(
+            &stdin,
+            &next_id,
+            &pending,
+            "initialize",
+            json!({
+                "clientInfo": { "name": "oxi", "title": "oxi", "version": env!("CARGO_PKG_VERSION") },
+                "capabilities": { "experimentalApi": true, "requestAttestation": false }
+            }),
+        )
+        .await?;
+        write_line(
+            &stdin,
+            &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+        )
+        .await?;
+        let data = tokio::time::timeout(
+            Duration::from_secs(60),
+            codex_request(
+                &stdin,
+                &next_id,
+                &pending,
+                "thread/read",
+                json!({ "threadId": session_id, "includeTurns": true }),
+            ),
+        )
+        .await
+        .map_err(|_| "Codex took too long to read the session.".to_string())??;
+        let messages = thread_to_messages(&data["thread"]);
+        if messages.is_empty() {
+            return Err("The Codex thread has no messages to import.".into());
+        }
+        Ok(messages)
+    }
+    .await;
+    let _ = child.kill().await;
+    res
+}
+
+/// Convert a Codex `Thread` (with `turns`) into oxi `ChatMessage`s.
+pub(in crate::agent::acp) fn thread_to_messages(thread: &Value) -> Vec<ChatMessage> {
+    let mut messages = Vec::new();
+    for turn in thread["turns"].as_array().into_iter().flatten() {
+        let mut assistant: Option<ChatMessage> = None;
+        for item in turn["items"].as_array().into_iter().flatten() {
+            match item["type"].as_str() {
+                Some("userMessage") => {
+                    if let Some(mut a) = assistant.take() {
+                        a.finish_streaming();
+                        messages.push(a);
+                    }
+                    let text: String = item["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|c| match c["type"].as_str() {
+                            Some("text") => c["text"].as_str().map(str::to_owned),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let clean = without_oxi_preamble(&text).trim().to_owned();
+                    if !clean.is_empty() {
+                        messages.push(ChatMessage::user(&clean, &[]));
+                    }
+                }
+                Some("agentMessage" | "plan") => {
+                    if let Some(text) = item["text"].as_str()
+                        && !text.is_empty()
+                    {
+                        let msg =
+                            assistant.get_or_insert_with(|| ChatMessage::streaming_assistant(None));
+                        msg.append_answer(text);
+                    }
+                }
+                Some("reasoning") => {
+                    let text = reasoning_item_text(item);
+                    if !text.is_empty() {
+                        let msg =
+                            assistant.get_or_insert_with(|| ChatMessage::streaming_assistant(None));
+                        msg.append_thinking(&text);
+                    }
+                }
+                Some("commandExecution") => {
+                    let msg =
+                        assistant.get_or_insert_with(|| ChatMessage::streaming_assistant(None));
+                    let command = item["command"].as_str().unwrap_or("");
+                    let update = ToolUpdate {
+                        tool_call_id: item["id"].as_str().unwrap_or("cmd").to_owned(),
+                        name: "bash".into(),
+                        args: Some(json!({ "command": command })),
+                        output: item["aggregatedOutput"].as_str().unwrap_or("").to_owned(),
+                        diff: None,
+                        output_truncated: false,
+                        metadata: ToolMetadata {
+                            title: command.to_owned(),
+                            kind: "execute".into(),
+                            name: Some("bash".into()),
+                            locations: Vec::new(),
+                            status: map_codex_status(item["status"].as_str(), true),
+                        },
+                    };
+                    apply_tool_update(&mut msg.blocks, update);
+                }
+                Some("fileChange") => {
+                    let msg =
+                        assistant.get_or_insert_with(|| ChatMessage::streaming_assistant(None));
+                    let (title, diff, locations) = extract_file_changes(&item["changes"]);
+                    let update = ToolUpdate {
+                        tool_call_id: item["id"].as_str().unwrap_or("edit").to_owned(),
+                        name: "edit".into(),
+                        args: None,
+                        output: String::new(),
+                        diff,
+                        output_truncated: false,
+                        metadata: ToolMetadata {
+                            title,
+                            kind: "edit".into(),
+                            name: Some("edit".into()),
+                            locations,
+                            status: map_codex_status(item["status"].as_str(), true),
+                        },
+                    };
+                    apply_tool_update(&mut msg.blocks, update);
+                }
+                Some("mcpToolCall") => {
+                    let msg =
+                        assistant.get_or_insert_with(|| ChatMessage::streaming_assistant(None));
+                    let server = item["server"].as_str().unwrap_or("");
+                    let tool = item["tool"].as_str().unwrap_or("");
+                    let full = format!("mcp__{server}__{tool}");
+                    let update = ToolUpdate {
+                        tool_call_id: item["id"].as_str().unwrap_or("mcp").to_owned(),
+                        name: oxi_mcp::oxi_tool_name(&full)
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| full.clone()),
+                        args: Some(item["arguments"].clone()).filter(|v| !v.is_null()),
+                        output: extract_mcp_result(item),
+                        diff: None,
+                        output_truncated: false,
+                        metadata: ToolMetadata {
+                            title: full,
+                            kind: "other".into(),
+                            name: Some(tool.to_owned()),
+                            locations: Vec::new(),
+                            status: map_codex_status(item["status"].as_str(), true),
+                        },
+                    };
+                    apply_tool_update(&mut msg.blocks, update);
+                }
+                _ => {}
+            }
+        }
+        if let Some(mut a) = assistant {
+            a.finish_streaming();
+            messages.push(a);
+        }
+    }
+    messages
+}
