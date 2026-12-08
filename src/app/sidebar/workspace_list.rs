@@ -25,6 +25,8 @@ impl OxiApp {
             && !crate::app_dirs::is_general_chats_dir(&root_path)
             && !self.is_remote_workspace(wi);
         let remote_status = self.remote_status(wi);
+        // Moved or deleted since it was added: dimmed, and says so on hover.
+        let missing_folder = self.missing_workspace_folder(wi);
         let active_si = self.conv.workspaces[wi].active;
         let n_sessions = self.conv.workspaces[wi].sessions.len();
         let split_partner = self.split_partner_peek();
@@ -223,7 +225,7 @@ impl OxiApp {
                 // A remote workspace: its folder name, then the host in muted type.
                 let (name, host) = split_project_label(&root_label, remote);
                 if project_header {
-                    let color = if remote_status.is_some() {
+                    let color = if remote_status.is_some() || missing_folder.is_some() {
                         c_text_faint()
                     } else if active_project {
                         c_text_strong()
@@ -263,6 +265,11 @@ impl OxiApp {
                 );
                 if let Some(status) = &remote_status {
                     label.on_hover_text(format!("{status}\nClick the folder row to retry now."));
+                } else if let Some(path) = &missing_folder {
+                    label.on_hover_text(format!(
+                        "Folder not found: {path}\nIt was moved or deleted. Right-click to \
+                         remove it, or add it again from its new place."
+                    ));
                 }
             });
         });
