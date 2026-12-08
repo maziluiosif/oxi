@@ -16,9 +16,7 @@ impl OxiApp {
         settings_section_title(
             ui,
             "Permissions",
-            Some(
-                "Choose what runs automatically and what asks for your approval first, plus safety limits.",
-            ),
+            Some("Choose what agents may do on their own and what waits for your OK first."),
         );
 
         // ── File & command approvals ───────────────────────────────────────
@@ -26,7 +24,7 @@ impl OxiApp {
             ui,
             "Approvals",
             Some(
-                "Bash is not sandboxed, so keeping shell commands on Ask is the primary safety boundary.",
+                "Commands run on your real computer with your access, not in a sealed-off sandbox. Ask is the safe choice.",
             ),
             |ui| {
                 setting_permission_row(
@@ -34,7 +32,7 @@ impl OxiApp {
                     "perm_file_changes",
                     "File changes",
                     None,
-                    Some("write, edit, delete, move, and mkdir."),
+                    Some("Creating, editing, deleting, and moving files."),
                     &mut self.conv.settings.require_write_edit_approval,
                 );
                 setting_permission_row(
@@ -42,15 +40,21 @@ impl OxiApp {
                     "perm_shell_commands",
                     "Shell commands",
                     None,
-                    Some("bash, and diagnostics (runs the project's build tools)."),
+                    Some("Terminal commands, including the project's build and test tools."),
                     &mut self.conv.settings.require_bash_approval,
                 );
+                if let Some(warning) = approvals_warning(
+                    self.conv.settings.require_write_edit_approval,
+                    self.conv.settings.require_bash_approval,
+                ) {
+                    permissions_warning(ui, warning);
+                }
                 if self.conv.settings.require_bash_approval {
                     setting_block(
                         ui,
                         "Always allowed commands",
                         Some(
-                            "Commands starting with one of these run without asking. Pipes, ;, &&, redirects, $, quotes, and globs always ask.",
+                            "Commands that start with one of these run without asking. A command that chains or redirects others (|, ;, &&, >, $, quotes, *) still asks.",
                         ),
                         |ui| {
                             let mut remove_idx: Option<usize> = None;
@@ -133,7 +137,7 @@ impl OxiApp {
             ui,
             "Oxi tool permissions",
             Some(
-                "Choose whether agents run oxi's built-in and MCP tools automatically (Auto) or pause for confirmation (Ask). Agents in auto-approve/bypass mode skip these prompts.",
+                "Auto runs a tool right away; Ask waits for your OK. A chat set to auto-approve skips these questions.",
             ),
             |ui| {
                 let ask_count = OXI_TOOLS
@@ -169,7 +173,7 @@ impl OxiApp {
         settings_section(
             ui,
             "Limits",
-            Some("Guards against runaway loops and caps background coding-agent processes."),
+            Some("Stops an agent that loops forever and keeps background agents from piling up."),
             |ui| {
                 let settings = &mut self.conv.settings;
                 setting_number(
@@ -217,6 +221,30 @@ impl OxiApp {
     }
 }
 
+/// What could go wrong with the current approval choices, in plain words; `None` when both ask.
+fn approvals_warning(files_ask: bool, shell_asks: bool) -> Option<&'static str> {
+    match (files_ask, shell_asks) {
+        (_, false) => Some(
+            "Agents can run any command without asking, including ones that delete files or send data.",
+        ),
+        (false, true) => Some("Agents can change or delete files in your projects without asking."),
+        (true, true) => None,
+    }
+}
+
+fn permissions_warning(ui: &mut Ui, text: &str) {
+    ui.add_space(2.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(ICON_WARNING)
+                .font(egui::FontId::new(FS_TINY, icon_font()))
+                .color(c_warning_fg()),
+        );
+        ui.label(RichText::new(text).size(FS_SMALL).color(c_warning_fg()));
+    });
+    ui.add_space(4.0);
+}
+
 /// Render `[ Auto | Ask ]` permission selectors for every oxi tool in `group`, writing explicit
 /// choices into `settings.oxi_tool_confirmation` only when changed.
 pub(super) fn render_oxi_tool_confirm_group(
@@ -248,5 +276,26 @@ fn reset_oxi_tool_confirmations(settings: &mut AppSettings) {
         settings
             .oxi_tool_confirmation
             .insert(info.name.to_owned(), oxi_tool_default(info, file_edit));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::approvals_warning;
+
+    #[test]
+    fn only_safe_choices_stay_quiet() {
+        assert_eq!(approvals_warning(true, true), None);
+        assert!(
+            approvals_warning(true, false)
+                .unwrap()
+                .contains("any command")
+        );
+        assert!(
+            approvals_warning(false, false)
+                .unwrap()
+                .contains("any command")
+        );
+        assert!(approvals_warning(false, true).unwrap().contains("files"));
     }
 }
