@@ -178,23 +178,6 @@ impl OxiApp {
             for (i, m) in models.into_iter().enumerate() {
                 let running = running_id.as_deref() == Some(m.id.as_str());
                 model_row(ui, |ui| {
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::Label::new(strong_rich(&m.id, FS_SMALL, c_text_strong()))
-                                    .truncate(),
-                            );
-                            if running {
-                                ui.add_space(6.0);
-                                active_pill(ui, "Running");
-                            }
-                        });
-                        ui.label(
-                            RichText::new(fmt_bytes(m.bytes))
-                                .size(FS_TINY)
-                                .color(c_text_faint()),
-                        );
-                    });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if crate::ui::chrome::icon_button(ui, ICON_TRASH, 26.0, false)
                             .on_hover_text("Delete this model")
@@ -234,6 +217,27 @@ impl OxiApp {
                                 self.start_local_model(ui.ctx(), m.clone());
                             }
                         }
+                        // Whatever is left after the buttons: the name truncates there
+                        // instead of running under them on a narrow window.
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.vertical(|ui| {
+                                ui.add(
+                                    egui::Label::new(strong_rich(&m.id, FS_SMALL, c_text_strong()))
+                                        .truncate(),
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(fmt_bytes(m.bytes))
+                                            .size(FS_TINY)
+                                            .color(c_text_faint()),
+                                    );
+                                    if running {
+                                        ui.add_space(6.0);
+                                        active_pill(ui, "Running");
+                                    }
+                                });
+                            });
+                        });
                     });
                 });
                 if i + 1 < n {
