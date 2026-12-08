@@ -259,6 +259,8 @@ impl OxiApp {
                 sidebar: state::SidebarState {
                     open: true,
                     width: settings.sidebar_width,
+                    // A settings file that could not be read is said up front, not just logged.
+                    notice: AppSettings::take_load_problem(),
                     ..Default::default()
                 },
                 explorer: state::ExplorerState::default(),
