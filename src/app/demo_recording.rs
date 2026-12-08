@@ -306,7 +306,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         crate::ui::chrome::request_settings_reveal(&rec.harness.ctx, "Approvals");
         rec.harness.run_steps(4);
         rec.still("settings-search-reveal");
-        // A pending change shows the save bar.
+        // A pending change marks its page in the nav until it saves itself.
         rec.app().conv.settings.editor.minimap = !rec.app().conv.settings.editor.minimap;
         rec.app().conv.settings_page.tab = SettingsTab::Editor;
         rec.harness.run_steps(3);

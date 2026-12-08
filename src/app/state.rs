@@ -837,11 +837,17 @@ pub struct TerminalPanelState {
 /// Settings page: navigation, the dirty-check snapshot and per-provider connection helpers.
 #[derive(Default)]
 pub struct SettingsPageState {
-    /// Snapshot captured when Settings opens. Used to detect dirty state and restore on Cancel.
+    /// Snapshot of the settings as last written. Changes that differ from it are saved
+    /// automatically; Discard (after a failed save) restores it.
     pub original: Option<AppSettings>,
-    pub exit_prompt: Option<SettingsExitAction>,
     /// Last failed settings save, shown inline on the Settings page (not in chat).
     pub save_error: Option<String>,
+    /// When the user last typed or clicked on the page (egui time); autosave waits for a
+    /// quiet spell after it.
+    pub last_input_at: f64,
+    /// `last_input_at` when the last save failed, so a failing save retries only after the
+    /// user does something new.
+    pub save_failed_at: f64,
     pub open: bool,
     pub tab: SettingsTab,
     /// Settings search query (left nav); results replace the page list while non-empty.
