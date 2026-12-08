@@ -8,6 +8,15 @@ use crate::settings::{LlmProviderKind, ProviderConfig};
 
 use super::super::{ModelFetchMsg, OxiApp};
 
+/// How long to wait before loading the model list again after the provider was unreachable.
+pub(crate) const UNREACHABLE_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A model-list error that means the provider could not be reached at all (as opposed to
+/// answering with a refusal), so trying again later may work.
+pub(crate) fn is_unreachable(error: &str) -> bool {
+    error.contains("models request failed")
+}
+
 impl OxiApp {
     // ── Model list fetch ─────────────────────────────────────────────────────
     /// Ensure the active provider's model catalog has been fetched at least once
@@ -21,11 +30,23 @@ impl OxiApp {
         }
         // Already fetched, in flight, or failed? Then nothing to do — don't auto-retry every
         // frame (a failed retry would re-launch the ACP subprocess on each repaint). The manual
-        // refresh button clears the error and re-fetches.
+        // refresh button clears the error and re-fetches. The one exception: a provider that
+        // could not be reached at all (offline, VPN down) is tried again every so often.
         if let Some(f) = self.conv.fetched_models.get(&kind)
             && (f.loading || !f.models.is_empty() || f.error.is_some())
         {
-            return;
+            let retry = !f.loading
+                && f.models.is_empty()
+                && f.unreachable_since
+                    .is_some_and(|t| t.elapsed() >= UNREACHABLE_RETRY);
+            if !retry {
+                if let Some(t) = f.unreachable_since
+                    && f.models.is_empty()
+                {
+                    ctx.request_repaint_after(UNREACHABLE_RETRY.saturating_sub(t.elapsed()));
+                }
+                return;
+            }
         }
         self.spawn_model_fetch(ctx, kind);
     }
@@ -586,5 +607,67 @@ mod tests {
         app.conv.settings_page.key_edited = Some((LlmProviderKind::Ollama, -10.0));
         app.check_edited_key(&ctx);
         assert!(app.conv.settings_page.key_edited.is_none());
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+    use crate::app::state::FetchedModels;
+
+    #[test]
+    fn an_unreachable_provider_is_tried_again_later() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        let ctx = egui::Context::default();
+        let kind = LlmProviderKind::OpenRouter;
+        app.conv.settings.active_provider = kind;
+        let failed = |ago: std::time::Duration, error: &str| FetchedModels {
+            error: Some(error.into()),
+            unreachable_since: std::time::Instant::now().checked_sub(ago),
+            ..Default::default()
+        };
+
+        // Just failed: wait.
+        app.conv.fetched_models.insert(
+            kind,
+            failed(
+                std::time::Duration::ZERO,
+                "models request failed: dns error",
+            ),
+        );
+        app.ensure_active_models_fetched(&ctx);
+        assert!(!app.conv.fetched_models[&kind].loading);
+
+        // A refusal isn't retried on its own.
+        app.conv.fetched_models.insert(
+            kind,
+            FetchedModels {
+                error: Some("models HTTP 401 Unauthorized: no".into()),
+                ..Default::default()
+            },
+        );
+        app.ensure_active_models_fetched(&ctx);
+        assert!(!app.conv.fetched_models[&kind].loading);
+
+        // Unreachable a while ago: try again.
+        app.conv.fetched_models.insert(
+            kind,
+            failed(
+                UNREACHABLE_RETRY + std::time::Duration::from_secs(1),
+                "models request failed: dns error",
+            ),
+        );
+        app.ensure_active_models_fetched(&ctx);
+        assert!(app.conv.fetched_models[&kind].loading);
+    }
+
+    #[test]
+    fn only_network_failures_count_as_unreachable() {
+        assert!(is_unreachable(
+            "models request failed: error sending request"
+        ));
+        assert!(!is_unreachable("models HTTP 401 Unauthorized: no"));
+        assert!(!is_unreachable("Set an API key to list models."));
     }
 }

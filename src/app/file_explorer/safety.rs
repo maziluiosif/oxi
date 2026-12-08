@@ -257,7 +257,7 @@ impl OxiApp {
                 if self.settings_dirty()
                     && let Err(error) = self.conv.settings.save()
                 {
-                    self.conv.editor.error = Some(format!("Could not save settings: {error}"));
+                    self.conv.editor.error = Some(crate::settings::save_error_message(&error));
                     return;
                 }
             }
