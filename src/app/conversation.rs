@@ -494,11 +494,7 @@ impl OxiApp {
                 if self.active_provider_ready() {
                     Vec::new()
                 } else {
-                    self.cached_configured_providers(ui.ctx())
-                        .into_iter()
-                        .filter(|k| PREFERRED_AGENTS.contains(k) && *k != provider)
-                        .take(3)
-                        .collect()
+                    ready_alternatives(&self.cached_configured_providers(ui.ctx()), provider)
                 };
             if !self.active_provider_ready() {
                 Frame::new()
@@ -539,12 +535,12 @@ impl OxiApp {
                                      agent you are already signed in to."
                                 }
                                 (false, true) => {
-                                    "Paste the key into the message box below, or use an \
-                                     agent already signed in on this computer."
+                                    "Paste the key into the message box below, or use one \
+                                     that is already set up on this computer."
                                 }
                                 (false, false) => {
-                                    "Or use an agent already installed on this computer; it \
-                                     keeps using your own sign-in."
+                                    "Or use one that is already set up on this computer; it \
+                                     keeps using your own sign-in or key."
                                 }
                             })
                             .size(FS_SMALL)
@@ -1517,9 +1513,59 @@ const PREFERRED_AGENTS: [crate::settings::LlmProviderKind; 7] = [
     crate::settings::LlmProviderKind::MuseCodeAcp,
 ];
 
+/// Hosted APIs worth offering when their key is already on this computer (an environment
+/// variable such as `OPENAI_API_KEY`, or one saved earlier). Their default address works as is.
+const KEY_PROVIDERS: [crate::settings::LlmProviderKind; 3] = [
+    crate::settings::LlmProviderKind::OpenAi,
+    crate::settings::LlmProviderKind::OpenRouter,
+    crate::settings::LlmProviderKind::OpenCodeGo,
+];
+
+/// Up to three ready providers to offer instead of `active`, which can't send yet: coding
+/// agents found on this computer first, then hosted APIs whose key is already here.
+fn ready_alternatives(
+    found: &[crate::settings::LlmProviderKind],
+    active: crate::settings::LlmProviderKind,
+) -> Vec<crate::settings::LlmProviderKind> {
+    PREFERRED_AGENTS
+        .iter()
+        .chain(KEY_PROVIDERS.iter())
+        .filter(|k| found.contains(k) && **k != active)
+        .take(3)
+        .copied()
+        .collect()
+}
+
+#[cfg(test)]
+mod ready_alternatives_tests {
+    use super::ready_alternatives;
+    use crate::settings::LlmProviderKind as K;
+
+    #[test]
+    fn agents_come_first_then_hosted_keys() {
+        let found = [K::OpenAi, K::CodexAcp, K::Ollama];
+        assert_eq!(
+            ready_alternatives(&found, K::OpenRouter),
+            vec![K::CodexAcp, K::OpenAi]
+        );
+    }
+
+    #[test]
+    fn a_hosted_key_alone_is_offered_but_never_the_active_one() {
+        assert_eq!(
+            ready_alternatives(&[K::OpenAi], K::OpenRouter),
+            vec![K::OpenAi]
+        );
+        assert!(ready_alternatives(&[K::OpenRouter], K::OpenRouter).is_empty());
+        // A local server's default address is a guess, so it isn't offered on its own.
+        assert!(ready_alternatives(&[K::CustomAnthropic], K::OpenRouter).is_empty());
+    }
+}
+
 impl OxiApp {
     /// On the very first launch, switch to the best coding agent found on this computer as
     /// soon as discovery knows, unless the default provider already works (a key in the env).
+    /// With no agent, a hosted API whose key is already here (`OPENAI_API_KEY`, ...) will do.
     fn first_run_pick_agent(&mut self, ctx: &egui::Context) {
         if !self.conv.first_run_pick_pending {
             return;
@@ -1531,12 +1577,13 @@ impl OxiApp {
         if self.active_provider_ready() {
             return;
         }
-        if let Some(kind) = PREFERRED_AGENTS.iter().find(|k| found.contains(k)) {
-            self.set_active_session_provider(*kind);
+        let active = self.conv.settings.active_provider;
+        if let Some(kind) = ready_alternatives(&found, active).first().copied() {
+            self.set_active_session_provider(kind);
             self.save_settings_quietly();
             crate::ui::chrome::show_toast(
                 ctx,
-                format!("Using {}, found on this computer", kind.label()),
+                format!("Using {}, already set up on this computer", kind.label()),
             );
         }
     }
@@ -1573,6 +1620,7 @@ fn approval_card_settled(ctx: &egui::Context, pa: &PendingApproval) -> bool {
 pub(super) enum ErrorCategory {
     ContextTooLong,
     RateLimit,
+    Billing,
     Auth,
     Access,
     NotFound,
@@ -1588,6 +1636,7 @@ impl ErrorCategory {
         match self {
             Self::ContextTooLong => "Conversation too long for this model",
             Self::RateLimit => "Rate limit or quota reached",
+            Self::Billing => "Out of credits on this account",
             Self::Auth => "Sign-in or API key rejected",
             Self::Access => "Access denied",
             Self::NotFound => "Model or endpoint not found",
@@ -1620,6 +1669,19 @@ pub(super) fn classify_error(err: &str) -> ErrorCategory {
         "too many tokens",
     ]) {
         ErrorCategory::ContextTooLong
+    } else if has(&[
+        // Checked before rate limits: OpenAI's "insufficient_quota" is a billing problem
+        // that waiting will not fix, unlike a 429 rate limit.
+        "402",
+        "payment required",
+        "insufficient credits",
+        "insufficient_quota",
+        "insufficient balance",
+        "credit balance is too low",
+        "out of credits",
+        "check your plan and billing",
+    ]) {
+        ErrorCategory::Billing
     } else if has(&[
         "429",
         "rate limit",
@@ -1728,6 +1790,7 @@ fn banner_buttons(category: ErrorCategory, actions: ErrorActions) -> Vec<BannerB
         ErrorCategory::DiskFull => vec![storage, retry, resume, switch, settings, compact],
         ErrorCategory::ContextTooLong => vec![compact, switch, retry, resume, settings, storage],
         ErrorCategory::RateLimit => vec![switch, retry, resume, settings, compact, storage],
+        ErrorCategory::Billing => vec![switch, settings, retry, resume, compact, storage],
         ErrorCategory::Auth | ErrorCategory::Access | ErrorCategory::NotFound => {
             vec![settings, switch, retry, resume, compact, storage]
         }
