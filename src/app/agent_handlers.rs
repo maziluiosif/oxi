@@ -130,9 +130,15 @@ impl OxiApp {
                             Ok(models) => {
                                 entry.models = models;
                                 entry.error = None;
+                                entry.unreachable_since = None;
                             }
                             Err(e) => {
-                                entry.error = Some(e);
+                                entry.unreachable_since =
+                                    super::settings_ui::provider_models::is_unreachable(&e)
+                                        .then(std::time::Instant::now);
+                                entry.error = Some(
+                                    super::settings_ui::provider_models::friendly_fetch_error(&e),
+                                );
                             }
                         }
                         repainted = true;
