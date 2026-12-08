@@ -109,6 +109,14 @@ egui = { version = "0.35", features = ["default_fonts"] }
 egui_kittest = { version = "0.35", features = ["eframe", "wgpu"] }
 wiremock = "0.6"
 
+# Full debug info for every dependency made target/debug grow past 25 GB. Line tables keep
+# file:line in backtraces and panics for oxi itself; dependencies get none.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # What release artifacts are built with (`cargo build --profile dist`). Kept separate from
 # `release` so local `cargo run --release` stays quick to rebuild while iterating on the UI.
 [profile.dist]
