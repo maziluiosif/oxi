@@ -1598,6 +1598,43 @@ impl ErrorCategory {
             Self::Other => "Something went wrong",
         }
     }
+
+    /// What to do about it, in plain words, shown above the provider's own wording.
+    fn advice(self) -> Option<&'static str> {
+        Some(match self {
+            Self::ContextTooLong => {
+                "Compact this chat or start a new one, then try again. A model with a bigger \
+                 context window also works."
+            }
+            Self::RateLimit => "Wait a minute and retry, or switch to another agent meanwhile.",
+            Self::Billing => "Add credits with the provider, or continue with another agent.",
+            Self::Auth => "Check the API key, or sign in again, in the provider's settings.",
+            Self::Access => {
+                "This account can't use this model. Pick another model or check \
+                 your plan."
+            }
+            Self::NotFound => "Check the model name and the base URL in the provider's settings.",
+            Self::Network => {
+                "Check the internet connection, or that the provider is running, \
+                 then retry."
+            }
+            Self::DiskFull => "Free some space on this disk, then retry.",
+            Self::Other => return None,
+        })
+    }
+}
+
+/// Longest provider message the error banner shows in full; the rest is on hover.
+const BANNER_DETAIL_CHARS: usize = 400;
+
+/// `detail` cut to [`BANNER_DETAIL_CHARS`] (an HTML error page can run for pages), and
+/// whether it was cut.
+fn banner_detail(detail: &str) -> (std::borrow::Cow<'_, str>, bool) {
+    let detail = detail.trim();
+    match detail.char_indices().nth(BANNER_DETAIL_CHARS) {
+        Some((at, _)) => (format!("{}\u{2026}", detail[..at].trim_end()).into(), true),
+        None => (detail.into(), false),
+    }
 }
 
 /// Sort an error into an [`ErrorCategory`]. Checked in order: the first family that matches
@@ -1785,11 +1822,26 @@ fn dismissible_error(
                     }
                     ui.with_layout(egui::Layout::top_down(Align::Min), |ui| {
                         ui.label(strong_rich(title, FS_SMALL, c_text_strong()));
-                        ui.add(
-                            Label::new(RichText::new(detail).size(FS_SMALL).color(c_text()))
+                        if let Some(advice) = category.advice() {
+                            ui.add(
+                                Label::new(RichText::new(advice).size(FS_SMALL).color(c_text()))
+                                    .wrap(),
+                            );
+                        }
+                        let (shown, cut) = banner_detail(detail);
+                        let color = if category.advice().is_some() {
+                            c_text_muted()
+                        } else {
+                            c_text()
+                        };
+                        let r = ui.add(
+                            Label::new(RichText::new(shown.as_ref()).size(FS_SMALL).color(color))
                                 .wrap()
                                 .selectable(true),
                         );
+                        if cut {
+                            r.on_hover_text(detail);
+                        }
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
