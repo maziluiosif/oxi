@@ -22,6 +22,30 @@ impl OxiApp {
             return;
         }
 
+        // A hosted API with no key yet can't do anything else: put the key first. Decided
+        // once per provider, so the page doesn't jump when the first character is typed.
+        if self.provider_key_first(kind) {
+            self.render_provider_connection(ui, kind);
+            self.render_provider_model(ui, kind);
+        } else {
+            self.render_provider_model(ui, kind);
+            self.render_provider_connection(ui, kind);
+        }
+    }
+
+    /// Whether `kind`'s page shows its API key first; see [`Self::render_provider_config`].
+    fn provider_key_first(&mut self, kind: LlmProviderKind) -> bool {
+        match self.conv.settings_page.key_first {
+            Some((k, first)) if k == kind => first,
+            _ => {
+                let first = self.provider_key_missing(kind);
+                self.conv.settings_page.key_first = Some((kind, first));
+                first
+            }
+        }
+    }
+
+    fn render_provider_model(&mut self, ui: &mut Ui, kind: LlmProviderKind) {
         // ── Model ──────────────────────────────────────────────────────────
         // ACP agents advertise their own models and thinking levels, which the composer
         // offers; only Claude Code needs a field, for ids its adapter doesn't list.
@@ -51,7 +75,9 @@ impl OxiApp {
         } else if !kind.is_acp() {
             self.render_model_card(ui, kind);
         }
+    }
 
+    fn render_provider_connection(&mut self, ui: &mut Ui, kind: LlmProviderKind) {
         // ── Connection ─────────────────────────────────────────────────────
         settings_section(ui, "Connection", None, |ui| {
             if kind.is_acp() {
@@ -213,9 +239,17 @@ impl OxiApp {
                     &mut self.conv.settings.provider_mut(kind).api_key,
                     key_hint,
                 );
+                if std::mem::take(&mut self.conv.settings_page.focus_key) {
+                    r.request_focus();
+                    r.scroll_to_me(Some(eframe::egui::Align::Center));
+                }
                 if let Some((text, color)) = key_status {
                     ui.add_space(4.0);
                     ui.label(RichText::new(text).size(FS_TINY).color(color));
+                }
+                if let Some((label, url)) = key_signup_link(kind, &self.conv.settings) {
+                    ui.add_space(4.0);
+                    ui.hyperlink_to(RichText::new(label).size(FS_TINY), url);
                 }
                 r.changed()
             });
@@ -442,5 +476,59 @@ impl OxiApp {
                 }
             }
         });
+    }
+}
+
+/// Where to get a key for `kind`, when its page is the provider's own (not a custom URL).
+fn key_signup_link(
+    kind: LlmProviderKind,
+    settings: &crate::settings::AppSettings,
+) -> Option<(&'static str, &'static str)> {
+    let base_url = settings.provider(kind).base_url.to_ascii_lowercase();
+    let official = base_url.trim().is_empty() || base_url == kind.default_base_url();
+    match kind {
+        LlmProviderKind::OpenRouter if official => Some((
+            "Get an OpenRouter key \u{2197}",
+            "https://openrouter.ai/keys",
+        )),
+        LlmProviderKind::OpenAi if official => Some((
+            "Get an OpenAI key \u{2197}",
+            "https://platform.openai.com/api-keys",
+        )),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signup_links_only_for_the_official_endpoint() {
+        let mut settings = crate::settings::AppSettings::default();
+        assert!(key_signup_link(LlmProviderKind::OpenRouter, &settings).is_some());
+        assert!(key_signup_link(LlmProviderKind::Ollama, &settings).is_none());
+        settings.provider_mut(LlmProviderKind::OpenAi).base_url = "http://localhost:9000/v1".into();
+        assert!(key_signup_link(LlmProviderKind::OpenAi, &settings).is_none());
+    }
+
+    #[test]
+    fn key_first_is_decided_once_per_provider() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        let kind = LlmProviderKind::MetaMuse;
+        let had_env = std::env::var_os("MODEL_API_KEY").is_some();
+        app.conv.settings.provider_mut(kind).api_key.clear();
+        app.conv.settings_page.key_first = None;
+        assert_eq!(app.provider_key_first(kind), !had_env);
+
+        // Typing a key keeps the order the page opened with.
+        app.conv.settings.provider_mut(kind).api_key = "placeholder".into();
+        assert_eq!(app.provider_key_first(kind), !had_env);
+        // Another provider decides afresh.
+        assert!(!app.provider_key_first(LlmProviderKind::Ollama));
+        assert!(!app.provider_key_first(kind));
+        app.conv.settings.provider_mut(kind).api_key.clear();
+        app.conv.settings_page.key_edited = None;
     }
 }

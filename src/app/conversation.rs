@@ -585,6 +585,7 @@ impl OxiApp {
                                 self.conv.settings_page.tab = super::state::SettingsTab::Providers;
                                 self.conv.settings_page.provider_tab = provider;
                                 self.conv.settings_page.provider_detail_open = true;
+                                self.conv.settings_page.focus_key = true;
                             }
                         });
                     });

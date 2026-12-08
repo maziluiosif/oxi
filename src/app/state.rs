@@ -877,6 +877,11 @@ pub struct SettingsPageState {
     /// Provider whose API key was just edited, and when (egui time). Once typing settles the
     /// model list is reloaded, which checks the new key without a separate button.
     pub key_edited: Option<(LlmProviderKind, f64)>,
+    /// Provider page decided to show its API key first (a hosted API with no key yet), kept
+    /// for that provider so the page doesn't jump once the first character is typed.
+    pub key_first: Option<(LlmProviderKind, bool)>,
+    /// Focus the provider page's API key field on its next draw (opened from "Add … key").
+    pub focus_key: bool,
     /// Settings → Server: the oxi server on this machine and phone pairing.
     pub server: super::settings_ui::server_panel::ServerPanel,
     /// Settings → Models: background probe, update, and login state for coding-agent CLIs.
