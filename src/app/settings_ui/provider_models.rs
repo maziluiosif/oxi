@@ -319,6 +319,123 @@ impl OxiApp {
     }
 }
 
+/// How long the API key field must sit still before the new key is checked.
+pub(crate) const KEY_CHECK_QUIET_SECS: f64 = 0.8;
+
+/// Opening words of the message for a key the provider refused (HTTP 401/403).
+pub(crate) const KEY_REJECTED: &str = "The provider rejected this API key.";
+
+/// Providers whose key is required and whose model list needs it, so loading the list is
+/// a check of the key.
+pub(crate) fn model_list_checks_key(kind: LlmProviderKind) -> bool {
+    matches!(
+        kind,
+        LlmProviderKind::OpenAi
+            | LlmProviderKind::OpenRouter
+            | LlmProviderKind::AzureOpenAi
+            | LlmProviderKind::CustomAnthropic
+            | LlmProviderKind::OpenCodeGo
+            | LlmProviderKind::MetaMuse
+    )
+}
+
+/// A model-list error in words a person can act on, with the raw reason kept short at the
+/// end. Errors that are already plain pass through unchanged.
+pub(crate) fn friendly_fetch_error(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    let has = |code: &str| lower.contains(&format!("http {code}"));
+    let plain = if has("401") || has("403") {
+        format!("{KEY_REJECTED} Check that it was copied in full and is still active.")
+    } else if has("402") {
+        "This account is out of credits. Add credits on the provider's website, then try again."
+            .to_owned()
+    } else if has("404") {
+        "There is no model list at this address. Check the base URL, or type the model id."
+            .to_owned()
+    } else if has("429") {
+        "The provider is rate-limiting requests. Wait a moment, then refresh.".to_owned()
+    } else if lower.starts_with("models request failed") {
+        "Couldn't reach the provider. Check your internet connection and the base URL.".to_owned()
+    } else {
+        return raw.to_owned();
+    };
+    let detail: String = raw.chars().take(160).collect();
+    let ellipsis = if raw.chars().count() > 160 {
+        "\u{2026}"
+    } else {
+        ""
+    };
+    format!("{plain}\nDetails: {detail}{ellipsis}")
+}
+
+impl OxiApp {
+    /// One line under the API key field: checking, works, or rejected. Hidden while the key
+    /// is being edited (the last result was for an older key) and for providers whose model
+    /// list says nothing about the key.
+    pub(super) fn key_status(&self, kind: LlmProviderKind) -> Option<(String, egui::Color32)> {
+        if !model_list_checks_key(kind)
+            || self.conv.settings.provider(kind).api_key.trim().is_empty()
+            || self
+                .conv
+                .settings_page
+                .key_edited
+                .is_some_and(|(k, _)| k == kind)
+        {
+            return None;
+        }
+        let f = self.conv.fetched_models.get(&kind)?;
+        if f.loading {
+            Some((
+                "Checking the key\u{2026}".to_owned(),
+                crate::theme::c_text_muted(),
+            ))
+        } else if f
+            .error
+            .as_deref()
+            .is_some_and(|e| e.starts_with(KEY_REJECTED))
+        {
+            Some((
+                format!("\u{2715} {KEY_REJECTED}"),
+                crate::theme::c_error_fg(),
+            ))
+        } else if f.error.is_none() && !f.models.is_empty() {
+            Some(("\u{2713} Key works".to_owned(), crate::theme::c_success()))
+        } else {
+            None
+        }
+    }
+
+    /// Once the edited key has sat still for a moment, reload the provider's model list:
+    /// that checks the key and fills the model picker in one go. Waits for a list load
+    /// that is already running, since it used the old key.
+    pub(super) fn check_edited_key(&mut self, ctx: &egui::Context) {
+        let Some((kind, at)) = self.conv.settings_page.key_edited else {
+            return;
+        };
+        if !model_list_checks_key(kind) {
+            self.conv.settings_page.key_edited = None;
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let busy = self
+            .conv
+            .fetched_models
+            .get(&kind)
+            .is_some_and(|f| f.loading);
+        if now - at < KEY_CHECK_QUIET_SECS || busy {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                (KEY_CHECK_QUIET_SECS - (now - at)).max(0.1),
+            ));
+            return;
+        }
+        self.conv.settings_page.key_edited = None;
+        if self.conv.settings.provider(kind).api_key.trim().is_empty() {
+            return;
+        }
+        self.spawn_model_fetch(ctx, kind);
+    }
+}
+
 /// Resolve the bearer key to use for a model-list fetch (mirrors the runner's auth fallbacks).
 fn resolve_fetch_key(cfg: &ProviderConfig) -> Result<String, String> {
     let key = cfg.api_key.trim();
@@ -356,5 +473,118 @@ fn resolve_fetch_key(cfg: &ProviderConfig) -> Result<String, String> {
         | LlmProviderKind::OpenCodeAcp
         | LlmProviderKind::Router
         | LlmProviderKind::Orchestrator => Ok(String::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::state::FetchedModels;
+
+    fn app() -> OxiApp {
+        crate::secrets::use_mock_store();
+        OxiApp::new()
+    }
+
+    #[test]
+    fn fetch_errors_read_as_plain_advice() {
+        let e = friendly_fetch_error("models HTTP 401 Unauthorized: {\"error\":\"bad key\"}");
+        assert!(e.starts_with(KEY_REJECTED), "{e}");
+        assert!(e.contains("Details: models HTTP 401"), "{e}");
+        assert!(friendly_fetch_error("models HTTP 403 Forbidden: no").starts_with(KEY_REJECTED));
+        assert!(friendly_fetch_error("models HTTP 402 Payment Required: x").contains("credits"));
+        assert!(friendly_fetch_error("models HTTP 404 Not Found: x").contains("base URL"));
+        assert!(
+            friendly_fetch_error("models request failed: dns error").contains("Couldn't reach")
+        );
+        // Plain errors stay as they are.
+        assert_eq!(
+            friendly_fetch_error("Set an API key to list models."),
+            "Set an API key to list models."
+        );
+        // Long bodies are cut short.
+        let long = format!("models HTTP 401 Unauthorized: {}", "x".repeat(500));
+        assert!(friendly_fetch_error(&long).chars().count() < 300);
+    }
+
+    #[test]
+    fn key_status_follows_the_last_check() {
+        let mut app = app();
+        let kind = LlmProviderKind::OpenRouter;
+        app.conv.settings.provider_mut(kind).api_key = "placeholder".into();
+        app.conv.settings_page.key_edited = None;
+
+        app.conv.fetched_models.insert(
+            kind,
+            FetchedModels {
+                loading: true,
+                ..Default::default()
+            },
+        );
+        assert!(app.key_status(kind).unwrap().0.contains("Checking"));
+
+        app.conv.fetched_models.insert(
+            kind,
+            FetchedModels {
+                models: vec!["m".into()],
+                ..Default::default()
+            },
+        );
+        assert!(app.key_status(kind).unwrap().0.contains("works"));
+
+        app.conv.fetched_models.insert(
+            kind,
+            FetchedModels {
+                error: Some(friendly_fetch_error("models HTTP 401 Unauthorized: no")),
+                ..Default::default()
+            },
+        );
+        assert!(app.key_status(kind).unwrap().0.contains(KEY_REJECTED));
+
+        // While the key is being edited the old result no longer applies.
+        app.conv.settings_page.key_edited = Some((kind, 0.0));
+        assert!(app.key_status(kind).is_none());
+
+        // Providers whose list doesn't need a key say nothing about it.
+        app.conv.settings_page.key_edited = None;
+        assert!(app.key_status(LlmProviderKind::Ollama).is_none());
+        app.conv.settings.provider_mut(kind).api_key.clear();
+    }
+
+    #[test]
+    fn an_edited_key_waits_for_a_quiet_moment() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let kind = LlmProviderKind::OpenRouter;
+        app.conv.settings.provider_mut(kind).api_key = "placeholder".into();
+        // A list load with the old key is still running: wait for it.
+        app.conv.fetched_models.insert(
+            kind,
+            FetchedModels {
+                loading: true,
+                ..Default::default()
+            },
+        );
+        app.conv.settings_page.key_edited = Some((kind, -10.0));
+        app.check_edited_key(&ctx);
+        assert!(app.conv.settings_page.key_edited.is_some());
+
+        // Typing just now: wait.
+        app.conv.fetched_models.remove(&kind);
+        app.conv.settings_page.key_edited = Some((kind, ctx.input(|i| i.time)));
+        app.check_edited_key(&ctx);
+        assert!(app.conv.settings_page.key_edited.is_some());
+
+        // A cleared key isn't checked, and the edit is done with.
+        app.conv.settings.provider_mut(kind).api_key.clear();
+        app.conv.settings_page.key_edited = Some((kind, -10.0));
+        app.check_edited_key(&ctx);
+        assert!(app.conv.settings_page.key_edited.is_none());
+        assert!(!app.conv.fetched_models.contains_key(&kind));
+
+        // Providers that don't check keys drop the edit straight away.
+        app.conv.settings_page.key_edited = Some((LlmProviderKind::Ollama, -10.0));
+        app.check_edited_key(&ctx);
+        assert!(app.conv.settings_page.key_edited.is_none());
     }
 }

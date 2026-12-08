@@ -132,7 +132,9 @@ impl OxiApp {
                                 entry.error = None;
                             }
                             Err(e) => {
-                                entry.error = Some(e);
+                                entry.error = Some(
+                                    super::settings_ui::provider_models::friendly_fetch_error(&e),
+                                );
                             }
                         }
                         repainted = true;
