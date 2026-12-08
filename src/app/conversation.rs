@@ -1556,6 +1556,7 @@ fn approval_card_settled(ctx: &egui::Context, pa: &PendingApproval) -> bool {
 pub(super) enum ErrorCategory {
     ContextTooLong,
     RateLimit,
+    Billing,
     Auth,
     Access,
     NotFound,
@@ -1571,6 +1572,7 @@ impl ErrorCategory {
         match self {
             Self::ContextTooLong => "Conversation too long for this model",
             Self::RateLimit => "Rate limit or quota reached",
+            Self::Billing => "Out of credits on this account",
             Self::Auth => "Sign-in or API key rejected",
             Self::Access => "Access denied",
             Self::NotFound => "Model or endpoint not found",
@@ -1603,6 +1605,19 @@ pub(super) fn classify_error(err: &str) -> ErrorCategory {
         "too many tokens",
     ]) {
         ErrorCategory::ContextTooLong
+    } else if has(&[
+        // Checked before rate limits: OpenAI's "insufficient_quota" is a billing problem
+        // that waiting will not fix, unlike a 429 rate limit.
+        "402",
+        "payment required",
+        "insufficient credits",
+        "insufficient_quota",
+        "insufficient balance",
+        "credit balance is too low",
+        "out of credits",
+        "check your plan and billing",
+    ]) {
+        ErrorCategory::Billing
     } else if has(&[
         "429",
         "rate limit",
@@ -1711,6 +1726,7 @@ fn banner_buttons(category: ErrorCategory, actions: ErrorActions) -> Vec<BannerB
         ErrorCategory::DiskFull => vec![storage, retry, resume, switch, settings, compact],
         ErrorCategory::ContextTooLong => vec![compact, switch, retry, resume, settings, storage],
         ErrorCategory::RateLimit => vec![switch, retry, resume, settings, compact, storage],
+        ErrorCategory::Billing => vec![switch, settings, retry, resume, compact, storage],
         ErrorCategory::Auth | ErrorCategory::Access | ErrorCategory::NotFound => {
             vec![settings, switch, retry, resume, compact, storage]
         }

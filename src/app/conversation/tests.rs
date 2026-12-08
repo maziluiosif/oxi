@@ -156,5 +156,16 @@ fn error_banner_title_names_the_kind_of_failure() {
         title("HTTP 404: model not found"),
         "Model or endpoint not found"
     );
+    assert_eq!(
+        title("HTTP 402 Payment Required: Insufficient credits. Add more credits."),
+        "Out of credits on this account"
+    );
+    assert_eq!(
+        title(
+            "HTTP 429: You exceeded your current quota, please check your plan and billing \
+             details. (insufficient_quota)"
+        ),
+        "Out of credits on this account"
+    );
     assert_eq!(title("the agent process exited"), "Something went wrong");
 }
