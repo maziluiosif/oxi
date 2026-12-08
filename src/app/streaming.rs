@@ -15,6 +15,20 @@ use super::{OxiApp, SessionKey};
 use crate::session_store;
 
 impl OxiApp {
+    /// The workspace's folder, shortened for display, when it no longer exists on this
+    /// computer. Remote workspaces and the general chats folder (made on demand) never count.
+    pub(crate) fn missing_workspace_folder(&self, workspace_idx: usize) -> Option<String> {
+        let ws = self.conv.workspaces.get(workspace_idx)?;
+        if ws.root_path.is_empty()
+            || self.is_remote_workspace(workspace_idx)
+            || crate::app_dirs::is_general_chats_dir(&ws.root_path)
+        {
+            return None;
+        }
+        let root = std::path::Path::new(&ws.root_path);
+        (!root.is_dir()).then(|| crate::agent::acp::cli_manage::shorten_home_path(root))
+    }
+
     pub(crate) fn send_message(&mut self) {
         // A pasted API key is saved to its provider (or held with a warning), not sent.
         if self.guard_keys_in_composer() {
@@ -294,6 +308,15 @@ impl OxiApp {
         let has_attachments = !self.conv.composer.pending_images.is_empty()
             || !self.conv.composer.pending_texts.is_empty();
         if text.is_empty() && !has_attachments {
+            return;
+        }
+        // A project folder moved or deleted since it was added: every agent would fail on it
+        // with a bare "No such file or directory". Keep the draft and say what happened.
+        if let Some(missing) = self.missing_workspace_folder(key.workspace_idx) {
+            self.notify_composer(format!(
+                "This project's folder is gone: {missing}. If you moved it, add it again from \
+                 the top of the sidebar; right-click the project to remove it."
+            ));
             return;
         }
         // Writing in an archived chat brings it back to the list.
@@ -1168,5 +1191,39 @@ mod relay_tests {
             std::sync::mpsc::RecvTimeoutError::Disconnected
         );
         assert!(woken.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+    }
+}
+
+#[cfg(test)]
+mod missing_folder_tests {
+    use super::*;
+
+    #[test]
+    fn a_project_whose_folder_is_gone_keeps_the_draft_and_says_why() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        let gone = std::env::temp_dir().join(format!(
+            "oxi-missing-project-{}-does-not-exist",
+            std::process::id()
+        ));
+        let key = app.active_session_key();
+        app.conv.workspaces[key.workspace_idx].root_path = gone.to_string_lossy().into_owned();
+        let before = app.active_session().messages.len();
+        app.conv.composer.input = "explain the reporting module".into();
+        app.send_message();
+        assert_eq!(app.conv.composer.input, "explain the reporting module");
+        assert_eq!(app.active_session().messages.len(), before, "nothing sent");
+        let (notice, _) = app.conv.composer.notice.clone().expect("a notice");
+        assert!(notice.contains("folder is gone"), "{notice}");
+    }
+
+    #[test]
+    fn an_existing_folder_is_not_missing() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        let key = app.active_session_key();
+        app.conv.workspaces[key.workspace_idx].root_path =
+            std::env::temp_dir().to_string_lossy().into_owned();
+        assert_eq!(app.missing_workspace_folder(key.workspace_idx), None);
     }
 }
