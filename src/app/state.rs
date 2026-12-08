@@ -583,6 +583,9 @@ pub struct FetchedModels {
     pub loading: bool,
     /// Last error message, if any.
     pub error: Option<String>,
+    /// When the last fetch failed to reach the provider (network error), so the list is
+    /// tried again a while later instead of staying empty until a manual refresh.
+    pub unreachable_since: Option<std::time::Instant>,
 }
 
 /// Result message from a background model-list fetch.
