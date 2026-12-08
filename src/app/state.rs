@@ -872,6 +872,9 @@ pub struct SettingsPageState {
     pub ssh_test: std::collections::HashMap<LlmProviderKind, SshTestStatus>,
     /// Channel for SSH "Test connection" results (drained each frame).
     pub ssh_test_rx: Option<std::sync::mpsc::Receiver<SshTestMsg>>,
+    /// Provider whose API key was just edited, and when (egui time). Once typing settles the
+    /// model list is reloaded, which checks the new key without a separate button.
+    pub key_edited: Option<(LlmProviderKind, f64)>,
     /// Settings → Server: the oxi server on this machine and phone pairing.
     pub server: super::settings_ui::server_panel::ServerPanel,
     /// Settings → Models: background probe, update, and login state for coding-agent CLIs.

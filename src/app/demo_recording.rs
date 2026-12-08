@@ -384,6 +384,46 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                 rec.still("settings-provider-router-quota");
             }
         }
+        // A pasted key is checked on its own: works, then rejected.
+        {
+            let app = rec.app();
+            let kind = LlmProviderKind::OpenRouter;
+            app.conv.settings_page.provider_tab = kind;
+            app.conv.settings_page.key_edited = None;
+            app.conv.settings.provider_mut(kind).api_key = "gallery-placeholder".into();
+            app.conv.fetched_models.insert(
+                kind,
+                crate::app::state::FetchedModels {
+                    models: vec!["openai/gpt-5.1".into(), "anthropic/claude-sonnet-5".into()],
+                    ..Default::default()
+                },
+            );
+        }
+        rec.harness.run_steps(3);
+        rec.still("settings-provider-key-works");
+        {
+            let app = rec.app();
+            let kind = LlmProviderKind::OpenRouter;
+            app.conv.fetched_models.insert(
+                kind,
+                crate::app::state::FetchedModels {
+                    error: Some(
+                        super::settings_ui::provider_models::friendly_fetch_error(
+                            "models HTTP 401 Unauthorized: {\"error\":{\"message\":\"No auth credentials found\"}}",
+                        ),
+                    ),
+                    ..Default::default()
+                },
+            );
+        }
+        rec.harness.run_steps(3);
+        rec.still("settings-provider-key-rejected");
+        {
+            let app = rec.app();
+            let kind = LlmProviderKind::OpenRouter;
+            app.conv.settings.provider_mut(kind).api_key.clear();
+            app.conv.fetched_models.remove(&kind);
+        }
         rec.app().conv.settings_page.tab = SettingsTab::Providers;
         rec.app().conv.settings_page.open = false;
         rec.app().conv.settings_page.original = None;
