@@ -522,13 +522,30 @@ impl OxiApp {
                             ));
                         });
                         ui.add_space(2.0);
+                        // A key pasted into the message box is saved, not sent (key_guard).
+                        let pasteable = matches!(
+                            provider,
+                            crate::settings::LlmProviderKind::OpenRouter
+                                | crate::settings::LlmProviderKind::OpenAi
+                        );
                         ui.label(
-                            RichText::new(if found_agents.is_empty() {
-                                "Add one in Settings, or switch to a local model or an agent \
-                                 you are already signed in to."
-                            } else {
-                                "Or use an agent already installed on this computer; it keeps \
-                                 using your own sign-in."
+                            RichText::new(match (found_agents.is_empty(), pasteable) {
+                                (true, true) => {
+                                    "Paste it into the message box below and press Enter, or \
+                                     switch to a local model or an agent you are signed in to."
+                                }
+                                (true, false) => {
+                                    "Add one in Settings, or switch to a local model or an \
+                                     agent you are already signed in to."
+                                }
+                                (false, true) => {
+                                    "Paste the key into the message box below, or use an \
+                                     agent already signed in on this computer."
+                                }
+                                (false, false) => {
+                                    "Or use an agent already installed on this computer; it \
+                                     keeps using your own sign-in."
+                                }
                             })
                             .size(FS_SMALL)
                             .color(c_text_muted()),

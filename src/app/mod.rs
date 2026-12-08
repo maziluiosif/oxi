@@ -39,6 +39,7 @@ mod git_panel;
 mod image_gen_chat;
 mod import_sessions;
 mod input_history;
+mod key_guard;
 mod links;
 mod main_area;
 pub(crate) mod mentions;
