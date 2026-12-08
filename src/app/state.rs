@@ -742,6 +742,9 @@ pub struct ComposerState {
     /// Short-lived inline notice under the composer (blocked send, rejected
     /// attachment, …) with the moment it was raised; expires after a few seconds.
     pub notice: Option<(String, Instant)>,
+    /// Fingerprint of a draft held back because it holds an API key or token; sending the
+    /// same draft again goes ahead (see `app::key_guard`).
+    pub key_warned: Option<u64>,
     /// Present while the composer is replacing the last user prompt and its assistant response.
     pub editing_last_prompt: Option<PromptEditState>,
     /// Set when navigation should hand keyboard focus back to the chat composer.
