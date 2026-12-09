@@ -169,7 +169,7 @@ impl OxiApp {
 
             if models.is_empty() {
                 ui.label(
-                    RichText::new("No models yet. Search HuggingFace below and download one.")
+                    RichText::new("No models yet. Search Hugging Face below and download one.")
                         .size(FS_TINY)
                         .color(c_text_faint()),
                 );
@@ -269,7 +269,7 @@ impl OxiApp {
     /// Search HuggingFace; picking a result lists its GGUF files right under it.
     fn render_hf_search(&mut self, ui: &mut Ui, is_remote: bool) {
         ui.label(strong_rich(
-            "Add a model from HuggingFace",
+            "Add a model from Hugging Face",
             FS_SMALL,
             c_text_strong(),
         ));

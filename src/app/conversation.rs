@@ -380,7 +380,7 @@ impl OxiApp {
                     if let Some(prefix) = &pa.allow_prefix
                         && crate::ui::chrome::ghost_button(
                             ui,
-                            &format!("Always allow `{prefix}`"),
+                            &format!("Always allow \u{201c}{prefix}\u{201d}"),
                             false,
                         )
                         .on_hover_text(
@@ -401,7 +401,7 @@ impl OxiApp {
                         && !pa.name.trim().is_empty()
                         && crate::ui::chrome::ghost_button(ui, "Always allow here", false)
                             .on_hover_text(format!(
-                                "Run this and never ask again for `{}` in this workspace \
+                                "Run this and never ask again for \u{201c}{}\u{201d} in this workspace \
                                  (edit the list in Settings → Permissions → Approvals)",
                                 pa.name
                             ))
@@ -550,12 +550,17 @@ impl OxiApp {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                             let mut picked = None;
-                            for kind in &found_agents {
+                            // One highlighted choice: the first agent found (the best one),
+                            // the others plain next to it.
+                            for (i, kind) in found_agents.iter().enumerate() {
+                                let label = format!("Use {}", kind.label());
+                                let button = if i == 0 {
+                                    crate::ui::chrome::primary_button_widget(&label)
+                                } else {
+                                    crate::ui::chrome::ghost_button_widget(&label, false)
+                                };
                                 if ui
-                                    .add(crate::ui::chrome::primary_button_widget(&format!(
-                                        "Use {}",
-                                        kind.label()
-                                    )))
+                                    .add(button)
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .clicked()
                                 {
@@ -567,8 +572,9 @@ impl OxiApp {
                                 self.save_settings_quietly();
                             }
                             let add_key = format!("Add {} key", provider.label());
+                            // Named after what it opens, the same with or without agents.
                             let setup = if found_agents.is_empty() {
-                                crate::ui::chrome::primary_button_widget("Set up model")
+                                crate::ui::chrome::primary_button_widget(&add_key)
                             } else {
                                 crate::ui::chrome::ghost_button_widget(&add_key, false)
                             };
@@ -1781,7 +1787,7 @@ struct BannerButton {
 }
 
 /// The banner's buttons, best first for `category`: the first is drawn highlighted, the next
-/// one plain, and the rest go behind "…" (with Copy), so a 401 leads with the settings and a
+/// one plain, and the rest go behind "More" (with Copy), so a 401 leads with the settings and a
 /// context overflow with Compact instead of five equal buttons.
 fn banner_buttons(category: ErrorCategory, actions: ErrorActions) -> Vec<BannerButton> {
     let compact = actions.compact.then(|| BannerButton {
@@ -1917,8 +1923,20 @@ fn dismissible_error(
                             {
                                 action = Some(second.action);
                             }
-                            let more = crate::ui::chrome::mini_button(ui, "\u{2026}")
-                                .on_hover_text("More actions");
+                            // With nothing else to offer, Copy is a plain button instead of a
+                            // menu holding one item.
+                            if buttons.len() <= 2 {
+                                if crate::ui::chrome::mini_button(ui, "Copy error")
+                                    .on_hover_text("Copy the error text to share or search it")
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(format!("{title}: {detail}"));
+                                    crate::ui::chrome::show_toast(ui.ctx(), "Copied error");
+                                }
+                                return;
+                            }
+                            let more = crate::ui::chrome::mini_button(ui, "More")
+                                .on_hover_text("More ways to recover, and Copy error");
                             egui::Popup::menu(&more).show(|ui| {
                                 ui.set_min_width(200.0);
                                 for button in rest {
