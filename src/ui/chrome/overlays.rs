@@ -26,7 +26,7 @@ pub fn settings_section_title(ui: &mut Ui, title: &str, subtitle: Option<&str>) 
 /// Card header: caption + optional one-line helper. Returns nothing; just paints.
 pub fn settings_card_header(ui: &mut Ui, title: &str, help: Option<&str>) {
     let flash = ui.painter().add(egui::Shape::Noop);
-    let mut rect = ui.label(strong_rich(title, FS_BODY, c_text_strong())).rect;
+    let mut rect = ui.label(strong_rich(title, FS_H3, c_text_strong())).rect;
     if let Some(help) = help {
         ui.add_space(2.0);
         rect = rect.union(

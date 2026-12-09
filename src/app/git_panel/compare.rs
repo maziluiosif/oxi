@@ -18,7 +18,7 @@ use crate::theme::*;
 use super::super::OxiApp;
 use super::GitTab;
 
-const ROW_H: f32 = 22.0;
+const ROW_H: f32 = SIDEBAR_ROW_H;
 const INDENT: f32 = 12.0;
 const CHEVRON_W: f32 = 14.0;
 
@@ -556,7 +556,7 @@ impl OxiApp {
                     egui::pos2(right, y),
                     egui::Align2::RIGHT_CENTER,
                     "●",
-                    FontId::proportional(FS_TINY * 0.8),
+                    FontId::proportional(FS_MICRO),
                     c_warning_fg(),
                 );
                 right = r.left() - 4.0;

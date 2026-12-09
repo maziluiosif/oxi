@@ -925,7 +925,7 @@ pub fn setup_style(ctx: &egui::Context) {
         ),
         (
             egui::TextStyle::Button,
-            FontId::new(FS_BODY, FontFamily::Proportional),
+            FontId::new(FS_SMALL, FontFamily::Proportional),
         ),
         (
             egui::TextStyle::Small,
