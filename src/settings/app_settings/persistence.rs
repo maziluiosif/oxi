@@ -43,11 +43,14 @@ impl AppSettings {
                             "invalid settings JSON ({e}); preserved it at {}",
                             backup.display()
                         );
-                        set_load_problem(format!(
-                            "Your settings file could not be read, so oxi started with \
-                             defaults. The old file is kept at {}.",
-                            crate::agent::acp::cli_manage::shorten_home_path(&backup)
-                        ));
+                        set_load_problem(
+                            format!(
+                                "Your settings file could not be read, so oxi started with \
+                                 defaults. The old file is kept at {}.",
+                                crate::agent::acp::cli_manage::shorten_home_path(&backup)
+                            ),
+                            Some(backup.clone()),
+                        );
                     }
                     Err(copy_err) => {
                         log::error!(
@@ -57,6 +60,7 @@ impl AppSettings {
                             "Your settings file could not be read, so oxi started with \
                              defaults."
                                 .to_string(),
+                            None,
                         );
                     }
                 }
@@ -433,15 +437,19 @@ fn restore(target: &mut Map<String, Value>, unreadable: &BTreeMap<String, Unread
 /// copies.
 /// A problem met while loading settings that the user should hear about, taken once by
 /// the app at startup (see `take_load_problem`).
-static LOAD_PROBLEM: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The message, and the copy of the unreadable file when one was kept.
+type LoadProblem = (String, Option<PathBuf>);
 
-fn set_load_problem(message: String) {
-    *LOAD_PROBLEM.lock().unwrap_or_else(|p| p.into_inner()) = Some(message);
+static LOAD_PROBLEM: std::sync::Mutex<Option<LoadProblem>> = std::sync::Mutex::new(None);
+
+fn set_load_problem(message: String, kept_copy: Option<PathBuf>) {
+    *LOAD_PROBLEM.lock().unwrap_or_else(|p| p.into_inner()) = Some((message, kept_copy));
 }
 
 impl AppSettings {
-    /// The last settings-load problem worth telling the user about, if any; clears it.
-    pub fn take_load_problem() -> Option<String> {
+    /// The last settings-load problem worth telling the user about, with the copy of the
+    /// unreadable file when one was kept; clears it.
+    pub fn take_load_problem() -> Option<(String, Option<PathBuf>)> {
         LOAD_PROBLEM
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -572,8 +580,11 @@ mod tests {
 
     #[test]
     fn a_load_problem_is_told_once() {
-        set_load_problem("broken".into());
-        assert_eq!(AppSettings::take_load_problem().as_deref(), Some("broken"));
+        set_load_problem("broken".into(), None);
+        assert_eq!(
+            AppSettings::take_load_problem(),
+            Some(("broken".into(), None))
+        );
         assert_eq!(AppSettings::take_load_problem(), None);
     }
 }
