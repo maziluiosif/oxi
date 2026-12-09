@@ -316,6 +316,26 @@ impl OxiApp {
                     do_commit = true;
                 }
             }
+            // Say what the click will take in before it happens: with nothing staged, both
+            // the typed and the generated commit stage every change, untracked files too.
+            if has_changes {
+                let plural = |n: usize| if n == 1 { "" } else { "s" };
+                let scope = if stage_all_on_commit {
+                    let n = self.conv.git.unstaged.len();
+                    if n == 1 {
+                        "Stages and commits the 1 changed file".to_owned()
+                    } else {
+                        format!("Stages and commits all {n} changed files")
+                    }
+                } else {
+                    let n = self.conv.git.staged.len();
+                    format!("Commits {n} staged file{}", plural(n))
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(scope).size(FS_TINY).color(c_text_faint()))
+                        .truncate(),
+                );
+            }
             let (gen_icon, gen_label) = if gen_active {
                 ("", "Writing…")
             } else {

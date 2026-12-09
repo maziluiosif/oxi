@@ -438,11 +438,11 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
             copied || ui.rect_contains_pointer(action_band),
             0.12,
         );
-        let action_alpha = egui::lerp(0.22..=1.0, vis);
+        let action_alpha = egui::lerp(0.5..=1.0, vis);
         let action_glyph = if busy {
-            c_text_faint().gamma_multiply(0.5 * action_alpha)
+            c_text_muted().gamma_multiply(0.5 * action_alpha)
         } else {
-            c_text_faint().gamma_multiply(action_alpha)
+            c_text_muted().gamma_multiply(action_alpha)
         };
         ui.add_space(3.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -453,8 +453,8 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
                     crate::ui::chrome::icon_button_core(
                         ui,
                         ICON_UNDO,
-                        egui::vec2(22.0, 22.0),
-                        FS_TINY,
+                        egui::vec2(24.0, 24.0),
+                        FS_SMALL,
                         false,
                         &crate::ui::chrome::IconButtonLook {
                             fill: egui::Color32::TRANSPARENT,
@@ -477,8 +477,8 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
                     crate::ui::chrome::icon_button_core(
                         ui,
                         ICON_BRANCH,
-                        egui::vec2(22.0, 22.0),
-                        FS_TINY,
+                        egui::vec2(24.0, 24.0),
+                        FS_SMALL,
                         false,
                         &crate::ui::chrome::IconButtonLook {
                             fill: egui::Color32::TRANSPARENT,
@@ -501,8 +501,8 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
                 let copy_resp = crate::ui::chrome::icon_button_core(
                     ui,
                     icon,
-                    egui::vec2(22.0, 22.0),
-                    FS_TINY,
+                    egui::vec2(24.0, 24.0),
+                    FS_SMALL,
                     false,
                     &crate::ui::chrome::IconButtonLook {
                         fill: egui::Color32::TRANSPARENT,
@@ -513,7 +513,7 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
                         glyph: if copied {
                             c_success()
                         } else {
-                            c_text_faint().gamma_multiply(action_alpha)
+                            c_text_muted().gamma_multiply(action_alpha)
                         },
                     },
                 )
@@ -1133,7 +1133,7 @@ pub fn render_assistant_blocks(
             copied || ui.rect_contains_pointer(action_band),
             0.12,
         );
-        let action_alpha = egui::lerp(0.22..=1.0, vis);
+        let action_alpha = egui::lerp(0.5..=1.0, vis);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -1154,7 +1154,7 @@ pub fn render_assistant_blocks(
                         glyph: if copied {
                             c_success()
                         } else {
-                            c_text_faint().gamma_multiply(action_alpha)
+                            c_text_muted().gamma_multiply(action_alpha)
                         },
                     },
                 )
@@ -1180,9 +1180,9 @@ pub fn render_assistant_blocks(
                             hover_stroke: egui::Color32::TRANSPARENT,
                             rounding: CornerRadius::same(RADIUS_ROW),
                             glyph: if busy {
-                                c_text_faint().gamma_multiply(0.5 * action_alpha)
+                                c_text_muted().gamma_multiply(0.5 * action_alpha)
                             } else {
-                                c_text_faint().gamma_multiply(action_alpha)
+                                c_text_muted().gamma_multiply(action_alpha)
                             },
                         },
                     )

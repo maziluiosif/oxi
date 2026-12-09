@@ -161,6 +161,7 @@ impl OxiApp {
         let git_open = self.conv.git_ui.open;
         let split_rendered = self.conv.editor.split_rendered;
         let split_with_chat = self.conv.editor.split_with_chat;
+        let split_fits = self.conv.editor.split_fits;
         let editor_touches_left = !sidebar_open && !split_rendered;
         let active_key = self.active_session_key();
         let chat_streaming =
@@ -172,7 +173,7 @@ impl OxiApp {
             .run_state(active_key)
             .is_some_and(|r| r.completion_unseen);
         let mut return_to_chat = false;
-        let mut toggle_split_chat = false;
+        let mut set_split_chat: Option<bool> = None;
         let workspace_root = PathBuf::from(&self.active_workspace().root_path);
         let tab_paths = self
             .conv
@@ -521,24 +522,32 @@ impl OxiApp {
                         })
                         .0
                         .on_hover_text("Open tabs");
-                        if crate::ui::chrome::split_pane_button(
-                            ui,
-                            if split_with_chat {
-                                "Hide side-by-side chat"
-                            } else {
-                                "Show chat next to editor"
-                            },
-                            split_with_chat,
-                            true,
-                        )
-                        .on_hover_text(if split_with_chat {
+                        // Shown on only while the split really is on screen; without room it
+                        // is disabled and says why rather than lighting up with no chat.
+                        let split_on = split_with_chat && split_fits;
+                        let split_label = if split_on {
                             "Hide side-by-side chat"
                         } else {
                             "Show chat next to editor"
-                        })
-                        .clicked()
+                        };
+                        if ui
+                            .add_enabled_ui(split_fits, |ui| {
+                                crate::ui::chrome::split_pane_button(
+                                    ui,
+                                    split_label,
+                                    split_on,
+                                    true,
+                                )
+                            })
+                            .inner
+                            .on_hover_text(split_label)
+                            .on_disabled_hover_text(
+                                "Needs a wider window: close a side panel to make room",
+                            )
+                            .clicked()
+                            && split_fits
                         {
-                            toggle_split_chat = true;
+                            set_split_chat = Some(!split_on);
                         }
                         if crate::ui::chrome::icon_button_plain(ui, ICON_PLUS, 26.0, false)
                             .on_hover_text("New file")
@@ -568,8 +577,8 @@ impl OxiApp {
             self.reveal_chat_view();
             self.conv.composer.focus_next_frame = true;
         }
-        if toggle_split_chat {
-            self.conv.editor.split_with_chat = !self.conv.editor.split_with_chat;
+        if let Some(on) = set_split_chat {
+            self.conv.editor.split_with_chat = on;
         }
         if new_file {
             let root = PathBuf::from(&self.active_workspace().root_path);

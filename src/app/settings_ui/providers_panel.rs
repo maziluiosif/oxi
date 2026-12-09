@@ -188,10 +188,12 @@ impl OxiApp {
 
                 let available = overview.available.contains(&kind);
                 let enabled = self.conv.settings.is_provider_enabled(kind);
-                let dot = if available && (kind.is_pseudo() || enabled) {
-                    ProviderDot::Ready
-                } else {
+                let dot = if !available || !(kind.is_pseudo() || enabled) {
                     ProviderDot::Muted
+                } else if self.key_rejected(kind) {
+                    ProviderDot::Warning
+                } else {
+                    ProviderDot::Ready
                 };
                 let subline = self.non_cli_provider_subline(kind, available, overview);
                 let toggle_enabled = if kind.is_pseudo() {
@@ -278,7 +280,8 @@ impl OxiApp {
         } else if matches!(
             cli_probe.as_ref().map(|p| &p.auth),
             Some(CliAuthState::SignedOut)
-        ) {
+        ) || self.key_rejected(provider)
+        {
             ProviderDot::Warning
         } else {
             ProviderDot::Ready

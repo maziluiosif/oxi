@@ -313,9 +313,9 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.still("settings-unsaved");
         // A long save error truncates before the buttons instead of running under them.
         rec.app().conv.settings_page.save_error = Some(
-            "Settings saved. The keys work until oxi quits, but the OS keychain didn't take \
-             them (access to this item is restricted by the system policy for this \
-             application). Try again to keep them."
+            "API keys couldn't be saved to the keychain. They work until oxi quits. Try \
+             again to keep them. Reason: access to this item is restricted by the system \
+             policy for this application"
                 .into(),
         );
         rec.harness.run_steps(3);

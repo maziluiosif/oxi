@@ -334,6 +334,10 @@ impl OxiApp {
 
     /// The model fetch's error, as a banner.
     fn fetch_error(&self, ui: &mut Ui, kind: LlmProviderKind) {
+        // A rejected key is already said under the key field; one place is enough.
+        if self.key_rejected(kind) {
+            return;
+        }
         if let Some(e) = self
             .conv
             .fetched_models

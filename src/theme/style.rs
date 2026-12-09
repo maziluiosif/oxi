@@ -157,6 +157,8 @@ pub const ICON_CLOUD_DOWNLOAD: &str = "\u{f0ed}";
 pub const ICON_UNDO: &str = "\u{f0e2}";
 /// Arrow pointing up — send message button (`nf-fa-arrow-up`).
 pub const ICON_SEND: &str = "\u{f062}";
+/// Arrow pointing up — previous match (`nf-fa-arrow-up`, same glyph as [`ICON_SEND`]).
+pub const ICON_ARROW_UP: &str = "\u{f062}";
 /// Arrow pointing down — scroll-to-bottom jump button (`nf-fa-arrow-down`).
 pub const ICON_ARROW_DOWN: &str = "\u{f063}";
 /// Filled stop square — stop streaming (`nf-fa-stop`).
