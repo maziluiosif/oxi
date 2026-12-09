@@ -139,7 +139,7 @@ pub fn wsl_available() -> bool {
 }
 
 /// Monospace font size for the terminal grid.
-const TERM_FONT_SIZE: f32 = 13.0;
+const TERM_FONT_SIZE: f32 = crate::theme::FS_CODE;
 /// Lines of scrollback kept by the parser.
 const SCROLLBACK: usize = 5000;
 
