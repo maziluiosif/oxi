@@ -137,6 +137,27 @@ pub fn install_hint(kind: LlmProviderKind) -> &'static str {
     }
 }
 
+/// The one command that installs `kind`'s CLI on this platform, from [`install_hint`]: the
+/// text after "Install …: ", the first of its "or" choices on macOS and the last elsewhere
+/// (Homebrew casks are macOS-only). None when the hint names no command (a web page instead).
+pub fn install_command(kind: LlmProviderKind) -> Option<&'static str> {
+    install_command_from(install_hint(kind), cfg!(target_os = "macos"))
+}
+
+fn install_command_from(hint: &'static str, macos: bool) -> Option<&'static str> {
+    let (_, commands) = hint.split_once(": ")?;
+    let mut choices = commands.split("  or  ").map(str::trim);
+    let command = if macos {
+        choices.next()?
+    } else {
+        choices.last()?
+    };
+    if !macos && command.contains("--cask") {
+        return None;
+    }
+    (!command.is_empty() && !command.contains('`')).then_some(command)
+}
+
 /// Whether oxi supports direct `Sign in` / `Sign out` actions for this CLI.
 pub fn supports_cli_login(kind: LlmProviderKind) -> bool {
     matches!(
@@ -844,6 +865,26 @@ fn strip_ansi(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn install_commands_are_one_runnable_line_per_platform() {
+        use LlmProviderKind::*;
+        let mac = |k| install_command_from(install_hint(k), true);
+        let other = |k| install_command_from(install_hint(k), false);
+        assert_eq!(
+            mac(ClaudeCodeAcp),
+            Some("curl -fsSL https://claude.ai/install.sh | bash")
+        );
+        assert_eq!(mac(CodexAcp), Some("brew install --cask codex"));
+        assert_eq!(other(CodexAcp), Some("npm i -g @openai/codex"));
+        assert_eq!(other(AntigravityAcp), None, "a Homebrew cask is macOS-only");
+        assert_eq!(other(CopilotAcp), Some("npm i -g @github/copilot"));
+        // Hints that point at a web page, not a command.
+        assert_eq!(mac(CursorAcp), None);
+        assert_eq!(mac(MuseCodeAcp), None);
+        assert_eq!(mac(OpenAi), None);
+    }
+
     use super::*;
 
     #[test]

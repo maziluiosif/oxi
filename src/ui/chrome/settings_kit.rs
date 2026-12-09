@@ -84,12 +84,33 @@ fn row_text_tagged(
     }
     if let Some(help) = help.filter(|help| !help.is_empty()) {
         text_ui.add(
-            egui::Label::new(RichText::new(help).size(FS_TINY).color(c_text_muted()))
+            egui::Label::new(help_text_job(help, FS_TINY, c_text_muted()))
                 .wrap()
                 .selectable(false),
         );
     }
     text_ui.min_rect()
+}
+
+/// Description text where `code` spans are drawn in the code font instead of showing their
+/// backticks. Text with an unpaired backtick is drawn as written.
+pub fn help_text_job(text: &str, size: f32, color: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let plain = egui::TextFormat::simple(FontId::proportional(size), color);
+    let parts: Vec<&str> = text.split('`').collect();
+    if parts.len().is_multiple_of(2) {
+        job.append(text, 0.0, plain);
+        return job;
+    }
+    let code = egui::TextFormat::simple(FontId::monospace(size - 0.5), c_text());
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        let format = if i % 2 == 1 { &code } else { &plain };
+        job.append(part, 0.0, format.clone());
+    }
+    job
 }
 
 /// Subtle rounded monospace tag (e.g. `spawn_workers`) rendered beside a human-readable title.
@@ -552,5 +573,47 @@ pub fn settings_disclosure_badge(
     ui.add_space(if open { 2.0 } else { 4.0 });
     if open {
         add_contents(ui);
+    }
+}
+
+#[cfg(test)]
+mod help_text_tests {
+    use super::*;
+
+    fn pieces(text: &str) -> Vec<(String, bool)> {
+        let job = help_text_job(text, 12.0, Color32::WHITE);
+        job.sections
+            .iter()
+            .map(|s| {
+                (
+                    job.text[s.byte_range.start.0..s.byte_range.end.0].to_owned(),
+                    s.format.font_id.family == egui::FontFamily::Monospace,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn backticks_become_the_code_font() {
+        assert_eq!(
+            pieces("Install `claude` first to sign in."),
+            vec![
+                ("Install ".to_owned(), false),
+                ("claude".to_owned(), true),
+                (" first to sign in.".to_owned(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unpaired_backtick_stays_as_written() {
+        assert_eq!(
+            pieces("Use the ` key"),
+            vec![("Use the ` key".to_owned(), false)]
+        );
+        assert_eq!(
+            pieces("No code here"),
+            vec![("No code here".to_owned(), false)]
+        );
     }
 }
