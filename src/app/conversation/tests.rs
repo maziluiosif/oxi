@@ -156,5 +156,42 @@ fn error_banner_title_names_the_kind_of_failure() {
         title("HTTP 404: model not found"),
         "Model or endpoint not found"
     );
+    assert_eq!(
+        title("HTTP 402 Payment Required: Insufficient credits. Add more credits."),
+        "Out of credits on this account"
+    );
+    assert_eq!(
+        title(
+            "HTTP 429: You exceeded your current quota, please check your plan and billing \
+             details. (insufficient_quota)"
+        ),
+        "Out of credits on this account"
+    );
     assert_eq!(title("the agent process exited"), "Something went wrong");
+}
+
+#[test]
+fn every_known_failure_says_what_to_do() {
+    use super::{ErrorCategory as C, banner_detail};
+    for c in [
+        C::ContextTooLong,
+        C::RateLimit,
+        C::Billing,
+        C::Auth,
+        C::Access,
+        C::NotFound,
+        C::Network,
+        C::DiskFull,
+    ] {
+        assert!(c.advice().is_some_and(|a| !a.is_empty()), "{c:?}");
+    }
+    assert!(C::Other.advice().is_none());
+
+    let (short, cut) = banner_detail("  HTTP 500: oops \n");
+    assert_eq!((short.as_ref(), cut), ("HTTP 500: oops", false));
+    let page = format!("HTTP 502: <html>{}</html>", "é".repeat(2000));
+    let (shown, cut) = banner_detail(&page);
+    assert!(cut);
+    assert!(shown.chars().count() <= super::BANNER_DETAIL_CHARS + 1);
+    assert!(shown.ends_with('\u{2026}'));
 }

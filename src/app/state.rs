@@ -583,6 +583,9 @@ pub struct FetchedModels {
     pub loading: bool,
     /// Last error message, if any.
     pub error: Option<String>,
+    /// When the last fetch failed to reach the provider (network error), so the list is
+    /// tried again a while later instead of staying empty until a manual refresh.
+    pub unreachable_since: Option<std::time::Instant>,
 }
 
 /// Result message from a background model-list fetch.
@@ -742,6 +745,9 @@ pub struct ComposerState {
     /// Short-lived inline notice under the composer (blocked send, rejected
     /// attachment, …) with the moment it was raised; expires after a few seconds.
     pub notice: Option<(String, Instant)>,
+    /// Fingerprint of a draft held back because it holds an API key or token; sending the
+    /// same draft again goes ahead (see `app::key_guard`).
+    pub key_warned: Option<u64>,
     /// Present while the composer is replacing the last user prompt and its assistant response.
     pub editing_last_prompt: Option<PromptEditState>,
     /// Set when navigation should hand keyboard focus back to the chat composer.
@@ -837,11 +843,19 @@ pub struct TerminalPanelState {
 /// Settings page: navigation, the dirty-check snapshot and per-provider connection helpers.
 #[derive(Default)]
 pub struct SettingsPageState {
-    /// Snapshot captured when Settings opens. Used to detect dirty state and restore on Cancel.
+    /// Snapshot of the settings as last written. Changes that differ from it are saved
+    /// automatically; Discard (after a failed save) restores it.
     pub original: Option<AppSettings>,
-    pub exit_prompt: Option<SettingsExitAction>,
     /// Last failed settings save, shown inline on the Settings page (not in chat).
     pub save_error: Option<String>,
+    /// When the user last typed or clicked on the page (egui time); autosave waits for a
+    /// quiet spell after it.
+    pub last_input_at: f64,
+    /// `last_input_at` when the last save failed, so a failing save retries only after the
+    /// user does something new.
+    pub save_failed_at: f64,
+    /// When an automatic save last went through (egui time), for the brief "Saved" chip.
+    pub saved_at: Option<f64>,
     pub open: bool,
     pub tab: SettingsTab,
     /// Settings search query (left nav); results replace the page list while non-empty.
@@ -863,6 +877,14 @@ pub struct SettingsPageState {
     pub ssh_test: std::collections::HashMap<LlmProviderKind, SshTestStatus>,
     /// Channel for SSH "Test connection" results (drained each frame).
     pub ssh_test_rx: Option<std::sync::mpsc::Receiver<SshTestMsg>>,
+    /// Provider whose API key was just edited, and when (egui time). Once typing settles the
+    /// model list is reloaded, which checks the new key without a separate button.
+    pub key_edited: Option<(LlmProviderKind, f64)>,
+    /// Provider page decided to show its API key first (a hosted API with no key yet), kept
+    /// for that provider so the page doesn't jump once the first character is typed.
+    pub key_first: Option<(LlmProviderKind, bool)>,
+    /// Focus the provider page's API key field on its next draw (opened from "Add … key").
+    pub focus_key: bool,
     /// Settings → Server: the oxi server on this machine and phone pairing.
     pub server: super::settings_ui::server_panel::ServerPanel,
     /// Settings → Models: background probe, update, and login state for coding-agent CLIs.

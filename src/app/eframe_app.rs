@@ -562,7 +562,7 @@ impl OxiApp {
         if open_settings {
             self.toggle_settings_page();
         }
-        if self.conv.settings_page.open && self.conv.settings_page.exit_prompt.is_none() {
+        if self.conv.settings_page.open {
             if save_file && self.settings_dirty() {
                 self.save_settings_page();
             }
@@ -677,10 +677,7 @@ impl OxiApp {
             self.close_chat_find();
             take_escape();
         } else if escape && self.conv.settings_page.open {
-            if self.conv.settings_page.exit_prompt.is_some() {
-                // Modal already up: Escape means "Stay".
-                self.conv.settings_page.exit_prompt = None;
-            } else if !self.conv.settings_page.search.is_empty() {
+            if !self.conv.settings_page.search.is_empty() {
                 // First Escape clears a settings search; the next one leaves.
                 self.conv.settings_page.search.clear();
             } else if self.conv.settings_page.tab == super::state::SettingsTab::Providers

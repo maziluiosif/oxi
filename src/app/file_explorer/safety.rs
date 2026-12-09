@@ -113,12 +113,17 @@ impl OxiApp {
     }
 
     pub(crate) fn guard_editor_exit(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested())
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        // Settings save as they change; write anything still pending before quitting, so
+        // only a failed write needs to ask.
+        if closing && self.settings_dirty() {
+            self.save_settings_page();
+        }
+        if closing
             && !self.conv.editor.allow_exit
             && (self.conv.editor.documents.iter().any(|d| d.is_dirty()) || self.settings_dirty())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.conv.settings_page.exit_prompt = None;
             self.conv.editor.prompt = Some(EditorPrompt::Exit);
         }
     }
@@ -252,7 +257,7 @@ impl OxiApp {
                 if self.settings_dirty()
                     && let Err(error) = self.conv.settings.save()
                 {
-                    self.conv.editor.error = Some(format!("Could not save settings: {error}"));
+                    self.conv.editor.error = Some(crate::settings::save_error_message(&error));
                     return;
                 }
             }

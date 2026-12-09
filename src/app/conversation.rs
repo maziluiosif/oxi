@@ -494,11 +494,7 @@ impl OxiApp {
                 if self.active_provider_ready() {
                     Vec::new()
                 } else {
-                    self.cached_configured_providers(ui.ctx())
-                        .into_iter()
-                        .filter(|k| PREFERRED_AGENTS.contains(k) && *k != provider)
-                        .take(3)
-                        .collect()
+                    ready_alternatives(&self.cached_configured_providers(ui.ctx()), provider)
                 };
             if !self.active_provider_ready() {
                 Frame::new()
@@ -522,13 +518,30 @@ impl OxiApp {
                             ));
                         });
                         ui.add_space(2.0);
+                        // A key pasted into the message box is saved, not sent (key_guard).
+                        let pasteable = matches!(
+                            provider,
+                            crate::settings::LlmProviderKind::OpenRouter
+                                | crate::settings::LlmProviderKind::OpenAi
+                        );
                         ui.label(
-                            RichText::new(if found_agents.is_empty() {
-                                "Add one in Settings, or switch to a local model or an agent \
-                                 you are already signed in to."
-                            } else {
-                                "Or use an agent already installed on this computer; it keeps \
-                                 using your own sign-in."
+                            RichText::new(match (found_agents.is_empty(), pasteable) {
+                                (true, true) => {
+                                    "Paste it into the message box below and press Enter, or \
+                                     switch to a local model or an agent you are signed in to."
+                                }
+                                (true, false) => {
+                                    "Add one in Settings, or switch to a local model or an \
+                                     agent you are already signed in to."
+                                }
+                                (false, true) => {
+                                    "Paste the key into the message box below, or use one \
+                                     that is already set up on this computer."
+                                }
+                                (false, false) => {
+                                    "Or use one that is already set up on this computer; it \
+                                     keeps using your own sign-in or key."
+                                }
                             })
                             .size(FS_SMALL)
                             .color(c_text_muted()),
@@ -568,6 +581,7 @@ impl OxiApp {
                                 self.conv.settings_page.tab = super::state::SettingsTab::Providers;
                                 self.conv.settings_page.provider_tab = provider;
                                 self.conv.settings_page.provider_detail_open = true;
+                                self.conv.settings_page.focus_key = true;
                             }
                         });
                     });
@@ -1500,9 +1514,59 @@ const PREFERRED_AGENTS: [crate::settings::LlmProviderKind; 7] = [
     crate::settings::LlmProviderKind::MuseCodeAcp,
 ];
 
+/// Hosted APIs worth offering when their key is already on this computer (an environment
+/// variable such as `OPENAI_API_KEY`, or one saved earlier). Their default address works as is.
+const KEY_PROVIDERS: [crate::settings::LlmProviderKind; 3] = [
+    crate::settings::LlmProviderKind::OpenAi,
+    crate::settings::LlmProviderKind::OpenRouter,
+    crate::settings::LlmProviderKind::OpenCodeGo,
+];
+
+/// Up to three ready providers to offer instead of `active`, which can't send yet: coding
+/// agents found on this computer first, then hosted APIs whose key is already here.
+fn ready_alternatives(
+    found: &[crate::settings::LlmProviderKind],
+    active: crate::settings::LlmProviderKind,
+) -> Vec<crate::settings::LlmProviderKind> {
+    PREFERRED_AGENTS
+        .iter()
+        .chain(KEY_PROVIDERS.iter())
+        .filter(|k| found.contains(k) && **k != active)
+        .take(3)
+        .copied()
+        .collect()
+}
+
+#[cfg(test)]
+mod ready_alternatives_tests {
+    use super::ready_alternatives;
+    use crate::settings::LlmProviderKind as K;
+
+    #[test]
+    fn agents_come_first_then_hosted_keys() {
+        let found = [K::OpenAi, K::CodexAcp, K::Ollama];
+        assert_eq!(
+            ready_alternatives(&found, K::OpenRouter),
+            vec![K::CodexAcp, K::OpenAi]
+        );
+    }
+
+    #[test]
+    fn a_hosted_key_alone_is_offered_but_never_the_active_one() {
+        assert_eq!(
+            ready_alternatives(&[K::OpenAi], K::OpenRouter),
+            vec![K::OpenAi]
+        );
+        assert!(ready_alternatives(&[K::OpenRouter], K::OpenRouter).is_empty());
+        // A local server's default address is a guess, so it isn't offered on its own.
+        assert!(ready_alternatives(&[K::CustomAnthropic], K::OpenRouter).is_empty());
+    }
+}
+
 impl OxiApp {
     /// On the very first launch, switch to the best coding agent found on this computer as
     /// soon as discovery knows, unless the default provider already works (a key in the env).
+    /// With no agent, a hosted API whose key is already here (`OPENAI_API_KEY`, ...) will do.
     fn first_run_pick_agent(&mut self, ctx: &egui::Context) {
         if !self.conv.first_run_pick_pending {
             return;
@@ -1514,12 +1578,13 @@ impl OxiApp {
         if self.active_provider_ready() {
             return;
         }
-        if let Some(kind) = PREFERRED_AGENTS.iter().find(|k| found.contains(k)) {
-            self.set_active_session_provider(*kind);
+        let active = self.conv.settings.active_provider;
+        if let Some(kind) = ready_alternatives(&found, active).first().copied() {
+            self.set_active_session_provider(kind);
             self.save_settings_quietly();
             crate::ui::chrome::show_toast(
                 ctx,
-                format!("Using {}, found on this computer", kind.label()),
+                format!("Using {}, already set up on this computer", kind.label()),
             );
         }
     }
@@ -1556,6 +1621,7 @@ fn approval_card_settled(ctx: &egui::Context, pa: &PendingApproval) -> bool {
 pub(super) enum ErrorCategory {
     ContextTooLong,
     RateLimit,
+    Billing,
     Auth,
     Access,
     NotFound,
@@ -1571,6 +1637,7 @@ impl ErrorCategory {
         match self {
             Self::ContextTooLong => "Conversation too long for this model",
             Self::RateLimit => "Rate limit or quota reached",
+            Self::Billing => "Out of credits on this account",
             Self::Auth => "Sign-in or API key rejected",
             Self::Access => "Access denied",
             Self::NotFound => "Model or endpoint not found",
@@ -1578,6 +1645,43 @@ impl ErrorCategory {
             Self::DiskFull => "Disk full",
             Self::Other => "Something went wrong",
         }
+    }
+
+    /// What to do about it, in plain words, shown above the provider's own wording.
+    fn advice(self) -> Option<&'static str> {
+        Some(match self {
+            Self::ContextTooLong => {
+                "Compact this chat or start a new one, then try again. A model with a bigger \
+                 context window also works."
+            }
+            Self::RateLimit => "Wait a minute and retry, or switch to another agent meanwhile.",
+            Self::Billing => "Add credits with the provider, or continue with another agent.",
+            Self::Auth => "Check the API key, or sign in again, in the provider's settings.",
+            Self::Access => {
+                "This account can't use this model. Pick another model or check \
+                 your plan."
+            }
+            Self::NotFound => "Check the model name and the base URL in the provider's settings.",
+            Self::Network => {
+                "Check the internet connection, or that the provider is running, \
+                 then retry."
+            }
+            Self::DiskFull => "Free some space on this disk, then retry.",
+            Self::Other => return None,
+        })
+    }
+}
+
+/// Longest provider message the error banner shows in full; the rest is on hover.
+const BANNER_DETAIL_CHARS: usize = 400;
+
+/// `detail` cut to [`BANNER_DETAIL_CHARS`] (an HTML error page can run for pages), and
+/// whether it was cut.
+fn banner_detail(detail: &str) -> (std::borrow::Cow<'_, str>, bool) {
+    let detail = detail.trim();
+    match detail.char_indices().nth(BANNER_DETAIL_CHARS) {
+        Some((at, _)) => (format!("{}\u{2026}", detail[..at].trim_end()).into(), true),
+        None => (detail.into(), false),
     }
 }
 
@@ -1603,6 +1707,19 @@ pub(super) fn classify_error(err: &str) -> ErrorCategory {
         "too many tokens",
     ]) {
         ErrorCategory::ContextTooLong
+    } else if has(&[
+        // Checked before rate limits: OpenAI's "insufficient_quota" is a billing problem
+        // that waiting will not fix, unlike a 429 rate limit.
+        "402",
+        "payment required",
+        "insufficient credits",
+        "insufficient_quota",
+        "insufficient balance",
+        "credit balance is too low",
+        "out of credits",
+        "check your plan and billing",
+    ]) {
+        ErrorCategory::Billing
     } else if has(&[
         "429",
         "rate limit",
@@ -1711,6 +1828,7 @@ fn banner_buttons(category: ErrorCategory, actions: ErrorActions) -> Vec<BannerB
         ErrorCategory::DiskFull => vec![storage, retry, resume, switch, settings, compact],
         ErrorCategory::ContextTooLong => vec![compact, switch, retry, resume, settings, storage],
         ErrorCategory::RateLimit => vec![switch, retry, resume, settings, compact, storage],
+        ErrorCategory::Billing => vec![switch, settings, retry, resume, compact, storage],
         ErrorCategory::Auth | ErrorCategory::Access | ErrorCategory::NotFound => {
             vec![settings, switch, retry, resume, compact, storage]
         }
@@ -1752,11 +1870,26 @@ fn dismissible_error(
                     }
                     ui.with_layout(egui::Layout::top_down(Align::Min), |ui| {
                         ui.label(strong_rich(title, FS_SMALL, c_text_strong()));
-                        ui.add(
-                            Label::new(RichText::new(detail).size(FS_SMALL).color(c_text()))
+                        if let Some(advice) = category.advice() {
+                            ui.add(
+                                Label::new(RichText::new(advice).size(FS_SMALL).color(c_text()))
+                                    .wrap(),
+                            );
+                        }
+                        let (shown, cut) = banner_detail(detail);
+                        let color = if category.advice().is_some() {
+                            c_text_muted()
+                        } else {
+                            c_text()
+                        };
+                        let r = ui.add(
+                            Label::new(RichText::new(shown.as_ref()).size(FS_SMALL).color(color))
                                 .wrap()
                                 .selectable(true),
                         );
+                        if cut {
+                            r.on_hover_text(detail);
+                        }
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;

@@ -213,6 +213,45 @@ pub fn init() {
     );
 }
 
+/// Size of `crash.log` when oxi last started, so the next start can tell whether it grew.
+fn crash_seen_path() -> PathBuf {
+    crate::app_dirs::config_dir().join("crash.seen")
+}
+
+/// Whether `crash.log` grew since oxi last looked. Without a record (first run with this
+/// check) old entries don't count; a shorter log (removed by hand) doesn't either.
+fn crash_log_grew(log_len: Option<u64>, seen: Option<u64>) -> bool {
+    matches!((log_len, seen), (Some(len), Some(seen)) if len > seen)
+}
+
+/// Once per process: a notice when oxi hit an internal error since it last started, so a
+/// crash is said up front instead of only being written to a file nobody opens. Records the
+/// log's current size for the next start.
+pub fn take_crash_notice() -> Option<String> {
+    static TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if TAKEN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    let log_len = std::fs::metadata(crash_log_path()).ok().map(|m| m.len());
+    let seen = std::fs::read_to_string(crash_seen_path())
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    let grew = crash_log_grew(log_len, seen);
+    if seen != Some(log_len.unwrap_or(0))
+        && let Err(e) = crate::fsutil::write_atomic(
+            &crash_seen_path(),
+            log_len.unwrap_or(0).to_string().as_bytes(),
+        )
+    {
+        log::warn!("could not record the crash log size: {e}");
+    }
+    grew.then(|| {
+        "oxi hit an internal error last time. \
+         Details: Settings \u{2192} About \u{2192} Open crash log."
+            .to_owned()
+    })
+}
+
 /// Record panics to `crash.log` (and `oxi.log`) before the default hook prints to stderr, so a
 /// crash in a background thread (agent/network) leaves a trace the user can find and report
 /// even if they never saw the terminal.
@@ -251,6 +290,17 @@ fn install_panic_hook() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_crash_log_that_grew_is_news() {
+        assert!(crash_log_grew(Some(200), Some(100)));
+        assert!(!crash_log_grew(Some(100), Some(100)));
+        // First start with the check: older entries were already there.
+        assert!(!crash_log_grew(Some(100), None));
+        // No crash log at all, or one cleared by hand.
+        assert!(!crash_log_grew(None, Some(100)));
+        assert!(!crash_log_grew(Some(10), Some(100)));
+    }
 
     #[test]
     fn levels_parse_with_info_as_default() {

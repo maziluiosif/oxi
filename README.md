@@ -104,9 +104,9 @@ Also install Visual Studio Build Tools with the **Desktop development with C++**
 ## Your first five minutes
 
 1. **Open a project.** Run `oxi` in its folder, or use **Open folder…** in the sidebar.
-2. **Pick a model** in **Settings → Models**:
-   - **Already have an agent subscription?** Choose **Claude Code**, **Codex**, **Antigravity**, **Cursor**, **GitHub Copilot**, **OpenCode**, or **Muse Code** under External agents and click **Make active**. It uses your existing login.
-   - **Have an API key?** Add it under **OpenAI**, **OpenRouter**, **Azure OpenAI**, **OpenCode Go**, **Meta Muse**, **Anthropic-compatible**, or **GPT Codex**.
+2. **Pick a model.** If Claude Code, Codex, or an API key in your environment is already set up on this computer, oxi uses it on the first run and says so. To choose yourself, open **Settings → Providers**:
+   - **Already have an agent subscription?** Choose **Claude Code**, **Codex**, **Antigravity**, **Cursor**, **GitHub Copilot**, **OpenCode**, or **Muse Code** under **Coding agents** and click **Make active**. It uses your existing login.
+   - **Have an API key?** Add it under **OpenAI**, **OpenRouter**, **Azure OpenAI**, **OpenCode Go**, **Meta Muse**, **Anthropic-compatible**, or **GPT Codex**. For OpenAI and OpenRouter you can also paste the key straight into the message box: oxi saves it instead of sending it.
    - **Free and private:** choose **Local HF**, click **Install runtime**, download a model (the usual choice is marked), and click **Run**.
 3. **Ask for something real:** *"Run the tests and fix the failing one."*
    - Type `/plan` to investigate and map out a change before editing files.
@@ -161,12 +161,12 @@ Also install Visual Studio Build Tools with the **Desktop development with C++**
 
 ### More built in
 
-- **Multi-agent orchestration & delegation:** Configure **Settings → Models → Orchestrator** to give a `#lead` chat team tools (`team`, `spawn_workers`, `worker_status`, `worker_diff`, `message_worker`, `merge_worker`, `stop_worker`). Read-only workers and a lone editor run in the workspace; concurrent editors get isolated git worktrees with 3-way merge handoff back as uncommitted changes, plus quota-aware rerouting when a subscription runs low. Regular chats also support cross-provider `delegate_task`, and ACP subagents and Claude Workflows appear as folded linked transcripts ([Subagent conversations](docs/SUBAGENTS.md)).
+- **Multi-agent orchestration & delegation:** Configure **Settings → Providers → Orchestrator** to give a `#lead` chat team tools (`team`, `spawn_workers`, `worker_status`, `worker_diff`, `message_worker`, `merge_worker`, `stop_worker`). Read-only workers and a lone editor run in the workspace; concurrent editors get isolated git worktrees with 3-way merge handoff back as uncommitted changes, plus quota-aware rerouting when a subscription runs low. Regular chats also support cross-provider `delegate_task`, and ACP subagents and Claude Workflows appear as folded linked transcripts ([Subagent conversations](docs/SUBAGENTS.md)).
 - **Slash commands & learned project rules:** Built-in `/new`, `/compact`, `/plan`, `/evidence`, and `/learn [focus]`, plus any dynamic slash commands advertised by the active agent. `/learn` distills corrections from the chat into numbered candidate rules saved to `.oxi/rules/learned.md`—git-excluded and shared across worktrees.
 - **Cross-chat recall & scratchpad:** Agents can search across saved workspace chats (`chat_search`), fetch earlier turns omitted from context (`chat_read`), and read or update the global autosaved scratchpad (which can also be saved to a file).
 - **Checkpoints, crash recovery & live steering:** Git-ref checkpoints (`refs/oxi/checkpoints/`) let you rewind a chat to any turn and optionally restore files even after a restart. Active turns are journaled so restarts report what may have changed. Steer running turns mid-flight or queue follow-ups, track background commands across turns, and attach to running Claude Code sessions.
 - **Split views & workspace UI:** Side-by-side Chat + Editor split, Split Chat with mirrored "Send to both" prompt mode, breadcrumb header with inline title rename, sidebar history filters and period pills, status bar context popover with clickable subscription quotas and live output speed (`tok/s`), Copy/Fork/Rewind reply actions, floating toasts, session import, and recursive folder deletion with unsaved-file protection.
-- **Optional Computer use:** Opt-in `agent-desktop` MCP toggle in **Settings → Agent tools**. oxi automatically downloads and SHA256-verifies `vercel-labs/agent-desktop`, syncs it to remote SSH hosts, and blocks desktop actions in Plan mode.
+- **Optional Computer use:** Opt-in `agent-desktop` MCP toggle in **Settings → Tools & MCP**. oxi automatically downloads and SHA256-verifies `vercel-labs/agent-desktop`, syncs it to remote SSH hosts, and blocks desktop actions in Plan mode.
 - **Themes, fonts & extras:** Seven built-in themes (**Antigravity** default, Dark, Light, Midnight, Zed, Sublime, Sublime 4) plus custom JSON themes in `<config>/oxi/themes/`, bundled **IBM Plex Sans** and **Lilex** fonts, local Whisper voice dictation, custom system prompts, and keyless web search (DuckDuckGo, Bing, or SearXNG).
 
 <details>
@@ -182,7 +182,7 @@ Commands use the usual shell approvals and, for API/local providers, the configu
 
 ## Models and providers
 
-Pick a provider in **Settings → Models** or from the model picker in the composer.
+Pick a provider in **Settings → Providers** or from the model picker in the composer.
 
 | Provider | |
 |---|---|
@@ -215,9 +215,9 @@ With Router you can also override it naturally in chat: *"use Codex for this"* o
 | Ollama | `http://localhost:11434/v1` | `OLLAMA_API_KEY` (optional) |
 | Local HF / Remote HF | `http://127.0.0.1:18080/v1` | none |
 
-External agents use their own CLI sign-in by default, and also accept optional API key environment variables when configured: `ANTHROPIC_API_KEY` (Claude Code), `CODEX_API_KEY` / `OPENAI_API_KEY` (Codex), `GEMINI_API_KEY` (Antigravity), `COPILOT_GITHUB_TOKEN` (GitHub Copilot), and `META_API_KEY` (Muse Code).
+Coding agents use their own CLI sign-in by default, and also accept optional API key environment variables when configured: `ANTHROPIC_API_KEY` (Claude Code), `CODEX_API_KEY` / `OPENAI_API_KEY` (Codex), `GEMINI_API_KEY` (Antigravity), `COPILOT_GITHUB_TOKEN` (GitHub Copilot), and `META_API_KEY` (Muse Code).
 
-ChatGPT sign-in needs port `1455` free for the login callback. The Router's task classifier uses OpenRouter if a key is set, and falls back to local rules otherwise; you can turn it off in **Settings → Models → Router (auto)**.
+ChatGPT sign-in needs port `1455` free for the login callback. The Router's task classifier uses OpenRouter if a key is set, and falls back to local rules otherwise; you can turn it off in **Settings → Providers → Router (auto)**.
 
 </details>
 
@@ -246,7 +246,7 @@ oxi loads workspace instructions from `AGENTS.md` at the repo root, `.oxi/rules/
 ## Good to know
 
 - Approval prompts are the real safety boundary. Shell commands and MCP tools are not sandboxed.
-- You can adjust per-tool confirmation policies in **Settings → Agent tools**.
+- You can adjust per-tool confirmation policies in **Settings → Permissions**.
 - **Computer use** (`agent-desktop`) is off by default; when explicitly enabled, desktop actions run without per-action approval prompts outside Plan mode.
 - Only point SSH tunnels at machines you control.
 - Image input depends on whether your model supports images.

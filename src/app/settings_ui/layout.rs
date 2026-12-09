@@ -14,6 +14,20 @@ use crate::settings::LlmProviderKind;
 
 const SETTINGS_CONTENT_MAX: f32 = 720.0;
 const SAVE_BAR_H: f32 = 52.0;
+/// Quiet time after the last keystroke or click before a settings change is written.
+const AUTOSAVE_QUIET_SECS: f64 = 0.6;
+/// How long the "Saved" chip stays fully visible, then how long it takes to fade out.
+const SAVED_CHIP_HOLD_SECS: f64 = 1.4;
+const SAVED_CHIP_FADE_SECS: f64 = 0.4;
+
+/// Opacity of the "Saved" chip `age` seconds after the save (0 once it has faded out).
+fn saved_chip_alpha(age: f64) -> f32 {
+    if age < SAVED_CHIP_HOLD_SECS {
+        1.0
+    } else {
+        (1.0 - (age - SAVED_CHIP_HOLD_SECS) / SAVED_CHIP_FADE_SECS).clamp(0.0, 1.0) as f32
+    }
+}
 
 /// One settings-sidebar section: a caption + the navigation rows under it.
 struct SettingsNavGroup {
@@ -219,35 +233,124 @@ impl OxiApp {
         }
     }
 
+    /// Leave Settings. Changes save as they are made, so anything still pending is written
+    /// first; when that write fails the page stays open with the error and its fixes.
     pub(crate) fn request_settings_exit(&mut self, action: SettingsExitAction) {
-        if self.conv.settings_page.open && self.settings_dirty() {
-            self.conv.settings_page.exit_prompt = Some(action);
-        } else {
-            self.close_settings_page();
-            self.continue_after_settings_exit(action);
+        if self.conv.settings_page.open && self.settings_dirty() && !self.save_settings_page() {
+            return;
         }
+        self.close_settings_page();
+        self.continue_after_settings_exit(action);
     }
 
     pub(crate) fn close_settings_page(&mut self) {
         self.conv.settings_page.original = None;
-        self.conv.settings_page.exit_prompt = None;
         self.conv.settings_page.provider_detail_open = false;
         self.conv.settings_page.open = false;
+        self.conv.settings_page.key_first = None;
+        self.conv.settings_page.focus_key = false;
         self.focus_active_view_next_frame();
     }
 
-    pub(crate) fn save_settings_page(&mut self) {
+    /// Write the settings now. Returns false (and shows the error on the page) when it fails.
+    pub(crate) fn save_settings_page(&mut self) -> bool {
         // Failures stay on the Settings page (inline banner) — routing them to the
         // chat's stream-error banner hid them from the view the user is looking at.
+        let page = &mut self.conv.settings_page;
         if let Err(e) = self.conv.settings.save() {
-            self.conv.settings_page.save_error = Some(format!("Could not save settings: {e}"));
-            self.conv.settings_page.exit_prompt = None;
+            page.save_error = Some(crate::settings::save_error_message(&e));
+            page.save_failed_at = page.last_input_at;
+            return false;
+        }
+        page.save_error = None;
+        page.original = Some(self.conv.settings.clone());
+        true
+    }
+
+    /// Save changes on their own once the user pauses: no Save button to remember and
+    /// nothing to lose on the way out. Waits while a pointer is held (a slider being
+    /// dragged) and for a short quiet spell after typing, so a field being edited is
+    /// written once rather than on every keystroke. After a failed write it retries only
+    /// once the user has done something new, not in a loop.
+    fn autosave_settings(&mut self, ctx: &egui::Context) {
+        let (now, active) = ctx.input(|i| {
+            let typed = i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_)
+                )
+            });
+            (i.time, typed || i.pointer.any_down())
+        });
+        let page = &mut self.conv.settings_page;
+        if active {
+            page.last_input_at = now;
+        }
+        if !self.settings_dirty() {
             return;
         }
-        // Stay on the page: the save bar disappears, and Back/Esc leaves when done.
-        self.conv.settings_page.save_error = None;
-        self.conv.settings_page.original = Some(self.conv.settings.clone());
-        self.conv.settings_page.exit_prompt = None;
+        let page = &self.conv.settings_page;
+        if page.save_error.is_some() && page.last_input_at <= page.save_failed_at {
+            return;
+        }
+        let wait = AUTOSAVE_QUIET_SECS - (now - page.last_input_at);
+        if active || wait > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.0) + 0.02));
+            return;
+        }
+        if self.save_settings_page() {
+            self.conv.settings_page.saved_at = Some(now);
+        }
+    }
+
+    /// A small "Saved" chip in the page's top-right corner after an automatic save, so a
+    /// change visibly lands without a Save button. Fades out after a moment.
+    fn render_saved_chip(&mut self, ui: &Ui, area: egui::Rect) {
+        let Some(saved_at) = self.conv.settings_page.saved_at else {
+            return;
+        };
+        let age = ui.input(|i| i.time) - saved_at;
+        let alpha = saved_chip_alpha(age);
+        if alpha <= 0.0 || self.conv.settings_page.save_error.is_some() {
+            self.conv.settings_page.saved_at = None;
+            return;
+        }
+        ui.ctx().request_repaint();
+        let w = SETTINGS_CONTENT_MAX.min((area.width() - 64.0).max(0.0));
+        let right = area.center().x + w * 0.5;
+        let y = area.top() + crate::ui::window_chrome::TITLEBAR_H * 0.5;
+        let font = egui::FontId::proportional(FS_SMALL);
+        let icon_font = egui::FontId::new(FS_TINY, icon_font());
+        let painter = ui.painter();
+        let text = painter.layout_no_wrap(
+            "Saved".to_owned(),
+            font,
+            c_text_muted().gamma_multiply(alpha),
+        );
+        let icon = painter.layout_no_wrap(
+            ICON_CHECK.to_owned(),
+            icon_font,
+            c_success().gamma_multiply(alpha),
+        );
+        let gap = 6.0;
+        let pad = egui::vec2(10.0, 4.0);
+        let size = egui::vec2(
+            icon.size().x + gap + text.size().x,
+            text.size().y.max(icon.size().y),
+        ) + pad * 2.0;
+        let rect = egui::Rect::from_min_size(egui::pos2(right - size.x, y - size.y * 0.5), size);
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(255),
+            c_bg_sidebar().gamma_multiply(alpha),
+        );
+        let ic_pos = egui::pos2(rect.left() + pad.x, rect.center().y - icon.size().y * 0.5);
+        let tx_pos = egui::pos2(
+            ic_pos.x + icon.size().x + gap,
+            rect.center().y - text.size().y * 0.5,
+        );
+        painter.galley(ic_pos, icon, c_success());
+        painter.galley(tx_pos, text, c_text_muted());
     }
 
     /// Put back the settings as they were when the page opened (or last saved).
@@ -265,28 +368,6 @@ impl OxiApp {
                 self.sync_computer_use(&host, false);
             }
         }
-    }
-
-    fn save_settings_and_continue(&mut self, action: SettingsExitAction) {
-        if let Err(e) = self.conv.settings.save() {
-            self.conv.settings_page.save_error = Some(format!("Could not save settings: {e}"));
-            self.conv.settings_page.exit_prompt = None;
-            return;
-        }
-        self.conv.settings_page.save_error = None;
-        self.conv.settings_page.original = Some(self.conv.settings.clone());
-        self.close_settings_page();
-        self.continue_after_settings_exit(action);
-    }
-
-    fn discard_settings_and_continue(&mut self, ctx: &egui::Context, action: SettingsExitAction) {
-        if let Some(original) = self.conv.settings_page.original.take() {
-            self.conv.settings = original;
-        }
-        self.reapply_appearance(ctx);
-        self.conv.settings_page.exit_prompt = None;
-        self.conv.settings_page.open = false;
-        self.continue_after_settings_exit(action);
     }
 
     /// Re-apply theme + fonts + zoom after Cancel/Discard restores the settings snapshot.
@@ -307,6 +388,7 @@ impl OxiApp {
         if self.conv.settings_page.original.is_none() {
             self.conv.settings_page.original = Some(self.conv.settings.clone());
         }
+        self.autosave_settings(ui.ctx());
         // The chat sidebar's width (within reason), so opening Settings doesn't jump the
         // boundary between the sidebar and the page.
         const SIDEBAR_W_MIN: f32 = 200.0;
@@ -352,10 +434,8 @@ impl OxiApp {
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     Frame::new().fill(c_bg_main()).show(ui, |ui| {
-                        // The save bar only exists while there is something to save, so a
-                        // clean page is all settings and no chrome.
-                        let show_bar =
-                            self.settings_dirty() || self.conv.settings_page.save_error.is_some();
+                        // Changes save on their own; the bar only appears when a save failed.
+                        let show_bar = self.conv.settings_page.save_error.is_some();
                         let scroll_h = if show_bar {
                             (full_h - SAVE_BAR_H).max(80.0)
                         } else {
@@ -409,73 +489,19 @@ impl OxiApp {
                         if show_bar {
                             self.render_settings_save_bar(ui);
                         }
+                        let area = ui.max_rect();
+                        self.render_saved_chip(ui, area);
                         ui.expand_to_include_rect(ui.max_rect());
                     });
                     ui.expand_to_include_rect(ui.max_rect());
                 },
             );
         });
-
-        self.render_unsaved_settings_exit_prompt(ui.ctx());
     }
 
-    fn render_unsaved_settings_exit_prompt(&mut self, ctx: &egui::Context) {
-        let Some(action) = self.conv.settings_page.exit_prompt else {
-            return;
-        };
-
-        // Dim the page so the dialog reads as a modal, not a floating card.
-        // Clicking the dimmed backdrop dismisses (Stay); Escape is handled by the
-        // global shortcut handler so it doesn't race the prompt being opened.
-        if crate::ui::chrome::modal_backdrop(ctx, "unsaved_settings_exit_backdrop") {
-            self.conv.settings_page.exit_prompt = None;
-        }
-
-        egui::Area::new(egui::Id::new("unsaved_settings_exit_prompt"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
-                crate::ui::chrome::modal_frame(ui).show(ui, |ui| {
-                    ui.set_width(crate::ui::chrome::MODAL_W);
-                    crate::ui::chrome::modal_title(ui, "Unsaved changes");
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("Save changes before leaving Settings?")
-                            .size(FS_SMALL)
-                            .color(c_text_muted()),
-                    );
-                    ui.add_space(14.0);
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_button(ui, "Save").on_hover_text("Enter").clicked() {
-                            self.save_settings_and_continue(action);
-                        }
-                        if ghost_button(ui, "Discard", true).clicked() {
-                            self.discard_settings_and_continue(ctx, action);
-                        }
-                        if ghost_button(ui, "Stay", false)
-                            .on_hover_text("Esc")
-                            .clicked()
-                        {
-                            self.conv.settings_page.exit_prompt = None;
-                        }
-                    });
-                });
-            });
-
-        if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
-            self.save_settings_and_continue(action);
-        }
-    }
-
-    /// Bottom bar shown while settings differ from what is on disk: what changed, Discard,
-    /// Save. A failed save shows its error here too, next to the button that retries it.
+    /// Bottom bar shown when settings could not be written: the error, Try again, and
+    /// Discard (put back what was last saved).
     fn render_settings_save_bar(&mut self, ui: &mut Ui) {
-        let save_key = if cfg!(target_os = "macos") {
-            "\u{2318}S"
-        } else {
-            "Ctrl+S"
-        };
         let rect = egui::Rect::from_min_size(
             egui::pos2(ui.max_rect().left(), ui.cursor().min.y),
             egui::vec2(ui.max_rect().width(), SAVE_BAR_H),
@@ -496,7 +522,7 @@ impl OxiApp {
             egui::pos2(left + w, rect.bottom()),
         );
         // Buttons first (right to left), then the message truncated to what is left: a long
-        // save error laid out first ran under Save/Discard.
+        // save error laid out first ran under the buttons.
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(inner)
@@ -504,39 +530,29 @@ impl OxiApp {
             |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let error = self.conv.settings_page.save_error.clone();
-                let dirty = self.settings_dirty();
-                if ui
-                    .add_enabled(dirty, crate::ui::chrome::primary_button_widget("Save"))
-                    .on_hover_text(format!("Write settings.json ({save_key})"))
+                if primary_button(ui, "Try again")
+                    .on_hover_text("Write settings.json again")
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
+                    && self.save_settings_page()
                 {
-                    self.save_settings_page();
-                    if self.conv.settings_page.save_error.is_none() {
-                        crate::ui::chrome::show_toast(ui.ctx(), "Settings saved");
-                    }
+                    crate::ui::chrome::show_toast(ui.ctx(), "Settings saved");
                 }
-                if dirty
+                if self.settings_dirty()
                     && ghost_button(ui, "Discard", false)
-                        .on_hover_text("Put back the settings as they were")
+                        .on_hover_text("Put back the settings as they were last saved")
                         .clicked()
                 {
                     self.discard_settings_changes(ui.ctx());
                 }
                 ui.add_space(8.0);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    if error.is_some() {
-                        ui.label(
-                            RichText::new(ICON_WARNING)
-                                .font(egui::FontId::new(FS_TINY, icon_font()))
-                                .color(c_error_fg()),
-                        );
-                    } else {
-                        let (dot, _) =
-                            ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                        ui.painter().circle_filled(dot.center(), 3.5, c_accent());
-                    }
-                    let text = error.unwrap_or_else(|| "You have unsaved changes".to_owned());
+                    ui.label(
+                        RichText::new(ICON_WARNING)
+                            .font(egui::FontId::new(FS_TINY, icon_font()))
+                            .color(c_error_fg()),
+                    );
+                    let text = error.unwrap_or_default();
                     ui.add(
                         egui::Label::new(RichText::new(text).size(FS_SMALL).color(c_text()))
                             .truncate(),
@@ -564,7 +580,7 @@ impl OxiApp {
             egui::vec2(ui.available_width(), CONTROL_HEIGHT),
             c_text(),
         )
-        .on_hover_text("Asks before discarding unsaved changes");
+        .on_hover_text("Changes save automatically");
         if back.rect.width() >= 170.0 {
             ui.painter().text(
                 back.rect.right_center() - egui::vec2(8.0, 0.0),
@@ -883,4 +899,97 @@ fn settings_search_row(ui: &mut Ui, label: &str, crumb: &str, first: bool) -> eg
     }
     ui.add_space(2.0);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app_with_settings_open() -> OxiApp {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.open_settings_page();
+        app
+    }
+
+    /// One frame at `time` seconds, with `typing` adding a keystroke to it.
+    fn frame(app: &mut OxiApp, ctx: &egui::Context, time: f64, typing: bool) {
+        let mut input = egui::RawInput {
+            time: Some(time),
+            ..Default::default()
+        };
+        if typing {
+            input.events.push(egui::Event::Text("x".into()));
+        }
+        let _ = ctx.run_ui(input, |ui| app.autosave_settings(ui.ctx()));
+    }
+
+    #[test]
+    fn a_change_saves_itself_after_a_quiet_spell() {
+        let mut app = app_with_settings_open();
+        let ctx = egui::Context::default();
+        app.conv.settings.editor.minimap = !app.conv.settings.editor.minimap;
+        frame(&mut app, &ctx, 1.0, true);
+        assert!(
+            app.settings_dirty(),
+            "nothing is written while the user types"
+        );
+        frame(&mut app, &ctx, 1.3, false);
+        assert!(app.settings_dirty(), "nor right after the last keystroke");
+        frame(&mut app, &ctx, 1.0 + AUTOSAVE_QUIET_SECS + 0.05, false);
+        assert!(!app.settings_dirty(), "saved once the user paused");
+        assert!(app.conv.settings_page.save_error.is_none());
+        assert!(
+            app.conv.settings_page.saved_at.is_some(),
+            "the page shows that it saved"
+        );
+    }
+
+    #[test]
+    fn the_saved_chip_holds_then_fades_away() {
+        assert_eq!(saved_chip_alpha(0.0), 1.0);
+        assert_eq!(saved_chip_alpha(SAVED_CHIP_HOLD_SECS - 0.01), 1.0);
+        let mid = saved_chip_alpha(SAVED_CHIP_HOLD_SECS + SAVED_CHIP_FADE_SECS * 0.5);
+        assert!(mid > 0.0 && mid < 1.0);
+        assert_eq!(
+            saved_chip_alpha(SAVED_CHIP_HOLD_SECS + SAVED_CHIP_FADE_SECS + 0.01),
+            0.0
+        );
+        assert_eq!(saved_chip_alpha(60.0), 0.0);
+    }
+
+    #[test]
+    fn nothing_saves_while_a_slider_is_held() {
+        let mut app = app_with_settings_open();
+        let ctx = egui::Context::default();
+        app.conv.settings.editor.minimap = !app.conv.settings.editor.minimap;
+        for step in 0..10 {
+            let input = egui::RawInput {
+                time: Some(1.0 + f64::from(step)),
+                events: if step == 0 {
+                    vec![egui::Event::PointerButton {
+                        pos: egui::pos2(10.0, 10.0),
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    }]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| app.autosave_settings(ui.ctx()));
+            assert!(app.settings_dirty(), "held for {step}s, still unsaved");
+        }
+    }
+
+    #[test]
+    fn leaving_settings_writes_pending_changes_without_asking() {
+        let mut app = app_with_settings_open();
+        app.conv.settings.editor.minimap = !app.conv.settings.editor.minimap;
+        assert!(app.settings_dirty());
+        app.request_settings_exit(SettingsExitAction::BackToChat);
+        assert!(!app.conv.settings_page.open, "left Settings straight away");
+        assert!(!app.settings_dirty());
+    }
 }
