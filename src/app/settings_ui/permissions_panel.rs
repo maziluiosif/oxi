@@ -132,10 +132,10 @@ impl OxiApp {
             },
         );
 
-        // ── Oxi tool permissions ───────────────────────────────────────────
+        // ── Built-in tool permissions ───────────────────────────────────────────
         settings_section(
             ui,
-            "Oxi tool permissions",
+            "Built-in tool permissions",
             Some(
                 "Auto runs a tool right away; Ask waits for your OK. A chat set to auto-approve skips these questions.",
             ),
@@ -146,7 +146,7 @@ impl OxiApp {
                     .count();
                 let auto_count = OXI_TOOLS.len().saturating_sub(ask_count);
                 let summary = format!("{ask_count} ask \u{00b7} {auto_count} auto");
-                setting_row(ui, "All oxi tools", Some(&summary), |ui| {
+                setting_row(ui, "All built-in tools", Some(&summary), |ui| {
                     if ghost_button(ui, "Reset defaults", false).clicked() {
                         reset_oxi_tool_confirmations(&mut self.conv.settings);
                     }
