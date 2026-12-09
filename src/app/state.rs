@@ -776,6 +776,8 @@ pub struct SidebarState {
     pub branches: super::sidebar::navigation::BranchCache,
     /// Cross-view notice shown in the Chats sidebar (for example, a blocked workspace switch).
     pub notice: Option<String>,
+    /// A file the sidebar notice can open, such as the crash log.
+    pub notice_file: Option<NoticeFile>,
     /// When set, the sidebar shows an inline rename field for `(workspace_idx, session_idx)`.
     pub renaming_session: Option<(usize, usize)>,
     pub rename_draft: String,
@@ -1142,4 +1144,46 @@ pub struct ConversationState {
     /// (created once at startup, never disconnects — `OxiApp::voice` keeps a sender alive
     /// for the app's lifetime).
     pub voice_rx: std::sync::mpsc::Receiver<crate::voice_engine::VoiceMsg>,
+}
+
+/// A button on the sidebar notice that opens a file. It belongs to one notice text, so a
+/// different notice replacing it never shows a stale button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoticeFile {
+    pub for_text: String,
+    pub label: &'static str,
+    pub path: std::path::PathBuf,
+    /// Show the file in the file manager instead of opening it.
+    pub reveal: bool,
+}
+
+impl NoticeFile {
+    /// The button for `notice`, if this file belongs to it.
+    pub fn for_notice(file: Option<&Self>, notice: &str) -> Option<Self> {
+        file.filter(|f| f.for_text == notice).cloned()
+    }
+}
+
+#[cfg(test)]
+mod notice_file_tests {
+    use super::NoticeFile;
+
+    #[test]
+    fn a_notice_button_belongs_to_its_own_notice() {
+        let file = NoticeFile {
+            for_text: "oxi hit an internal error last time.".into(),
+            label: "Open crash log",
+            path: "crash.log".into(),
+            reveal: false,
+        };
+        assert_eq!(
+            NoticeFile::for_notice(Some(&file), "oxi hit an internal error last time."),
+            Some(file.clone())
+        );
+        assert_eq!(
+            NoticeFile::for_notice(Some(&file), "Could not switch project."),
+            None
+        );
+        assert_eq!(NoticeFile::for_notice(None, "anything"), None);
+    }
 }
