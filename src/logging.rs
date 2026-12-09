@@ -245,11 +245,7 @@ pub fn take_crash_notice() -> Option<String> {
     {
         log::warn!("could not record the crash log size: {e}");
     }
-    grew.then(|| {
-        "oxi hit an internal error last time. \
-         Details: Settings \u{2192} About \u{2192} Open crash log."
-            .to_owned()
-    })
+    grew.then(|| "oxi hit an internal error last time. The crash log has the details.".to_owned())
 }
 
 /// Record panics to `crash.log` (and `oxi.log`) before the default hook prints to stderr, so a

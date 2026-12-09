@@ -539,11 +539,14 @@ fn run_gallery(rec: &mut Recorder<'_>) {
     rec.still("chat");
     if gallery {
         // The notice after a crash last time.
-        rec.app().conv.sidebar.notice = Some(
-            "oxi hit an internal error last time. \
-         Details: Settings \u{2192} About \u{2192} Open crash log."
-                .to_owned(),
-        );
+        let crash = "oxi hit an internal error last time. The crash log has the details.";
+        rec.app().conv.sidebar.notice = Some(crash.to_owned());
+        rec.app().conv.sidebar.notice_file = Some(super::state::NoticeFile {
+            for_text: crash.to_owned(),
+            label: "Open crash log",
+            path: crate::logging::crash_log_path(),
+            reveal: false,
+        });
         rec.harness.run_steps(3);
         rec.still("sidebar-notice");
         rec.app().conv.sidebar.notice = None;

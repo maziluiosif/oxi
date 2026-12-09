@@ -38,8 +38,29 @@ impl OxiApp {
         ui.add_space(SPACE_SM);
 
         if let Some(notice) = self.conv.sidebar.notice.clone() {
-            if crate::ui::chrome::dismissible_notice(ui, "sidebar_notice", &notice) {
+            use crate::ui::chrome::NoticeOutcome;
+            let file = super::state::NoticeFile::for_notice(
+                self.conv.sidebar.notice_file.as_ref(),
+                &notice,
+            );
+            let outcome = crate::ui::chrome::dismissible_notice_with_action(
+                ui,
+                "sidebar_notice",
+                &notice,
+                file.as_ref().map(|f| f.label),
+            );
+            if outcome == NoticeOutcome::Action
+                && let Some(file) = &file
+            {
+                if file.reveal {
+                    crate::os_open::reveal_path(&file.path);
+                } else {
+                    crate::os_open::open_path(&file.path);
+                }
+            }
+            if outcome != NoticeOutcome::Shown {
                 self.conv.sidebar.notice = None;
+                self.conv.sidebar.notice_file = None;
             }
             ui.add_space(8.0);
         }
