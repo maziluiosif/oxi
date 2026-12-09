@@ -25,7 +25,7 @@ const TICK_H_ACTIVE: f32 = 2.0;
 const TICK_H_HOVER: f32 = 2.2;
 
 const TICK_STEP_DEFAULT: f32 = 12.0;
-const TICK_STEP_MIN: f32 = 5.0;
+const TICK_STEP_MIN: f32 = 8.0;
 const RAIL_HIT_W: f32 = 34.0;
 const RAIL_LEFT_INSET: f32 = 8.0;
 const CARD_GAP: f32 = 12.0;
