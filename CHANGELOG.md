@@ -7,6 +7,104 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.53.0] - 2026-12-09
+
+### Added
+- Plain words and a copyable install command for coding agents
+- Open the crash log straight from the startup notice
+
+### Changed
+- UX polish round 3: reviewer-voted fixes (Gemini, Codex, Claude) (#398)
+- Hide the pending pill while the approval card is on screen; wider composer gap
+- Action icons readable at rest; bigger user-message buttons
+- Save-error bar with plain wording, dismiss button, full text on hover
+- Page content starts below the title bar strip; saved chip as a pill
+- Find bar: up/down step buttons with tooltips, disabled at 0 matches, neutral "No results"
+- Rejected key shown once, with a warning dot in the list and header
+- No "Allow for this turn" / always-allow on commands flagged dangerous
+- Hint when empty
+- Split-with-chat button disabled with a reason when the window is too narrow
+- Scope line under the commit button (staged vs. stage-and-commit-all)
+- Finish type-scale cleanup from second review (#397)
+- Git Compare rows use SIDEBAR_ROW_H like other dense lists
+- Compare dot uses FS_MICRO instead of FS_TINY * 0.8
+- Terminal font size is FS_CODE (same 13pt, one source)
+- Default egui Button text is FS_SMALL, matching our buttons
+- Settings card titles use FS_H3 for clearer hierarchy
+- One type scale everywhere, compact editor tabs (#396)
+- Editor file tabs are now 26pt chips centred in the 38pt strip, with
+- Long names truncated at 180pt and a smaller minimum width
+- Explorer/Search headers match Source Control and History
+- Sidebar section captions share one style (FS_TINY, strong)
+- Removed off-scale FS_X +/- n sizes; added FS_MICRO for glyphs
+- Terminal header tabs and buttons use CONTROL_HEIGHT and FS_SMALL
+- Segmented controls use FS_SMALL; git status letters match explorer
+- Editor default font size now FS_CODE (13), same as chat/terminal
+- Space out the turn rail's ticks in long chats
+- Polish the git panel, panel headers and file picker
+- Commit area: the commit button spans the panel and "Write message" /
+- "Review" share one row of equal-width buttons under it, instead of
+- Wrapping into a ragged second line at the default panel width
+- Panel and section headers use sentence case like the rest of the app
+- (Explorer, Search, Changes, Staged changes, Commits, Files changed)
+- Instead of a mix of ALL CAPS and sentence case
+- Go to file: each file row leads with its type icon, like the explorer
+- Ghost_button_icon_sized: an icon button with a minimum width and
+- Centered content, for rows of equal-width buttons
+- `oxi computer-use-mcp`, which agents such as Antigravity launch when
+- "Let agents use the desktop" is on, started `agent-desktop mcp` with
+- A visible console that stayed open for the whole agent session. The
+- Status check on the Tools & MCP page and the permission guide had the
+- Same gap
+- The local image-generation CLI (mflux)
+- `trash` when a chat is deleted, and `hostname` on the phone server
+- The approval card's plain "Allow" sat next to "Allow for this turn"
+- And "Always allow…", so it did not say how long it lasted. It is now
+- "Allow once", and "Always allow here" is "Always allow in this
+- Project"
+- On the Providers page the "Settings" button (already inside Settings)
+- Is now "Change", with a tooltip
+- Permissions called oxi's own tools "Oxi tool permissions" / "All oxi
+- Tools", while Tools & MCP calls them "Built-in tools". Both pages now
+- Say "built-in tools"
+- "Needs an API key" card: only the first agent found is highlighted;
+- The others are plain buttons. With no agents, the button says
+- "Add <provider> key", like it does with agents, instead of
+- "Set up model"
+- Source Control: Fetch gets a cloud icon instead of the same arrows as
+- Refresh, and both tooltips say what they do
+- Local HF / Remote HF blurbs say what they do in plain words (no GGUF
+- Or llama-server jargon), and "HuggingFace" is spelled "Hugging Face"
+- Error banner: the "…" menu is labelled "More"; when there is nothing
+- Else to offer, "Copy error" is a plain button instead of a menu with
+- One item
+- "Always allow “git status”" uses quotes instead of literal
+- Backticks (same for the workspace-tool tooltip)
+- Status bar: an empty chat reads "128k context" instead of "— / 128k"
+- Hosted API providers: the API key comes first on the Connection card,
+- The Base URL after it; the self-signed TLS switch only shows once a
+- Custom URL is set (or it is already on)
+- Coding-agent blurbs say what each one runs and which account it uses,
+- In plain words
+- Help text written with `backticks` renders as code instead of showing
+- Literal backticks (settings rows, card headers, Agent command help)
+- A missing CLI gets a "Copy install command" button with a one-line
+- Command for this platform; the Account row no longer shows a disabled
+- Sign in and a "Signed out" pill before the CLI exists
+- Checking state reads "Looking for it on this computer…" and the
+- Refresh tooltips say what they check
+
+### Fixed
+- No stray cmd windows from helper processes
+- Say how long an approval lasts, and name built-in tools the same way
+- Call them projects and work trees everywhere
+- Single-character ellipsis on Rename…
+- Sentence case for commit buttons and editor/terminal menus
+- One highlighted choice on the key card, distinct Fetch icon, plain Local HF words
+- Clearer labels on the error banner, approvals, context meter and API key card
+- Point every hint at today's Settings page names
+
+
 ## [1.52.0] - 2026-12-09
 
 ### Added
@@ -1647,7 +1745,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.52.0...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.53.0...HEAD
+[1.53.0]: https://github.com/maziluiosif/oxi/compare/v1.52.0...v1.53.0
 [1.52.0]: https://github.com/maziluiosif/oxi/compare/v1.51.0...v1.52.0
 [1.51.0]: https://github.com/maziluiosif/oxi/compare/v1.50.0...v1.51.0
 [1.50.0]: https://github.com/maziluiosif/oxi/compare/v1.49.0...v1.50.0
