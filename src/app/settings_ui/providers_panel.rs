@@ -125,7 +125,8 @@ impl OxiApp {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let button = if ready {
-                        ghost_button(ui, "Settings", false)
+                        ghost_button(ui, "Change", false)
+                            .on_hover_text("Change the model or connection new chats use")
                     } else {
                         primary_button(ui, "Add key")
                     };
