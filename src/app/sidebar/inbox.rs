@@ -97,7 +97,7 @@ impl OxiApp {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(format!("{label} · {}", list.len()))
-                        .size(FS_TINY)
+                        .font(FontId::new(FS_TINY, strong_font()))
                         .color(c_sidebar_section()),
                 );
             });

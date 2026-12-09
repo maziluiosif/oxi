@@ -494,7 +494,7 @@ impl OxiApp {
         let painter = ui.painter();
         let title_galley = painter.layout_no_wrap(
             title.to_owned(),
-            FontId::proportional(FS_TINY),
+            FontId::new(FS_TINY, strong_font()),
             c_sidebar_section(),
         );
         let text_y = rect.center().y - title_galley.size().y * 0.5;

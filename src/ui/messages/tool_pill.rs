@@ -120,7 +120,7 @@ fn render_tool_header(ui: &mut Ui, params: ToolHeaderParams<'_>) -> ToolHeaderRe
                         } else {
                             ICON_CHEVRON_RIGHT
                         })
-                        .font(FontId::new(FS_TINY - 1.5, icon_font()))
+                        .font(FontId::new(FS_MICRO, icon_font()))
                         .color(if hovered {
                             c_text_muted()
                         } else {
@@ -134,7 +134,7 @@ fn render_tool_header(ui: &mut Ui, params: ToolHeaderParams<'_>) -> ToolHeaderRe
                         ui,
                         if copied { ICON_CHECK } else { ICON_COPY },
                         egui::vec2(20.0, 20.0),
-                        FS_TINY - 0.5,
+                        FS_TINY,
                         false,
                         &crate::ui::chrome::IconButtonLook {
                             fill: Color32::TRANSPARENT,
@@ -623,7 +623,7 @@ fn render_summary_text(
         ui.add(
             Label::new(
                 RichText::new(&summary.detail)
-                    .size(FS_SMALL - 0.5)
+                    .size(FS_SMALL)
                     .color(detail_color)
                     .monospace(),
             )

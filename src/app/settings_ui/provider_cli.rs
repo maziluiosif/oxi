@@ -964,7 +964,7 @@ pub(super) fn render_provider_list_row(
         egui::pos2(chevron_x, row_rect.center().y),
         egui::Align2::CENTER_CENTER,
         ICON_CHEVRON_RIGHT,
-        FontId::new(FS_TINY - 1.5, icon_font()),
+        FontId::new(FS_MICRO, icon_font()),
         if hovered {
             c_text_muted()
         } else {
@@ -1015,7 +1015,7 @@ pub(super) fn render_provider_list_row(
     if spec.active {
         let pill_galley = ui.painter().layout_no_wrap(
             "Active".to_owned(),
-            FontId::proportional(FS_TINY - 1.0),
+            FontId::proportional(FS_TINY),
             c_accent(),
         );
         let pill_w = pill_galley.size().x + 12.0;
@@ -1044,7 +1044,7 @@ pub(super) fn render_provider_list_row(
     } else if spec.toggle_enabled == Some(false) {
         let pill_galley = ui.painter().layout_no_wrap(
             "Hidden".to_owned(),
-            FontId::proportional(FS_TINY - 1.0),
+            FontId::proportional(FS_TINY),
             c_text_faint(),
         );
         let pill_w = pill_galley.size().x + 12.0;

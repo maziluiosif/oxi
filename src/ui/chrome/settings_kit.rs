@@ -115,11 +115,9 @@ pub fn help_text_job(text: &str, size: f32, color: Color32) -> egui::text::Layou
 
 /// Subtle rounded monospace tag (e.g. `spawn_workers`) rendered beside a human-readable title.
 pub fn paint_code_tag(ui: &mut Ui, text: &str) {
-    let galley = ui.painter().layout_no_wrap(
-        text.to_owned(),
-        FontId::monospace(FS_TINY - 0.5),
-        c_text_muted(),
-    );
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), FontId::monospace(FS_TINY), c_text_muted());
     let size = egui::vec2(galley.size().x + 10.0, 17.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect(
@@ -284,7 +282,8 @@ pub fn segmented_control(
     for &opt in options {
         let g = ui.painter().layout_no_wrap(
             opt.to_owned(),
-            FontId::new(FS_TINY, strong_font()),
+            // The same text size as the buttons and tabs around it.
+            FontId::new(FS_SMALL, strong_font()),
             Color32::PLACEHOLDER,
         );
         widths.push((g.size().x + 18.0).max(MIN_SEG_W));
@@ -361,9 +360,9 @@ pub fn segmented_control(
             c_text_muted()
         };
         let font = if is_selected {
-            FontId::new(FS_TINY, strong_font())
+            FontId::new(FS_SMALL, strong_font())
         } else {
-            FontId::proportional(FS_TINY)
+            FontId::proportional(FS_SMALL)
         };
         let galley = ui.painter().layout_no_wrap(opt.to_owned(), font, text_col);
         ui.painter()
@@ -523,7 +522,7 @@ pub fn settings_disclosure_badge(
         } else {
             ICON_CHEVRON_RIGHT
         },
-        egui::FontId::new(FS_TINY - 2.0, icon_font()),
+        egui::FontId::new(FS_MICRO, icon_font()),
         color,
     );
     let flash = ui.painter().add(egui::Shape::Noop);

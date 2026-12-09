@@ -19,7 +19,7 @@ use crate::ui::chrome::InlineRenameOutcome;
 use super::OxiApp;
 
 /// Height of the panel header row (title + tabs + action buttons).
-const HEADER_H: f32 = 26.0;
+const HEADER_H: f32 = 32.0;
 /// Height of the compact inline Find-in-terminal strip.
 const FIND_BAR_H: f32 = 30.0;
 /// Thickness of the draggable top edge.
@@ -805,7 +805,7 @@ impl OxiApp {
                         });
                     }
                 }
-                if crate::ui::chrome::icon_button_plain(ui, ICON_PLUS, 20.0, false)
+                if crate::ui::chrome::icon_button_plain(ui, ICON_PLUS, CONTROL_HEIGHT, false)
                     .on_hover_text("New shell")
                     .clicked()
                 {
@@ -814,13 +814,18 @@ impl OxiApp {
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(6.0);
-                    if crate::ui::chrome::icon_button_plain(ui, ICON_ANGLE_DOWN, 22.0, false)
-                        .on_hover_text("Hide terminal (Cmd/Ctrl+`)")
-                        .clicked()
+                    if crate::ui::chrome::icon_button_plain(
+                        ui,
+                        ICON_ANGLE_DOWN,
+                        CONTROL_HEIGHT,
+                        false,
+                    )
+                    .on_hover_text("Hide terminal (Cmd/Ctrl+`)")
+                    .clicked()
                     {
                         hide_panel = true;
                     }
-                    if crate::ui::chrome::icon_button_plain(ui, ICON_REFRESH, 22.0, false)
+                    if crate::ui::chrome::icon_button_plain(ui, ICON_REFRESH, CONTROL_HEIGHT, false)
                         .on_hover_text("Restart focused shell")
                         .clicked()
                     {
@@ -836,9 +841,14 @@ impl OxiApp {
                     {
                         toggle_split = true;
                     }
-                    if crate::ui::chrome::icon_button_plain(ui, ICON_SEARCH, 22.0, find_open)
-                        .on_hover_text("Find in terminal (Cmd/Ctrl+F)")
-                        .clicked()
+                    if crate::ui::chrome::icon_button_plain(
+                        ui,
+                        ICON_SEARCH,
+                        CONTROL_HEIGHT,
+                        find_open,
+                    )
+                    .on_hover_text("Find in terminal (Cmd/Ctrl+F)")
+                    .clicked()
                     {
                         toggle_find = true;
                     }
@@ -1052,7 +1062,7 @@ impl OxiApp {
                 {
                     step = Some(true);
                 }
-                if crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, 22.0, false)
+                if crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, CONTROL_HEIGHT, false)
                     .on_hover_text("Close (Esc)")
                     .clicked()
                 {
@@ -1402,9 +1412,9 @@ fn adjust_indices_after_close(
 
 /// Compact header action button for sending terminal selection / recent output to chat.
 fn send_to_chat_button(ui: &mut egui::Ui) -> egui::Response {
-    const H: f32 = 20.0;
+    const H: f32 = CONTROL_HEIGHT;
     let label = "Send to chat";
-    let font = FontId::proportional(FS_TINY);
+    let font = FontId::proportional(FS_SMALL);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER);
@@ -1425,7 +1435,7 @@ fn send_to_chat_button(ui: &mut egui::Ui) -> egui::Response {
         ui.painter(),
         egui::pos2(rect.left() + 6.0 + icon_w * 0.5, rect.center().y),
         ICON_SEND,
-        FS_TINY - 1.0,
+        FS_SMALL,
         color,
     );
     ui.painter().galley(
@@ -1511,9 +1521,10 @@ fn terminal_tab(
     busy: bool,
     closable: bool,
 ) -> (egui::Response, bool, bool, bool) {
-    const H: f32 = 20.0;
+    // The same text size and height as the editor's tabs and the panel's buttons.
+    const H: f32 = CONTROL_HEIGHT;
     const CLOSE_W: f32 = 16.0;
-    let font = FontId::proportional(FS_TINY);
+    let font = FontId::proportional(FS_SMALL);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER);
@@ -1537,7 +1548,7 @@ fn terminal_tab(
     } else {
         Color32::TRANSPARENT
     };
-    let radius = CornerRadius::same(RADIUS_ROW);
+    let radius = CornerRadius::same(RADIUS_CHIP);
     ui.painter().rect_filled(rect, radius, fill);
     if secondary_visible && !active {
         ui.painter().rect_stroke(
