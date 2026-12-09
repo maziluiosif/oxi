@@ -155,7 +155,7 @@ fn scratchpad_tools() -> [Value; 2] {
 
 fn call_scratchpad(name: &str, args: &Value) -> Result<String, String> {
     if !scratchpad_enabled() {
-        return Err("The scratchpad tool is turned off in oxi's Settings > Agent.".into());
+        return Err("The scratchpad tool is turned off in oxi's Settings → Tools & MCP.".into());
     }
     let path = crate::scratchpad::path();
     if name == SCRATCHPAD_READ {

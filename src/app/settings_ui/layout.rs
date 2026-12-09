@@ -905,6 +905,80 @@ fn settings_search_row(ui: &mut Ui, label: &str, crumb: &str, first: bool) -> eg
 mod tests {
     use super::*;
 
+    /// Every `.rs` file under `dir`, recursively.
+    fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// A hint like "Set it in Settings → Providers" must name a page the sidebar really has,
+    /// with the same arrow everywhere: a renamed page otherwise leaves old directions behind.
+    #[test]
+    fn every_settings_hint_names_a_real_page() {
+        let titles: Vec<&str> = SETTINGS_NAV
+            .iter()
+            .flat_map(|g| g.items.iter().map(|(_, _, title)| *title))
+            .collect();
+        let old_names = ["Agent", "Models", "Orchestrator", "Tools"];
+        let mut files = Vec::new();
+        rust_files(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        let mut wrong = Vec::new();
+        // This test spells the patterns out itself.
+        files.retain(|f| !f.ends_with(file!()));
+        for file in files {
+            let source = std::fs::read_to_string(&file).unwrap();
+            // Comments may describe code paths freely; only text a user can read counts.
+            let text: String = source
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            for arrow in ["Settings → ", "Settings \\u{2192} "] {
+                for (at, _) in text.match_indices(arrow) {
+                    let rest = text[at + arrow.len()..]
+                        .trim_start_matches(|c: char| c.is_whitespace() || c == '\\');
+                    if !titles.iter().any(|t| rest.starts_with(t)) {
+                        wrong.push(format!(
+                            "{}: Settings → {}",
+                            file.display(),
+                            rest.chars().take(30).collect::<String>()
+                        ));
+                    }
+                }
+            }
+            for arrow in ["Settings > ", "Settings › "] {
+                for (at, _) in text.match_indices(arrow) {
+                    let rest = &text[at + arrow.len()..];
+                    if titles
+                        .iter()
+                        .chain(old_names.iter())
+                        .any(|t| rest.starts_with(t))
+                    {
+                        wrong.push(format!(
+                            "{}: {arrow}{}",
+                            file.display(),
+                            rest.chars().take(30).collect::<String>()
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "outdated Settings directions:\n{}",
+            wrong.join("\n")
+        );
+    }
+
     fn app_with_settings_open() -> OxiApp {
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();

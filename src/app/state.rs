@@ -887,9 +887,9 @@ pub struct SettingsPageState {
     pub key_first: Option<(LlmProviderKind, bool)>,
     /// Focus the provider page's API key field on its next draw (opened from "Add … key").
     pub focus_key: bool,
-    /// Settings → Server: the oxi server on this machine and phone pairing.
+    /// Settings → Server & phone: the oxi server on this machine and phone pairing.
     pub server: super::settings_ui::server_panel::ServerPanel,
-    /// Settings → Models: background probe, update, and login state for coding-agent CLIs.
+    /// Settings → Providers: background probe, update, and login state for coding-agent CLIs.
     pub cli_agents: super::settings_ui::provider_cli::CliAgentsState,
     /// Connection cards: server probes, host suggestions, address drafts.
     pub connection: super::settings_ui::connection_helpers::ConnectionUiState,

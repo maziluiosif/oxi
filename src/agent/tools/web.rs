@@ -181,7 +181,7 @@ fn zero_config_search(
             other => other,
         },
         WebSearchBackend::SearXng => Err(err(
-            "SearXNG backend selected but no SearXNG URL is configured in Settings → Tools → Web search",
+            "SearXNG backend selected but no SearXNG URL is configured in Settings → Tools & MCP → Web search",
         )),
     }
 }

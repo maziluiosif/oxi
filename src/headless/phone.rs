@@ -1,7 +1,7 @@
 //! Phones on the tailnet reach the daemon over TCP (the oxi Android app in
 //! `frontends/android`).
 //!
-//! `oxi server phone` (or Settings → Server in the app) writes `phone.json` (a port and a
+//! `oxi server phone` (or Settings → Server & phone in the app) writes `phone.json` (a port and a
 //! random token) to the config folder; a daemon that finds it listens on that port. A
 //! connection counts only when it comes from this machine or a Tailscale address
 //! (100.64.0.0/10, fd7a:115c:a1e0::/48), whose traffic WireGuard encrypts, and when its

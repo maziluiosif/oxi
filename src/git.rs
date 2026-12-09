@@ -992,7 +992,7 @@ fn author_signature(repo: &Repository) -> Result<git2::Signature<'static>, Strin
     }
     let signature = repo.signature().map_err(|e| {
         format!(
-            "Git author identity is not configured. Set name and email in Settings → GitHub: {e}"
+            "Git author identity is not configured. Set name and email in Settings → Git & GitHub: {e}"
         )
     })?;
     git2::Signature::now(

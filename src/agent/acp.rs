@@ -1318,8 +1318,7 @@ async fn spawn_conn(
     backend::refuse_real_agent_in_tests(command_line)?;
     if command_line.is_empty() {
         return Err(
-            "ACP agent command is empty. Configure it in Settings → Models & providers."
-                .to_string(),
+            "ACP agent command is empty. Configure it in Settings → Providers.".to_string(),
         );
     }
     if !cwd.is_dir() {
