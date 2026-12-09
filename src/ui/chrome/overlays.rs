@@ -31,7 +31,7 @@ pub fn settings_card_header(ui: &mut Ui, title: &str, help: Option<&str>) {
         ui.add_space(2.0);
         rect = rect.union(
             ui.add(
-                Label::new(RichText::new(help).size(FS_TINY).color(c_text_muted()))
+                Label::new(super::help_text_job(help, FS_TINY, c_text_muted()))
                     .wrap()
                     .selectable(false),
             )

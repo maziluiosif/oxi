@@ -67,25 +67,25 @@ pub(super) fn provider_blurb(kind: LlmProviderKind) -> &'static str {
         LlmProviderKind::OpenCodeGo => "OpenCode Go subscription endpoint.",
         LlmProviderKind::MetaMuse => "Meta Model API (Muse Wonder, Muse Spark), pay-as-you-go key.",
         LlmProviderKind::ClaudeCodeAcp => {
-            "Drive the official Claude Code CLI (`claude`) directly over its native stream-json protocol."
+            "Runs Claude Code, installed on this computer, with your Claude plan or key."
         }
         LlmProviderKind::CursorAcp => {
-            "Drive the installed Cursor CLI through its built-in Agent Client Protocol server."
+            "Runs the Cursor CLI, installed on this computer, with your Cursor account."
         }
         LlmProviderKind::CodexAcp => {
-            "Drive the official OpenAI Codex CLI directly over `codex app-server`."
+            "Runs the Codex CLI, installed on this computer, with your ChatGPT plan or OpenAI key."
         }
         LlmProviderKind::MuseCodeAcp => {
-            "Drive Meta's Muse Code CLI (your Muse Code subscription) through the community muse-acp adapter."
+            "Runs Meta's Muse Code CLI, installed on this computer, with your Muse Code subscription."
         }
         LlmProviderKind::CopilotAcp => {
-            "Drive GitHub Copilot CLI (your Copilot plan) through its built-in Agent Client Protocol server."
+            "Runs the GitHub Copilot CLI, installed on this computer, with your Copilot plan."
         }
         LlmProviderKind::OpenCodeAcp => {
-            "Drive the OpenCode CLI (any provider it is logged into, free models included) through its built-in Agent Client Protocol server."
+            "Runs the OpenCode CLI, installed on this computer, with any provider it is signed in to (free models included)."
         }
         LlmProviderKind::AntigravityAcp => {
-            "Drive Google Antigravity through its official native Agent Client Protocol server."
+            "Runs Google Antigravity, installed on this computer, with its own sign-in."
         }
         LlmProviderKind::Orchestrator => {
             "Talk to one lead agent; it hands work to agents on your other subscriptions, in parallel work trees when several edit, follows them and merges their changes."

@@ -79,7 +79,14 @@ impl OxiApp {
 
     fn render_provider_connection(&mut self, ui: &mut Ui, kind: LlmProviderKind) {
         // ── Connection ─────────────────────────────────────────────────────
+        // A hosted API needs its key before anything else on this card works, so the key leads
+        // and the endpoint (which most people never change) follows. Agents and local servers
+        // keep the key last: it is optional there.
+        let key_leads = !kind.is_acp() && !super::provider_connection::uses_connection_card(kind);
         settings_section(ui, "Connection", None, |ui| {
+            if key_leads {
+                self.render_api_key(ui, kind);
+            }
             if kind.is_acp() {
                 // ACP launches a subprocess instead of hitting an HTTP endpoint.
                 let default_command = self.conv.settings.provider(kind).default_acp_command();
@@ -95,37 +102,40 @@ impl OxiApp {
                         );
                         if kind == LlmProviderKind::ClaudeCodeAcp {
                             ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(
+                            ui.add(
+                                egui::Label::new(crate::ui::chrome::help_text_job(
                                     "Uses your installed `claude` CLI directly over its official \
                                      stream-json protocol (no Node ACP wrapper). Leave blank for \
                                      `claude`, or enter an ACP command to override.",
-                                )
-                                .size(FS_TINY)
-                                .color(c_text_muted()),
+                                    FS_TINY,
+                                    c_text_muted(),
+                                ))
+                                .wrap(),
                             );
                         } else if kind == LlmProviderKind::CodexAcp {
                             ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(
+                            ui.add(
+                                egui::Label::new(crate::ui::chrome::help_text_job(
                                     "Uses your installed `codex` CLI directly over `codex \
                                      app-server` (native steering, live model/effort switching, \
                                      and thread resume). Leave blank for `codex app-server`.",
-                                )
-                                .size(FS_TINY)
-                                .color(c_text_muted()),
+                                    FS_TINY,
+                                    c_text_muted(),
+                                ))
+                                .wrap(),
                             );
                         } else if kind == LlmProviderKind::AntigravityAcp {
                             ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(
+                            ui.add(
+                                egui::Label::new(crate::ui::chrome::help_text_job(
                                     "Uses your installed `agy` CLI (`agy acp`) when present, or \
                                      downloads the official server on first launch. Sign in with \
                                      Google in the browser when asked, or give a Gemini API key \
                                      below.",
-                                )
-                                .size(FS_TINY)
-                                .color(c_text_muted()),
+                                    FS_TINY,
+                                    c_text_muted(),
+                                ))
+                                .wrap(),
                             );
                             ui.hyperlink_to(
                                 RichText::new("Antigravity authentication and plans").size(FS_TINY),
@@ -165,7 +175,11 @@ impl OxiApp {
                     }
                 });
                 let mut accept_invalid = self.conv.settings.provider(kind).allows_self_signed_tls();
-                if setting_switch(
+                // Only a custom endpoint can have a self-signed certificate; the default one
+                // never needs the switch, so it stays out of the way until a URL is typed.
+                let custom_url = !self.conv.settings.provider(kind).base_url.trim().is_empty();
+                if (custom_url || accept_invalid)
+                    && setting_switch(
                     ui,
                     &mut accept_invalid,
                     "Accept self-signed TLS certificates",
@@ -192,72 +206,9 @@ impl OxiApp {
                 );
             }
 
-            let key_hint = match kind {
-                LlmProviderKind::OpenAi => "OpenAI API key",
-                LlmProviderKind::OpenRouter => "OpenRouter API key",
-                LlmProviderKind::AzureOpenAi => "Azure API key (or AZURE_OPENAI_API_KEY)",
-                LlmProviderKind::CustomAnthropic => "Anthropic-compatible API key",
-                LlmProviderKind::GptCodex => "OpenAI API key for Codex fallback",
-                LlmProviderKind::OpenCodeGo => "OpenCode Go API key",
-                LlmProviderKind::MetaMuse => "Meta Model API key (or MODEL_API_KEY)",
-                LlmProviderKind::LmStudio => "Optional (LM Studio ignores it)",
-                LlmProviderKind::LlamaCpp => "Optional: the --api-key given to llama-server",
-                LlmProviderKind::Ollama => "Optional (Ollama ignores it by default)",
-                LlmProviderKind::LocalHf | LlmProviderKind::RemoteHf => {
-                    "Optional (llama-server usually ignores it)"
-                }
-                LlmProviderKind::ClaudeCodeAcp => {
-                    "Optional ANTHROPIC_API_KEY (else Claude Code's own login is used)"
-                }
-                LlmProviderKind::CursorAcp => "Cursor CLI uses its own login",
-                LlmProviderKind::OpenCodeAcp => {
-                    "OpenCode uses its own login (`opencode auth login`)"
-                }
-                LlmProviderKind::CodexAcp => {
-                    "Optional OPENAI_API_KEY / CODEX_API_KEY (else Codex login is used)"
-                }
-                LlmProviderKind::MuseCodeAcp => {
-                    "Optional META_API_KEY, billed pay-as-you-go (else `muse login` is used)"
-                }
-                LlmProviderKind::CopilotAcp => {
-                    "Optional COPILOT_GITHUB_TOKEN (else Copilot CLI's own login is used)"
-                }
-                LlmProviderKind::AntigravityAcp => {
-                    "Optional GEMINI_API_KEY (else Google account sign-in is used)"
-                }
-                LlmProviderKind::Router | LlmProviderKind::Orchestrator => "",
-            };
-            let key_help = if kind.is_acp() {
-                "Kept in the OS keychain."
-            } else {
-                "Kept in the OS keychain. Empty falls back to the environment variable."
-            };
-            let key_status = self.key_status(kind);
-            let edited = setting_block(ui, "API key / token", Some(key_help), |ui| {
-                let r = settings_password_field(
-                    ui,
-                    &mut self.conv.settings.provider_mut(kind).api_key,
-                    key_hint,
-                );
-                if std::mem::take(&mut self.conv.settings_page.focus_key) {
-                    r.request_focus();
-                    r.scroll_to_me(Some(eframe::egui::Align::Center));
-                }
-                if let Some((text, color)) = key_status {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(text).size(FS_TINY).color(color));
-                }
-                if let Some((label, url)) = key_signup_link(kind, &self.conv.settings) {
-                    ui.add_space(4.0);
-                    ui.hyperlink_to(RichText::new(label).size(FS_TINY), url);
-                }
-                r.changed()
-            });
-            if edited {
-                let now = ui.ctx().input(|i| i.time);
-                self.conv.settings_page.key_edited = Some((kind, now));
+            if !key_leads {
+                self.render_api_key(ui, kind);
             }
-            self.check_edited_key(ui.ctx());
 
             if kind == LlmProviderKind::OpenRouter {
                 settings_disclosure(ui, "OpenRouter headers", &[], |ui| {
@@ -286,6 +237,74 @@ impl OxiApp {
                 });
             }
         });
+    }
+
+    /// The API key field, with its status line and where to get a key.
+    fn render_api_key(&mut self, ui: &mut Ui, kind: LlmProviderKind) {
+        let key_hint = match kind {
+            LlmProviderKind::OpenAi => "OpenAI API key",
+            LlmProviderKind::OpenRouter => "OpenRouter API key",
+            LlmProviderKind::AzureOpenAi => "Azure API key (or AZURE_OPENAI_API_KEY)",
+            LlmProviderKind::CustomAnthropic => "Anthropic-compatible API key",
+            LlmProviderKind::GptCodex => "OpenAI API key for Codex fallback",
+            LlmProviderKind::OpenCodeGo => "OpenCode Go API key",
+            LlmProviderKind::MetaMuse => "Meta Model API key (or MODEL_API_KEY)",
+            LlmProviderKind::LmStudio => "Optional (LM Studio ignores it)",
+            LlmProviderKind::LlamaCpp => "Optional: the --api-key given to llama-server",
+            LlmProviderKind::Ollama => "Optional (Ollama ignores it by default)",
+            LlmProviderKind::LocalHf | LlmProviderKind::RemoteHf => {
+                "Optional (llama-server usually ignores it)"
+            }
+            LlmProviderKind::ClaudeCodeAcp => {
+                "Optional ANTHROPIC_API_KEY (else Claude Code's own login is used)"
+            }
+            LlmProviderKind::CursorAcp => "Cursor CLI uses its own login",
+            LlmProviderKind::OpenCodeAcp => "OpenCode uses its own login (`opencode auth login`)",
+            LlmProviderKind::CodexAcp => {
+                "Optional OPENAI_API_KEY / CODEX_API_KEY (else Codex login is used)"
+            }
+            LlmProviderKind::MuseCodeAcp => {
+                "Optional META_API_KEY, billed pay-as-you-go (else `muse login` is used)"
+            }
+            LlmProviderKind::CopilotAcp => {
+                "Optional COPILOT_GITHUB_TOKEN (else Copilot CLI's own login is used)"
+            }
+            LlmProviderKind::AntigravityAcp => {
+                "Optional GEMINI_API_KEY (else Google account sign-in is used)"
+            }
+            LlmProviderKind::Router | LlmProviderKind::Orchestrator => "",
+        };
+        let key_help = if kind.is_acp() {
+            "Kept in the OS keychain."
+        } else {
+            "Kept in the OS keychain. Empty falls back to the environment variable."
+        };
+        let key_status = self.key_status(kind);
+        let edited = setting_block(ui, "API key / token", Some(key_help), |ui| {
+            let r = settings_password_field(
+                ui,
+                &mut self.conv.settings.provider_mut(kind).api_key,
+                key_hint,
+            );
+            if std::mem::take(&mut self.conv.settings_page.focus_key) {
+                r.request_focus();
+                r.scroll_to_me(Some(eframe::egui::Align::Center));
+            }
+            if let Some((text, color)) = key_status {
+                ui.add_space(4.0);
+                ui.label(RichText::new(text).size(FS_TINY).color(color));
+            }
+            if let Some((label, url)) = key_signup_link(kind, &self.conv.settings) {
+                ui.add_space(4.0);
+                ui.hyperlink_to(RichText::new(label).size(FS_TINY), url);
+            }
+            r.changed()
+        });
+        if edited {
+            let now = ui.ctx().input(|i| i.time);
+            self.conv.settings_page.key_edited = Some((kind, now));
+        }
+        self.check_edited_key(ui.ctx());
     }
 
     /// One line on the provider's model fetch (also the ACP launch check), if there is one.
