@@ -983,7 +983,7 @@ impl OxiApp {
             self.start_file_operation(FileOperation::NewFile(root.to_path_buf()));
             ui.close();
         }
-        if ui.button("Rename...").clicked() {
+        if ui.button("Rename…").clicked() {
             self.start_file_operation(FileOperation::Rename(root.to_path_buf()));
             ui.close();
         }
@@ -1019,7 +1019,7 @@ impl OxiApp {
                 self.start_file_operation(FileOperation::NewFile(path.to_path_buf()));
                 ui.close();
             }
-            if ui.button("Rename...").clicked() {
+            if ui.button("Rename…").clicked() {
                 self.start_file_operation(FileOperation::Rename(path.to_path_buf()));
                 ui.close();
             }
@@ -1046,7 +1046,7 @@ impl OxiApp {
                 ui.close();
             }
         } else {
-            if ui.button("Rename...").clicked() {
+            if ui.button("Rename…").clicked() {
                 self.start_file_operation(FileOperation::Rename(path.to_path_buf()));
                 ui.close();
             }
