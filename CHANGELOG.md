@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.52.0] - 2026-12-09
+
+### Added
+- Say on top which provider new chats use
+- Plain words and a warning when agents run unasked
+- Put the API key first on a provider page that has none
+- Say what to do in the error banner
+- Offer hosted APIs whose key is already on this computer
+- Say so at startup when oxi crashed last time
+- Check a new API key as soon as it is entered
+- Show a brief "Saved" chip after an automatic save
+- Name "out of credits" errors instead of calling them rate limits
+- Save a pasted API key instead of sending it to the model
+- Save changes automatically
+
+### Changed
+- No key yet: pasting a key into the message box saved it, but the
+- Model picker stayed on "Set an API key to list models." The cached
+- Failure is now dropped when the key is saved
+- Provider unreachable (offline, VPN down at startup): the list stayed
+- Empty until a manual refresh. It is now tried again every 30 seconds
+- Refusals such as a rejected key are still not retried on their own
+- Writes wait for a 0.6 s quiet spell after typing and while a pointer
+- Is held (slider drags), so one edit is one write
+- Leaving Settings or quitting writes anything still pending first
+- A failed write keeps the bottom bar with the error, Try again and
+- Discard; it retries on its own only after the user does something new,
+- Never in a loop
+- Cmd/Ctrl+S still saves at once
+- Split the three largest modules into child files
+- Acp/claude_native.rs (3046 -> 1728 lines): CLI args and frame parsing
+- To claude_native/parse.rs, external session import to history.rs, the
+- ClaudeTurnCtx event handling to turn.rs
+- Acp/codex_native.rs (2760 -> 1710 lines): the same split into
+- Codex_native/parse.rs, history.rs and turn.rs
+- Headless/mod.rs (2834 -> 1999 lines): request param and attachment
+- Helpers to headless/params.rs, JSON builders to json.rs, tests to
+- Tests.rs
+- Trim debug info in dev builds
+
+### Fixed
+- Keep the original of a chat that loads only partly
+- Keep the other settings when the keychain refuses the keys
+- Load the model list again after a key is pasted or the network returns
+- Keep the Running badge clear of the Stop button
+- Say so when a project's folder was moved or deleted
+- Tell the user when settings.json could not be read
+
+### Security
+- Document cargo-audit ignore for unmaintained chrono
+
+
 ## [1.51.0] - 2026-12-07
 
 ### Added
@@ -1595,7 +1647,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.51.0...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.52.0...HEAD
+[1.52.0]: https://github.com/maziluiosif/oxi/compare/v1.51.0...v1.52.0
 [1.51.0]: https://github.com/maziluiosif/oxi/compare/v1.50.0...v1.51.0
 [1.50.0]: https://github.com/maziluiosif/oxi/compare/v1.49.0...v1.50.0
 [1.49.0]: https://github.com/maziluiosif/oxi/compare/v1.48.0...v1.49.0
