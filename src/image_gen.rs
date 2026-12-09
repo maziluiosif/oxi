@@ -854,6 +854,9 @@ async fn generate_local_cli(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    // No console window for the CLI on a Windows GUI process.
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
     let child = cmd
         .spawn()
         .map_err(|e| format!("Could not start {program}: {e}"))?;
