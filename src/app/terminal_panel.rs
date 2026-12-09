@@ -773,12 +773,12 @@ impl OxiApp {
                                 action.start_rename = Some(index);
                                 ui.close();
                             }
-                            if has_custom_title && ui.button("Reset Title").clicked() {
+                            if has_custom_title && ui.button("Reset title").clicked() {
                                 action.reset_title = Some(index);
                                 ui.close();
                             }
                             ui.separator();
-                            if ui.button("Send to Chat").clicked() {
+                            if ui.button("Send to chat").clicked() {
                                 action.send_to_chat = Some(index);
                                 ui.close();
                             }
@@ -789,12 +789,12 @@ impl OxiApp {
                                 }
                             } else if tabs > 1
                                 && index != self.active_terminal
-                                && ui.button("Open in Right Pane").clicked()
+                                && ui.button("Open in right pane").clicked()
                             {
                                 action.open_in_split = Some(index);
                                 ui.close();
                             }
-                            if ui.button("Restart Shell").clicked() {
+                            if ui.button("Restart shell").clicked() {
                                 action.restart = Some(index);
                                 ui.close();
                             }
@@ -1216,21 +1216,21 @@ impl OxiApp {
                 if !term.mouse_reporting_active() {
                     let has_sel = term.selected_text().is_some();
                     result.response.context_menu(|ui| {
-                        if has_sel && ui.button("Copy Selection").clicked() {
+                        if has_sel && ui.button("Copy selection").clicked() {
                             context_copy = true;
                             ui.close();
                         }
                         let send_label = if has_sel {
-                            "Send Selection to Chat"
+                            "Send selection to chat"
                         } else {
-                            "Send Recent Output to Chat"
+                            "Send recent output to chat"
                         };
                         if ui.button(send_label).clicked() {
                             context_send_to_chat = true;
                             ui.close();
                         }
                         ui.separator();
-                        if ui.button("Find in Terminal").clicked() {
+                        if ui.button("Find in terminal").clicked() {
                             context_find = true;
                             ui.close();
                         }

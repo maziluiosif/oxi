@@ -334,13 +334,13 @@ impl OxiApp {
                                             ui.close();
                                         }
                                         if document.diff.is_some() {
-                                            if ui.button("Close Diff").clicked() {
+                                            if ui.button("Close diff").clicked() {
                                                 select = Some(index);
                                                 diff_request = Some((index, None));
                                                 ui.close();
                                             }
                                         } else if document.media == Some(super::MediaKind::Image) {
-                                            if ui.button("Show Git Changes").clicked() {
+                                            if ui.button("Show Git changes").clicked() {
                                                 select = Some(index);
                                                 diff_request = Some((
                                                     index,
@@ -351,7 +351,7 @@ impl OxiApp {
                                         } else if !document.is_scratchpad
                                             && document.media.is_none()
                                         {
-                                            if ui.button("Show Git Changes").clicked() {
+                                            if ui.button("Show Git changes").clicked() {
                                                 select = Some(index);
                                                 diff_request = Some((
                                                     index,
@@ -359,14 +359,14 @@ impl OxiApp {
                                                 ));
                                                 ui.close();
                                             }
-                                            if ui.button("Compare with Saved").clicked() {
+                                            if ui.button("Compare with saved").clicked() {
                                                 select = Some(index);
                                                 diff_request =
                                                     Some((index, Some(super::DiffSource::Unsaved)));
                                                 ui.close();
                                             }
                                         }
-                                        if ui.button("Copy Relative Path").clicked() {
+                                        if ui.button("Copy relative path").clicked() {
                                             ui.ctx().copy_text(copy_path_label(
                                                 &workspace_root,
                                                 &document.path,
@@ -388,7 +388,7 @@ impl OxiApp {
                                             ui.close();
                                         }
                                         if ui
-                                            .button("Close Others")
+                                            .button("Close others")
                                             .on_hover_text(
                                                 "Keeps pinned tabs and tabs with unsaved edits",
                                             )
@@ -398,7 +398,7 @@ impl OxiApp {
                                             ui.close();
                                         }
                                         if ui
-                                            .button("Close to the Right")
+                                            .button("Close to the right")
                                             .on_hover_text(
                                                 "Keeps pinned tabs and tabs with unsaved edits",
                                             )
@@ -407,7 +407,7 @@ impl OxiApp {
                                             bulk_close = Some(BulkTabClose::RightOf(index));
                                             ui.close();
                                         }
-                                        if ui.button("Close All Tabs").clicked() {
+                                        if ui.button("Close all tabs").clicked() {
                                             bulk_close = Some(BulkTabClose::All);
                                             ui.close();
                                         }
@@ -513,7 +513,7 @@ impl OxiApp {
                             }
                             if !self.conv.editor.documents.is_empty() || git_diff_tab {
                                 ui.separator();
-                                if ui.button("Close All Tabs").clicked() {
+                                if ui.button("Close all tabs").clicked() {
                                     bulk_close = Some(BulkTabClose::All);
                                     ui.close();
                                 }
@@ -1595,7 +1595,7 @@ mod tab_tests {
         harness.get_by_label(ICON_ANGLE_DOWN).click();
         harness.run_steps(3);
 
-        let close_all = harness.get_by_label("Close All Tabs").rect();
+        let close_all = harness.get_by_label("Close all tabs").rect();
         assert!(
             close_all.width() < 260.0,
             "open tabs menu inflated to {:.1}px wide",
@@ -1626,7 +1626,7 @@ mod tab_tests {
         });
         harness.run_steps(3);
 
-        let tab_menu_close_all = harness.get_by_label("Close All Tabs").rect();
+        let tab_menu_close_all = harness.get_by_label("Close all tabs").rect();
         assert!(
             tab_menu_close_all.width() < 260.0,
             "tab context menu inflated to {:.1}px wide",

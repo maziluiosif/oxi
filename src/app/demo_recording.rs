@@ -1743,8 +1743,8 @@ fn tour(rec: &mut Recorder<'_>) {
     rec.hold(0.8);
     if let Some(button) = rec
         .label_center("Commit")
-        .or_else(|| rec.label_center("Stage all & Commit"))
-        .or_else(|| rec.label_center("Generate & Commit"))
+        .or_else(|| rec.label_center("Stage all & commit"))
+        .or_else(|| rec.label_center("Generate & commit"))
     {
         rec.move_pointer(button + egui::vec2(30.0, -44.0), 0.7);
         rec.click();
@@ -1756,8 +1756,8 @@ fn tour(rec: &mut Recorder<'_>) {
     rec.hold(0.6);
     if let Some(button) = rec
         .label_center("Commit")
-        .or_else(|| rec.label_center("Stage all & Commit"))
-        .or_else(|| rec.label_center("Generate & Commit"))
+        .or_else(|| rec.label_center("Stage all & commit"))
+        .or_else(|| rec.label_center("Generate & commit"))
     {
         rec.move_pointer(button, 0.6);
         rec.click();
