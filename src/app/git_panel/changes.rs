@@ -267,8 +267,11 @@ impl OxiApp {
         let chat_busy = self.active_waiting_response()
             || self.compaction_active_for(key)
             || self.setup_holding_agent(key.workspace_idx).is_some();
-        ui.horizontal_wrapped(|ui| {
+        // The commit button spans the panel; the two helpers share the row under it, so the
+        // buttons never wrap into a ragged second line at the panel's default width.
+        ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            let row_w = ui.available_width();
             let (commit_icon, commit_label, commit_enabled) = if generate_and_commit_mode {
                 if gen_active && self.conv.git_ui.commit_after_gen {
                     ("", "Generating & committing…", false)
@@ -280,11 +283,15 @@ impl OxiApp {
             } else {
                 (ICON_CHECK, "Commit", can_commit)
             };
+            // `add_sized` lays the button out centered, so its label sits mid-button.
             let commit_resp = ui
-                .add_enabled(
-                    commit_enabled,
-                    crate::ui::chrome::primary_button_icon_widget(commit_icon, commit_label),
-                )
+                .add_enabled_ui(commit_enabled, |ui| {
+                    ui.add_sized(
+                        egui::vec2(row_w, CONTROL_HEIGHT),
+                        crate::ui::chrome::primary_button_icon_widget(commit_icon, commit_label),
+                    )
+                })
+                .inner
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(if generate_and_commit_mode {
                     if stage_all_on_commit {
@@ -314,46 +321,51 @@ impl OxiApp {
             } else {
                 (ICON_MAGIC, "Write message")
             };
-            if crate::ui::chrome::ghost_button_icon_enabled(
-                ui,
-                gen_icon,
-                gen_label,
-                false,
-                !gen_active && has_changes,
-            )
-            .on_hover_text(
-                "Generate a commit message from the diff into the box without committing",
-            )
-            .on_disabled_hover_text(if !has_changes {
-                "No changes to summarize"
-            } else {
-                "Generating commit message…"
-            })
-            .clicked()
-            {
-                // Ask the worker for the diff; the response handler starts the LLM run.
-                self.conv.git_ui.commit_after_gen = false;
-                self.conv.git_ui.commit_gen_error = None;
-                self.conv.git_ui.commit_gen_pending = true;
-                self.request(GitOp::CollectCommitDiff);
-            }
-            if crate::ui::chrome::ghost_button_icon_enabled(
-                ui,
-                ICON_SEARCH,
-                "Review",
-                false,
-                !(staged_empty && unstaged_empty || chat_busy),
-            )
-            .on_hover_text("Ask agent to review uncommitted changes")
-            .on_disabled_hover_text(if staged_empty && unstaged_empty {
-                "No changes to review"
-            } else {
-                "Wait for the active chat to be ready"
-            })
-            .clicked()
-            {
-                self.review_working_tree(ui.ctx());
-            }
+            let half_w = ((row_w - 4.0) / 2.0).floor();
+            ui.horizontal(|ui| {
+                if crate::ui::chrome::ghost_button_icon_sized(
+                    ui,
+                    gen_icon,
+                    gen_label,
+                    false,
+                    !gen_active && has_changes,
+                    half_w,
+                )
+                .on_hover_text(
+                    "Generate a commit message from the diff into the box without committing",
+                )
+                .on_disabled_hover_text(if !has_changes {
+                    "No changes to summarize"
+                } else {
+                    "Generating commit message…"
+                })
+                .clicked()
+                {
+                    // Ask the worker for the diff; the response handler starts the LLM run.
+                    self.conv.git_ui.commit_after_gen = false;
+                    self.conv.git_ui.commit_gen_error = None;
+                    self.conv.git_ui.commit_gen_pending = true;
+                    self.request(GitOp::CollectCommitDiff);
+                }
+                if crate::ui::chrome::ghost_button_icon_sized(
+                    ui,
+                    ICON_SEARCH,
+                    "Review",
+                    false,
+                    !(staged_empty && unstaged_empty || chat_busy),
+                    half_w,
+                )
+                .on_hover_text("Ask agent to review uncommitted changes")
+                .on_disabled_hover_text(if staged_empty && unstaged_empty {
+                    "No changes to review"
+                } else {
+                    "Wait for the active chat to be ready"
+                })
+                .clicked()
+                {
+                    self.review_working_tree(ui.ctx());
+                }
+            });
         });
         if do_generate_and_commit {
             self.conv.git_ui.commit_after_gen = true;
@@ -392,7 +404,7 @@ impl OxiApp {
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
                 if !staged.is_empty() {
-                    self.render_section(ui, "Staged", &staged, true);
+                    self.render_section(ui, "Staged changes", &staged, true);
                     ui.add_space(6.0);
                 }
                 if !unstaged.is_empty() {
@@ -567,10 +579,7 @@ impl OxiApp {
                 }
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(
-                    egui::Label::new(strong_rich(title.to_uppercase(), FS_TINY, c_text_faint()))
-                        .truncate(),
-                );
+                ui.add(egui::Label::new(strong_rich(title, FS_TINY, c_text_muted())).truncate());
             });
         });
     }
@@ -888,7 +897,7 @@ mod layout_tests {
                                     assert!(response.rect.right() <= right + 0.5);
                                 }
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    ui.add(egui::Label::new("CHANGES").truncate());
+                                    ui.add(egui::Label::new("Changes").truncate());
                                 });
                             });
                         });

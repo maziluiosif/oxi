@@ -602,6 +602,7 @@ fn icon_text_button_core(
     label_color: Color32,
     hover_glyph: Color32,
     enabled: bool,
+    centered: bool,
 ) -> Response {
     let pad_x = 8.0;
     let gap = 5.0;
@@ -657,7 +658,14 @@ fn icon_text_button_core(
     } else {
         (look.glyph, label_color)
     };
-    let mut x = rect.left() + pad_x;
+    // A button stretched wider than its content keeps it centered when asked (equal-width
+    // button rows), else left-aligned (full-width list rows like "Back to chat").
+    let content_w = icon_w + label_galley.rect.width();
+    let mut x = if centered {
+        rect.center().x - content_w / 2.0
+    } else {
+        rect.left() + pad_x
+    };
     if !icon.is_empty() {
         let painted = ui.painter().text(
             egui::pos2(x, rect.center().y),
@@ -696,6 +704,19 @@ pub fn ghost_button_icon_enabled(
     danger: bool,
     enabled: bool,
 ) -> Response {
+    ghost_button_icon_sized(ui, icon, label, danger, enabled, 0.0)
+}
+
+/// [`ghost_button_icon_enabled`] at least `width` wide, content centered, for rows of
+/// equal-width buttons.
+pub fn ghost_button_icon_sized(
+    ui: &mut Ui,
+    icon: &str,
+    label: &str,
+    danger: bool,
+    enabled: bool,
+    width: f32,
+) -> Response {
     let danger_ink = crate::theme::c_danger();
     let (label_ink, glyph_ink, hover_glyph) = if danger {
         (danger_ink, danger_ink, danger_ink)
@@ -707,7 +728,7 @@ pub fn ghost_button_icon_enabled(
         icon,
         label,
         FS_SMALL,
-        egui::vec2(0.0, CONTROL_HEIGHT),
+        egui::vec2(width, CONTROL_HEIGHT),
         &IconButtonLook {
             fill: c_bg_elevated_2(),
             hover_fill: c_row_hover(),
@@ -719,6 +740,7 @@ pub fn ghost_button_icon_enabled(
         label_ink,
         hover_glyph,
         enabled,
+        true,
     )
 }
 
@@ -743,6 +765,7 @@ pub fn mini_button_icon_enabled(ui: &mut Ui, icon: &str, label: &str, enabled: b
         c_text_muted(),
         c_accent(),
         enabled,
+        false,
     )
 }
 
@@ -766,6 +789,7 @@ pub fn mini_button_icon_accent(ui: &mut Ui, icon: &str, label: &str) -> Response
         c_accent(),
         c_accent(),
         true,
+        false,
     )
 }
 
@@ -789,6 +813,7 @@ pub fn mini_button_icon_danger(ui: &mut Ui, icon: &str, label: &str, enabled: bo
         danger,
         danger,
         enabled,
+        false,
     )
 }
 
@@ -818,6 +843,7 @@ pub fn mini_button_accent(ui: &mut Ui, label: &str) -> Response {
         c_accent(),
         c_accent(),
         true,
+        false,
     )
 }
 
@@ -854,5 +880,6 @@ pub fn flat_button_icon(
         color,
         c_accent(),
         true,
+        false,
     )
 }

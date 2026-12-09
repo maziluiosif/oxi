@@ -916,7 +916,7 @@ impl OxiApp {
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(
-                        egui::Label::new(strong_rich("SEARCH", FS_TINY, c_text_muted())).truncate(),
+                        egui::Label::new(strong_rich("Search", FS_TINY, c_text_muted())).truncate(),
                     );
                 });
             });
