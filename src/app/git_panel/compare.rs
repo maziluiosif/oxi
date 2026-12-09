@@ -672,7 +672,7 @@ fn compare_section_header(
     painter.text(
         egui::pos2(rect.left() + 4.0 + CHEVRON_W + 2.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        title.to_uppercase(),
+        title,
         FontId::proportional(FS_TINY),
         if response.hovered() {
             c_text_muted()
