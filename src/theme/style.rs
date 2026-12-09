@@ -64,7 +64,8 @@ const SYMBOLS_NERD_FONT_MONO: &[u8] =
     include_bytes!("../../assets/fonts/SymbolsNerdFontMono-Regular.ttf");
 
 /// App-wide type scale — single source of truth for every text size in the UI.
-/// Headings step down 19 → 16.5 → 15; body is 14; secondary text 13 / 11.5; code 13.
+/// Headings step down 19 → 16.5 → 15; body is 14; secondary text 13 / 11.5; code 13;
+/// 10 for glyph-only marks. No `FS_X ± n` offsets: pick the nearest step instead.
 /// Keep all `.size(...)` / `FontId` text sizes routed through these so the app stays uniform.
 pub const FS_H1: f32 = 19.0;
 pub const FS_H2: f32 = 16.5;
@@ -72,6 +73,8 @@ pub const FS_H3: f32 = 15.0;
 pub const FS_BODY: f32 = 14.0;
 pub const FS_SMALL: f32 = 13.0;
 pub const FS_TINY: f32 = 11.5;
+/// Glyph-only size: small chevrons, carets and badge icons. Never for words.
+pub const FS_MICRO: f32 = 10.0;
 /// Monospace code (blocks). Inline code sits slightly more compact inside rounded pills.
 pub const FS_CODE: f32 = 13.0;
 
@@ -148,10 +151,14 @@ pub const ICON_TERMINAL: &str = "\u{f120}";
 pub const ICON_GIT: &str = "\u{ea68}";
 /// Rotate / refresh (`nf-fa-refresh`).
 pub const ICON_REFRESH: &str = "\u{f021}";
+/// Fetch from a remote (`nf-fa-cloud_download`).
+pub const ICON_CLOUD_DOWNLOAD: &str = "\u{f0ed}";
 /// Font Awesome `undo`.
 pub const ICON_UNDO: &str = "\u{f0e2}";
 /// Arrow pointing up — send message button (`nf-fa-arrow-up`).
 pub const ICON_SEND: &str = "\u{f062}";
+/// Arrow pointing up — previous match (`nf-fa-arrow-up`, same glyph as [`ICON_SEND`]).
+pub const ICON_ARROW_UP: &str = "\u{f062}";
 /// Arrow pointing down — scroll-to-bottom jump button (`nf-fa-arrow-down`).
 pub const ICON_ARROW_DOWN: &str = "\u{f063}";
 /// Filled stop square — stop streaming (`nf-fa-stop`).
@@ -920,7 +927,7 @@ pub fn setup_style(ctx: &egui::Context) {
         ),
         (
             egui::TextStyle::Button,
-            FontId::new(FS_BODY, FontFamily::Proportional),
+            FontId::new(FS_SMALL, FontFamily::Proportional),
         ),
         (
             egui::TextStyle::Small,

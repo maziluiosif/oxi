@@ -17,6 +17,11 @@ pub(crate) fn delete_session_file_from_disk(path: &Path) -> Result<(), String> {
         .is_some_and(|name| name.starts_with('-'));
 
     let mut trash = Command::new("trash");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        trash.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     if file_name_starts_with_dash {
         trash.arg("--");
     }

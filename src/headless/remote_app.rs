@@ -201,7 +201,13 @@ pub(super) fn host_name() -> String {
     if let Some(name) = std::env::var("COMPUTERNAME").ok().filter(|s| !s.is_empty()) {
         return name;
     }
-    std::process::Command::new("hostname")
+    let mut command = std::process::Command::new("hostname");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command
         .output()
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())

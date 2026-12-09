@@ -165,7 +165,7 @@ async fn post(inner: &Inner, msg: &Value, expect_id: Option<u64>) -> Result<Opti
             &body,
         );
         let hint = if status.as_u16() == 401 || status.as_u16() == 403 {
-            " Check the bearer token in Settings → Tools & safety → MCP servers."
+            " Check the bearer token in Settings → Tools & MCP → MCP servers."
         } else {
             ""
         };

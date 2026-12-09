@@ -125,7 +125,8 @@ impl OxiApp {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let button = if ready {
-                        ghost_button(ui, "Settings", false)
+                        ghost_button(ui, "Change", false)
+                            .on_hover_text("Change the model or connection new chats use")
                     } else {
                         primary_button(ui, "Add key")
                     };
@@ -187,10 +188,12 @@ impl OxiApp {
 
                 let available = overview.available.contains(&kind);
                 let enabled = self.conv.settings.is_provider_enabled(kind);
-                let dot = if available && (kind.is_pseudo() || enabled) {
-                    ProviderDot::Ready
-                } else {
+                let dot = if !available || !(kind.is_pseudo() || enabled) {
                     ProviderDot::Muted
+                } else if self.key_rejected(kind) {
+                    ProviderDot::Warning
+                } else {
+                    ProviderDot::Ready
                 };
                 let subline = self.non_cli_provider_subline(kind, available, overview);
                 let toggle_enabled = if kind.is_pseudo() {
@@ -277,7 +280,8 @@ impl OxiApp {
         } else if matches!(
             cli_probe.as_ref().map(|p| &p.auth),
             Some(CliAuthState::SignedOut)
-        ) {
+        ) || self.key_rejected(provider)
+        {
             ProviderDot::Warning
         } else {
             ProviderDot::Ready

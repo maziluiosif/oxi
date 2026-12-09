@@ -31,7 +31,7 @@ impl OxiApp {
                     self.open_file_at_line(path, line);
                 }
                 None => self.notify_composer(format!(
-                    "Not opened: {} is not a web link or a file in this workspace",
+                    "Not opened: {} is not a web link or a file in this project",
                     crate::logging::excerpt(&link)
                 )),
             }

@@ -18,7 +18,7 @@ use crate::theme::*;
 use super::super::OxiApp;
 use super::GitTab;
 
-const ROW_H: f32 = 22.0;
+const ROW_H: f32 = SIDEBAR_ROW_H;
 const INDENT: f32 = 12.0;
 const CHEVRON_W: f32 = 14.0;
 
@@ -556,7 +556,7 @@ impl OxiApp {
                     egui::pos2(right, y),
                     egui::Align2::RIGHT_CENTER,
                     "●",
-                    FontId::proportional(FS_TINY * 0.8),
+                    FontId::proportional(FS_MICRO),
                     c_warning_fg(),
                 );
                 right = r.left() - 4.0;
@@ -672,7 +672,7 @@ fn compare_section_header(
     painter.text(
         egui::pos2(rect.left() + 4.0 + CHEVRON_W + 2.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        title.to_uppercase(),
+        title,
         FontId::proportional(FS_TINY),
         if response.hovered() {
             c_text_muted()

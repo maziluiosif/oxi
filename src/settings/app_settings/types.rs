@@ -285,7 +285,8 @@ pub struct EditorSettings {
     pub auto_complete: bool,
 }
 
-pub const EDITOR_FONT_SIZE_DEFAULT: f32 = 12.5;
+/// The same size as code in chat and the terminal ([`crate::theme::FS_CODE`]).
+pub const EDITOR_FONT_SIZE_DEFAULT: f32 = crate::theme::FS_CODE;
 pub const EDITOR_FONT_SIZE_MIN: f32 = 8.0;
 pub const EDITOR_FONT_SIZE_MAX: f32 = 32.0;
 

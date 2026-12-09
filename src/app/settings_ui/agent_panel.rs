@@ -330,7 +330,7 @@ impl OxiApp {
                 &mut self.conv.settings.computer_use,
                 "Let agents use the desktop",
                 Some(
-                    "See and operate desktop apps through agent-desktop, without asking. Agents get the latest version when they start. In SSH workspaces this is the server's desktop.",
+                    "See and operate desktop apps through agent-desktop, without asking. Agents get the latest version when they start. In a project opened over SSH, this is the server's desktop.",
                 ),
             );
             let switched = self.conv.settings.computer_use != was_on;

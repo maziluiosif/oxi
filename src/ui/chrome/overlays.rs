@@ -26,12 +26,12 @@ pub fn settings_section_title(ui: &mut Ui, title: &str, subtitle: Option<&str>) 
 /// Card header: caption + optional one-line helper. Returns nothing; just paints.
 pub fn settings_card_header(ui: &mut Ui, title: &str, help: Option<&str>) {
     let flash = ui.painter().add(egui::Shape::Noop);
-    let mut rect = ui.label(strong_rich(title, FS_BODY, c_text_strong())).rect;
+    let mut rect = ui.label(strong_rich(title, FS_H3, c_text_strong())).rect;
     if let Some(help) = help {
         ui.add_space(2.0);
         rect = rect.union(
             ui.add(
-                Label::new(RichText::new(help).size(FS_TINY).color(c_text_muted()))
+                Label::new(super::help_text_job(help, FS_TINY, c_text_muted()))
                     .wrap()
                     .selectable(false),
             )
@@ -200,9 +200,30 @@ const NOTICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// Transient error notice with a close button that also auto-dismisses after
 /// [`NOTICE_TIMEOUT`]. The countdown restarts whenever the text changes or the notice reappears
-/// after not being drawn, and is held while the pointer is over it, so it can be read at leisure. Returns true when the caller should
-/// clear the underlying error.
+/// after not being drawn, and is held while the pointer is over it, so it can be read at
+/// leisure. Returns true when the caller should clear the underlying error.
 pub fn dismissible_notice(ui: &mut Ui, id_salt: &str, text: &str) -> bool {
+    dismissible_notice_with_action(ui, id_salt, text, None) == NoticeOutcome::Dismissed
+}
+
+/// What happened to a [`dismissible_notice_with_action`] this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeOutcome {
+    Shown,
+    Dismissed,
+    /// The action button was clicked; the caller does it and clears the notice.
+    Action,
+}
+
+/// [`dismissible_notice`] with an optional button under the text (for example "Open crash
+/// log"). A notice with something to do stays until it is closed or acted on: it would be
+/// worse to lose the way to the details after eight seconds.
+pub fn dismissible_notice_with_action(
+    ui: &mut Ui,
+    id_salt: &str,
+    text: &str,
+    action: Option<&str>,
+) -> NoticeOutcome {
     let id = ui.id().with(("dismissible_notice", id_salt));
     let text_hash = egui::util::hash(text);
     let now = ui.input(|i| i.time);
@@ -218,6 +239,7 @@ pub fn dismissible_notice(ui: &mut Ui, id_salt: &str, text: &str) -> bool {
     });
 
     let mut dismissed = false;
+    let mut acted = false;
     let response = Frame::new()
         .fill(c_error_bg())
         .stroke(Stroke::new(1.0, c_error_stroke()))
@@ -245,13 +267,20 @@ pub fn dismissible_notice(ui: &mut Ui, id_salt: &str, text: &str) -> bool {
                             Label::new(RichText::new(text).size(FS_TINY).color(c_error_fg()))
                                 .wrap(),
                         );
+                        if let Some(label) = action {
+                            ui.add_space(4.0);
+                            if super::mini_button(ui, label).clicked() {
+                                acted = true;
+                            }
+                            ui.add_space(2.0);
+                        }
                     });
                 });
             });
         })
         .response;
 
-    if response.contains_pointer() {
+    if response.contains_pointer() || action.is_some() {
         ui.data_mut(|d| d.insert_temp(id, (text_hash, now, pass)));
     } else {
         let remaining = NOTICE_TIMEOUT.as_secs_f64() - (now - shown_since);
@@ -262,10 +291,16 @@ pub fn dismissible_notice(ui: &mut Ui, id_salt: &str, text: &str) -> bool {
                 .request_repaint_after(std::time::Duration::from_secs_f64(remaining));
         }
     }
-    if dismissed {
+    if dismissed || acted {
         ui.data_mut(|d| d.remove::<(u64, f64, u64)>(id));
     }
-    dismissed
+    if acted {
+        NoticeOutcome::Action
+    } else if dismissed {
+        NoticeOutcome::Dismissed
+    } else {
+        NoticeOutcome::Shown
+    }
 }
 
 /// Settings-page sidebar nav row, drawn like a chat row in the chat sidebar: accent tint and
@@ -363,8 +398,9 @@ pub fn sidebar_caption(ui: &mut Ui, text: &str) {
         egui::pos2(rect.left() + 8.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         text,
-        FontId::proportional(FS_TINY),
-        c_text_faint(),
+        // Same weight and ink as every other section label (sidebar Projects, git Changes).
+        FontId::new(FS_TINY, strong_font()),
+        c_sidebar_section(),
     );
 }
 
@@ -480,4 +516,46 @@ pub fn render_toast(ctx: &egui::Context) {
         std::time::Duration::from_millis(120)
     };
     ctx.request_repaint_after(next);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One frame at `time` seconds showing a notice; returns what happened to it.
+    fn notice_at(ctx: &egui::Context, time: f64, action: Option<&str>) -> NoticeOutcome {
+        let input = egui::RawInput {
+            time: Some(time),
+            ..Default::default()
+        };
+        let mut outcome = NoticeOutcome::Shown;
+        let _ = ctx.run_ui(input, |ui| {
+            outcome = dismissible_notice_with_action(ui, "n", "Something broke.", action);
+        });
+        outcome
+    }
+
+    #[test]
+    fn a_plain_notice_goes_away_on_its_own() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        while time < 7.5 {
+            assert_eq!(notice_at(&ctx, time, None), NoticeOutcome::Shown);
+            time += 0.5;
+        }
+        assert_eq!(notice_at(&ctx, 9.0, None), NoticeOutcome::Dismissed);
+    }
+
+    #[test]
+    fn a_notice_with_a_button_waits_for_the_user() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        while time < 60.0 {
+            assert_eq!(
+                notice_at(&ctx, time, Some("Open crash log")),
+                NoticeOutcome::Shown
+            );
+            time += 0.5;
+        }
+    }
 }

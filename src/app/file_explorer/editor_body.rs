@@ -608,6 +608,17 @@ impl OxiApp {
                         }
                         let scratchpad_changed =
                             (output.response.changed() || command_edited) && document.is_scratchpad;
+                        // An empty Scratchpad says what it is instead of a bare line number.
+                        if document.is_scratchpad && document.content.is_empty() {
+                            ui.painter().text(
+                                output.galley_pos + egui::vec2(2.0, 0.0),
+                                egui::Align2::LEFT_TOP,
+                                "Write a note\u{2026} Saved automatically and shared across \
+                                 projects.",
+                                crate::theme::editor_font(),
+                                crate::theme::c_text_faint(),
+                            );
+                        }
                         if output.response.hovered()
                             && let Some(previous) = pre_click_selection
                         {

@@ -77,6 +77,21 @@ pub fn is_acp_tool(tool: &Value) -> bool {
     .any(|v| v.as_str().is_some_and(is_tool))
 }
 
+/// `agent-desktop` with no console window of its own on Windows. `oxi computer-use-mcp` runs
+/// without a console (oxi is a GUI program there), so a console child would otherwise open a
+/// visible cmd window for as long as the agent's session lasts.
+fn hidden(binary: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(binary);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// `oxi computer-use-mcp`: update, then turn into `agent-desktop mcp` on the same stdio.
 pub fn run_mcp() -> i32 {
     let binary = crate::runtime::runtime().and_then(|rt| rt.block_on(ensure_latest()));
@@ -87,7 +102,7 @@ pub fn run_mcp() -> i32 {
             return 1;
         }
     };
-    let mut command = Command::new(binary);
+    let mut command = hidden(binary);
     command.arg("mcp");
     #[cfg(unix)]
     {
@@ -121,7 +136,7 @@ fn status() -> Result<Value, String> {
     let Some(installed) = installed(&install_root()) else {
         return Ok(json!({ "version": null, "accessibility": null }));
     };
-    let output = Command::new(&installed.binary)
+    let output = hidden(&installed.binary)
         .arg("status")
         .stdin(Stdio::null())
         .output()
@@ -137,7 +152,7 @@ fn status() -> Result<Value, String> {
 /// Opens System Settings with agent-desktop's guide; macOS only, the others need no grant.
 fn open_permission_guide() -> Result<(), String> {
     let installed = installed(&install_root()).ok_or("agent-desktop is not installed yet")?;
-    let child = Command::new(&installed.binary)
+    let child = hidden(&installed.binary)
         .args(["permissions", "--guide"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())

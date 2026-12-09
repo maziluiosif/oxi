@@ -462,7 +462,7 @@ impl OxiApp {
                         ui.add(
                             egui::Label::new(
                                 RichText::new(chevron)
-                                    .font(FontId::new(FS_TINY - 1.5, icon_font()))
+                                    .font(FontId::new(FS_MICRO, icon_font()))
                                     .color(if header_hovered {
                                         c_text_muted()
                                     } else {

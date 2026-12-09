@@ -77,7 +77,7 @@ fn remote_error(repo: &Repository, remote: &str, operation: &str, error: git2::E
         let (_, token) = github_credentials();
         if token.is_empty() {
             return format!(
-                "GitHub rejected {operation}: no token is configured. Open Settings → GitHub and save a personal access token with repository Contents: Read and write permission."
+                "GitHub rejected {operation}: no token is configured. Open Settings → Git & GitHub and save a personal access token with repository Contents: Read and write permission."
             );
         }
         return format!(

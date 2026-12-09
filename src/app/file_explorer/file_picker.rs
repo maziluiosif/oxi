@@ -944,7 +944,7 @@ impl OxiApp {
         if configured.is_empty() && query.is_empty() {
             entries.push(PickerEntry {
                 primary: "No providers configured yet".into(),
-                secondary: "Settings › Providers".into(),
+                secondary: "Settings → Providers".into(),
                 ..Default::default()
             });
         }
@@ -1577,6 +1577,18 @@ fn file_picker_row(ui: &mut egui::Ui, entry: &PickerEntry, selected: bool) -> eg
         ui.painter()
             .circle_filled(egui::pos2(text_left + 3.5, rect.center().y), 3.5, color);
         text_left += 15.0;
+    }
+    // A file row leads with its type icon, like the explorer, so the list scans the same way.
+    if let Some(PickerTarget::File { path, .. }) = &entry.target {
+        let (icon, color) = super::support::file_icon(path);
+        let painted = ui.painter().text(
+            egui::pos2(text_left, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            icon,
+            egui::FontId::new(FS_SMALL, icon_font()),
+            color,
+        );
+        text_left = painted.right() + 8.0;
     }
     let font = egui::FontId::proportional(FS_SMALL);
     let mut job = LayoutJob::default();

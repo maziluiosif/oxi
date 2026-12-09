@@ -15,6 +15,8 @@ use super::{OxiApp, PendingApproval};
 /// Extra vertical margin (in points) around the scroll viewport inside which transcript units
 /// are still rendered for real. Units beyond it advance the cursor by their cached height only,
 /// so a fast scroll never reveals an unrendered gap at the edges.
+/// Temp-memory key: the pending approval/question card's screen rect this frame.
+const PENDING_CARD_RECT: &str = "pending_card_rect";
 const TRANSCRIPT_CULL_MARGIN: f32 = 600.0;
 /// Seconds the chat column width must stay unchanged before off-screen units measured at another
 /// width are laid out again. See `render_conversation`.
@@ -228,7 +230,7 @@ impl OxiApp {
         }
     }
 
-    /// Opens Settings → Models & providers on the provider the active chat uses.
+    /// Opens Settings → Providers on the provider the active chat uses.
     fn open_provider_settings_for_active(&mut self) {
         let key = self.active_session_key();
         let provider = self.ensure_session_config(key).provider;
@@ -362,30 +364,35 @@ impl OxiApp {
                     // A destructive call gets no highlighted default: Allow is a plain button
                     // next to Deny, so neither habit nor Enter picks it.
                     let allow = if danger.is_some() {
-                        crate::ui::chrome::ghost_button(ui, "Allow", false)
-                            .on_hover_text("Run this call anyway")
+                        crate::ui::chrome::ghost_button(ui, "Allow once", false)
+                            .on_hover_text("Run this call anyway; ask again next time")
                     } else {
-                        crate::ui::chrome::primary_button(ui, "Allow")
-                            .on_hover_text("Run this call (Enter)")
+                        crate::ui::chrome::primary_button(ui, "Allow once")
+                            .on_hover_text("Run this call; ask again next time (Enter)")
                     };
                     if allow.clicked() {
                         self.respond_to_approval(ApprovalDecision::Approve);
                     }
-                    if crate::ui::chrome::ghost_button(ui, "Allow for this turn", false)
-                        .on_hover_text("Run this and allow the rest of this turn without asking")
-                        .clicked()
+                    // A destructive call is a one-time decision: no turn-wide or standing
+                    // allow next to it.
+                    if danger.is_none()
+                        && crate::ui::chrome::ghost_button(ui, "Allow for this turn", false)
+                            .on_hover_text(
+                                "Run this and allow the rest of this turn without asking",
+                            )
+                            .clicked()
                     {
                         self.respond_to_approval(ApprovalDecision::ApproveRest);
                     }
-                    if let Some(prefix) = &pa.allow_prefix
+                    if let Some(prefix) = pa.allow_prefix.as_ref().filter(|_| danger.is_none())
                         && crate::ui::chrome::ghost_button(
                             ui,
-                            &format!("Always allow `{prefix}`"),
+                            &format!("Always allow \u{201c}{prefix}\u{201d}"),
                             false,
                         )
                         .on_hover_text(
                             "Run this and never ask again for simple commands starting with it \
-                             (edit the list in Settings → Agent → Approvals)",
+                             (edit the list in Settings → Permissions → Approvals)",
                         )
                         .clicked()
                     {
@@ -399,13 +406,17 @@ impl OxiApp {
                     // would be a blank cheque.
                     if pa.name != "bash"
                         && !pa.name.trim().is_empty()
-                        && crate::ui::chrome::ghost_button(ui, "Always allow here", false)
-                            .on_hover_text(format!(
-                                "Run this and never ask again for `{}` in this workspace \
-                                 (edit the list in Settings → Agent → Approvals)",
-                                pa.name
-                            ))
-                            .clicked()
+                        && crate::ui::chrome::ghost_button(
+                            ui,
+                            "Always allow in this project",
+                            false,
+                        )
+                        .on_hover_text(format!(
+                            "Run this and never ask again for \u{201c}{}\u{201d} in this project \
+                                 (edit the list in Settings → Permissions → Approvals)",
+                            pa.name
+                        ))
+                        .clicked()
                     {
                         let root = std::path::PathBuf::from(
                             self.active_workspace().root_path.trim().to_owned(),
@@ -550,12 +561,17 @@ impl OxiApp {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                             let mut picked = None;
-                            for kind in &found_agents {
+                            // One highlighted choice: the first agent found (the best one),
+                            // the others plain next to it.
+                            for (i, kind) in found_agents.iter().enumerate() {
+                                let label = format!("Use {}", kind.label());
+                                let button = if i == 0 {
+                                    crate::ui::chrome::primary_button_widget(&label)
+                                } else {
+                                    crate::ui::chrome::ghost_button_widget(&label, false)
+                                };
                                 if ui
-                                    .add(crate::ui::chrome::primary_button_widget(&format!(
-                                        "Use {}",
-                                        kind.label()
-                                    )))
+                                    .add(button)
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .clicked()
                                 {
@@ -567,8 +583,9 @@ impl OxiApp {
                                 self.save_settings_quietly();
                             }
                             let add_key = format!("Add {} key", provider.label());
+                            // Named after what it opens, the same with or without agents.
                             let setup = if found_agents.is_empty() {
-                                crate::ui::chrome::primary_button_widget("Set up model")
+                                crate::ui::chrome::primary_button_widget(&add_key)
                             } else {
                                 crate::ui::chrome::ghost_button_widget(&add_key, false)
                             };
@@ -598,12 +615,12 @@ impl OxiApp {
                 (
                     ICON_MAGIC,
                     "Improve",
-                    "Analyze this repo and suggest the highest-impact improvements",
+                    "Suggest the changes that would help this project most",
                 ),
                 (
                     ICON_SEARCH,
                     "Review",
-                    "Find TODOs and risky code paths in this workspace",
+                    "Find TODOs and risky code in this project",
                 ),
                 (
                     ICON_EXPLORER,
@@ -1139,6 +1156,9 @@ impl OxiApp {
 
                 // Pending approval prompt: shown at the tail of the transcript so it is visible
                 // just above the floating composer while the agent run is blocked on the user.
+                // Where the card landed this frame, for the "Question waiting" pill below.
+                ui.ctx()
+                    .data_mut(|d| d.remove::<egui::Rect>(egui::Id::new(PENDING_CARD_RECT)));
                 if let Some(pa) = self.active_pending_approval() {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -1146,9 +1166,12 @@ impl OxiApp {
                         if pad > 0.0 {
                             ui.add_space(pad);
                         }
-                        ui.vertical(|ui| {
+                        let card = ui.vertical(|ui| {
                             ui.set_width(col_w);
                             self.render_approval_card(ui, pa);
+                        });
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(egui::Id::new(PENDING_CARD_RECT), card.response.rect)
                         });
                         if pad > 0.0 {
                             ui.add_space(pad);
@@ -1256,6 +1279,16 @@ impl OxiApp {
             // Sit the button docked just above the composer's top edge. Mirror the real composer
             // height (see `render_composer` in sidebar.rs).
             let composer_h = self.conv.composer.measured_full_h.max(80.0);
+            // The pill only says why when the card is out of sight: over a card that is already
+            // on screen it just covers the question it points at.
+            let visible_bottom = scroll_output.inner_rect.bottom() - composer_h;
+            let card_in_view = ui
+                .ctx()
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::new(PENDING_CARD_RECT)))
+                .is_some_and(|r| {
+                    r.top() < visible_bottom - 24.0 && r.bottom() > scroll_output.inner_rect.top()
+                });
+            let waiting_label = waiting_label.filter(|_| !card_in_view);
             let bottom_y = scroll_output.inner_rect.bottom() - composer_h - 6.0;
             let center_x = scroll_output.inner_rect.center().x;
             let col_w = column_center_w.min(crate::theme::chat_column_max_width(ui.ctx()));
@@ -1781,7 +1814,7 @@ struct BannerButton {
 }
 
 /// The banner's buttons, best first for `category`: the first is drawn highlighted, the next
-/// one plain, and the rest go behind "…" (with Copy), so a 401 leads with the settings and a
+/// one plain, and the rest go behind "More" (with Copy), so a 401 leads with the settings and a
 /// context overflow with Compact instead of five equal buttons.
 fn banner_buttons(category: ErrorCategory, actions: ErrorActions) -> Vec<BannerButton> {
     let compact = actions.compact.then(|| BannerButton {
@@ -1917,8 +1950,20 @@ fn dismissible_error(
                             {
                                 action = Some(second.action);
                             }
-                            let more = crate::ui::chrome::mini_button(ui, "\u{2026}")
-                                .on_hover_text("More actions");
+                            // With nothing else to offer, Copy is a plain button instead of a
+                            // menu holding one item.
+                            if buttons.len() <= 2 {
+                                if crate::ui::chrome::mini_button(ui, "Copy error")
+                                    .on_hover_text("Copy the error text to share or search it")
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(format!("{title}: {detail}"));
+                                    crate::ui::chrome::show_toast(ui.ctx(), "Copied error");
+                                }
+                                return;
+                            }
+                            let more = crate::ui::chrome::mini_button(ui, "More")
+                                .on_hover_text("More ways to recover, and Copy error");
                             egui::Popup::menu(&more).show(|ui| {
                                 ui.set_min_width(200.0);
                                 for button in rest {

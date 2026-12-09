@@ -84,7 +84,7 @@ fn row_text_tagged(
     }
     if let Some(help) = help.filter(|help| !help.is_empty()) {
         text_ui.add(
-            egui::Label::new(RichText::new(help).size(FS_TINY).color(c_text_muted()))
+            egui::Label::new(help_text_job(help, FS_TINY, c_text_muted()))
                 .wrap()
                 .selectable(false),
         );
@@ -92,13 +92,32 @@ fn row_text_tagged(
     text_ui.min_rect()
 }
 
+/// Description text where `code` spans are drawn in the code font instead of showing their
+/// backticks. Text with an unpaired backtick is drawn as written.
+pub fn help_text_job(text: &str, size: f32, color: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let plain = egui::TextFormat::simple(FontId::proportional(size), color);
+    let parts: Vec<&str> = text.split('`').collect();
+    if parts.len().is_multiple_of(2) {
+        job.append(text, 0.0, plain);
+        return job;
+    }
+    let code = egui::TextFormat::simple(FontId::monospace(size - 0.5), c_text());
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        let format = if i % 2 == 1 { &code } else { &plain };
+        job.append(part, 0.0, format.clone());
+    }
+    job
+}
+
 /// Subtle rounded monospace tag (e.g. `spawn_workers`) rendered beside a human-readable title.
 pub fn paint_code_tag(ui: &mut Ui, text: &str) {
-    let galley = ui.painter().layout_no_wrap(
-        text.to_owned(),
-        FontId::monospace(FS_TINY - 0.5),
-        c_text_muted(),
-    );
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), FontId::monospace(FS_TINY), c_text_muted());
     let size = egui::vec2(galley.size().x + 10.0, 17.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect(
@@ -263,7 +282,8 @@ pub fn segmented_control(
     for &opt in options {
         let g = ui.painter().layout_no_wrap(
             opt.to_owned(),
-            FontId::new(FS_TINY, strong_font()),
+            // The same text size as the buttons and tabs around it.
+            FontId::new(FS_SMALL, strong_font()),
             Color32::PLACEHOLDER,
         );
         widths.push((g.size().x + 18.0).max(MIN_SEG_W));
@@ -340,9 +360,9 @@ pub fn segmented_control(
             c_text_muted()
         };
         let font = if is_selected {
-            FontId::new(FS_TINY, strong_font())
+            FontId::new(FS_SMALL, strong_font())
         } else {
-            FontId::proportional(FS_TINY)
+            FontId::proportional(FS_SMALL)
         };
         let galley = ui.painter().layout_no_wrap(opt.to_owned(), font, text_col);
         ui.painter()
@@ -502,7 +522,7 @@ pub fn settings_disclosure_badge(
         } else {
             ICON_CHEVRON_RIGHT
         },
-        egui::FontId::new(FS_TINY - 2.0, icon_font()),
+        egui::FontId::new(FS_MICRO, icon_font()),
         color,
     );
     let flash = ui.painter().add(egui::Shape::Noop);
@@ -552,5 +572,47 @@ pub fn settings_disclosure_badge(
     ui.add_space(if open { 2.0 } else { 4.0 });
     if open {
         add_contents(ui);
+    }
+}
+
+#[cfg(test)]
+mod help_text_tests {
+    use super::*;
+
+    fn pieces(text: &str) -> Vec<(String, bool)> {
+        let job = help_text_job(text, 12.0, Color32::WHITE);
+        job.sections
+            .iter()
+            .map(|s| {
+                (
+                    job.text[s.byte_range.start.0..s.byte_range.end.0].to_owned(),
+                    s.format.font_id.family == egui::FontFamily::Monospace,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn backticks_become_the_code_font() {
+        assert_eq!(
+            pieces("Install `claude` first to sign in."),
+            vec![
+                ("Install ".to_owned(), false),
+                ("claude".to_owned(), true),
+                (" first to sign in.".to_owned(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unpaired_backtick_stays_as_written() {
+        assert_eq!(
+            pieces("Use the ` key"),
+            vec![("Use the ` key".to_owned(), false)]
+        );
+        assert_eq!(
+            pieces("No code here"),
+            vec![("No code here".to_owned(), false)]
+        );
     }
 }

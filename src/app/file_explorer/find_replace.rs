@@ -264,7 +264,8 @@ impl OxiApp {
         } else if let Some(error) = &results.error {
             Some((error.clone(), true))
         } else if count == 0 {
-            Some(("No results".to_owned(), true))
+            // Not an error: red stays for a query that cannot be searched at all.
+            Some(("No results".to_owned(), false))
         } else if editor.find_has_navigated {
             Some((
                 format!("{} of {count}", editor.find_active_match + 1),
@@ -415,19 +416,35 @@ impl OxiApp {
         if std::mem::take(&mut editor.focus_find_next_frame) {
             find_response.request_focus();
         }
+        // Next / previous as arrows (Enter / Shift+Enter), dimmed while nothing matches.
         let mut action_x = field_rect.right() + GAP;
-        let mut next_action = |ui: &mut Ui, label: &str, enabled: bool| {
+        let mut step_button = |ui: &mut Ui, id: &str, icon: &'static str, tip: &str| {
             let rect = Rect::from_min_size(
-                egui::pos2(action_x, find_row.top()),
-                egui::vec2(ACTION_WIDTH, ROW_HEIGHT),
+                egui::pos2(action_x, find_row.center().y - TOGGLE_SIZE / 2.0),
+                egui::vec2(TOGGLE_SIZE, TOGGLE_SIZE),
             );
-            action_x += ACTION_WIDTH + GAP;
-            ui.put(rect, action_button(label, rect)).clicked() && enabled
+            action_x += TOGGLE_SIZE + 2.0;
+            ui.add_enabled_ui(count > 0, |ui| {
+                toggle_button(ui, rect, id, false, ToggleLabel::Icon(icon))
+            })
+            .inner
+            .on_hover_text(tip)
+            .on_disabled_hover_text("No matches")
+            .clicked()
+                && count > 0
         };
-        let mut next = next_action(ui, "Find", count > 0);
-        let mut previous = next_action(ui, "Find Prev", count > 0);
+        let mut previous = step_button(
+            ui,
+            "find_prev",
+            ICON_ARROW_UP,
+            "Previous match  (Shift+Enter)",
+        );
+        let mut next = step_button(ui, "find_next", ICON_ARROW_DOWN, "Next match  (Enter)");
         let close_rect = Rect::from_min_size(
-            egui::pos2(action_x, find_row.center().y - TOGGLE_SIZE / 2.0),
+            egui::pos2(
+                inner.right() - TOGGLE_SIZE,
+                find_row.center().y - TOGGLE_SIZE / 2.0,
+            ),
             egui::vec2(TOGGLE_SIZE, TOGGLE_SIZE),
         );
         let close = toggle_button(
@@ -473,7 +490,7 @@ impl OxiApp {
             let mut action_x = field_rect.right() + GAP;
             for (label, action) in [
                 ("Replace", &mut replace_one),
-                ("Replace All", &mut replace_all),
+                ("Replace all", &mut replace_all),
             ] {
                 let rect = Rect::from_min_size(
                     egui::pos2(action_x, replace_row.top()),
@@ -487,10 +504,15 @@ impl OxiApp {
                 } else {
                     "Replace every match  (Ctrl+Alt+Enter)"
                 };
+                let enabled = count > 0;
                 *action = ui
-                    .put(rect, action_button(label, rect))
+                    .put(rect, |ui: &mut Ui| {
+                        ui.add_enabled(enabled, action_button(label, rect))
+                    })
                     .on_hover_text(tip)
-                    .clicked();
+                    .on_disabled_hover_text("No matches")
+                    .clicked()
+                    && enabled;
             }
             if enter_in(&replace_response) {
                 if ui.input(|input| input.modifiers.matches_exact(replace_all_modifiers)) {
@@ -552,7 +574,9 @@ pub(super) fn toggle_button(
     } else if response.hovered() {
         painter.rect_filled(rect, 4.0, c_row_hover());
     }
-    let color = if on || response.hovered() {
+    let color = if !ui.is_enabled() {
+        c_text_faint()
+    } else if on || response.hovered() {
         c_text()
     } else {
         c_text_muted()

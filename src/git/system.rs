@@ -1,6 +1,6 @@
 //! Optional network transport through the user's installed `git` executable.
 //!
-//! When Settings → GitHub → "Use system Git" is on, fetch and push spawn `git` so the machine's
+//! When Settings → Git & GitHub → "Use system Git" is on, fetch and push spawn `git` so the machine's
 //! own credential helpers, SSH configuration and corporate setup apply instead of libgit2 plus the
 //! stored token. Integrating fetched commits still runs through libgit2 (see
 //! `network::integrate_upstream`), so pull keeps the same dirty-tree and conflict rollback rules.
@@ -87,7 +87,7 @@ pub(super) fn run(
 ) -> Result<Output, String> {
     let output = command(git, workdir, args).output().map_err(|e| {
         format!(
-            "Could not run system Git ({}): {e}. Install Git or set its path in Settings → GitHub.",
+            "Could not run system Git ({}): {e}. Install Git or set its path in Settings → Git & GitHub.",
             git.display()
         )
     })?;

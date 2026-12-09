@@ -106,7 +106,10 @@ impl OxiApp {
                 let refresh = crate::ui::chrome::icon_button_plain(ui, ICON_REFRESH, 22.0, false);
                 if busy {
                     refresh.on_hover_text("Git operation in progress…");
-                } else if refresh.on_hover_text("Refresh").clicked() {
+                } else if refresh
+                    .on_hover_text("Refresh: reread this repository")
+                    .clicked()
+                {
                     self.ensure_git_channels();
                     self.request(GitOp::Refresh);
                 }
@@ -125,9 +128,15 @@ impl OxiApp {
                 // cleanly without pushing sync controls off-panel.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
+                    // Its own glyph: the header's Refresh only rereads the local repo, this
+                    // one asks the remote, and two identical arrows read as the same button.
                     let fetch_resp =
-                        crate::ui::chrome::icon_button_plain(ui, ICON_REFRESH, 20.0, false);
-                    if !busy && fetch_resp.on_hover_text("Fetch from remote").clicked() {
+                        crate::ui::chrome::icon_button_plain(ui, ICON_CLOUD_DOWNLOAD, 20.0, false);
+                    if !busy
+                        && fetch_resp
+                            .on_hover_text("Fetch: check the remote for new commits")
+                            .clicked()
+                    {
                         self.request(GitOp::Fetch);
                     }
                     let push_label = if ahead > 0 {
@@ -258,24 +267,31 @@ impl OxiApp {
         let chat_busy = self.active_waiting_response()
             || self.compaction_active_for(key)
             || self.setup_holding_agent(key.workspace_idx).is_some();
-        ui.horizontal_wrapped(|ui| {
+        // The commit button spans the panel; the two helpers share the row under it, so the
+        // buttons never wrap into a ragged second line at the panel's default width.
+        ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            let row_w = ui.available_width();
             let (commit_icon, commit_label, commit_enabled) = if generate_and_commit_mode {
                 if gen_active && self.conv.git_ui.commit_after_gen {
                     ("", "Generating & committing…", false)
                 } else {
-                    (ICON_MAGIC, "Generate & Commit", !gen_active)
+                    (ICON_MAGIC, "Generate & commit", !gen_active)
                 }
             } else if stage_all_on_commit {
-                (ICON_CHECK, "Stage all & Commit", can_commit)
+                (ICON_CHECK, "Stage all & commit", can_commit)
             } else {
                 (ICON_CHECK, "Commit", can_commit)
             };
+            // `add_sized` lays the button out centered, so its label sits mid-button.
             let commit_resp = ui
-                .add_enabled(
-                    commit_enabled,
-                    crate::ui::chrome::primary_button_icon_widget(commit_icon, commit_label),
-                )
+                .add_enabled_ui(commit_enabled, |ui| {
+                    ui.add_sized(
+                        egui::vec2(row_w, CONTROL_HEIGHT),
+                        crate::ui::chrome::primary_button_icon_widget(commit_icon, commit_label),
+                    )
+                })
+                .inner
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(if generate_and_commit_mode {
                     if stage_all_on_commit {
@@ -300,51 +316,76 @@ impl OxiApp {
                     do_commit = true;
                 }
             }
+            // Say what the click will take in before it happens: with nothing staged, both
+            // the typed and the generated commit stage every change, untracked files too.
+            if has_changes {
+                let plural = |n: usize| if n == 1 { "" } else { "s" };
+                let scope = if stage_all_on_commit {
+                    let n = self.conv.git.unstaged.len();
+                    if n == 1 {
+                        "Stages and commits the 1 changed file".to_owned()
+                    } else {
+                        format!("Stages and commits all {n} changed files")
+                    }
+                } else {
+                    let n = self.conv.git.staged.len();
+                    format!("Commits {n} staged file{}", plural(n))
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(scope).size(FS_TINY).color(c_text_faint()))
+                        .truncate(),
+                );
+            }
             let (gen_icon, gen_label) = if gen_active {
-                ("", "Generating…")
+                ("", "Writing…")
             } else {
-                (ICON_MAGIC, "Generate")
+                (ICON_MAGIC, "Write message")
             };
-            if crate::ui::chrome::ghost_button_icon_enabled(
-                ui,
-                gen_icon,
-                gen_label,
-                false,
-                !gen_active && has_changes,
-            )
-            .on_hover_text(
-                "Generate a commit message from the diff into the box without committing",
-            )
-            .on_disabled_hover_text(if !has_changes {
-                "No changes to summarize"
-            } else {
-                "Generating commit message…"
-            })
-            .clicked()
-            {
-                // Ask the worker for the diff; the response handler starts the LLM run.
-                self.conv.git_ui.commit_after_gen = false;
-                self.conv.git_ui.commit_gen_error = None;
-                self.conv.git_ui.commit_gen_pending = true;
-                self.request(GitOp::CollectCommitDiff);
-            }
-            if crate::ui::chrome::ghost_button_icon_enabled(
-                ui,
-                ICON_SEARCH,
-                "Review",
-                false,
-                !(staged_empty && unstaged_empty || chat_busy),
-            )
-            .on_hover_text("Ask agent to review uncommitted changes")
-            .on_disabled_hover_text(if staged_empty && unstaged_empty {
-                "No changes to review"
-            } else {
-                "Wait for the active chat to be ready"
-            })
-            .clicked()
-            {
-                self.review_working_tree(ui.ctx());
-            }
+            let half_w = ((row_w - 4.0) / 2.0).floor();
+            ui.horizontal(|ui| {
+                if crate::ui::chrome::ghost_button_icon_sized(
+                    ui,
+                    gen_icon,
+                    gen_label,
+                    false,
+                    !gen_active && has_changes,
+                    half_w,
+                )
+                .on_hover_text(
+                    "Generate a commit message from the diff into the box without committing",
+                )
+                .on_disabled_hover_text(if !has_changes {
+                    "No changes to summarize"
+                } else {
+                    "Generating commit message…"
+                })
+                .clicked()
+                {
+                    // Ask the worker for the diff; the response handler starts the LLM run.
+                    self.conv.git_ui.commit_after_gen = false;
+                    self.conv.git_ui.commit_gen_error = None;
+                    self.conv.git_ui.commit_gen_pending = true;
+                    self.request(GitOp::CollectCommitDiff);
+                }
+                if crate::ui::chrome::ghost_button_icon_sized(
+                    ui,
+                    ICON_SEARCH,
+                    "Review",
+                    false,
+                    !(staged_empty && unstaged_empty || chat_busy),
+                    half_w,
+                )
+                .on_hover_text("Ask agent to review uncommitted changes")
+                .on_disabled_hover_text(if staged_empty && unstaged_empty {
+                    "No changes to review"
+                } else {
+                    "Wait for the active chat to be ready"
+                })
+                .clicked()
+                {
+                    self.review_working_tree(ui.ctx());
+                }
+            });
         });
         if do_generate_and_commit {
             self.conv.git_ui.commit_after_gen = true;
@@ -383,7 +424,7 @@ impl OxiApp {
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
                 if !staged.is_empty() {
-                    self.render_section(ui, "Staged", &staged, true);
+                    self.render_section(ui, "Staged changes", &staged, true);
                     ui.add_space(6.0);
                 }
                 if !unstaged.is_empty() {
@@ -558,10 +599,7 @@ impl OxiApp {
                 }
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(
-                    egui::Label::new(strong_rich(title.to_uppercase(), FS_TINY, c_text_faint()))
-                        .truncate(),
-                );
+                ui.add(egui::Label::new(strong_rich(title, FS_TINY, c_text_muted())).truncate());
             });
         });
     }
@@ -649,7 +687,8 @@ impl OxiApp {
                         status_rect.center(),
                         egui::Align2::CENTER_CENTER,
                         entry.status,
-                        FontId::monospace(FS_SMALL),
+                        // Same size as the Explorer's status letter for the same file.
+                        FontId::monospace(FS_TINY),
                         crate::app::file_explorer::git_status_color(entry.status),
                     );
                     ui.add_space(6.0);
@@ -879,7 +918,7 @@ mod layout_tests {
                                     assert!(response.rect.right() <= right + 0.5);
                                 }
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    ui.add(egui::Label::new("CHANGES").truncate());
+                                    ui.add(egui::Label::new("Changes").truncate());
                                 });
                             });
                         });

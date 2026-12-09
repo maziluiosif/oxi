@@ -916,7 +916,8 @@ impl OxiApp {
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(
-                        egui::Label::new(strong_rich("SEARCH", FS_TINY, c_text_muted())).truncate(),
+                        egui::Label::new(strong_rich("Search", FS_SMALL, c_text_strong()))
+                            .truncate(),
                     );
                 });
             });
@@ -1247,7 +1248,7 @@ impl OxiApp {
                     button,
                     egui::Button::new(icon_glyph(ICON_REFRESH, FS_SMALL)).min_size(button.size()),
                 )
-                .on_hover_text("Replace All")
+                .on_hover_text("Replace all")
                 .clicked();
             if clicked && can_replace {
                 let (total, files) = search.total_hits();

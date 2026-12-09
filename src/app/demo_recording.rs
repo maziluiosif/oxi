@@ -313,9 +313,9 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.still("settings-unsaved");
         // A long save error truncates before the buttons instead of running under them.
         rec.app().conv.settings_page.save_error = Some(
-            "Settings saved. The keys work until oxi quits, but the OS keychain didn't take \
-             them (access to this item is restricted by the system policy for this \
-             application). Try again to keep them."
+            "API keys couldn't be saved to the keychain. They work until oxi quits. Try \
+             again to keep them. Reason: access to this item is restricted by the system \
+             policy for this application"
                 .into(),
         );
         rec.harness.run_steps(3);
@@ -539,11 +539,14 @@ fn run_gallery(rec: &mut Recorder<'_>) {
     rec.still("chat");
     if gallery {
         // The notice after a crash last time.
-        rec.app().conv.sidebar.notice = Some(
-            "oxi hit an internal error last time. \
-         Details: Settings \u{2192} About \u{2192} Open crash log."
-                .to_owned(),
-        );
+        let crash = "oxi hit an internal error last time. The crash log has the details.";
+        rec.app().conv.sidebar.notice = Some(crash.to_owned());
+        rec.app().conv.sidebar.notice_file = Some(super::state::NoticeFile {
+            for_text: crash.to_owned(),
+            label: "Open crash log",
+            path: crate::logging::crash_log_path(),
+            reveal: false,
+        });
         rec.harness.run_steps(3);
         rec.still("sidebar-notice");
         rec.app().conv.sidebar.notice = None;
@@ -1607,7 +1610,7 @@ fn tour(rec: &mut Recorder<'_>) {
     rec.chapter(
         0,
         "Run open models on your own machine",
-        "Pick a GGUF from HuggingFace. oxi installs llama.cpp, downloads the model and runs it.",
+        "Pick a model from Hugging Face. oxi installs llama.cpp, downloads the model and runs it.",
     );
     rec.hold(4.2);
     rec.still("local-models");
@@ -1740,8 +1743,8 @@ fn tour(rec: &mut Recorder<'_>) {
     rec.hold(0.8);
     if let Some(button) = rec
         .label_center("Commit")
-        .or_else(|| rec.label_center("Stage all & Commit"))
-        .or_else(|| rec.label_center("Generate & Commit"))
+        .or_else(|| rec.label_center("Stage all & commit"))
+        .or_else(|| rec.label_center("Generate & commit"))
     {
         rec.move_pointer(button + egui::vec2(30.0, -44.0), 0.7);
         rec.click();
@@ -1753,8 +1756,8 @@ fn tour(rec: &mut Recorder<'_>) {
     rec.hold(0.6);
     if let Some(button) = rec
         .label_center("Commit")
-        .or_else(|| rec.label_center("Stage all & Commit"))
-        .or_else(|| rec.label_center("Generate & Commit"))
+        .or_else(|| rec.label_center("Stage all & commit"))
+        .or_else(|| rec.label_center("Generate & commit"))
     {
         rec.move_pointer(button, 0.6);
         rec.click();
@@ -4068,7 +4071,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     rec.harness.set_pixels_per_point(1.0);
     let root = rec.project.to_string_lossy().into_owned();
     let worktree_action = format!(
-        "New worktree for {}",
+        "New work tree for {}",
         crate::theme::workspace_short_label(&root)
     );
     // Its hover actions show while the pointer is over the project row.
@@ -4243,7 +4246,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     // Work trees list whether or not they have chats yet.
     assert!(
         rec.harness
-            .query_all_by_label("Worktree oxi/fix-sidebar")
+            .query_all_by_label("Work tree oxi/fix-sidebar")
             .count()
             > 0
     );
@@ -4342,7 +4345,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     rec.harness.get_by_label(&checkout_label).click_secondary();
     rec.harness.run_steps(3);
     assert!(rec.harness.query_by_label("New chat here").is_some());
-    assert!(rec.harness.query_by_label("Remove workspace").is_none());
+    assert!(rec.harness.query_by_label("Remove from sidebar").is_none());
     assert!(
         rec.harness
             .query_by_label("New chat in a work tree")
@@ -4354,7 +4357,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     rec.app().select_workspace(before);
     rec.harness.run_steps(3);
     let tree_label = format!(
-        "Worktree {}",
+        "Work tree {}",
         rec.app()
             .active_workspace()
             .worktree
@@ -4370,7 +4373,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
             .query_by_label("New chat in a work tree")
             .is_none()
     );
-    assert!(rec.harness.query_by_label("Remove workspace").is_none());
+    assert!(rec.harness.query_by_label("Remove from sidebar").is_some());
     rec.still("sidebar-worktree-context-menu");
     rec.harness.key_press(egui::Key::Escape);
     rec.harness.run_steps(3);

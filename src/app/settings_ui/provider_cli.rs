@@ -10,8 +10,8 @@ use eframe::egui::{
 };
 
 use crate::agent::acp::cli_manage::{
-    self, CODING_AGENTS, CliAuthState, CliProbeInfo, expected_binary, install_hint,
-    supports_cli_login,
+    self, CODING_AGENTS, CliAuthState, CliProbeInfo, expected_binary, install_command,
+    install_hint, supports_cli_login,
 };
 use crate::app::task_runner::spawn_async_task;
 use crate::settings::LlmProviderKind;
@@ -71,7 +71,7 @@ pub(crate) enum CliAgentMsg {
 }
 
 impl OxiApp {
-    /// Trigger an initial background CLI probe the first time Settings → Models opens.
+    /// Trigger an initial background CLI probe the first time Settings → Providers opens.
     pub(super) fn ensure_cli_agents_probed(&mut self, ctx: &egui::Context) {
         if self.conv.settings_page.cli_agents.checked_at.is_none()
             && !self.conv.settings_page.cli_agents.probing
@@ -405,8 +405,9 @@ impl OxiApp {
             let header_full = ui.available_rect_before_wrap();
             let top = ui.cursor().top();
             let probing = self.conv.settings_page.cli_agents.probing;
+            // While checking, the button itself says so.
             let checked_label = if probing {
-                "Checking\u{2026}".to_owned()
+                String::new()
             } else if let Some(at) = self.conv.settings_page.cli_agents.checked_at {
                 format_checked_ago(at.elapsed())
             } else {
@@ -427,7 +428,7 @@ impl OxiApp {
                 .horizontal(|ui| {
                     ui.add_enabled(!probing, refresh_button_widget(probing))
                         .on_hover_text(
-                            "Re-scan PATH for installed coding-agent CLIs, versions, and sign-in state",
+                            "Look again for installed coding agents, their versions and sign-in",
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                 })
@@ -599,12 +600,26 @@ impl OxiApp {
                 .as_ref()
                 .is_some_and(|(k, _, _)| *k == CliBusyKind::Updating);
 
+            let install_command = (!installed && !probing)
+                .then(|| install_command(kind))
+                .flatten();
             setting_row(ui, &version_label, Some(&path_help), |ui| {
                 if icon_button(ui, ICON_REFRESH, 26.0, false)
-                    .on_hover_text("Re-check CLI version and sign-in status")
+                    .on_hover_text("Check again for the CLI, its version and sign-in")
                     .clicked()
                 {
                     trigger_refresh = true;
+                }
+                if let Some(command) = install_command {
+                    ui.add_space(6.0);
+                    if ghost_button(ui, "Copy install command", false)
+                        .on_hover_text(format!(
+                            "Copy `{command}`, run it in a terminal, then check again"
+                        ))
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(command.to_owned());
+                    }
                 }
                 ui.add_space(6.0);
                 if is_updating {
@@ -671,6 +686,8 @@ impl OxiApp {
                         spinner(ui, 13.0, c_accent());
                     } else if is_signing_out {
                         spinner(ui, 13.0, c_text_muted());
+                    } else if !installed {
+                        // Nothing to sign in to yet; the help line says to install it first.
                     } else if signed_in {
                         if ui
                             .add_enabled(
@@ -947,7 +964,7 @@ pub(super) fn render_provider_list_row(
         egui::pos2(chevron_x, row_rect.center().y),
         egui::Align2::CENTER_CENTER,
         ICON_CHEVRON_RIGHT,
-        FontId::new(FS_TINY - 1.5, icon_font()),
+        FontId::new(FS_MICRO, icon_font()),
         if hovered {
             c_text_muted()
         } else {
@@ -998,7 +1015,7 @@ pub(super) fn render_provider_list_row(
     if spec.active {
         let pill_galley = ui.painter().layout_no_wrap(
             "Active".to_owned(),
-            FontId::proportional(FS_TINY - 1.0),
+            FontId::proportional(FS_TINY),
             c_accent(),
         );
         let pill_w = pill_galley.size().x + 12.0;
@@ -1027,7 +1044,7 @@ pub(super) fn render_provider_list_row(
     } else if spec.toggle_enabled == Some(false) {
         let pill_galley = ui.painter().layout_no_wrap(
             "Hidden".to_owned(),
-            FontId::proportional(FS_TINY - 1.0),
+            FontId::proportional(FS_TINY),
             c_text_faint(),
         );
         let pill_w = pill_galley.size().x + 12.0;
@@ -1092,6 +1109,12 @@ pub(super) fn render_provider_list_row(
     }
 }
 
+/// The list line of an agent that was not found: says so plainly and names the command oxi
+/// looked for, so a custom install can be pointed at.
+fn not_installed_subline(binary: &str) -> String {
+    format!("Not installed  \u{00b7}  no {binary} command found")
+}
+
 fn format_agent_subline(
     kind: LlmProviderKind,
     probe: Option<&CliProbeInfo>,
@@ -1099,13 +1122,13 @@ fn format_agent_subline(
     initial_checking: bool,
 ) -> String {
     if initial_checking {
-        return format!("Checking PATH for {}…", expected_binary(kind));
+        return "Looking for it on this computer…".to_owned();
     }
     let Some(probe) = probe else {
-        return format!("Not detected on PATH as {}", expected_binary(kind));
+        return not_installed_subline(expected_binary(kind));
     };
     let Some(path) = probe.display_path() else {
-        return format!("Not detected on PATH as {}", probe.expected_binary);
+        return not_installed_subline(probe.expected_binary);
     };
     let mut parts = vec![path];
     match &probe.auth {
@@ -1240,7 +1263,7 @@ mod tests {
         let missing = empty_probe(LlmProviderKind::CursorAcp);
         assert_eq!(
             format_agent_subline(LlmProviderKind::CursorAcp, Some(&missing), None, false),
-            "Not detected on PATH as agent"
+            "Not installed  \u{00b7}  no agent command found"
         );
         let installed = CliProbeInfo {
             kind: LlmProviderKind::CodexAcp,

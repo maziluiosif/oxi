@@ -58,7 +58,7 @@ impl AppSettings {
             .collect()
     }
 
-    /// Whether a provider is enabled in Settings → Models (toggling off hides it from pickers
+    /// Whether a provider is enabled in Settings → Providers (toggling off hides it from pickers
     /// without erasing credentials or CLI detection).
     pub fn is_provider_enabled(&self, kind: LlmProviderKind) -> bool {
         !self.disabled_providers.contains(&kind)

@@ -161,6 +161,7 @@ impl OxiApp {
         let git_open = self.conv.git_ui.open;
         let split_rendered = self.conv.editor.split_rendered;
         let split_with_chat = self.conv.editor.split_with_chat;
+        let split_fits = self.conv.editor.split_fits;
         let editor_touches_left = !sidebar_open && !split_rendered;
         let active_key = self.active_session_key();
         let chat_streaming =
@@ -172,7 +173,7 @@ impl OxiApp {
             .run_state(active_key)
             .is_some_and(|r| r.completion_unseen);
         let mut return_to_chat = false;
-        let mut toggle_split_chat = false;
+        let mut set_split_chat: Option<bool> = None;
         let workspace_root = PathBuf::from(&self.active_workspace().root_path);
         let tab_paths = self
             .conv
@@ -334,13 +335,13 @@ impl OxiApp {
                                             ui.close();
                                         }
                                         if document.diff.is_some() {
-                                            if ui.button("Close Diff").clicked() {
+                                            if ui.button("Close diff").clicked() {
                                                 select = Some(index);
                                                 diff_request = Some((index, None));
                                                 ui.close();
                                             }
                                         } else if document.media == Some(super::MediaKind::Image) {
-                                            if ui.button("Show Git Changes").clicked() {
+                                            if ui.button("Show Git changes").clicked() {
                                                 select = Some(index);
                                                 diff_request = Some((
                                                     index,
@@ -351,7 +352,7 @@ impl OxiApp {
                                         } else if !document.is_scratchpad
                                             && document.media.is_none()
                                         {
-                                            if ui.button("Show Git Changes").clicked() {
+                                            if ui.button("Show Git changes").clicked() {
                                                 select = Some(index);
                                                 diff_request = Some((
                                                     index,
@@ -359,14 +360,14 @@ impl OxiApp {
                                                 ));
                                                 ui.close();
                                             }
-                                            if ui.button("Compare with Saved").clicked() {
+                                            if ui.button("Compare with saved").clicked() {
                                                 select = Some(index);
                                                 diff_request =
                                                     Some((index, Some(super::DiffSource::Unsaved)));
                                                 ui.close();
                                             }
                                         }
-                                        if ui.button("Copy Relative Path").clicked() {
+                                        if ui.button("Copy relative path").clicked() {
                                             ui.ctx().copy_text(copy_path_label(
                                                 &workspace_root,
                                                 &document.path,
@@ -388,7 +389,7 @@ impl OxiApp {
                                             ui.close();
                                         }
                                         if ui
-                                            .button("Close Others")
+                                            .button("Close others")
                                             .on_hover_text(
                                                 "Keeps pinned tabs and tabs with unsaved edits",
                                             )
@@ -398,7 +399,7 @@ impl OxiApp {
                                             ui.close();
                                         }
                                         if ui
-                                            .button("Close to the Right")
+                                            .button("Close to the right")
                                             .on_hover_text(
                                                 "Keeps pinned tabs and tabs with unsaved edits",
                                             )
@@ -407,7 +408,7 @@ impl OxiApp {
                                             bulk_close = Some(BulkTabClose::RightOf(index));
                                             ui.close();
                                         }
-                                        if ui.button("Close All Tabs").clicked() {
+                                        if ui.button("Close all tabs").clicked() {
                                             bulk_close = Some(BulkTabClose::All);
                                             ui.close();
                                         }
@@ -492,7 +493,7 @@ impl OxiApp {
                                 c_text_muted(),
                             ))
                             .frame(false)
-                            .min_size(egui::vec2(24.0, 30.0)),
+                            .min_size(egui::vec2(24.0, CONTROL_HEIGHT)),
                         )
                         .ui(ui, |ui| {
                             ui.set_min_width(180.0);
@@ -513,7 +514,7 @@ impl OxiApp {
                             }
                             if !self.conv.editor.documents.is_empty() || git_diff_tab {
                                 ui.separator();
-                                if ui.button("Close All Tabs").clicked() {
+                                if ui.button("Close all tabs").clicked() {
                                     bulk_close = Some(BulkTabClose::All);
                                     ui.close();
                                 }
@@ -521,24 +522,32 @@ impl OxiApp {
                         })
                         .0
                         .on_hover_text("Open tabs");
-                        if crate::ui::chrome::split_pane_button(
-                            ui,
-                            if split_with_chat {
-                                "Hide side-by-side chat"
-                            } else {
-                                "Show chat next to editor"
-                            },
-                            split_with_chat,
-                            true,
-                        )
-                        .on_hover_text(if split_with_chat {
+                        // Shown on only while the split really is on screen; without room it
+                        // is disabled and says why rather than lighting up with no chat.
+                        let split_on = split_with_chat && split_fits;
+                        let split_label = if split_on {
                             "Hide side-by-side chat"
                         } else {
                             "Show chat next to editor"
-                        })
-                        .clicked()
+                        };
+                        if ui
+                            .add_enabled_ui(split_fits, |ui| {
+                                crate::ui::chrome::split_pane_button(
+                                    ui,
+                                    split_label,
+                                    split_on,
+                                    true,
+                                )
+                            })
+                            .inner
+                            .on_hover_text(split_label)
+                            .on_disabled_hover_text(
+                                "Needs a wider window: close a side panel to make room",
+                            )
+                            .clicked()
+                            && split_fits
                         {
-                            toggle_split_chat = true;
+                            set_split_chat = Some(!split_on);
                         }
                         if crate::ui::chrome::icon_button_plain(ui, ICON_PLUS, 26.0, false)
                             .on_hover_text("New file")
@@ -568,8 +577,8 @@ impl OxiApp {
             self.reveal_chat_view();
             self.conv.composer.focus_next_frame = true;
         }
-        if toggle_split_chat {
-            self.conv.editor.split_with_chat = !self.conv.editor.split_with_chat;
+        if let Some(on) = set_split_chat {
+            self.conv.editor.split_with_chat = on;
         }
         if new_file {
             let root = PathBuf::from(&self.active_workspace().root_path);
@@ -819,7 +828,7 @@ fn text_tab_button(ui: &mut Ui, label: &str) -> egui::Response {
         )
     });
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(galley.size().x + 16.0, 22.0),
+        egui::vec2(galley.size().x + 16.0, CONTROL_HEIGHT),
         egui::Sense::click(),
     );
     response.widget_info(|| {
@@ -850,8 +859,9 @@ enum EditorTabKind {
     Auxiliary,
 }
 
-/// One Sublime-style tab. The active tab takes the editor's background and merges into it;
-/// a hovered tab lights up within its own outline only (no pill spilling into the editor).
+/// One editor tab: a [`CONTROL_HEIGHT`] chip centered on the strip, like the Chat pill and the
+/// terminal's tabs beside it, so the strip has one control height and one text line. The active
+/// tab takes the editor's background; a hovered tab lights up within its own outline only.
 /// The close button shows on the active and hovered tabs; an unsaved tab shows a dot there
 /// instead until hovered.
 fn editor_tab(
@@ -863,20 +873,27 @@ fn editor_tab(
     kind: EditorTabKind,
 ) -> EditorTab {
     const PADDING_LEFT: f32 = 10.0;
-    const CLOSE_SLOT: f32 = 24.0;
-    const TOP_INSET: f32 = 8.0;
+    const CLOSE_SLOT: f32 = 20.0;
+    /// Long file names elide instead of pushing every other tab out of the strip.
+    const MAX_LABEL_W: f32 = 180.0;
     let pinned = matches!(kind, EditorTabKind::Document { pinned: true });
     let label_inset = PADDING_LEFT + if pinned { 15.0 } else { 0.0 };
     let right_slot = if pinned { 14.0 } else { CLOSE_SLOT };
     let font = FontId::proportional(FS_SMALL);
     // PLACEHOLDER so the paint-time active/hovered/muted text color applies below.
     let galley = ui.fonts_mut(|fonts| {
-        fonts.layout_no_wrap(label.to_owned(), font, egui::Color32::PLACEHOLDER)
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            label.to_owned(),
+            font,
+            egui::Color32::PLACEHOLDER,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(MAX_LABEL_W);
+        fonts.layout_job(job)
     });
     // A short name still gets a tab wide enough to hit comfortably, but no wider: a roomy
     // minimum left most of a short tab empty and pushed later tabs out of view.
     let width =
-        (galley.rect.width() + label_inset + right_slot).max(if pinned { 64.0 } else { 84.0 });
+        (galley.rect.width() + label_inset + right_slot).max(if pinned { 56.0 } else { 72.0 });
     let (_, rect) = ui.allocate_space(egui::vec2(width, ui.available_height()));
     let response = ui.interact(
         rect,
@@ -906,24 +923,20 @@ fn editor_tab(
     }
     // The close target overlaps the tab; test the whole tab so both share one hover state.
     let hovered = ui.rect_contains_pointer(rect);
-    let body = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.top() + TOP_INSET), rect.max);
-    let top_rounded = egui::CornerRadius {
-        nw: RADIUS_ROW,
-        ne: RADIUS_ROW,
-        sw: 0,
-        se: 0,
-    };
+    // The whole strip height stays clickable; only the painted chip is CONTROL_HEIGHT tall.
+    let body = egui::Rect::from_center_size(
+        rect.center(),
+        egui::vec2(rect.width(), CONTROL_HEIGHT.min(rect.height())),
+    );
+    let mid_y = body.center().y;
+    let radius = egui::CornerRadius::same(RADIUS_CHIP);
     if active {
-        // Reach past the strip's lower edge so the tab and the editor read as one surface.
-        let mut fill = body;
-        fill.max.y += 3.0;
-        ui.painter().rect_filled(fill, top_rounded, c_bg_main());
+        ui.painter().rect_filled(body, radius, c_bg_main());
     } else if hovered {
-        // Well short of the active tab's color, and inset from the neighbours, so a hovered tab
-        // next to the active one never reads as one merged shape.
+        // Well short of the active tab's color so a hovered tab next to the active one never
+        // reads as one merged shape.
         let fill = c_bg_elevated_2().lerp_to_gamma(c_bg_main(), 0.3);
-        ui.painter()
-            .rect_filled(body.shrink2(egui::vec2(2.0, 0.0)), top_rounded, fill);
+        ui.painter().rect_filled(body, radius, fill);
     }
     let text_color = if active {
         c_text_strong()
@@ -933,17 +946,14 @@ fn editor_tab(
         c_text_muted()
     };
     ui.painter().galley(
-        egui::pos2(
-            body.left() + label_inset,
-            rect.center().y - galley.size().y / 2.0,
-        ),
+        egui::pos2(body.left() + label_inset, mid_y - galley.size().y / 2.0),
         galley,
         text_color,
     );
 
     if pinned {
         ui.painter().text(
-            egui::pos2(body.left() + PADDING_LEFT, rect.center().y),
+            egui::pos2(body.left() + PADDING_LEFT, mid_y),
             egui::Align2::LEFT_CENTER,
             ICON_PIN,
             FontId::new(FS_TINY, icon_font()),
@@ -951,7 +961,7 @@ fn editor_tab(
         );
         if dirty {
             ui.painter().circle_filled(
-                egui::pos2(body.right() - right_slot / 2.0, rect.center().y),
+                egui::pos2(body.right() - right_slot / 2.0, mid_y),
                 2.5,
                 text_color,
             );
@@ -966,7 +976,7 @@ fn editor_tab(
     }
 
     let close_rect = egui::Rect::from_center_size(
-        egui::pos2(body.right() - CLOSE_SLOT / 2.0, rect.center().y),
+        egui::pos2(body.right() - CLOSE_SLOT / 2.0, mid_y),
         egui::vec2(16.0, 16.0),
     );
     let close = ui.interact(close_rect, id.with("close"), egui::Sense::click());
@@ -1115,7 +1125,8 @@ fn editor_chat_pill(
         ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, egui::Color32::PLACEHOLDER));
     let indicator_w = 14.0;
     let width = galley.size().x + indicator_w + 18.0;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::click());
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(width, CONTROL_HEIGHT), egui::Sense::click());
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
     });
@@ -1595,7 +1606,7 @@ mod tab_tests {
         harness.get_by_label(ICON_ANGLE_DOWN).click();
         harness.run_steps(3);
 
-        let close_all = harness.get_by_label("Close All Tabs").rect();
+        let close_all = harness.get_by_label("Close all tabs").rect();
         assert!(
             close_all.width() < 260.0,
             "open tabs menu inflated to {:.1}px wide",
@@ -1626,7 +1637,7 @@ mod tab_tests {
         });
         harness.run_steps(3);
 
-        let tab_menu_close_all = harness.get_by_label("Close All Tabs").rect();
+        let tab_menu_close_all = harness.get_by_label("Close all tabs").rect();
         assert!(
             tab_menu_close_all.width() < 260.0,
             "tab context menu inflated to {:.1}px wide",

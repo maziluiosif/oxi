@@ -50,7 +50,7 @@ pub fn copy_chip_lazy(ui: &mut Ui, id: egui::Id, text: impl FnOnce() -> String) 
             ui,
             ICON_COPY,
             egui::vec2(22.0, 20.0),
-            FS_TINY + 0.5,
+            FS_TINY,
             false,
             &super::IconButtonLook {
                 fill: egui::Color32::TRANSPARENT,

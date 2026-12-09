@@ -172,6 +172,9 @@ pub struct EditorState {
     /// True during frames where Chat+Editor split actually fit on screen (chat is on the left,
     /// editor on the right).
     pub split_rendered: bool,
+    /// The centre column is wide enough for Chat+Editor split this frame. Without room the
+    /// split button is disabled and says why, instead of lighting up and showing nothing.
+    pub split_fits: bool,
     pub error: Option<String>,
     pub find_open: bool,
     /// Whether the bottom search panel also shows replacement controls.
@@ -776,6 +779,8 @@ pub struct SidebarState {
     pub branches: super::sidebar::navigation::BranchCache,
     /// Cross-view notice shown in the Chats sidebar (for example, a blocked workspace switch).
     pub notice: Option<String>,
+    /// A file the sidebar notice can open, such as the crash log.
+    pub notice_file: Option<NoticeFile>,
     /// When set, the sidebar shows an inline rename field for `(workspace_idx, session_idx)`.
     pub renaming_session: Option<(usize, usize)>,
     pub rename_draft: String,
@@ -885,9 +890,9 @@ pub struct SettingsPageState {
     pub key_first: Option<(LlmProviderKind, bool)>,
     /// Focus the provider page's API key field on its next draw (opened from "Add … key").
     pub focus_key: bool,
-    /// Settings → Server: the oxi server on this machine and phone pairing.
+    /// Settings → Server & phone: the oxi server on this machine and phone pairing.
     pub server: super::settings_ui::server_panel::ServerPanel,
-    /// Settings → Models: background probe, update, and login state for coding-agent CLIs.
+    /// Settings → Providers: background probe, update, and login state for coding-agent CLIs.
     pub cli_agents: super::settings_ui::provider_cli::CliAgentsState,
     /// Connection cards: server probes, host suggestions, address drafts.
     pub connection: super::settings_ui::connection_helpers::ConnectionUiState,
@@ -1142,4 +1147,46 @@ pub struct ConversationState {
     /// (created once at startup, never disconnects — `OxiApp::voice` keeps a sender alive
     /// for the app's lifetime).
     pub voice_rx: std::sync::mpsc::Receiver<crate::voice_engine::VoiceMsg>,
+}
+
+/// A button on the sidebar notice that opens a file. It belongs to one notice text, so a
+/// different notice replacing it never shows a stale button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoticeFile {
+    pub for_text: String,
+    pub label: &'static str,
+    pub path: std::path::PathBuf,
+    /// Show the file in the file manager instead of opening it.
+    pub reveal: bool,
+}
+
+impl NoticeFile {
+    /// The button for `notice`, if this file belongs to it.
+    pub fn for_notice(file: Option<&Self>, notice: &str) -> Option<Self> {
+        file.filter(|f| f.for_text == notice).cloned()
+    }
+}
+
+#[cfg(test)]
+mod notice_file_tests {
+    use super::NoticeFile;
+
+    #[test]
+    fn a_notice_button_belongs_to_its_own_notice() {
+        let file = NoticeFile {
+            for_text: "oxi hit an internal error last time.".into(),
+            label: "Open crash log",
+            path: "crash.log".into(),
+            reveal: false,
+        };
+        assert_eq!(
+            NoticeFile::for_notice(Some(&file), "oxi hit an internal error last time."),
+            Some(file.clone())
+        );
+        assert_eq!(
+            NoticeFile::for_notice(Some(&file), "Could not switch project."),
+            None
+        );
+        assert_eq!(NoticeFile::for_notice(None, "anything"), None);
+    }
 }

@@ -177,6 +177,7 @@ impl OxiApp {
         let root_path = cwd.to_string_lossy().to_string();
         let first_run = !AppSettings::config_path().exists();
         let settings = AppSettings::load();
+        let startup_notice = startup_notice();
         crate::agent::activity_log::set_enabled(settings.activity_log_enabled);
         let git_open = settings.git_open;
         let git_width = settings.git_width;
@@ -261,8 +262,8 @@ impl OxiApp {
                     width: settings.sidebar_width,
                     // A settings file that could not be read, or a crash last time, is said up
                     // front, not just logged.
-                    notice: AppSettings::take_load_problem()
-                        .or_else(crate::logging::take_crash_notice),
+                    notice: startup_notice.as_ref().map(|(text, _)| text.clone()),
+                    notice_file: startup_notice.and_then(|(_, file)| file),
                     ..Default::default()
                 },
                 explorer: state::ExplorerState::default(),
@@ -596,7 +597,7 @@ impl OxiApp {
             return;
         }
         if self.conv.editor.any_dirty_workspace_file() {
-            let message = "Save the open file before switching workspace.".to_string();
+            let message = "Save the open file before switching project.".to_string();
             self.conv.editor.error = Some(message.clone());
             self.conv.sidebar.notice = Some(message);
             return;
@@ -648,7 +649,7 @@ impl OxiApp {
         }
         let workspace_changed = workspace_idx != self.conv.active_workspace;
         if workspace_changed && self.conv.editor.any_dirty_workspace_file() {
-            let message = "Save the open file before switching workspace.".to_string();
+            let message = "Save the open file before switching project.".to_string();
             self.conv.editor.error = Some(message.clone());
             self.conv.sidebar.notice = Some(message);
             return;
@@ -975,6 +976,28 @@ impl OxiApp {
             self.conv.composer.history.pop();
         }
     }
+}
+
+/// The notice to show at startup, with the file it can open: a settings file that could not
+/// be read (its kept copy), else a crash last time (the crash log).
+fn startup_notice() -> Option<(String, Option<state::NoticeFile>)> {
+    if let Some((text, kept_copy)) = AppSettings::take_load_problem() {
+        let file = kept_copy.map(|path| state::NoticeFile {
+            for_text: text.clone(),
+            label: crate::os_open::reveal_label(),
+            path,
+            reveal: true,
+        });
+        return Some((text, file));
+    }
+    let text = crate::logging::take_crash_notice()?;
+    let file = state::NoticeFile {
+        for_text: text.clone(),
+        label: "Open crash log",
+        path: crate::logging::crash_log_path(),
+        reveal: false,
+    };
+    Some((text, Some(file)))
 }
 
 #[cfg(test)]
