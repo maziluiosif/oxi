@@ -83,7 +83,7 @@ const ENTRIES: &[Entry] = &[
     (
         SettingsTab::Prompts,
         "Agent system prompt",
-        "Include workspace AGENTS.md",
+        "Include project AGENTS.md",
         "agents md rules context",
     ),
     (

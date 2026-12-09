@@ -554,12 +554,17 @@ impl OxiApp {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                             let mut picked = None;
-                            for kind in &found_agents {
+                            // One highlighted choice: the first agent found (the best one),
+                            // the others plain next to it.
+                            for (i, kind) in found_agents.iter().enumerate() {
+                                let label = format!("Use {}", kind.label());
+                                let button = if i == 0 {
+                                    crate::ui::chrome::primary_button_widget(&label)
+                                } else {
+                                    crate::ui::chrome::ghost_button_widget(&label, false)
+                                };
                                 if ui
-                                    .add(crate::ui::chrome::primary_button_widget(&format!(
-                                        "Use {}",
-                                        kind.label()
-                                    )))
+                                    .add(button)
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .clicked()
                                 {
@@ -571,8 +576,9 @@ impl OxiApp {
                                 self.save_settings_quietly();
                             }
                             let add_key = format!("Add {} key", provider.label());
+                            // Named after what it opens, the same with or without agents.
                             let setup = if found_agents.is_empty() {
-                                crate::ui::chrome::primary_button_widget("Set up model")
+                                crate::ui::chrome::primary_button_widget(&add_key)
                             } else {
                                 crate::ui::chrome::ghost_button_widget(&add_key, false)
                             };

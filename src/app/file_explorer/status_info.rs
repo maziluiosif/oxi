@@ -192,7 +192,7 @@ impl OxiApp {
         let mut pick_indent = None;
         egui::Popup::menu(&indentation).show(|ui| {
             ui.set_min_width(220.0);
-            if ui.selectable_label(!tabs, "Indent Using Spaces").clicked() {
+            if ui.selectable_label(!tabs, "Indent using spaces").clicked() {
                 pick_indent = Some(Indent::UseSpaces(tabs));
             }
             ui.separator();
@@ -205,14 +205,14 @@ impl OxiApp {
                 }
             }
             ui.separator();
-            if ui.button("Guess Settings From Buffer").clicked() {
+            if ui.button("Guess settings from file").clicked() {
                 pick_indent = Some(Indent::Guess);
             }
             ui.separator();
-            if ui.button("Convert Indentation to Spaces").clicked() {
+            if ui.button("Convert indentation to spaces").clicked() {
                 pick_indent = Some(Indent::Convert(false));
             }
-            if ui.button("Convert Indentation to Tabs").clicked() {
+            if ui.button("Convert indentation to tabs").clicked() {
                 pick_indent = Some(Indent::Convert(true));
             }
         });

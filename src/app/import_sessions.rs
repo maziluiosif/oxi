@@ -135,8 +135,10 @@ impl OxiApp {
             .position(|ws| ws.root_path == dialog.workspace_root)
             .filter(|_| !self.conv.no_workspace)
         else {
-            self.conv.sidebar.notice =
-                Some("The workspace was removed. Open it again to import a session.".into());
+            self.conv.sidebar.notice = Some(
+                "The project was removed from the sidebar. Open it again to import a session."
+                    .into(),
+            );
             return;
         };
         if wi != self.conv.active_workspace {
@@ -200,8 +202,10 @@ impl OxiApp {
                     .any(|ws| ws.root_path == dialog.workspace_root)
         }) {
             self.conv.import_sessions = None;
-            self.conv.sidebar.notice =
-                Some("The workspace was removed. Open it again to import a session.".into());
+            self.conv.sidebar.notice = Some(
+                "The project was removed from the sidebar. Open it again to import a session."
+                    .into(),
+            );
             return;
         }
         let Some(dialog) = &mut self.conv.import_sessions else {

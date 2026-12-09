@@ -24,7 +24,7 @@ impl OxiApp {
             setting_switch(
                 ui,
                 &mut self.conv.settings.include_agents_md,
-                "Include workspace AGENTS.md",
+                "Include project AGENTS.md",
                 Some("Appends the project's root AGENTS.md instructions."),
             );
             setting_switch(
