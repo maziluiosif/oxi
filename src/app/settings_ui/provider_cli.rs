@@ -71,7 +71,7 @@ pub(crate) enum CliAgentMsg {
 }
 
 impl OxiApp {
-    /// Trigger an initial background CLI probe the first time Settings → Models opens.
+    /// Trigger an initial background CLI probe the first time Settings → Providers opens.
     pub(super) fn ensure_cli_agents_probed(&mut self, ctx: &egui::Context) {
         if self.conv.settings_page.cli_agents.checked_at.is_none()
             && !self.conv.settings_page.cli_agents.probing

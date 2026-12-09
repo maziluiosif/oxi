@@ -1,4 +1,4 @@
-//! The Orchestrator pseudo-provider: the user talks to one lead agent (Settings > Orchestrator),
+//! The Orchestrator pseudo-provider: the user talks to one lead agent (Settings → Providers → Orchestrator),
 //! which hands work to worker agents on the user's other providers, follows them, and merges
 //! their changes into the main workspace.
 //!
@@ -372,7 +372,9 @@ fn team_summary(team: Option<&Team>, workers: &[Status]) -> String {
                 }
             ));
         }
-        _ => text.push_str("(no agents available: set them up in oxi's Settings > Orchestrator)\n"),
+        _ => text.push_str(
+            "(no agents available: set them up in oxi's Settings → Providers → Orchestrator)\n",
+        ),
     }
     let live: Vec<_> = workers
         .iter()
@@ -653,7 +655,7 @@ fn spawn(dir: &Path, args: &Value) -> Result<String, String> {
                     None if member.any_model => (member, requested_model.to_string(), true),
                     None => {
                         return Err(format!(
-                            "{} may only use {} here (Settings > Orchestrator).",
+                            "{} may only use {} here (Settings → Providers → Orchestrator).",
                             member.label, member.model
                         ));
                     }

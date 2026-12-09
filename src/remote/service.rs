@@ -18,7 +18,7 @@
 //! the desktop app's SSH command runs that first.
 //!
 //! `phone` turns on phone access (see `headless::phone`). The desktop app drives the same
-//! functions from Settings → Server.
+//! functions from Settings → Server & phone.
 
 use std::path::PathBuf;
 
@@ -121,7 +121,7 @@ fn report(result: Result<String, String>) -> i32 {
 
 // ---- status -----------------------------------------------------------------------------
 
-/// What runs on this machine, for `oxi server status` and Settings → Server.
+/// What runs on this machine, for `oxi server status` and Settings → Server & phone.
 #[derive(Clone, Debug)]
 pub struct Status {
     /// The login service is installed.
