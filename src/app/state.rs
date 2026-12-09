@@ -172,6 +172,9 @@ pub struct EditorState {
     /// True during frames where Chat+Editor split actually fit on screen (chat is on the left,
     /// editor on the right).
     pub split_rendered: bool,
+    /// The centre column is wide enough for Chat+Editor split this frame. Without room the
+    /// split button is disabled and says why, instead of lighting up and showing nothing.
+    pub split_fits: bool,
     pub error: Option<String>,
     pub find_open: bool,
     /// Whether the bottom search panel also shows replacement controls.

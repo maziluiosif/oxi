@@ -339,10 +339,12 @@ impl OxiApp {
             text.size().y.max(icon.size().y),
         ) + pad * 2.0;
         let rect = egui::Rect::from_min_size(egui::pos2(right - size.x, y - size.y * 0.5), size);
-        painter.rect_filled(
+        painter.rect(
             rect,
             CornerRadius::same(255),
             c_bg_sidebar().gamma_multiply(alpha),
+            Stroke::new(1.0, c_border_subtle().gamma_multiply(alpha)),
+            egui::StrokeKind::Inside,
         );
         let ic_pos = egui::pos2(rect.left() + pad.x, rect.center().y - icon.size().y * 0.5);
         let tx_pos = egui::pos2(
@@ -436,10 +438,15 @@ impl OxiApp {
                     Frame::new().fill(c_bg_main()).show(ui, |ui| {
                         // Changes save on their own; the bar only appears when a save failed.
                         let show_bar = self.conv.settings_page.save_error.is_some();
+                        // A fixed strip under the titlebar: the "Saved" chip and the window
+                        // controls sit there, so the page never scrolls under them.
+                        let header_h = crate::ui::window_chrome::TITLEBAR_H;
+                        ui.add_space(header_h);
+                        let body_h = full_h - header_h;
                         let scroll_h = if show_bar {
-                            (full_h - SAVE_BAR_H).max(80.0)
+                            (body_h - SAVE_BAR_H).max(80.0)
                         } else {
-                            full_h
+                            body_h.max(80.0)
                         };
                         // One scroll position per tab (and per provider detail view so drilling
                         // into a provider always opens at the top while returning to the list
@@ -466,7 +473,7 @@ impl OxiApp {
                                         // The reserved 10px scroll gutter adds to this;
                                         // 22 + 10 keeps optical symmetry with the left.
                                         right: 22,
-                                        top: 20 + crate::ui::window_chrome::TITLEBAR_H as i8,
+                                        top: 20,
                                         bottom: 48,
                                     })
                                     .show(ui, |ui| {
@@ -530,6 +537,12 @@ impl OxiApp {
             |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let error = self.conv.settings_page.save_error.clone();
+                if crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, CONTROL_HEIGHT, false)
+                    .on_hover_text("Dismiss")
+                    .clicked()
+                {
+                    self.conv.settings_page.save_error = None;
+                }
                 if primary_button(ui, "Try again")
                     .on_hover_text("Write settings.json again")
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -553,10 +566,16 @@ impl OxiApp {
                             .color(c_error_fg()),
                     );
                     let text = error.unwrap_or_default();
+                    // Truncated to fit beside the buttons; the whole reason is on hover.
                     ui.add(
-                        egui::Label::new(RichText::new(text).size(FS_SMALL).color(c_text()))
-                            .truncate(),
-                    );
+                        egui::Label::new(
+                            RichText::new(text.as_str()).size(FS_SMALL).color(c_text()),
+                        )
+                        .truncate()
+                        .show_tooltip_when_elided(false)
+                        .sense(egui::Sense::hover()),
+                    )
+                    .on_hover_text(text);
                 });
             },
         );

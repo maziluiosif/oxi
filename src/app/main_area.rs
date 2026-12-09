@@ -118,8 +118,9 @@ impl OxiApp {
                 // default home for every diff, whether or not a file was already open.
                 let editor_open = self.conv.editor.active_document().is_some()
                     || (self.conv.diff_view.open && self.conv.git.diff.is_some());
+                self.conv.editor.split_fits = chat_w >= 640.0;
                 let show_split_chat_editor =
-                    editor_open && self.conv.editor.split_with_chat && chat_w >= 640.0;
+                    editor_open && self.conv.editor.split_with_chat && self.conv.editor.split_fits;
                 self.conv.editor.split_rendered = show_split_chat_editor;
                 if show_split_chat_editor {
                     let ratio = if self.conv.editor.split_ratio > 0.0 {
@@ -553,7 +554,7 @@ impl OxiApp {
         let style = (*ui.style()).clone();
         let column_center_w = crate::theme::chat_column_center_width(ui.available_width(), &style);
 
-        const COMPOSER_GAP: f32 = 8.0;
+        const COMPOSER_GAP: f32 = 16.0;
         let composer_overlay_h = (self.conv.composer.measured_full_h + COMPOSER_GAP).max(88.0);
         let conversation_h = ui.available_height().max(48.0);
         let chat_rect = ui.max_rect();

@@ -410,20 +410,27 @@ impl OxiApp {
                 "Checking the key\u{2026}".to_owned(),
                 crate::theme::c_text_muted(),
             ))
-        } else if f
-            .error
-            .as_deref()
-            .is_some_and(|e| e.starts_with(KEY_REJECTED))
-        {
-            Some((
-                format!("\u{2715} {KEY_REJECTED}"),
-                crate::theme::c_error_fg(),
-            ))
+        } else if let Some(e) = f.error.as_deref().filter(|e| e.starts_with(KEY_REJECTED)) {
+            // The whole first line, recovery hint included: the Model card no longer repeats
+            // this error as a banner.
+            let line = e.lines().next().unwrap_or(KEY_REJECTED);
+            Some((format!("\u{2715} {line}"), crate::theme::c_error_fg()))
         } else if f.error.is_none() && !f.models.is_empty() {
             Some(("\u{2713} Key works".to_owned(), crate::theme::c_success()))
         } else {
             None
         }
+    }
+
+    /// The last check said the saved key is rejected (and the user isn't editing it).
+    pub(super) fn key_rejected(&self, kind: LlmProviderKind) -> bool {
+        self.key_status(kind).is_some()
+            && self
+                .conv
+                .fetched_models
+                .get(&kind)
+                .and_then(|f| f.error.as_deref())
+                .is_some_and(|e| e.starts_with(KEY_REJECTED))
     }
 
     /// Once the edited key has sat still for a moment, reload the provider's model list:
@@ -561,6 +568,9 @@ mod tests {
             },
         );
         assert!(app.key_status(kind).unwrap().0.contains(KEY_REJECTED));
+        // The recovery hint rides along, and the header badge turns to a warning.
+        assert!(app.key_status(kind).unwrap().0.contains("copied in full"));
+        assert!(app.key_rejected(kind));
 
         // While the key is being edited the old result no longer applies.
         app.conv.settings_page.key_edited = Some((kind, 0.0));

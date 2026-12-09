@@ -15,6 +15,8 @@ use super::{OxiApp, PendingApproval};
 /// Extra vertical margin (in points) around the scroll viewport inside which transcript units
 /// are still rendered for real. Units beyond it advance the cursor by their cached height only,
 /// so a fast scroll never reveals an unrendered gap at the edges.
+/// Temp-memory key: the pending approval/question card's screen rect this frame.
+const PENDING_CARD_RECT: &str = "pending_card_rect";
 const TRANSCRIPT_CULL_MARGIN: f32 = 600.0;
 /// Seconds the chat column width must stay unchanged before off-screen units measured at another
 /// width are laid out again. See `render_conversation`.
@@ -371,13 +373,18 @@ impl OxiApp {
                     if allow.clicked() {
                         self.respond_to_approval(ApprovalDecision::Approve);
                     }
-                    if crate::ui::chrome::ghost_button(ui, "Allow for this turn", false)
-                        .on_hover_text("Run this and allow the rest of this turn without asking")
-                        .clicked()
+                    // A destructive call is a one-time decision: no turn-wide or standing
+                    // allow next to it.
+                    if danger.is_none()
+                        && crate::ui::chrome::ghost_button(ui, "Allow for this turn", false)
+                            .on_hover_text(
+                                "Run this and allow the rest of this turn without asking",
+                            )
+                            .clicked()
                     {
                         self.respond_to_approval(ApprovalDecision::ApproveRest);
                     }
-                    if let Some(prefix) = &pa.allow_prefix
+                    if let Some(prefix) = pa.allow_prefix.as_ref().filter(|_| danger.is_none())
                         && crate::ui::chrome::ghost_button(
                             ui,
                             &format!("Always allow \u{201c}{prefix}\u{201d}"),
@@ -1149,6 +1156,9 @@ impl OxiApp {
 
                 // Pending approval prompt: shown at the tail of the transcript so it is visible
                 // just above the floating composer while the agent run is blocked on the user.
+                // Where the card landed this frame, for the "Question waiting" pill below.
+                ui.ctx()
+                    .data_mut(|d| d.remove::<egui::Rect>(egui::Id::new(PENDING_CARD_RECT)));
                 if let Some(pa) = self.active_pending_approval() {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -1156,9 +1166,12 @@ impl OxiApp {
                         if pad > 0.0 {
                             ui.add_space(pad);
                         }
-                        ui.vertical(|ui| {
+                        let card = ui.vertical(|ui| {
                             ui.set_width(col_w);
                             self.render_approval_card(ui, pa);
+                        });
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(egui::Id::new(PENDING_CARD_RECT), card.response.rect)
                         });
                         if pad > 0.0 {
                             ui.add_space(pad);
@@ -1266,6 +1279,16 @@ impl OxiApp {
             // Sit the button docked just above the composer's top edge. Mirror the real composer
             // height (see `render_composer` in sidebar.rs).
             let composer_h = self.conv.composer.measured_full_h.max(80.0);
+            // The pill only says why when the card is out of sight: over a card that is already
+            // on screen it just covers the question it points at.
+            let visible_bottom = scroll_output.inner_rect.bottom() - composer_h;
+            let card_in_view = ui
+                .ctx()
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::new(PENDING_CARD_RECT)))
+                .is_some_and(|r| {
+                    r.top() < visible_bottom - 24.0 && r.bottom() > scroll_output.inner_rect.top()
+                });
+            let waiting_label = waiting_label.filter(|_| !card_in_view);
             let bottom_y = scroll_output.inner_rect.bottom() - composer_h - 6.0;
             let center_x = scroll_output.inner_rect.center().x;
             let col_w = column_center_w.min(crate::theme::chat_column_max_width(ui.ctx()));

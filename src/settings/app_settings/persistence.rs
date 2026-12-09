@@ -12,7 +12,7 @@ use super::*;
 /// Start of the error [`AppSettings::save`] returns when only the keychain failed: the file
 /// itself was written.
 const KEYS_NOT_SAVED: &str =
-    "Settings saved. The keys work until oxi quits, but the OS keychain didn't take them";
+    "API keys couldn't be saved to the keychain. They work until oxi quits";
 
 /// A save error as one sentence for the user: "Could not save settings: ..." unless the
 /// settings were saved and only the keys weren't.
@@ -218,7 +218,9 @@ impl AppSettings {
         // etc.); the actual secrets (API keys) live in the OS keychain, not here.
         crate::fsutil::write_atomic_private(path, json.as_bytes())?;
         match keychain_error {
-            Some(e) => Err(format!("{KEYS_NOT_SAVED} ({e}). Try again to keep them.")),
+            Some(e) => Err(format!(
+                "{KEYS_NOT_SAVED}. Try again to keep them. Reason: {e}"
+            )),
             None => Ok(()),
         }
     }
