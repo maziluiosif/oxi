@@ -147,7 +147,7 @@ impl OxiApp {
                     Outcome::Mentioned
                 }
                 None => Outcome::Refused(format!(
-                    "{name} is a folder outside this workspace; attach its files instead."
+                    "{name} is a folder outside this project; attach its files instead."
                 )),
             };
         }

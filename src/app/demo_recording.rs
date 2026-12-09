@@ -4071,7 +4071,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     rec.harness.set_pixels_per_point(1.0);
     let root = rec.project.to_string_lossy().into_owned();
     let worktree_action = format!(
-        "New worktree for {}",
+        "New work tree for {}",
         crate::theme::workspace_short_label(&root)
     );
     // Its hover actions show while the pointer is over the project row.
@@ -4246,7 +4246,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     // Work trees list whether or not they have chats yet.
     assert!(
         rec.harness
-            .query_all_by_label("Worktree oxi/fix-sidebar")
+            .query_all_by_label("Work tree oxi/fix-sidebar")
             .count()
             > 0
     );
@@ -4345,7 +4345,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     rec.harness.get_by_label(&checkout_label).click_secondary();
     rec.harness.run_steps(3);
     assert!(rec.harness.query_by_label("New chat here").is_some());
-    assert!(rec.harness.query_by_label("Remove workspace").is_none());
+    assert!(rec.harness.query_by_label("Remove from sidebar").is_none());
     assert!(
         rec.harness
             .query_by_label("New chat in a work tree")
@@ -4357,7 +4357,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     rec.app().select_workspace(before);
     rec.harness.run_steps(3);
     let tree_label = format!(
-        "Worktree {}",
+        "Work tree {}",
         rec.app()
             .active_workspace()
             .worktree
@@ -4373,7 +4373,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
             .query_by_label("New chat in a work tree")
             .is_none()
     );
-    assert!(rec.harness.query_by_label("Remove workspace").is_none());
+    assert!(rec.harness.query_by_label("Remove from sidebar").is_some());
     rec.still("sidebar-worktree-context-menu");
     rec.harness.key_press(egui::Key::Escape);
     rec.harness.run_steps(3);
