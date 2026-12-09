@@ -37,7 +37,7 @@ impl OxiApp {
             None => self.sidebar_project_label(wi),
         };
         let kind = if !is_main {
-            "Worktree"
+            "Work tree"
         } else if checkout_row {
             "Checkout"
         } else {
@@ -339,7 +339,7 @@ impl OxiApp {
                 ICON_PLUS,
                 false,
                 &format!("New chat in {root_label}"),
-                "New chat in this workspace (Cmd/Ctrl+N)",
+                "New chat in this project (Cmd/Ctrl+N)",
             );
             slot += 1;
             action_hovered |= plus.hovered();
@@ -351,8 +351,8 @@ impl OxiApp {
                     ui.id().with(("ws_worktree", wi)),
                     ICON_BRANCH,
                     false,
-                    &format!("New worktree for {root_label}"),
-                    "New worktree chat — create an isolated branch and start chatting",
+                    &format!("New work tree for {root_label}"),
+                    "Start a chat in a new work tree: its own branch and folder, so your checkout stays untouched",
                 );
                 slot += 1;
                 action_hovered |= action.hovered();
@@ -440,7 +440,7 @@ impl OxiApp {
         let worktree = self.conv.workspaces[wi].worktree.clone();
         let mut tip: Vec<String> = match &worktree {
             Some(info) => vec![format!(
-                "Worktree · {}\nProject: {}\nMerge into: {}\nFolder: {}\nRight-click for merge and removal",
+                "Work tree · {}\nProject: {}\nMerge into: {}\nFolder: {}\nRight-click for merge and removal",
                 info.branch,
                 info.main_root.display(),
                 info.main_branch,
@@ -574,10 +574,9 @@ impl OxiApp {
                 }
             }
             ui.separator();
-            let label = if worktree.is_some() { "Close worktree in sidebar" } else { "Remove workspace" };
-            let resp = ui.add_enabled(!ws_running, egui::Button::new(label));
+            let resp = ui.add_enabled(!ws_running, egui::Button::new("Remove from sidebar"));
             if ws_running {
-                resp.on_disabled_hover_text("A chat in this workspace is still running");
+                resp.on_disabled_hover_text("A chat in this project is still running");
             } else if resp.clicked() {
                 self.request_confirm(crate::app::state::ConfirmAction::DeleteWorkspace {
                     wi,
@@ -612,7 +611,7 @@ impl OxiApp {
                 }
             }
             if trees.more > 0
-                && sidebar_quiet_link(ui, &more_link_label(trees.more, "worktree"))
+                && sidebar_quiet_link(ui, &more_link_label(trees.more, "work tree"))
                     .on_hover_text("Open the project in History")
                     .clicked()
             {

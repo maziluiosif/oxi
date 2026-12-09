@@ -789,7 +789,7 @@ mod tests {
             "four, then the busy one in its place"
         );
         assert_eq!(listed.more, 7);
-        assert_eq!(more_link_label(1, "worktree"), "Show 1 more worktree…");
+        assert_eq!(more_link_label(1, "work tree"), "Show 1 more work tree…");
         crate::theme::apply_theme(&ctx, "dark");
         assert_walk_matches_drawing(&mut app, &ctx, "a project past its five work trees");
 

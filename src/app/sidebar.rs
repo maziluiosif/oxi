@@ -152,7 +152,7 @@ impl OxiApp {
                 egui::vec2(new_w, CONTROL_HEIGHT),
                 c_text_strong(),
             )
-            .on_hover_text("Start a new chat in the active workspace");
+            .on_hover_text("Start a new chat in the active project");
             if show_shortcut {
                 let pos = egui::pos2(
                     new_chat.rect.right() - 8.0 - shortcut.size().x,
@@ -324,7 +324,7 @@ impl OxiApp {
         if self.conv.no_workspace && self.conv.workspaces.len() == 1 {
             ui.add_space(12.0);
             ui.label(
-                egui::RichText::new("No workspaces. Open a folder to start.")
+                egui::RichText::new("No projects yet. Open a folder to start.")
                     .size(FS_SMALL)
                     .color(c_text_muted()),
             );

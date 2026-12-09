@@ -597,7 +597,7 @@ impl OxiApp {
             return;
         }
         if self.conv.editor.any_dirty_workspace_file() {
-            let message = "Save the open file before switching workspace.".to_string();
+            let message = "Save the open file before switching project.".to_string();
             self.conv.editor.error = Some(message.clone());
             self.conv.sidebar.notice = Some(message);
             return;
@@ -649,7 +649,7 @@ impl OxiApp {
         }
         let workspace_changed = workspace_idx != self.conv.active_workspace;
         if workspace_changed && self.conv.editor.any_dirty_workspace_file() {
-            let message = "Save the open file before switching workspace.".to_string();
+            let message = "Save the open file before switching project.".to_string();
             self.conv.editor.error = Some(message.clone());
             self.conv.sidebar.notice = Some(message);
             return;

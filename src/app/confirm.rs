@@ -262,10 +262,10 @@ impl OxiApp {
                     .workspaces
                     .get(*wi)
                     .map(|w| crate::theme::workspace_sidebar_label(&w.root_path))
-                    .unwrap_or_else(|| "this workspace".to_string());
+                    .unwrap_or_else(|| "this project".to_string());
                 if *remove_worktree {
                     return (
-                        "Remove workspace?".to_string(),
+                        "Remove work tree?".to_string(),
                         format!(
                             "\u{201c}{name}\u{201d} will be removed from the sidebar, and its \
                              work tree deleted."
@@ -275,7 +275,7 @@ impl OxiApp {
                     );
                 }
                 (
-                    "Remove workspace?".to_string(),
+                    "Remove from sidebar?".to_string(),
                     format!(
                         "\u{201c}{name}\u{201d} will be removed from the sidebar. Files on \
                          disk are kept; re-add the folder to see its chats again."
