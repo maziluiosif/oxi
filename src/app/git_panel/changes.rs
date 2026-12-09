@@ -106,7 +106,10 @@ impl OxiApp {
                 let refresh = crate::ui::chrome::icon_button_plain(ui, ICON_REFRESH, 22.0, false);
                 if busy {
                     refresh.on_hover_text("Git operation in progress…");
-                } else if refresh.on_hover_text("Refresh").clicked() {
+                } else if refresh
+                    .on_hover_text("Refresh: reread this repository")
+                    .clicked()
+                {
                     self.ensure_git_channels();
                     self.request(GitOp::Refresh);
                 }
@@ -125,9 +128,15 @@ impl OxiApp {
                 // cleanly without pushing sync controls off-panel.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
+                    // Its own glyph: the header's Refresh only rereads the local repo, this
+                    // one asks the remote, and two identical arrows read as the same button.
                     let fetch_resp =
-                        crate::ui::chrome::icon_button_plain(ui, ICON_REFRESH, 20.0, false);
-                    if !busy && fetch_resp.on_hover_text("Fetch from remote").clicked() {
+                        crate::ui::chrome::icon_button_plain(ui, ICON_CLOUD_DOWNLOAD, 20.0, false);
+                    if !busy
+                        && fetch_resp
+                            .on_hover_text("Fetch: check the remote for new commits")
+                            .clicked()
+                    {
                         self.request(GitOp::Fetch);
                     }
                     let push_label = if ahead > 0 {
@@ -264,10 +273,10 @@ impl OxiApp {
                 if gen_active && self.conv.git_ui.commit_after_gen {
                     ("", "Generating & committing…", false)
                 } else {
-                    (ICON_MAGIC, "Generate & Commit", !gen_active)
+                    (ICON_MAGIC, "Generate & commit", !gen_active)
                 }
             } else if stage_all_on_commit {
-                (ICON_CHECK, "Stage all & Commit", can_commit)
+                (ICON_CHECK, "Stage all & commit", can_commit)
             } else {
                 (ICON_CHECK, "Commit", can_commit)
             };
@@ -301,9 +310,9 @@ impl OxiApp {
                 }
             }
             let (gen_icon, gen_label) = if gen_active {
-                ("", "Generating…")
+                ("", "Writing…")
             } else {
-                (ICON_MAGIC, "Generate")
+                (ICON_MAGIC, "Write message")
             };
             if crate::ui::chrome::ghost_button_icon_enabled(
                 ui,

@@ -178,7 +178,7 @@ impl OxiApp {
         }
         .clamp(0.0, 1.0);
         let text = if empty_chat {
-            format!("\u{2014} / {}", format_context_tokens(max_tokens as u64))
+            format!("{} context", format_context_tokens(max_tokens as u64))
         } else {
             format!(
                 "{} / {}",

@@ -1610,7 +1610,7 @@ fn tour(rec: &mut Recorder<'_>) {
     rec.chapter(
         0,
         "Run open models on your own machine",
-        "Pick a GGUF from HuggingFace. oxi installs llama.cpp, downloads the model and runs it.",
+        "Pick a model from Hugging Face. oxi installs llama.cpp, downloads the model and runs it.",
     );
     rec.hold(4.2);
     rec.still("local-models");
@@ -1743,8 +1743,8 @@ fn tour(rec: &mut Recorder<'_>) {
     rec.hold(0.8);
     if let Some(button) = rec
         .label_center("Commit")
-        .or_else(|| rec.label_center("Stage all & Commit"))
-        .or_else(|| rec.label_center("Generate & Commit"))
+        .or_else(|| rec.label_center("Stage all & commit"))
+        .or_else(|| rec.label_center("Generate & commit"))
     {
         rec.move_pointer(button + egui::vec2(30.0, -44.0), 0.7);
         rec.click();
@@ -1756,8 +1756,8 @@ fn tour(rec: &mut Recorder<'_>) {
     rec.hold(0.6);
     if let Some(button) = rec
         .label_center("Commit")
-        .or_else(|| rec.label_center("Stage all & Commit"))
-        .or_else(|| rec.label_center("Generate & Commit"))
+        .or_else(|| rec.label_center("Stage all & commit"))
+        .or_else(|| rec.label_center("Generate & commit"))
     {
         rec.move_pointer(button, 0.6);
         rec.click();
