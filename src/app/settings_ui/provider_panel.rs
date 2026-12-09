@@ -95,37 +95,40 @@ impl OxiApp {
                         );
                         if kind == LlmProviderKind::ClaudeCodeAcp {
                             ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(
+                            ui.add(
+                                egui::Label::new(crate::ui::chrome::help_text_job(
                                     "Uses your installed `claude` CLI directly over its official \
                                      stream-json protocol (no Node ACP wrapper). Leave blank for \
                                      `claude`, or enter an ACP command to override.",
-                                )
-                                .size(FS_TINY)
-                                .color(c_text_muted()),
+                                    FS_TINY,
+                                    c_text_muted(),
+                                ))
+                                .wrap(),
                             );
                         } else if kind == LlmProviderKind::CodexAcp {
                             ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(
+                            ui.add(
+                                egui::Label::new(crate::ui::chrome::help_text_job(
                                     "Uses your installed `codex` CLI directly over `codex \
                                      app-server` (native steering, live model/effort switching, \
                                      and thread resume). Leave blank for `codex app-server`.",
-                                )
-                                .size(FS_TINY)
-                                .color(c_text_muted()),
+                                    FS_TINY,
+                                    c_text_muted(),
+                                ))
+                                .wrap(),
                             );
                         } else if kind == LlmProviderKind::AntigravityAcp {
                             ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(
+                            ui.add(
+                                egui::Label::new(crate::ui::chrome::help_text_job(
                                     "Uses your installed `agy` CLI (`agy acp`) when present, or \
                                      downloads the official server on first launch. Sign in with \
                                      Google in the browser when asked, or give a Gemini API key \
                                      below.",
-                                )
-                                .size(FS_TINY)
-                                .color(c_text_muted()),
+                                    FS_TINY,
+                                    c_text_muted(),
+                                ))
+                                .wrap(),
                             );
                             ui.hyperlink_to(
                                 RichText::new("Antigravity authentication and plans").size(FS_TINY),
