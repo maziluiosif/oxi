@@ -272,7 +272,7 @@ pub(super) fn render_thinking_group_block(
                     } else {
                         ICON_CHEVRON_RIGHT
                     })
-                    .font(egui::FontId::new(FS_TINY - 1.5, icon_font()))
+                    .font(egui::FontId::new(FS_MICRO, icon_font()))
                     .color(if hovered { c_accent() } else { c_text_faint() }),
                 )
                 .selectable(false),

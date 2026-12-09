@@ -375,7 +375,7 @@ pub fn disclosure_row(ui: &mut Ui, id: egui::Id, title: &str, default_open: bool
         } else {
             ICON_CHEVRON_RIGHT
         },
-        FontId::new(FS_TINY - 1.5, icon_font()),
+        FontId::new(FS_MICRO, icon_font()),
         ink,
     );
     ui.painter().text(

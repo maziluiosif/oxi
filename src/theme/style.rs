@@ -64,7 +64,8 @@ const SYMBOLS_NERD_FONT_MONO: &[u8] =
     include_bytes!("../../assets/fonts/SymbolsNerdFontMono-Regular.ttf");
 
 /// App-wide type scale — single source of truth for every text size in the UI.
-/// Headings step down 19 → 16.5 → 15; body is 14; secondary text 13 / 11.5; code 13.
+/// Headings step down 19 → 16.5 → 15; body is 14; secondary text 13 / 11.5; code 13;
+/// 10 for glyph-only marks. No `FS_X ± n` offsets: pick the nearest step instead.
 /// Keep all `.size(...)` / `FontId` text sizes routed through these so the app stays uniform.
 pub const FS_H1: f32 = 19.0;
 pub const FS_H2: f32 = 16.5;
@@ -72,6 +73,8 @@ pub const FS_H3: f32 = 15.0;
 pub const FS_BODY: f32 = 14.0;
 pub const FS_SMALL: f32 = 13.0;
 pub const FS_TINY: f32 = 11.5;
+/// Glyph-only size: small chevrons, carets and badge icons. Never for words.
+pub const FS_MICRO: f32 = 10.0;
 /// Monospace code (blocks). Inline code sits slightly more compact inside rounded pills.
 pub const FS_CODE: f32 = 13.0;
 

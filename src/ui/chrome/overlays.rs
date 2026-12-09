@@ -398,8 +398,9 @@ pub fn sidebar_caption(ui: &mut Ui, text: &str) {
         egui::pos2(rect.left() + 8.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         text,
-        FontId::proportional(FS_TINY),
-        c_text_faint(),
+        // Same weight and ink as every other section label (sidebar Projects, git Changes).
+        FontId::new(FS_TINY, strong_font()),
+        c_sidebar_section(),
     );
 }
 

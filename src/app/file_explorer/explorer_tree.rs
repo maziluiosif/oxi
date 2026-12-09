@@ -635,7 +635,7 @@ impl OxiApp {
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(
-                        egui::Label::new(strong_rich("Explorer", FS_TINY, c_text_muted()))
+                        egui::Label::new(strong_rich("Explorer", FS_SMALL, c_text_strong()))
                             .truncate(),
                     );
                 });

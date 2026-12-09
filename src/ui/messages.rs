@@ -1001,7 +1001,7 @@ fn render_activity_summary(
                 } else {
                     ICON_CHEVRON_RIGHT
                 })
-                .font(FontId::new(FS_TINY - 1.5, icon_font()))
+                .font(FontId::new(FS_MICRO, icon_font()))
                 .color(chevron_col),
             );
         });
@@ -1506,7 +1506,7 @@ fn system_report_disclosure_row(
         } else {
             ICON_CHEVRON_RIGHT
         },
-        FontId::new(FS_TINY - 1.5, icon_font()),
+        FontId::new(FS_MICRO, icon_font()),
         ink,
     );
     ui.painter().text(

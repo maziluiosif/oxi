@@ -230,7 +230,7 @@ impl<'a> ModelPicker<'a> {
                 egui::pos2(rect.right() - pad.x - CHEVRON_W * 0.5, rect.center().y),
                 egui::Align2::CENTER_CENTER,
                 if open { ICON_ANGLE_UP } else { ICON_ANGLE_DOWN },
-                egui::FontId::new(9.0, icon_font()),
+                egui::FontId::new(FS_MICRO, icon_font()),
                 if resp.hovered() || open {
                     color
                 } else {
@@ -403,7 +403,7 @@ fn body(
                             r.center(),
                             egui::Align2::CENTER_CENTER,
                             if on { ICON_STAR } else { ICON_STAR_OUTLINE },
-                            egui::FontId::new(15.0, icon_font()),
+                            egui::FontId::new(FS_H3, icon_font()),
                             if on {
                                 c_accent()
                             } else if hovered {
@@ -678,7 +678,7 @@ fn model_row(
             } else {
                 ICON_STAR_OUTLINE
             },
-            egui::FontId::new(15.0, icon_font()),
+            egui::FontId::new(FS_H3, icon_font()),
             if model.favorite {
                 c_accent()
             } else if star.hovered() {

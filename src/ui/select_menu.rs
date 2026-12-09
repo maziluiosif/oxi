@@ -782,7 +782,7 @@ fn quiet_button_with_icon(
             egui::pos2(rect.left() + pad.x + 6.0, rect.center().y),
             egui::Align2::CENTER_CENTER,
             icon,
-            egui::FontId::new(FS_SMALL + 1.0, icon_font()),
+            egui::FontId::new(FS_BODY, icon_font()),
             if open || resp.hovered() {
                 color
             } else {
@@ -798,7 +798,7 @@ fn quiet_button_with_icon(
             egui::pos2(rect.right() - pad.x - CHEVRON_W * 0.5, rect.center().y),
             egui::Align2::CENTER_CENTER,
             if open { ICON_ANGLE_UP } else { ICON_ANGLE_DOWN },
-            egui::FontId::new(9.0, icon_font()),
+            egui::FontId::new(FS_MICRO, icon_font()),
             if resp.hovered() || open {
                 color
             } else {
@@ -851,7 +851,7 @@ fn quiet_button(ui: &mut Ui, id: Id, text: &str, max_w: f32, open: bool) -> Resp
             egui::pos2(rect.right() - pad.x - CHEVRON_W * 0.5, rect.center().y),
             egui::Align2::CENTER_CENTER,
             if open { ICON_ANGLE_UP } else { ICON_ANGLE_DOWN },
-            egui::FontId::new(9.0, icon_font()),
+            egui::FontId::new(FS_MICRO, icon_font()),
             if resp.hovered() || open {
                 color
             } else {
@@ -909,7 +909,7 @@ fn framed_button(ui: &mut Ui, id: Id, text: &str, width: f32, open: bool) -> Res
             egui::pos2(rect.right() - pad.x - CHEVRON_W * 0.5, rect.center().y),
             egui::Align2::CENTER_CENTER,
             if open { ICON_ANGLE_UP } else { ICON_ANGLE_DOWN },
-            egui::FontId::new(9.0, icon_font()),
+            egui::FontId::new(FS_MICRO, icon_font()),
             if open { c_accent() } else { c_text_muted() },
         );
     }

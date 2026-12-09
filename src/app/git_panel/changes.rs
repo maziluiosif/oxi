@@ -667,7 +667,8 @@ impl OxiApp {
                         status_rect.center(),
                         egui::Align2::CENTER_CENTER,
                         entry.status,
-                        FontId::monospace(FS_SMALL),
+                        // Same size as the Explorer's status letter for the same file.
+                        FontId::monospace(FS_TINY),
                         crate::app::file_explorer::git_status_color(entry.status),
                     );
                     ui.add_space(6.0);
