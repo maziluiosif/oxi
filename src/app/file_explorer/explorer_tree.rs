@@ -590,7 +590,7 @@ impl OxiApp {
                     ui.ctx().request_repaint();
                 }
                 if chrome::icon_button_plain(ui, ICON_COLLAPSE_ALL, CONTROL, false)
-                    .on_hover_text("Collapse All")
+                    .on_hover_text("Collapse all")
                     .clicked()
                 {
                     self.conv.explorer.expanded.clear();
@@ -608,20 +608,20 @@ impl OxiApp {
                     false,
                     active.is_some(),
                 )
-                .on_hover_text("Reveal Active File")
+                .on_hover_text("Reveal active file")
                 .clicked()
                     && let Some(path) = active.map(|doc| doc.path.clone())
                 {
                     self.reveal_editor_file_in_explorer(&path);
                 }
                 if chrome::icon_button_plain(ui, ICON_FOLDER_PLUS, CONTROL, false)
-                    .on_hover_text("New Folder")
+                    .on_hover_text("New folder")
                     .clicked()
                 {
                     self.start_file_operation(FileOperation::NewFolder(root.to_path_buf()));
                 }
                 if chrome::icon_button_plain(ui, ICON_FILE, CONTROL, false)
-                    .on_hover_text("New File")
+                    .on_hover_text("New file")
                     .clicked()
                 {
                     self.start_file_operation(FileOperation::NewFile(root.to_path_buf()));
@@ -979,7 +979,7 @@ impl OxiApp {
 
     fn render_root_context_menu(&mut self, ui: &mut Ui, root: &Path) {
         ui.set_min_width(210.0);
-        if ui.button("New File").clicked() {
+        if ui.button("New file").clicked() {
             self.start_file_operation(FileOperation::NewFile(root.to_path_buf()));
             ui.close();
         }
@@ -987,26 +987,26 @@ impl OxiApp {
             self.start_file_operation(FileOperation::Rename(root.to_path_buf()));
             ui.close();
         }
-        if ui.button("Open Folder...").clicked() {
+        if ui.button("Open folder…").clicked() {
             self.open_workspace_folder();
             ui.close();
         }
-        if ui.button("Copy Path").clicked() {
+        if ui.button("Copy path").clicked() {
             ui.ctx().copy_text(root.display().to_string());
             ui.close();
         }
         ui.separator();
-        if ui.button("New Folder...").clicked() {
+        if ui.button("New folder…").clicked() {
             self.start_file_operation(FileOperation::NewFolder(root.to_path_buf()));
             ui.close();
         }
-        if ui.button("Find in Folder...").clicked() {
+        if ui.button("Find in folder…").clicked() {
             self.conv.editor.find_open = true;
             self.conv.editor.find_replace_open = false;
             self.conv.editor.focus_find_next_frame = true;
             ui.close();
         }
-        if ui.button("Open Global Scratchpad").clicked() {
+        if ui.button("Open global scratchpad").clicked() {
             self.open_scratchpad();
             ui.close();
         }
@@ -1015,7 +1015,7 @@ impl OxiApp {
     fn render_path_context_menu(&mut self, ui: &mut Ui, path: &Path, directory: bool) {
         ui.set_min_width(if directory { 210.0 } else { 170.0 });
         if directory {
-            if ui.button("New File").clicked() {
+            if ui.button("New file").clicked() {
                 self.start_file_operation(FileOperation::NewFile(path.to_path_buf()));
                 ui.close();
             }
@@ -1023,24 +1023,24 @@ impl OxiApp {
                 self.start_file_operation(FileOperation::Rename(path.to_path_buf()));
                 ui.close();
             }
-            if ui.button("Open Folder...").clicked() {
+            if ui.button("Open folder…").clicked() {
                 crate::os_open::open_path(path);
                 ui.close();
             }
-            if ui.button("Copy Path").clicked() {
+            if ui.button("Copy path").clicked() {
                 ui.ctx().copy_text(path.display().to_string());
                 ui.close();
             }
             ui.separator();
-            if ui.button("New Folder...").clicked() {
+            if ui.button("New folder…").clicked() {
                 self.start_file_operation(FileOperation::NewFolder(path.to_path_buf()));
                 ui.close();
             }
-            if ui.button("Delete Folder").clicked() {
+            if ui.button("Delete folder").clicked() {
                 self.start_file_operation(FileOperation::DeleteFolder(path.to_path_buf()));
                 ui.close();
             }
-            if ui.button("Find in Folder...").clicked() {
+            if ui.button("Find in folder…").clicked() {
                 self.conv.editor.find_open = true;
                 self.conv.editor.find_replace_open = false;
                 ui.close();
@@ -1050,7 +1050,7 @@ impl OxiApp {
                 self.start_file_operation(FileOperation::Rename(path.to_path_buf()));
                 ui.close();
             }
-            if ui.button("Delete File").clicked() {
+            if ui.button("Delete file").clicked() {
                 self.start_file_operation(FileOperation::Delete(path.to_path_buf()));
                 ui.close();
             }
@@ -1058,7 +1058,7 @@ impl OxiApp {
                 crate::os_open::reveal_path(path);
                 ui.close();
             }
-            if ui.button("Copy Path").clicked() {
+            if ui.button("Copy path").clicked() {
                 ui.ctx().copy_text(path.display().to_string());
                 ui.close();
             }

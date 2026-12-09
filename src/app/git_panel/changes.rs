@@ -264,10 +264,10 @@ impl OxiApp {
                 if gen_active && self.conv.git_ui.commit_after_gen {
                     ("", "Generating & committing…", false)
                 } else {
-                    (ICON_MAGIC, "Generate & Commit", !gen_active)
+                    (ICON_MAGIC, "Generate & commit", !gen_active)
                 }
             } else if stage_all_on_commit {
-                (ICON_CHECK, "Stage all & Commit", can_commit)
+                (ICON_CHECK, "Stage all & commit", can_commit)
             } else {
                 (ICON_CHECK, "Commit", can_commit)
             };
@@ -301,9 +301,9 @@ impl OxiApp {
                 }
             }
             let (gen_icon, gen_label) = if gen_active {
-                ("", "Generating…")
+                ("", "Writing…")
             } else {
-                (ICON_MAGIC, "Generate")
+                (ICON_MAGIC, "Write message")
             };
             if crate::ui::chrome::ghost_button_icon_enabled(
                 ui,

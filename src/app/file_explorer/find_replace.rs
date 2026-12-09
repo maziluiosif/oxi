@@ -473,7 +473,7 @@ impl OxiApp {
             let mut action_x = field_rect.right() + GAP;
             for (label, action) in [
                 ("Replace", &mut replace_one),
-                ("Replace All", &mut replace_all),
+                ("Replace all", &mut replace_all),
             ] {
                 let rect = Rect::from_min_size(
                     egui::pos2(action_x, replace_row.top()),

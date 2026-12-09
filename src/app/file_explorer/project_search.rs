@@ -1247,7 +1247,7 @@ impl OxiApp {
                     button,
                     egui::Button::new(icon_glyph(ICON_REFRESH, FS_SMALL)).min_size(button.size()),
                 )
-                .on_hover_text("Replace All")
+                .on_hover_text("Replace all")
                 .clicked();
             if clicked && can_replace {
                 let (total, files) = search.total_hits();
