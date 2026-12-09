@@ -362,11 +362,11 @@ impl OxiApp {
                     // A destructive call gets no highlighted default: Allow is a plain button
                     // next to Deny, so neither habit nor Enter picks it.
                     let allow = if danger.is_some() {
-                        crate::ui::chrome::ghost_button(ui, "Allow", false)
-                            .on_hover_text("Run this call anyway")
+                        crate::ui::chrome::ghost_button(ui, "Allow once", false)
+                            .on_hover_text("Run this call anyway; ask again next time")
                     } else {
-                        crate::ui::chrome::primary_button(ui, "Allow")
-                            .on_hover_text("Run this call (Enter)")
+                        crate::ui::chrome::primary_button(ui, "Allow once")
+                            .on_hover_text("Run this call; ask again next time (Enter)")
                     };
                     if allow.clicked() {
                         self.respond_to_approval(ApprovalDecision::Approve);
@@ -399,13 +399,17 @@ impl OxiApp {
                     // would be a blank cheque.
                     if pa.name != "bash"
                         && !pa.name.trim().is_empty()
-                        && crate::ui::chrome::ghost_button(ui, "Always allow here", false)
-                            .on_hover_text(format!(
-                                "Run this and never ask again for \u{201c}{}\u{201d} in this workspace \
+                        && crate::ui::chrome::ghost_button(
+                            ui,
+                            "Always allow in this project",
+                            false,
+                        )
+                        .on_hover_text(format!(
+                            "Run this and never ask again for \u{201c}{}\u{201d} in this project \
                                  (edit the list in Settings → Permissions → Approvals)",
-                                pa.name
-                            ))
-                            .clicked()
+                            pa.name
+                        ))
+                        .clicked()
                     {
                         let root = std::path::PathBuf::from(
                             self.active_workspace().root_path.trim().to_owned(),

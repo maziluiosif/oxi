@@ -150,8 +150,8 @@ const ENTRIES: &[Entry] = &[
     ),
     (
         SettingsTab::Permissions,
-        "Oxi tool permissions",
-        "Oxi tool permissions",
+        "Built-in tool permissions",
+        "Built-in tool permissions",
         "ask before oxi tools confirmation approval permission mcp orchestrator delegation notes chat evidence auto",
     ),
     (
@@ -548,7 +548,7 @@ pub(super) fn search(query: &str) -> Vec<SettingsHit> {
         let page = tab_title(SettingsTab::Permissions);
         let group = info.group.label();
         let haystack = format!(
-            "{} {} {} {} Oxi tool permissions confirmation approval permission mcp auto ask {}",
+            "{} {} {} {} Built-in tool permissions confirmation approval permission mcp auto ask {}",
             info.name, info.label, info.description, group, page
         )
         .to_lowercase();
@@ -739,7 +739,7 @@ mod tests {
                     hit.target,
                     SettingsTarget::Page {
                         tab: SettingsTab::Permissions,
-                        card: Some("Oxi tool permissions"),
+                        card: Some("Built-in tool permissions"),
                     }
                 )),
                 "{query}"
