@@ -944,7 +944,7 @@ impl OxiApp {
         if configured.is_empty() && query.is_empty() {
             entries.push(PickerEntry {
                 primary: "No providers configured yet".into(),
-                secondary: "Settings › Providers".into(),
+                secondary: "Settings → Providers".into(),
                 ..Default::default()
             });
         }

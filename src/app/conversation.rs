@@ -228,7 +228,7 @@ impl OxiApp {
         }
     }
 
-    /// Opens Settings → Models & providers on the provider the active chat uses.
+    /// Opens Settings → Providers on the provider the active chat uses.
     fn open_provider_settings_for_active(&mut self) {
         let key = self.active_session_key();
         let provider = self.ensure_session_config(key).provider;
@@ -385,7 +385,7 @@ impl OxiApp {
                         )
                         .on_hover_text(
                             "Run this and never ask again for simple commands starting with it \
-                             (edit the list in Settings → Agent → Approvals)",
+                             (edit the list in Settings → Permissions → Approvals)",
                         )
                         .clicked()
                     {
@@ -402,7 +402,7 @@ impl OxiApp {
                         && crate::ui::chrome::ghost_button(ui, "Always allow here", false)
                             .on_hover_text(format!(
                                 "Run this and never ask again for `{}` in this workspace \
-                                 (edit the list in Settings → Agent → Approvals)",
+                                 (edit the list in Settings → Permissions → Approvals)",
                                 pa.name
                             ))
                             .clicked()
@@ -598,12 +598,12 @@ impl OxiApp {
                 (
                     ICON_MAGIC,
                     "Improve",
-                    "Analyze this repo and suggest the highest-impact improvements",
+                    "Suggest the changes that would help this project most",
                 ),
                 (
                     ICON_SEARCH,
                     "Review",
-                    "Find TODOs and risky code paths in this workspace",
+                    "Find TODOs and risky code in this project",
                 ),
                 (
                     ICON_EXPLORER,

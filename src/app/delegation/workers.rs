@@ -129,7 +129,7 @@ impl OxiApp {
                 (None, _) => Some("The lead's chat is not open in oxi.".to_string()),
                 (_, None) => Some(format!("Unknown agent `{}`.", w.provider)),
                 _ if running + accepted >= max => Some(format!(
-                    "At most {max} workers run at once (Settings > Orchestrator); wait for one to end."
+                    "At most {max} workers run at once (Settings → Providers → Orchestrator); wait for one to end."
                 )),
                 _ if remote && w.access == Access::Edit && editing_now + edits_accepted >= 1 => {
                     Some("Remote workspace: one editing worker at a time.".into())
