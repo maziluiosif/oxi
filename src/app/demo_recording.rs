@@ -1610,7 +1610,7 @@ fn tour(rec: &mut Recorder<'_>) {
     rec.chapter(
         0,
         "Run open models on your own machine",
-        "Pick a GGUF from HuggingFace. oxi installs llama.cpp, downloads the model and runs it.",
+        "Pick a model from Hugging Face. oxi installs llama.cpp, downloads the model and runs it.",
     );
     rec.hold(4.2);
     rec.still("local-models");

@@ -47,10 +47,10 @@ pub(in crate::app) const PROVIDER_GROUPS: &[(&str, &[LlmProviderKind])] = &[
 pub(super) fn provider_blurb(kind: LlmProviderKind) -> &'static str {
     match kind {
         LlmProviderKind::LocalHf => {
-            "Download GGUF models and run them locally via oxi-managed llama-server."
+            "Download open models from Hugging Face and run them on this computer. No account needed."
         }
         LlmProviderKind::RemoteHf => {
-            "Download and run GGUF models on an SSH host via oxi-managed llama-server."
+            "Download open models from Hugging Face and run them on a server you reach over SSH."
         }
         LlmProviderKind::Ollama => {
             "Talk to a local or LAN Ollama server (OpenAI-compatible /v1 API)."
