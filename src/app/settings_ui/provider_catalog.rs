@@ -31,7 +31,7 @@ pub(in crate::app) const PROVIDER_GROUPS: &[(&str, &[LlmProviderKind])] = &[
         ],
     ),
     (
-        "External agents",
+        "Coding agents",
         &[
             LlmProviderKind::ClaudeCodeAcp,
             LlmProviderKind::CursorAcp,

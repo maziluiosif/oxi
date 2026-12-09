@@ -1313,7 +1313,7 @@ fn error_hint(error: &str) -> Option<&'static str> {
         "invalid_api_key",
         "incorrect api key",
     ]) {
-        Some("Check the API key in Settings → Models & providers.")
+        Some("Check the API key in Settings → Providers.")
     } else if has(&["403", "forbidden", "permission denied"]) {
         Some(
             "The key works but has no access to this model; pick another model or check the account.",
