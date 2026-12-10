@@ -521,6 +521,170 @@
  },
  {
   "category": "Development",
+  "id": "digitalocean",
+  "server": {
+   "description": "Build, deploy, manage, and troubleshoot applications and infrastructure on DigitalOcean.",
+   "name": "com.digitalocean/mcp",
+   "remotes": [
+    {
+     "headers": [
+      {
+       "description": "DigitalOcean Personal Access Token.",
+       "isRequired": true,
+       "isSecret": true,
+       "name": "Authorization"
+      }
+     ],
+     "type": "streamable-http",
+     "url": "https://mcp.digitalocean.com/mcp"
+    }
+   ],
+   "repository": {
+    "source": "github",
+    "url": "https://github.com/digitalocean-labs/mcp-digitalocean"
+   },
+   "title": "DigitalOcean",
+   "version": "0.1.1",
+   "websiteUrl": "https://docs.digitalocean.com/reference/mcp/configure-mcp/"
+  },
+  "title": "DigitalOcean"
+ },
+ {
+  "category": "Development",
+  "id": "azure",
+  "server": {
+   "description": "All Azure MCP tools to create a seamless connection between AI agents and Azure services.",
+   "name": "com.microsoft/azure",
+   "packages": [
+    {
+     "identifier": "Azure.Mcp",
+     "packageArguments": [
+      {
+       "type": "positional",
+       "value": "server"
+      },
+      {
+       "type": "positional",
+       "value": "start"
+      }
+     ],
+     "registryType": "nuget",
+     "transport": {
+      "type": "stdio"
+     },
+     "version": "3.0.0-beta.48"
+    },
+    {
+     "identifier": "@azure/mcp",
+     "packageArguments": [
+      {
+       "type": "positional",
+       "value": "server"
+      },
+      {
+       "type": "positional",
+       "value": "start"
+      }
+     ],
+     "registryType": "npm",
+     "transport": {
+      "type": "stdio"
+     },
+     "version": "3.0.0-beta.48"
+    },
+    {
+     "identifier": "msmcp-azure",
+     "packageArguments": [
+      {
+       "type": "positional",
+       "value": "server"
+      },
+      {
+       "type": "positional",
+       "value": "start"
+      }
+     ],
+     "registryType": "pypi",
+     "runtimeArguments": [
+      {
+       "name": "--from",
+       "type": "named",
+       "value": "msmcp-azure==3.0.0"
+      },
+      {
+       "type": "positional",
+       "value": "azmcp",
+       "valueHint": "command"
+      }
+     ],
+     "runtimeHint": "uvx",
+     "transport": {
+      "type": "stdio"
+     },
+     "version": "3.0.0"
+    },
+    {
+     "fileSha256": "980b09575ce16a92e9cf96233d933446622f3e19f0d298beec9564121f438e5f",
+     "identifier": "https://github.com/microsoft/mcp/releases/download/Azure.Mcp.Server-3.0.0-beta.48/Azure.Mcp.Server-win-x64.mcpb",
+     "registryType": "mcpb",
+     "transport": {
+      "type": "stdio"
+     }
+    },
+    {
+     "fileSha256": "f52c99befe49bdd80eee49da2e7c9b420fd3423b5739750cf664ed46b7ddc232",
+     "identifier": "https://github.com/microsoft/mcp/releases/download/Azure.Mcp.Server-3.0.0-beta.48/Azure.Mcp.Server-win-arm64.mcpb",
+     "registryType": "mcpb",
+     "transport": {
+      "type": "stdio"
+     }
+    },
+    {
+     "fileSha256": "21df704aabab188fb2e0c7c186359845b7a33a2875d837da32769ca9d4bdaf01",
+     "identifier": "https://github.com/microsoft/mcp/releases/download/Azure.Mcp.Server-3.0.0-beta.48/Azure.Mcp.Server-linux-x64.mcpb",
+     "registryType": "mcpb",
+     "transport": {
+      "type": "stdio"
+     }
+    },
+    {
+     "fileSha256": "8de45f3870442961456752413ba697c65a070d684fbf99535fa4ea0e99bf48dd",
+     "identifier": "https://github.com/microsoft/mcp/releases/download/Azure.Mcp.Server-3.0.0-beta.48/Azure.Mcp.Server-linux-arm64.mcpb",
+     "registryType": "mcpb",
+     "transport": {
+      "type": "stdio"
+     }
+    },
+    {
+     "fileSha256": "dc7e4b178e19fe7b24cad89b636623b9c61f4cf2aeee57747d7280c0c0abf4c2",
+     "identifier": "https://github.com/microsoft/mcp/releases/download/Azure.Mcp.Server-3.0.0-beta.48/Azure.Mcp.Server-osx-x64.mcpb",
+     "registryType": "mcpb",
+     "transport": {
+      "type": "stdio"
+     }
+    },
+    {
+     "fileSha256": "f4737f574b57b374b9e59e2dd87e0b1f0859f92524d56af5cc9ce4a36b56a192",
+     "identifier": "https://github.com/microsoft/mcp/releases/download/Azure.Mcp.Server-3.0.0-beta.48/Azure.Mcp.Server-osx-arm64.mcpb",
+     "registryType": "mcpb",
+     "transport": {
+      "type": "stdio"
+     }
+    }
+   ],
+   "repository": {
+    "source": "github",
+    "subfolder": "servers/Azure.Mcp.Server",
+    "url": "https://github.com/microsoft/mcp"
+   },
+   "title": "Azure MCP Server",
+   "version": "3.0.0-beta.48",
+   "websiteUrl": "https://github.com/microsoft/mcp/tree/main/servers/Azure.Mcp.Server"
+  },
+  "title": "Azure"
+ },
+ {
+  "category": "Development",
   "id": "context7",
   "server": {
    "description": "Up-to-date docs for AI agents",
@@ -633,6 +797,31 @@
    "websiteUrl": "https://github.com/MicrosoftDocs/mcp"
   },
   "title": "Microsoft Learn"
+ },
+ {
+  "category": "Development",
+  "id": "google-developer-docs",
+  "server": {
+   "description": "Provides access to Google's public developer documentation.",
+   "name": "com.googleapis.developerknowledge/mcp",
+   "remotes": [
+    {
+     "headers": [
+      {
+       "description": "Google Cloud API key with this API enabled.",
+       "isRequired": true,
+       "isSecret": true,
+       "name": "X-Goog-Api-Key"
+      }
+     ],
+     "type": "streamable-http",
+     "url": "https://developerknowledge.googleapis.com/mcp"
+    }
+   ],
+   "title": "Google Developer Docs",
+   "version": "1.0.0"
+  },
+  "title": "Google Developer Docs"
  },
  {
   "category": "Development",
@@ -754,6 +943,24 @@
    "websiteUrl": "https://grafana.com/docs/grafana/latest/developer-resources/mcp/"
   },
   "title": "Grafana"
+ },
+ {
+  "category": "Development",
+  "id": "datadog",
+  "server": {
+   "description": "Official Datadog MCP server for logs, metrics, traces, monitors, and incidents.",
+   "name": "com.datadoghq/mcp",
+   "remotes": [
+    {
+     "type": "streamable-http",
+     "url": "https://mcp.datadoghq.com/api/unstable/mcp-server/mcp"
+    }
+   ],
+   "title": "Datadog",
+   "version": "1.0.0",
+   "websiteUrl": "https://docs.datadoghq.com/bits_ai/mcp_server/"
+  },
+  "title": "Datadog"
  },
  {
   "category": "Data",
@@ -2135,6 +2342,367 @@
  },
  {
   "category": "Productivity",
+  "id": "google-workspace",
+  "server": {
+   "description": "Google Workspace MCP server for Gmail, Drive, Calendar, Docs, Sheets, Slides, Forms, Tasks, Chat.",
+   "name": "io.github.taylorwilsdon/workspace-mcp",
+   "packages": [
+    {
+     "environmentVariables": [
+      {
+       "description": "Google Cloud OAuth 2.0 Desktop Client ID (or set GOOGLE_CLIENT_SECRET_PATH below).",
+       "name": "GOOGLE_OAUTH_CLIENT_ID",
+       "placeholder": "123456789-abc.apps.googleusercontent.com"
+      },
+      {
+       "description": "Google Cloud OAuth 2.0 Desktop Client Secret.",
+       "isSecret": true,
+       "name": "GOOGLE_OAUTH_CLIENT_SECRET"
+      },
+      {
+       "description": "Path to a downloaded Google OAuth client_secret.json file (alternative to Client ID/Secret).",
+       "format": "filepath",
+       "name": "GOOGLE_CLIENT_SECRET_PATH"
+      },
+      {
+       "description": "Default Google account email for single-user mode.",
+       "name": "USER_GOOGLE_EMAIL",
+       "placeholder": "you@gmail.com"
+      }
+     ],
+     "identifier": "workspace-mcp",
+     "registryType": "pypi",
+     "transport": {
+      "type": "stdio"
+     },
+     "version": "2.7.1"
+    }
+   ],
+   "title": "Google Workspace (Gmail, Drive, Calendar)",
+   "version": "2.7.1"
+  },
+  "title": "Google Workspace (Gmail, Drive, Calendar)"
+ },
+ {
+  "category": "Productivity",
+  "id": "gmail",
+  "server": {
+   "description": "Gmail integration with OAuth authentication, message search, batch operations, and Sheets export",
+   "name": "io.github.mcp-z/mcp-gmail",
+   "packages": [
+    {
+     "environmentVariables": [
+      {
+       "description": "Google OAuth client ID (required for OAuth authentication modes)",
+       "isRequired": true,
+       "name": "GOOGLE_CLIENT_ID",
+       "placeholder": "123456789-abcdefghijk.apps.googleusercontent.com"
+      },
+      {
+       "description": "Google OAuth client secret (optional for public clients)",
+       "isSecret": true,
+       "name": "GOOGLE_CLIENT_SECRET",
+       "placeholder": "GOCSPX-abcdefghijklmnop"
+      },
+      {
+       "description": "Path to service account JSON key file (required for service-account auth mode)",
+       "name": "GOOGLE_SERVICE_ACCOUNT_KEY_FILE",
+       "placeholder": "/path/to/service-account-key.json"
+      },
+      {
+       "choices": [
+        "loopback-oauth",
+        "service-account"
+       ],
+       "description": "Authentication mode",
+       "name": "AUTH_MODE",
+       "placeholder": "loopback-oauth",
+       "value": "loopback-oauth"
+      },
+      {
+       "default": "false",
+       "description": "Disable browser auto-open, return auth URL instead (true/false)",
+       "name": "HEADLESS",
+       "placeholder": "false"
+      },
+      {
+       "description": "OAuth redirect URI (optional, default: ephemeral loopback)",
+       "name": "REDIRECT_URI",
+       "placeholder": "http://localhost:{PORT}/oauth/callback"
+      },
+      {
+       "description": "Resource store URI for CSV export files (file://). Default: .mcp-z/mcp-gmail/files beside the nearest .mcp.json, else ~/.mcp-z/mcp-gmail/files",
+       "name": "RESOURCE_STORE_URI",
+       "placeholder": "file://~/.mcp-z/mcp-gmail/files"
+      },
+      {
+       "description": "HTTP server port (overrides --port)",
+       "name": "PORT",
+       "placeholder": "3000"
+      },
+      {
+       "description": "Base URL for HTTP transport (used for OAuth/DCR endpoints and file links)",
+       "name": "BASE_URL",
+       "placeholder": "http://localhost:{PORT}"
+      },
+      {
+       "choices": [
+        "debug",
+        "info",
+        "warn",
+        "error"
+       ],
+       "description": "Logging level",
+       "name": "LOG_LEVEL",
+       "placeholder": "info",
+       "value": "info"
+      }
+     ],
+     "identifier": "@mcp-z/mcp-gmail",
+     "packageArguments": [
+      {
+       "choices": [
+        "loopback-oauth",
+        "service-account"
+       ],
+       "description": "Authentication mode",
+       "name": "--auth",
+       "type": "named"
+      },
+      {
+       "description": "Disable browser auto-open, return auth URL instead",
+       "name": "--headless",
+       "type": "named"
+      },
+      {
+       "description": "OAuth redirect URI (default: ephemeral loopback)",
+       "name": "--redirect-uri",
+       "type": "named"
+      },
+      {
+       "description": "Path to service account JSON key file (overrides GOOGLE_SERVICE_ACCOUNT_KEY_FILE env var)",
+       "name": "--service-account-key-file",
+       "type": "named"
+      },
+      {
+       "description": "Override resource store URI for CSV export files",
+       "name": "--resource-store-uri",
+       "type": "named"
+      },
+      {
+       "description": "Override base URL for HTTP transport (used for OAuth/DCR endpoints and file links)",
+       "name": "--base-url",
+       "type": "named"
+      },
+      {
+       "choices": [
+        "debug",
+        "info",
+        "warn",
+        "error"
+       ],
+       "description": "Override logging level",
+       "name": "--log-level",
+       "type": "named"
+      }
+     ],
+     "registryType": "npm",
+     "runtimeArguments": [],
+     "runtimeHint": "npx",
+     "transport": {
+      "type": "stdio"
+     },
+     "version": "2.5.4"
+    },
+    {
+     "environmentVariables": [
+      {
+       "description": "Google OAuth client ID (required for OAuth authentication modes)",
+       "isRequired": true,
+       "name": "GOOGLE_CLIENT_ID",
+       "placeholder": "123456789-abcdefghijk.apps.googleusercontent.com"
+      },
+      {
+       "description": "Google OAuth client secret (optional for public clients)",
+       "isSecret": true,
+       "name": "GOOGLE_CLIENT_SECRET",
+       "placeholder": "GOCSPX-abcdefghijklmnop"
+      },
+      {
+       "description": "Path to service account JSON key file (required for service-account auth mode)",
+       "name": "GOOGLE_SERVICE_ACCOUNT_KEY_FILE",
+       "placeholder": "/path/to/service-account-key.json"
+      },
+      {
+       "choices": [
+        "loopback-oauth",
+        "service-account",
+        "dcr"
+       ],
+       "description": "Authentication mode",
+       "name": "AUTH_MODE",
+       "placeholder": "loopback-oauth",
+       "value": "loopback-oauth"
+      },
+      {
+       "default": "false",
+       "description": "Disable browser auto-open, return auth URL instead (true/false)",
+       "name": "HEADLESS",
+       "placeholder": "false"
+      },
+      {
+       "description": "OAuth redirect URI (optional, default: ephemeral loopback)",
+       "name": "REDIRECT_URI",
+       "placeholder": "http://localhost:{PORT}/oauth/callback"
+      },
+      {
+       "description": "DCR client storage URI (for self-hosted DCR mode)",
+       "name": "DCR_STORE_URI",
+       "placeholder": "file+shared://~/.mcp-z/dcr.json"
+      },
+      {
+       "description": "Resource store URI for CSV export files (file://). Default: .mcp-z/mcp-gmail/files beside the nearest .mcp.json, else ~/.mcp-z/mcp-gmail/files",
+       "name": "RESOURCE_STORE_URI",
+       "placeholder": "file://~/.mcp-z/mcp-gmail/files"
+      },
+      {
+       "description": "HTTP server port (overrides --port)",
+       "name": "PORT",
+       "placeholder": "3000"
+      },
+      {
+       "description": "Base URL for HTTP transport (used for OAuth/DCR endpoints and file links)",
+       "name": "BASE_URL",
+       "placeholder": "http://localhost:{PORT}"
+      },
+      {
+       "choices": [
+        "debug",
+        "info",
+        "warn",
+        "error"
+       ],
+       "description": "Logging level",
+       "name": "LOG_LEVEL",
+       "placeholder": "info",
+       "value": "info"
+      }
+     ],
+     "identifier": "@mcp-z/mcp-gmail",
+     "packageArguments": [
+      {
+       "description": "HTTP server port",
+       "name": "--port",
+       "type": "named",
+       "value": "9002"
+      },
+      {
+       "choices": [
+        "loopback-oauth",
+        "service-account",
+        "dcr"
+       ],
+       "description": "Authentication mode",
+       "name": "--auth",
+       "type": "named"
+      },
+      {
+       "description": "Disable browser auto-open, return auth URL instead",
+       "name": "--headless",
+       "type": "named"
+      },
+      {
+       "description": "OAuth redirect URI (default: ephemeral loopback)",
+       "name": "--redirect-uri",
+       "type": "named"
+      },
+      {
+       "description": "Path to service account JSON key file (overrides GOOGLE_SERVICE_ACCOUNT_KEY_FILE env var)",
+       "name": "--service-account-key-file",
+       "type": "named"
+      },
+      {
+       "description": "DCR client storage URI (for self-hosted DCR mode)",
+       "name": "--dcr-store-uri",
+       "type": "named"
+      },
+      {
+       "description": "Override resource store URI for CSV export files",
+       "name": "--resource-store-uri",
+       "type": "named"
+      },
+      {
+       "description": "Override base URL for HTTP transport (used for OAuth/DCR endpoints and file links)",
+       "name": "--base-url",
+       "type": "named"
+      },
+      {
+       "choices": [
+        "debug",
+        "info",
+        "warn",
+        "error"
+       ],
+       "description": "Override logging level",
+       "name": "--log-level",
+       "type": "named"
+      }
+     ],
+     "registryType": "npm",
+     "runtimeArguments": [],
+     "runtimeHint": "npx",
+     "transport": {
+      "type": "streamable-http",
+      "url": "http://localhost:{PORT}/mcp"
+     },
+     "version": "2.5.4"
+    }
+   ],
+   "title": "Gmail",
+   "version": "2.5.4",
+   "websiteUrl": "https://github.com/mcp-z/mcp-gmail#readme"
+  },
+  "title": "Gmail"
+ },
+ {
+  "category": "Productivity",
+  "id": "google-drive",
+  "server": {
+   "description": "Secure access to Google Drive, Docs, Sheets, Slides, and Calendar through MCP.",
+   "name": "io.github.piotr-agier/google-drive-mcp",
+   "packages": [
+    {
+     "environmentVariables": [
+      {
+       "description": "Path to a Google OAuth 2.0 Desktop app credentials JSON file.",
+       "format": "filepath",
+       "isRequired": true,
+       "isSecret": true,
+       "name": "GOOGLE_DRIVE_OAUTH_CREDENTIALS"
+      }
+     ],
+     "identifier": "@piotr-agier/google-drive-mcp",
+     "registryType": "npm",
+     "runtimeHint": "npx",
+     "transport": {
+      "type": "stdio"
+     },
+     "version": "2.14.1"
+    }
+   ],
+   "repository": {
+    "id": "1028345101",
+    "source": "github",
+    "url": "https://github.com/piotr-agier/google-drive-mcp"
+   },
+   "title": "Google Drive MCP",
+   "version": "2.14.1",
+   "websiteUrl": "https://github.com/piotr-agier/google-drive-mcp#readme"
+  },
+  "title": "Google Drive (Docs, Sheets, Slides)"
+ },
+ {
+  "category": "Productivity",
   "id": "notion",
   "server": {
    "description": "Notion's official MCP server: search, read, and update your Notion workspace from AI tools.",
@@ -2191,6 +2759,37 @@
    "websiteUrl": "https://linear.app"
   },
   "title": "Linear"
+ },
+ {
+  "category": "Productivity",
+  "id": "todoist",
+  "server": {
+   "description": "Official Todoist MCP server. Manage tasks and projects. Hosted, no API key needed.",
+   "icons": [
+    {
+     "mimeType": "image/png",
+     "sizes": [
+      "180x180"
+     ],
+     "src": "https://app.todoist.com/apple-touch-icon.png"
+    }
+   ],
+   "name": "net.todoist/mcp",
+   "remotes": [
+    {
+     "type": "streamable-http",
+     "url": "https://ai.todoist.net/mcp"
+    }
+   ],
+   "repository": {
+    "source": "github",
+    "url": "https://github.com/Doist/todoist-mcp"
+   },
+   "title": "Todoist",
+   "version": "1.0.1",
+   "websiteUrl": "https://www.todoist.com/help/todoist/todoist-and-ai/connect-todoist-to-an-ai-assistant-xMSzFfHng"
+  },
+  "title": "Todoist"
  },
  {
   "category": "Productivity",
@@ -2280,6 +2879,57 @@
   "title": "Zapier"
  },
  {
+  "category": "Productivity",
+  "id": "google-calendar",
+  "server": {
+   "description": "Read, create, update, and manage Google Calendar events across one or more Google accounts.",
+   "name": "io.github.nspady/google-calendar-mcp",
+   "packages": [
+    {
+     "environmentVariables": [
+      {
+       "description": "Path to a Google Cloud OAuth 2.0 Desktop credentials JSON file.",
+       "format": "filepath",
+       "isRequired": true,
+       "name": "GOOGLE_OAUTH_CREDENTIALS"
+      }
+     ],
+     "identifier": "@cocal/google-calendar-mcp",
+     "registryType": "npm",
+     "transport": {
+      "type": "stdio"
+     },
+     "version": "2.8.1"
+    }
+   ],
+   "repository": {
+    "url": "https://github.com/nspady/google-calendar-mcp"
+   },
+   "title": "Google Calendar",
+   "version": "2.8.1",
+   "websiteUrl": "https://github.com/nspady/google-calendar-mcp"
+  },
+  "title": "Google Calendar"
+ },
+ {
+  "category": "Productivity",
+  "id": "clickup",
+  "server": {
+   "description": "Official ClickUp MCP server for tasks, docs, spaces, lists, and time tracking.",
+   "name": "com.clickup/mcp",
+   "remotes": [
+    {
+     "type": "streamable-http",
+     "url": "https://mcp.clickup.com/mcp"
+    }
+   ],
+   "title": "ClickUp",
+   "version": "1.0.0",
+   "websiteUrl": "https://developer.clickup.com/docs/mcp"
+  },
+  "title": "ClickUp"
+ },
+ {
   "category": "Design",
   "id": "figma",
   "server": {
@@ -2299,6 +2949,27 @@
    "version": "1.0.3"
   },
   "title": "Figma"
+ },
+ {
+  "category": "Design",
+  "id": "miro",
+  "server": {
+   "description": "Official Miro MCP server - Supports context to code and creating diagrams, docs, and data tables.",
+   "name": "io.github.miroapp/mcp-server",
+   "remotes": [
+    {
+     "type": "streamable-http",
+     "url": "https://mcp.miro.com/"
+    }
+   ],
+   "repository": {
+    "source": "github",
+    "url": "https://github.com/miroapp/miro-ai"
+   },
+   "title": "Miro",
+   "version": "1.0.2"
+  },
+  "title": "Miro"
  },
  {
   "category": "Design",
@@ -2508,6 +3179,31 @@
    "websiteUrl": "https://resend.com/docs/mcp-server"
   },
   "title": "Resend"
+ },
+ {
+  "category": "Web & search",
+  "id": "google-maps",
+  "server": {
+   "description": "Ground your AI applications with trusted geospatial data from Google Maps.",
+   "name": "com.googleapis.mapstools/mcp",
+   "remotes": [
+    {
+     "headers": [
+      {
+       "description": "Google Cloud API key with this API enabled.",
+       "isRequired": true,
+       "isSecret": true,
+       "name": "X-Goog-Api-Key"
+      }
+     ],
+     "type": "streamable-http",
+     "url": "https://mapstools.googleapis.com/mcp"
+    }
+   ],
+   "title": "Google Maps",
+   "version": "1.0.0"
+  },
+  "title": "Google Maps"
  },
  {
   "category": "Web & search",
@@ -2752,6 +3448,84 @@
  },
  {
   "category": "Local",
+  "id": "git",
+  "server": {
+   "description": "Read, search and manipulate Git repositories: status, diff, log, commit, branch and more",
+   "name": "io.github.modelcontextprotocol/server-git",
+   "packages": [
+    {
+     "identifier": "mcp-server-git",
+     "registryType": "pypi",
+     "transport": {
+      "type": "stdio"
+     },
+     "version": "2026.12.5"
+    }
+   ],
+   "repository": {
+    "source": "github",
+    "subfolder": "src/git",
+    "url": "https://github.com/modelcontextprotocol/servers"
+   },
+   "title": "Git",
+   "version": "2026.12.5"
+  },
+  "title": "Git"
+ },
+ {
+  "category": "Local",
+  "id": "memory",
+  "server": {
+   "description": "Persistent memory for an assistant, stored as a knowledge graph of entities and relations",
+   "name": "io.github.modelcontextprotocol/server-memory",
+   "packages": [
+    {
+     "identifier": "@modelcontextprotocol/server-memory",
+     "registryType": "npm",
+     "transport": {
+      "type": "stdio"
+     },
+     "version": "2.2.3"
+    }
+   ],
+   "repository": {
+    "source": "github",
+    "subfolder": "src/memory",
+    "url": "https://github.com/modelcontextprotocol/servers"
+   },
+   "title": "Memory",
+   "version": "2.2.3"
+  },
+  "title": "Memory"
+ },
+ {
+  "category": "Local",
+  "id": "time",
+  "server": {
+   "description": "Current time lookup and conversion between IANA timezones",
+   "name": "io.github.modelcontextprotocol/server-time",
+   "packages": [
+    {
+     "identifier": "mcp-server-time",
+     "registryType": "pypi",
+     "transport": {
+      "type": "stdio"
+     },
+     "version": "2026.12.5"
+    }
+   ],
+   "repository": {
+    "source": "github",
+    "subfolder": "src/time",
+    "url": "https://github.com/modelcontextprotocol/servers"
+   },
+   "title": "Time",
+   "version": "2026.12.5"
+  },
+  "title": "Time"
+ },
+ {
+  "category": "Local",
   "id": "sequential-thinking",
   "server": {
    "description": "Step-by-step problem solving through a sequence of thoughts that can be revised and branched",
@@ -2775,5 +3549,52 @@
    "version": "2.2.1"
   },
   "title": "Sequential Thinking"
+ },
+ {
+  "category": "Local",
+  "id": "bitwarden",
+  "server": {
+   "description": "Official Bitwarden MCP server for local vault management and password operations via Bitwarden CLI.",
+   "name": "io.github.bitwarden/mcp-server",
+   "packages": [
+    {
+     "environmentVariables": [
+      {
+       "description": "Session token from `bw unlock --raw` (requires Bitwarden CLI). Leave empty to unlock with your OS password dialog.",
+       "isSecret": true,
+       "name": "BW_SESSION"
+      },
+      {
+       "description": "Organization API client ID (only for Teams/Enterprise admin tools).",
+       "isSecret": true,
+       "name": "BW_CLIENT_ID"
+      },
+      {
+       "description": "Organization API client secret (only for Teams/Enterprise admin tools).",
+       "isSecret": true,
+       "name": "BW_CLIENT_SECRET"
+      },
+      {
+       "description": "Self-hosted Bitwarden API URL, if not using bitwarden.com.",
+       "name": "BW_API_BASE_URL",
+       "placeholder": "https://api.bitwarden.com"
+      }
+     ],
+     "identifier": "@bitwarden/mcp-server",
+     "registryType": "npm",
+     "transport": {
+      "type": "stdio"
+     },
+     "version": "2026.7.0"
+    }
+   ],
+   "repository": {
+    "url": "https://github.com/bitwarden/mcp-server"
+   },
+   "title": "Bitwarden",
+   "version": "2026.7.0",
+   "websiteUrl": "https://github.com/bitwarden/mcp-server"
+  },
+  "title": "Bitwarden"
  }
 ]

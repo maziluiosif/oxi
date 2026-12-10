@@ -301,3 +301,53 @@ fn search_matches_every_word() {
     assert!(!matches(notion, "notion github"));
     assert!(matches(notion, "  "));
 }
+
+#[test]
+fn google_and_bitwarden_connectors_build_cleanly() {
+    let bitwarden = bundled("io.github.bitwarden/mcp-server");
+    let bw_opt = &bitwarden.install_options()[0];
+    assert_eq!(bw_opt.runtime, Some("npx"));
+    let bw_cfg = bitwarden
+        .build(
+            bw_opt.source,
+            &bitwarden.suggested_name(),
+            &answers(&[("env:BW_SESSION", "tok")]),
+        )
+        .unwrap();
+    assert_eq!(bw_cfg.name, "bitwarden");
+    assert_eq!(bw_cfg.command, "npx");
+    assert_eq!(bw_cfg.args, vec!["-y", "@bitwarden/mcp-server@2026.7.0"]);
+    assert_eq!(bw_cfg.env, "BW_SESSION=tok");
+
+    let workspace = bundled("io.github.taylorwilsdon/workspace-mcp");
+    assert!(matches(workspace, "gmail"));
+    assert!(matches(workspace, "google drive"));
+    let ws_fields = workspace.fields(workspace.install_options()[0].source);
+    assert!(
+        ws_fields
+            .iter()
+            .any(|f| f.label == "GOOGLE_OAUTH_CLIENT_ID")
+    );
+
+    let gmail = bundled("io.github.mcp-z/mcp-gmail");
+    let gmail_fields = gmail.fields(gmail.install_options()[0].source);
+    assert!(
+        !gmail_fields.iter().any(|f| f.label == "-y"),
+        "redundant -y runtime flag should be stripped"
+    );
+
+    let maps = bundled("com.googleapis.mapstools/mcp");
+    let maps_opt = &maps.install_options()[0];
+    assert!(
+        maps.build(maps_opt.source, "google-maps", &BTreeMap::new())
+            .is_err()
+    );
+    let maps_cfg = maps
+        .build(
+            maps_opt.source,
+            "google-maps",
+            &answers(&[("header:X-Goog-Api-Key", "AIzaTest")]),
+        )
+        .unwrap();
+    assert_eq!(maps_cfg.headers, "X-Goog-Api-Key: AIzaTest");
+}

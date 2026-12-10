@@ -22,12 +22,12 @@ use crate::settings::{McpServerConfig, McpTransport};
 use crate::theme::*;
 use crate::ui::chrome::{
     alert_banner, card_divider_color, field_hint, field_label, ghost_button, ghost_button_icon,
-    mini_button_icon_accent, modal_backdrop, modal_frame, modal_title, pill_tab,
+    icon_label_job, mini_button_icon_accent, modal_backdrop, modal_frame, modal_title, pill_tab,
     primary_button_widget, setting_item, settings_password_field, settings_section,
     settings_section_title, settings_text_area, settings_text_field, sidebar_text_field, toggle,
 };
 
-const CARD_H: f32 = 104.0;
+const CARD_H: f32 = 126.0;
 const CARD_GAP: f32 = 10.0;
 const MODAL_W: f32 = 480.0;
 /// Quiet time after typing before the registry is searched.
@@ -499,17 +499,14 @@ impl OxiApp {
             ),
             |ui| {
                 setting_item(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(icon_glyph_rich_muted(ICON_SEARCH));
-                        let response = sidebar_text_field(
-                            ui,
-                            &mut state.query,
-                            "Search connectors (Notion, GitHub, databases, \u{2026})",
-                        );
-                        if response.changed() {
-                            state.query_edited_at = now;
-                        }
-                    });
+                    let response = sidebar_text_field(
+                        ui,
+                        &mut state.query,
+                        "Search connectors (Gmail, Bitwarden, Notion, GitHub, \u{2026})",
+                    );
+                    if response.changed() {
+                        state.query_edited_at = now;
+                    }
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
@@ -886,21 +883,39 @@ fn field_input(ui: &mut Ui, field: &Field, answers: &mut BTreeMap<String, String
                 "one per line"
             };
             settings_text_area(ui, value, hint, 2);
-        } else if field.secret {
+        } else if field.secret && !field.path {
             settings_password_field(ui, value, &field.placeholder);
         } else {
             settings_text_field(ui, value, &field.placeholder);
         }
-        if field.path
-            && ghost_button_icon(ui, ICON_FOLDER_OPEN, "Choose folder\u{2026}", false).clicked()
-            && let Some(dir) = rfd::FileDialog::new().pick_folder()
-        {
-            let dir = dir.to_string_lossy().into_owned();
-            if field.repeated && !value.trim().is_empty() {
-                value.push('\n');
-                value.push_str(&dir);
+        if field.path {
+            let label_lower = field.label.to_ascii_lowercase();
+            let help_lower = field.help.to_ascii_lowercase();
+            let wants_folder = field.repeated
+                || label_lower.contains("dir")
+                || label_lower.contains("folder")
+                || help_lower.contains("directory")
+                || help_lower.contains("folder");
+            let button_label = if wants_folder {
+                "Choose folder\u{2026}"
             } else {
-                *value = dir;
+                "Choose file\u{2026}"
+            };
+            if ghost_button_icon(ui, ICON_FOLDER_OPEN, button_label, false).clicked() {
+                let picked = if wants_folder {
+                    rfd::FileDialog::new().pick_folder()
+                } else {
+                    rfd::FileDialog::new().pick_file()
+                };
+                if let Some(path) = picked {
+                    let path = path.to_string_lossy().into_owned();
+                    if field.repeated && !value.trim().is_empty() {
+                        value.push('\n');
+                        value.push_str(&path);
+                    } else {
+                        *value = path;
+                    }
+                }
             }
         }
     }
@@ -949,10 +964,6 @@ fn connector_status_pill(
         Some(s) if s.error.is_some() => super::layout::warning_pill(ui, "Error"),
         _ => inactive_pill(ui, "Not checked"),
     }
-}
-
-fn icon_glyph_rich_muted(icon: &str) -> RichText {
-    crate::ui::chrome::icon_glyph_rich(icon, FS_SMALL, c_text_muted())
 }
 
 /// A rounded square with the connector's first letter, tinted from its name.
@@ -1022,6 +1033,7 @@ fn connector_card(ui: &mut Ui, width: f32, server: &Server, featured: bool, adde
                     .show(ui, |ui| {
                         ui.set_width(width - 24.0);
                         ui.set_height(CARD_H - 24.0);
+                        ui.spacing_mut().item_spacing.y = 4.0;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
                             avatar(ui, &title, 28.0);
@@ -1078,16 +1090,24 @@ fn connector_card(ui: &mut Ui, width: f32, server: &Server, featured: bool, adde
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if added {
-                                        ui.label(
-                                            RichText::new(format!("{ICON_CHECK} Added"))
-                                                .size(FS_TINY)
-                                                .color(c_success()),
+                                        ui.add(
+                                            egui::Label::new(icon_label_job(
+                                                ICON_CHECK,
+                                                "Added",
+                                                FS_TINY,
+                                                c_success(),
+                                            ))
+                                            .selectable(false),
                                         );
                                     } else {
-                                        ui.label(
-                                            RichText::new(format!("{ICON_PLUS} Add"))
-                                                .size(FS_TINY)
-                                                .color(c_accent()),
+                                        ui.add(
+                                            egui::Label::new(icon_label_job(
+                                                ICON_PLUS,
+                                                "Add",
+                                                FS_TINY,
+                                                c_accent(),
+                                            ))
+                                            .selectable(false),
                                         );
                                     }
                                 });
