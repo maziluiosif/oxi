@@ -56,6 +56,7 @@ pub enum SettingsTab {
     Storage,
     About,
     ImageGen,
+    Connectors,
 }
 
 /// Action to continue after the user resolves an unsaved-settings exit prompt.
@@ -898,6 +899,7 @@ pub struct SettingsPageState {
     pub connection: super::settings_ui::connection_helpers::ConnectionUiState,
     /// Settings → Image generation: SSH password draft, tests.
     pub image_gen: super::settings_ui::image_gen_panel::ImageGenPanelState,
+    pub connectors: super::settings_ui::connectors_panel::ConnectorsState,
 }
 
 /// The diff view that replaces the chat while a file/commit diff is open.
