@@ -76,6 +76,14 @@ pub(crate) struct RemoteState {
 /// [`RemoteState::computer_use`] key of the machine running the app.
 pub(crate) const LOCAL_MACHINE: &str = "";
 
+/// The button that asks for computer use's Accessibility access; on a Mac it opens System
+/// Settings at that list.
+pub(crate) const GRANT_ACCESS_LABEL: &str = if cfg!(target_os = "macos") {
+    "Open System Settings"
+} else {
+    "Grant access"
+};
+
 impl Default for RemoteState {
     fn default() -> Self {
         let (notes_tx, notes_rx) = std::sync::mpsc::channel();
@@ -222,11 +230,18 @@ impl OxiApp {
     /// Handle what the connections delivered. Runs every frame, before the agent events.
     pub(crate) fn drain_remote(&mut self, ctx: &egui::Context) {
         self.drop_unused_remote_clients();
-        {
+        let first_frame = {
             let mut slot = self.remote.ctx.lock().unwrap_or_else(|e| e.into_inner());
-            if slot.is_none() {
+            let first = slot.is_none();
+            if first {
                 *slot = Some(ctx.clone());
             }
+            first
+        };
+        // Check computer use at launch, not only when Settings opens: an update can leave oxi
+        // without the Accessibility access the user gave an earlier version.
+        if first_frame && self.conv.settings.computer_use {
+            self.sync_computer_use(LOCAL_MACHINE, false);
         }
         while let Ok(note) = self.remote.notes_rx.try_recv() {
             match note {
