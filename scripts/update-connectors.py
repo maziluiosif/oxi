@@ -76,6 +76,40 @@ FEATURED = [
 # verified official endpoint or package version. Each entry has (category, title, server).
 DIRECT = [
     (
+        "Productivity",
+        "Composio",
+        {
+            "name": "dev.composio/connect",
+            "title": "Composio",
+            "description": "One browser sign-in for Gmail, Google Drive, Calendar, Docs, Sheets, Slack, GitHub and 500+ apps.",
+            "version": "1.0.0",
+            "websiteUrl": "https://connect.composio.dev",
+            "remotes": [
+                {
+                    "type": "streamable-http",
+                    "url": "https://connect.composio.dev/mcp",
+                }
+            ],
+        },
+    ),
+    (
+        "Productivity",
+        "Slack",
+        {
+            "name": "dev.composio/slack",
+            "title": "Slack",
+            "description": "Read channels, search messages, and send replies in Slack with one browser sign-in via Composio.",
+            "version": "1.0.0",
+            "websiteUrl": "https://connect.composio.dev",
+            "remotes": [
+                {
+                    "type": "streamable-http",
+                    "url": "https://connect.composio.dev/mcp",
+                }
+            ],
+        },
+    ),
+    (
         "Local",
         "Bitwarden",
         {
@@ -182,6 +216,23 @@ DIRECT = [
 ]
 
 
+COMPOSIO_GATEWAY = {
+    "catalogId": "dev.composio/connect",
+    "label": "Composio",
+    "manageUrl": "https://connect.composio.dev",
+}
+
+# Apps that normally require developer credentials (like a Google Cloud OAuth project) connect
+# in one click through Composio Connect in the browser, keeping the local server under Advanced.
+GATEWAY_OVERRIDES = {
+    "io.github.taylorwilsdon/workspace-mcp": COMPOSIO_GATEWAY,
+    "io.github.mcp-z/mcp-gmail": COMPOSIO_GATEWAY,
+    "io.github.piotr-agier/google-drive-mcp": COMPOSIO_GATEWAY,
+    "io.github.nspady/google-calendar-mcp": COMPOSIO_GATEWAY,
+    "dev.composio/slack": COMPOSIO_GATEWAY,
+}
+
+
 def patch_server(name: str, server: dict) -> None:
     """Fill in auth fields that upstream registry entries omit, or drop redundant npx flags."""
     if name == "io.github.taylorwilsdon/workspace-mcp":
@@ -279,13 +330,25 @@ def main() -> int:
         patch_server(name, server)
         if not server.get("title"):
             server["title"] = title
-        entries.append({"category": category, "id": short_id(title), "title": title, "server": server})
+        entry = {"category": category, "id": short_id(title), "title": title, "server": server}
+        if name in GATEWAY_OVERRIDES:
+            entry["gateway"] = GATEWAY_OVERRIDES[name]
+        entries.append(entry)
         print(f"{name} {server.get('version')}")
     for category, title, server in DIRECT:
-        entries.append({"category": category, "id": short_id(title), "title": title, "server": server})
+        entry = {"category": category, "id": short_id(title), "title": title, "server": server}
+        if server["name"] in GATEWAY_OVERRIDES:
+            entry["gateway"] = GATEWAY_OVERRIDES[server["name"]]
+        entries.append(entry)
         print(f"{server['name']} {server.get('version')} (direct)")
-    # Keep categories grouped in UI order while preserving relative order within each category.
-    entries.sort(key=lambda e: CATEGORY_ORDER.index(e["category"]))
+    # Keep categories grouped in UI order; put Composio first within Productivity so users
+    # immediately see the 1-click gateway alongside Gmail/Google.
+    entries.sort(
+        key=lambda e: (
+            CATEGORY_ORDER.index(e["category"]),
+            0 if e["id"] == "composio" else 1,
+        )
+    )
     with open(OUT, "w", encoding="utf-8") as out:
         json.dump(entries, out, indent=1, ensure_ascii=False, sort_keys=True)
         out.write("\n")

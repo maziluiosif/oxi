@@ -12,6 +12,7 @@
 //! [`Server::build`] turns the answers into an [`McpServerConfig`]. Package versions stay
 //! pinned to the version the registry lists, so a connector never changes under the user.
 
+pub mod bitwarden;
 pub mod bridge;
 pub mod registry;
 
@@ -36,6 +37,19 @@ pub const CATEGORIES: &[&str] = &[
     "Local",
 ];
 
+/// A hosted gateway (such as Composio) that connects an app with one browser sign-in instead
+/// of asking the user for developer credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Gateway {
+    /// Registry name (`catalog_id`) of the shared gateway connector, e.g. `dev.composio/connect`.
+    pub catalog_id: String,
+    /// Short label shown in the UI, e.g. `Composio`.
+    pub label: String,
+    /// Dashboard URL where the user links or manages accounts on the gateway.
+    pub manage_url: String,
+}
+
 /// One connector from the bundled list.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Featured {
@@ -44,6 +58,29 @@ pub struct Featured {
     pub id: String,
     pub title: String,
     pub server: Server,
+    #[serde(default)]
+    pub gateway: Option<Gateway>,
+}
+
+/// How a connector connects for everyday users, used for card badges and choosing 1-click vs
+/// guided setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectKind {
+    /// Hosted HTTP server with zero required fields: signs in directly in the browser.
+    BrowserSignIn,
+    /// Connects through a hosted gateway (such as Composio) with one browser sign-in.
+    ViaGateway,
+    /// Needs an API key or access token.
+    ApiKey,
+    /// Runs locally on this computer with guided setup.
+    Local,
+}
+
+pub const BITWARDEN_CATALOG_ID: &str = "io.github.bitwarden/mcp-server";
+
+/// The bundled gateway metadata for a connector, if it connects through a shared gateway.
+pub fn gateway_for(name: &str) -> Option<&'static Gateway> {
+    featured_by_name(name).and_then(|f| f.gateway.as_ref())
 }
 
 /// The connectors that ship with oxi.
@@ -251,6 +288,79 @@ pub struct Field {
     pub variable: Option<String>,
 }
 
+impl Field {
+    /// Plain-language label for settings forms (turns `BRAVE_API_KEY` into `Brave API key`).
+    pub fn display_label(&self) -> String {
+        humanize_label(&self.label)
+    }
+}
+
+/// Turn an environment variable name or CLI flag into a readable label for non-technical users.
+pub fn humanize_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed {
+        "X-Goog-Api-Key" => return "Google API key".into(),
+        "GOOGLE_OAUTH_CLIENT_ID" | "GOOGLE_CLIENT_ID" => return "Google OAuth Client ID".into(),
+        "GOOGLE_OAUTH_CLIENT_SECRET" | "GOOGLE_CLIENT_SECRET" => {
+            return "Google OAuth Client Secret".into();
+        }
+        "GOOGLE_CLIENT_SECRET_PATH"
+        | "GOOGLE_OAUTH_CREDENTIALS"
+        | "GOOGLE_DRIVE_OAUTH_CREDENTIALS" => return "Google credentials file".into(),
+        "USER_GOOGLE_EMAIL" => return "Google account email".into(),
+        "BW_SESSION" => return "Bitwarden session key".into(),
+        "BW_CLIENT_ID" => return "Bitwarden organization Client ID".into(),
+        "BW_CLIENT_SECRET" => return "Bitwarden organization Client Secret".into(),
+        "BW_API_BASE_URL" => return "Self-hosted Bitwarden URL".into(),
+        "allowed directories" | "directory" | "directories" | "path" | "paths" => {
+            return "Folders agents can access".into();
+        }
+        _ => {}
+    }
+    if trimmed.contains(' ') {
+        let mut chars = trimmed.chars();
+        return match chars.next() {
+            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+            None => String::new(),
+        };
+    }
+    let clean = trimmed.trim_start_matches('-');
+    let words: Vec<String> = clean
+        .split(['_', '-'])
+        .filter(|w| !w.is_empty())
+        .enumerate()
+        .map(|(i, w)| {
+            let lower = w.to_ascii_lowercase();
+            match lower.as_str() {
+                "api" => "API".into(),
+                "url" => "URL".into(),
+                "uri" => "URI".into(),
+                "id" => "ID".into(),
+                "oauth" => "OAuth".into(),
+                "mcp" => "MCP".into(),
+                "http" => "HTTP".into(),
+                "ssh" => "SSH".into(),
+                "pat" => "PAT".into(),
+                "cli" => "CLI".into(),
+                "json" => "JSON".into(),
+                _ if i == 0 => {
+                    let mut chars = lower.chars();
+                    match chars.next() {
+                        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                        None => String::new(),
+                    }
+                }
+                _ => lower,
+            }
+        })
+        .collect();
+    if words.is_empty() {
+        trimmed.to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
 impl Server {
     /// The name shown on cards: the publisher's title, else the last part of the name.
     pub fn display_title(&self) -> String {
@@ -308,6 +418,36 @@ impl Server {
                 .to_string();
         }
         sanitize_name(&short)
+    }
+
+    /// How this connector connects by default.
+    pub fn connect_kind(&self) -> ConnectKind {
+        if gateway_for(&self.name).is_some() {
+            return ConnectKind::ViaGateway;
+        }
+        let options = self.install_options();
+        let Some(first) = options.first() else {
+            return ConnectKind::Local;
+        };
+        let fields = self.fields(first.source);
+        let has_required = fields.iter().any(|f| f.required && !f.boolean);
+        let has_required_secret = fields.iter().any(|f| f.required && f.secret);
+        if first.runtime.is_none() {
+            if has_required {
+                ConnectKind::ApiKey
+            } else {
+                ConnectKind::BrowserSignIn
+            }
+        } else if has_required_secret {
+            ConnectKind::ApiKey
+        } else {
+            ConnectKind::Local
+        }
+    }
+
+    /// True when clicking Connect can go straight into browser sign-in without showing a form.
+    pub fn is_one_click_hosted(&self) -> bool {
+        self.connect_kind() == ConnectKind::BrowserSignIn
     }
 
     /// The ways oxi can install this connector, hosted endpoints first.

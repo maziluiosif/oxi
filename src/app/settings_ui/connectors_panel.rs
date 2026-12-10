@@ -1,10 +1,11 @@
-//! Settings → Connectors: add MCP servers from a catalog in a couple of clicks.
+//! Settings → Connectors: add MCP servers from a catalog in a single click.
 //!
 //! "Your connectors" lists the servers added here (status, sign-in, on/off, remove). "Browse"
 //! shows the bundled list by category and, while searching, the official MCP Registry too.
-//! Adding one opens a short form: how to run it (hosted or local), the few values it needs,
-//! and a name. Hosted servers that want a sign-in send the user to their browser once; oxi
-//! keeps the token fresh from then on (`crate::oauth::mcp`, `crate::connectors::bridge`).
+//! Hosted connectors that support OAuth sign-in start directly in the browser with no form;
+//! Google apps connect through the Composio gateway in one sign-in; local connectors such as
+//! Bitwarden guide the user cleanly without exposing environment variables or CLI flags unless
+//! they open Advanced settings.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -16,7 +17,10 @@ use eframe::egui::{
 
 use super::super::OxiApp;
 use super::layout::{inactive_pill, success_pill};
-use crate::connectors::{self, Field, InstallOption, Server, Source};
+use crate::connectors::{
+    self, BITWARDEN_CATALOG_ID, ConnectKind, Field, Gateway, InstallOption, Server, Source,
+    bitwarden::{self, BitwardenStatus, LoginError},
+};
 use crate::oauth::mcp::{self as mcp_oauth, Probe, SignInStep};
 use crate::settings::{McpServerConfig, McpTransport};
 use crate::theme::*;
@@ -34,6 +38,8 @@ const MODAL_W: f32 = 480.0;
 const SEARCH_DEBOUNCE_SECS: f64 = 0.35;
 /// Answer key for the optional token of a hosted connector that declares none.
 const TOKEN_KEY: &str = "\u{0}token";
+const COMPOSIO_CATALOG_ID: &str = "dev.composio/connect";
+const COMPOSIO_MANAGE_URL: &str = "https://connect.composio.dev";
 
 #[derive(Default)]
 pub(crate) struct ConnectorsState {
@@ -74,6 +80,101 @@ struct RegistrySearch {
     result: Option<Result<Vec<Server>, String>>,
 }
 
+/// Guided local setup state for Bitwarden (`@bitwarden/mcp-server`).
+struct BitwardenSetup {
+    status: Option<BitwardenStatus>,
+    check_rx: Option<Receiver<BitwardenStatus>>,
+    email: String,
+    password: String,
+    show_two_step: bool,
+    /// `0` = Authenticator app, `1` = Email, `3` = YubiKey.
+    two_step_method: u8,
+    two_step_code: String,
+    login_rx: Option<Receiver<Result<BitwardenStatus, LoginError>>>,
+    login_error: Option<String>,
+}
+
+impl BitwardenSetup {
+    fn start_check(ctx: &egui::Context) -> Self {
+        let mut setup = Self {
+            status: None,
+            check_rx: None,
+            email: String::new(),
+            password: String::new(),
+            show_two_step: false,
+            two_step_method: 0,
+            two_step_code: String::new(),
+            login_rx: None,
+            login_error: None,
+        };
+        setup.refresh(ctx);
+        setup
+    }
+
+    fn refresh(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(bitwarden::check_status());
+            ctx.request_repaint();
+        });
+        self.status = None;
+        self.check_rx = Some(rx);
+        self.login_error = None;
+    }
+
+    fn start_login(&mut self, ctx: &egui::Context) {
+        let email = self.email.clone();
+        let password = self.password.clone();
+        let method = self.show_two_step.then_some(self.two_step_method);
+        let code = if self.show_two_step {
+            self.two_step_code.clone()
+        } else {
+            String::new()
+        };
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(bitwarden::login(&email, &password, method, &code));
+            ctx.request_repaint();
+        });
+        self.login_rx = Some(rx);
+        self.login_error = None;
+    }
+
+    fn poll(&mut self) {
+        if let Some(rx) = &self.check_rx
+            && let Ok(status) = rx.try_recv()
+        {
+            self.status = Some(status);
+            self.check_rx = None;
+        }
+        if let Some(rx) = &self.login_rx
+            && let Ok(result) = rx.try_recv()
+        {
+            self.login_rx = None;
+            match result {
+                Ok(status) => {
+                    self.password.clear();
+                    self.two_step_code.clear();
+                    self.login_error = None;
+                    self.status = Some(status);
+                }
+                Err(err) => {
+                    if err.needs_two_step {
+                        self.show_two_step = true;
+                    }
+                    self.login_error = Some(err.message);
+                }
+            }
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.check_rx.is_some() || self.login_rx.is_some()
+    }
+}
+
 struct InstallForm {
     server: Server,
     options: Vec<InstallOption>,
@@ -82,6 +183,18 @@ struct InstallForm {
     answers: BTreeMap<String, String>,
     error: Option<String>,
     job: Option<Job>,
+    /// True when the connector is a 1-click hosted sign-in that launched immediately on card
+    /// click (keeps the modal minimal unless the user opens options or falls back to a token).
+    quick_connect: bool,
+    /// Revealed automatically when a hosted server rejects dynamic browser sign-in (e.g. GitHub
+    /// PAT), or when the user chooses to paste a manual token instead.
+    token_fallback: bool,
+    /// Shared gateway metadata when this app connects through Composio by default.
+    gateway: Option<Gateway>,
+    /// Whether the user explicitly switched a gateway app to self-hosted local mode.
+    use_self_hosted: bool,
+    /// Guided Bitwarden local CLI readiness & login state.
+    bitwarden: Option<BitwardenSetup>,
 }
 
 /// Background work for one connector: checking a hosted server and signing in.
@@ -98,10 +211,14 @@ enum JobEvent {
 }
 
 impl InstallForm {
-    fn new(server: Server, taken: &[String]) -> Self {
+    fn new(server: Server, taken: &[String], ctx: &egui::Context) -> Self {
         let options = server.install_options();
         let name = connectors::unique_name(&server.suggested_name(), taken);
-        Self {
+        let gateway = connectors::gateway_for(&server.name).cloned();
+        let quick_connect = gateway.is_none() && server.is_one_click_hosted();
+        let bitwarden =
+            (server.name == BITWARDEN_CATALOG_ID).then(|| BitwardenSetup::start_check(ctx));
+        let mut form = Self {
             server,
             options,
             picked: 0,
@@ -109,11 +226,29 @@ impl InstallForm {
             answers: BTreeMap::new(),
             error: None,
             job: None,
+            quick_connect,
+            token_fallback: false,
+            gateway,
+            use_self_hosted: false,
+            bitwarden,
+        };
+        if form.quick_connect
+            && let Some(source) = form.source()
+            && let Ok(config) = form.server.build(source, &form.name, &BTreeMap::new())
+        {
+            form.job = Some(spawn_job(ctx, "Connecting\u{2026}", move |tx, ctx| {
+                connect(config, tx, ctx)
+            }));
         }
+        form
     }
 
     fn source(&self) -> Option<Source> {
         self.options.get(self.picked).map(|o| o.source)
+    }
+
+    fn has_local_self_host(&self) -> bool {
+        self.options.iter().any(|o| o.runtime.is_some())
     }
 }
 
@@ -187,13 +322,18 @@ fn poll(job: &mut Job) -> Option<Result<McpServerConfig, String>> {
     None
 }
 
+fn needs_manual_token_fallback(error: &str) -> bool {
+    error.contains("does not let apps like oxi sign in on their own")
+        || error.contains("did not let oxi register for sign-in")
+}
+
 impl OxiApp {
     pub(super) fn render_settings_connectors_panel(&mut self, ui: &mut Ui) {
         settings_section_title(
             ui,
             "Connectors",
             Some(
-                "Give your agents tools for the apps and services you use, in a couple of clicks.",
+                "Connect your apps and services in a click. Hosted connectors sign in through your browser.",
             ),
         );
         self.poll_connector_jobs(ui.ctx());
@@ -212,14 +352,24 @@ impl OxiApp {
             search.rx = None;
         }
         let mut added = None;
-        if let Some(form) = &mut state.install
-            && let Some(job) = &mut form.job
-            && let Some(result) = poll(job)
-        {
-            form.job = None;
-            match result {
-                Ok(config) => added = Some(config),
-                Err(e) => form.error = Some(e),
+        if let Some(form) = &mut state.install {
+            if let Some(bw) = &mut form.bitwarden {
+                bw.poll();
+            }
+            if let Some(job) = &mut form.job
+                && let Some(result) = poll(job)
+            {
+                form.job = None;
+                match result {
+                    Ok(config) => added = Some(config),
+                    Err(e) => {
+                        if needs_manual_token_fallback(&e) {
+                            form.token_fallback = true;
+                            form.quick_connect = false;
+                        }
+                        form.error = Some(e);
+                    }
+                }
             }
         }
         let mut signed_in = None;
@@ -238,11 +388,14 @@ impl OxiApp {
         }
         if let Some(mut config) = added {
             let state = &mut self.conv.settings_page.connectors;
-            let title = state
+            let form_title = state
                 .install
                 .take()
                 .map(|f| f.server.display_title())
                 .unwrap_or_else(|| config.name.clone());
+            let title = connectors::featured_by_name(&config.catalog_id)
+                .map(|f| f.title.clone())
+                .unwrap_or(form_title);
             let taken: Vec<String> = self
                 .conv
                 .settings
@@ -251,11 +404,14 @@ impl OxiApp {
                 .map(|s| s.name.clone())
                 .collect();
             config.name = connectors::unique_name(&config.name, &taken);
+            let notice = if config.catalog_id == COMPOSIO_CATALOG_ID {
+                "Composio is connected. Link Gmail, Drive, Calendar or Slack from Manage apps whenever you need them."
+                    .to_string()
+            } else {
+                format!("{title} is connected. Agents can use it from your next chat.")
+            };
             self.conv.settings.mcp_servers.push(config);
-            self.conv.settings_page.connectors.notice = Some((
-                format!("{title} is added. Agents can use it from your next chat."),
-                false,
-            ));
+            self.conv.settings_page.connectors.notice = Some((notice, false));
             self.save_settings_page();
             self.check_connectors(ctx, false);
         }
@@ -283,7 +439,9 @@ impl OxiApp {
         }
         let state = &self.conv.settings_page.connectors;
         let busy = state.registry.as_ref().is_some_and(|s| s.rx.is_some())
-            || state.install.as_ref().is_some_and(|f| f.job.is_some())
+            || state.install.as_ref().is_some_and(|f| {
+                f.job.is_some() || f.bitwarden.as_ref().is_some_and(BitwardenSetup::busy)
+            })
             || state.sign_in.is_some();
         if busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -357,6 +515,7 @@ impl OxiApp {
                     let featured = connectors::featured_by_name(&server.catalog_id);
                     let title = featured.map_or_else(|| server.name.clone(), |f| f.title.clone());
                     let needs_sign_in = server.oauth && !signed_in[row];
+                    let is_composio = server.catalog_id == COMPOSIO_CATALOG_ID;
                     setting_item(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
@@ -364,15 +523,15 @@ impl OxiApp {
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
                                 ui.label(strong_rich(&title, FS_SMALL, c_text_strong()));
-                                let kind = match server.transport {
-                                    McpTransport::Http => "Hosted",
-                                    McpTransport::Stdio => "Runs on this computer",
+                                let kind = if is_composio {
+                                    "Gmail, Drive, Calendar, Slack & more"
+                                } else {
+                                    match server.transport {
+                                        McpTransport::Http => "Browser sign-in",
+                                        McpTransport::Stdio => "Runs on this computer",
+                                    }
                                 };
-                                ui.label(
-                                    RichText::new(format!("{} \u{00b7} {kind}", server.name))
-                                        .size(FS_TINY)
-                                        .color(c_text_muted()),
-                                );
+                                ui.label(RichText::new(kind).size(FS_TINY).color(c_text_muted()));
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ghost_button(ui, "Remove", true).clicked() {
@@ -381,6 +540,17 @@ impl OxiApp {
                                 if server.oauth && !needs_sign_in {
                                     if ghost_button(ui, "Sign out", false).clicked() {
                                         sign_out = Some(i);
+                                    }
+                                    if is_composio
+                                        && ghost_button_icon(
+                                            ui,
+                                            ICON_EXTERNAL,
+                                            "Manage apps",
+                                            false,
+                                        )
+                                        .clicked()
+                                    {
+                                        let _ = webbrowser::open(COMPOSIO_MANAGE_URL);
                                     }
                                 } else if (needs_sign_in
                                     || status.is_some_and(|s| {
@@ -427,7 +597,7 @@ impl OxiApp {
                             }
                             ui.label(
                                 RichText::new(
-                                    "Settings and tokens for each one are in Tools & MCP.",
+                                    "Advanced configuration and custom servers live in Tools & MCP.",
                                 )
                                 .size(FS_TINY)
                                 .color(c_text_muted()),
@@ -495,14 +665,14 @@ impl OxiApp {
             ui,
             "Browse",
             Some(
-                "Hand-picked connectors first; searching also looks through the official MCP Registry.",
+                "Click Connect on any Sign in card to log in via your browser. Search also checks the MCP Registry.",
             ),
             |ui| {
                 setting_item(ui, |ui| {
                     let response = sidebar_text_field(
                         ui,
                         &mut state.query,
-                        "Search connectors (Gmail, Bitwarden, Notion, GitHub, \u{2026})",
+                        "Search connectors (Gmail, Google Drive, Calendar, Bitwarden, Notion, Slack, \u{2026})",
                     );
                     if response.changed() {
                         state.query_edited_at = now;
@@ -603,7 +773,7 @@ impl OxiApp {
                         ui.add_space(6.0);
                         field_hint(
                             ui,
-                            "Community connectors come from the MCP Registry, which checks who published them but not what they do. Add the ones you trust.",
+                            "Community connectors come from the MCP Registry, which checks who published them but not what they do. Connect only the ones you trust.",
                         );
                     }
                 });
@@ -617,16 +787,32 @@ impl OxiApp {
                 .iter()
                 .map(|s| s.name.clone())
                 .collect();
-            self.conv.settings_page.connectors.install = Some(InstallForm::new(server, &taken));
+            self.conv.settings_page.connectors.install =
+                Some(InstallForm::new(server, &taken, ui.ctx()));
         }
     }
 
     fn render_install_modal(&mut self, ctx: &egui::Context) {
+        let gateway_installed = self
+            .conv
+            .settings_page
+            .connectors
+            .install
+            .as_ref()
+            .and_then(|f| f.gateway.as_ref())
+            .is_some_and(|gw| {
+                self.conv
+                    .settings
+                    .mcp_servers
+                    .iter()
+                    .any(|s| s.catalog_id == gw.catalog_id)
+            });
         let Some(form) = self.conv.settings_page.connectors.install.as_mut() else {
             return;
         };
         let mut close = modal_backdrop(ctx, "connector_install_backdrop") && form.job.is_none();
         let mut submit = false;
+        let mut connect_gateway = false;
         let max_h = (ctx.content_rect().height() - 120.0).max(240.0);
         egui::Area::new(egui::Id::new("connector_install"))
             .order(egui::Order::Foreground)
@@ -635,24 +821,41 @@ impl OxiApp {
                 modal_frame(ui).show(ui, |ui| {
                     ui.set_width(MODAL_W);
                     let title = form.server.display_title();
+                    let subtitle = if let Some(gw) = &form.gateway
+                        && !form.use_self_hosted
+                    {
+                        format!("via {}", gw.label)
+                    } else {
+                        form.server.publisher()
+                    };
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
                         avatar(ui, &title, 36.0);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
-                            modal_title(ui, &format!("Add {title}"));
-                            ui.label(
-                                RichText::new(form.server.publisher())
-                                    .size(FS_TINY)
-                                    .color(c_text_muted()),
-                            );
+                            modal_title(ui, &format!("Connect {title}"));
+                            ui.label(RichText::new(subtitle).size(FS_TINY).color(c_text_muted()));
                         });
                     });
                     ui.add_space(8.0);
                     ScrollArea::vertical()
                         .max_height(max_h - 140.0)
                         .auto_shrink([false, true])
-                        .show(ui, |ui| install_form_body(ui, form));
+                        .show(ui, |ui| {
+                            if let Some(gw) = form.gateway.clone()
+                                && !form.use_self_hosted
+                            {
+                                gateway_form_body(ui, form, &gw, gateway_installed);
+                            } else if form.quick_connect && !form.token_fallback {
+                                quick_connect_body(ui, form);
+                            } else if form.token_fallback {
+                                token_fallback_body(ui, form);
+                            } else if form.bitwarden.is_some() {
+                                bitwarden_form_body(ui, ctx, form);
+                            } else {
+                                install_form_body(ui, form);
+                            }
+                        });
                     ui.add_space(10.0);
                     if let Some(job) = &form.job {
                         job_progress(ui, &job.stage, job.browser.as_deref());
@@ -664,23 +867,76 @@ impl OxiApp {
                     let row = egui::vec2(ui.available_width(), 28.0);
                     ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
                         let busy = form.job.is_some();
-                        let label = if busy {
-                            "Adding\u{2026}"
-                        } else {
-                            "Add connector"
-                        };
-                        if ui
-                            .add_enabled(
-                                !busy && !form.options.is_empty(),
-                                primary_button_widget(label),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
+                        if let Some(gw) = form.gateway.clone()
+                            && !form.use_self_hosted
                         {
-                            submit = true;
-                        }
-                        if ghost_button(ui, "Cancel", false).clicked() {
-                            close = true;
+                            if gateway_installed {
+                                if ui
+                                    .add(primary_button_widget(&format!("Open {}", gw.label)))
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    let _ = webbrowser::open(&gw.manage_url);
+                                    close = true;
+                                }
+                            } else {
+                                let label = if busy {
+                                    "Signing in\u{2026}".to_string()
+                                } else {
+                                    format!("Sign in with {}", gw.label)
+                                };
+                                if ui
+                                    .add_enabled(!busy, primary_button_widget(&label))
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    connect_gateway = true;
+                                }
+                            }
+                            if ghost_button(ui, "Close", false).clicked() {
+                                close = true;
+                            }
+                        } else if form.quick_connect && !form.token_fallback {
+                            if !busy
+                                && ui
+                                    .add(primary_button_widget("Try again"))
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                            {
+                                submit = true;
+                            }
+                            if ghost_button(ui, "Cancel", false).clicked() {
+                                close = true;
+                            }
+                            if ghost_button(ui, "Use API key / options", false).clicked() {
+                                form.job = None;
+                                form.quick_connect = false;
+                                form.error = None;
+                            }
+                        } else {
+                            let bw_ready = form.bitwarden.as_ref().is_none_or(|bw| {
+                                matches!(bw.status, Some(BitwardenStatus::Ready { .. }))
+                            });
+                            let label = if busy {
+                                "Connecting\u{2026}"
+                            } else if form.bitwarden.is_some() {
+                                "Connect Bitwarden"
+                            } else {
+                                "Connect"
+                            };
+                            if ui
+                                .add_enabled(
+                                    !busy && !form.options.is_empty() && bw_ready,
+                                    primary_button_widget(label),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                submit = true;
+                            }
+                            if ghost_button(ui, "Cancel", false).clicked() {
+                                close = true;
+                            }
                         }
                     });
                 });
@@ -691,6 +947,42 @@ impl OxiApp {
         if close {
             // A sign-in still waiting in the browser just times out on its own.
             self.conv.settings_page.connectors.install = None;
+            return;
+        }
+        if connect_gateway {
+            let Some(gw_id) = form.gateway.as_ref().map(|g| g.catalog_id.clone()) else {
+                return;
+            };
+            let Some(gw_featured) = connectors::featured_by_name(&gw_id) else {
+                form.error = Some("Gateway connector is missing from the catalog.".into());
+                return;
+            };
+            let Some(source) = gw_featured
+                .server
+                .install_options()
+                .first()
+                .map(|o| o.source)
+            else {
+                form.error = Some("Gateway connector has no endpoint.".into());
+                return;
+            };
+            let taken: Vec<String> = self
+                .conv
+                .settings
+                .mcp_servers
+                .iter()
+                .map(|s| s.name.clone())
+                .collect();
+            let name = connectors::unique_name(&gw_featured.server.suggested_name(), &taken);
+            match gw_featured.server.build(source, &name, &BTreeMap::new()) {
+                Ok(config) => {
+                    form.error = None;
+                    form.job = Some(spawn_job(ctx, "Connecting\u{2026}", move |tx, ctx| {
+                        connect(config, tx, ctx)
+                    }));
+                }
+                Err(e) => form.error = Some(e),
+            }
             return;
         }
         if submit {
@@ -713,7 +1005,7 @@ impl OxiApp {
                         .any(|s| s.name.trim() == config.name)
                     {
                         form.error = Some(format!(
-                            "You already have a server named `{}`. Pick another name.",
+                            "You already have a server named `{}`. Open Advanced settings to pick another name.",
                             config.name
                         ));
                         return;
@@ -727,6 +1019,256 @@ impl OxiApp {
             }
         }
     }
+}
+
+fn gateway_form_body(ui: &mut Ui, form: &mut InstallForm, gw: &Gateway, gateway_installed: bool) {
+    let title = form.server.display_title();
+    if gateway_installed {
+        ui.label(
+            RichText::new(format!(
+                "{title} is already covered by your {} connection.",
+                gw.label
+            ))
+            .size(FS_SMALL)
+            .color(c_text_strong()),
+        );
+        ui.add_space(4.0);
+        field_hint(
+            ui,
+            &format!(
+                "Open {} in your browser to link or switch your account, or simply ask an agent to use {title} and follow the sign-in link it gives you.",
+                gw.label
+            ),
+        );
+    } else {
+        ui.label(
+            RichText::new(format!(
+                "Connect {title} in your browser through {} with one sign-in.",
+                gw.label
+            ))
+            .size(FS_SMALL)
+            .color(c_text_strong()),
+        );
+        ui.add_space(4.0);
+        field_hint(
+            ui,
+            "One connection covers Gmail, Google Drive, Calendar, Docs, Sheets and Slack, with no Google Cloud setup or developer keys.",
+        );
+    }
+    if form.has_local_self_host() {
+        ui.add_space(10.0);
+        let id = ui.id().with(("connector_self_host", &form.server.name));
+        if crate::ui::chrome::disclosure_row(ui, id, "Advanced: self-host locally", false) {
+            ui.add_space(4.0);
+            field_hint(
+                ui,
+                "Prefer running a local server directly on your machine with your own Google Cloud OAuth credentials?",
+            );
+            ui.add_space(4.0);
+            if ghost_button(ui, "Switch to local setup", false).clicked() {
+                form.use_self_hosted = true;
+                form.error = None;
+            }
+        }
+    }
+}
+
+fn quick_connect_body(ui: &mut Ui, form: &InstallForm) {
+    if !form.server.description.trim().is_empty() {
+        ui.label(
+            RichText::new(form.server.description.trim())
+                .size(FS_SMALL)
+                .color(c_text()),
+        );
+        ui.add_space(6.0);
+    }
+    field_hint(
+        ui,
+        "Your browser will open once to sign in. oxi keeps the connection refreshed automatically.",
+    );
+}
+
+fn token_fallback_body(ui: &mut Ui, form: &mut InstallForm) {
+    ui.label(
+        RichText::new(format!(
+            "{} uses a personal access token or API key instead of automatic browser sign-in.",
+            form.server.display_title()
+        ))
+        .size(FS_SMALL)
+        .color(c_text()),
+    );
+    ui.add_space(6.0);
+    let key = form
+        .source()
+        .and_then(|s| {
+            form.server.fields(s).into_iter().find(|f| {
+                matches!(&f.target, connectors::Target::Header(h) if h.eq_ignore_ascii_case("authorization"))
+            })
+        })
+        .map(|f| f.key)
+        .unwrap_or_else(|| TOKEN_KEY.to_string());
+    field_label(ui, "Access token or API key");
+    let value = form.answers.entry(key).or_default();
+    settings_password_field(ui, value, "Paste token here");
+    if !form.server.website_url.trim().is_empty() {
+        ui.add_space(4.0);
+        ui.hyperlink_to(
+            RichText::new(format!(
+                "Open {} to create a token",
+                form.server.publisher()
+            ))
+            .size(FS_TINY),
+            form.server.website_url.trim(),
+        );
+    }
+}
+
+fn bitwarden_form_body(ui: &mut Ui, ctx: &egui::Context, form: &mut InstallForm) {
+    ui.label(
+        RichText::new(
+            "Bitwarden keeps your vault encrypted on this computer, so it connects locally instead of through a website.",
+        )
+        .size(FS_SMALL)
+        .color(c_text()),
+    );
+    ui.add_space(8.0);
+
+    let has_npx = connectors::runtime_installed("npx");
+    checklist_row(
+        ui,
+        has_npx,
+        if has_npx {
+            "Node.js (npx) is ready"
+        } else {
+            "Node.js (npx) is needed — install from nodejs.org"
+        },
+    );
+    ui.add_space(6.0);
+
+    let Some(bw) = form.bitwarden.as_mut() else {
+        return;
+    };
+
+    if bw.check_rx.is_some() {
+        ui.horizontal(|ui| {
+            spinner(ui, 13.0, c_text_muted());
+            ui.label(
+                RichText::new("Checking Bitwarden CLI\u{2026}")
+                    .size(FS_SMALL)
+                    .color(c_text_muted()),
+            );
+        });
+    } else if let Some(status) = bw.status.clone() {
+        match status {
+            BitwardenStatus::MissingCli => {
+                checklist_row(ui, false, "Bitwarden CLI (bw) is not installed yet");
+                ui.add_space(4.0);
+                alert_banner(ui, bitwarden::install_hint(), false);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ghost_button_icon(ui, ICON_REFRESH, "Check again", false).clicked() {
+                        bw.refresh(ctx);
+                    }
+                    ui.hyperlink_to(
+                        RichText::new("Bitwarden CLI guide").size(FS_TINY),
+                        "https://bitwarden.com/help/cli/",
+                    );
+                });
+            }
+            BitwardenStatus::SignedOut => {
+                checklist_row(ui, true, "Bitwarden CLI (bw) is installed");
+                ui.add_space(4.0);
+                checklist_row(ui, false, "Sign in to your Bitwarden account once");
+                ui.add_space(6.0);
+                field_label(ui, "Bitwarden email");
+                settings_text_field(ui, &mut bw.email, "you@example.com");
+                ui.add_space(4.0);
+                field_label(ui, "Master password");
+                settings_password_field(ui, &mut bw.password, "Master password");
+                field_hint(
+                    ui,
+                    "Used once to sign in to Bitwarden CLI on this computer. Never saved by oxi.",
+                );
+                if bw.show_two_step {
+                    ui.add_space(6.0);
+                    field_label(ui, "Two-step method");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                        for (code, label) in
+                            [(0u8, "Authenticator"), (1u8, "Email"), (3u8, "YubiKey")]
+                        {
+                            if pill_tab(ui, label, bw.two_step_method == code) {
+                                bw.two_step_method = code;
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    field_label(ui, "Verification code");
+                    settings_text_field(ui, &mut bw.two_step_code, "123456");
+                }
+                if let Some(err) = &bw.login_error {
+                    ui.add_space(6.0);
+                    alert_banner(ui, err, true);
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let signing_in = bw.login_rx.is_some();
+                    let label = if signing_in {
+                        "Signing in\u{2026}"
+                    } else {
+                        "Sign in to Bitwarden"
+                    };
+                    if ui
+                        .add_enabled(!signing_in, primary_button_widget(label))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        bw.start_login(ctx);
+                    }
+                    if !bw.show_two_step && ghost_button(ui, "I use 2FA", false).clicked() {
+                        bw.show_two_step = true;
+                    }
+                    if ghost_button_icon(ui, ICON_REFRESH, "Re-check", false).clicked() {
+                        bw.refresh(ctx);
+                    }
+                });
+            }
+            BitwardenStatus::Ready { email, unlocked } => {
+                let label = if email.is_empty() {
+                    "Signed in to Bitwarden".to_string()
+                } else {
+                    format!("Signed in as {email}")
+                };
+                checklist_row(ui, true, &label);
+                ui.add_space(4.0);
+                let note = if unlocked {
+                    "Your Bitwarden vault is unlocked and ready. Click Connect Bitwarden below."
+                } else {
+                    "Ready to connect. When an agent needs a password, Bitwarden will ask for your master password in a normal system popup."
+                };
+                field_hint(ui, note);
+            }
+            BitwardenStatus::Error(err) => {
+                alert_banner(ui, &err, true);
+                ui.add_space(4.0);
+                if ghost_button_icon(ui, ICON_REFRESH, "Check again", false).clicked() {
+                    bw.refresh(ctx);
+                }
+            }
+        }
+    }
+
+    // Keep advanced overrides (BW_SESSION, org API keys, self-hosted URL, name, command) tucked away.
+    render_advanced_disclosure(ui, form, true);
+}
+
+fn checklist_row(ui: &mut Ui, ok: bool, text: &str) {
+    let (icon, color) = if ok {
+        (ICON_CHECK_CIRCLE, c_success())
+    } else {
+        (ICON_WARNING, c_warning_fg())
+    };
+    ui.label(icon_label_job(icon, text, FS_SMALL, color));
 }
 
 fn install_form_body(ui: &mut Ui, form: &mut InstallForm) {
@@ -746,33 +1288,12 @@ fn install_form_body(ui: &mut Ui, form: &mut InstallForm) {
         );
         return;
     }
-    if form.options.len() > 1 {
-        field_label(ui, "How to run it");
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            for (i, option) in form.options.iter().enumerate() {
-                if pill_tab(ui, &option.label, form.picked == i) && form.picked != i {
-                    form.picked = i;
-                    form.error = None;
-                }
-            }
-        });
-    }
     let option = form.options[form.picked].clone();
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new(&option.detail)
-            .size(FS_TINY)
-            .monospace()
-            .color(c_text_muted()),
-    );
     if let Some(runtime) = option.runtime {
-        field_hint(
-            ui,
-            "Runs on this computer, with the version shown, whenever an agent needs it.",
-        );
-        if !connectors::runtime_installed(runtime) {
-            ui.add_space(4.0);
+        let installed = connectors::runtime_installed(runtime);
+        if installed {
+            checklist_row(ui, true, "Runs locally on this computer (ready)");
+        } else {
             alert_banner(
                 ui,
                 &format!(
@@ -789,17 +1310,70 @@ fn install_form_body(ui: &mut Ui, form: &mut InstallForm) {
         );
     }
 
+    let fields = form.server.fields(option.source);
+    let (required, _optional): (Vec<&Field>, Vec<&Field>) =
+        fields.iter().partition(|f| f.required && !f.boolean);
+    for field in &required {
+        field_input(ui, field, &mut form.answers);
+    }
+    if !required.is_empty() && !form.server.website_url.trim().is_empty() {
+        ui.add_space(4.0);
+        ui.hyperlink_to(
+            RichText::new(format!("Open {} website", form.server.publisher())).size(FS_TINY),
+            form.server.website_url.trim(),
+        );
+    }
+    if required.is_empty() && option.runtime.is_some() {
+        ui.add_space(4.0);
+        field_hint(
+            ui,
+            "No keys or extra setup needed. Click Connect below to enable it.",
+        );
+    }
+
+    render_advanced_disclosure(ui, form, false);
+}
+
+fn render_advanced_disclosure(ui: &mut Ui, form: &mut InstallForm, skip_required: bool) {
+    if form.options.is_empty() {
+        return;
+    }
     ui.add_space(8.0);
-    field_label(ui, "Name");
+    let id = ui.id().with(("connector_advanced", &form.server.name));
+    if !crate::ui::chrome::disclosure_row(ui, id, "Advanced settings", false) {
+        return;
+    }
+    ui.add_space(4.0);
+    if form.options.len() > 1 {
+        field_label(ui, "How to run it");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            for (i, option) in form.options.iter().enumerate() {
+                if pill_tab(ui, &option.label, form.picked == i) && form.picked != i {
+                    form.picked = i;
+                    form.error = None;
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+    let option = form.options[form.picked].clone();
+    ui.label(
+        RichText::new(&option.detail)
+            .size(FS_TINY)
+            .monospace()
+            .color(c_text_muted()),
+    );
+    ui.add_space(6.0);
+    field_label(ui, "Server name");
     settings_text_field(ui, &mut form.name, "short name");
     field_hint(ui, "Agents see its tools as mcp_<name>_<tool>.");
 
     let fields = form.server.fields(option.source);
-    let (required, optional): (Vec<&Field>, Vec<&Field>) =
-        fields.iter().partition(|f| f.required && !f.boolean);
-    for field in required {
-        field_input(ui, field, &mut form.answers);
-    }
+    let optional: Vec<&Field> = fields
+        .iter()
+        .filter(|f| skip_required || !(f.required && !f.boolean))
+        .collect();
     let declares_auth = fields.iter().any(|f| {
         matches!(&f.target, connectors::Target::Header(h) if h.eq_ignore_ascii_case("authorization"))
     });
@@ -817,18 +1391,23 @@ fn install_form_body(ui: &mut Ui, form: &mut InstallForm) {
         target: connectors::Target::Header("Authorization".into()),
         variable: None,
     });
-    let extra = optional.len() + usize::from(token_field.is_some());
-    if extra > 0 {
-        ui.add_space(6.0);
-        let id = ui.id().with(("connector_optional", &form.server.name));
-        if crate::ui::chrome::disclosure_row(ui, id, &format!("More options ({extra})"), false) {
-            for field in optional {
-                field_input(ui, field, &mut form.answers);
-            }
-            if let Some(field) = &token_field {
-                field_input(ui, field, &mut form.answers);
-            }
-        }
+    // Cap huge upstream schemas (e.g. MongoDB's 200+ tuning flags) so Advanced stays usable.
+    const MAX_OPTIONAL_SHOWN: usize = 12;
+    for field in optional.iter().take(MAX_OPTIONAL_SHOWN) {
+        field_input(ui, field, &mut form.answers);
+    }
+    if optional.len() > MAX_OPTIONAL_SHOWN {
+        ui.add_space(4.0);
+        field_hint(
+            ui,
+            &format!(
+                "{} more low-level flags can be edited later in Tools & MCP.",
+                optional.len() - MAX_OPTIONAL_SHOWN
+            ),
+        );
+    }
+    if let Some(field) = &token_field {
+        field_input(ui, field, &mut form.answers);
     }
     if let Some(Source::Package(_)) = form.source()
         && let Ok(config) = form.server.build(option.source, &form.name, &form.answers)
@@ -855,16 +1434,17 @@ fn install_form_body(ui: &mut Ui, form: &mut InstallForm) {
 fn field_input(ui: &mut Ui, field: &Field, answers: &mut BTreeMap<String, String>) {
     ui.add_space(6.0);
     let value = answers.entry(field.key.clone()).or_default();
+    let nice_label = field.display_label();
     if field.boolean {
         let mut on = value == "true";
-        if toggle(ui, &mut on, field.label.as_str()).changed() {
+        if toggle(ui, &mut on, nice_label.as_str()).changed() {
             *value = if on { "true".into() } else { String::new() };
         }
     } else {
         let label = if field.required {
-            format!("{} *", field.label)
+            format!("{nice_label} *")
         } else {
-            field.label.clone()
+            nice_label
         };
         field_label(ui, &label);
         if !field.choices.is_empty() && field.choices.len() <= 6 {
@@ -990,7 +1570,13 @@ fn avatar(ui: &mut Ui, title: &str, size: f32) {
     );
 }
 
-/// Cards in rows of two (one when narrow). Returns the card whose Add was clicked.
+enum CardState {
+    Available,
+    Connected,
+    ViaGateway(&'static str),
+}
+
+/// Cards in rows of two (one when narrow). Returns the card that was clicked.
 fn card_grid<'a>(
     ui: &mut Ui,
     cards: &[(&'a Server, bool)],
@@ -1004,8 +1590,16 @@ fn card_grid<'a>(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = CARD_GAP;
             for (server, featured) in row {
-                let added = installed.contains(&server.name);
-                if connector_card(ui, card_w, server, *featured, added) {
+                let state = if installed.contains(&server.name) {
+                    CardState::Connected
+                } else if let Some(gw) = connectors::gateway_for(&server.name)
+                    && installed.contains(&gw.catalog_id)
+                {
+                    CardState::ViaGateway(&gw.label)
+                } else {
+                    CardState::Available
+                };
+                if connector_card(ui, card_w, server, *featured, state) {
                     clicked = Some(*server);
                 }
             }
@@ -1015,11 +1609,17 @@ fn card_grid<'a>(
     clicked
 }
 
-fn connector_card(ui: &mut Ui, width: f32, server: &Server, featured: bool, added: bool) -> bool {
+fn connector_card(
+    ui: &mut Ui,
+    width: f32,
+    server: &Server,
+    featured: bool,
+    state: CardState,
+) -> bool {
     let title = server.display_title();
-    let options = server.install_options();
-    let hosted = options.iter().any(|o| o.runtime.is_none());
-    let local = options.iter().any(|o| o.runtime.is_some());
+    let gateway = connectors::gateway_for(&server.name);
+    let subtitle = gateway.map_or_else(|| server.publisher(), |gw| format!("via {}", gw.label));
+    let kind = server.connect_kind();
     let response = ui
         .allocate_ui_with_layout(
             egui::vec2(width, CARD_H),
@@ -1050,7 +1650,7 @@ fn connector_card(ui: &mut Ui, width: f32, server: &Server, featured: bool, adde
                                 );
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(server.publisher())
+                                        RichText::new(&subtitle)
                                             .size(FS_TINY)
                                             .color(c_text_muted()),
                                     )
@@ -1073,42 +1673,52 @@ fn connector_card(ui: &mut Ui, width: f32, server: &Server, featured: bool, adde
                         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
-                                let mut tags = Vec::new();
-                                if featured {
-                                    tags.push("Featured");
-                                } else {
-                                    tags.push("Community");
+                                if !featured {
+                                    badge(ui, "Community");
                                 }
-                                if hosted {
-                                    tags.push("Hosted");
-                                }
-                                if local {
-                                    tags.push("Local");
-                                }
-                                for tag in tags {
-                                    badge(ui, tag);
-                                }
+                                let kind_tag = match kind {
+                                    ConnectKind::BrowserSignIn | ConnectKind::ViaGateway => {
+                                        "Sign in"
+                                    }
+                                    ConnectKind::ApiKey => "API key",
+                                    ConnectKind::Local => "Local",
+                                };
+                                badge(ui, kind_tag);
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if added {
-                                        ui.add(
-                                            egui::Label::new(icon_label_job(
-                                                ICON_CHECK,
-                                                "Added",
-                                                FS_TINY,
-                                                c_success(),
-                                            ))
-                                            .selectable(false),
-                                        );
-                                    } else {
-                                        ui.add(
-                                            egui::Label::new(icon_label_job(
-                                                ICON_PLUS,
-                                                "Add",
-                                                FS_TINY,
-                                                c_accent(),
-                                            ))
-                                            .selectable(false),
-                                        );
+                                    match state {
+                                        CardState::Connected => {
+                                            ui.add(
+                                                egui::Label::new(icon_label_job(
+                                                    ICON_CHECK,
+                                                    "Connected",
+                                                    FS_TINY,
+                                                    c_success(),
+                                                ))
+                                                .selectable(false),
+                                            );
+                                        }
+                                        CardState::ViaGateway(gw_label) => {
+                                            ui.add(
+                                                egui::Label::new(icon_label_job(
+                                                    ICON_CHECK,
+                                                    &format!("Via {gw_label}"),
+                                                    FS_TINY,
+                                                    c_success(),
+                                                ))
+                                                .selectable(false),
+                                            );
+                                        }
+                                        CardState::Available => {
+                                            ui.add(
+                                                egui::Label::new(icon_label_job(
+                                                    ICON_PLUS,
+                                                    "Connect",
+                                                    FS_TINY,
+                                                    c_accent(),
+                                                ))
+                                                .selectable(false),
+                                            );
+                                        }
                                     }
                                 });
                             });
