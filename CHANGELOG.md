@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.53.1] - 2026-12-10
+
+### Changed
+- Stop re-hashing touched files on every refresh (#406)
+- Clean tree: a full refresh takes ~620 ms, the same order as `git status`
+- After 3000 files are touched without a content change (formatter, build,
+- Another tool's checkout), every refresh took 5.2 s, for good: libgit2
+- Re-read and hashed those files each time and never saved what it learned
+- `git status` saves it, which is why the CLI stayed at ~0.6 s. With the 4 s
+- Auto-refresh cadence the worker never went idle, so Stage/Commit/diff
+- Clicks queued behind it
+- 3000 untracked + 40 deleted files: index-to-work-tree rename detection
+- Added ~180 ms (+37%) per refresh
+- Status runs with update_index, like `git status`: the refreshed file times
+- Are written back (only when something changed), so a touched file is hashed
+- Once. When another process holds index.lock it falls back to a read-only
+- Status instead of failing
+- No index-to-work-tree rename detection, matching `git status`
+- The automatic full refresh waits 8x its last measured cost (between 4 s and
+- 30 s), so a slow repository no longer keeps the worker busy all the time
+- Focus gain and branch switches still refresh at once
+
+### Fixed
+- Stop agy's self-updater opening a terminal window
+
+### Security
+- Bump p521 to 0.14.1 (RUSTSEC-2026-0662) (#405)
+
+
 ## [1.53.0] - 2026-12-09
 
 ### Added
@@ -1745,7 +1774,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.53.0...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.53.1...HEAD
+[1.53.1]: https://github.com/maziluiosif/oxi/compare/v1.53.0...v1.53.1
 [1.53.0]: https://github.com/maziluiosif/oxi/compare/v1.52.0...v1.53.0
 [1.52.0]: https://github.com/maziluiosif/oxi/compare/v1.51.0...v1.52.0
 [1.51.0]: https://github.com/maziluiosif/oxi/compare/v1.50.0...v1.51.0
