@@ -1017,6 +1017,8 @@ pub struct GitUiState {
     pub rx: Option<std::sync::mpsc::Receiver<crate::git::GitState>>,
     /// Time and scope (full snapshot or branch only) of the last automatic refresh.
     pub last_auto_refresh: Option<(Instant, bool)>,
+    /// How long the last automatic full snapshot took, from request to answer.
+    pub last_full_refresh_cost: std::time::Duration,
     pub auto_refresh_pending: bool,
     /// Counts finished Git snapshots: diff tabs re-read their base when it changes.
     pub epoch: u64,
