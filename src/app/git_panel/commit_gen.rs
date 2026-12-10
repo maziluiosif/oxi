@@ -12,6 +12,13 @@ use super::super::state::{ConfirmAction, SidebarMode};
 
 /// Full working-tree refresh cadence while the Git panel or a diff tab is open and focused.
 const FULL_REFRESH_INTERVAL: Duration = Duration::from_secs(4);
+/// Longest wait between automatic full refreshes, however slow they are.
+const MAX_FULL_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+/// A slow repository (large, or on Windows) waits this many times its last refresh time, so
+/// the worker spends at most about an eighth of its time on automatic refreshes and the
+/// user's own actions do not queue behind one. Focus gain and branch switches still refresh
+/// at once.
+const FULL_REFRESH_COST_FACTOR: u32 = 8;
 /// Branch-only fallback cadence when the Git panel is closed (the `.git` watcher triggers
 /// immediate refreshes on branch switches; this only catches remote ahead/behind drift).
 const BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
@@ -156,7 +163,8 @@ impl OxiApp {
             ctx.data_mut(|d| d.insert_temp(epoch_id, branch_epoch));
         }
         let interval = if full {
-            FULL_REFRESH_INTERVAL
+            (self.conv.git_ui.last_full_refresh_cost * FULL_REFRESH_COST_FACTOR)
+                .clamp(FULL_REFRESH_INTERVAL, MAX_FULL_REFRESH_INTERVAL)
         } else {
             BRANCH_REFRESH_INTERVAL
         };
@@ -213,6 +221,13 @@ impl OxiApp {
                 continue;
             }
             if state.last_op.as_deref() == Some("auto refresh") {
+                // Timed only when it answers our own request: an applied diff block also
+                // reports as an auto refresh but was not asked for at `last_auto_refresh`.
+                if self.conv.git_ui.auto_refresh_pending
+                    && let Some((at, true)) = self.conv.git_ui.last_auto_refresh
+                {
+                    self.conv.git_ui.last_full_refresh_cost = at.elapsed();
+                }
                 self.conv.git_ui.auto_refresh_pending = false;
                 if state.error.is_none() {
                     state.error = latest.as_ref().unwrap_or(&self.conv.git).error.clone();
