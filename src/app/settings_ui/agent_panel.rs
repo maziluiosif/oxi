@@ -349,10 +349,10 @@ impl OxiApp {
                     if ghost_button(ui, "Check again", false).clicked() {
                         self.sync_computer_use(&machine, false);
                     }
-                    let missing = state
-                        .as_ref()
-                        .is_ok_and(|s| s["accessibility"].as_str().is_some_and(|a| a != "granted"));
-                    if missing && ghost_button(ui, "Grant access", false).clicked() {
+                    let missing = state.as_ref().is_ok_and(crate::computer_use::needs_access);
+                    if missing
+                        && ghost_button(ui, crate::app::remote::GRANT_ACCESS_LABEL, false).clicked()
+                    {
                         self.sync_computer_use(&machine, true);
                     }
                     ui.add_space(4.0);
