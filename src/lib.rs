@@ -12,6 +12,7 @@
 mod agent;
 mod app;
 mod app_dirs;
+mod child_env;
 mod code_nav;
 mod compute;
 mod computer_use;
@@ -78,6 +79,7 @@ pub(crate) fn app_icon() -> IconData {
 /// Process entry point: handles the `update`, ACP todo-MCP and `headless` (editor plugin)
 /// subcommands, then runs the GUI.
 pub fn run() -> eframe::Result<()> {
+    child_env::init();
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("update") => std::process::exit(update::run_cli_update(args.next())),
