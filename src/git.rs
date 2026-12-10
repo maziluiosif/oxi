@@ -496,13 +496,30 @@ fn branch_status(cwd: &str) -> GitState {
     }
 }
 
-fn status_entries(repo: &Repository) -> Result<(Vec<GitEntry>, Vec<GitEntry>), String> {
+fn status_options(update_index: bool) -> StatusOptions {
     let mut opts = StatusOptions::new();
+    // No index-to-work-tree rename detection, like `git status`: it compares the content of
+    // every untracked file with every deleted one on each refresh.
     opts.include_untracked(true)
         .recurse_untracked_dirs(true)
         .renames_head_to_index(true)
-        .renames_index_to_workdir(true);
-    let statuses = repo.statuses(Some(&mut opts)).map_err(err)?;
+        .update_index(update_index);
+    opts
+}
+
+fn status_entries(repo: &Repository) -> Result<(Vec<GitEntry>, Vec<GitEntry>), String> {
+    // `update_index` saves the file times libgit2 just re-checked, as `git status` does.
+    // Without it, a file whose time changed but whose content did not (a formatter, a build,
+    // a checkout by another tool) is read and hashed again on every refresh, for good. That
+    // made refreshes several times slower, most of all on Windows, where each read is slow.
+    // libgit2 writes the index only when something changed; while another process holds
+    // `index.lock` the write fails, so read without it then.
+    let statuses = match repo.statuses(Some(&mut status_options(true))) {
+        Ok(statuses) => statuses,
+        Err(_) => repo
+            .statuses(Some(&mut status_options(false)))
+            .map_err(err)?,
+    };
     let mut staged = Vec::new();
     let mut unstaged = Vec::new();
     for entry in statuses.iter() {

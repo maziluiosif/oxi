@@ -89,6 +89,50 @@ fn auto_refresh_detects_unopened_files_without_opening_a_diff() {
 }
 
 #[test]
+fn refresh_saves_the_times_of_files_touched_without_a_change() {
+    let repo = TestRepo::new();
+    let path = repo.root.join("file.txt");
+    // Same content, new modification time: what a formatter or a build leaves behind.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(120);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    let file_secs = later
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i32;
+    let indexed_secs = || {
+        let repo = Repository::open(&repo.root).unwrap();
+        let index = repo.index().unwrap();
+        index
+            .get_path(Path::new("file.txt"), 0)
+            .unwrap()
+            .mtime
+            .seconds()
+    };
+    assert_ne!(indexed_secs(), file_secs);
+    let (staged, unstaged) = status_entries(&repo.repo).unwrap();
+    assert!(staged.is_empty() && unstaged.is_empty());
+    // Saved, so the next refresh trusts the time instead of hashing the file again.
+    assert_eq!(indexed_secs(), file_secs);
+}
+
+#[test]
+fn refresh_still_reads_status_while_another_git_holds_the_index_lock() {
+    let repo = TestRepo::new();
+    std::fs::write(repo.root.join("file.txt"), "edited\n").unwrap();
+    let lock = repo.root.join(".git").join("index.lock");
+    std::fs::write(&lock, "").unwrap();
+    let (_, unstaged) = status_entries(&repo.repo).unwrap();
+    assert!(unstaged.iter().any(|entry| entry.path == "file.txt"));
+    // The other process's lock is left alone.
+    assert!(lock.exists());
+}
+
+#[test]
 fn branch_refresh_reads_refs_without_scanning_the_worktree() {
     let repo = TestRepo::new();
     let branch = current_branch(&repo.repo);
