@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.53.2] - 2026-12-10
+
+### Changed
+- Codex refused every agent-desktop call when approvals were off (policy
+- `never` denies MCP tools that need approval) and asked for each one when
+- They were on. oxi now clears its own MCP tools and computer use up front
+- With `default_tools_approval_mode = "approve"`; user servers are unchanged
+- Oxi checks computer use when it starts, not only when Settings opens, and
+- Shows a banner in the chat when Accessibility access is missing
+- On macOS, "Open System Settings" first drops oxi's old Accessibility entry
+- (tccutil reset): oxi is signed ad hoc, so a grant given to an earlier
+- Version stays switched on in System Settings but no longer applies. It then
+- Waits up to two minutes for the new grant
+
+### Fixed
+- Codex no longer refuses desktop tools; check Accessibility at launch (#410)
+
+
 ## [1.53.1] - 2026-12-10
 
 ### Changed
@@ -1774,7 +1792,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.53.1...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.53.2...HEAD
+[1.53.2]: https://github.com/maziluiosif/oxi/compare/v1.53.1...v1.53.2
 [1.53.1]: https://github.com/maziluiosif/oxi/compare/v1.53.0...v1.53.1
 [1.53.0]: https://github.com/maziluiosif/oxi/compare/v1.52.0...v1.53.0
 [1.52.0]: https://github.com/maziluiosif/oxi/compare/v1.51.0...v1.52.0
