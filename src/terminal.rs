@@ -265,6 +265,9 @@ impl TerminalSession {
         cmd.env("TERM", "xterm-256color");
         #[cfg(windows)]
         cmd.env("PROMPT", "$P$G ");
+        for key in crate::child_env::added_by_oxi() {
+            cmd.env_remove(key);
+        }
 
         Self::spawn_builder(ctx, cmd, rows, cols, None, shell_name)
     }
