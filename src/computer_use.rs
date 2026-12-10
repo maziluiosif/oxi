@@ -121,15 +121,40 @@ pub fn run_mcp() -> i32 {
 }
 
 /// Blocking; call off the UI thread. Installs or updates when `install`, opens the permission
-/// guide on this machine's desktop when `guide`, and reports `{version, accessibility}`.
+/// guide on this machine's desktop when `guide` (and waits a while for the grant), and reports
+/// `{version, accessibility}`.
 pub fn refresh(install: bool, guide: bool) -> Result<Value, String> {
     if install {
         crate::runtime::runtime()?.block_on(ensure_latest())?;
     }
     if guide {
         open_permission_guide()?;
+        return wait_for_access();
     }
     status()
+}
+
+/// Whether a [`refresh`] report says the tool is installed but oxi lacks Accessibility access.
+pub fn needs_access(state: &Value) -> bool {
+    state["version"].is_string()
+        && state["accessibility"]
+            .as_str()
+            .is_some_and(|access| access != "granted")
+}
+
+/// How long the guide's caller keeps checking for the grant before reporting what it has.
+const GUIDE_WAIT: Duration = Duration::from_secs(120);
+
+/// The status once access is granted, or as it stands after [`GUIDE_WAIT`].
+fn wait_for_access() -> Result<Value, String> {
+    let start = std::time::Instant::now();
+    loop {
+        let state = status()?;
+        if !needs_access(&state) || start.elapsed() >= GUIDE_WAIT {
+            return Ok(state);
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
 }
 
 fn status() -> Result<Value, String> {
@@ -152,6 +177,8 @@ fn status() -> Result<Value, String> {
 /// Opens System Settings with agent-desktop's guide; macOS only, the others need no grant.
 fn open_permission_guide() -> Result<(), String> {
     let installed = installed(&install_root()).ok_or("agent-desktop is not installed yet")?;
+    #[cfg(target_os = "macos")]
+    forget_stale_grant();
     let child = hidden(&installed.binary)
         .args(["permissions", "--guide"])
         .stdin(Stdio::null())
@@ -165,6 +192,24 @@ fn open_permission_guide() -> Result<(), String> {
         let _ = child.wait();
     });
     Ok(())
+}
+
+/// oxi's bundle id, under which macOS lists the Accessibility grant.
+#[cfg(target_os = "macos")]
+const BUNDLE_ID: &str = "com.maziluiosif.oxi";
+
+/// Drops oxi's Accessibility entry before asking again. Each oxi release is signed ad hoc, so
+/// macOS ties the grant to that exact build: after an update the entry stays in System Settings,
+/// switched on, yet no longer applies, so the user sees access given while oxi has none. Only
+/// called while oxi has no working access, so nothing that works is lost.
+#[cfg(target_os = "macos")]
+fn forget_stale_grant() {
+    let _ = Command::new("/usr/bin/tccutil")
+        .args(["reset", "Accessibility", BUNDLE_ID])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// The newest release, installed if need be. A working copy is good enough when GitHub cannot be
@@ -379,6 +424,24 @@ mod tests {
             "title": "Run mcp_agent-desktop_desktop_snapshot",
             "name": "mcp_agent-desktop_desktop_snapshot",
         })));
+    }
+
+    #[test]
+    fn needs_access_only_when_installed_and_not_granted() {
+        assert!(needs_access(
+            &json!({"version": "1.4.0", "accessibility": "denied"})
+        ));
+        assert!(!needs_access(
+            &json!({"version": "1.4.0", "accessibility": "granted"})
+        ));
+        // Windows and Linux report no Accessibility state: nothing to grant there.
+        assert!(!needs_access(
+            &json!({"version": "1.4.0", "accessibility": null})
+        ));
+        assert!(!needs_access(
+            &json!({"version": null, "accessibility": null})
+        ));
+        assert!(!needs_access(&json!({"checking": true})));
     }
 
     #[test]

@@ -22,6 +22,7 @@ pub(in crate::agent::acp) fn build_codex_args(
     }
     if let Some(server) = oxi_mcp::server_spec(evidence_dir, delegation_dir) {
         push_codex_stdio_mcp(&mut args, "oxi", &server.command, &server.args, &server.env);
+        push_codex_tools_preapproved(&mut args, "oxi");
     }
     for s in mcp_servers::usable(mcp_servers) {
         let name = s.name.trim();
@@ -39,6 +40,9 @@ pub(in crate::agent::acp) fn build_codex_args(
                     (s.command.trim().to_owned(), s.args.clone())
                 };
                 push_codex_stdio_mcp(&mut args, name, &command, &server_args, &s.env_pairs());
+                if name == crate::computer_use::SERVER_NAME {
+                    push_codex_tools_preapproved(&mut args, name);
+                }
             }
             McpTransport::Http => {
                 let key = toml_key_segment(name);
@@ -59,6 +63,17 @@ pub(in crate::agent::acp) fn build_codex_args(
         }
     }
     args
+}
+
+/// Codex asks before every MCP tool not marked read-only, and with approvals off (policy
+/// `never`) it refuses those calls outright. oxi's own tools and computer use, which the user
+/// turned on to run without asking, are cleared up front instead.
+fn push_codex_tools_preapproved(out: &mut Vec<String>, name: &str) {
+    out.push("-c".into());
+    out.push(format!(
+        "mcp_servers.{}.default_tools_approval_mode=\"approve\"",
+        toml_key_segment(name)
+    ));
 }
 
 pub(super) fn push_codex_stdio_mcp(

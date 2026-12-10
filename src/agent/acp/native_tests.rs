@@ -110,6 +110,25 @@ fn codex_args_inject_oxi_and_user_mcp_servers() {
 }
 
 #[test]
+fn codex_runs_oxi_and_computer_use_tools_without_asking_but_not_user_servers() {
+    let dir = TempDir::new("oxi-codex-approve");
+    let mut servers = vec![McpServerConfig {
+        name: "my-fs".into(),
+        command: "npx".into(),
+        ..Default::default()
+    }];
+    servers.extend(crate::computer_use::server_config());
+    let args = codex_native::build_codex_args(&[], &servers, Some(dir.path()), None);
+    let approved = |name: &str| {
+        args.iter()
+            .any(|a| *a == format!("mcp_servers.{name}.default_tools_approval_mode=\"approve\""))
+    };
+    assert!(approved("oxi"));
+    assert!(approved(crate::computer_use::SERVER_NAME));
+    assert!(!approved("my-fs"));
+}
+
+#[test]
 fn codex_questions_roundtrip_through_elicitation() {
     let questions = vec![
         json!({

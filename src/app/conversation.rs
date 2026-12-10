@@ -89,6 +89,7 @@ impl OxiApp {
     pub(crate) fn render_status_banner(&mut self, ui: &mut Ui) {
         self.render_disk_full_banner(ui);
         self.render_update_probation_banner(ui);
+        self.render_computer_use_access_banner(ui);
         let active_stream_error = self.active_stream_error().map(str::to_string);
         let has_err = self.conn.connect_error.is_some() || active_stream_error.is_some();
         if !has_err {
@@ -194,6 +195,71 @@ impl OxiApp {
         }
         if dismiss {
             self.conv.update.probation_dismissed = true;
+        }
+    }
+
+    /// Computer use is on but this computer has not given oxi Accessibility access (often after an
+    /// update: the grant belonged to the previous version). Hidden for the session once dismissed.
+    fn render_computer_use_access_banner(&mut self, ui: &mut Ui) {
+        if !self.conv.settings.computer_use {
+            return;
+        }
+        let local = crate::app::remote::LOCAL_MACHINE;
+        let missing = self
+            .remote
+            .computer_use
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(local)
+            .is_some_and(|state| state.as_ref().is_ok_and(crate::computer_use::needs_access));
+        let dismissed_id = egui::Id::new("computer_use_access_banner_dismissed");
+        if !missing || ui.ctx().data(|d| d.get_temp::<bool>(dismissed_id)) == Some(true) {
+            return;
+        }
+        let mut grant = false;
+        let mut check = false;
+        let mut dismiss = false;
+        Frame::new()
+            .fill(crate::theme::c_warning_bg())
+            .stroke(Stroke::new(1.0, crate::theme::c_warning_stroke()))
+            .corner_radius(CornerRadius::same(RADIUS_CARD))
+            .inner_margin(Margin::symmetric(12, 9))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(strong_rich(
+                    "Computer use needs Accessibility access",
+                    FS_SMALL,
+                    c_text_strong(),
+                ));
+                let detail = if cfg!(target_os = "macos") {
+                    "Agents can't see or operate apps until macOS lets oxi do it. If oxi already \
+                     looks switched on in System Settings, that access belongs to an earlier \
+                     version; Open System Settings clears it so you can give it again."
+                } else {
+                    "Agents can't see or operate apps until this computer gives oxi \
+                     Accessibility access."
+                };
+                ui.label(RichText::new(detail).size(FS_SMALL).color(c_text()));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    grant = crate::ui::chrome::mini_button_accent(
+                        ui,
+                        crate::app::remote::GRANT_ACCESS_LABEL,
+                    )
+                    .clicked();
+                    check = crate::ui::chrome::mini_button(ui, "Check again").clicked();
+                    dismiss = crate::ui::chrome::mini_button(ui, "Not now").clicked();
+                });
+            });
+        ui.add_space(4.0);
+        if grant {
+            self.sync_computer_use(local, true);
+        } else if check {
+            self.sync_computer_use(local, false);
+        }
+        if dismiss {
+            ui.ctx().data_mut(|d| d.insert_temp(dismissed_id, true));
         }
     }
 
