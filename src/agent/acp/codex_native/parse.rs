@@ -51,18 +51,43 @@ pub(in crate::agent::acp) fn build_codex_args(
                     "mcp_servers.{key}.url={}",
                     toml_string(s.url.trim())
                 ));
-                let token = s.bearer_token.trim();
-                if !token.is_empty() {
+                // The token goes in Codex's environment ([`codex_mcp_env`]), not in its
+                // arguments, where every process on the machine could read it.
+                if !s.bearer_token.trim().is_empty() {
                     args.push("-c".into());
                     args.push(format!(
-                        "mcp_servers.{key}.http_headers={{Authorization={}}}",
-                        toml_string(&format!("Bearer {token}"))
+                        "mcp_servers.{key}.bearer_token_env_var={}",
+                        toml_string(&bearer_env_var(name))
                     ));
                 }
             }
         }
     }
     args
+}
+
+/// Environment for the Codex process: the bearer tokens [`build_codex_args`] points HTTP
+/// servers at.
+pub(in crate::agent::acp) fn codex_mcp_env(
+    mcp_servers: &[McpServerConfig],
+) -> Vec<(String, String)> {
+    mcp_servers::usable(mcp_servers)
+        .iter()
+        .filter(|s| s.transport == McpTransport::Http && s.name.trim() != "oxi")
+        .filter(|s| !s.bearer_token.trim().is_empty())
+        .map(|s| {
+            (
+                bearer_env_var(s.name.trim()),
+                s.bearer_token.trim().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// `OXI_MCP_TOKEN_` plus the server name in hex: a valid variable name for any server name.
+fn bearer_env_var(name: &str) -> String {
+    let hex: String = name.bytes().map(|b| format!("{b:02X}")).collect();
+    format!("OXI_MCP_TOKEN_{hex}")
 }
 
 /// Codex asks before every MCP tool not marked read-only, and with approvals off (policy

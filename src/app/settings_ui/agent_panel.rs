@@ -295,6 +295,13 @@ impl OxiApp {
                                 .mcp_servers
                                 .push(crate::settings::McpServerConfig::default());
                         }
+                        if ghost_button_icon(ui, ICON_PLUG, "Browse connectors", false)
+                            .on_hover_text("Add ready-made servers for popular apps.")
+                            .clicked()
+                        {
+                            self.conv.settings_page.tab =
+                                super::super::state::SettingsTab::Connectors;
+                        }
                         if !self.conv.settings.mcp_servers.is_empty()
                             && ghost_button(ui, "Connect / test", false)
                                 .on_hover_text(

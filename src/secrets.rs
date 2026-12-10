@@ -152,6 +152,9 @@ pub struct McpSecrets {
     pub bearer_token: String,
     #[serde(default)]
     pub env: String,
+    /// Extra HTTP headers, one `Name: value` per line.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub headers: String,
 }
 
 const UNIFIED_ACCOUNT: &str = "oxi-secrets";

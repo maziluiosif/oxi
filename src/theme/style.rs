@@ -226,6 +226,8 @@ pub const ICON_STAR_OUTLINE: &str = "\u{f04d2}";
 /// nf-md-asterisk, nf-md-shield_outline.
 pub const ICON_LOCK: &str = "\u{f0341}";
 pub const ICON_LOCK_OPEN: &str = "\u{f0fc7}";
+/// nf-md-power_plug.
+pub const ICON_PLUG: &str = "\u{f06a5}";
 pub const ICON_PENCIL: &str = "\u{f0cb6}";
 pub const ICON_ASTERISK: &str = "\u{f06c4}";
 pub const ICON_SHIELD: &str = "\u{f0499}";

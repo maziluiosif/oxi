@@ -1,6 +1,7 @@
-//! OAuth login for OpenAI Codex (PKCE + localhost callback).
+//! OAuth login for OpenAI Codex and remote MCP servers (PKCE + localhost callback).
 
 mod codex;
+pub mod mcp;
 mod store;
 
 pub use codex::{ensure_codex_access_token, login_openai_codex};

@@ -103,9 +103,16 @@ fn codex_args_inject_oxi_and_user_mcp_servers() {
         args.iter()
             .any(|a| a == "mcp_servers.remote.url=\"https://example.com/mcp\"")
     );
+    // The token reaches Codex through its environment, never its arguments.
+    assert!(!args.iter().any(|a| a.contains("tok123")));
+    let var = "OXI_MCP_TOKEN_72656D6F7465";
     assert!(
         args.iter()
-            .any(|a| a == "mcp_servers.remote.http_headers={Authorization=\"Bearer tok123\"}")
+            .any(|a| *a == format!("mcp_servers.remote.bearer_token_env_var=\"{var}\""))
+    );
+    assert_eq!(
+        codex_native::codex_mcp_env(&servers),
+        vec![(var.to_string(), "tok123".to_string())]
     );
 }
 

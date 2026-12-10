@@ -9,6 +9,7 @@ mod about_panel;
 mod agent_panel;
 mod appearance_panel;
 pub(crate) mod connection_helpers;
+pub(crate) mod connectors_panel;
 mod dictation_panel;
 mod editor_panel;
 mod github_panel;

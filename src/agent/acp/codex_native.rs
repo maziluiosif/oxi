@@ -47,8 +47,8 @@ mod turn;
 #[cfg(test)]
 pub(super) use history::thread_to_messages;
 pub(super) use history::{list_sessions, load_session};
-pub(super) use parse::build_codex_args;
 use parse::*;
+pub(super) use parse::{build_codex_args, codex_mcp_env};
 
 /// Default Codex app-server mode values exposed in the composer.
 const MODE_DEFAULT: &str = "default";
@@ -1645,6 +1645,9 @@ async fn spawn_codex_process(
         cmd.env("CODEX_MANAGED_BY_NPM", "1");
     }
     for (k, v) in env {
+        cmd.env(k, v);
+    }
+    for (k, v) in codex_mcp_env(mcp_servers) {
         cmd.env(k, v);
     }
     #[cfg(windows)]

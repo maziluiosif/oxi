@@ -104,6 +104,7 @@ impl AppSettings {
             if let Some(secret) = unified.mcp.get(&server.name) {
                 server.bearer_token = secret.bearer_token.clone();
                 server.env = secret.env.clone();
+                server.headers = secret.headers.clone();
             }
         }
         if migrated {
@@ -190,13 +191,14 @@ impl AppSettings {
         let mcp: std::collections::HashMap<String, crate::secrets::McpSecrets> = self
             .mcp_servers
             .iter()
-            .filter(|s| !s.bearer_token.is_empty() || !s.env.is_empty())
+            .filter(|s| !s.bearer_token.is_empty() || !s.env.is_empty() || !s.headers.is_empty())
             .map(|s| {
                 (
                     s.name.clone(),
                     crate::secrets::McpSecrets {
                         bearer_token: s.bearer_token.clone(),
                         env: s.env.clone(),
+                        headers: s.headers.clone(),
                     },
                 )
             })
@@ -252,6 +254,9 @@ impl AppSettings {
                 }
                 if server.env.is_empty() {
                     server.env = here.env.clone();
+                }
+                if server.headers.is_empty() {
+                    server.headers = here.headers.clone();
                 }
             }
         }
