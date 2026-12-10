@@ -2342,6 +2342,29 @@
  },
  {
   "category": "Productivity",
+  "id": "composio",
+  "server": {
+   "description": "One browser sign-in for Gmail, Google Drive, Calendar, Docs, Sheets, Slack, GitHub and 500+ apps.",
+   "name": "dev.composio/connect",
+   "remotes": [
+    {
+     "type": "streamable-http",
+     "url": "https://connect.composio.dev/mcp"
+    }
+   ],
+   "title": "Composio",
+   "version": "1.0.0",
+   "websiteUrl": "https://connect.composio.dev"
+  },
+  "title": "Composio"
+ },
+ {
+  "category": "Productivity",
+  "gateway": {
+   "catalogId": "dev.composio/connect",
+   "label": "Composio",
+   "manageUrl": "https://connect.composio.dev"
+  },
   "id": "google-workspace",
   "server": {
    "description": "Google Workspace MCP server for Gmail, Drive, Calendar, Docs, Sheets, Slides, Forms, Tasks, Chat.",
@@ -2385,6 +2408,11 @@
  },
  {
   "category": "Productivity",
+  "gateway": {
+   "catalogId": "dev.composio/connect",
+   "label": "Composio",
+   "manageUrl": "https://connect.composio.dev"
+  },
   "id": "gmail",
   "server": {
    "description": "Gmail integration with OAuth authentication, message search, batch operations, and Sheets export",
@@ -2666,6 +2694,11 @@
  },
  {
   "category": "Productivity",
+  "gateway": {
+   "catalogId": "dev.composio/connect",
+   "label": "Composio",
+   "manageUrl": "https://connect.composio.dev"
+  },
   "id": "google-drive",
   "server": {
    "description": "Secure access to Google Drive, Docs, Sheets, Slides, and Calendar through MCP.",
@@ -2880,6 +2913,34 @@
  },
  {
   "category": "Productivity",
+  "gateway": {
+   "catalogId": "dev.composio/connect",
+   "label": "Composio",
+   "manageUrl": "https://connect.composio.dev"
+  },
+  "id": "slack",
+  "server": {
+   "description": "Read channels, search messages, and send replies in Slack with one browser sign-in via Composio.",
+   "name": "dev.composio/slack",
+   "remotes": [
+    {
+     "type": "streamable-http",
+     "url": "https://connect.composio.dev/mcp"
+    }
+   ],
+   "title": "Slack",
+   "version": "1.0.0",
+   "websiteUrl": "https://connect.composio.dev"
+  },
+  "title": "Slack"
+ },
+ {
+  "category": "Productivity",
+  "gateway": {
+   "catalogId": "dev.composio/connect",
+   "label": "Composio",
+   "manageUrl": "https://connect.composio.dev"
+  },
   "id": "google-calendar",
   "server": {
    "description": "Read, create, update, and manage Google Calendar events across one or more Google accounts.",

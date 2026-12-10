@@ -351,3 +351,106 @@ fn google_and_bitwarden_connectors_build_cleanly() {
         .unwrap();
     assert_eq!(maps_cfg.headers, "X-Goog-Api-Key: AIzaTest");
 }
+
+#[test]
+fn composio_gateway_covers_google_and_slack_in_one_click() {
+    let composio = bundled("dev.composio/connect");
+    assert_eq!(composio.connect_kind(), ConnectKind::BrowserSignIn);
+    assert!(composio.is_one_click_hosted());
+    let opt = &composio.install_options()[0];
+    let cfg = composio
+        .build(opt.source, &composio.suggested_name(), &BTreeMap::new())
+        .unwrap();
+    assert_eq!(cfg.transport, McpTransport::Http);
+    assert_eq!(cfg.url, "https://connect.composio.dev/mcp");
+    assert!(cfg.bearer_token.is_empty() && cfg.headers.is_empty());
+
+    for id in [
+        "io.github.taylorwilsdon/workspace-mcp",
+        "io.github.mcp-z/mcp-gmail",
+        "io.github.piotr-agier/google-drive-mcp",
+        "io.github.nspady/google-calendar-mcp",
+        "dev.composio/slack",
+    ] {
+        let server = bundled(id);
+        assert_eq!(server.connect_kind(), ConnectKind::ViaGateway, "{id}");
+        let gw = gateway_for(id).unwrap_or_else(|| panic!("{id} missing gateway"));
+        assert_eq!(gw.catalog_id, "dev.composio/connect");
+        assert_eq!(gw.label, "Composio");
+        assert!(featured_by_name(&gw.catalog_id).is_some());
+    }
+}
+
+#[test]
+fn connect_kinds_and_humanized_labels_are_user_friendly() {
+    assert_eq!(
+        bundled("com.notion/mcp").connect_kind(),
+        ConnectKind::BrowserSignIn
+    );
+    assert_eq!(
+        bundled("com.zapier/mcp").connect_kind(),
+        ConnectKind::BrowserSignIn
+    );
+    assert_eq!(
+        bundled("io.github.brave/brave-search-mcp-server").connect_kind(),
+        ConnectKind::ApiKey
+    );
+    assert_eq!(
+        bundled("com.googleapis.mapstools/mcp").connect_kind(),
+        ConnectKind::ApiKey
+    );
+    assert_eq!(
+        bundled("io.github.bitwarden/mcp-server").connect_kind(),
+        ConnectKind::Local
+    );
+    assert_eq!(
+        bundled("io.github.modelcontextprotocol/server-filesystem").connect_kind(),
+        ConnectKind::Local
+    );
+
+    assert_eq!(humanize_label("BRAVE_API_KEY"), "Brave API key");
+    assert_eq!(humanize_label("X-Goog-Api-Key"), "Google API key");
+    assert_eq!(humanize_label("BW_SESSION"), "Bitwarden session key");
+    assert_eq!(
+        humanize_label("allowed directories"),
+        "Folders agents can access"
+    );
+    assert_eq!(humanize_label("x-read-only"), "X read only");
+}
+
+#[test]
+fn bitwarden_status_and_login_error_parsing() {
+    use super::bitwarden::{BitwardenStatus, classify_login_error, parse_status_json};
+
+    assert_eq!(
+        parse_status_json(r#"{"status":"unauthenticated","userEmail":null}"#),
+        BitwardenStatus::SignedOut
+    );
+    assert_eq!(
+        parse_status_json(
+            r#"Warning: update available
+{"status":"locked","userEmail":"ana@example.com"}"#
+        ),
+        BitwardenStatus::Ready {
+            email: "ana@example.com".into(),
+            unlocked: false,
+        }
+    );
+    assert_eq!(
+        parse_status_json(r#"{"status":"unlocked","userEmail":"ana@example.com"}"#),
+        BitwardenStatus::Ready {
+            email: "ana@example.com".into(),
+            unlocked: true,
+        }
+    );
+    assert!(matches!(
+        parse_status_json("not json"),
+        BitwardenStatus::Error(_)
+    ));
+
+    let two_fa = classify_login_error("? Two-step login method: Authenticator");
+    assert!(two_fa.needs_two_step);
+    let bad_pw = classify_login_error("Username or password is incorrect. Try again.");
+    assert!(!bad_pw.needs_two_step);
+    assert!(bad_pw.message.contains("incorrect"));
+}

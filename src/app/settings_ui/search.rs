@@ -134,7 +134,7 @@ const ENTRIES: &[Entry] = &[
         SettingsTab::Connectors,
         "Browse",
         "Browse connectors",
-        "marketplace catalog registry integrations apps plugins notion github linear figma stripe sentry",
+        "marketplace catalog registry integrations apps plugins gmail google drive calendar bitwarden composio zapier slack notion github linear figma stripe sentry",
     ),
     // Permissions
     (
