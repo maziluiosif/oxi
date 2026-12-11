@@ -17,6 +17,7 @@ pub mod bridge;
 pub mod registry;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use serde::Deserialize;
@@ -77,10 +78,30 @@ pub enum ConnectKind {
 }
 
 pub const BITWARDEN_CATALOG_ID: &str = "io.github.bitwarden/mcp-server";
+pub const COMPOSIO_CATALOG_ID: &str = "dev.composio/connect";
 
 /// The bundled gateway metadata for a connector, if it connects through a shared gateway.
 pub fn gateway_for(name: &str) -> Option<&'static Gateway> {
     featured_by_name(name).and_then(|f| f.gateway.as_ref())
+}
+
+/// The bundled gateway metadata whose own catalog id is `catalog_id` (e.g. Composio itself).
+pub fn gateway_by_catalog_id(catalog_id: &str) -> Option<&'static Gateway> {
+    featured()
+        .iter()
+        .find_map(|f| f.gateway.as_ref().filter(|g| g.catalog_id == catalog_id))
+}
+
+/// Display title for an installed connector from the bundled catalog, falling back to `fallback`.
+pub fn display_title_for(catalog_id: &str, fallback: &str) -> String {
+    featured_by_name(catalog_id)
+        .map(|f| f.title.clone())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+/// True when `name` is the HTTP `Authorization` header (case-insensitive).
+pub fn is_auth_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("authorization")
 }
 
 /// The connectors that ship with oxi.
@@ -107,17 +128,9 @@ pub struct Server {
     pub name: String,
     pub title: String,
     pub description: String,
-    pub version: String,
     pub website_url: String,
-    pub repository: Option<Repository>,
     pub remotes: Vec<Remote>,
     pub packages: Vec<Package>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct Repository {
-    pub url: String,
 }
 
 /// A hosted endpoint.
@@ -210,8 +223,8 @@ pub fn runtime_hint(runtime: &str) -> &'static str {
     }
 }
 
-/// Whether `program` is on the login shell's PATH.
-pub fn runtime_installed(program: &str) -> bool {
+/// Locate `program` on the login shell's PATH (honoring `PATHEXT` on Windows).
+pub fn find_program(program: &str) -> Option<PathBuf> {
     let path = crate::shell_env::vars()
         .get("PATH")
         .cloned()
@@ -227,10 +240,16 @@ pub fn runtime_installed(program: &str) -> bool {
     } else {
         vec![String::new()]
     };
-    std::env::split_paths(&path).any(|dir| {
+    std::env::split_paths(&path).find_map(|dir| {
         exts.iter()
-            .any(|ext| dir.join(format!("{program}{ext}")).is_file())
+            .map(|ext| dir.join(format!("{program}{ext}")))
+            .find(|candidate| candidate.is_file())
     })
+}
+
+/// Whether `program` is on the login shell's PATH.
+pub fn runtime_installed(program: &str) -> bool {
+    find_program(program).is_some()
 }
 
 /// One way to install a connector.
@@ -293,6 +312,24 @@ impl Field {
     pub fn display_label(&self) -> String {
         humanize_label(&self.label)
     }
+
+    /// True when the user must fill in this field (boolean toggles always have a default).
+    pub fn is_required_input(&self) -> bool {
+        self.required && !self.boolean
+    }
+
+    /// True when this field fills the HTTP `Authorization` header.
+    pub fn is_authorization_header(&self) -> bool {
+        matches!(&self.target, Target::Header(h) if is_auth_header(h))
+    }
+}
+
+fn capitalize_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
 }
 
 /// Turn an environment variable name or CLI flag into a readable label for non-technical users.
@@ -318,11 +355,7 @@ pub fn humanize_label(raw: &str) -> String {
         _ => {}
     }
     if trimmed.contains(' ') {
-        let mut chars = trimmed.chars();
-        return match chars.next() {
-            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-            None => String::new(),
-        };
+        return capitalize_first(trimmed);
     }
     let clean = trimmed.trim_start_matches('-');
     let words: Vec<String> = clean
@@ -343,13 +376,7 @@ pub fn humanize_label(raw: &str) -> String {
                 "pat" => "PAT".into(),
                 "cli" => "CLI".into(),
                 "json" => "JSON".into(),
-                _ if i == 0 => {
-                    let mut chars = lower.chars();
-                    match chars.next() {
-                        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                        None => String::new(),
-                    }
-                }
+                _ if i == 0 => capitalize_first(&lower),
                 _ => lower,
             }
         })
@@ -430,7 +457,7 @@ impl Server {
             return ConnectKind::Local;
         };
         let fields = self.fields(first.source);
-        let has_required = fields.iter().any(|f| f.required && !f.boolean);
+        let has_required = fields.iter().any(Field::is_required_input);
         let has_required_secret = fields.iter().any(|f| f.required && f.secret);
         if first.runtime.is_none() {
             if has_required {
@@ -457,8 +484,7 @@ impl Server {
             if !matches!(remote.kind.as_str(), "streamable-http" | "http") {
                 continue;
             }
-            let host = url::Url::parse(&remote.url.replace(['{', '}'], ""))
-                .ok()
+            let host = parse_template_url(&remote.url)
                 .and_then(|u| u.host_str().map(str::to_string))
                 .unwrap_or_else(|| remote.url.clone());
             options.push(InstallOption {
@@ -496,7 +522,7 @@ impl Server {
         let remote_count = options.iter().filter(|o| o.runtime.is_none()).count();
         if remote_count > 1 {
             for option in options.iter_mut().filter(|o| o.runtime.is_none()) {
-                if let Ok(url) = url::Url::parse(&option.detail.replace(['{', '}'], "")) {
+                if let Some(url) = parse_template_url(&option.detail) {
                     let host = url.host_str().unwrap_or_default();
                     let path = url.path().trim_end_matches('/');
                     option.label = format!("Hosted: {host}{path}");
@@ -515,14 +541,18 @@ impl Server {
                     return fields;
                 };
                 for (name, input) in &remote.variables {
-                    let mut field = field_for(input, &format!("url:{name}"), name);
-                    field.target = Target::UrlVariable(name.clone());
+                    let mut field = field_for(
+                        input,
+                        &format!("url:{name}"),
+                        name,
+                        Target::UrlVariable(name.clone()),
+                    );
                     field.required = input.is_required || input.default.is_none();
                     fields.push(field);
                 }
                 for header in &remote.headers {
                     let target = Target::Header(header.name.clone());
-                    let label = if header.name.eq_ignore_ascii_case("authorization") {
+                    let label = if is_auth_header(&header.name) {
                         "API key or token".to_string()
                     } else {
                         header.name.clone()
@@ -584,11 +614,7 @@ impl Server {
         }
         let fields = self.fields(source);
         for field in &fields {
-            let answer = answers
-                .get(&field.key)
-                .map(|s| s.trim())
-                .unwrap_or_default();
-            if field.required && answer.is_empty() && !field.boolean {
+            if field.is_required_input() && trimmed_answer(answers, &field.key).is_none() {
                 return Err(format!("{} is required.", field.label));
             }
         }
@@ -602,10 +628,7 @@ impl Server {
                 let remote = self.remotes.get(i).ok_or("unknown endpoint")?;
                 let mut url = remote.url.clone();
                 for (var, input) in &remote.variables {
-                    let answer = answers
-                        .get(&format!("url:{var}"))
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
+                    let answer = trimmed_answer(answers, &format!("url:{var}"))
                         .or_else(|| input.default.clone())
                         .unwrap_or_default();
                     url = url.replace(&format!("{{{var}}}"), &answer);
@@ -618,7 +641,7 @@ impl Server {
                     let Some(value) = resolve(header, &key, answers) else {
                         continue;
                     };
-                    if header.name.eq_ignore_ascii_case("authorization") {
+                    if is_auth_header(&header.name) {
                         config.bearer_token = strip_bearer(&value);
                         if config.bearer_token.is_empty() {
                             // `Basic …` and other schemes go as typed.
@@ -648,14 +671,12 @@ impl Server {
                 config.args = match runtime {
                     // Authors often list the server's own flags as runtime arguments; npx and
                     // uvx would take them as their own, so they go after the package.
-                    "npx" => {
-                        let mut args = vec!["-y".to_string(), pinned(package, "@")];
-                        args.extend(runtime_args);
-                        args.extend(package_args);
-                        args
-                    }
-                    "uvx" => {
-                        let mut args = vec![pinned(package, "==")];
+                    "npx" | "uvx" => {
+                        let mut args = if runtime == "npx" {
+                            vec!["-y".to_string(), pinned(package, "@")]
+                        } else {
+                            vec![pinned(package, "==")]
+                        };
                         args.extend(runtime_args);
                         args.extend(package_args);
                         args
@@ -754,7 +775,18 @@ fn argument_label(arg: &Input, index: usize) -> String {
     }
 }
 
-fn field_for(input: &Input, key: &str, label: &str) -> Field {
+fn parse_template_url(raw: &str) -> Option<url::Url> {
+    url::Url::parse(&raw.replace(['{', '}'], "")).ok()
+}
+
+fn trimmed_answer(answers: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    answers
+        .get(key)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn field_for(input: &Input, key: &str, label: &str, target: Target) -> Field {
     Field {
         key: key.to_string(),
         label: label.to_string(),
@@ -774,7 +806,7 @@ fn field_for(input: &Input, key: &str, label: &str) -> Field {
             .iter()
             .map(|c| c.as_str().map_or_else(|| c.to_string(), str::to_string))
             .collect(),
-        target: Target::Env(String::new()),
+        target,
         variable: None,
     }
 }
@@ -790,19 +822,21 @@ fn push_input_fields(
 ) {
     match &input.value {
         None => {
-            let mut field = field_for(input, key, label);
-            field.target = target;
-            fields.push(field);
+            fields.push(field_for(input, key, label, target));
         }
         Some(template) => {
             for var in placeholders(template) {
                 let spec = input.variables.get(&var).cloned().unwrap_or_default();
-                let mut field = field_for(&spec, &format!("{key}:{var}"), &var.replace('_', " "));
+                let mut field = field_for(
+                    &spec,
+                    &format!("{key}:{var}"),
+                    &var.replace('_', " "),
+                    target.clone(),
+                );
                 if field.help.is_empty() {
                     field.help = input.description.trim().to_string();
                 }
                 field.secret |= input.is_secret;
-                field.target = target.clone();
                 field.variable = Some(var);
                 fields.push(field);
             }
@@ -834,15 +868,9 @@ fn placeholders(template: &str) -> Vec<String> {
 /// The final value of `input`, or `None` to leave it out: an optional input left empty, or
 /// a template with an empty optional placeholder.
 fn resolve(input: &Input, key: &str, answers: &BTreeMap<String, String>) -> Option<String> {
-    let answer = |k: &str| {
-        answers
-            .get(k)
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-    };
     match &input.value {
         None => {
-            let value = answer(key)?;
+            let value = trimmed_answer(answers, key)?;
             if input.format == "boolean" && value != "true" {
                 return None;
             }
@@ -852,7 +880,7 @@ fn resolve(input: &Input, key: &str, answers: &BTreeMap<String, String>) -> Opti
             let mut value = template.clone();
             for var in placeholders(template) {
                 let spec = input.variables.get(&var);
-                let filled = answer(&format!("{key}:{var}"))
+                let filled = trimmed_answer(answers, &format!("{key}:{var}"))
                     .or_else(|| spec.and_then(|s| s.default.clone()))?;
                 value = value.replace(&format!("{{{var}}}"), &filled);
             }

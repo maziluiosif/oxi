@@ -5,12 +5,11 @@
 //! is installed and signed in, and can run `bw login` with the master password passed only via a
 //! single-process environment variable (never on the command line, never saved to settings).
 
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use serde::Deserialize;
 
-use super::runtime_installed;
+use super::find_program;
 
 /// Current local readiness of the Bitwarden CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +32,24 @@ pub struct LoginError {
     pub needs_two_step: bool,
 }
 
+impl LoginError {
+    fn plain(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            needs_two_step: false,
+        }
+    }
+}
+
+const TWO_STEP_HINTS: &[&str] = &[
+    "two-step",
+    "two step",
+    "2fa",
+    "authenticator",
+    "verification code",
+    "two_factor",
+];
+
 #[derive(Debug, Deserialize)]
 struct RawStatus {
     #[serde(default)]
@@ -51,13 +68,9 @@ pub fn parse_status_json(raw: &str) -> BitwardenStatus {
     };
     match parsed.status.to_ascii_lowercase().as_str() {
         "unauthenticated" => BitwardenStatus::SignedOut,
-        "locked" => BitwardenStatus::Ready {
+        status @ ("locked" | "unlocked") => BitwardenStatus::Ready {
             email: parsed.user_email.unwrap_or_default(),
-            unlocked: false,
-        },
-        "unlocked" => BitwardenStatus::Ready {
-            email: parsed.user_email.unwrap_or_default(),
-            unlocked: true,
+            unlocked: status == "unlocked",
         },
         other => BitwardenStatus::Error(format!("Unexpected Bitwarden status: {other}")),
     }
@@ -66,13 +79,7 @@ pub fn parse_status_json(raw: &str) -> BitwardenStatus {
 /// Classify a `bw login` stderr/stdout message so the UI can reveal the 2FA code field cleanly.
 pub fn classify_login_error(combined: &str) -> LoginError {
     let lower = combined.to_ascii_lowercase();
-    let needs_two_step = lower.contains("two-step")
-        || lower.contains("two step")
-        || lower.contains("2fa")
-        || lower.contains("authenticator")
-        || lower.contains("verification code")
-        || lower.contains("two_factor");
-    if needs_two_step {
+    if TWO_STEP_HINTS.iter().any(|hint| lower.contains(hint)) {
         return LoginError {
             message:
                 "Two-step verification is enabled on this account. Enter your 6-digit code below."
@@ -85,42 +92,11 @@ pub fn classify_login_error(combined: &str) -> LoginError {
         .map(str::trim)
         .find(|l| !l.is_empty() && !l.starts_with('?'))
         .unwrap_or("Could not sign in to Bitwarden.");
-    let message: String = first_line.chars().take(220).collect();
-    LoginError {
-        message,
-        needs_two_step: false,
-    }
-}
-
-fn find_bw_binary() -> Option<PathBuf> {
-    let path = crate::shell_env::vars()
-        .get("PATH")
-        .cloned()
-        .or_else(|| std::env::var("PATH").ok())
-        .unwrap_or_default();
-    let exts: Vec<String> = if cfg!(windows) {
-        std::env::var("PATHEXT")
-            .unwrap_or_else(|_| ".EXE;.CMD;.BAT".into())
-            .split(';')
-            .map(|e| e.to_ascii_lowercase())
-            .chain(std::iter::once(String::new()))
-            .collect()
-    } else {
-        vec![String::new()]
-    };
-    for dir in std::env::split_paths(&path) {
-        for ext in &exts {
-            let candidate = dir.join(format!("bw{ext}"));
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    LoginError::plain(first_line.chars().take(220).collect::<String>())
 }
 
 fn bw_command() -> Option<Command> {
-    let bin = find_bw_binary()?;
+    let bin = find_program("bw")?;
     let mut cmd = Command::new(bin);
     cmd.stdin(Stdio::null());
     if let Some(path) = crate::shell_env::vars().get("PATH") {
@@ -137,9 +113,6 @@ fn bw_command() -> Option<Command> {
 
 /// Inspect whether Bitwarden CLI is installed and signed in on this computer.
 pub fn check_status() -> BitwardenStatus {
-    if !runtime_installed("bw") {
-        return BitwardenStatus::MissingCli;
-    }
     let Some(mut cmd) = bw_command() else {
         return BitwardenStatus::MissingCli;
     };
@@ -174,16 +147,14 @@ pub fn login(
 ) -> Result<BitwardenStatus, LoginError> {
     let email = email.trim();
     if email.is_empty() || password.is_empty() {
-        return Err(LoginError {
-            message: "Enter your Bitwarden email and master password.".into(),
-            needs_two_step: false,
-        });
+        return Err(LoginError::plain(
+            "Enter your Bitwarden email and master password.",
+        ));
     }
     let Some(mut cmd) = bw_command() else {
-        return Err(LoginError {
-            message: "Bitwarden CLI (`bw`) was not found on this computer.".into(),
-            needs_two_step: false,
-        });
+        return Err(LoginError::plain(
+            "Bitwarden CLI (`bw`) was not found on this computer.",
+        ));
     };
     cmd.args(["login", email, "--passwordenv", "OXI_BW_PASSWORD", "--raw"]);
     let code = two_step_code.trim();
@@ -192,10 +163,9 @@ pub fn login(
         cmd.args(["--method", &method, "--code", code]);
     }
     cmd.env("OXI_BW_PASSWORD", password);
-    let output = cmd.output().map_err(|e| LoginError {
-        message: format!("Could not run `bw login`: {e}"),
-        needs_two_step: false,
-    })?;
+    let output = cmd
+        .output()
+        .map_err(|e| LoginError::plain(format!("Could not run `bw login`: {e}")))?;
     if output.status.success() {
         return Ok(check_status());
     }

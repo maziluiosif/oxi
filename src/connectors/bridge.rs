@@ -25,6 +25,7 @@ pub const SUBCOMMAND: &str = "mcp-bridge";
 const OAUTH_FLAG: &str = "--oauth";
 const SESSION_HEADER: &str = "mcp-session-id";
 const PROTOCOL_HEADER: &str = "mcp-protocol-version";
+const REINIT_ID: &str = "oxi-bridge-reinitialize";
 
 /// The stdio server agents get for `server`: this oxi running the bridge. `None` when the
 /// executable cannot be found (agents then get the server as it is).
@@ -68,7 +69,7 @@ pub fn run() -> i32 {
         ..Default::default()
     }
     .header_pairs();
-    headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization") || !oauth);
+    headers.retain(|(k, _)| !super::is_auth_header(k) || !oauth);
     let client = match reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .build()
@@ -237,7 +238,7 @@ impl Bridge {
             return Err("the server lost the session before it was set up".into());
         };
         // Its answer is not for the agent, which already has one.
-        initialize["id"] = json!("oxi-bridge-reinitialize");
+        initialize["id"] = json!(REINIT_ID);
         self.post_quiet(&initialize).await?;
         if let Some(initialized) = initialized {
             self.post_quiet(&initialized).await?;
@@ -257,8 +258,29 @@ impl Bridge {
         Ok(())
     }
 
+    async fn apply_auth(
+        &self,
+        mut req: reqwest::RequestBuilder,
+        force_refresh: bool,
+        strict_oauth: bool,
+    ) -> Result<reqwest::RequestBuilder, String> {
+        for (k, v) in &self.headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        if self.oauth {
+            match crate::oauth::mcp::access_token(&self.name, &self.url, force_refresh).await {
+                Ok(token) => req = req.bearer_auth(token),
+                Err(e) if strict_oauth => return Err(e),
+                Err(_) => {}
+            }
+        } else if !self.bearer.is_empty() {
+            req = req.bearer_auth(&self.bearer);
+        }
+        Ok(req)
+    }
+
     async fn send(&self, msg: &Value, force_refresh: bool) -> Result<reqwest::Response, String> {
-        let mut req = self
+        let req = self
             .client
             .post(&self.url)
             .header(
@@ -266,16 +288,7 @@ impl Bridge {
                 "application/json, text/event-stream",
             )
             .json(msg);
-        for (k, v) in &self.headers {
-            req = req.header(k.as_str(), v.as_str());
-        }
-        if self.oauth {
-            let token =
-                crate::oauth::mcp::access_token(&self.name, &self.url, force_refresh).await?;
-            req = req.bearer_auth(token);
-        } else if !self.bearer.is_empty() {
-            req = req.bearer_auth(&self.bearer);
-        }
+        let mut req = self.apply_auth(req, force_refresh, true).await?;
         let (session, protocol) = {
             let state = self.state();
             (state.session.clone(), state.protocol.clone())
@@ -345,7 +358,7 @@ impl Bridge {
             let value: Value = serde_json::from_str(&body)
                 .map_err(|e| Failure::Other(format!("the server sent invalid JSON: {e}")))?;
             // A batch is unusual but allowed.
-            for message in value.as_array().cloned().unwrap_or_else(|| vec![value]) {
+            for message in json_messages(value) {
                 self.pass_on(message).await;
             }
             return Ok(());
@@ -374,7 +387,7 @@ impl Bridge {
 
     /// Hand a server message to the agent, noting the protocol version it agreed to.
     async fn pass_on(&self, message: Value) {
-        if message.get("id").and_then(Value::as_str) == Some("oxi-bridge-reinitialize") {
+        if message.get("id").and_then(Value::as_str) == Some(REINIT_ID) {
             return;
         }
         if let Some(version) = message
@@ -399,21 +412,20 @@ impl Bridge {
         let Some(session) = self.state().session.clone() else {
             return;
         };
-        let mut req = self
+        let req = self
             .client
             .delete(&self.url)
             .header(SESSION_HEADER, session);
-        for (k, v) in &self.headers {
-            req = req.header(k.as_str(), v.as_str());
+        if let Ok(req) = self.apply_auth(req, false, false).await {
+            let _ = req.timeout(Duration::from_secs(5)).send().await;
         }
-        if self.oauth {
-            if let Ok(token) = crate::oauth::mcp::access_token(&self.name, &self.url, false).await {
-                req = req.bearer_auth(token);
-            }
-        } else if !self.bearer.is_empty() {
-            req = req.bearer_auth(&self.bearer);
-        }
-        let _ = req.timeout(Duration::from_secs(5)).send().await;
+    }
+}
+
+fn json_messages(value: Value) -> Vec<Value> {
+    match value {
+        Value::Array(batch) => batch,
+        other => vec![other],
     }
 }
 
@@ -427,11 +439,9 @@ fn sse_messages(event: &str) -> Vec<Value> {
     if data.is_empty() {
         return Vec::new();
     }
-    match serde_json::from_str::<Value>(&data.join("\n")) {
-        Ok(Value::Array(batch)) => batch,
-        Ok(value) => vec![value],
-        Err(_) => Vec::new(),
-    }
+    serde_json::from_str::<Value>(&data.join("\n"))
+        .map(json_messages)
+        .unwrap_or_default()
 }
 
 fn error_chain(e: &dyn std::error::Error) -> String {

@@ -72,42 +72,52 @@ FEATURED = [
     ("io.github.modelcontextprotocol/server-sequential-thinking", "Local", "Sequential Thinking"),
 ]
 
+COMPOSIO_CATALOG_ID = "dev.composio/connect"
+COMPOSIO_MANAGE_URL = "https://connect.composio.dev"
+COMPOSIO_MCP_URL = f"{COMPOSIO_MANAGE_URL}/mcp"
+
+
+def hosted_direct(
+    category: str,
+    title: str,
+    name: str,
+    description: str,
+    website_url: str,
+    remote_url: str,
+    version: str = "1.0.0",
+) -> tuple[str, str, dict]:
+    return (
+        category,
+        title,
+        {
+            "name": name,
+            "title": title,
+            "description": description,
+            "version": version,
+            "websiteUrl": website_url,
+            "remotes": [{"type": "streamable-http", "url": remote_url}],
+        },
+    )
+
+
 # Official or widely used connectors not yet published to the MCP Registry, pinned to a
 # verified official endpoint or package version. Each entry has (category, title, server).
 DIRECT = [
-    (
+    hosted_direct(
         "Productivity",
         "Composio",
-        {
-            "name": "dev.composio/connect",
-            "title": "Composio",
-            "description": "One browser sign-in for Gmail, Google Drive, Calendar, Docs, Sheets, Slack, GitHub and 500+ apps.",
-            "version": "1.0.0",
-            "websiteUrl": "https://connect.composio.dev",
-            "remotes": [
-                {
-                    "type": "streamable-http",
-                    "url": "https://connect.composio.dev/mcp",
-                }
-            ],
-        },
+        COMPOSIO_CATALOG_ID,
+        "One browser sign-in for Gmail, Google Drive, Calendar, Docs, Sheets, Slack, GitHub and 500+ apps.",
+        COMPOSIO_MANAGE_URL,
+        COMPOSIO_MCP_URL,
     ),
-    (
+    hosted_direct(
         "Productivity",
         "Slack",
-        {
-            "name": "dev.composio/slack",
-            "title": "Slack",
-            "description": "Read channels, search messages, and send replies in Slack with one browser sign-in via Composio.",
-            "version": "1.0.0",
-            "websiteUrl": "https://connect.composio.dev",
-            "remotes": [
-                {
-                    "type": "streamable-http",
-                    "url": "https://connect.composio.dev/mcp",
-                }
-            ],
-        },
+        "dev.composio/slack",
+        "Read channels, search messages, and send replies in Slack with one browser sign-in via Composio.",
+        COMPOSIO_MANAGE_URL,
+        COMPOSIO_MCP_URL,
     ),
     (
         "Local",
@@ -179,47 +189,29 @@ DIRECT = [
             ],
         },
     ),
-    (
+    hosted_direct(
         "Productivity",
         "ClickUp",
-        {
-            "name": "com.clickup/mcp",
-            "title": "ClickUp",
-            "description": "Official ClickUp MCP server for tasks, docs, spaces, lists, and time tracking.",
-            "version": "1.0.0",
-            "websiteUrl": "https://developer.clickup.com/docs/mcp",
-            "remotes": [
-                {
-                    "type": "streamable-http",
-                    "url": "https://mcp.clickup.com/mcp",
-                }
-            ],
-        },
+        "com.clickup/mcp",
+        "Official ClickUp MCP server for tasks, docs, spaces, lists, and time tracking.",
+        "https://developer.clickup.com/docs/mcp",
+        "https://mcp.clickup.com/mcp",
     ),
-    (
+    hosted_direct(
         "Development",
         "Datadog",
-        {
-            "name": "com.datadoghq/mcp",
-            "title": "Datadog",
-            "description": "Official Datadog MCP server for logs, metrics, traces, monitors, and incidents.",
-            "version": "1.0.0",
-            "websiteUrl": "https://docs.datadoghq.com/bits_ai/mcp_server/",
-            "remotes": [
-                {
-                    "type": "streamable-http",
-                    "url": "https://mcp.datadoghq.com/api/unstable/mcp-server/mcp",
-                }
-            ],
-        },
+        "com.datadoghq/mcp",
+        "Official Datadog MCP server for logs, metrics, traces, monitors, and incidents.",
+        "https://docs.datadoghq.com/bits_ai/mcp_server/",
+        "https://mcp.datadoghq.com/api/unstable/mcp-server/mcp",
     ),
 ]
 
 
 COMPOSIO_GATEWAY = {
-    "catalogId": "dev.composio/connect",
+    "catalogId": COMPOSIO_CATALOG_ID,
     "label": "Composio",
-    "manageUrl": "https://connect.composio.dev",
+    "manageUrl": COMPOSIO_MANAGE_URL,
 }
 
 # Apps that normally require developer credentials (like a Google Cloud OAuth project) connect
@@ -230,6 +222,22 @@ GATEWAY_OVERRIDES = {
     "io.github.piotr-agier/google-drive-mcp": COMPOSIO_GATEWAY,
     "io.github.nspady/google-calendar-mcp": COMPOSIO_GATEWAY,
     "dev.composio/slack": COMPOSIO_GATEWAY,
+}
+
+
+REQUIRED_REMOTE_HEADERS = {
+    "com.googleapis.mapstools/mcp": (
+        "X-Goog-Api-Key",
+        "Google Cloud API key with this API enabled.",
+    ),
+    "com.googleapis.developerknowledge/mcp": (
+        "X-Goog-Api-Key",
+        "Google Cloud API key with this API enabled.",
+    ),
+    "com.digitalocean/mcp": (
+        "Authorization",
+        "DigitalOcean Personal Access Token.",
+    ),
 }
 
 
@@ -267,27 +275,14 @@ def patch_server(name: str, server: dict) -> None:
                 for arg in pkg.get("runtimeArguments", [])
                 if not (arg.get("type") == "named" and arg.get("name") == "-y")
             ]
-    elif name in (
-        "com.googleapis.mapstools/mcp",
-        "com.googleapis.developerknowledge/mcp",
-    ):
+    elif name in REQUIRED_REMOTE_HEADERS:
+        header_name, description = REQUIRED_REMOTE_HEADERS[name]
         for remote in server.get("remotes", []):
             if not remote.get("headers"):
                 remote["headers"] = [
                     {
-                        "name": "X-Goog-Api-Key",
-                        "description": "Google Cloud API key with this API enabled.",
-                        "isRequired": True,
-                        "isSecret": True,
-                    }
-                ]
-    elif name == "com.digitalocean/mcp":
-        for remote in server.get("remotes", []):
-            if not remote.get("headers"):
-                remote["headers"] = [
-                    {
-                        "name": "Authorization",
-                        "description": "DigitalOcean Personal Access Token.",
+                        "name": header_name,
+                        "description": description,
                         "isRequired": True,
                         "isSecret": True,
                     }
@@ -318,6 +313,13 @@ CATEGORY_ORDER = [
 ]
 
 
+def make_entry(category: str, title: str, server: dict) -> dict:
+    entry = {"category": category, "id": short_id(title), "title": title, "server": server}
+    if server["name"] in GATEWAY_OVERRIDES:
+        entry["gateway"] = GATEWAY_OVERRIDES[server["name"]]
+    return entry
+
+
 def main() -> int:
     entries = []
     for name, category, title in FEATURED:
@@ -330,16 +332,10 @@ def main() -> int:
         patch_server(name, server)
         if not server.get("title"):
             server["title"] = title
-        entry = {"category": category, "id": short_id(title), "title": title, "server": server}
-        if name in GATEWAY_OVERRIDES:
-            entry["gateway"] = GATEWAY_OVERRIDES[name]
-        entries.append(entry)
+        entries.append(make_entry(category, title, server))
         print(f"{name} {server.get('version')}")
     for category, title, server in DIRECT:
-        entry = {"category": category, "id": short_id(title), "title": title, "server": server}
-        if server["name"] in GATEWAY_OVERRIDES:
-            entry["gateway"] = GATEWAY_OVERRIDES[server["name"]]
-        entries.append(entry)
+        entries.append(make_entry(category, title, server))
         print(f"{server['name']} {server.get('version')} (direct)")
     # Keep categories grouped in UI order; put Composio first within Productivity so users
     # immediately see the 1-click gateway alongside Gmail/Google.
