@@ -399,7 +399,7 @@ impl OxiApp {
             .and_then(|m| m["path"].as_str())
             .map(str::to_string);
         let (dot_color, status_text) =
-            super::super::server_rail::conn_status_color(conn.as_ref(), ui.input(|i| i.time));
+            super::super::server_picker::conn_status_color(conn.as_ref(), ui.input(|i| i.time));
 
         settings_section_title(
             ui,
@@ -435,9 +435,7 @@ impl OxiApp {
             setting_row(
                 ui,
                 "Display name",
-                Some(
-                    "Shown in the server rail and sidebar header. Leave empty to use the SSH host.",
-                ),
+                Some("Shown in the status bar and server picker. Leave empty to use the SSH host."),
                 |ui| {
                     let resp = crate::ui::chrome::settings_text_field_width(
                         ui,

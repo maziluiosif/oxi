@@ -776,7 +776,7 @@ impl OxiApp {
                 "Server settings \u{00b7} This computer".to_string(),
             ),
             SettingsScope::Server(ServerScope::Remote { host }) => {
-                let (c, _) = super::super::server_rail::conn_status_color(
+                let (c, _) = super::super::server_picker::conn_status_color(
                     self.remote.state(host).as_ref(),
                     ui.input(|i| i.time),
                 );
@@ -1039,7 +1039,7 @@ impl OxiApp {
                 Some(c_success()),
             ),
             SettingsScope::Server(ServerScope::Remote { host }) => {
-                let (c, _) = super::super::server_rail::conn_status_color(
+                let (c, _) = super::super::server_picker::conn_status_color(
                     self.remote.state(host).as_ref(),
                     time,
                 );
@@ -1139,7 +1139,7 @@ impl OxiApp {
                 }
                 for srv in &servers {
                     let target = SettingsScope::Server(ServerScope::remote(srv.host.clone()));
-                    let (_, status) = super::super::server_rail::conn_status_color(
+                    let (_, status) = super::super::server_picker::conn_status_color(
                         self.remote.state(&srv.host).as_ref(),
                         time,
                     );

@@ -160,12 +160,16 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
     Column(Modifier.fillMaxSize().background(Oxi.bg).imePadding()) {
         TopBar(
             title = chat.title.ifBlank { "New chat" },
-            subtitle = listOfNotNull(chat.root.substringAfterLast('/'), chat.contextPct?.let { "$it% context" }).joinToString(" · "),
+            subtitle = listOfNotNull(
+                state.active?.name?.takeIf { state.servers.size > 1 },
+                chat.root.substringAfterLast('/'),
+                chat.contextPct?.let { "$it% context" },
+            ).joinToString(" · "),
             onBack = { vm.closeChat() },
             actions = {
                 IconButton(onClick = { vm.openGit() }) { Icon(Icons.Rounded.Commit, "Source control", tint = Oxi.muted) }
                 if (chat.id != null) IconButton(onClick = { rename = true }) { Icon(Icons.Rounded.Edit, "Rename", tint = Oxi.muted) }
-                Box(Modifier.padding(end = 14.dp)) { ConnDot(state.conn) }
+                ServerSwitchButton(vm, state)
             },
         )
         Box(Modifier.weight(1f).fillMaxWidth()) {

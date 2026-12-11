@@ -329,11 +329,13 @@ fun ChatsScreen(vm: OxiViewModel, state: UiState) {
         topBar = {
             TopBar(
                 title = root.substringAfterLast('/'),
-                subtitle = root.let { r -> state.home?.let { if (r.startsWith(it)) "~" + r.removePrefix(it) else r } ?: r },
+                subtitle = listOfNotNull(state.active?.name, root.let { r ->
+                    state.home?.let { if (r.startsWith(it)) "~" + r.removePrefix(it) else r } ?: r
+                }).joinToString(" · "),
                 onBack = { vm.openWorkspace(null) },
                 actions = {
                     IconButton(onClick = { vm.openGit() }) { Icon(Icons.Rounded.Commit, "Source control", tint = Oxi.muted) }
-                    Box(Modifier.padding(end = 14.dp)) { ConnDot(state.conn) }
+                    ServerSwitchButton(vm, state)
                 },
             )
         },

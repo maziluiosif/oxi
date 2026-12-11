@@ -412,13 +412,14 @@ impl OxiApp {
     /// What waits on the chat above its text field, scrolling past a third of the window, with
     /// a hairline under it when there is anything.
     fn render_composer_tray(&mut self, ui: &mut Ui) {
+        let server = self.render_remote_notice(ui);
         let max_h = (ui.ctx().content_rect().height() * 0.33).clamp(120.0, 320.0);
         let out = egui::ScrollArea::vertical()
             .id_salt("composer_tray")
             .max_height(max_h)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                self.render_task_panel(ui);
+                self.render_task_panel(ui, server.as_deref());
                 self.render_plan_ready_bar(ui);
                 self.render_interrupted_notice(ui);
                 self.render_worker_lead_bar(ui);
@@ -439,17 +440,16 @@ impl OxiApp {
         }
     }
 
-    /// Keep connection feedback next to Send, including when the sidebar is hidden.
-    fn render_remote_progress(&mut self, ui: &mut Ui) {
+    /// Keep actionable notices outside the dismissible progress row. A healthy
+    /// server shares that row with the checklist.
+    fn render_remote_notice(&mut self, ui: &mut Ui) -> Option<String> {
         use crate::remote::client::ConnState;
-        let Some(host) = crate::remote::host_of(&self.active_workspace().root_path) else {
-            return;
-        };
+        let host = crate::remote::host_of(&self.active_workspace().root_path)?;
         let state = self.remote.state(host);
         let name = self.conv.servers.display_name(host);
         let running = self.active_waiting_response();
         let (label, detail, color) = match &state {
-            Some(ConnState::Connected) if !running => return,
+            Some(ConnState::Connected) if !running => return None,
             Some(ConnState::Connected) => {
                 let accepted = self
                     .active_session()
@@ -483,11 +483,7 @@ impl OxiApp {
                         c_warning_fg(),
                     )
                 } else {
-                    (
-                        format!("Running on {name}"),
-                        "You can close oxi. The task keeps running on the server until it finishes or needs your input.",
-                        c_success(),
-                    )
+                    return Some(name);
                 }
             }
             Some(ConnState::Failed(error)) => {
@@ -529,6 +525,7 @@ impl OxiApp {
         if clicked {
             self.retry_remote(self.conv.active_workspace);
         }
+        None
     }
 
     pub(crate) fn render_composer(&mut self, ui: &mut Ui, column_center_w: f32) {
@@ -590,7 +587,6 @@ impl OxiApp {
                         // === Tray: checklist, plan hand-off, recovery, delegated tasks, work
                         // tree setup, review comments, queue. Capped in height so the text
                         // field never gets pushed out of reach.
-                        self.render_remote_progress(ui);
                         self.render_composer_tray(ui);
                         // === Transient notice (blocked send, rejected attachment, …) ===
                         self.render_composer_notice(ui);

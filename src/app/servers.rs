@@ -71,7 +71,7 @@ impl SettingsScope {
     }
 }
 
-/// One saved remote SSH host shown in the server rail and server switcher.
+/// One saved remote SSH host shown in the server picker.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedServer {
     /// SSH host or `user@host` destination (matches `ssh://<host>/...` roots).
@@ -122,9 +122,6 @@ pub struct ServersStore {
     /// Last active workspace root per server key (`""` for local, host string for remote).
     #[serde(default)]
     pub last_root_by_server: HashMap<String, String>,
-    /// `None` = auto (show rail when at least one remote server exists), `Some(bool)` = explicit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub show_rail: Option<bool>,
 }
 
 impl ServersStore {
@@ -235,10 +232,6 @@ impl ServersStore {
     pub fn has_remote(&self) -> bool {
         !self.servers.is_empty()
     }
-
-    pub fn should_show_rail(&self) -> bool {
-        self.show_rail.unwrap_or(!self.servers.is_empty())
-    }
 }
 
 /// Stable 0..8 palette index from a host name.
@@ -275,11 +268,6 @@ pub fn server_monogram(name: &str) -> String {
 }
 
 impl OxiApp {
-    /// True when the leftmost server rail is drawn this frame.
-    pub(crate) fn server_rail_visible(&self, viewport_width: f32) -> bool {
-        !self.distraction_free() && viewport_width >= 720.0 && self.conv.servers.should_show_rail()
-    }
-
     /// True when workspace `wi` belongs to the currently active server scope.
     pub(crate) fn workspace_on_active_server(&self, wi: usize) -> bool {
         let Some(ws) = self.conv.workspaces.get(wi) else {
@@ -394,7 +382,7 @@ impl OxiApp {
         }
     }
 
-    /// Switch to the 1-based slot in the server rail (`1` = Local, `2..` = saved remote servers).
+    /// Switch to the 1-based slot in the server picker (`1` = Local, `2..` = saved remote servers).
     /// When Settings is open, switches the Settings scope instead of the chat server.
     pub(crate) fn switch_server_slot(&mut self, slot: usize) {
         let scope = if slot == 1 {
@@ -439,7 +427,7 @@ impl OxiApp {
         }
     }
 
-    /// Count chats waiting on the user (`Needs you`) for a given server scope, for rail badges.
+    /// Count chats waiting on the user (`Needs you`) for a given server scope, for the server picker.
     pub(crate) fn server_waiting_count(&self, scope: &ServerScope) -> usize {
         self.sidebar_offscreen_activity()
             .into_iter()

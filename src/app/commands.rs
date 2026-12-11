@@ -27,7 +27,6 @@ pub(crate) enum AppAction {
     OpenFolder,
     ConnectRemote,
     OpenServerSettings,
-    ToggleServerRail,
     ExportChat,
     AttachImage,
     ActivityLog,
@@ -291,7 +290,6 @@ fn build_menus() -> Vec<MenuSpec> {
                 c(keys("Settings…", cmd(), Key::Comma).palette("Preferences: Open Settings")),
                 c(run("Server Settings…", OpenServerSettings)
                     .palette("Preferences: Open Server Settings (Active Server)")),
-                c(run("Toggle Server Rail", ToggleServerRail).palette("View: Toggle Server Rail")),
                 Separator,
                 c(Command {
                     shortcut: Some((cmd(), Key::Q)),
@@ -792,11 +790,6 @@ impl OxiApp {
             AppAction::OpenServerSettings => {
                 let scope = super::servers::SettingsScope::Server(self.conv.servers.active.clone());
                 self.open_settings_for(scope);
-            }
-            AppAction::ToggleServerRail => {
-                let shown = self.conv.servers.should_show_rail();
-                self.conv.servers.show_rail = Some(!shown);
-                self.conv.servers.save();
             }
             AppAction::ExportChat => self.export_active_session_markdown(),
             AppAction::AttachImage => self.pick_attachments(),

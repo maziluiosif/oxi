@@ -163,10 +163,13 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         return true
     }
 
+    fun retryConnection() = client.reconnect()
+
     /** [restore]: the screen comes back (a new activity, or the process after Android killed it). */
     fun switchServer(id: String, force: Boolean = false, restore: Boolean = false) {
         val server = _ui.value.servers.firstOrNull { it.id == id } ?: return
         if (!force && _ui.value.activeId == id) return
+        if (_ui.value.chat != null) persistDrafts()
         prefs.edit().putString("active", id).apply()
         val root = prefs.getString("root:$id", null)
         // The chat that was open, e.g. when the camera app pushed oxi out of memory.

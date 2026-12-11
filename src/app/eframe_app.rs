@@ -177,12 +177,6 @@ impl eframe::App for OxiApp {
             self.render_status_bar(ui);
         }
 
-        // OpenBot-style leftmost Server Rail: shown above the status bar whenever at least one
-        // remote SSH server exists (or toggled on), and wide enough.
-        if self.server_rail_visible(viewport_size.x) {
-            self.render_server_rail(ui);
-        }
-
         // Bottom terminal panel (added before the CentralPanel so it claims the bottom strip and
         // the chat area fills what's left). Hidden while the settings page is open.
         if self.conv.terminal_panel.open && !self.conv.settings_page.open {
@@ -492,7 +486,7 @@ impl OxiApp {
             ctx.input(|i| i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::O));
         let search_chats =
             ctx.input(|i| i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::E));
-        // ⌃⌘1…9 on macOS (Ctrl+Shift+1…9 elsewhere) switches servers in rail order (1 = Local,
+        // ⌃⌘1…9 on macOS (Ctrl+Shift+1…9 elsewhere) switches servers in picker order (1 = Local,
         // 2…9 = saved SSH hosts). Consumed before `take_project_digit`.
         let server_digit =
             if super::file_explorer::chord_pending(ctx) || self.conv.editor.file_picker_open {
@@ -737,7 +731,7 @@ impl OxiApp {
     }
 }
 
-/// Takes ⌃⌘1…9 (macOS) or Ctrl+Shift+1…9 (Windows/Linux) for switching servers in rail order.
+/// Takes ⌃⌘1…9 (macOS) or Ctrl+Shift+1…9 (Windows/Linux) for switching servers in picker order.
 fn take_server_digit(input: &mut egui::InputState) -> Option<usize> {
     let pressed = |event: &egui::Event| match event {
         egui::Event::Key {

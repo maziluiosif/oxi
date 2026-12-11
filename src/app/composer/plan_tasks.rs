@@ -255,81 +255,169 @@ impl OxiApp {
         }
     }
 
-    /// The agent's current checklist, while it is still relevant (a run is going or items
-    /// remain open). Collapsible; the fold state is remembered per chat.
-    pub(super) fn render_task_panel(&mut self, ui: &mut Ui) {
-        let running = self.active_waiting_response();
-        let Some(todos) = visible_todos(&self.active_session().messages, running) else {
+    pub(super) fn render_task_panel(&mut self, ui: &mut Ui, server: Option<&str>) {
+        if self
+            .active_run_state()
+            .is_some_and(|run| run.progress_hidden)
+        {
             return;
-        };
-        let done = todos
-            .iter()
-            .filter(|t| t.status == TodoStatus::Completed)
-            .count();
+        }
+        let running = self.active_waiting_response();
+        let todos = visible_todos(&self.active_session().messages, running).unwrap_or_default();
+        if todos.is_empty() && server.is_none() {
+            return;
+        }
         let key = self.active_session_key();
         let fold_id = Id::new(("composer_tasks_folded", key.workspace_idx, key.session_idx));
-        let mut folded = ui
-            .ctx()
-            .data(|d| d.get_temp::<bool>(fold_id))
-            .unwrap_or(false);
-
-        let current = folded
-            .then(|| todos.iter().find(|t| t.status == TodoStatus::InProgress))
-            .flatten()
-            .map(|t| format!("· {}", t.content));
-        tray_fold_header(
+        let action = progress_row(
             ui,
             fold_id,
-            &mut folded,
-            ICON_TASKS,
-            &format!("Tasks {done}/{}", todos.len()),
-            current.as_deref().map(|c| (c, c_text())),
+            &todos,
+            server,
+            running && !self.remote_offline(key),
         );
-        if !folded {
-            for todo in todos.iter().take(MAX_TASK_ROWS) {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.add_space(2.0);
-                    let (icon, icon_color, text) = match todo.status {
-                        TodoStatus::Completed => (
-                            ICON_CHECK,
-                            c_accent(),
-                            RichText::new(&todo.content)
-                                .size(FS_SMALL)
-                                .color(c_text_faint())
-                                .strikethrough(),
-                        ),
-                        TodoStatus::InProgress => (
-                            ICON_DOT_CIRCLE,
-                            c_accent(),
-                            strong_rich(&todo.content, FS_SMALL, c_text_strong()),
-                        ),
-                        TodoStatus::Pending => (
-                            ICON_CIRCLE,
-                            c_text_faint(),
-                            RichText::new(&todo.content)
-                                .size(FS_SMALL)
-                                .color(c_text_muted()),
-                        ),
-                    };
-                    ui.label(
-                        RichText::new(icon)
-                            .font(egui::FontId::new(FS_TINY, icon_font()))
-                            .color(icon_color),
-                    );
-                    ui.add(egui::Label::new(text).wrap());
-                });
-            }
-            if todos.len() > MAX_TASK_ROWS {
-                ui.label(
-                    RichText::new(format!("… {} more", todos.len() - MAX_TASK_ROWS))
-                        .size(FS_TINY)
-                        .color(c_text_faint()),
-                );
-            }
+        match action {
+            Some(ProgressAction::Hide) => self.run_state_mut(key).progress_hidden = true,
+            Some(ProgressAction::Stop) => self.send_abort(),
+            None => {}
         }
         ui.add_space(COMPOSER_GAP);
     }
+}
+
+#[derive(Debug, PartialEq)]
+enum ProgressAction {
+    Hide,
+    Stop,
+}
+
+fn server_badge(ui: &mut Ui, name: &str, has_tasks: bool) {
+    let tip = format!(
+        "Running on {name}\nYou can close oxi. The task keeps running on the server \
+         until it finishes or needs your input."
+    );
+    ui.label(crate::ui::chrome::icon_glyph_rich(
+        ICON_SERVER,
+        FS_TINY,
+        c_success(),
+    ))
+    .on_hover_text(&tip);
+    // Keep room for the task count and current step on narrow screens.
+    let width = ui.available_width();
+    if has_tasks && width < 320.0 {
+        return;
+    }
+    ui.scope(|ui| {
+        if has_tasks {
+            ui.set_max_width((width * 0.25).min(160.0));
+        }
+        ui.add(
+            egui::Label::new(RichText::new(name).size(FS_SMALL).color(c_text_muted())).truncate(),
+        )
+        .on_hover_text(tip);
+    });
+}
+
+fn progress_row(
+    ui: &mut Ui,
+    fold_id: Id,
+    todos: &[TodoItem],
+    server: Option<&str>,
+    can_stop: bool,
+) -> Option<ProgressAction> {
+    let mut folded = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(fold_id))
+        .unwrap_or(true);
+    let mut action = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = SPACE_SM;
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let close = crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, COMPACT_HEIGHT, false)
+                .on_hover_text("Hide progress for this turn without stopping the agent");
+            close.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Hide progress")
+            });
+            if close.clicked() {
+                action = Some(ProgressAction::Hide);
+            }
+            if can_stop
+                && crate::ui::chrome::mini_button(ui, "Stop")
+                    .on_hover_text("Stop the entire response (Cmd/Ctrl+.)")
+                    .clicked()
+            {
+                action = Some(ProgressAction::Stop);
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if let Some(name) = server {
+                    server_badge(ui, name, !todos.is_empty());
+                }
+                if !todos.is_empty() {
+                    let done = todos
+                        .iter()
+                        .filter(|t| t.status == TodoStatus::Completed)
+                        .count();
+                    let current = todos
+                        .iter()
+                        .find(|t| t.status == TodoStatus::InProgress)
+                        .filter(|_| folded && ui.available_width() > 180.0)
+                        .map(|t| format!("· {}", t.content));
+                    tray_fold_header(
+                        ui,
+                        fold_id,
+                        &mut folded,
+                        ICON_TASKS,
+                        &format!("Tasks {done}/{}", todos.len()),
+                        current.as_deref().map(|c| (c, c_text())),
+                    );
+                }
+            });
+        });
+    });
+    if !folded {
+        for todo in todos.iter().take(MAX_TASK_ROWS) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add_space(2.0);
+                let (icon, icon_color, text) = match todo.status {
+                    TodoStatus::Completed => (
+                        ICON_CHECK,
+                        c_accent(),
+                        RichText::new(&todo.content)
+                            .size(FS_SMALL)
+                            .color(c_text_faint())
+                            .strikethrough(),
+                    ),
+                    TodoStatus::InProgress => (
+                        ICON_DOT_CIRCLE,
+                        c_accent(),
+                        strong_rich(&todo.content, FS_SMALL, c_text_strong()),
+                    ),
+                    TodoStatus::Pending => (
+                        ICON_CIRCLE,
+                        c_text_faint(),
+                        RichText::new(&todo.content)
+                            .size(FS_SMALL)
+                            .color(c_text_muted()),
+                    ),
+                };
+                ui.label(
+                    RichText::new(icon)
+                        .font(egui::FontId::new(FS_TINY, icon_font()))
+                        .color(icon_color),
+                );
+                ui.add(egui::Label::new(text).wrap());
+            });
+        }
+        if todos.len() > MAX_TASK_ROWS {
+            ui.label(
+                RichText::new(format!("… {} more", todos.len() - MAX_TASK_ROWS))
+                    .size(FS_TINY)
+                    .color(c_text_faint()),
+            );
+        }
+    }
+    action
 }
 
 #[cfg(test)]
@@ -337,6 +425,70 @@ mod tests {
     use super::*;
     use crate::model::ChatMessage;
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn progress_starts_compact_and_distinguishes_hide_from_stop() {
+        let todos = [
+            TodoItem {
+                content: "Check changes".repeat(12),
+                status: TodoStatus::InProgress,
+            },
+            TodoItem {
+                content: "Run tests".into(),
+                status: TodoStatus::Pending,
+            },
+        ];
+        for width in [280.0, 640.0] {
+            let mut setup = false;
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(width, 300.0))
+                .build_ui_state(
+                    |ui, action| {
+                        if !setup {
+                            crate::theme::apply_theme(ui.ctx(), "dark");
+                            setup = true;
+                            return;
+                        }
+                        let available = ui.available_width();
+                        *action = progress_row(
+                            ui,
+                            Id::new("fold"),
+                            &todos,
+                            Some(&"server".repeat(32)),
+                            true,
+                        );
+                        assert!(
+                            ui.min_rect().width() <= available + 1.0,
+                            "{width}: {:?}",
+                            ui.min_rect()
+                        );
+                    },
+                    None,
+                );
+            harness.run_steps(3);
+            assert!(harness.query_by_label("Run tests").is_none());
+            harness.get_by_label("Tasks 0/2").click();
+            harness.run_steps(3);
+            assert!(harness.query_by_label("Run tests").is_some());
+            harness.get_by_label("Hide progress").click();
+            harness.step();
+            assert_eq!(*harness.state(), Some(ProgressAction::Hide));
+            harness.get_by_label("Stop").click();
+            harness.step();
+            assert_eq!(*harness.state(), Some(ProgressAction::Stop));
+        }
+    }
+
+    #[test]
+    fn hiding_progress_is_scoped_to_one_turn() {
+        let mut run = crate::app::state::SessionRunState::default();
+        run.begin_waiting_response();
+        run.progress_hidden = true;
+        run.end_waiting_response();
+        assert!(run.progress_hidden);
+        run.begin_waiting_response();
+        assert!(!run.progress_hidden);
+    }
 
     #[test]
     fn plan_handoff_is_hidden_while_editing_a_prompt() {
