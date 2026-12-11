@@ -939,6 +939,9 @@ impl Server {
         done: impl FnOnce(Result<(), String>) + Send + 'static,
     ) {
         config_options::set_local(id, command_line, &config_id, &value);
+        if config_options::is_permission_mode_option(id, command_line, &config_id) {
+            config_options::remember_preferred(command_line, &config_id, &value);
+        }
         let request = crate::agent::acp::AcpSetOption {
             session_key: id.to_owned(),
             command_line: command_line.to_owned(),

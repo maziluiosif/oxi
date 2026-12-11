@@ -63,6 +63,19 @@ pub struct McpServerConfig {
     /// so it lives in the OS keychain too.
     #[serde(default, skip_serializing)]
     pub env: String,
+    /// Extra headers for HTTP servers, one `Name: value` per line. Some carry API keys, so
+    /// they live in the OS keychain too.
+    #[serde(default, skip_serializing)]
+    pub headers: String,
+    /// Signed in through the server's own OAuth (Settings → Connectors). The tokens live in
+    /// `crate::oauth::mcp`; agents reach the server through `oxi mcp-bridge`, which keeps
+    /// them fresh.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub oauth: bool,
+    /// MCP Registry name of the connector this server was added from (e.g.
+    /// `com.notion/mcp`), empty for servers set up by hand.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub catalog_id: String,
 }
 
 pub const DEFAULT_MCP_TIMEOUT_SECS: u32 = 120;
@@ -83,6 +96,9 @@ impl Default for McpServerConfig {
             timeout_secs: None,
             bearer_token: String::new(),
             env: String::new(),
+            headers: String::new(),
+            oauth: false,
+            catalog_id: String::new(),
         }
     }
 }
@@ -104,6 +120,26 @@ impl McpServerConfig {
                 .filter(|s| *s > 0)
                 .unwrap_or(DEFAULT_MCP_TIMEOUT_SECS) as u64,
         )
+    }
+
+    /// `Name: value` lines from [`Self::headers`]; blank lines and `#` comments are skipped.
+    pub fn header_pairs(&self) -> Vec<(String, String)> {
+        self.headers
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .filter_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                let k = k.trim();
+                (!k.is_empty()).then(|| (k.to_string(), v.trim().to_string()))
+            })
+            .collect()
+    }
+
+    /// An HTTP server whose credentials oxi has to manage (OAuth sign-in or extra headers):
+    /// agents reach it through `oxi mcp-bridge` instead of directly.
+    pub fn needs_bridge(&self) -> bool {
+        self.transport == McpTransport::Http && (self.oauth || !self.header_pairs().is_empty())
     }
 
     /// `KEY=VALUE` lines from [`Self::env`]; blank lines and `#` comments are skipped.

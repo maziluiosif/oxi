@@ -15,6 +15,7 @@ const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const AUTHORIZE_URL: &str = "https://auth.openai.com/oauth/authorize";
 const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 const REDIRECT_URI: &str = "http://localhost:1455/auth/callback";
+const CALLBACK_PATH: &str = "/auth/callback";
 const SCOPE: &str = "openid profile email offline_access";
 const JWT_AUTH: &str = "https://api.openai.com/auth";
 
@@ -22,7 +23,7 @@ fn base64url(bytes: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn random_state() -> String {
+pub(super) fn random_state() -> String {
     let mut b = [0u8; 16];
     rand::rng()
         .try_fill_bytes(&mut b)
@@ -30,7 +31,7 @@ fn random_state() -> String {
     b.iter().map(|x| format!("{:02x}", x)).collect()
 }
 
-fn generate_pkce() -> (String, String) {
+pub(super) fn generate_pkce() -> (String, String) {
     let mut v = [0u8; 32];
     rand::rng()
         .try_fill_bytes(&mut v)
@@ -71,19 +72,27 @@ async fn bind_callback_listener() -> Result<TcpListener, String> {
         .map_err(|e| format!("Bind 127.0.0.1:1455 failed (is another app using it?): {e}"))
 }
 
-/// Wait for `GET /auth/callback?code=...&state=...` and return the code. Other requests
+/// Wait for `GET <path>?code=...&state=...` and return the code. Other requests
 /// (browser pre-connects, `/favicon.ico`, a stale tab's callback with an old `state`) are
 /// answered and ignored; an `error=` callback for this login ends it.
-async fn wait_localhost_callback(
+pub(super) async fn wait_localhost_callback(
     listener: TcpListener,
     expected_state: &str,
+    path: &str,
 ) -> Result<String, String> {
-    tokio::time::timeout(CALLBACK_TIMEOUT, accept_callback(&listener, expected_state))
-        .await
-        .map_err(|_| "Timed out waiting for the browser sign-in. Try again.".to_string())?
+    tokio::time::timeout(
+        CALLBACK_TIMEOUT,
+        accept_callback(&listener, expected_state, path),
+    )
+    .await
+    .map_err(|_| "Timed out waiting for the browser sign-in. Try again.".to_string())?
 }
 
-async fn accept_callback(listener: &TcpListener, expected_state: &str) -> Result<String, String> {
+async fn accept_callback(
+    listener: &TcpListener,
+    expected_state: &str,
+    callback_path: &str,
+) -> Result<String, String> {
     loop {
         let (mut stream, _) = listener
             .accept()
@@ -93,7 +102,7 @@ async fn accept_callback(listener: &TcpListener, expected_state: &str) -> Result
             continue;
         };
         let Some(query) = path
-            .strip_prefix("/auth/callback")
+            .strip_prefix(callback_path)
             .and_then(|rest| rest.strip_prefix('?'))
         else {
             respond(&mut stream, "404 Not Found", &err_html("not found")).await;
@@ -278,7 +287,7 @@ pub async fn login_openai_codex(
         .build()
         .map_err(|e| e.to_string())?;
 
-    let code = wait_localhost_callback(listener, &state).await?;
+    let code = wait_localhost_callback(listener, &state, CALLBACK_PATH).await?;
     let tok = exchange_authorization_code(&client, &code, &verifier).await?;
     let account_id = extract_account_id(&tok.access_token)?;
     let expires_ms = chrono::Utc::now().timestamp_millis() + tok.expires_in * 1000;
@@ -347,7 +356,7 @@ mod tests {
     #[tokio::test]
     async fn callback_skips_preconnects_other_paths_and_stale_states() {
         let (listener, port) = listener().await;
-        let waiter = tokio::spawn(wait_localhost_callback(listener, "good"));
+        let waiter = tokio::spawn(wait_localhost_callback(listener, "good", CALLBACK_PATH));
 
         // A speculative pre-connect that never sends a request.
         drop(
@@ -372,7 +381,7 @@ mod tests {
     #[tokio::test]
     async fn callback_reports_a_denied_sign_in() {
         let (listener, port) = listener().await;
-        let waiter = tokio::spawn(wait_localhost_callback(listener, "s"));
+        let waiter = tokio::spawn(wait_localhost_callback(listener, "s", CALLBACK_PATH));
         let response = get(
             port,
             "/auth/callback?error=access_denied&error_description=User%20cancelled&state=s",

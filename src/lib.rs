@@ -16,6 +16,7 @@ mod child_env;
 mod code_nav;
 mod compute;
 mod computer_use;
+mod connectors;
 mod delegation;
 mod desktop_entry;
 mod documents;
@@ -87,6 +88,7 @@ pub fn run() -> eframe::Result<()> {
             std::process::exit(agent::acp::oxi_mcp::run_stdio())
         }
         Some(computer_use::SUBCOMMAND) => std::process::exit(computer_use::run_mcp()),
+        Some(connectors::bridge::SUBCOMMAND) => std::process::exit(connectors::bridge::run()),
         Some(headless::SUBCOMMAND) => std::process::exit(headless::run()),
         Some(remote::service::SUBCOMMAND) => std::process::exit(remote::service::run()),
         _ => {}

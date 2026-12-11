@@ -939,15 +939,28 @@ impl OxiApp {
         let Some(command_line) = self.agent_options_command(Some(key)) else {
             return Vec::new();
         };
-        crate::agent::acp::config_options::picked_before_launch(&session_key, &command_line)
+        let unsaved = self.session_by_key(key).session_file.is_none();
+        let options = if unsaved
+            || crate::agent::acp::config_options::options(&session_key, &command_line).is_none()
+        {
+            crate::agent::acp::config_options::options_for_launch(&session_key, &command_line)
+        } else {
+            crate::agent::acp::config_options::picked_before_launch(&session_key, &command_line)
+        };
+        options
             .iter()
             .filter(|o| !o.is_model() && !o.is_thought_level())
-            .map(|o| {
+            .filter_map(|o| {
                 let value = match &o.kind {
-                    AcpConfigKind::Select { current, .. } => json!(current),
+                    AcpConfigKind::Select { current, .. }
+                        if !current.is_empty() && current != "plan" =>
+                    {
+                        json!(current)
+                    }
+                    AcpConfigKind::Select { .. } => return None,
                     AcpConfigKind::Boolean(on) => json!(on),
                 };
-                json!({"id": o.id, "value": value})
+                Some(json!({"id": o.id, "value": value}))
             })
             .collect()
     }

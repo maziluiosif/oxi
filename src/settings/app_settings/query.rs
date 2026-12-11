@@ -5,9 +5,20 @@ use super::*;
 
 impl AppSettings {
     /// The MCP servers agents get: the user's, plus agent-desktop when computer use is on. A
-    /// server the user set up under that name wins.
+    /// server the user set up under that name wins. HTTP servers whose credentials oxi manages
+    /// (an OAuth sign-in, extra headers) go through `oxi mcp-bridge`, which adds them.
     pub fn effective_mcp_servers(&self) -> Vec<super::McpServerConfig> {
-        let mut servers = self.mcp_servers.clone();
+        let mut servers: Vec<super::McpServerConfig> = self
+            .mcp_servers
+            .iter()
+            .map(|s| {
+                if s.needs_bridge() {
+                    crate::connectors::bridge::stdio_config(s).unwrap_or_else(|| s.clone())
+                } else {
+                    s.clone()
+                }
+            })
+            .collect();
         let name = crate::computer_use::SERVER_NAME;
         if self.computer_use && !servers.iter().any(|s| s.name.trim() == name) {
             servers.extend(crate::computer_use::server_config());

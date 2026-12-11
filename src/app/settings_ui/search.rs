@@ -129,6 +129,13 @@ const ENTRIES: &[Entry] = &[
         "Web search backend",
         "searxng duckduckgo internet",
     ),
+    // Connectors
+    (
+        SettingsTab::Connectors,
+        "Browse",
+        "Browse connectors",
+        "marketplace catalog registry integrations apps plugins gmail google drive calendar bitwarden composio zapier slack notion github linear figma stripe sentry",
+    ),
     // Permissions
     (
         SettingsTab::Permissions,
@@ -504,6 +511,7 @@ pub(super) fn tab_title(tab: SettingsTab) -> &'static str {
         SettingsTab::ImageGen => "Image generation",
         SettingsTab::Prompts => "Prompts",
         SettingsTab::Agent => "Tools & MCP",
+        SettingsTab::Connectors => "Connectors",
         SettingsTab::Permissions => "Permissions",
         SettingsTab::GitHub => "Git & GitHub",
         SettingsTab::Voice => "Voice",
@@ -609,6 +617,7 @@ pub(super) fn search(query: &str) -> Vec<SettingsHit> {
         SettingsTab::ImageGen,
         SettingsTab::Prompts,
         SettingsTab::Agent,
+        SettingsTab::Connectors,
         SettingsTab::Permissions,
         SettingsTab::GitHub,
         SettingsTab::Voice,

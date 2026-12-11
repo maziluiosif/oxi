@@ -142,6 +142,7 @@ fn carry_secrets(from: &AppSettings, to: &mut AppSettings) {
         if let Some(old) = from.mcp_servers.iter().find(|s| s.name == server.name) {
             server.bearer_token = old.bearer_token.clone();
             server.env = old.env.clone();
+            server.headers = old.headers.clone();
         }
     }
 }

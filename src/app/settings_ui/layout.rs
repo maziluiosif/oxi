@@ -51,6 +51,7 @@ const SETTINGS_NAV: &[SettingsNavGroup] = &[
             (SettingsTab::Providers, ICON_PROVIDERS, "Providers"),
             (SettingsTab::ImageGen, ICON_IMAGE, "Image generation"),
             (SettingsTab::Agent, ICON_TOOLS, "Tools & MCP"),
+            (SettingsTab::Connectors, ICON_PLUG, "Connectors"),
             (SettingsTab::Permissions, ICON_AGENT, "Permissions"),
             (SettingsTab::Prompts, ICON_PROMPTS, "Prompts"),
         ],
@@ -171,7 +172,8 @@ impl OxiApp {
                     || cur.git_executable != orig.git_executable
             }
             SettingsTab::ImageGen => cur.image_gen != orig.image_gen,
-            SettingsTab::Server | SettingsTab::Storage => false,
+            // Connectors save as soon as they are added or removed.
+            SettingsTab::Server | SettingsTab::Storage | SettingsTab::Connectors => false,
             SettingsTab::About => cur.auto_update != orig.auto_update,
         }
     }
@@ -765,6 +767,7 @@ impl OxiApp {
             SettingsTab::Providers => self.render_settings_providers_panel(ui),
             SettingsTab::ImageGen => self.render_settings_image_gen_panel(ui),
             SettingsTab::Agent => self.render_settings_agent_panel(ui),
+            SettingsTab::Connectors => self.render_settings_connectors_panel(ui),
             SettingsTab::Permissions => self.render_settings_permissions_panel(ui),
             SettingsTab::GitHub => self.render_settings_github_panel(ui),
             SettingsTab::Prompts => self.render_settings_prompts_panel(ui),
