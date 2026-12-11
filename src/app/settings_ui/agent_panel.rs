@@ -167,7 +167,18 @@ impl OxiApp {
             "MCP servers",
             Some("Local commands or remote HTTP servers. Their tools appear as mcp_<name>_<tool>."),
             |ui| {
-                let statuses = self.mcp.statuses();
+                let remote = self
+                    .remote_settings_host()
+                    .map(|h| (h.to_string(), self.conv.servers.display_name(h)));
+                // This computer's MCP client only knows its own servers.
+                let statuses = if remote.is_some() {
+                    Vec::new()
+                } else {
+                    self.mcp.statuses()
+                };
+                let meta = self.remote_settings_meta().cloned();
+                let mut drafts = std::mem::take(&mut self.conv.settings_page.remote_secret_drafts);
+                let mut secret_update: Option<(String, &'static str, String)> = None;
                 let mut remove_idx: Option<usize> = None;
                 if self.conv.settings.mcp_servers.is_empty() {
                     setting_item(ui, |ui| {
@@ -242,10 +253,22 @@ impl OxiApp {
                                                     .collect();
                                             }
                                         });
-                                        if self.conv.settings_page.scope.is_remote() {
-                                            field_label(
+                                        if let Some((host, host_name)) = &remote {
+                                            remote_mcp_secret(
                                                 ui,
-                                                "Environment secrets live in the remote server's keychain.",
+                                                RemoteSecretField {
+                                                    host,
+                                                    host_name,
+                                                    server: &server.name,
+                                                    key: "env",
+                                                    label: "Environment (KEY=VALUE per line)",
+                                                    saved: meta.as_ref().and_then(|m| {
+                                                        m["mcp_secrets"][&server.name]["has_env"]
+                                                            .as_bool()
+                                                    }) == Some(true),
+                                                },
+                                                &mut drafts,
+                                                &mut secret_update,
                                             );
                                         } else {
                                             field_label(
@@ -266,10 +289,22 @@ impl OxiApp {
                                             &mut server.url,
                                             "https://example.com/mcp",
                                         );
-                                        if self.conv.settings_page.scope.is_remote() {
-                                            field_label(
+                                        if let Some((host, host_name)) = &remote {
+                                            remote_mcp_secret(
                                                 ui,
-                                                "Bearer token lives in the remote server's keychain.",
+                                                RemoteSecretField {
+                                                    host,
+                                                    host_name,
+                                                    server: &server.name,
+                                                    key: "bearer_token",
+                                                    label: "Bearer token (optional)",
+                                                    saved: meta.as_ref().and_then(|m| {
+                                                        m["mcp_secrets"][&server.name]["has_bearer"]
+                                                            .as_bool()
+                                                    }) == Some(true),
+                                                },
+                                                &mut drafts,
+                                                &mut secret_update,
                                             );
                                         } else {
                                             field_label(
@@ -303,8 +338,22 @@ impl OxiApp {
                             });
                     });
                 }
+                self.conv.settings_page.remote_secret_drafts = drafts;
                 if let Some(i) = remove_idx {
                     self.conv.settings.mcp_servers.remove(i);
+                }
+                if let (Some((host, _)), Some((server, key, value))) = (&remote, secret_update) {
+                    // The server has to exist there before it can hold a secret.
+                    if self.save_settings_page() {
+                        self.remote_set_secret(
+                            host,
+                            json!({"mcp_server": server, key: value}),
+                            &format!(
+                                "{server} {}",
+                                if key == "env" { "environment" } else { "token" }
+                            ),
+                        );
+                    }
                 }
                 setting_item(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -321,7 +370,9 @@ impl OxiApp {
                             self.conv.settings_page.tab =
                                 super::super::state::SettingsTab::Connectors;
                         }
-                        if !self.conv.settings.mcp_servers.is_empty()
+                        // Testing would start a remote server's commands on this computer.
+                        if remote.is_none()
+                            && !self.conv.settings.mcp_servers.is_empty()
                             && ghost_button(ui, "Connect / test", false)
                                 .on_hover_text(
                                     "Restart every server with the settings above and list its tools.",
@@ -399,6 +450,74 @@ impl OxiApp {
             .unwrap_or_else(|e| e.into_inner())
             .get(machine)
             .cloned()
+    }
+}
+
+/// One MCP secret kept in a remote server's keychain.
+struct RemoteSecretField<'a> {
+    host: &'a str,
+    host_name: &'a str,
+    server: &'a str,
+    /// `env` or `bearer_token` in `settings.set_secret`.
+    key: &'static str,
+    label: &'a str,
+    saved: bool,
+}
+
+/// A write-only field for `field`: the value never comes back from the server, so the field
+/// starts empty and "Save" or "Clear" sends `(server, key, value)` through `update`.
+fn remote_mcp_secret(
+    ui: &mut Ui,
+    field: RemoteSecretField<'_>,
+    drafts: &mut std::collections::HashMap<String, String>,
+    update: &mut Option<(String, &'static str, String)>,
+) {
+    let draft_key = format!("{}:mcp:{}:{}", field.host, field.server, field.key);
+    let draft = drafts.entry(draft_key.clone()).or_default();
+    field_label(
+        ui,
+        &format!("{} — stored in {}'s keychain", field.label, field.host_name),
+    );
+    if field.key == "env" {
+        settings_text_area(ui, draft, "GITHUB_TOKEN=…", 2);
+    } else {
+        settings_password_field(
+            ui,
+            draft,
+            if field.saved {
+                "Paste a new token to replace…"
+            } else {
+                "token"
+            },
+        );
+    }
+    ui.horizontal(|ui| {
+        let named = !field.server.trim().is_empty();
+        if ui
+            .add_enabled(
+                named && !draft.trim().is_empty(),
+                egui::Button::new(RichText::new("Save").size(FS_SMALL)),
+            )
+            .clicked()
+        {
+            *update = Some((
+                field.server.trim().to_string(),
+                field.key,
+                draft.trim().to_string(),
+            ));
+        }
+        if field.saved {
+            success_pill(ui, &format!("Saved on {}", field.host_name));
+            if ghost_button(ui, "Clear", true).clicked() {
+                *update = Some((field.server.trim().to_string(), field.key, String::new()));
+            }
+        }
+    });
+    if update
+        .as_ref()
+        .is_some_and(|(s, k, _)| s == field.server.trim() && *k == field.key)
+    {
+        drafts.remove(&draft_key);
     }
 }
 

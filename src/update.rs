@@ -112,6 +112,51 @@ pub fn run_cli_update(version: Option<String>) -> i32 {
     }
 }
 
+/// Run the install script with its output captured instead of shown: for the headless server,
+/// whose stdout may be the protocol. Returns the script's output, or an error with its tail.
+pub fn run_install_script_captured(version: Option<String>) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let _ = version;
+        Err("this oxi build cannot update itself here; run `oxi update` on the server".into())
+    }
+    #[cfg(not(windows))]
+    {
+        let mut command = std::process::Command::new("sh");
+        command
+            .args(["-c", &format!("curl -fsSL {INSTALL_SH_URL} | sh")])
+            .stdin(std::process::Stdio::null());
+        if let Some(v) = version {
+            command.env("OXI_VERSION", v);
+        }
+        if let Some((key, dir)) = install_dir_override()
+            && std::env::var_os(key).is_none()
+        {
+            command.env(key, dir);
+        }
+        let output = command
+            .output()
+            .map_err(|e| format!("could not run the installer: {e}"))?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let tail = tail_lines(&text, 20);
+        if output.status.success() {
+            Ok(tail)
+        } else {
+            Err(format!("the installer failed:\n{tail}"))
+        }
+    }
+}
+
+/// The last `n` lines of `text`, for an error message.
+pub fn tail_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.trim_end().lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
 /// The install script variable that points at the running install, and its value.
 fn install_dir_override() -> Option<(&'static str, std::path::PathBuf)> {
     let dir = running_install()?.parent()?.to_path_buf();
@@ -454,6 +499,13 @@ fn spawn_installer(env: &[(&str, String)]) -> std::io::Result<i32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tail_lines_keeps_the_end() {
+        assert_eq!(super::tail_lines("a\nb\nc\n", 2), "b\nc");
+        assert_eq!(super::tail_lines("one", 5), "one");
+        assert_eq!(super::tail_lines("", 3), "");
+    }
+
     use super::*;
 
     #[test]

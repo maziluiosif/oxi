@@ -144,6 +144,11 @@ pub fn install_command(kind: LlmProviderKind) -> Option<&'static str> {
     install_command_from(install_hint(kind), cfg!(target_os = "macos"))
 }
 
+/// [`install_command`] for another machine: `macos` says whether it runs macOS.
+pub fn install_command_for(kind: LlmProviderKind, macos: bool) -> Option<&'static str> {
+    install_command_from(install_hint(kind), macos)
+}
+
 fn install_command_from(hint: &'static str, macos: bool) -> Option<&'static str> {
     let (_, commands) = hint.split_once(": ")?;
     let mut choices = commands.split("  or  ").map(str::trim);

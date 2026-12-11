@@ -275,6 +275,18 @@ pub fn build_authorize_url(challenge: &str, state: &str) -> String {
 pub async fn login_openai_codex(
     tx: std::sync::mpsc::Sender<super::OAuthUiMsg>,
 ) -> Result<(), String> {
+    let rec = sign_in_openai_codex(tx).await?;
+    let mut store = super::store::load_oauth_store();
+    merge_codex(&mut store, rec);
+    save_oauth_store(&store).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// The browser sign-in of [`login_openai_codex`] without saving it here: the desktop app signs
+/// in for a remote oxi server and hands the record to that server (`settings.set_secret`).
+pub async fn sign_in_openai_codex(
+    tx: std::sync::mpsc::Sender<super::OAuthUiMsg>,
+) -> Result<CodexOAuthRecord, String> {
     let (verifier, challenge) = generate_pkce();
     let state = random_state();
     let url = build_authorize_url(&challenge, &state);
@@ -292,16 +304,12 @@ pub async fn login_openai_codex(
     let account_id = extract_account_id(&tok.access_token)?;
     let expires_ms = chrono::Utc::now().timestamp_millis() + tok.expires_in * 1000;
 
-    let mut store = super::store::load_oauth_store();
-    let rec = CodexOAuthRecord {
+    Ok(CodexOAuthRecord {
         refresh_token: tok.refresh_token,
         access_token: tok.access_token,
         expires_ms,
         account_id,
-    };
-    merge_codex(&mut store, rec);
-    save_oauth_store(&store).map_err(|e| e.to_string())?;
-    Ok(())
+    })
 }
 
 pub async fn ensure_codex_access_token(

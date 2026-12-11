@@ -22,7 +22,7 @@ use crate::connectors::{
     Server, Source,
     bitwarden::{self, BitwardenStatus, LoginError},
 };
-use crate::oauth::mcp::{self as mcp_oauth, Probe, SignInStep};
+use crate::oauth::mcp::{self as mcp_oauth, McpToken, Probe, SignInStep};
 use crate::settings::{McpServerConfig, McpTransport};
 use crate::theme::*;
 use crate::ui::chrome::{
@@ -188,6 +188,10 @@ struct InstallForm {
     use_self_hosted: bool,
     /// Guided Bitwarden local CLI readiness & login state.
     bitwarden: Option<BitwardenSetup>,
+    /// Display name of the server this connector is for, when Settings shows a remote host.
+    /// Nothing runs on this computer then: local runtimes are not checked and sign-ins are
+    /// handed to the server instead of being saved here.
+    remote: Option<String>,
 }
 
 /// Background work for one connector: checking a hosted server and signing in.
@@ -197,10 +201,17 @@ struct Job {
     browser: Option<String>,
 }
 
+/// A connector that is ready to save, with the sign-in made for a remote server (which is
+/// not saved on this computer).
+struct Connected {
+    config: McpServerConfig,
+    token: Option<McpToken>,
+}
+
 enum JobEvent {
     Stage(String),
     Browser(String),
-    Done(Result<McpServerConfig, String>),
+    Done(Box<Result<Connected, String>>),
 }
 
 enum ModalMode {
@@ -212,13 +223,14 @@ enum ModalMode {
 }
 
 impl InstallForm {
-    fn new(server: Server, taken: &[String], ctx: &egui::Context) -> Self {
+    fn new(server: Server, taken: &[String], ctx: &egui::Context, remote: Option<String>) -> Self {
         let options = server.install_options();
         let name = connectors::unique_name(&server.suggested_name(), taken);
         let gateway = connectors::gateway_for(&server.name).cloned();
         let quick_connect = gateway.is_none() && server.is_one_click_hosted();
-        let bitwarden =
-            (server.name == BITWARDEN_CATALOG_ID).then(|| BitwardenSetup::start_check(ctx));
+        // The guided Bitwarden setup checks and signs in the `bw` of this computer.
+        let bitwarden = (server.name == BITWARDEN_CATALOG_ID && remote.is_none())
+            .then(|| BitwardenSetup::start_check(ctx));
         let mut form = Self {
             server,
             options,
@@ -232,6 +244,7 @@ impl InstallForm {
             gateway,
             use_self_hosted: false,
             bitwarden,
+            remote,
         };
         if form.quick_connect
             && let Some(source) = form.source()
@@ -272,7 +285,12 @@ impl InstallForm {
 
     fn start_connect(&mut self, ctx: &egui::Context, config: McpServerConfig) {
         self.error = None;
-        self.job = Some(Job::connect(ctx, "Connecting\u{2026}", config));
+        self.job = Some(Job::connect(
+            ctx,
+            "Connecting\u{2026}",
+            config,
+            self.remote.is_some(),
+        ));
     }
 
     fn build_gateway_config(&self, taken: &[String]) -> Result<McpServerConfig, String> {
@@ -313,12 +331,13 @@ impl InstallForm {
 
 impl Job {
     /// Start connecting `config` on a background thread; progress arrives through the returned job.
-    fn connect(ctx: &egui::Context, stage: &str, config: McpServerConfig) -> Self {
+    /// `remote`: keep the sign-in for a remote server instead of saving it on this computer.
+    fn connect(ctx: &egui::Context, stage: &str, config: McpServerConfig, remote: bool) -> Self {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = connect(config, &tx, &ctx);
-            let _ = tx.send(JobEvent::Done(result));
+            let result = connect(config, remote, &tx, &ctx);
+            let _ = tx.send(JobEvent::Done(Box::new(result)));
             ctx.request_repaint();
         });
         Self {
@@ -329,12 +348,12 @@ impl Job {
     }
 
     /// Drain events; `Some` once the job has finished.
-    fn poll(&mut self) -> Option<Result<McpServerConfig, String>> {
+    fn poll(&mut self) -> Option<Result<Connected, String>> {
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 JobEvent::Stage(stage) => self.stage = stage,
                 JobEvent::Browser(url) => self.browser = Some(url),
-                JobEvent::Done(result) => return Some(result),
+                JobEvent::Done(result) => return Some(*result),
             }
         }
         None
@@ -342,39 +361,81 @@ impl Job {
 }
 
 /// Check a hosted server and sign in when it asks for it. Local servers and servers with a
-/// token pass straight through.
+/// token pass straight through. Local (stdio) servers are never started here, so a remote
+/// server's `npx`/`uvx` command does not run on this computer either.
+///
+/// The browser sign-in always happens on this computer. With `remote` the token comes back in
+/// [`Connected::token`] for the server's keychain instead of being saved here.
 fn connect(
     mut config: McpServerConfig,
+    remote: bool,
     tx: &Sender<JobEvent>,
     ctx: &egui::Context,
-) -> Result<McpServerConfig, String> {
+) -> Result<Connected, String> {
     let has_auth = !config.bearer_token.trim().is_empty()
         || config
             .header_pairs()
             .iter()
             .any(|(k, _)| connectors::is_auth_header(k));
     if config.transport != McpTransport::Http || has_auth {
-        return Ok(config);
+        return Ok(Connected {
+            config,
+            token: None,
+        });
     }
     crate::runtime::block_on(async {
         match mcp_oauth::probe(&config.url, &config.header_pairs()).await? {
-            Probe::Open => Ok(config),
+            Probe::Open => Ok(Connected {
+                config,
+                token: None,
+            }),
             Probe::NeedsAuth(challenge) => {
                 let _ = tx.send(JobEvent::Stage(
                     "Finish signing in in your browser\u{2026}".into(),
                 ));
                 ctx.request_repaint();
-                mcp_oauth::sign_in(&config.name, &config.url, &challenge, |step| {
+                let progress = |step| {
                     let SignInStep::Browser(url) = step;
                     let _ = tx.send(JobEvent::Browser(url));
                     ctx.request_repaint();
-                })
-                .await?;
+                };
+                let token = if remote {
+                    Some(mcp_oauth::sign_in_token(&config.url, &challenge, progress).await?)
+                } else {
+                    mcp_oauth::sign_in(&config.name, &config.url, &challenge, progress).await?;
+                    None
+                };
                 config.oauth = true;
-                Ok(config)
+                Ok(Connected { config, token })
             }
         }
     })?
+}
+
+/// `settings.set_secret` parameters that hand a connector's secrets to a remote server, and
+/// clear them from `config` (they are never part of a settings patch). `None` when it has none.
+fn take_remote_secrets(config: &mut McpServerConfig) -> Option<serde_json::Value> {
+    let mut params = serde_json::Map::new();
+    for (key, value) in [
+        ("bearer_token", std::mem::take(&mut config.bearer_token)),
+        ("env", std::mem::take(&mut config.env)),
+        ("headers", std::mem::take(&mut config.headers)),
+    ] {
+        if !value.trim().is_empty() {
+            params.insert(key.into(), serde_json::Value::String(value));
+        }
+    }
+    if params.is_empty() {
+        return None;
+    }
+    params.insert("mcp_server".into(), config.name.trim().into());
+    Some(serde_json::Value::Object(params))
+}
+
+/// `settings.set_secret` parameters that save (or, with `None`, forget) a connector sign-in
+/// on a remote server.
+fn remote_sign_in_secret(name: &str, token: Option<&McpToken>) -> serde_json::Value {
+    serde_json::json!({ "mcp_oauth": name.trim(), "token": token })
 }
 
 fn needs_manual_token_fallback(error: &str) -> bool {
@@ -384,17 +445,15 @@ fn needs_manual_token_fallback(error: &str) -> bool {
 
 impl OxiApp {
     pub(super) fn render_settings_connectors_panel(&mut self, ui: &mut Ui) {
-        if let Some(host) = self.remote_settings_host().map(str::to_string) {
-            self.render_remote_connectors_panel(ui, &host);
-            return;
-        }
-        settings_section_title(
-            ui,
-            "Connectors",
-            Some(
-                "Connect your apps and services in a click. Hosted connectors sign in through your browser.",
+        let subtitle = match self.remote_settings_host() {
+            Some(host) => format!(
+                "Connect apps and services for agents on {}. Sign-ins open in your browser here and are saved on that server.",
+                self.conv.servers.display_name(host)
             ),
-        );
+            None => "Connect your apps and services in a click. Hosted connectors sign in through your browser."
+                .to_string(),
+        };
+        settings_section_title(ui, "Connectors", Some(&subtitle));
         self.poll_connector_jobs(ui.ctx());
         self.render_your_connectors(ui);
         self.render_browse_connectors(ui);
@@ -410,80 +469,40 @@ impl OxiApp {
             .collect()
     }
 
-    fn render_remote_connectors_panel(&mut self, ui: &mut Ui, host: &str) {
-        let name = self.conv.servers.display_name(host);
-        settings_section_title(
-            ui,
-            "Connectors",
-            Some(&format!(
-                "MCP connectors configured on {name}. Enable, disable, or remove connectors here; browser sign-in flows run on {name} directly."
-            )),
-        );
-        let meta = self.remote_settings_meta().cloned();
-        let mut remove_idx: Option<usize> = None;
-        settings_section(ui, &format!("Connectors on {name}"), None, |ui| {
-            if self.conv.settings.mcp_servers.is_empty() {
-                ui.label(
-                    RichText::new(format!("No connectors configured on {name} yet."))
-                        .size(FS_SMALL)
-                        .color(c_text_muted()),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(
-                        "You can add standard HTTP/stdio MCP servers under Tools & MCP, or sign into OAuth connectors from oxi on that machine.",
-                    )
-                    .size(FS_TINY)
-                    .color(c_text_faint()),
-                );
-                return;
-            }
-            for i in 0..self.conv.settings.mcp_servers.len() {
-                let srv_name = self.conv.settings.mcp_servers[i].name.clone();
-                let transport = self.conv.settings.mcp_servers[i].transport;
-                let detail = match transport {
-                    McpTransport::Http => self.conv.settings.mcp_servers[i].url.clone(),
-                    McpTransport::Stdio => self.conv.settings.mcp_servers[i].command.clone(),
-                };
-                let has_bearer = meta
-                    .as_ref()
-                    .and_then(|m| m["mcp_secrets"][&srv_name]["has_bearer"].as_bool())
-                    .unwrap_or(false);
-                ui.horizontal(|ui| {
-                    toggle(ui, &mut self.conv.settings.mcp_servers[i].enabled, "");
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(strong_rich(&srv_name, FS_SMALL, c_text_strong()));
-                            if has_bearer {
-                                success_pill(ui, "Token saved");
-                            } else if self.conv.settings.mcp_servers[i].oauth {
-                                inactive_pill(ui, "OAuth");
-                            }
-                        });
-                        if !detail.is_empty() {
-                            ui.label(
-                                RichText::new(detail)
-                                    .size(FS_TINY)
-                                    .monospace()
-                                    .color(c_text_muted()),
-                            );
-                        }
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ghost_button(ui, "Remove", true).clicked() {
-                            remove_idx = Some(i);
-                        }
-                    });
-                });
-                if i + 1 < self.conv.settings.mcp_servers.len() {
-                    ui.add_space(4.0);
-                    crate::ui::chrome::hairline(ui);
-                    ui.add_space(4.0);
-                }
-            }
-        });
-        if let Some(i) = remove_idx {
-            self.conv.settings.mcp_servers.remove(i);
+    /// The remote host Settings shows, with its display name.
+    fn remote_connectors_host(&self) -> Option<(String, String)> {
+        let host = self.remote_settings_host()?;
+        Some((host.to_string(), self.conv.servers.display_name(host)))
+    }
+
+    /// Whether `name` has a saved connector sign-in on the remote host Settings shows.
+    fn remote_connector_signed_in(&self, name: &str) -> bool {
+        self.remote_settings_meta()
+            .and_then(|m| m["mcp_secrets"][name]["oauth_signed_in"].as_bool())
+            .unwrap_or(false)
+    }
+
+    /// Save a connector added or signed in to for a remote host: the settings patch first
+    /// (it creates the server there), then its secrets and sign-in on the same connection.
+    fn save_remote_connector(
+        &mut self,
+        host: &str,
+        name: &str,
+        secrets: Option<serde_json::Value>,
+        token: Option<McpToken>,
+    ) {
+        if !self.save_settings_page() {
+            return;
+        }
+        if let Some(params) = secrets {
+            self.remote_set_secret(host, params, &format!("{name} credentials"));
+        }
+        if let Some(token) = token {
+            self.remote_set_secret(
+                host,
+                remote_sign_in_secret(name, Some(&token)),
+                &format!("{name} sign-in"),
+            );
         }
     }
 
@@ -522,14 +541,15 @@ impl OxiApp {
             let name = name.clone();
             state.sign_in = None;
             match result {
-                Ok(config) => signed_in = Some((name, config.oauth)),
+                Ok(done) => signed_in = Some((name, done)),
                 Err(e) => state.notice = Some((e, true)),
             }
         }
         if added.is_some() || signed_in.is_some() {
             self.conv.settings_page.connectors.signed_in = None;
         }
-        if let Some(mut config) = added {
+        let remote = self.remote_connectors_host();
+        if let Some(Connected { mut config, token }) = added {
             let state = &mut self.conv.settings_page.connectors;
             let form_title = state
                 .install
@@ -544,12 +564,20 @@ impl OxiApp {
             } else {
                 format!("{title} is connected. Agents can use it from your next chat.")
             };
-            self.conv.settings.mcp_servers.push(config);
             self.conv.settings_page.connectors.notice = Some((notice, false));
-            self.save_settings_page();
-            self.check_connectors(ctx, false);
+            if let Some((host, _)) = &remote {
+                let secrets = take_remote_secrets(&mut config);
+                let name = config.name.clone();
+                self.conv.settings.mcp_servers.push(config);
+                self.save_remote_connector(host, &name, secrets, token);
+            } else {
+                self.conv.settings.mcp_servers.push(config);
+                self.save_settings_page();
+                self.check_connectors(ctx, false);
+            }
         }
-        if let Some((name, oauth)) = signed_in {
+        if let Some((name, Connected { config, token })) = signed_in {
+            let oauth = config.oauth;
             // The sign-in replaces a token that stopped working.
             if oauth
                 && let Some(server) = self
@@ -568,8 +596,15 @@ impl OxiApp {
                 format!("{name} answers without a sign-in.")
             };
             self.conv.settings_page.connectors.notice = Some((text, false));
-            self.save_settings_page();
-            self.check_connectors(ctx, true);
+            if let Some((host, _)) = &remote {
+                // The sign-in replaces the server's old token too.
+                let secrets =
+                    oauth.then(|| serde_json::json!({"mcp_server": name, "bearer_token": ""}));
+                self.save_remote_connector(host, &name, secrets, token);
+            } else {
+                self.save_settings_page();
+                self.check_connectors(ctx, true);
+            }
         }
         let state = &self.conv.settings_page.connectors;
         let busy = state.registry.as_ref().is_some_and(|s| s.rx.is_some())
@@ -611,19 +646,33 @@ impl OxiApp {
         if installed.is_empty() && self.conv.settings_page.connectors.notice.is_none() {
             return;
         }
-        let statuses = self.mcp.statuses();
+        let remote = self.remote_connectors_host();
+        // This computer's MCP client knows nothing about a remote server's connectors.
+        let statuses = if remote.is_some() {
+            Vec::new()
+        } else {
+            self.mcp.statuses()
+        };
         let now = ui.input(|i| i.time);
         let signed_in: Vec<bool> = installed
             .iter()
             .map(|&i| {
                 let servers = &self.conv.settings.mcp_servers;
                 let name = servers[i].name.clone();
-                self.conv
-                    .settings_page
-                    .connectors
-                    .is_signed_in(now, servers, &name)
+                if remote.is_some() {
+                    self.remote_connector_signed_in(&name)
+                } else {
+                    self.conv
+                        .settings_page
+                        .connectors
+                        .is_signed_in(now, servers, &name)
+                }
             })
             .collect();
+        let runs_on = match &remote {
+            Some((_, name)) => format!("Runs on {name}"),
+            None => "Runs on this computer".to_string(),
+        };
         let mut remove = None;
         let mut sign_in = None;
         let mut sign_out = None;
@@ -661,7 +710,7 @@ impl OxiApp {
                                 } else {
                                     match server.transport {
                                         McpTransport::Http => "Browser sign-in",
-                                        McpTransport::Stdio => "Runs on this computer",
+                                        McpTransport::Stdio => runs_on.as_str(),
                                     }
                                 };
                                 muted_tiny(ui, kind);
@@ -722,9 +771,10 @@ impl OxiApp {
                 if !installed.is_empty() {
                     setting_item(ui, |ui| {
                         ui.horizontal(|ui| {
-                            if ghost_button(ui, "Check connections", false)
-                                .on_hover_text("Start each connector and count its tools.")
-                                .clicked()
+                            if remote.is_none()
+                                && ghost_button(ui, "Check connections", false)
+                                    .on_hover_text("Start each connector and count its tools.")
+                                    .clicked()
                             {
                                 check = true;
                             }
@@ -748,7 +798,7 @@ impl OxiApp {
             // A sign-in that was turned down or forgotten: start over.
             server.oauth = false;
             server.bearer_token.clear();
-            let job = Job::connect(&ctx, "Checking\u{2026}", server);
+            let job = Job::connect(&ctx, "Checking\u{2026}", server, remote.is_some());
             self.conv.settings_page.connectors.sign_in = Some((name, job));
             self.conv.settings_page.connectors.notice = None;
         }
@@ -757,19 +807,38 @@ impl OxiApp {
         }
         if let Some(i) = sign_out {
             let name = self.conv.settings.mcp_servers[i].name.clone();
-            if let Err(e) = crate::runtime::block_on(mcp_oauth::sign_out(&name)).and_then(|r| r) {
-                self.conv.settings_page.connectors.notice = Some((e, true));
+            if let Some((host, _)) = &remote {
+                self.remote_set_secret(
+                    host,
+                    remote_sign_in_secret(&name, None),
+                    &format!("{name} sign-out"),
+                );
+            } else {
+                if let Err(e) = crate::runtime::block_on(mcp_oauth::sign_out(&name)).and_then(|r| r)
+                {
+                    self.conv.settings_page.connectors.notice = Some((e, true));
+                }
+                self.check_connectors(&ctx, true);
             }
-            self.check_connectors(&ctx, true);
         }
         if let Some(i) = remove {
             let server = self.conv.settings.mcp_servers.remove(i);
-            if server.oauth {
-                let _ = crate::runtime::block_on(mcp_oauth::sign_out(&server.name));
-            }
             self.conv.settings_page.connectors.notice = None;
-            self.save_settings_page();
-            self.check_connectors(&ctx, false);
+            if let Some((host, _)) = &remote {
+                if self.save_settings_page() && server.oauth {
+                    self.remote_set_secret(
+                        host,
+                        remote_sign_in_secret(&server.name, None),
+                        &format!("{} sign-out", server.name),
+                    );
+                }
+            } else {
+                if server.oauth {
+                    let _ = crate::runtime::block_on(mcp_oauth::sign_out(&server.name));
+                }
+                self.save_settings_page();
+                self.check_connectors(&ctx, false);
+            }
         }
         if check {
             self.check_connectors(&ctx, true);
@@ -897,8 +966,9 @@ impl OxiApp {
         );
         if let Some(server) = open {
             let taken = self.server_names();
+            let remote = self.remote_connectors_host().map(|(_, name)| name);
             self.conv.settings_page.connectors.install =
-                Some(InstallForm::new(server, &taken, ui.ctx()));
+                Some(InstallForm::new(server, &taken, ui.ctx(), remote));
         }
     }
 
@@ -1270,6 +1340,20 @@ fn bitwarden_form_body(ui: &mut Ui, ctx: &egui::Context, form: &mut InstallForm)
     render_advanced_disclosure(ui, form, true);
 }
 
+/// What a connector that runs a local command needs on a remote `server`.
+fn remote_runtime_hint(connector: &Server, runtime: &str, server: &str) -> String {
+    let mut hint = format!(
+        "Runs on {server} with `{runtime}`, not on this computer. Make sure `{runtime}` is installed there. {}",
+        connectors::runtime_hint(runtime)
+    );
+    if connector.name == BITWARDEN_CATALOG_ID {
+        hint.push_str(&format!(
+            " Bitwarden also needs its CLI signed in on {server}: run `bw login` and `bw unlock` there, or add a BW_SESSION key under Advanced settings."
+        ));
+    }
+    hint
+}
+
 fn checklist_row(ui: &mut Ui, ok: bool, text: &str) {
     let (icon, color) = if ok {
         (ICON_CHECK_CIRCLE, c_success())
@@ -1290,7 +1374,14 @@ fn install_form_body(ui: &mut Ui, form: &mut InstallForm) {
         return;
     }
     let option = form.options[form.picked].clone();
-    if let Some(runtime) = option.runtime {
+    if let (Some(runtime), Some(server)) = (option.runtime, form.remote.as_deref()) {
+        // Checking this computer would say nothing about the server.
+        alert_banner(
+            ui,
+            &remote_runtime_hint(&form.server, runtime, server),
+            false,
+        );
+    } else if let Some(runtime) = option.runtime {
         let installed = connectors::runtime_installed(runtime);
         if installed {
             checklist_row(ui, true, "Runs locally on this computer (ready)");
@@ -1780,4 +1871,81 @@ fn badge(ui: &mut Ui, text: &str) {
         .show(ui, |ui| {
             ui.label(RichText::new(text).size(FS_MICRO).color(c_text_muted()));
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn http(name: &str) -> McpServerConfig {
+        McpServerConfig {
+            name: name.into(),
+            transport: McpTransport::Http,
+            url: "https://mcp.example.com/mcp".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn remote_secrets_leave_the_config_and_go_to_set_secret() {
+        let mut config = http("linear");
+        config.bearer_token = "tok".into();
+        config.headers = "X-Api-Key: k".into();
+        let params = take_remote_secrets(&mut config).expect("secrets");
+        assert_eq!(params["mcp_server"], "linear");
+        assert_eq!(params["bearer_token"], "tok");
+        assert_eq!(params["headers"], "X-Api-Key: k");
+        assert!(params.get("env").is_none(), "empty secrets are not sent");
+        assert!(config.bearer_token.is_empty() && config.headers.is_empty());
+
+        let mut stdio = McpServerConfig {
+            name: "bitwarden".into(),
+            transport: McpTransport::Stdio,
+            command: "npx".into(),
+            env: "BW_SESSION=abc".into(),
+            ..Default::default()
+        };
+        let params = take_remote_secrets(&mut stdio).expect("env");
+        assert_eq!(params["env"], "BW_SESSION=abc");
+        assert!(stdio.env.is_empty());
+
+        assert!(take_remote_secrets(&mut http("open")).is_none());
+    }
+
+    #[test]
+    fn remote_sign_ins_are_sent_and_forgotten_by_name() {
+        let token = McpToken {
+            url: "https://mcp.example.com/mcp".into(),
+            access_token: "at".into(),
+            ..Default::default()
+        };
+        let saved = remote_sign_in_secret(" notion ", Some(&token));
+        assert_eq!(saved["mcp_oauth"], "notion");
+        assert_eq!(saved["token"]["access_token"], "at");
+        assert_eq!(saved["token"]["url"], "https://mcp.example.com/mcp");
+        let back: McpToken = serde_json::from_value(saved["token"].clone()).expect("token");
+        assert_eq!(back, token);
+
+        let forgotten = remote_sign_in_secret("notion", None);
+        assert_eq!(forgotten["mcp_oauth"], "notion");
+        assert!(forgotten["token"].is_null());
+    }
+
+    #[test]
+    fn remote_runtimes_are_explained_not_checked_here() {
+        let server = Server {
+            name: "io.github.example/thing".into(),
+            ..Default::default()
+        };
+        let hint = remote_runtime_hint(&server, "uvx", "build-box");
+        assert!(hint.contains("Runs on build-box with `uvx`"));
+        assert!(hint.contains("not on this computer"));
+        assert!(!hint.contains("bw login"));
+
+        let bitwarden = Server {
+            name: BITWARDEN_CATALOG_ID.into(),
+            ..Default::default()
+        };
+        assert!(remote_runtime_hint(&bitwarden, "npx", "build-box").contains("`bw login`"));
+    }
 }

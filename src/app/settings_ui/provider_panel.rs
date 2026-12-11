@@ -145,21 +145,24 @@ impl OxiApp {
                     },
                 );
                 let status = self.fetch_status_text(kind);
-                setting_row(
-                    ui,
-                    "Check that it starts",
-                    Some(
-                        status
-                            .as_deref()
-                            .unwrap_or("Failures include installation hints."),
-                    ),
-                    |ui| {
-                        if ghost_button(ui, "Test launch", false).clicked() {
-                            self.spawn_model_fetch(ui.ctx(), kind);
-                        }
-                    },
-                );
-                self.fetch_error(ui, kind);
+                // A test launch starts the agent on this computer, not on the server.
+                if !self.is_remote_settings_scope() {
+                    setting_row(
+                        ui,
+                        "Check that it starts",
+                        Some(
+                            status
+                                .as_deref()
+                                .unwrap_or("Failures include installation hints."),
+                        ),
+                        |ui| {
+                            if ghost_button(ui, "Test launch", false).clicked() {
+                                self.spawn_model_fetch(ui.ctx(), kind);
+                            }
+                        },
+                    );
+                    self.fetch_error(ui, kind);
+                }
             } else if super::provider_connection::uses_connection_card(kind) {
                 self.render_self_hosted_connection(ui, kind);
             } else if kind.has_custom_endpoint() {
@@ -423,8 +426,9 @@ impl OxiApp {
 
     /// The model fetch's error, as a banner.
     fn fetch_error(&self, ui: &mut Ui, kind: LlmProviderKind) {
-        // A rejected key is already said under the key field; one place is enough.
-        if self.key_rejected(kind) {
+        // A rejected key is already said under the key field; one place is enough. The
+        // fetched list (and its error) is this computer's, not a remote server's.
+        if self.key_rejected(kind) || self.is_remote_settings_scope() {
             return;
         }
         if let Some(e) = self
@@ -442,12 +446,17 @@ impl OxiApp {
     /// Model id, context window and effort for providers oxi talks to directly.
     fn render_model_card(&mut self, ui: &mut Ui, kind: LlmProviderKind) {
         settings_section(ui, "Model", None, |ui| {
-            let fetched = self
-                .conv
-                .fetched_models
-                .get(&kind)
-                .map(|f| f.models.clone())
-                .unwrap_or_default();
+            // The fetched list is this computer's; a remote server's model is typed in.
+            let remote = self.is_remote_settings_scope();
+            let fetched = if remote {
+                Vec::new()
+            } else {
+                self.conv
+                    .fetched_models
+                    .get(&kind)
+                    .map(|f| f.models.clone())
+                    .unwrap_or_default()
+            };
             let status = self.fetch_status_text(kind);
             let current = self.conv.settings.provider(kind).model_id.clone();
             setting_row(
@@ -459,9 +468,10 @@ impl OxiApp {
                         .unwrap_or("Load the provider's list with the refresh button."),
                 ),
                 |ui| {
-                    if crate::ui::chrome::icon_button(ui, ICON_REFRESH, 26.0, false)
-                        .on_hover_text("Load available models from provider")
-                        .clicked()
+                    if !remote
+                        && crate::ui::chrome::icon_button(ui, ICON_REFRESH, 26.0, false)
+                            .on_hover_text("Load available models from provider")
+                            .clicked()
                     {
                         self.spawn_model_fetch(ui.ctx(), kind);
                     }

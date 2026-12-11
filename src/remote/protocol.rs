@@ -12,6 +12,9 @@ use crate::model::ChatMessage;
 
 /// Announced by servers that speak this module's additions; the app checks for it.
 pub const FEATURE: &str = "remote-app-1";
+/// Announced by servers that answer `server.update`, `server.restart` and
+/// `server.service_status`; older ones are updated over plain SSH (`crate::remote::admin`).
+pub const ADMIN_FEATURE: &str = "server-admin-1";
 
 /// An agent event as sent to the app. `None` for events that only make sense in the process
 /// running the agent (a command PTY).

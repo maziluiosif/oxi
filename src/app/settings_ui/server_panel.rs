@@ -7,8 +7,9 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, RichText, Ui};
+use eframe::egui::{self, Color32, RichText, Ui, Widget as _};
 
+use crate::remote::client::ConnState;
 use crate::remote::service::{self, Status};
 use crate::theme::*;
 use crate::ui::chrome::{
@@ -455,6 +456,8 @@ impl OxiApp {
             self.conv.servers.save();
         }
 
+        self.render_remote_oxi_admin(ui, host, conn.as_ref());
+
         if let Some(info) = info {
             settings_section(ui, "Remote host details", None, |ui| {
                 let rows: &[(&str, Option<String>)] = &[
@@ -513,6 +516,245 @@ impl OxiApp {
             self.request_confirm(super::super::state::ConfirmAction::RemoveServer {
                 host: host.to_string(),
             });
+        }
+    }
+}
+
+impl OxiApp {
+    /// "oxi on this server": its version against the newest release, Update, Restart and its
+    /// login service. Works over the connection when the server supports it, else over SSH
+    /// (which also reaches a server too old to connect to at all).
+    fn render_remote_oxi_admin(&mut self, ui: &mut Ui, host: &str, conn: Option<&ConnState>) {
+        use super::super::remote_admin::{AdminAction, is_too_old};
+        use crate::remote::admin::ServerJob;
+
+        self.remote_admin_refresh(host, false);
+        let name = self.conv.servers.display_name(host);
+        let info = self.remote_server_info(host);
+        let too_old = matches!(conn, Some(ConnState::Failed(e)) if is_too_old(e));
+        let connected = matches!(conn, Some(ConnState::Connected));
+        let supported = self.remote_admin_supported(host);
+        let os = self.remote_os(host);
+        let latest = self.remote_latest_version(host);
+        let (status, checking, busy, message, needs_force, restarting) = self
+            .remote
+            .admin
+            .hosts
+            .get(host)
+            .map(|a| {
+                (
+                    a.status.clone(),
+                    a.checking,
+                    a.busy.clone(),
+                    a.message.clone(),
+                    a.needs_force,
+                    a.restarting(),
+                )
+            })
+            .unwrap_or_default();
+        let version = info
+            .as_ref()
+            .and_then(|i| i["version"].as_str().map(str::to_string));
+        let newer = match (&version, &latest) {
+            (Some(v), Some(l)) => crate::update::is_newer(l, v),
+            _ => false,
+        };
+        let managed = status
+            .as_ref()
+            .and_then(|s| s["managed"].as_bool())
+            .or_else(|| {
+                info.as_ref()
+                    .and_then(|i| i["service"]["managed"].as_bool())
+            });
+        let idle = busy.is_none();
+
+        let mut do_update = false;
+        let mut do_restart = false;
+        let mut do_check = false;
+        let mut do_force: Option<AdminAction> = None;
+        let mut do_job: Option<ServerJob> = None;
+
+        let help = if too_old {
+            format!(
+                "The oxi on {name} is too old for this app. Update it over SSH; the app connects again when it is done."
+            )
+        } else if supported {
+            format!(
+                "Update or restart the oxi server on {name} ({}).",
+                os.label()
+            )
+        } else {
+            format!(
+                "Update or restart the oxi server on {name} ({}) over SSH.",
+                os.label()
+            )
+        };
+        settings_section(ui, "oxi on this server", Some(&help), |ui| {
+            let version_help = match (&version, &latest) {
+                (Some(_), Some(l)) if newer => format!("oxi {l} is available."),
+                (Some(_), Some(_)) => "The latest release.".to_string(),
+                (Some(_), None) if checking => "Checking for updates\u{2026}".to_string(),
+                (Some(_), None) => "Couldn't check for updates.".to_string(),
+                (None, _) if too_old => "Older than this app supports.".to_string(),
+                (None, _) => "Not connected.".to_string(),
+            };
+            let version_label = match &version {
+                Some(v) => format!("oxi {v}"),
+                None => "oxi version".to_string(),
+            };
+            setting_row(ui, &version_label, Some(&version_help), |ui| {
+                let label = if too_old || !supported {
+                    "Update over SSH"
+                } else {
+                    "Update & restart"
+                };
+                let want_update = newer || too_old || (latest.is_none() && version.is_some());
+                if ui
+                    .add_enabled(
+                        idle && (connected || too_old || !supported),
+                        if want_update {
+                            crate::ui::chrome::primary_button_widget(label)
+                        } else {
+                            ghost_button_widget(label, false)
+                        },
+                    )
+                    .on_hover_text(
+                        "Install the newest oxi release there, then restart its server onto it",
+                    )
+                    .clicked()
+                {
+                    do_update = true;
+                }
+                if supported
+                    && connected
+                    && ui
+                        .add_enabled(idle && !checking, ghost_button_widget("Check", false))
+                        .on_hover_text("Look for a newer release from the server")
+                        .clicked()
+                {
+                    do_check = true;
+                }
+                if newer {
+                    super::layout::warning_pill(ui, "Update available");
+                } else if version.is_some() && latest.is_some() {
+                    super::layout::success_pill(ui, "Up to date");
+                }
+            });
+            setting_row(
+                ui,
+                "Restart server",
+                Some("Stops the oxi server there and starts it again. Chats keep their history."),
+                |ui| {
+                    if ui
+                        .add_enabled(
+                            idle && (connected || too_old),
+                            ghost_button_widget("Restart", false),
+                        )
+                        .clicked()
+                    {
+                        do_restart = true;
+                    }
+                },
+            );
+            let service_help = match managed {
+                Some(true) => "The server starts at login and restarts if it stops.",
+                Some(false) => {
+                    "Not installed: the server starts when the app connects and stops when idle."
+                }
+                None => "Starts the server at login and restarts it if it stops.",
+            };
+            setting_row(ui, "Login service", Some(service_help), |ui| {
+                if managed != Some(false)
+                    && ui
+                        .add_enabled(idle, ghost_button_widget("Remove", true))
+                        .on_hover_text("Run `oxi server uninstall` there")
+                        .clicked()
+                {
+                    do_job = Some(ServerJob::UninstallService);
+                }
+                if managed != Some(true)
+                    && ui
+                        .add_enabled(idle, ghost_button_widget("Install", false))
+                        .on_hover_text("Run `oxi server install` there")
+                        .clicked()
+                {
+                    do_job = Some(ServerJob::InstallService);
+                }
+                match managed {
+                    Some(true) => super::layout::success_pill(ui, "Installed"),
+                    Some(false) => super::layout::inactive_pill(ui, "Not installed"),
+                    None => {}
+                }
+            });
+            if let Some(status) = &status
+                && let Some(running) = status["chats_running"].as_u64()
+                && running > 0
+            {
+                field_hint(
+                    ui,
+                    &format!(
+                        "{running} chat{} running there now; a restart waits for {} unless you restart anyway.",
+                        if running == 1 { " is" } else { "s are" },
+                        if running == 1 { "it" } else { "them" },
+                    ),
+                );
+            }
+            if let Some(busy) = &busy {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    crate::theme::spinner(ui, 13.0, c_text_muted());
+                    ui.label(RichText::new(busy).size(FS_SMALL).color(c_text_muted()));
+                });
+                if restarting {
+                    ui.ctx().request_repaint_after(Duration::from_millis(500));
+                }
+            } else if let Some(message) = &message {
+                ui.add_space(6.0);
+                let (text, color) = match message {
+                    Ok(text) => (text.as_str(), c_text_muted()),
+                    Err(e) => (e.as_str(), c_error_fg()),
+                };
+                ui.add(egui::Label::new(RichText::new(text).size(FS_SMALL).color(color)).wrap());
+                if let Some(action) = needs_force {
+                    let label = match action {
+                        AdminAction::Update => "Update anyway",
+                        AdminAction::Restart => "Restart anyway",
+                    };
+                    ui.add_space(4.0);
+                    if ghost_button_widget(label, true)
+                        .ui(ui)
+                        .on_hover_text("Stops the chats running there")
+                        .clicked()
+                    {
+                        do_force = Some(action);
+                    }
+                }
+            }
+        });
+
+        if do_update {
+            self.remote_update_server(host, false);
+        }
+        if do_restart {
+            if supported && connected {
+                self.remote_restart_server(host, false);
+            } else {
+                self.remote_server_job(host, ServerJob::Restart);
+            }
+        }
+        if do_check {
+            if let Some(entry) = self.remote.admin.hosts.get_mut(host) {
+                entry.latest = None;
+            }
+            self.remote_admin_refresh(host, true);
+        }
+        match do_force {
+            Some(AdminAction::Update) => self.remote_update_server(host, true),
+            Some(AdminAction::Restart) => self.remote_restart_server(host, true),
+            None => {}
+        }
+        if let Some(job) = do_job {
+            self.remote_server_job(host, job);
         }
     }
 }

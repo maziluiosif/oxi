@@ -36,6 +36,7 @@ use crate::settings::{AppSettings, LlmProviderKind};
 mod daemon;
 pub mod phone;
 mod remote_app;
+mod server_admin;
 pub(crate) mod settings_api;
 pub use remote_app::HISTORY_MISMATCH;
 
@@ -86,6 +87,8 @@ enum Input {
         chat: String,
         options: Vec<AcpConfigOption>,
     },
+    /// Stop serving: a new build was installed and the server restarts into it.
+    Exit,
 }
 
 /// Who a reply goes to: the editor that asked, and its request id.
@@ -539,6 +542,7 @@ impl Server {
             Input::AgentOptions { chat, options } => {
                 self.notify("agent_options", json!({"chat": chat, "options": options}));
             }
+            Input::Exit => return false,
         }
         true
     }
@@ -628,6 +632,25 @@ impl Server {
             "settings.set_secret" => self.settings_set_secret(&params),
             "providers.cli_status" => match self.providers_cli_status(to) {
                 Ok(()) => return true,
+                Err(e) => Err(e),
+            },
+            "server.service_status" => Ok(self.server_service_status()),
+            "server.check_update" => match self.server_check_update(to) {
+                Ok(()) => return true,
+                Err(e) => Err(e),
+            },
+            "server.update" => match self.server_update(&params, to) {
+                // Answered from a worker once the new build is in place.
+                Ok(()) => return true,
+                Err(e) => Err(e),
+            },
+            "server.restart" => match self.server_restart(&params) {
+                // Exit once the answer is out: the login service, or the next connection,
+                // starts the server again from the binary now installed.
+                Ok(result) => {
+                    self.reply(to, Ok(result));
+                    return false;
+                }
                 Err(e) => Err(e),
             },
             "chat.save" => self.save_chat(&params),
