@@ -192,6 +192,20 @@ struct InstallForm {
     /// Nothing runs on this computer then: local runtimes are not checked and sign-ins are
     /// handed to the server instead of being saved here.
     remote: Option<String>,
+    /// Where a browser sign-in for this connector is kept.
+    target: SignInTarget,
+}
+
+/// Where a connector's browser sign-in ends up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SignInTarget {
+    /// Saved on this computer.
+    Here,
+    /// Handed to the remote server Settings shows.
+    Server,
+    /// The remote server is too old to keep it: refuse before the browser opens, instead of
+    /// signing in for nothing.
+    OutdatedServer,
 }
 
 /// Background work for one connector: checking a hosted server and signing in.
@@ -223,7 +237,13 @@ enum ModalMode {
 }
 
 impl InstallForm {
-    fn new(server: Server, taken: &[String], ctx: &egui::Context, remote: Option<String>) -> Self {
+    fn new(
+        server: Server,
+        taken: &[String],
+        ctx: &egui::Context,
+        remote: Option<String>,
+        target: SignInTarget,
+    ) -> Self {
         let options = server.install_options();
         let name = connectors::unique_name(&server.suggested_name(), taken);
         let gateway = connectors::gateway_for(&server.name).cloned();
@@ -245,6 +265,7 @@ impl InstallForm {
             use_self_hosted: false,
             bitwarden,
             remote,
+            target,
         };
         if form.quick_connect
             && let Some(source) = form.source()
@@ -285,12 +306,7 @@ impl InstallForm {
 
     fn start_connect(&mut self, ctx: &egui::Context, config: McpServerConfig) {
         self.error = None;
-        self.job = Some(Job::connect(
-            ctx,
-            "Connecting\u{2026}",
-            config,
-            self.remote.is_some(),
-        ));
+        self.job = Some(Job::connect(ctx, "Connecting\u{2026}", config, self.target));
     }
 
     fn build_gateway_config(&self, taken: &[String]) -> Result<McpServerConfig, String> {
@@ -331,12 +347,17 @@ impl InstallForm {
 
 impl Job {
     /// Start connecting `config` on a background thread; progress arrives through the returned job.
-    /// `remote`: keep the sign-in for a remote server instead of saving it on this computer.
-    fn connect(ctx: &egui::Context, stage: &str, config: McpServerConfig, remote: bool) -> Self {
+    /// `target`: where the sign-in is kept, if the server asks for one.
+    fn connect(
+        ctx: &egui::Context,
+        stage: &str,
+        config: McpServerConfig,
+        target: SignInTarget,
+    ) -> Self {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = connect(config, remote, &tx, &ctx);
+            let result = connect(config, target, &tx, &ctx);
             let _ = tx.send(JobEvent::Done(Box::new(result)));
             ctx.request_repaint();
         });
@@ -364,11 +385,11 @@ impl Job {
 /// token pass straight through. Local (stdio) servers are never started here, so a remote
 /// server's `npx`/`uvx` command does not run on this computer either.
 ///
-/// The browser sign-in always happens on this computer. With `remote` the token comes back in
+/// The browser sign-in always happens on this computer. For a server the token comes back in
 /// [`Connected::token`] for the server's keychain instead of being saved here.
 fn connect(
     mut config: McpServerConfig,
-    remote: bool,
+    target: SignInTarget,
     tx: &Sender<JobEvent>,
     ctx: &egui::Context,
 ) -> Result<Connected, String> {
@@ -389,6 +410,9 @@ fn connect(
                 config,
                 token: None,
             }),
+            Probe::NeedsAuth(_) if target == SignInTarget::OutdatedServer => {
+                Err(crate::remote::protocol::OAUTH_SECRETS_OUTDATED.to_string())
+            }
             Probe::NeedsAuth(challenge) => {
                 let _ = tx.send(JobEvent::Stage(
                     "Finish signing in in your browser\u{2026}".into(),
@@ -399,7 +423,7 @@ fn connect(
                     let _ = tx.send(JobEvent::Browser(url));
                     ctx.request_repaint();
                 };
-                let token = if remote {
+                let token = if target == SignInTarget::Server {
                     Some(mcp_oauth::sign_in_token(&config.url, &challenge, progress).await?)
                 } else {
                     mcp_oauth::sign_in(&config.name, &config.url, &challenge, progress).await?;
@@ -473,6 +497,15 @@ impl OxiApp {
     fn remote_connectors_host(&self) -> Option<(String, String)> {
         let host = self.remote_settings_host()?;
         Some((host.to_string(), self.conv.servers.display_name(host)))
+    }
+
+    /// Where a connector sign-in started now is kept.
+    fn connector_sign_in_target(&self) -> SignInTarget {
+        match self.remote_settings_host() {
+            None => SignInTarget::Here,
+            Some(host) if self.remote_takes_sign_ins(host) => SignInTarget::Server,
+            Some(_) => SignInTarget::OutdatedServer,
+        }
     }
 
     /// Whether `name` has a saved connector sign-in on the remote host Settings shows.
@@ -590,10 +623,15 @@ impl OxiApp {
                 server.oauth = true;
                 server.bearer_token.clear();
             }
-            let text = if oauth {
-                format!("Signed in to {name}.")
-            } else {
-                format!("{name} answers without a sign-in.")
+            let text = match (&remote, oauth) {
+                // The server answers the save later; until then the sign-in is only here.
+                (Some((_, server)), true) => {
+                    format!("Signed in to {name}. Saving it on {server}\u{2026}")
+                }
+                (None, true) => format!("Signed in to {name}."),
+                (_, false) => {
+                    format!("{name} answers without a sign-in.")
+                }
             };
             self.conv.settings_page.connectors.notice = Some((text, false));
             if let Some((host, _)) = &remote {
@@ -798,7 +836,8 @@ impl OxiApp {
             // A sign-in that was turned down or forgotten: start over.
             server.oauth = false;
             server.bearer_token.clear();
-            let job = Job::connect(&ctx, "Checking\u{2026}", server, remote.is_some());
+            let target = self.connector_sign_in_target();
+            let job = Job::connect(&ctx, "Checking\u{2026}", server, target);
             self.conv.settings_page.connectors.sign_in = Some((name, job));
             self.conv.settings_page.connectors.notice = None;
         }
@@ -967,8 +1006,9 @@ impl OxiApp {
         if let Some(server) = open {
             let taken = self.server_names();
             let remote = self.remote_connectors_host().map(|(_, name)| name);
+            let target = self.connector_sign_in_target();
             self.conv.settings_page.connectors.install =
-                Some(InstallForm::new(server, &taken, ui.ctx(), remote));
+                Some(InstallForm::new(server, &taken, ui.ctx(), remote, target));
         }
     }
 
@@ -1929,6 +1969,51 @@ mod tests {
         let forgotten = remote_sign_in_secret("notion", None);
         assert_eq!(forgotten["mcp_oauth"], "notion");
         assert!(forgotten["token"].is_null());
+    }
+
+    #[test]
+    fn outdated_servers_refuse_a_sign_in_before_the_browser_opens() {
+        let ctx = egui::Context::default();
+        let (tx, _rx) = channel();
+        let token_config = McpServerConfig {
+            name: "composio".into(),
+            transport: McpTransport::Http,
+            url: "http://127.0.0.1:9/mcp".into(),
+            bearer_token: "tok".into(),
+            ..Default::default()
+        };
+        // A connector with its own token needs no sign-in, so old servers still take it.
+        let done = connect(token_config, SignInTarget::OutdatedServer, &tx, &ctx).expect("token");
+        assert!(done.token.is_none());
+
+        // One that answers 401 wants a browser sign-in the old server would lose.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        let (tx, rx) = channel();
+        let oauth_config = McpServerConfig {
+            name: "composio".into(),
+            transport: McpTransport::Http,
+            url: format!("http://127.0.0.1:{port}/mcp"),
+            ..Default::default()
+        };
+        let refused = connect(oauth_config, SignInTarget::OutdatedServer, &tx, &ctx)
+            .err()
+            .expect("refused");
+        assert_eq!(refused, crate::remote::protocol::OAUTH_SECRETS_OUTDATED);
+        assert!(
+            rx.try_iter().all(|e| !matches!(e, JobEvent::Browser(_))),
+            "no browser for a sign-in the server would drop"
+        );
     }
 
     #[test]

@@ -192,7 +192,11 @@ pub(super) fn server_info() -> Value {
         "host": host_name(),
         "home": home,
         "general": crate::app_dirs::general_chats_dir().to_string_lossy(),
-        "features": [protocol::FEATURE, protocol::ADMIN_FEATURE],
+        "features": [
+            protocol::FEATURE,
+            protocol::ADMIN_FEATURE,
+            protocol::OAUTH_SECRETS_FEATURE
+        ],
         "service": super::server_admin::service_json(),
     })
 }
@@ -369,5 +373,27 @@ pub(super) fn fs_request(method: &str, params: &Value) -> Result<Value, String> 
             root_param(params).map(|root| crate::app::search_json(Path::new(&root), params))
         }
         other => Err(format!("unknown method: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_info_announces_what_this_build_answers() {
+        let features = server_info()["features"].clone();
+        for feature in [
+            protocol::FEATURE,
+            protocol::ADMIN_FEATURE,
+            protocol::OAUTH_SECRETS_FEATURE,
+        ] {
+            assert!(
+                features
+                    .as_array()
+                    .is_some_and(|f| f.iter().any(|x| x == feature)),
+                "{feature} missing from {features}"
+            );
+        }
     }
 }
