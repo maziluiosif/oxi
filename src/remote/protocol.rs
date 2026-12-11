@@ -15,6 +15,11 @@ pub const FEATURE: &str = "remote-app-1";
 /// Announced by servers that answer `server.update`, `server.restart` and
 /// `server.service_status`; older ones are updated over plain SSH (`crate::remote::admin`).
 pub const ADMIN_FEATURE: &str = "server-admin-1";
+/// Announced by servers whose `settings.set_secret` keeps sign-ins made in the app's browser
+/// (`codex_oauth`, `mcp_oauth`). Older ones answer those with "missing parameter: provider".
+pub const OAUTH_SECRETS_FEATURE: &str = "oauth-secrets-1";
+/// What to tell the user when the server is older than [`OAUTH_SECRETS_FEATURE`].
+pub const OAUTH_SECRETS_OUTDATED: &str = "The oxi on this server is too old to keep a sign-in made in this app. Update it with Update & restart in Settings → Server & phone, then sign in again.";
 
 /// An agent event as sent to the app. `None` for events that only make sense in the process
 /// running the agent (a command PTY).
