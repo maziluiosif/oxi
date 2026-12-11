@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.57.0] - 2026-12-11
+
+### Added
+- Keep remote chats alive across reconnects
+
+### Changed
+- Refuse prompt.send unless fully connected, and require an independent
+- Daemon over stdio fallback via daemon.hello
+- Restore approvals from resync snapshots and follow running chats found in
+- Chats.list after relaunch
+- Discard stale snapshot responses that would displace newer subscriptions
+- Move the connect dialog into src/app/remote/dialog.rs with per-dialog
+- Pending requests so late listings can't cross hosts
+- Align the active server scope whenever a workspace is selected
+- Server rail tiles get focus rings, widget info and status labels
+- Document closing the client and what the desktop app guarantees
+
+
 ## [1.56.1] - 2026-12-11
 
 ### Fixed
@@ -1883,7 +1901,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.56.1...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.57.0...HEAD
+[1.57.0]: https://github.com/maziluiosif/oxi/compare/v1.56.1...v1.57.0
 [1.56.1]: https://github.com/maziluiosif/oxi/compare/v1.56.0...v1.56.1
 [1.56.0]: https://github.com/maziluiosif/oxi/compare/v1.55.0...v1.56.0
 [1.55.0]: https://github.com/maziluiosif/oxi/compare/v1.54.0...v1.55.0
