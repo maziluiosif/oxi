@@ -154,6 +154,12 @@ impl OxiApp {
         if self.conv.settings_page.oauth_busy {
             return;
         }
+        // An older server would throw the sign-in away: say so before the browser opens.
+        if !self.remote_takes_sign_ins(host) {
+            self.conv.settings_page.oauth_last_message =
+                Some(crate::remote::protocol::OAUTH_SECRETS_OUTDATED.to_string());
+            return;
+        }
         self.conv.settings_page.oauth_busy = true;
         self.conv.settings_page.oauth_last_message = None;
         let (tx, rx) = std::sync::mpsc::channel();

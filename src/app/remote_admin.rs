@@ -134,9 +134,23 @@ impl RemoteAdminState {
 
 /// Whether the oxi behind `info` (`server.info`) updates and restarts over the connection.
 pub(crate) fn admin_supported(info: &Value) -> bool {
+    has_feature(info, protocol::ADMIN_FEATURE)
+}
+
+fn has_feature(info: &Value, feature: &str) -> bool {
     info["features"]
         .as_array()
-        .is_some_and(|list| list.iter().any(|f| f == protocol::ADMIN_FEATURE))
+        .is_some_and(|list| list.iter().any(|f| f == feature))
+}
+
+/// A `settings.set_secret` error in words the user can act on. A server older than
+/// [`protocol::OAUTH_SECRETS_FEATURE`] reads a sign-in as a provider key without a provider.
+pub(crate) fn secret_error_text(error: &str) -> String {
+    if error.contains("missing parameter: provider") {
+        protocol::OAUTH_SECRETS_OUTDATED.to_string()
+    } else {
+        error.to_string()
+    }
 }
 
 /// Whether a request failed because the server went away: what a restart looks like from here.
@@ -215,6 +229,13 @@ impl OxiApp {
                 .and_then(|i| i["os"].as_str())
                 .or(status_os.as_deref()),
         )
+    }
+
+    /// Whether `host` keeps sign-ins made in this app's browser (`settings.set_secret` with
+    /// `codex_oauth` / `mcp_oauth`). Unknown (not connected yet) counts as no.
+    pub(crate) fn remote_takes_sign_ins(&self, host: &str) -> bool {
+        self.remote_server_info(host)
+            .is_some_and(|info| has_feature(&info, protocol::OAUTH_SECRETS_FEATURE))
     }
 
     pub(crate) fn remote_admin_supported(&self, host: &str) -> bool {
@@ -777,6 +798,26 @@ mod tests {
         ));
         assert!(!admin_supported(&json!({"features": [protocol::FEATURE]})));
         assert!(!admin_supported(&Value::Null));
+    }
+
+    #[test]
+    fn old_servers_get_an_update_hint_for_sign_ins() {
+        assert!(has_feature(
+            &json!({"features": [protocol::FEATURE, protocol::OAUTH_SECRETS_FEATURE]}),
+            protocol::OAUTH_SECRETS_FEATURE
+        ));
+        assert!(!has_feature(
+            &json!({"features": [protocol::FEATURE]}),
+            protocol::OAUTH_SECRETS_FEATURE
+        ));
+        assert_eq!(
+            secret_error_text("missing parameter: provider"),
+            protocol::OAUTH_SECRETS_OUTDATED
+        );
+        assert_eq!(
+            secret_error_text("unknown MCP server: x"),
+            "unknown MCP server: x"
+        );
     }
 
     #[test]
