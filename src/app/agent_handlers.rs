@@ -181,6 +181,26 @@ impl OxiApp {
                             Err(e) => format!("Codex OAuth: {e}"),
                         });
                     }
+                    OAuthUiMsg::RemoteCodexSignIn { host, result } => {
+                        // The sign-in happened in this computer's browser; the tokens go
+                        // straight to the server's keychain and are not kept here.
+                        self.conv.settings_page.oauth_busy = false;
+                        let name = self.conv.servers.display_name(&host);
+                        self.conv.settings_page.oauth_last_message = Some(match result {
+                            Ok(record) => {
+                                if self.remote_set_secret(
+                                    &host,
+                                    serde_json::json!({ "codex_oauth": record }),
+                                    "ChatGPT sign-in",
+                                ) {
+                                    format!("ChatGPT (Codex): signing {name} in\u{2026}")
+                                } else {
+                                    format!("Codex OAuth: {name} is offline; try again.")
+                                }
+                            }
+                            Err(e) => format!("Codex OAuth: {e}"),
+                        });
+                    }
                 },
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     self.conn.oauth_rx = Some(rx);

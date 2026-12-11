@@ -432,6 +432,15 @@ impl OxiApp {
                     .get(&host)
                     .is_some_and(|c| c.cli_probing);
                 let mut trigger_refresh = false;
+                let mut trigger_sign_in = false;
+                let mut trigger_install = false;
+                let cli_message = self
+                    .remote
+                    .admin
+                    .hosts
+                    .get(&host)
+                    .and_then(|a| a.cli_message.clone());
+                let job_running = self.remote.admin.terminal_job.is_some();
                 crate::ui::chrome::settings_section(
                     ui,
                     "Agent CLI on server",
@@ -518,16 +527,84 @@ impl OxiApp {
                                 trigger_refresh = true;
                             }
                         });
+                        // Sign in or install right there, in a terminal on the server.
+                        let installed = probe.as_ref().is_none_or(|p| p.installed());
+                        let signed_out = matches!(
+                            probe.as_ref().map(|p| &p.auth),
+                            Some(CliAuthState::SignedOut)
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if installed {
+                                let label = if signed_out || probe.is_none() {
+                                    "Sign in\u{2026}"
+                                } else {
+                                    "Re-authenticate\u{2026}"
+                                };
+                                let button = if signed_out {
+                                    crate::ui::chrome::primary_button_widget(label)
+                                } else {
+                                    crate::ui::chrome::ghost_button_widget(label, false)
+                                };
+                                if ui
+                                    .add_enabled(!job_running, button)
+                                    .on_hover_text(format!(
+                                        "Runs the CLI's sign-in on {name} in a terminal here"
+                                    ))
+                                    .clicked()
+                                {
+                                    trigger_sign_in = true;
+                                }
+                            }
+                            if !installed || probe.is_none() {
+                                let button = if installed {
+                                    crate::ui::chrome::ghost_button_widget("Install\u{2026}", false)
+                                } else {
+                                    crate::ui::chrome::primary_button_widget("Install\u{2026}")
+                                };
+                                if ui
+                                    .add_enabled(!job_running, button)
+                                    .on_hover_text(format!(
+                                        "Installs the CLI on {name} in a terminal here"
+                                    ))
+                                    .clicked()
+                                {
+                                    trigger_install = true;
+                                }
+                            }
+                        });
+                        if let Some(message) = &cli_message {
+                            ui.add_space(4.0);
+                            let (text, color) = match message {
+                                Ok(t) => (t.as_str(), c_text_muted()),
+                                Err(e) => (e.as_str(), c_error_fg()),
+                            };
+                            ui.label(RichText::new(text).size(FS_TINY).color(color));
+                        }
                     },
                 );
                 if trigger_refresh {
                     self.remote_probe_cli_agents(&host);
                 }
+                if trigger_sign_in {
+                    self.ensure_remote_connected(&host);
+                    self.remote_cli_sign_in(ui.ctx(), &host, provider);
+                }
+                if trigger_install {
+                    self.remote_cli_install(ui.ctx(), &host, provider);
+                }
             } else {
                 self.render_cli_agent_section(ui, provider);
             }
         }
-        if self.is_remote_settings_scope() && provider == LlmProviderKind::LocalHf {
+        // The managed llama-server setup (downloads, runtime, SSH tunnel) runs on this
+        // computer, so a remote server's Hugging Face providers are set up on that server.
+        if self.is_remote_settings_scope()
+            && matches!(
+                provider,
+                LlmProviderKind::LocalHf | LlmProviderKind::RemoteHf
+            )
+        {
             let host = self
                 .remote_settings_host()
                 .map(|h| self.conv.servers.display_name(h))
@@ -544,8 +621,11 @@ impl OxiApp {
         }
         self.render_provider_config(ui, provider);
 
-        if provider == LlmProviderKind::GptCodex && !self.is_remote_settings_scope() {
-            self.render_codex_oauth_section(ui);
+        if provider == LlmProviderKind::GptCodex {
+            match self.remote_settings_host().map(str::to_string) {
+                Some(host) => self.render_remote_codex_oauth_section(ui, &host),
+                None => self.render_codex_oauth_section(ui),
+            }
         }
     }
 

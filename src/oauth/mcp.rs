@@ -86,37 +86,89 @@ impl Drop for TokenLock {
     }
 }
 
-async fn lock_tokens() -> Result<TokenLock, String> {
+/// One attempt at `mcp-tokens.lock`: `None` while another process holds it.
+fn try_lock_tokens(path: &std::path::Path) -> Result<Option<TokenLock>, String> {
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(_) => Ok(Some(TokenLock(path.to_path_buf()))),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let stale = std::fs::metadata(path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > STALE_LOCK);
+            if stale {
+                let _ = std::fs::remove_file(path);
+            }
+            Ok(None)
+        }
+        Err(e) => Err(format!("sign-in lock: {e}")),
+    }
+}
+
+fn lock_dir_ready() -> PathBuf {
     let path = lock_path();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
+    path
+}
+
+async fn lock_tokens() -> Result<TokenLock, String> {
+    let path = lock_dir_ready();
     let deadline = tokio::time::Instant::now() + LOCK_WAIT;
     loop {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(_) => return Ok(TokenLock(path)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = std::fs::metadata(&path)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.elapsed().ok())
-                    .is_some_and(|age| age > STALE_LOCK);
-                if stale {
-                    let _ = std::fs::remove_file(&path);
-                    continue;
-                }
-                if tokio::time::Instant::now() > deadline {
-                    return Err("another oxi process is holding the sign-in lock".into());
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            Err(e) => return Err(format!("sign-in lock: {e}")),
+        if let Some(lock) = try_lock_tokens(&path)? {
+            return Ok(lock);
         }
+        if tokio::time::Instant::now() > deadline {
+            return Err("another oxi process is holding the sign-in lock".into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// [`lock_tokens`] for callers outside an async runtime (the headless server's main thread).
+fn lock_tokens_blocking() -> Result<TokenLock, String> {
+    let path = lock_dir_ready();
+    let deadline = std::time::Instant::now() + LOCK_WAIT;
+    loop {
+        if let Some(lock) = try_lock_tokens(&path)? {
+            return Ok(lock);
+        }
+        if std::time::Instant::now() > deadline {
+            return Err("another oxi process is holding the sign-in lock".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Save a sign-in made elsewhere: the desktop app signs in to a remote server's connector in
+/// its own browser and hands the token to that server (`settings.set_secret`).
+pub fn store_token(name: &str, token: McpToken) -> Result<(), String> {
+    if name.trim().is_empty() {
+        return Err("missing connector name".into());
+    }
+    if token.url.trim().is_empty() || token.access_token.trim().is_empty() {
+        return Err("the sign-in is missing its URL or access token".into());
+    }
+    let _lock = lock_tokens_blocking()?;
+    let mut all = load_all();
+    all.insert(name.trim().to_string(), token);
+    save_all(&all)
+}
+
+/// [`sign_out`] outside an async runtime.
+pub fn forget_token(name: &str) -> Result<(), String> {
+    let _lock = lock_tokens_blocking()?;
+    let mut all = load_all();
+    if all.remove(name.trim()).is_some() {
+        save_all(&all)?;
+    }
+    Ok(())
 }
 
 /// Whether `name` has a sign-in for `url`.
@@ -582,6 +634,20 @@ pub async fn sign_in(
     challenge: &str,
     progress: impl Fn(SignInStep),
 ) -> Result<(), String> {
+    let token = sign_in_token(url, challenge, progress).await?;
+    let _lock = lock_tokens().await?;
+    let mut all = load_all();
+    all.insert(name.to_string(), token);
+    save_all(&all)
+}
+
+/// The browser sign-in of [`sign_in`] without saving the token here: for a connector of a
+/// remote oxi server, whose token belongs on that server (see [`store_token`]).
+pub async fn sign_in_token(
+    url: &str,
+    challenge: &str,
+    progress: impl Fn(SignInStep),
+) -> Result<McpToken, String> {
     let client = http_client()?;
     let found = discover(&client, url, challenge).await?;
     if found.server.registration_endpoint.is_empty() {
@@ -648,10 +714,7 @@ pub async fn sign_in(
         .await
         .map_err(|e| e.message)?;
     apply_token_response(&mut token, response);
-    let _lock = lock_tokens().await?;
-    let mut all = load_all();
-    all.insert(name.to_string(), token);
-    save_all(&all)
+    Ok(token)
 }
 
 #[cfg(test)]

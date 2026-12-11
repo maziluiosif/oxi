@@ -223,6 +223,7 @@ impl eframe::App for OxiApp {
         self.render_comment_draft(ui.ctx());
         self.render_pr_dialog(ui.ctx());
         self.render_remote_dialog(ui.ctx());
+        self.render_remote_terminal_job(ui.ctx());
         self.render_server_rename_dialog(ui.ctx());
         self.render_editor_prompt(ui.ctx());
         self.render_shortcuts_sheet(ui.ctx());

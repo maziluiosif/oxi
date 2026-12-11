@@ -282,6 +282,28 @@ impl TerminalSession {
         Ok((terminal, process))
     }
 
+    /// `ssh <args>` in a terminal, for an interactive job on a remote server (a coding agent's
+    /// sign-in): with the user's `PATH` and ssh-agent, from the home folder.
+    pub(crate) fn spawn_ssh(
+        ctx: &egui::Context,
+        args: &[String],
+    ) -> Result<(Self, TerminalProcess), String> {
+        let mut cmd = CommandBuilder::new("ssh");
+        for arg in args {
+            cmd.arg(arg);
+        }
+        if let Some(home) = crate::app_dirs::home_dir() {
+            cmd.cwd(home);
+        }
+        for (key, value) in crate::shell_env::vars() {
+            if key == "PATH" || key == "SSH_AUTH_SOCK" {
+                cmd.env(key, value);
+            }
+        }
+        cmd.env("TERM", "xterm-256color");
+        Self::spawn_command(ctx, cmd, 256 * 1024)
+    }
+
     fn spawn_builder(
         ctx: &egui::Context,
         cmd: CommandBuilder,

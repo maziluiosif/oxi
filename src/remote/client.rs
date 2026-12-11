@@ -162,14 +162,7 @@ impl Drop for Client {
 
 /// What runs on the host: `oxi-server` (see [`super::service`]) or else an installed oxi.
 pub fn default_remote_command() -> String {
-    let candidates = [
-        "$HOME/.local/bin/oxi-server",
-        "$HOME/.local/bin/oxi",
-        "/Applications/oxi.app/Contents/MacOS/oxi",
-        "/opt/homebrew/bin/oxi",
-        "/usr/local/bin/oxi",
-        "/usr/bin/oxi",
-    ];
+    let candidates = super::admin::REMOTE_OXI_CANDIDATES;
     format!(
         "sh -c 'for o in {}; do [ -x \"$o\" ] && exec \"$o\" headless; done; \
          command -v oxi >/dev/null && exec oxi headless; \

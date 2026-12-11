@@ -72,8 +72,20 @@ impl Server {
     /// - `{"provider": slug, "key": "..."}`
     /// - `{"mcp_server": name, "bearer_token"?: "...", "env"?: {...}, "headers"?: {...}}`
     ///
+    /// - `{"codex_oauth": {refresh_token, access_token, expires_ms, account_id}}`: a ChatGPT
+    ///   sign-in the desktop app made in its browser for this server (`null` signs out)
+    /// - `{"mcp_oauth": name, "token": {...}}`: a connector sign-in made the same way
+    ///   (`"token": null` signs the connector out)
+    ///
     /// An empty value clears the target secret.
     pub(super) fn settings_set_secret(&mut self, params: &Value) -> Result<Value, String> {
+        if let Some(update) = parse_oauth_secret(params)? {
+            apply_oauth_secret(update)?;
+            self.refresh_settings();
+            self.secrets_mtime = super::secrets_mtime();
+            self.notify("settings_changed", Value::Null);
+            return settings_json(&self.settings);
+        }
         let mut settings = AppSettings::load();
         apply_secret_update(&mut settings, params)?;
         settings.save()?;
@@ -171,6 +183,69 @@ pub(crate) fn cli_probe_from_json(
     })
 }
 
+/// A sign-in token for this server, which lives outside `settings.json`.
+#[derive(Debug, PartialEq)]
+enum OAuthSecret {
+    Codex(Option<crate::oauth::CodexOAuthRecord>),
+    Mcp {
+        name: String,
+        token: Option<crate::oauth::mcp::McpToken>,
+    },
+}
+
+fn parse_oauth_secret(params: &Value) -> Result<Option<OAuthSecret>, String> {
+    if let Some(record) = params.get("codex_oauth") {
+        if record.is_null() || record.as_str() == Some("") {
+            return Ok(Some(OAuthSecret::Codex(None)));
+        }
+        let record: crate::oauth::CodexOAuthRecord = serde_json::from_value(record.clone())
+            .map_err(|e| format!("invalid ChatGPT sign-in: {e}"))?;
+        if record.refresh_token.trim().is_empty() || record.access_token.trim().is_empty() {
+            return Err("the ChatGPT sign-in is missing its tokens".into());
+        }
+        return Ok(Some(OAuthSecret::Codex(Some(record))));
+    }
+    if let Some(name) = params.get("mcp_oauth") {
+        let name = name
+            .as_str()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .ok_or("mcp_oauth must name a connector")?
+            .to_string();
+        let token = match params.get("token") {
+            None | Some(Value::Null) => None,
+            Some(token) => {
+                let token: crate::oauth::mcp::McpToken = serde_json::from_value(token.clone())
+                    .map_err(|e| format!("invalid connector sign-in: {e}"))?;
+                if token.url.trim().is_empty() || token.access_token.trim().is_empty() {
+                    return Err("the connector sign-in is missing its URL or token".into());
+                }
+                Some(token)
+            }
+        };
+        return Ok(Some(OAuthSecret::Mcp { name, token }));
+    }
+    Ok(None)
+}
+
+fn apply_oauth_secret(update: OAuthSecret) -> Result<(), String> {
+    match update {
+        OAuthSecret::Codex(record) => {
+            let mut store = crate::oauth::load_oauth_store();
+            match record {
+                Some(record) => crate::oauth::merge_codex(&mut store, record),
+                None => crate::oauth::clear_codex(&mut store),
+            }
+            crate::oauth::save_oauth_store(&store)
+        }
+        OAuthSecret::Mcp {
+            name,
+            token: Some(token),
+        } => crate::oauth::mcp::store_token(&name, token),
+        OAuthSecret::Mcp { name, token: None } => crate::oauth::mcp::forget_token(&name),
+    }
+}
+
 fn apply_secret_update(settings: &mut AppSettings, params: &Value) -> Result<(), String> {
     if let Some(token) = params["github_token"].as_str() {
         settings.github_token = token.trim().to_string();
@@ -231,6 +306,8 @@ fn settings_json(settings: &AppSettings) -> Result<Value, String> {
                 "has_bearer": !server.bearer_token.trim().is_empty(),
                 "has_env": !server.env.trim().is_empty(),
                 "has_headers": !server.headers.trim().is_empty(),
+                "oauth_signed_in": !server.url.trim().is_empty()
+                    && crate::oauth::mcp::signed_in(&server.name, &server.url),
             }),
         );
     }
@@ -351,6 +428,68 @@ mod tests {
         assert_eq!(val["mcp_secrets"]["docs"]["has_bearer"], json!(true));
         assert_eq!(val["mcp_secrets"]["docs"]["has_env"], json!(true));
         assert!(val["codex_oauth_signed_in"].is_boolean());
+    }
+
+    #[test]
+    fn oauth_secrets_parse_sign_ins_and_sign_outs() {
+        assert_eq!(
+            parse_oauth_secret(&json!({"github_token": "x"})).unwrap(),
+            None
+        );
+        let record = json!({
+            "refresh_token": "r1",
+            "access_token": "a1",
+            "expires_ms": 42,
+            "account_id": "acct"
+        });
+        match parse_oauth_secret(&json!({"codex_oauth": record})).unwrap() {
+            Some(OAuthSecret::Codex(Some(rec))) => {
+                assert_eq!(rec.refresh_token, "r1");
+                assert_eq!(rec.account_id, "acct");
+                assert_eq!(rec.expires_ms, 42);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(
+            parse_oauth_secret(&json!({"codex_oauth": null})).unwrap(),
+            Some(OAuthSecret::Codex(None))
+        );
+        assert!(
+            parse_oauth_secret(&json!({"codex_oauth": {"refresh_token": "", "access_token": "a", "expires_ms": 0, "account_id": ""}}))
+                .is_err()
+        );
+
+        let token = json!({
+            "url": "https://mcp.example.com/mcp",
+            "token_endpoint": "https://auth.example.com/token",
+            "client_id": "cid",
+            "access_token": "at",
+            "refresh_token": "rt",
+            "expires_ms": 1
+        });
+        match parse_oauth_secret(&json!({"mcp_oauth": " linear ", "token": token})).unwrap() {
+            Some(OAuthSecret::Mcp {
+                name,
+                token: Some(token),
+            }) => {
+                assert_eq!(name, "linear");
+                assert_eq!(token.url, "https://mcp.example.com/mcp");
+                assert_eq!(token.refresh_token, "rt");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(
+            parse_oauth_secret(&json!({"mcp_oauth": "linear", "token": null})).unwrap(),
+            Some(OAuthSecret::Mcp {
+                name: "linear".into(),
+                token: None
+            })
+        );
+        assert!(parse_oauth_secret(&json!({"mcp_oauth": ""})).is_err());
+        assert!(
+            parse_oauth_secret(&json!({"mcp_oauth": "x", "token": {"url": "", "token_endpoint": "", "client_id": "", "access_token": "a"}}))
+                .is_err()
+        );
     }
 
     #[test]

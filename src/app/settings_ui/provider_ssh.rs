@@ -239,6 +239,19 @@ impl OxiApp {
 
     /// SSH password, "Test connection" and host-key status for `kind` (no card around it).
     pub(super) fn render_ssh_credentials_body(&mut self, ui: &mut Ui, kind: LlmProviderKind) {
+        // The password lives in this computer's keychain and the test opens a tunnel from
+        // here, so neither says anything about a remote server's tunnel.
+        if let Some(host) = self.remote_settings_host() {
+            let name = self.conv.servers.display_name(host);
+            ui.label(
+                RichText::new(format!(
+                    "{name} opens this tunnel with its own SSH keys. Set up key access from {name} to the host there; passwords are not sent from this computer."
+                ))
+                .size(FS_TINY)
+                .color(c_text_muted()),
+            );
+            return;
+        }
         // Lazily load the saved password (if any) into the in-memory draft on first touch.
         self.conv
             .settings_page

@@ -165,6 +165,8 @@ pub(crate) struct RemoteState {
     /// Remote workspace roots the user explicitly removed this session, so a background
     /// `settings.get` sync does not immediately re-add them.
     pub(crate) dismissed_roots: HashSet<String>,
+    /// Updating, restarting and signing in on each server (`super::remote_admin`).
+    pub(crate) admin: super::remote_admin::RemoteAdminState,
 }
 
 /// [`RemoteState::computer_use`] key of the machine running the app.
@@ -196,6 +198,7 @@ impl Default for RemoteState {
             computer_use: Arc::default(),
             settings: HashMap::new(),
             dismissed_roots: HashSet::new(),
+            admin: Default::default(),
         }
     }
 }
@@ -231,7 +234,7 @@ impl RemoteState {
         &self.clients[host]
     }
 
-    fn connected(&self, host: &str) -> Option<&Client> {
+    pub(super) fn connected(&self, host: &str) -> Option<&Client> {
         self.clients
             .get(host)
             .filter(|c| c.state() == ConnState::Connected)
@@ -624,6 +627,7 @@ impl OxiApp {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             }
         }
+        self.drain_remote_admin(ctx);
     }
 
     fn on_remote_state(&mut self, host: &str, state: ConnState) {
@@ -647,6 +651,7 @@ impl OxiApp {
                 ConnState::Connecting => {}
             }
         }
+        self.on_remote_admin_state(host, &state);
         // When a remote server finishes connecting, always load its settings so both
         // Server Settings and remote chat/workspace views mirror the server's local oxi config.
         match &state {
@@ -1065,6 +1070,7 @@ impl OxiApp {
         {
             in_use.insert(host);
         }
+        in_use.extend(self.remote.admin.hosts_in_use());
         for (asked, _) in &self.remote.asked {
             match asked {
                 Asked::SettingsGet { host }
