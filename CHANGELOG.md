@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.55.0] - 2026-12-11
+
+### Added
+- Add OpenBot-style server rail and App vs Server Settings (#420)
+
+### Changed
+- Fetch remote settings.get automatically on SSH connect and server switch (not only when Settings opens)
+- Import workspaces, pinned/archived chats, and pinned projects saved in the server's local settings.json
+- Fix AppSettings::normalize dropping ssh:// workspaces on restart and add normalize_remote() so remote paths aren't checked against the local filesystem
+- Use the active remote server's settings and provider metadata in the composer, model picker, favorite models, new-chat defaults, and active_provider_ready checks
+- Add providers.cli_status RPC and codex_oauth_signed_in metadata so Coding Agents and provider detail cards show the remote server's real installed CLIs and auth state
+- Watch server-secrets.json mtime in the headless daemon, broadcast settings_changed on local disk updates, and share server-secrets.json over SSH when present on Linux/Windows
+- Desktop-owned server registry persisted atomically in servers.json, automatically seeded from existing ssh:// workspaces
+- Leftmost Server Rail (This computer + saved SSH servers with monograms, live connection status dots, waiting-chat badges, context menu, + Add button) and sidebar active-server header with quick Server Settings gear
+- Server-scoped project filtering in the sidebar, cross-server Inbox switching, scoped Add Folder and empty/reconnecting states, and ⌃⌘1..9 / Ctrl+Shift+1..9 shortcuts
+- Dual Settings scope (App settings vs Server settings per host) using scoped swap with local-save guard, RFC 7396 JSON merge-patch diffs, live settings_changed reload/stale detection, and loading/offline views
+- Remote-safe panel adaptations for Providers, GitHub, Image Generation, Tools & MCP (per-host Computer Use), Connectors, and Remote Server overview
+- Headless settings_api fixes: preserve image_gen.api_key and unreadable fields across patches, extend settings.set_secret for image_gen_api_key and MCP secrets, and expose secret presence metadata without leaking values
+
+### Fixed
+- Load and mirror the server's local oxi settings, workspaces, and CLI state (#421)
+
+
 ## [1.54.0] - 2026-12-11
 
 ### Added
@@ -1824,7 +1847,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.54.0...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.55.0...HEAD
+[1.55.0]: https://github.com/maziluiosif/oxi/compare/v1.54.0...v1.55.0
 [1.54.0]: https://github.com/maziluiosif/oxi/compare/v1.53.2...v1.54.0
 [1.53.2]: https://github.com/maziluiosif/oxi/compare/v1.53.1...v1.53.2
 [1.53.1]: https://github.com/maziluiosif/oxi/compare/v1.53.0...v1.53.1

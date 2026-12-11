@@ -4207,7 +4207,7 @@ dependencies = [
 
 [[package]]
 name = "oxi"
-version = "1.54.0"
+version = "1.55.0"
 dependencies = [
  "apple-native-keyring-store",
  "arboard",
