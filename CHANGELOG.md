@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.56.0] - 2026-12-11
+
+### Added
+- Administer oxi servers, agent sign-ins and connectors remotely
+
+### Changed
+- Self-update and restart: new headless RPCs server.service_status,
+- Server.check_update, server.update {restart, force} and server.restart
+- {force} (feature "server-admin-1"). Server → "oxi on this server" compares
+- Versions, updates and restarts, reconnects and reloads settings.get and
+- The CLI probe. Older servers, and service install/remove, go over plain
+- Ssh (oxi update / install.sh / install.ps1, oxi server restart|install|
+- Uninstall). Restarts wait for running chats unless forced
+- Coding-agent sign-in: Sign in / Re-authenticate / Install for Claude Code,
+- Codex, Copilot, OpenCode, Antigravity, Cursor and MuseCode run in an
+- Interactive ssh -t terminal with clickable sign-in links and a paste-code
+- Field; the CLI status is probed again when it ends. ChatGPT (Codex OAuth)
+- Signs in in this computer's browser and is saved on the server through
+- Settings.set_secret {"codex_oauth"}
+- The full Browse / Your connectors store works for a remote
+- Server. Browser OAuth runs here; settings go through settings.set and
+- Tokens/bearer/env/headers through settings.set_secret ({"mcp_server"},
+- {"mcp_oauth", "token"}). Local runtimes (npx/uvx/bw) are explained for
+- The server instead of being checked or run here
+- Audit of the other Server Settings tabs: Tools & MCP edits remote MCP
+- Secrets write-only and no longer tests remote servers locally; model
+- Lists, test launches, SSH tunnel passwords/tests and the managed HF setup
+- No longer run on (or write to) this computer in remote scope
+
+
 ## [1.55.0] - 2026-12-11
 
 ### Added
@@ -1847,7 +1877,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.55.0...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.56.0...HEAD
+[1.56.0]: https://github.com/maziluiosif/oxi/compare/v1.55.0...v1.56.0
 [1.55.0]: https://github.com/maziluiosif/oxi/compare/v1.54.0...v1.55.0
 [1.54.0]: https://github.com/maziluiosif/oxi/compare/v1.53.2...v1.54.0
 [1.53.2]: https://github.com/maziluiosif/oxi/compare/v1.53.1...v1.53.2
