@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.57.1] - 2026-12-11
+
+### Changed
+- ``` feat: switch servers from a status bar picker
+- Replace the leftmost server rail with a compact popup picker in the
+- Status bar, showing monogram avatars, connection dots and waiting
+- Counts, plus reconnect, open folder, rename and remove actions
+- Drop the rail's toggle command and the `show_rail` preference, and
+- Remove the sidebar's server header in favour of the picker
+- Turn the connection dot in chat and chat list titles into a
+- Server switch button, keep drafts on switch, and offer retry when the
+- Connection failed
+- Server digit shortcuts now follow picker order rather than rail order
+- Fold remote badge into the progress row
+- Render_remote_notice returns the connected server name instead of drawing
+- Its own row; failures and interrupted runs still get their own notice
+- Task panel now renders a single progress row with server badge, task
+- Count, Stop, and a Hide action for the current turn only
+- Progress starts folded and shows the in-progress step inline when width
+- Allows; badge label truncates on narrow layouts
+- SessionRunState gains progress_hidden, reset on each new turn
+
+
 ## [1.57.0] - 2026-12-11
 
 ### Added
@@ -1901,7 +1924,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.57.0...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.57.1...HEAD
+[1.57.1]: https://github.com/maziluiosif/oxi/compare/v1.57.0...v1.57.1
 [1.57.0]: https://github.com/maziluiosif/oxi/compare/v1.56.1...v1.57.0
 [1.56.1]: https://github.com/maziluiosif/oxi/compare/v1.56.0...v1.56.1
 [1.56.0]: https://github.com/maziluiosif/oxi/compare/v1.55.0...v1.56.0
