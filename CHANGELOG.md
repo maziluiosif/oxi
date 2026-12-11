@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.56.1] - 2026-12-11
+
+### Fixed
+- Refuse browser sign-ins an older server cannot keep
+
+
 ## [1.56.0] - 2026-12-11
 
 ### Added
@@ -1877,7 +1883,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.56.0...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.56.1...HEAD
+[1.56.1]: https://github.com/maziluiosif/oxi/compare/v1.56.0...v1.56.1
 [1.56.0]: https://github.com/maziluiosif/oxi/compare/v1.55.0...v1.56.0
 [1.55.0]: https://github.com/maziluiosif/oxi/compare/v1.54.0...v1.55.0
 [1.54.0]: https://github.com/maziluiosif/oxi/compare/v1.53.2...v1.54.0
