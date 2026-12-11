@@ -352,3 +352,61 @@ fn unknown_provider_slug_is_an_error() {
     );
     assert!(provider_from_slug("nope").is_err());
 }
+
+#[test]
+fn last_client_leaving_keeps_the_turn_and_its_saved_answer() {
+    let (tx, rx) = mpsc::channel();
+    let (mut server, root) = fake_agent_server(tx, "headless-detached");
+    server.daemon = true;
+    let (writer, reader) = mpsc::channel();
+    server.handle(Input::Connected { client: 1, writer });
+    server.client_features(1, &json!({"events": true}));
+    let sent = server
+        .send_prompt(&json!({"root": root, "text": "hello", "requestId": "detached"}))
+        .unwrap();
+    let chat = sent["chat"].as_str().unwrap();
+    drop(reader);
+    server.handle(Input::Disconnected { client: 1 });
+    assert!(server.clients.is_empty() && server.event_clients.is_empty());
+    assert!(server.busy());
+    let params = json!({"root": root, "chat": chat});
+    // A fresh desktop client discovers even background turns through chats.list.
+    let listed = server.list_chats(&params).unwrap();
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == chat && entry["running"] == true)
+    );
+    while server.busy() {
+        assert!(!server.should_exit());
+        assert!(server.idle_since.is_none());
+        assert!(
+            !server.chats[chat]
+                .run
+                .as_ref()
+                .unwrap()
+                .cancel
+                .load(Ordering::SeqCst)
+        );
+        let input = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("agent hung");
+        assert!(server.handle(input));
+    }
+    let (writer, _reader) = mpsc::channel();
+    server.handle(Input::Connected { client: 2, writer });
+    let snapshot = server.get_chat(&params).unwrap();
+    assert_eq!(snapshot["running"], false);
+    assert_eq!(snapshot["count"], 2);
+    let saved = session_store::load_session(chat).unwrap();
+    assert_eq!(
+        crate::model::last_answer(&saved.messages).unwrap().trim(),
+        "mode=default"
+    );
+    assert_eq!(
+        snapshot["hash"],
+        crate::remote::protocol::messages_hash(&saved.messages)
+    );
+}

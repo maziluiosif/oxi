@@ -34,6 +34,11 @@ impl OxiApp {
         if self.guard_keys_in_composer() {
             return;
         }
+        if self.remote_offline(self.active_session_key()) {
+            self.conv.composer.alternate_send = false;
+            self.notify_composer("Message not sent. Reconnect to the server and try again.");
+            return;
+        }
         // Diff comments go out with the next message the user sends.
         self.attach_review_comments();
         if self.conv.composer.editing_last_prompt.is_some() {

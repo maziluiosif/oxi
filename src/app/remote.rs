@@ -44,7 +44,6 @@ enum Asked {
         file: String,
         from: usize,
     },
-    Browse,
     /// What the server reports about computer use on its machine.
     ComputerUse {
         host: String,
@@ -203,21 +202,8 @@ impl Default for RemoteState {
     }
 }
 
-/// The "Connect to host" dialog: pick a host, then a folder on it.
-#[derive(Default)]
-pub(crate) struct ConnectDialog {
-    pub host: String,
-    /// Hosts from `~/.ssh/config`.
-    pub suggestions: Vec<String>,
-    /// The host the folder browser is on, once connecting started.
-    pub connected_host: Option<String>,
-    pub path: String,
-    pub parent: Option<String>,
-    pub entries: Vec<(String, bool)>,
-    pub error: Option<String>,
-    pub browsing: bool,
-    pub focus_host: bool,
-}
+mod dialog;
+pub(crate) use dialog::ConnectDialog;
 
 impl RemoteState {
     fn client(&mut self, host: &str) -> &Client {
@@ -247,6 +233,31 @@ impl RemoteState {
 
 fn str_of(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().to_string()
+}
+
+fn snapshot_approval(snapshot: &Value) -> Option<PendingApproval> {
+    snapshot["approval"].as_object().map(|a| {
+        if let Some(params) = a.get("elicitation").filter(|p| !p.is_null()) {
+            return PendingApproval::for_elicitation(params);
+        }
+        PendingApproval {
+            name: a
+                .get("tool")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            summary: a
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            allow_prefix: a
+                .get("allow_prefix")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            elicitation: None,
+        }
+    })
 }
 
 fn modified_from(v: &Value) -> SystemTime {
@@ -284,6 +295,11 @@ impl OxiApp {
             }
             _ => std::path::PathBuf::from(repo),
         }
+    }
+
+    pub(super) fn remote_offline(&self, key: SessionKey) -> bool {
+        crate::remote::host_of(&self.conv.workspaces[key.workspace_idx].root_path)
+            .is_some_and(|host| self.remote.connected(host).is_none())
     }
 
     pub(crate) fn is_remote_key(&self, key: SessionKey) -> bool {
@@ -609,6 +625,12 @@ impl OxiApp {
                     let file = crate::remote::location(&host, &chat);
                     if let Some(key) = self.key_for_file(&file) {
                         self.apply_remote_snapshot(key, &result);
+                        // An approval may have arrived or been resolved from another
+                        // client while this one was offline.
+                        let run = self.run_state_mut(key);
+                        run.pending_approval = snapshot_approval(&result);
+                        run.last_event_at = Some(std::time::Instant::now());
+                        run.stream_retrying = None;
                     }
                 }
             }
@@ -636,19 +658,15 @@ impl OxiApp {
         {
             match &state {
                 ConnState::Connected => {
-                    if dialog.entries.is_empty() && !dialog.browsing {
-                        let start = if dialog.path.is_empty() {
-                            "~".to_string()
-                        } else {
-                            dialog.path.clone()
-                        };
-                        self.remote_browse(&start);
+                    if dialog.pending.is_none() {
+                        let path = dialog.current_path();
+                        self.remote_browse(&path);
                     }
                 }
-                ConnState::Failed(e) => {
-                    dialog.error = Some(e.clone());
+                ConnState::Failed(_) | ConnState::Connecting => {
+                    dialog.pending = None;
+                    dialog.error = None;
                 }
-                ConnState::Connecting => {}
             }
         }
         self.on_remote_admin_state(host, &state);
@@ -1014,29 +1032,6 @@ impl OxiApp {
                     self.remote_load_session(key);
                 }
             }
-            Asked::Browse => {
-                let Some(dialog) = self.remote.dialog.as_mut() else {
-                    return;
-                };
-                dialog.browsing = false;
-                match result {
-                    Ok(listing) => {
-                        dialog.error = None;
-                        dialog.path = str_of(&listing, "path");
-                        dialog.parent = listing["parent"].as_str().map(str::to_string);
-                        dialog.entries = listing["entries"]
-                            .as_array()
-                            .map(|entries| {
-                                entries
-                                    .iter()
-                                    .map(|e| (str_of(e, "name"), e["dir"].as_bool() == Some(true)))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                    }
-                    Err(e) => dialog.error = Some(e),
-                }
-            }
             Asked::Action(what) => {
                 if let Err(e) = result {
                     self.conv.sidebar.notice = Some(format!("{what}: {e}"));
@@ -1190,6 +1185,7 @@ impl OxiApp {
                 self.ensure_active_session_loaded();
                 self.restore_active_session_config();
             }
+            self.follow_listed_turns(&listed);
             return;
         }
 
@@ -1239,6 +1235,20 @@ impl OxiApp {
                     session.title = str_of(chat, "title");
                 }
                 session.modified = modified_from(chat);
+            }
+        }
+        self.follow_listed_turns(&listed);
+    }
+
+    // After relaunch the selected chat may be idle while another needs approval.
+    // Attach only to running chats, keeping the rest lazy.
+    fn follow_listed_turns(&mut self, listed: &[(String, Value)]) {
+        for (file, chat) in listed {
+            if chat["running"] == true
+                && let Some(key) = self.key_for_file(file)
+                && !self.chat_is_busy(key)
+            {
+                self.remote_load_session(key);
             }
         }
     }
@@ -1322,35 +1332,13 @@ impl OxiApp {
 
     /// Show a turn the server runs for `key` (started elsewhere) as if it ran here.
     fn follow_remote_turn(&mut self, key: SessionKey, snapshot: &Value, rx: Receiver<AgentEvent>) {
-        let approval = snapshot["approval"].as_object().map(|a| {
-            if let Some(params) = a.get("elicitation").filter(|p| !p.is_null()) {
-                return PendingApproval::for_elicitation(params);
-            }
-            PendingApproval {
-                name: a
-                    .get("tool")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                summary: a
-                    .get("summary")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                allow_prefix: a
-                    .get("allow_prefix")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                elicitation: None,
-            }
-        });
         let run = self.run_state_mut(key);
         run.begin_waiting_response();
         run.stream_error = None;
         run.agent_rx = Some(rx);
         run.approval_tx = None;
         run.cancel_agent = Some(Arc::new(AtomicBool::new(false)));
-        run.pending_approval = approval;
+        run.pending_approval = snapshot_approval(snapshot);
         run.plan_mode = snapshot["plan"].as_bool().unwrap_or(run.plan_mode);
         run.evidence_mode
             .set(snapshot["evidence"].as_bool().unwrap_or(false));
@@ -1578,9 +1566,9 @@ impl OxiApp {
         &mut self,
         key: SessionKey,
         decision: &crate::agent::ApprovalDecision,
-    ) {
+    ) -> bool {
         let Some((host, chat, _)) = self.remote_chat(key) else {
-            return;
+            return false;
         };
         if let Some(client) = self.remote.connected(&host) {
             let mut params = protocol::decision_to_json(decision);
@@ -1589,6 +1577,13 @@ impl OxiApp {
             self.remote
                 .asked
                 .push((Asked::Action("Could not answer the approval"), pending));
+            true
+        } else {
+            self.retry_remote_host(&host);
+            self.notify_composer(
+                "Reconnecting. Answer the approval once the server is back online.",
+            );
+            false
         }
     }
 
@@ -1721,332 +1716,49 @@ impl OxiApp {
             self.remote.client(&host).retry_now();
         }
     }
-
-    // ---- connect dialog ----------------------------------------------------------------
-
-    pub(crate) fn open_remote_dialog(&mut self) {
-        let suggestions = crate::remote::ssh_config_hosts();
-        let host = self
-            .conv
-            .servers
-            .active
-            .host()
-            .map(str::to_string)
-            .or_else(|| {
-                self.conv
-                    .workspaces
-                    .iter()
-                    .find_map(|w| crate::remote::host_of(&w.root_path).map(str::to_string))
-            })
-            .or_else(|| suggestions.first().cloned())
-            .unwrap_or_default();
-        self.remote.dialog = Some(ConnectDialog {
-            host,
-            suggestions,
-            focus_host: true,
-            ..Default::default()
-        });
-    }
-
-    /// Open the remote folder browser directly for an already-chosen `host`, skipping the host
-    /// selection step.
-    pub(crate) fn open_remote_dialog_for(&mut self, host: &str) {
-        let suggestions = crate::remote::ssh_config_hosts();
-        self.remote.dialog = Some(ConnectDialog {
-            host: host.to_string(),
-            suggestions,
-            focus_host: false,
-            ..Default::default()
-        });
-        self.remote_dialog_connect();
-    }
-
-    fn remote_dialog_connect(&mut self) {
-        let Some(dialog) = self.remote.dialog.as_mut() else {
-            return;
-        };
-        let host = dialog.host.trim().to_string();
-        if host.is_empty() {
-            return;
-        }
-        dialog.connected_host = Some(host.clone());
-        dialog.entries.clear();
-        dialog.error = None;
-        dialog.path.clear();
-        self.ensure_server_saved(&host);
-        let client = self.remote.client(&host);
-        match client.state() {
-            ConnState::Connected => self.remote_browse("~"),
-            ConnState::Failed(_) => client.retry_now(),
-            ConnState::Connecting => {}
-        }
-    }
-
-    fn remote_browse(&mut self, path: &str) {
-        let Some(host) = self
-            .remote
-            .dialog
-            .as_ref()
-            .and_then(|d| d.connected_host.clone())
-        else {
-            return;
-        };
-        let Some(client) = self.remote.connected(&host) else {
-            return;
-        };
-        let pending = client.request("fs.list", json!({"path": path}));
-        if let Some(dialog) = self.remote.dialog.as_mut() {
-            dialog.browsing = true;
-        }
-        self.remote.asked.push((Asked::Browse, pending));
-    }
-
-    /// Add folder `path` of `host` as a workspace and switch to it.
-    fn open_remote_folder(&mut self, host: &str, path: &str) {
-        self.remote.dialog = None;
-        self.ensure_server_saved(host);
-        self.conv.servers.active = super::servers::ServerScope::remote(host);
-        self.conv.servers.save();
-        let root = crate::remote::location(host, path);
-        self.open_workspace_path(root);
-        if let Some(wi) = self.conv.workspaces.iter().position(|w| {
-            crate::remote::split(&w.root_path).is_some_and(|(h, p)| {
-                h == host && p == crate::session_store::normalize_root(path).as_str()
-            })
-        }) {
-            self.remote_list_chats(wi);
-        }
-    }
-
-    pub(crate) fn render_remote_dialog(&mut self, ctx: &egui::Context) {
-        use crate::theme::*;
-        use crate::ui::chrome::{ghost_button, modal_backdrop, primary_button};
-        if self.remote.dialog.is_none() {
-            return;
-        }
-        let mut close = modal_backdrop(ctx, "remote_dialog_backdrop");
-        let mut connect = false;
-        let mut browse: Option<String> = None;
-        let mut open: Option<(String, String)> = None;
-        let mut open_general: Option<(String, String)> = None;
-        let mut switch_only: Option<String> = None;
-        let connected = self
-            .remote
-            .dialog
-            .as_ref()
-            .and_then(|d| d.connected_host.clone())
-            .map(|h| (self.remote.state(&h), h));
-        let general_dir = connected
-            .as_ref()
-            .and_then(|(_, host)| self.remote.clients.get(host))
-            .and_then(|c| c.info()["general"].as_str().map(str::to_string));
-        let dialog = self.remote.dialog.as_mut().expect("checked above");
-        egui::Area::new(egui::Id::new("remote_dialog"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
-                crate::ui::chrome::modal_frame(ui).show(ui, |ui| {
-                    ui.set_width(460.0);
-                    crate::ui::chrome::modal_title(ui, "Connect to a remote host");
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new(
-                                "oxi connects over SSH (keys or ssh-agent) and runs the agents on \
-                                 the host. The host needs oxi; run `oxi server install` there once.",
-                            )
-                            .size(FS_SMALL)
-                            .color(c_text_muted()),
-                        );
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            let field = crate::ui::chrome::settings_text_field_width(
-                                ui,
-                                &mut dialog.host,
-                                "SSH host, e.g. my-server or user@host",
-                                330.0,
-                            );
-                            if dialog.focus_host {
-                                field.request_focus();
-                                dialog.focus_host = false;
-                            }
-                            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            {
-                                connect = true;
-                            }
-                            if primary_button(ui, "Connect").clicked() {
-                                connect = true;
-                            }
-                        });
-                        if !dialog.suggestions.is_empty() {
-                            ui.add_space(4.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    egui::RichText::new("From ~/.ssh/config:")
-                                        .size(FS_TINY)
-                                        .color(c_text_faint()),
-                                );
-                                for host in dialog.suggestions.clone() {
-                                    if crate::ui::chrome::mini_button(ui, &host)
-                                        .clicked()
-                                    {
-                                        dialog.host = host;
-                                        connect = true;
-                                    }
-                                }
-                            });
-                        }
-                        if let Some((state, host)) = &connected {
-                            ui.add_space(10.0);
-                            match state {
-                                Some(ConnState::Connected) => {
-                                    ui.horizontal(|ui| {
-                                        if crate::ui::chrome::mini_button_icon_enabled(
-                                            ui,
-                                            "",
-                                            "..",
-                                            dialog.parent.is_some(),
-                                        )
-                                        .on_hover_text("Parent folder")
-                                            .clicked()
-                                        {
-                                            browse = dialog.parent.clone();
-                                        }
-                                        ui.label(
-                                            egui::RichText::new(format!("{host}:{}", dialog.path))
-                                                .size(FS_SMALL)
-                                                .color(c_text())
-                                                .monospace(),
-                                        );
-                                    });
-                                    ui.add_space(4.0);
-                                    egui::Frame::new()
-                                        .stroke(egui::Stroke::new(1.0, c_border()))
-                                        .corner_radius(RADIUS_CHIP)
-                                        .inner_margin(egui::Margin::same(4))
-                                        .show(ui, |ui| {
-                                            egui::ScrollArea::vertical()
-                                                .max_height(260.0)
-                                                .auto_shrink([false, false])
-                                                .show(ui, |ui| {
-                                                    if dialog.browsing && dialog.entries.is_empty() {
-                                                        ui.label(
-                                                            egui::RichText::new("Loading…")
-                                                                .size(FS_SMALL)
-                                                                .color(c_text_muted()),
-                                                        );
-                                                    }
-                                                    for (name, dir) in &dialog.entries {
-                                                        if !dir {
-                                                            continue;
-                                                        }
-                                                        let row = crate::ui::chrome::flat_button_icon(
-                                                            ui,
-                                                            ICON_FOLDER,
-                                                            name,
-                                                            FS_SMALL,
-                                                            egui::vec2(ui.available_width(), 24.0),
-                                                            c_text(),
-                                                        );
-                                                        if row.double_clicked() || row.clicked() {
-                                                            let base = dialog.path.trim_end_matches('/');
-                                                            browse = Some(format!("{base}/{name}"));
-                                                        }
-                                                    }
-                                                });
-                                        });
-                                    ui.add_space(8.0);
-                                    ui.horizontal(|ui| {
-                                        if primary_button(ui, "Open this folder").clicked()
-                                            && !dialog.path.is_empty()
-                                        {
-                                            open = Some((host.clone(), dialog.path.clone()));
-                                        }
-                                        if let Some(general) = &general_dir
-                                            && ghost_button(ui, "General chats on this host", false)
-                                                .on_hover_text(format!(
-                                                    "Chats not about any project, run in {general}"
-                                                ))
-                                                .clicked()
-                                        {
-                                            open_general = Some((host.clone(), general.clone()));
-                                        }
-                                        if ghost_button(ui, "Switch to server", false)
-                                            .on_hover_text(
-                                                "Add this server to the rail and switch to it without opening a folder yet",
-                                            )
-                                            .clicked()
-                                        {
-                                            switch_only = Some(host.clone());
-                                        }
-                                    });
-                                }
-                                Some(ConnState::Connecting) | None => {
-                                    ui.label(
-                                        egui::RichText::new(format!("Connecting to {host}…"))
-                                            .size(FS_SMALL)
-                                            .color(c_text_muted()),
-                                    );
-                                }
-                                Some(ConnState::Failed(_)) => {}
-                            }
-                        }
-                        if let Some(error) = &dialog.error {
-                            ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new(error)
-                                    .size(FS_TINY)
-                                    .color(c_error_fg()),
-                            );
-                        }
-                        ui.add_space(12.0);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ghost_button(ui, "Close", false).clicked() {
-                                close = true;
-                            }
-                        });
-                    });
-            });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
-        }
-        if close {
-            self.remote.dialog = None;
-            return;
-        }
-        if connect {
-            self.remote_dialog_connect();
-        }
-        if let Some(path) = browse {
-            self.remote_browse(&path);
-        }
-        if let Some((host, path)) = open {
-            self.open_remote_folder(&host, &path);
-        }
-        if let Some(host) = switch_only {
-            self.remote.dialog = None;
-            self.switch_server(super::servers::ServerScope::remote(host));
-        }
-        if let Some((host, path)) = open_general {
-            // The folder may not exist on the host yet.
-            let created = crate::remote::client::call(
-                &host,
-                "fs.op",
-                json!({"path": path, "op": "create_dir_all"}),
-                Duration::from_secs(10),
-            );
-            match created {
-                Ok(_) => self.open_remote_folder(&host, &path),
-                Err(e) => {
-                    if let Some(dialog) = self.remote.dialog.as_mut() {
-                        dialog.error = Some(e);
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// Sessions a remote workspace starts with until its chat list arrives.
 pub(crate) fn placeholder_sessions() -> Vec<Session> {
     vec![OxiApp::blank_session("New chat")]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_remote_keeps_the_draft_and_restores_approvals_on_resync() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.active_workspace_mut().root_path = "ssh://example/repo".into();
+        app.active_session_mut().session_file = Some("ssh://example/chat".into());
+        app.conv.composer.input = "keep this draft".into();
+        app.send_message();
+        assert_eq!(app.conv.composer.input, "keep this draft");
+        let key = app.active_session_key();
+        app.run_state_mut(key).begin_waiting_response();
+        app.send_abort();
+        assert!(app.active_waiting_response());
+        let ctx = egui::Context::default();
+        app.remote.ctx.lock().unwrap().replace(ctx.clone());
+        for approval in [
+            json!({"tool":"write","summary":"Update README"}),
+            Value::Null,
+        ] {
+            app.remote
+                .notes_tx
+                .send(Note::Resync {
+                    host: "example".into(),
+                    chat: "/chat".into(),
+                    result: json!({"running":true,"messages":[], "approval": approval}),
+                })
+                .unwrap();
+            app.drain_remote(&ctx);
+            assert_eq!(
+                app.active_pending_approval().map(|a| a.name),
+                approval["tool"].as_str().map(str::to_owned)
+            );
+        }
+    }
 }

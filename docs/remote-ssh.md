@@ -49,10 +49,25 @@ same from **Settings → Server & phone**. See [oxi server](server.md).
    Host aliases from `~/.ssh/config` appear as suggestions.
 4. Open or create a chat and choose an agent installed on the host.
 
-The workspace row shows its folder and host. Remote workspaces are restored
-after restarting the client. If the SSH connection drops, the client retries;
-turns already accepted by the daemon continue on the host. Reconnecting loads
-the server's current transcript and pending approval.
+## Close the client and reconnect
+
+Wait for **Running on** and the host name above the message field. You can now
+quit the desktop app or disconnect SSH. The server keeps working. Reopen oxi
+and select the same chat to see its progress or the saved answer. If the agent
+needs permission, it waits for a decision. Running chats also reappear in the
+sidebar when you reopen the workspace.
+
+- **Sending to** means the server has yet to confirm the task. Keep oxi open.
+- **Offline** means oxi is retrying. Click **Reconnect** to try immediately.
+- **Stop** sends a cancellation request to the server while connected.
+- Drafts and follow-ups queued in the desktop app have not reached the server.
+  Keep the client open until they are sent.
+
+Keep the host and its oxi service running. This does not cover a reboot, a
+service restart, or commands started in an interactive SSH terminal. The
+desktop app checks for an independent daemon and refuses a temporary session
+that would depend on the SSH connection. If that check fails, run
+`oxi server status` on the host and follow the setup steps above.
 
 ## Credentials
 

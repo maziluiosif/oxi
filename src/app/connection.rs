@@ -11,6 +11,10 @@ impl OxiApp {
     }
 
     pub(crate) fn stop_agent_run(&mut self, key: SessionKey) {
+        if self.remote_offline(key) {
+            self.notify_composer("Couldn’t stop the remote task. Reconnect and try again.");
+            return;
+        }
         // The server stops it and sends the end of the turn like for any other turn.
         if self.is_remote_key(key) && self.remote_cancel(key) {
             return;

@@ -293,6 +293,19 @@ impl OxiApp {
         }
     }
 
+    /// The inbox, history, and direct folder opens can cross server boundaries
+    /// without going through the server picker. Only switch after dirty-file checks.
+    pub(super) fn align_server_to_workspace(&mut self, wi: usize) {
+        if self.workspace_on_active_server(wi) {
+            return;
+        }
+        let target = match crate::remote::host_of(&self.conv.workspaces[wi].root_path) {
+            Some(host) => ServerScope::remote(host),
+            None => ServerScope::Local,
+        };
+        self.select_server_scope(target);
+    }
+
     /// Remember `host` in `servers.json` and persist immediately if new.
     pub(crate) fn ensure_server_saved(&mut self, host: &str) {
         if self.conv.servers.ensure_saved(host) {
@@ -300,17 +313,7 @@ impl OxiApp {
         }
     }
 
-    /// Switch the active server scope (Local or a saved remote SSH host).
-    /// Restores the last active workspace on that server, starts connecting if idle/failed,
-    /// and lists chats on its workspaces.
-    pub(crate) fn switch_server(&mut self, target: ServerScope) {
-        if self.conv.servers.active == target {
-            if let ServerScope::Remote { host } = &target {
-                let host = host.clone();
-                self.ensure_remote_connected(&host);
-            }
-            return;
-        }
+    fn select_server_scope(&mut self, target: ServerScope) {
         // Record the current workspace root before leaving the old server.
         let prev_key = self.conv.servers.active.map_key().to_string();
         if !self.conv.no_workspace
@@ -326,9 +329,29 @@ impl OxiApp {
         if let ServerScope::Remote { host } = &target {
             self.conv.servers.ensure_saved(host);
         }
-        self.conv.servers.active = target.clone();
+        self.conv.servers.active = target;
         self.conv.sidebar.history_project = None;
         self.conv.servers.save();
+    }
+
+    /// Switch the active server scope (Local or a saved remote SSH host).
+    /// Restores the last active workspace on that server, starts connecting if idle/failed,
+    /// and lists chats on its workspaces.
+    pub(crate) fn switch_server(&mut self, target: ServerScope) {
+        if self.conv.servers.active == target {
+            if let ServerScope::Remote { host } = &target {
+                let host = host.clone();
+                self.ensure_remote_connected(&host);
+            }
+            return;
+        }
+        if self.conv.editor.any_dirty_workspace_file()
+            && self.workspace_on_active_server(self.conv.active_workspace)
+        {
+            self.conv.sidebar.notice = Some("Save the open file before switching servers.".into());
+            return;
+        }
+        self.select_server_scope(target.clone());
 
         // Pick the last workspace on the target server, or its first listed project.
         let last_root = self
