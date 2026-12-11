@@ -452,8 +452,8 @@ impl OxiApp {
     /// Send an approval decision for the active session's pending tool call and clear it.
     pub(crate) fn respond_to_approval(&mut self, decision: crate::agent::ApprovalDecision) {
         let key = self.active_session_key();
-        if self.is_remote_key(key) {
-            self.remote_respond_to_approval(key, &decision);
+        if self.is_remote_key(key) && !self.remote_respond_to_approval(key, &decision) {
+            return;
         }
         if let Some(run) = self.flow.sessions.get_mut(&key) {
             if let Some(tx) = &run.approval_tx {
@@ -609,9 +609,11 @@ impl OxiApp {
     }
 
     pub(crate) fn select_workspace(&mut self, workspace_idx: usize) {
-        if workspace_idx >= self.conv.workspaces.len()
-            || workspace_idx == self.conv.active_workspace
-        {
+        if workspace_idx >= self.conv.workspaces.len() {
+            return;
+        }
+        if workspace_idx == self.conv.active_workspace {
+            self.align_server_to_workspace(workspace_idx);
             return;
         }
         if self.conv.editor.any_dirty_workspace_file() {
@@ -636,6 +638,7 @@ impl OxiApp {
             .position(|document| document.is_scratchpad);
         let old_root = self.active_workspace().root_path.clone();
         let target_si = self.conv.workspaces[workspace_idx].active;
+        self.align_server_to_workspace(workspace_idx);
         self.swap_session_input(workspace_idx, target_si);
         self.conv.active_workspace = workspace_idx;
         self.conv.transcript.scroll_to_bottom_once = true;
@@ -658,6 +661,7 @@ impl OxiApp {
         if workspace_idx == self.conv.active_workspace
             && session_idx == self.conv.workspaces[workspace_idx].active
         {
+            self.align_server_to_workspace(workspace_idx);
             // Re-clicking the active chat while an editor or history diff covers it should still
             // bring the chat forward.
             self.reveal_chat_view();
@@ -689,6 +693,7 @@ impl OxiApp {
                 .position(|document| document.is_scratchpad);
         }
         let old_root = self.active_workspace().root_path.clone();
+        self.align_server_to_workspace(workspace_idx);
         self.swap_session_input(workspace_idx, session_idx);
         self.conv.active_workspace = workspace_idx;
         self.conv.workspaces[workspace_idx].active = session_idx;

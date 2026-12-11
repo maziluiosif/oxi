@@ -56,7 +56,7 @@ impl OxiApp {
     pub(crate) fn stall_for(&self, key: SessionKey) -> Option<Duration> {
         let run = self.run_state(key)?;
         // An approval prompt is the agent waiting on the user, not the other way round.
-        if !run.waiting_response || run.pending_approval.is_some() {
+        if !run.waiting_response || run.pending_approval.is_some() || self.remote_offline(key) {
             return None;
         }
         quiet_for(

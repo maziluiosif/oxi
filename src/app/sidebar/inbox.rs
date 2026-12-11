@@ -118,16 +118,6 @@ impl OxiApp {
         ui.add_space(SPACE_SM);
         if let Some((wi, si)) = open {
             self.close_subagent(ui.ctx());
-            // Inbox spans every server: opening a waiting chat on another server switches to it.
-            if let Some(ws) = self.conv.workspaces.get(wi) {
-                let target = crate::remote::host_of(&ws.root_path)
-                    .map(super::super::servers::ServerScope::remote)
-                    .unwrap_or(super::super::servers::ServerScope::Local);
-                if self.conv.servers.active != target {
-                    self.conv.servers.active = target;
-                    self.conv.servers.save();
-                }
-            }
             self.select_session_in_workspace(wi, si);
             return true;
         }

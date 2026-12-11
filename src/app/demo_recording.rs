@@ -1336,9 +1336,7 @@ fn review_live_resize(rec: &mut Recorder<'_>) {
                     .unwrap()
                     .rect;
                 let resized = rec.harness.render().unwrap();
-                let provider = rec
-                    .label_center("Local HF")
-                    .expect("provider remains visible");
+                let provider = rec.model_center();
                 let send = rec.label_center("Queue message").expect("queue button");
                 assert!(
                     (provider.y - send.y).abs() < 0.5,
@@ -1417,13 +1415,8 @@ fn review_dialogs(rec: &mut Recorder<'_>) {
         rec.app().remote.dialog = Some(super::remote::ConnectDialog {
             host: String::new(),
             suggestions: vec!["mac-mini".into(), "build-box".into()],
-            connected_host: None,
-            path: String::new(),
-            parent: None,
-            entries: Vec::new(),
-            error: None,
-            browsing: false,
             focus_host: true,
+            ..Default::default()
         });
         rec.harness.run_steps(4);
         rec.still(&format!("dialog-remote-{theme}"));
@@ -1475,27 +1468,11 @@ fn review_ui_polish(rec: &mut Recorder<'_>) {
                 (mic.y - send.y).abs() < 0.5,
                 "{theme} {width}: microphone and Send are misaligned"
             );
-            if width >= 760.0 {
-                let provider = rec.label_center("Local HF").expect("provider picker");
-                let scale = rec.harness.ctx.pixels_per_point();
-                let model_y = rec
-                    .harness
-                    .query_all_by_label_contains("qwen2.5")
-                    .next()
-                    .expect("model picker")
-                    .rect()
-                    .center()
-                    .y
-                    / scale;
-                assert!(
-                    (provider.y - send.y).abs() < 0.5,
-                    "{theme} {width}: provider and Send are misaligned"
-                );
-                assert!(
-                    (model_y - send.y).abs() < 0.5,
-                    "{theme} {width}: model and Send are misaligned"
-                );
-            }
+            let pos = rec.model_center();
+            assert!(
+                (pos.y - send.y).abs() < 0.5,
+                "{theme} {width}: model and Send are misaligned"
+            );
             let text = rec
                 .harness
                 .ctx
@@ -1511,7 +1488,6 @@ fn review_ui_polish(rec: &mut Recorder<'_>) {
             );
             // A click on the provider must leave keyboard focus with the picker, rather
             // than the composer card immediately taking it back.
-            let pos = rec.label_center("Local HF").expect("provider picker");
             rec.harness.event(Event::PointerMoved(pos));
             for pressed in [true, false] {
                 rec.harness.event(Event::PointerButton {
@@ -2938,6 +2914,17 @@ impl Recorder<'_> {
             stage.pointer_down = false;
         }
         self.hold(0.1);
+    }
+
+    /// The provider and model share one picker, even when only its icon fits.
+    fn model_center(&self) -> egui::Pos2 {
+        self.harness
+            .query_all_by_label_contains("qwen2.5")
+            .next()
+            .expect("model picker")
+            .rect()
+            .center()
+            / self.harness.ctx.pixels_per_point()
     }
 
     /// Center of the first on-screen widget labeled `label` (after an icon, for icon
@@ -5013,6 +5000,8 @@ fn review_remote_workspace(rec: &mut Recorder<'_>, root: &str) {
     rec.harness.run_steps(20);
     let chats = rec.app().active_workspace().sessions.len();
     println!("REMOTE chats listed: {chats}");
+    let wi = rec.app().conv.active_workspace;
+    assert!(rec.app().workspace_on_active_server(wi));
     rec.still("remote-listed");
 
     // File panels can be verified even while the host's agent quota is exhausted.

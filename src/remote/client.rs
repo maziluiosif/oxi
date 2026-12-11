@@ -68,6 +68,30 @@ enum Route {
     },
 }
 
+/// A newer attach or a newly started turn may already own the route.
+/// Only the matching snapshot can resume or remove its event stream.
+fn finish_snapshot(
+    routes: &mut HashMap<String, Route>,
+    chat: &str,
+    id: u64,
+    running: bool,
+) -> Option<Sender<AgentEvent>> {
+    let route = routes.get_mut(chat)?;
+    let Route::Snapshot { id: current, tx } = route else {
+        return None;
+    };
+    if *current != id {
+        return None;
+    }
+    let sender = tx.clone();
+    if running {
+        *route = Route::Live(sender.clone());
+    } else {
+        routes.remove(chat);
+    }
+    Some(sender)
+}
+
 enum Waiting {
     Plain(Sender<Result<Value, String>>),
     /// `prompt.send`: on success the chat in the answer is followed with `tx`. On a history
@@ -339,6 +363,13 @@ impl Shared {
         let written = {
             let mut link = self.link.lock().unwrap_or_else(|e| e.into_inner());
             link.as_mut().is_some_and(|link| {
+                // A link exists during negotiation too. Never submit work to a
+                // temporary stdio fallback, even if a send races a reconnect.
+                if method == "prompt.send"
+                    && *self.state.lock().unwrap_or_else(|e| e.into_inner()) != ConnState::Connected
+                {
+                    return false;
+                }
                 link.stdin.write_all(line.as_bytes()).is_ok()
                     && link.stdin.write_all(b"\n").is_ok()
                     && link.stdin.flush().is_ok()
@@ -351,12 +382,12 @@ impl Shared {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&id);
             if let Some(waiting) = waiting {
-                self.fail(waiting, format!("Not connected to {}", self.host));
+                self.fail(id, waiting, format!("Not connected to {}", self.host));
             }
         }
     }
 
-    fn fail(&self, waiting: Waiting, error: String) {
+    fn fail(&self, id: u64, waiting: Waiting, error: String) {
         match waiting {
             Waiting::Plain(reply) => {
                 let _ = reply.send(Err(error));
@@ -369,10 +400,13 @@ impl Shared {
             }
             Waiting::Snapshot { reply, chat } => {
                 if let Some(reply) = reply {
+                    // An initial attach failed: its receiver goes away with the
+                    // failed load. Only established turns need to reattach.
+                    let mut routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
+                    finish_snapshot(&mut routes, &chat, id, false);
+                    drop(routes);
                     let _ = reply.send(Err(error));
                 }
-                // Leave the route; a reconnect attaches it again.
-                let _ = chat;
             }
         }
         self.wake();
@@ -485,6 +519,7 @@ impl Shared {
                 }
                 Err(e) => {
                     self.fail(
+                        id,
                         Waiting::Turn {
                             reply,
                             tx,
@@ -498,48 +533,29 @@ impl Shared {
             },
             Waiting::Snapshot { reply, chat } => {
                 let mut routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
-                let route = routes.remove(&chat);
-                let running = result
-                    .as_ref()
-                    .is_ok_and(|v| v["running"].as_bool() == Some(true));
-                match (route, reply) {
-                    // `attach`: the app applies the snapshot, then the events.
-                    (Some(Route::Snapshot { tx, .. }), Some(reply)) => {
-                        if running {
-                            routes.insert(chat, Route::Live(tx));
-                        }
-                        drop(routes);
-                        let _ = reply.send(result);
-                    }
-                    // A reconnect: the app replaces its copy, and the run ends if the turn
-                    // finished while the connection was down.
-                    (Some(Route::Snapshot { tx, .. }), None) => {
-                        drop(routes);
-                        if let Ok(value) = result {
+                let running = result.as_ref().is_ok_and(|v| v["running"] == true);
+                let tx = finish_snapshot(&mut routes, &chat, id, running);
+                drop(routes);
+                if let Some(reply) = reply {
+                    let _ = reply.send(result);
+                } else if let Some(tx) = tx {
+                    match result {
+                        Ok(value) => {
                             self.note(Note::Resync {
                                 host: self.host.clone(),
-                                chat: chat.clone(),
+                                chat,
                                 result: value,
                             });
-                            if running {
-                                self.routes
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .insert(chat, Route::Live(tx));
-                            } else {
+                            if !running {
                                 let _ = tx.send(AgentEvent::Finished(AgentOutcome::Success {
                                     wire_cache: None,
                                 }));
                             }
                         }
-                    }
-                    (route, reply) => {
-                        if let Some(route) = route {
-                            routes.insert(chat, route);
-                        }
-                        drop(routes);
-                        if let Some(reply) = reply {
-                            let _ = reply.send(result);
+                        Err(error) => {
+                            let _ = tx.send(AgentEvent::Finished(AgentOutcome::Failed {
+                                error: format!("Could not reconnect to this chat: {error}"),
+                            }));
                         }
                     }
                 }
@@ -550,25 +566,22 @@ impl Shared {
 
     /// The connection is gone: fail what waits, and mark followed turns for re-attaching.
     fn disconnected(&self, reason: &str) {
-        let waiting: Vec<Waiting> = self
+        let waiting: Vec<_> = self
             .waiting
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .drain()
-            .map(|(_, w)| w)
             .collect();
-        for w in waiting {
-            self.fail(w, format!("Connection to {} lost: {reason}", self.host));
+        for (id, w) in waiting {
+            self.fail(id, w, format!("Connection to {} lost: {reason}", self.host));
         }
         let mut routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
         for route in routes.values_mut() {
             let tx = match route {
                 Route::Live(tx) | Route::Snapshot { tx, .. } => tx.clone(),
             };
-            let _ = tx.send(AgentEvent::StreamRetry {
-                attempt: 0,
-                reason: format!("connection to {} lost; reconnecting", self.host),
-            });
+            // SSH loss isn't a model retry. Preserve the partial response until
+            // chat.get replaces it, and let the host state drive the offline UI.
             *route = Route::Snapshot { id: 0, tx };
         }
     }
@@ -705,12 +718,22 @@ fn serve_once(shared: &Arc<Shared>) -> Result<(), String> {
         &json!({"events": true, "client": "oxi-app", "version": env!("CARGO_PKG_VERSION")}),
         Waiting::Plain(hello_tx),
     );
+    // Existing hosts already expose this RPC. A successful feature handshake
+    // alone does not distinguish an independent daemon from a stdio fallback.
+    let (daemon_tx, daemon_rx) = mpsc::channel();
+    shared.send(
+        shared.next_id.fetch_add(1, Ordering::Relaxed),
+        "daemon.hello",
+        &json!({}),
+        Waiting::Plain(daemon_tx),
+    );
     let (info_tx, info_rx) = mpsc::channel();
     let info_id = shared.next_id.fetch_add(1, Ordering::Relaxed);
     shared.send(info_id, "server.info", &json!({}), Waiting::Plain(info_tx));
 
     let mut reader = BufReader::new(stdout);
-    let mut connected = false;
+    let mut features_ok = false;
+    let mut daemon_ok = false;
     let mut line = String::new();
     let result = loop {
         line.clear();
@@ -724,7 +747,7 @@ fn serve_once(shared: &Arc<Shared>) -> Result<(), String> {
             continue;
         }
         shared.handle_line(trimmed);
-        if !connected && let Ok(features) = hello_rx.try_recv() {
+        if !features_ok && let Ok(features) = hello_rx.try_recv() {
             let ok = features.as_ref().is_ok_and(|f| {
                 f["features"]
                     .as_array()
@@ -736,12 +759,26 @@ fn serve_once(shared: &Arc<Shared>) -> Result<(), String> {
                         .into(),
                 );
             }
-            connected = true;
+            features_ok = true;
         }
-        if connected && let Ok(Ok(info)) = info_rx.try_recv() {
+        if !daemon_ok && let Ok(hello) = daemon_rx.try_recv() {
+            if let Err(error) = require_daemon(hello) {
+                break Err(error);
+            }
+            daemon_ok = true;
+        }
+        if features_ok
+            && daemon_ok
+            && let Ok(result) = info_rx.try_recv()
+        {
+            let info = match result {
+                Ok(info) => info,
+                Err(error) => break Err(error),
+            };
             *shared.info.lock().unwrap_or_else(|e| e.into_inner()) = info;
-            shared.set_state(ConnState::Connected);
+            // Register resync requests before the UI can start fresh attaches.
             shared.reattach();
+            shared.set_state(ConnState::Connected);
         }
     };
     if let Some(mut link) = shared.link.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -751,6 +788,14 @@ fn serve_once(shared: &Arc<Shared>) -> Result<(), String> {
     // Drain what the reader still holds so the pipe closes cleanly.
     let _ = reader.read_to_end(&mut Vec::new());
     result
+}
+
+fn require_daemon(hello: Result<Value, String>) -> Result<(), String> {
+    if hello.is_ok_and(|info| info["daemon"] == true) {
+        Ok(())
+    } else {
+        Err("Couldn’t reach the persistent oxi server. Run `oxi server install` on the host, then reconnect.".into())
+    }
 }
 
 fn ssh_error(errors: &Mutex<Vec<String>>, fallback: &str) -> String {
@@ -825,8 +870,38 @@ fn strip_log_record(line: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod failure_text_tests {
-    use super::describe_ssh_failure;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_turns_require_an_independent_daemon() {
+        assert!(require_daemon(Ok(json!({"daemon": true}))).is_ok());
+        for response in [
+            Ok(json!({"daemon": false})),
+            Ok(json!({})),
+            Err("unknown method".into()),
+        ] {
+            assert!(
+                require_daemon(response)
+                    .unwrap_err()
+                    .contains("oxi server install")
+            );
+        }
+    }
+
+    #[test]
+    fn stale_snapshot_cannot_displace_a_newer_subscription() {
+        let (tx, rx) = mpsc::channel();
+        let mut routes = HashMap::from([("chat".to_owned(), Route::Snapshot { id: 2, tx })]);
+        assert!(finish_snapshot(&mut routes, "chat", 1, false).is_none());
+        assert!(finish_snapshot(&mut routes, "chat", 2, true).is_some());
+        assert!(finish_snapshot(&mut routes, "chat", 2, false).is_none());
+        let Route::Live(tx) = &routes["chat"] else {
+            panic!("live stream lost")
+        };
+        tx.send(AgentEvent::AgentStart).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(AgentEvent::AgentStart)));
+    }
 
     fn lines(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

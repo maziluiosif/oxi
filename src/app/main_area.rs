@@ -395,17 +395,34 @@ impl OxiApp {
                         ui.painter().circle_filled(dot_rect.center(), 3.5, ws_color);
                         dot_resp
                     });
-                    let name_resp = ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(&ws_name)
-                                .size(FS_SMALL)
-                                .color(c_text_muted()),
-                        )
-                        .sense(Sense::click())
-                        .selectable(false),
-                    );
+                    // Leave room for the title even with a long SSH host or branch.
+                    let name_budget = (ui.available_width() * 0.53).max(1.0);
+                    let name_resp = ui
+                        .scope(|ui| {
+                            ui.set_max_width(name_budget);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&ws_name)
+                                        .size(FS_SMALL)
+                                        .color(c_text_muted()),
+                                )
+                                .truncate()
+                                .halign(egui::Align::LEFT)
+                                .sense(Sense::click())
+                                .selectable(false),
+                            )
+                        })
+                        .inner;
                     let tag = ws_branch
                         .as_deref()
+                        .filter(|branch| {
+                            let text = ui.painter().layout_no_wrap(
+                                truncate_branch(branch),
+                                egui::FontId::monospace(FS_TINY),
+                                c_text_muted(),
+                            );
+                            ui.available_width() >= text.size().x + 124.0
+                        })
                         .map(|branch| branch_tag(ui, branch, false));
                     let mut crumb = name_resp;
                     if let Some(dot) = dot {

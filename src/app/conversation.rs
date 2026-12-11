@@ -529,7 +529,7 @@ impl OxiApp {
         } else if compact {
             240.0
         } else {
-            280.0
+            236.0
         };
         // Position the greeting gently centered in the open canvas above the floating composer.
         let top_space = ((usable_h - estimated_h) * 0.38).clamp(
@@ -546,21 +546,25 @@ impl OxiApp {
             ));
             ui.add_space(5.0);
             let subtitle = if general {
-                "A general chat, not about any project. Files it writes land in ~/oxi-general."
-                    .to_string()
+                "Files created in this chat go to ~/oxi-general.".to_string()
             } else {
-                let workspace = workspace_sidebar_label(&root);
+                let workspace = workspace_short_label(&root);
                 if self.conv.git.repo && !self.conv.git.branch.is_empty() {
-                    format!(
-                        "Ask anything about {workspace} ({}), or start from one of these.",
-                        self.conv.git.branch
-                    )
+                    format!("Working in {workspace} on {}", self.conv.git.branch)
                 } else {
-                    format!("Ask anything about {workspace}, or start from one of these.")
+                    format!("Working in {workspace}")
                 }
             };
-            ui.label(RichText::new(subtitle).size(FS_BODY).color(c_text_muted()));
-            ui.add_space(if compact { 12.0 } else { 18.0 });
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&subtitle)
+                        .size(FS_SMALL)
+                        .color(c_text_muted()),
+                )
+                .truncate(),
+            )
+            .on_hover_text(&root);
+            ui.add_space(if compact { SPACE_MD } else { SPACE_LG });
 
             // Sending would fail right away without credentials: say so up front, with the fix
             // one click away, instead of leaving the user to discover it from an error. Agents
@@ -675,8 +679,6 @@ impl OxiApp {
             if general {
                 return;
             }
-            ui.label(strong_rich("Try one of these", FS_TINY, c_text_faint()));
-            ui.add_space(8.0);
             let prompts = [
                 (
                     ICON_MAGIC,
@@ -699,23 +701,38 @@ impl OxiApp {
                     "Run the tests and fix the first failing issue",
                 ),
             ];
-            let shown = if compact { &prompts[..2] } else { &prompts[..] };
-            let columns = if compact { 1 } else { 2 };
-            const GAP: f32 = 8.0;
+            let columns = if ui.available_width() < 284.0 { 1 } else { 2 };
+            const GAP: f32 = SPACE_SM;
             let card_w = (ui.available_width() - GAP * (columns - 1) as f32) / columns as f32;
-            for row in shown.chunks(columns) {
+            for row in prompts.chunks(columns) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = GAP;
                     // Cards in a row share the tallest one's height, whatever their prompts wrap to.
-                    let card_h = row
-                        .iter()
-                        .map(|&(_, _, prompt)| suggestion_card_height(ui, card_w, prompt))
-                        .fold(0.0, f32::max);
+                    let card_h = if compact {
+                        44.0
+                    } else {
+                        row.iter()
+                            .map(|&(_, _, prompt)| suggestion_card_height(ui, card_w, prompt))
+                            .fold(0.0, f32::max)
+                    };
                     for &(icon, title, prompt) in row {
-                        if suggestion_card(ui, egui::vec2(card_w, card_h), icon, title, prompt)
-                            .clicked()
+                        if suggestion_card(
+                            ui,
+                            egui::vec2(card_w, card_h),
+                            icon,
+                            title,
+                            prompt,
+                            compact,
+                        )
+                        .clicked()
                         {
-                            self.conv.composer.input = prompt.to_string();
+                            let draft = &mut self.conv.composer.input;
+                            if draft.trim().is_empty() {
+                                draft.clear();
+                            } else if !draft.ends_with('\n') {
+                                draft.push('\n');
+                            }
+                            draft.push_str(prompt);
                             // A suggestion is a starting point, not a terminal action: put
                             // the caret in the composer so the user can tailor it.
                             self.conv.composer.focus_next_frame = true;
@@ -2073,6 +2090,7 @@ fn suggestion_card(
     icon: &str,
     title: &str,
     prompt: &str,
+    compact: bool,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     response.widget_info(|| {
@@ -2111,6 +2129,9 @@ fn suggestion_card(
         ));
         ui.label(strong_rich(title, FS_SMALL, c_text_strong()));
     });
+    if compact {
+        return response.on_hover_text(prompt);
+    }
     ui.add(
         Label::new(RichText::new(prompt).size(FS_TINY).color(c_text_muted()))
             .wrap()

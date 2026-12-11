@@ -439,6 +439,98 @@ impl OxiApp {
         }
     }
 
+    /// Keep connection feedback next to Send, including when the sidebar is hidden.
+    fn render_remote_progress(&mut self, ui: &mut Ui) {
+        use crate::remote::client::ConnState;
+        let Some(host) = crate::remote::host_of(&self.active_workspace().root_path) else {
+            return;
+        };
+        let state = self.remote.state(host);
+        let name = self.conv.servers.display_name(host);
+        let running = self.active_waiting_response();
+        let (label, detail, color) = match &state {
+            Some(ConnState::Connected) if !running => return,
+            Some(ConnState::Connected) => {
+                let accepted = self
+                    .active_session()
+                    .session_file
+                    .as_deref()
+                    .and_then(crate::remote::split)
+                    .is_some_and(|(host, chat)| {
+                        self.remote
+                            .connected(host)
+                            .is_some_and(|client| client.follows(&chat))
+                    });
+                if !accepted {
+                    (
+                        format!("Sending to {name}…"),
+                        "Wait for the server to accept this task before closing oxi.",
+                        c_text_muted(),
+                    )
+                } else if self.active_pending_approval().is_some() {
+                    (
+                        format!("Waiting for approval on {name}"),
+                        "You can reconnect later to answer this request.",
+                        c_warning_fg(),
+                    )
+                } else if self
+                    .active_run_state()
+                    .is_some_and(|run| !run.queued.is_empty())
+                {
+                    (
+                        format!("Running on {name} · Queue on this device"),
+                        "The current task keeps running if you close oxi. Keep this window open to send queued messages.",
+                        c_warning_fg(),
+                    )
+                } else {
+                    (
+                        format!("Running on {name}"),
+                        "You can close oxi. The task keeps running on the server until it finishes or needs your input.",
+                        c_success(),
+                    )
+                }
+            }
+            Some(ConnState::Failed(error)) => {
+                (format!("Offline · {name}"), error.as_str(), c_warning_fg())
+            }
+            _ => (
+                format!("Connecting to {name}…"),
+                "Accepted tasks continue on the server while oxi reconnects.",
+                c_text_muted(),
+            ),
+        };
+        let retry = matches!(state, Some(ConnState::Failed(_)));
+        let clicked = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = SPACE_SM;
+                ui.label(crate::ui::chrome::icon_glyph_rich(
+                    ICON_SERVER,
+                    FS_TINY,
+                    color,
+                ));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let clicked =
+                        retry && crate::ui::chrome::mini_button(ui, "Reconnect").clicked();
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&label).size(FS_TINY).color(c_text_muted()),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(format!("{label}\n{detail}"));
+                    });
+                    clicked
+                })
+                .inner
+            })
+            .inner;
+        ui.add_space(SPACE_XS);
+        if clicked {
+            self.retry_remote(self.conv.active_workspace);
+        }
+    }
+
     pub(crate) fn render_composer(&mut self, ui: &mut Ui, column_center_w: f32) {
         let chat_column_max = crate::theme::chat_column_max_width(ui.ctx());
         let pad = ((column_center_w - chat_column_max.min(column_center_w)) * 0.5).max(0.0);
@@ -498,6 +590,7 @@ impl OxiApp {
                         // === Tray: checklist, plan hand-off, recovery, delegated tasks, work
                         // tree setup, review comments, queue. Capped in height so the text
                         // field never gets pushed out of reach.
+                        self.render_remote_progress(ui);
                         self.render_composer_tray(ui);
                         // === Transient notice (blocked send, rejected attachment, …) ===
                         self.render_composer_notice(ui);
@@ -758,12 +851,13 @@ impl OxiApp {
     ) {
         // Context, usage limits and output speed live in the status bar. Selectors can shed
         // secondary options and truncate the provider in the rest.
-        let mut budget = width - SEND_DIAM - 6.0;
-        let show_mic = self.conv.settings.dictation.enabled && budget >= 48.0 + MIC_DIAM + 6.0;
+        // The narrow selector still has both a model badge and an overflow menu.
+        let mut budget = width - SEND_DIAM - 6.0 - selectors::MIN_SELECTOR_WIDTH;
+        let show_mic = self.conv.settings.dictation.enabled && budget >= MIC_DIAM + 6.0;
         if show_mic {
             budget -= MIC_DIAM + 6.0;
         }
-        let show_attach = budget >= 48.0 + ATTACH_DIAM + 6.0;
+        let show_attach = budget >= ATTACH_DIAM + 6.0;
         if show_attach {
             budget -= ATTACH_DIAM + 6.0;
         }
@@ -773,7 +867,7 @@ impl OxiApp {
         } else {
             ATTACH_DIAM
         };
-        let show_plan = budget >= 48.0 + plan_w + 6.0;
+        let show_plan = budget >= plan_w + 6.0;
         if show_plan {
             budget -= plan_w + 6.0;
         }
@@ -781,7 +875,7 @@ impl OxiApp {
             .run_state(self.active_session_key())
             .is_some_and(|r| r.evidence_mode.enabled());
         let evidence_w = if evidence_on { 86.0 } else { ATTACH_DIAM };
-        let show_evidence = budget >= 48.0 + evidence_w + 6.0;
+        let show_evidence = budget >= evidence_w + 6.0;
         // ── Right: round send / stop button ────────────────────────────────
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let active_session_streaming = self.active_waiting_response();
@@ -791,7 +885,20 @@ impl OxiApp {
                 && self
                     .run_state(self.active_session_key())
                     .is_some_and(|run| run.steer.is_some());
-            let (fill, fg, enabled, icon, hover) = if queue_instead {
+            let offline = self.remote_offline(self.active_session_key());
+            let (fill, fg, enabled, icon, hover) = if offline {
+                (
+                    c_bg_elevated_2(),
+                    c_text_faint(),
+                    false,
+                    if active_session_streaming && !queue_instead {
+                        ICON_STOP
+                    } else {
+                        ICON_SEND
+                    },
+                    "Reconnect to the server first",
+                )
+            } else if queue_instead {
                 (
                     crate::theme::c_send_bg(),
                     crate::theme::c_send_fg(),
@@ -842,7 +949,8 @@ impl OxiApp {
                         .corner_radius(SEND_DIAM * 0.5),
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(hover);
+                .on_hover_text(hover)
+                .on_disabled_hover_text(hover);
             send.widget_info(|| {
                 egui::WidgetInfo::labeled(
                     egui::WidgetType::Button,

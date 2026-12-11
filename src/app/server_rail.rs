@@ -163,7 +163,6 @@ impl OxiApp {
                 );
                 let resp = paint_rail_tile(
                     ui,
-                    "rail_local",
                     TileContent::Icon(ICON_HARDDISK),
                     c_bg_elevated_2(),
                     c_text_strong(),
@@ -239,15 +238,10 @@ impl OxiApp {
                                 tip.push_str(&format!("\n{err}"));
                             }
 
-                            let fill = if *selected {
-                                tint
-                            } else {
-                                tint.gamma_multiply(0.24)
-                            };
-                            let fg = if *selected { Color32::WHITE } else { tint };
+                            let fill = tint.gamma_multiply(if *selected { 0.38 } else { 0.18 });
+                            let fg = if *selected { c_text_strong() } else { c_text() };
                             let resp = paint_rail_tile(
                                 ui,
-                                &format!("rail_srv_{host}"),
                                 TileContent::Text(&mono),
                                 fill,
                                 fg,
@@ -420,14 +414,26 @@ impl OxiApp {
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.set_height(26.0);
+            ui.set_height(CONTROL_HEIGHT);
 
             let gear_w = 24.0;
             let btn_w = (ui.available_width() - gear_w - 4.0).max(80.0);
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(btn_w, 26.0), Sense::click());
+            let (rect, resp) =
+                ui.allocate_exact_size(Vec2::new(btn_w, CONTROL_HEIGHT), Sense::click());
             let menu_id = ui.id().with("sidebar_server_menu");
             let menu_open = egui::Popup::is_id_open(ui.ctx(), menu_id);
-            let hovered = resp.hovered() || menu_open;
+            let hovered = resp.hovered() || resp.has_focus() || menu_open;
+            let status = active
+                .host()
+                .map(|host| conn_status_color(self.remote.state(host).as_ref(), time).1);
+            let label = match status {
+                Some(status) => format!("{title} · {status}"),
+                None => title.clone(),
+            };
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), &label)
+            });
+            let resp = resp.on_hover_text(format!("{label}\nSwitch server"));
             if hovered {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 ui.painter()
@@ -473,19 +479,16 @@ impl OxiApp {
                 Pos2::new(text_left, rect.top()),
                 Pos2::new((chevron_x - 8.0).max(text_left + 20.0), rect.bottom()),
             );
-            ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&title)
-                                .font(FontId::new(FS_SMALL, strong_font()))
-                                .color(c_text_strong()),
-                        )
-                        .truncate()
-                        .selectable(false),
-                    );
-                });
-            });
+            // The selector has already reserved this row. Painting the title
+            // must not move the cursor back over its hit area for the gear.
+            let mut job = egui::text::LayoutJob::single_section(
+                title.clone(),
+                egui::TextFormat::simple(FontId::new(FS_SMALL, strong_font()), c_text_strong()),
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width(text_rect.width());
+            let text = ui.painter().layout_job(job);
+            let pos = text_rect.left_center() - Vec2::new(0.0, text.size().y * 0.5);
+            ui.painter().galley(pos, text, c_text_strong());
             ui.painter().text(
                 Pos2::new(chevron_x, rect.center().y),
                 Align2::CENTER_CENTER,
@@ -494,6 +497,7 @@ impl OxiApp {
                 c_text_faint(),
             );
 
+            crate::ui::chrome::keyboard_focus_ring(ui, &resp, CornerRadius::same(RADIUS_ROW));
             egui::Popup::from_toggle_button_response(&resp)
                 .id(menu_id)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -604,7 +608,7 @@ impl OxiApp {
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 crate::ui::chrome::modal_frame(ui).show(ui, |ui| {
-                    ui.set_width(340.0);
+                    ui.set_width((ctx.content_rect().width() - 64.0).clamp(200.0, 340.0));
                     crate::ui::chrome::modal_title(ui, "Rename server");
                     ui.add_space(4.0);
                     ui.label(
@@ -613,8 +617,7 @@ impl OxiApp {
                             .color(c_text_muted()),
                     );
                     ui.add_space(10.0);
-                    let resp =
-                        crate::ui::chrome::settings_text_field_width(ui, &mut draft, &host, 316.0);
+                    let resp = crate::ui::chrome::settings_text_field(ui, &mut draft, &host);
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         save = true;
                     }
@@ -657,7 +660,6 @@ enum TileContent<'a> {
 #[allow(clippy::too_many_arguments)]
 fn paint_rail_tile(
     ui: &mut Ui,
-    id: &str,
     content: TileContent<'_>,
     fill: Color32,
     fg: Color32,
@@ -752,11 +754,14 @@ fn paint_rail_tile(
             Align2::CENTER_CENTER,
             badge_text,
             FontId::new(9.5, strong_font()),
-            Color32::WHITE,
+            c_on_accent(),
         );
     }
 
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, id));
+    crate::ui::chrome::keyboard_focus_ring(ui, &resp, radius);
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), selected, tooltip)
+    });
     resp.on_hover_text(tooltip)
 }
 
@@ -794,5 +799,9 @@ fn paint_rail_add_button(ui: &mut Ui) -> egui::Response {
             c_text_muted()
         },
     );
+    crate::ui::chrome::keyboard_focus_ring(ui, &resp, radius);
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Add SSH server")
+    });
     resp.on_hover_text("Add SSH server\u{2026}")
 }
