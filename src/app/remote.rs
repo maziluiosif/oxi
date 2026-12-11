@@ -909,8 +909,9 @@ impl OxiApp {
                 Err(e) => {
                     if self.conv.settings_page.scope.remote_host() == Some(host.as_str()) {
                         self.conv.settings_page.save_error = Some(format!(
-                            "Couldn't save {label} on {}: {e}",
-                            self.conv.servers.display_name(&host)
+                            "Couldn't save {label} on {}: {}",
+                            self.conv.servers.display_name(&host),
+                            super::remote_admin::secret_error_text(&e.to_string())
                         ));
                     }
                 }
