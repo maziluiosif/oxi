@@ -104,7 +104,11 @@ impl OxiApp {
             .map(|wi| sidebar_parent(workspaces, wi))
             .collect();
         let mut projects: Vec<usize> = (0..workspaces.len())
-            .filter(|&wi| parents[wi].is_none() && !self.is_scratch_workspace(wi))
+            .filter(|&wi| {
+                parents[wi].is_none()
+                    && !self.is_scratch_workspace(wi)
+                    && self.workspace_on_active_server(wi)
+            })
             .collect();
         let now = SystemTime::now();
         // Every sort is stable: ties keep the order projects were added in.

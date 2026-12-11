@@ -269,10 +269,16 @@ impl OxiApp {
             Stroke::new(1.0, c_border_subtle()),
         );
 
+        let viewport_w = ui.ctx().content_rect().width();
+        let rail_w = if self.server_rail_visible(viewport_w) {
+            super::server_rail::SERVER_RAIL_W
+        } else {
+            0.0
+        };
         let left_inset = if self.conv.sidebar.open {
             16.0
         } else {
-            crate::ui::window_chrome::WINDOW_CONTROLS_W + 8.0
+            (crate::ui::window_chrome::WINDOW_CONTROLS_W - rail_w).max(8.0) + 8.0
         };
         let right_inset = if self.conv.git_ui.open || self.conv.editor.split_rendered {
             10.0

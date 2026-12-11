@@ -242,11 +242,23 @@ impl OxiApp {
                                                     .collect();
                                             }
                                         });
-                                        field_label(
-                                            ui,
-                                            "Environment (KEY=VALUE per line, stored in the OS keychain)",
-                                        );
-                                        settings_text_area(ui, &mut server.env, "GITHUB_TOKEN=…", 2);
+                                        if self.conv.settings_page.scope.is_remote() {
+                                            field_label(
+                                                ui,
+                                                "Environment secrets live in the remote server's keychain.",
+                                            );
+                                        } else {
+                                            field_label(
+                                                ui,
+                                                "Environment (KEY=VALUE per line, stored in the OS keychain)",
+                                            );
+                                            settings_text_area(
+                                                ui,
+                                                &mut server.env,
+                                                "GITHUB_TOKEN=…",
+                                                2,
+                                            );
+                                        }
                                     }
                                     McpTransport::Http => {
                                         settings_text_field(
@@ -254,15 +266,22 @@ impl OxiApp {
                                             &mut server.url,
                                             "https://example.com/mcp",
                                         );
-                                        field_label(
-                                            ui,
-                                            "Bearer token (optional, stored in the OS keychain)",
-                                        );
-                                        settings_password_field(
-                                            ui,
-                                            &mut server.bearer_token,
-                                            "token",
-                                        );
+                                        if self.conv.settings_page.scope.is_remote() {
+                                            field_label(
+                                                ui,
+                                                "Bearer token lives in the remote server's keychain.",
+                                            );
+                                        } else {
+                                            field_label(
+                                                ui,
+                                                "Bearer token (optional, stored in the OS keychain)",
+                                            );
+                                            settings_password_field(
+                                                ui,
+                                                &mut server.bearer_token,
+                                                "token",
+                                            );
+                                        }
                                     }
                                 }
                                 field_label(ui, "Call timeout (seconds)");
@@ -341,8 +360,12 @@ impl OxiApp {
                 ),
             );
             let switched = self.conv.settings.computer_use != was_on;
-            let mut machines = vec![(LOCAL_MACHINE.to_string(), "This computer".to_string())];
-            machines.extend(self.connected_hosts().into_iter().map(|h| (h.clone(), h)));
+            let machines = if let Some(host) = self.remote_settings_host().map(str::to_string) {
+                let label = self.conv.servers.display_name(&host);
+                vec![(host, label)]
+            } else {
+                vec![(LOCAL_MACHINE.to_string(), "This computer".to_string())]
+            };
             for (machine, label) in machines {
                 let state = self.computer_use_state(&machine);
                 if switched || (state.is_none() && self.conv.settings.computer_use) {

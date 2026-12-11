@@ -95,15 +95,41 @@ impl OxiApp {
                     // Settings sits with the views it replaces, VS Code's gear at the foot
                     // of the activity bar: reachable from every view, even with the
                     // sidebar hidden.
-                    if crate::ui::chrome::icon_button_plain(ui, ICON_SETTINGS, 20.0, settings_on)
-                        .on_hover_text(if settings_on {
-                            "Close settings (Esc)".to_string()
-                        } else {
-                            format!("Settings ({key_comma})")
-                        })
-                        .clicked()
-                    {
+                    let settings_btn =
+                        crate::ui::chrome::icon_button_plain(ui, ICON_SETTINGS, 20.0, settings_on)
+                            .on_hover_text(if settings_on {
+                                "Close settings (Esc)".to_string()
+                            } else if self.conv.servers.has_remote() {
+                                format!("App settings ({key_comma})")
+                            } else {
+                                format!("Settings ({key_comma})")
+                            });
+                    if settings_btn.clicked() {
                         self.toggle_settings_page();
+                    }
+                    if self.conv.servers.has_remote() {
+                        settings_btn.context_menu(|ui| {
+                            if ui.button("App settings").clicked() {
+                                self.open_settings_for(super::servers::SettingsScope::App);
+                                ui.close();
+                            }
+                            let active_label = match &self.conv.servers.active {
+                                super::servers::ServerScope::Local => {
+                                    "Server settings (This computer)".to_string()
+                                }
+                                super::servers::ServerScope::Remote { host } => format!(
+                                    "Server settings ({})",
+                                    self.conv.servers.display_name(host)
+                                ),
+                            };
+                            if ui.button(active_label).clicked() {
+                                let scope = super::servers::SettingsScope::Server(
+                                    self.conv.servers.active.clone(),
+                                );
+                                self.open_settings_for(scope);
+                                ui.close();
+                            }
+                        });
                     }
 
                     if file_shown || !settings_on {

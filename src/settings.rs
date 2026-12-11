@@ -9,6 +9,7 @@ mod availability;
 mod image_gen;
 mod orchestrator;
 mod oxi_tools;
+pub mod patch;
 mod provider;
 mod router;
 

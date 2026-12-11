@@ -241,6 +241,95 @@ impl OxiApp {
 
     /// The API key field, with its status line and where to get a key.
     fn render_api_key(&mut self, ui: &mut Ui, kind: LlmProviderKind) {
+        if let Some(host) = self.remote_settings_host().map(str::to_string) {
+            let name = self.conv.servers.display_name(&host);
+            let slug = kind.slug();
+            let has_key = self
+                .remote_settings_meta()
+                .and_then(|m| m["providers"].as_array())
+                .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(slug)))
+                .and_then(|p| p["has_key"].as_bool())
+                .unwrap_or(false);
+            let draft_key = format!("{host}:provider:{slug}");
+            let mut draft = self
+                .conv
+                .settings_page
+                .remote_secret_drafts
+                .get(&draft_key)
+                .cloned()
+                .unwrap_or_default();
+            let help = if has_key {
+                format!("Saved in {name}'s keychain. Enter a new key to replace it, or clear it.")
+            } else {
+                format!("Stored in {name}'s keychain (never sent back in plain text).")
+            };
+            let mut do_save = false;
+            let mut do_clear = false;
+            setting_block(ui, "API key / token", Some(&help), |ui| {
+                if has_key {
+                    ui.horizontal(|ui| {
+                        super::layout::success_pill(ui, &format!("Key saved on {name}"));
+                        if crate::ui::chrome::ghost_button(ui, "Clear key", true).clicked() {
+                            do_clear = true;
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
+                ui.horizontal(|ui| {
+                    let r = crate::ui::chrome::settings_password_field_width(
+                        ui,
+                        &mut draft,
+                        if has_key {
+                            "Paste a new key to replace…"
+                        } else {
+                            "Paste API key for this server…"
+                        },
+                        CONTROL_W + 40.0,
+                    );
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        do_save = true;
+                    }
+                    let can_save = !draft.trim().is_empty();
+                    if ui
+                        .add_enabled(
+                            can_save,
+                            crate::ui::chrome::primary_button_widget("Save key"),
+                        )
+                        .clicked()
+                    {
+                        do_save = true;
+                    }
+                });
+            });
+            if do_clear {
+                self.conv
+                    .settings_page
+                    .remote_secret_drafts
+                    .remove(&draft_key);
+                self.remote_set_secret(
+                    &host,
+                    serde_json::json!({"provider": slug, "key": ""}),
+                    &format!("{} key", kind.label()),
+                );
+            } else if do_save && !draft.trim().is_empty() {
+                let value = draft.trim().to_string();
+                self.conv
+                    .settings_page
+                    .remote_secret_drafts
+                    .remove(&draft_key);
+                self.remote_set_secret(
+                    &host,
+                    serde_json::json!({"provider": slug, "key": value}),
+                    &format!("{} key", kind.label()),
+                );
+            } else {
+                self.conv
+                    .settings_page
+                    .remote_secret_drafts
+                    .insert(draft_key, draft);
+            }
+            return;
+        }
         let key_hint = match kind {
             LlmProviderKind::OpenAi => "OpenAI API key",
             LlmProviderKind::OpenRouter => "OpenRouter API key",

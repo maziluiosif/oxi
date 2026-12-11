@@ -260,12 +260,20 @@ impl OxiApp {
         let cli_probe = provider
             .is_acp()
             .then(|| {
-                self.conv
-                    .settings_page
-                    .cli_agents
-                    .probes
-                    .get(&provider)
-                    .cloned()
+                if let Some(host) = self.remote_settings_host() {
+                    self.remote
+                        .settings
+                        .get(host)
+                        .and_then(|c| c.cli_probes.get(&provider))
+                        .cloned()
+                } else {
+                    self.conv
+                        .settings_page
+                        .cli_agents
+                        .probes
+                        .get(&provider)
+                        .cloned()
+                }
             })
             .flatten();
         let enabled = self.conv.settings.is_provider_enabled(provider);
@@ -400,11 +408,143 @@ impl OxiApp {
             return;
         }
         if provider.is_acp() {
-            self.render_cli_agent_section(ui, provider);
+            if let Some(host) = self.remote_settings_host().map(str::to_string) {
+                let name = self.conv.servers.display_name(&host);
+                let slug = provider.slug();
+                let meta_entry = self
+                    .remote_settings_meta()
+                    .and_then(|m| m["providers"].as_array())
+                    .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(slug)))
+                    .cloned();
+                let configured = meta_entry
+                    .as_ref()
+                    .and_then(|p| p["configured"].as_bool())
+                    .unwrap_or(false);
+                let probe = self
+                    .remote
+                    .settings
+                    .get(&host)
+                    .and_then(|c| c.cli_probes.get(&provider))
+                    .cloned();
+                let probing = self
+                    .remote
+                    .settings
+                    .get(&host)
+                    .is_some_and(|c| c.cli_probing);
+                let mut trigger_refresh = false;
+                crate::ui::chrome::settings_section(
+                    ui,
+                    "Agent CLI on server",
+                    Some(&format!(
+                        "Runs on {name}. Install, update, or sign in directly on that host if needed."
+                    )),
+                    |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            match probe.as_ref() {
+                                Some(p) if p.installed() => {
+                                    match &p.auth {
+                                        CliAuthState::SignedIn { detail, short } => {
+                                            let lbl = if !detail.is_empty() {
+                                                format!("Signed in \u{00b7} {detail}")
+                                            } else if !short.is_empty() {
+                                                format!("Signed in \u{00b7} {short}")
+                                            } else {
+                                                format!("Ready on {name}")
+                                            };
+                                            super::layout::success_pill(ui, &lbl);
+                                        }
+                                        CliAuthState::SignedOut => {
+                                            super::layout::warning_pill(
+                                                ui,
+                                                &format!("Signed out on {name}"),
+                                            );
+                                        }
+                                        CliAuthState::Unknown => {
+                                            super::layout::success_pill(
+                                                ui,
+                                                &format!("Installed on {name}"),
+                                            );
+                                        }
+                                    }
+                                    if let Some(ver) = p.version.as_deref() {
+                                        ui.label(
+                                            RichText::new(format!("v{ver}"))
+                                                .size(FS_TINY)
+                                                .monospace()
+                                                .color(c_text_muted()),
+                                        );
+                                    }
+                                    if let Some(bin) = p.binary_path.as_deref() {
+                                        ui.label(
+                                            RichText::new(bin.to_string_lossy().as_ref())
+                                                .size(FS_TINY)
+                                                .monospace()
+                                                .color(c_text_faint()),
+                                        );
+                                    }
+                                }
+                                Some(_) => {
+                                    super::layout::inactive_pill(
+                                        ui,
+                                        &format!("Not installed on {name}"),
+                                    );
+                                }
+                                None => {
+                                    if configured {
+                                        super::layout::success_pill(
+                                            ui,
+                                            &format!("Ready on {name}"),
+                                        );
+                                    } else {
+                                        super::layout::inactive_pill(
+                                            ui,
+                                            &format!("Not configured on {name}"),
+                                        );
+                                    }
+                                    if let Some(cmd) = meta_entry
+                                        .as_ref()
+                                        .and_then(|p| p["default_acp_command"].as_str())
+                                    {
+                                        ui.label(
+                                            RichText::new(cmd)
+                                                .size(FS_TINY)
+                                                .monospace()
+                                                .color(c_text_muted()),
+                                        );
+                                    }
+                                }
+                            }
+                            if !probing && ghost_button(ui, "Refresh", false).clicked() {
+                                trigger_refresh = true;
+                            }
+                        });
+                    },
+                );
+                if trigger_refresh {
+                    self.remote_probe_cli_agents(&host);
+                }
+            } else {
+                self.render_cli_agent_section(ui, provider);
+            }
+        }
+        if self.is_remote_settings_scope() && provider == LlmProviderKind::LocalHf {
+            let host = self
+                .remote_settings_host()
+                .map(|h| self.conv.servers.display_name(h))
+                .unwrap_or_else(|| "this server".to_string());
+            crate::ui::chrome::settings_section(
+                ui,
+                "Local Hugging Face runtime",
+                Some(&format!(
+                    "Downloading models and starting llama-server for Local HF is managed directly on {host}."
+                )),
+                |_| {},
+            );
+            return;
         }
         self.render_provider_config(ui, provider);
 
-        if provider == LlmProviderKind::GptCodex {
+        if provider == LlmProviderKind::GptCodex && !self.is_remote_settings_scope() {
             self.render_codex_oauth_section(ui);
         }
     }
@@ -586,6 +726,39 @@ impl OxiApp {
         &self,
         ctx: &egui::Context,
     ) -> (ProviderOverviewSnapshot, bool) {
+        if let Some(host) = self.active_remote_host() {
+            let mut snap = ProviderOverviewSnapshot::default();
+            if let Some(cache) = self.remote.settings.get(host)
+                && cache.status == super::super::remote::RemoteSettingsStatus::Ready
+                && let Some(arr) = cache.meta["providers"].as_array()
+            {
+                let eff = if self.conv.settings_page.swapped {
+                    &self.conv.settings
+                } else {
+                    &cache.current
+                };
+                snap.codex_oauth_signed_in = cache.meta["codex_oauth_signed_in"]
+                    .as_bool()
+                    .unwrap_or(false);
+                for item in arr {
+                    let Some(slug) = item["id"].as_str() else {
+                        continue;
+                    };
+                    let Some(kind) = LlmProviderKind::ALL.into_iter().find(|k| k.slug() == slug)
+                    else {
+                        continue;
+                    };
+                    if item["configured"].as_bool() == Some(true) {
+                        snap.available.push(kind);
+                        if eff.is_provider_enabled(kind) {
+                            snap.configured.push(kind);
+                        }
+                    }
+                }
+                return (snap, true);
+            }
+            return (snap, false);
+        }
         use std::hash::{Hash, Hasher};
         use std::sync::{Arc, Mutex};
         use std::time::{Duration, Instant};

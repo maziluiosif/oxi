@@ -114,12 +114,14 @@ impl OxiApp {
             |ui| self.render_image_defaults(ui),
         );
 
-        settings_section(
-            ui,
-            "Quick test",
-            Some("Generates one image with the settings above, saved or not."),
-            |ui| self.render_image_test(ui),
-        );
+        if !self.is_remote_settings_scope() {
+            settings_section(
+                ui,
+                "Quick test",
+                Some("Generates one image with the settings above, saved or not."),
+                |ui| self.render_image_test(ui),
+            );
+        }
     }
 
     fn active_provider_config(&self) -> crate::settings::ProviderConfig {
@@ -259,18 +261,106 @@ impl OxiApp {
         }
         self.conv.settings_page.image_gen.address_draft = Some(draft);
 
-        setting_block(
-            ui,
-            "API key",
-            Some("Only if the server needs one (the OpenAI API does). Kept in the OS keychain."),
-            |ui| {
-                settings_password_field(
-                    ui,
-                    &mut self.conv.settings.image_gen.api_key,
-                    "Optional; OPENAI_API_KEY is used for api.openai.com",
+        if let Some(host) = self.remote_settings_host().map(str::to_string) {
+            let name = self.conv.servers.display_name(&host);
+            let has_key = self
+                .remote_settings_meta()
+                .and_then(|m| m["has_image_gen_key"].as_bool())
+                .unwrap_or(false);
+            let draft_key = format!("{host}:image_gen_api_key");
+            let mut draft = self
+                .conv
+                .settings_page
+                .remote_secret_drafts
+                .get(&draft_key)
+                .cloned()
+                .unwrap_or_default();
+            let mut do_save = false;
+            let mut do_clear = false;
+            setting_block(
+                ui,
+                "API key",
+                Some(&format!(
+                    "Only if the image endpoint needs one. Stored in {name}'s keychain."
+                )),
+                |ui| {
+                    if has_key {
+                        ui.horizontal(|ui| {
+                            super::layout::success_pill(ui, &format!("Key saved on {name}"));
+                            if ghost_button(ui, "Clear key", true).clicked() {
+                                do_clear = true;
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
+                    ui.horizontal(|ui| {
+                        let resp = settings_password_field(
+                            ui,
+                            &mut draft,
+                            if has_key {
+                                "Paste a new key to replace…"
+                            } else {
+                                "Optional; OPENAI_API_KEY is used for api.openai.com"
+                            },
+                        );
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            do_save = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                !draft.trim().is_empty(),
+                                primary_button_widget("Save key"),
+                            )
+                            .clicked()
+                        {
+                            do_save = true;
+                        }
+                    });
+                },
+            );
+            if do_clear {
+                self.conv
+                    .settings_page
+                    .remote_secret_drafts
+                    .remove(&draft_key);
+                self.remote_set_secret(
+                    &host,
+                    serde_json::json!({"image_gen_api_key": ""}),
+                    "image API key",
                 );
-            },
-        );
+            } else if do_save && !draft.trim().is_empty() {
+                let val = draft.trim().to_string();
+                self.conv
+                    .settings_page
+                    .remote_secret_drafts
+                    .remove(&draft_key);
+                self.remote_set_secret(
+                    &host,
+                    serde_json::json!({"image_gen_api_key": val}),
+                    "image API key",
+                );
+            } else {
+                self.conv
+                    .settings_page
+                    .remote_secret_drafts
+                    .insert(draft_key, draft);
+            }
+        } else {
+            setting_block(
+                ui,
+                "API key",
+                Some(
+                    "Only if the server needs one (the OpenAI API does). Kept in the OS keychain.",
+                ),
+                |ui| {
+                    settings_password_field(
+                        ui,
+                        &mut self.conv.settings.image_gen.api_key,
+                        "Optional; OPENAI_API_KEY is used for api.openai.com",
+                    );
+                },
+            );
+        }
         let url = self.conv.settings.image_gen.base_url.clone();
         let mut accept = self
             .conv
@@ -287,7 +377,9 @@ impl OxiApp {
         {
             self.conv.settings.image_gen.allow_self_signed_tls = Some(accept);
         }
-        self.render_check_server(ui, "Asks the server for its image models.");
+        if !self.is_remote_settings_scope() {
+            self.render_check_server(ui, "Asks the server for its image models.");
+        }
     }
 
     fn render_image_ssh(&mut self, ui: &mut Ui) {
@@ -490,11 +582,16 @@ impl OxiApp {
     }
 
     fn render_image_cli(&mut self, ui: &mut Ui) {
-        let state = &mut self.conv.settings_page.image_gen;
-        if state.detected_cli.is_none() && state.cli_rx.is_none() {
-            self.spawn_cli_detect(ui.ctx());
+        let is_remote = self.is_remote_settings_scope();
+        if !is_remote {
+            let state = &mut self.conv.settings_page.image_gen;
+            if state.detected_cli.is_none() && state.cli_rx.is_none() {
+                self.spawn_cli_detect(ui.ctx());
+            }
         }
-        let detected = self.conv.settings_page.image_gen.detected_cli.clone();
+        let detected = (!is_remote)
+            .then(|| self.conv.settings_page.image_gen.detected_cli.clone())
+            .flatten();
         let hint = match &detected {
             Some(Some(path)) => path.clone(),
             _ => "mflux-generate-flux2 (auto-detected)".to_string(),
@@ -508,27 +605,29 @@ impl OxiApp {
             ),
             |ui| {
                 settings_text_field(ui, &mut self.conv.settings.image_gen.cli_binary, &hint);
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let (text, color) = match &detected {
-                        None => ("Looking for mflux\u{2026}".to_string(), c_text_muted()),
-                        Some(Some(path)) => (format!("{ICON_CHECK} Found {path}"), c_success()),
-                        Some(None) => (
-                            "mflux not found. Install it with `uv tool install mflux`, or set the path."
-                                .to_string(),
-                            c_text_muted(),
-                        ),
-                    };
-                    ui.label(RichText::new(text).size(FS_TINY).color(color));
-                    if detected.is_some()
-                        && crate::ui::chrome::mini_button(ui, "Detect again").clicked()
-                    {
-                        redetect = true;
-                    }
-                });
+                if !is_remote {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let (text, color) = match &detected {
+                            None => ("Looking for mflux\u{2026}".to_string(), c_text_muted()),
+                            Some(Some(path)) => (format!("{ICON_CHECK} Found {path}"), c_success()),
+                            Some(None) => (
+                                "mflux not found. Install it with `uv tool install mflux`, or set the path."
+                                    .to_string(),
+                                c_text_muted(),
+                            ),
+                        };
+                        ui.label(RichText::new(text).size(FS_TINY).color(color));
+                        if detected.is_some()
+                            && crate::ui::chrome::mini_button(ui, "Detect again").clicked()
+                        {
+                            redetect = true;
+                        }
+                    });
+                }
             },
         );
-        if redetect {
+        if redetect && !is_remote {
             self.conv.settings_page.image_gen.detected_cli = None;
             self.spawn_cli_detect(ui.ctx());
         }

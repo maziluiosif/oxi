@@ -9,6 +9,8 @@ use crate::theme::*;
 use crate::ui::chrome::{ghost_button, primary_button, settings_nav_row};
 
 use super::super::OxiApp;
+use super::super::remote::RemoteSettingsStatus;
+use super::super::servers::{ServerScope, SettingsScope};
 use super::super::state::{SettingsExitAction, SettingsTab};
 use crate::settings::LlmProviderKind;
 
@@ -72,14 +74,184 @@ const SETTINGS_NAV: &[SettingsNavGroup] = &[
     },
 ];
 
+impl SettingsTab {
+    /// True for tabs that configure a server's agents, providers, tools, connectors, and Git;
+    /// false for desktop-client UX tabs (Appearance, Editor, Voice, Storage, About).
+    pub(crate) fn is_server_tab(self) -> bool {
+        matches!(
+            self,
+            Self::Providers
+                | Self::ImageGen
+                | Self::Agent
+                | Self::Connectors
+                | Self::Permissions
+                | Self::Prompts
+                | Self::GitHub
+                | Self::Server
+        )
+    }
+}
+
 impl OxiApp {
+    /// True when the Settings page is currently targeting a remote SSH host.
+    pub(crate) fn is_remote_settings_scope(&self) -> bool {
+        self.conv.settings_page.scope.is_remote()
+    }
+
+    /// Host name when the Settings page is targeting a remote SSH host.
+    pub(crate) fn remote_settings_host(&self) -> Option<&str> {
+        self.conv.settings_page.scope.remote_host()
+    }
+
+    /// Metadata (`providers`, `has_github_token`, `has_image_gen_key`, `mcp_secrets`) for the
+    /// remote host currently open in Settings.
+    pub(crate) fn remote_settings_meta(&self) -> Option<&serde_json::Value> {
+        let host = self.remote_settings_host()?;
+        self.remote.settings.get(host).map(|c| &c.meta)
+    }
+
+    /// True when Settings should split App tabs from Server tabs (whenever remote servers exist,
+    /// or the user explicitly opened Server Settings).
+    fn settings_scope_split_active(&self) -> bool {
+        self.conv.servers.has_remote() || self.conv.settings_page.scope.is_server()
+    }
+
+    /// Whether `tab` belongs in the currently selected Settings scope.
+    fn settings_tab_in_scope(&self, tab: SettingsTab) -> bool {
+        if !self.settings_scope_split_active() {
+            return true;
+        }
+        match self.conv.settings_page.scope {
+            SettingsScope::App => !tab.is_server_tab(),
+            SettingsScope::Server(_) => tab.is_server_tab(),
+        }
+    }
+
+    fn ensure_tab_matches_scope(&mut self) {
+        if !self.settings_tab_in_scope(self.conv.settings_page.tab) {
+            self.conv.settings_page.tab = match self.conv.settings_page.scope {
+                SettingsScope::App => SettingsTab::Appearance,
+                SettingsScope::Server(_) => SettingsTab::Providers,
+            };
+            self.conv.settings_page.provider_detail_open = false;
+        }
+    }
+
+    /// Run `f` with `self.conv.settings` and `self.conv.settings_page.original` temporarily
+    /// swapped with the active remote host's cached settings when editing a remote server.
+    /// Always swaps back before returning.
+    pub(crate) fn with_settings_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let remote_host = self
+            .conv
+            .settings_page
+            .scope
+            .remote_host()
+            .map(str::to_string);
+        let can_swap = remote_host.as_deref().is_some_and(|h| {
+            self.remote
+                .settings
+                .get(h)
+                .is_some_and(|c| c.status == RemoteSettingsStatus::Ready)
+        });
+        if !can_swap {
+            return f(self);
+        }
+        let host = remote_host.expect("checked above");
+        let (mut remote_current, mut remote_original) = {
+            let cache = self.remote.settings.get_mut(&host).expect("checked above");
+            (
+                std::mem::take(&mut cache.current),
+                std::mem::take(&mut cache.original),
+            )
+        };
+        let mut saved_local_original = self.conv.settings_page.original.take();
+        std::mem::swap(&mut self.conv.settings, &mut remote_current);
+        self.conv.settings_page.original = Some(remote_original);
+        self.conv.settings_page.swapped = true;
+
+        let result = f(self);
+
+        self.conv.settings_page.swapped = false;
+        std::mem::swap(&mut self.conv.settings, &mut remote_current);
+        remote_original = self
+            .conv
+            .settings_page
+            .original
+            .take()
+            .unwrap_or_else(|| remote_current.clone());
+        self.conv.settings_page.original = saved_local_original.take();
+        if let Some(cache) = self.remote.settings.get_mut(&host) {
+            cache.current = remote_current;
+            cache.original = remote_original;
+        }
+        result
+    }
+
     pub(crate) fn open_settings_page(&mut self) {
+        self.open_settings_for(SettingsScope::App);
+    }
+
+    /// Open the Settings page directly in `scope` (App Settings, Local Server Settings, or a
+    /// remote SSH host's Server Settings).
+    pub(crate) fn open_settings_for(&mut self, scope: SettingsScope) {
+        if self.conv.settings_page.open {
+            self.switch_settings_scope(scope);
+            return;
+        }
         if self.conv.settings_page.original.is_none() {
             self.conv.settings_page.original = Some(self.conv.settings.clone());
         }
+        self.conv.settings_page.scope = scope.clone();
         self.conv.settings_page.save_error = None;
         self.conv.settings_page.search.clear();
         self.conv.settings_page.open = true;
+        self.ensure_tab_matches_scope();
+        if let Some(host) = scope.remote_host() {
+            self.remote_fetch_settings(host);
+        }
+    }
+
+    /// Switch the open Settings page between App Settings and any Server's Settings, flushing
+    /// pending edits on the previous scope first.
+    pub(crate) fn switch_settings_scope(&mut self, target: SettingsScope) {
+        if self.conv.settings_page.scope == target {
+            if let Some(host) = target.remote_host() {
+                let needs_load = self
+                    .remote
+                    .settings
+                    .get(host)
+                    .is_none_or(|c| c.status != RemoteSettingsStatus::Ready);
+                if needs_load {
+                    self.remote_fetch_settings(host);
+                }
+            }
+            return;
+        }
+        // Flush pending edits in the outgoing scope before switching.
+        self.with_settings_scope(|app| {
+            if app.settings_dirty() {
+                let _ = app.save_settings_page();
+            }
+        });
+        self.conv.settings_page.scope = target.clone();
+        self.conv.settings_page.save_error = None;
+        self.conv.settings_page.saved_at = None;
+        if self.conv.settings_page.tab != SettingsTab::Providers {
+            self.conv.settings_page.provider_detail_open = false;
+        }
+        self.conv.settings_page.key_edited = None;
+        self.conv.settings_page.key_first = None;
+        self.ensure_tab_matches_scope();
+        if let Some(host) = target.remote_host() {
+            let needs_load = self
+                .remote
+                .settings
+                .get(host)
+                .is_none_or(|c| c.status != RemoteSettingsStatus::Ready || c.stale);
+            if needs_load {
+                self.remote_fetch_settings(host);
+            }
+        }
     }
 
     /// Open Settings, or leave it (asking about unsaved changes) when it is already open:
@@ -238,8 +410,12 @@ impl OxiApp {
     /// Leave Settings. Changes save as they are made, so anything still pending is written
     /// first; when that write fails the page stays open with the error and its fixes.
     pub(crate) fn request_settings_exit(&mut self, action: SettingsExitAction) {
-        if self.conv.settings_page.open && self.settings_dirty() && !self.save_settings_page() {
-            return;
+        if self.conv.settings_page.open {
+            let blocked =
+                self.with_settings_scope(|app| app.settings_dirty() && !app.save_settings_page());
+            if blocked {
+                return;
+            }
         }
         self.close_settings_page();
         self.continue_after_settings_exit(action);
@@ -251,11 +427,60 @@ impl OxiApp {
         self.conv.settings_page.open = false;
         self.conv.settings_page.key_first = None;
         self.conv.settings_page.focus_key = false;
+        self.conv.settings_page.remote_secret_drafts.clear();
         self.focus_active_view_next_frame();
     }
 
     /// Write the settings now. Returns false (and shows the error on the page) when it fails.
     pub(crate) fn save_settings_page(&mut self) -> bool {
+        if let Some(host) = self
+            .conv
+            .settings_page
+            .scope
+            .remote_host()
+            .map(str::to_string)
+        {
+            if !self.conv.settings_page.swapped {
+                return true;
+            }
+            let Some(orig) = self.conv.settings_page.original.clone() else {
+                return true;
+            };
+            let orig_val = match serde_json::to_value(&orig) {
+                Ok(v) => v,
+                Err(e) => {
+                    self.conv.settings_page.save_error = Some(e.to_string());
+                    return false;
+                }
+            };
+            let cur_val = match serde_json::to_value(&self.conv.settings) {
+                Ok(v) => v,
+                Err(e) => {
+                    self.conv.settings_page.save_error = Some(e.to_string());
+                    return false;
+                }
+            };
+            let patch = crate::settings::patch::json_diff(&orig_val, &cur_val);
+            if crate::settings::patch::is_empty_patch(&patch) {
+                self.conv.settings_page.save_error = None;
+                self.conv.settings_page.original = Some(self.conv.settings.clone());
+                return true;
+            }
+            if self.remote_save_settings_patch(&host, patch, orig) {
+                self.conv.settings_page.save_error = None;
+                self.conv.settings_page.original = Some(self.conv.settings.clone());
+                return true;
+            }
+            let name = self.conv.servers.display_name(&host);
+            self.conv.settings_page.save_error =
+                Some(format!("Not saved: {name} is offline. Reconnect to save."));
+            self.conv.settings_page.save_failed_at = self.conv.settings_page.last_input_at;
+            return false;
+        }
+        debug_assert!(
+            !self.conv.settings_page.swapped,
+            "save_settings_page attempted local AppSettings::save() while swapped with remote settings"
+        );
         // Failures stay on the Settings page (inline banner) — routing them to the
         // chat's stream-error banner hid them from the view the user is looking at.
         let page = &mut self.conv.settings_page;
@@ -364,12 +589,20 @@ impl OxiApp {
             self.conv.settings = original;
         }
         self.conv.settings_page.save_error = None;
-        self.reapply_appearance(ctx);
-        // The switch took effect on connected servers as soon as it was flipped.
+        let remote_host = self
+            .conv
+            .settings_page
+            .scope
+            .remote_host()
+            .map(str::to_string);
+        if remote_host.is_none() {
+            self.reapply_appearance(ctx);
+        }
         if self.conv.settings.computer_use != computer_use {
-            self.sync_computer_use(crate::app::remote::LOCAL_MACHINE, false);
-            for host in self.connected_hosts() {
+            if let Some(host) = remote_host {
                 self.sync_computer_use(&host, false);
+            } else {
+                self.sync_computer_use(crate::app::remote::LOCAL_MACHINE, false);
             }
         }
     }
@@ -389,10 +622,23 @@ impl OxiApp {
     }
 
     pub(crate) fn render_settings_page(&mut self, ui: &mut Ui) {
-        if self.conv.settings_page.original.is_none() {
+        let mut pending_scope_switch: Option<SettingsScope> = None;
+        self.with_settings_scope(|app| {
+            pending_scope_switch = app.render_settings_page_inner(ui);
+        });
+        if let Some(target) = pending_scope_switch {
+            self.switch_settings_scope(target);
+        }
+    }
+
+    fn render_settings_page_inner(&mut self, ui: &mut Ui) -> Option<SettingsScope> {
+        let mut next_scope: Option<SettingsScope> = None;
+        if !self.is_remote_settings_scope() && self.conv.settings_page.original.is_none() {
             self.conv.settings_page.original = Some(self.conv.settings.clone());
         }
-        self.autosave_settings(ui.ctx());
+        if !self.is_remote_settings_scope() || self.conv.settings_page.swapped {
+            self.autosave_settings(ui.ctx());
+        }
         // The chat sidebar's width (within reason), so opening Settings doesn't jump the
         // boundary between the sidebar and the page.
         const SIDEBAR_W_MIN: f32 = 200.0;
@@ -419,7 +665,9 @@ impl OxiApp {
                         .show(ui, |ui| {
                             ui.set_min_width(ui.max_rect().width());
                             ui.set_min_height(ui.max_rect().height());
-                            self.render_settings_sidebar(ui);
+                            if let Some(s) = self.render_settings_sidebar(ui) {
+                                next_scope = Some(s);
+                            }
                         });
                     ui.expand_to_include_rect(ui.max_rect());
                 },
@@ -499,6 +747,7 @@ impl OxiApp {
                             self.render_settings_save_bar(ui);
                         }
                         let area = ui.max_rect();
+                        self.render_settings_scope_header(ui, area);
                         self.render_saved_chip(ui, area);
                         ui.expand_to_include_rect(ui.max_rect());
                     });
@@ -506,6 +755,63 @@ impl OxiApp {
                 },
             );
         });
+        next_scope
+    }
+
+    /// Left-aligned badge inside the fixed titlebar strip showing whether the user is editing
+    /// App Settings or a specific Server's Settings.
+    fn render_settings_scope_header(&self, ui: &Ui, area: egui::Rect) {
+        if !self.settings_scope_split_active() {
+            return;
+        }
+        let w = SETTINGS_CONTENT_MAX.min((area.width() - 64.0).max(0.0));
+        let left = area.center().x - w * 0.5;
+        let y = area.top() + crate::ui::window_chrome::TITLEBAR_H * 0.5;
+        let (dot_color, text) = match &self.conv.settings_page.scope {
+            SettingsScope::App => (None, "App settings \u{00b7} This computer".to_string()),
+            SettingsScope::Server(ServerScope::Local) => (
+                Some(c_success()),
+                "Server settings \u{00b7} This computer".to_string(),
+            ),
+            SettingsScope::Server(ServerScope::Remote { host }) => {
+                let (c, _) = super::super::server_rail::conn_status_color(
+                    self.remote.state(host).as_ref(),
+                    ui.input(|i| i.time),
+                );
+                let name = self.conv.servers.display_name(host);
+                (Some(c), format!("Server settings \u{00b7} {name}"))
+            }
+        };
+        let painter = ui.painter();
+        let galley = painter.layout_no_wrap(
+            text,
+            egui::FontId::new(FS_SMALL, strong_font()),
+            c_text_muted(),
+        );
+        let pad = egui::vec2(10.0, 4.0);
+        let dot_w = if dot_color.is_some() { 13.0 } else { 0.0 };
+        let size = egui::vec2(
+            dot_w + galley.size().x + pad.x * 2.0,
+            galley.size().y + pad.y * 2.0,
+        );
+        let rect = egui::Rect::from_min_size(egui::pos2(left, y - size.y * 0.5), size);
+        painter.rect(
+            rect,
+            CornerRadius::same(255),
+            c_bg_sidebar(),
+            Stroke::new(1.0, c_border_subtle()),
+            egui::StrokeKind::Inside,
+        );
+        let mut x = rect.left() + pad.x;
+        if let Some(c) = dot_color {
+            painter.circle_filled(egui::pos2(x + 3.5, rect.center().y), 3.5, c);
+            x += dot_w;
+        }
+        painter.galley(
+            egui::pos2(x, rect.center().y - galley.size().y * 0.5),
+            galley,
+            c_text_muted(),
+        );
     }
 
     /// Bottom bar shown when settings could not be written: the error, Try again, and
@@ -584,7 +890,8 @@ impl OxiApp {
         ui.advance_cursor_after_rect(rect);
     }
 
-    fn render_settings_sidebar(&mut self, ui: &mut Ui) {
+    fn render_settings_sidebar(&mut self, ui: &mut Ui) -> Option<SettingsScope> {
+        let mut switch_scope: Option<SettingsScope> = None;
         ui.set_min_width(ui.max_rect().width());
 
         // Same spot and look as the chat sidebar's "New chat": the way out comes first.
@@ -615,6 +922,15 @@ impl OxiApp {
             self.request_settings_exit(SettingsExitAction::BackToChat);
         }
         ui.add_space(SPACE_SM);
+
+        // OpenBot-style scope switcher: hop directly between App Settings, This computer's
+        // Server Settings, and any saved SSH server's Settings.
+        if self.settings_scope_split_active() {
+            if let Some(s) = self.render_settings_scope_switcher(ui) {
+                switch_scope = Some(s);
+            }
+            ui.add_space(SPACE_SM);
+        }
 
         let search = if self.conv.settings_page.search.is_empty() {
             crate::ui::chrome::sidebar_text_field(
@@ -667,7 +983,11 @@ impl OxiApp {
             ScrollArea::vertical()
                 .id_salt("settings_nav_scroll")
                 .auto_shrink([false, false])
-                .show(ui, |ui| self.render_settings_nav(ui));
+                .show(ui, |ui| {
+                    if let Some(s) = self.render_settings_nav(ui) {
+                        switch_scope = Some(s);
+                    }
+                });
         } else {
             let hits = super::search::search(&query);
             let mut chosen = enter.then(|| hits.first().map(|hit| hit.target)).flatten();
@@ -696,42 +1016,253 @@ impl OxiApp {
                         }
                     }
                 });
-            if let Some(target) = chosen {
-                self.go_to_settings_target(ui.ctx(), target);
+            if let Some(target) = chosen
+                && let Some(s) = self.go_to_settings_target(ui.ctx(), target)
+            {
+                switch_scope = Some(s);
             }
         }
+        switch_scope
     }
 
-    fn render_settings_nav(&mut self, ui: &mut Ui) {
-        for (group_i, group) in SETTINGS_NAV.iter().enumerate() {
-            if group_i > 0 {
+    fn render_settings_scope_switcher(&mut self, ui: &mut Ui) -> Option<SettingsScope> {
+        let mut chosen: Option<SettingsScope> = None;
+        let mut open_add = false;
+        let time = ui.input(|i| i.time);
+        let cur_scope = self.conv.settings_page.scope.clone();
+        let (label, dot) = match &cur_scope {
+            SettingsScope::App => ("App settings".to_string(), None),
+            SettingsScope::Server(ServerScope::Local) => (
+                "Server \u{00b7} This computer".to_string(),
+                Some(c_success()),
+            ),
+            SettingsScope::Server(ServerScope::Remote { host }) => {
+                let (c, _) = super::super::server_rail::conn_status_color(
+                    self.remote.state(host).as_ref(),
+                    time,
+                );
+                (
+                    format!("Server \u{00b7} {}", self.conv.servers.display_name(host)),
+                    Some(c),
+                )
+            }
+        };
+        let (rect, resp) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
+        let menu_id = ui.id().with("settings_scope_menu");
+        let menu_open = egui::Popup::is_id_open(ui.ctx(), menu_id);
+        let hovered = resp.hovered() || menu_open;
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(RADIUS_ROW),
+            if hovered { c_row_hover() } else { c_bg_main() },
+            Stroke::new(
+                1.0,
+                if hovered {
+                    c_border()
+                } else {
+                    c_border_subtle()
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        let mut x = rect.left() + 9.0;
+        if let Some(dot_color) = dot {
+            ui.painter()
+                .circle_filled(egui::pos2(x + 3.5, rect.center().y), 3.5, dot_color);
+            x += 12.0;
+        } else {
+            ui.painter().text(
+                egui::pos2(x + 5.0, rect.center().y),
+                egui::Align2::CENTER_CENTER,
+                ICON_SETTINGS,
+                egui::FontId::new(11.0, icon_font()),
+                c_text_muted(),
+            );
+            x += 16.0;
+        }
+        let text_rect = egui::Rect::from_min_max(
+            egui::pos2(x, rect.top()),
+            egui::pos2((rect.right() - 20.0).max(x + 16.0), rect.bottom()),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&label)
+                            .font(egui::FontId::new(FS_SMALL, strong_font()))
+                            .color(c_text_strong()),
+                    )
+                    .truncate()
+                    .selectable(false),
+                );
+            });
+        });
+        ui.painter().text(
+            egui::pos2(rect.right() - 10.0, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            ICON_ANGLE_DOWN,
+            egui::FontId::new(9.0, icon_font()),
+            c_text_faint(),
+        );
+
+        let servers = self.conv.servers.servers.clone();
+        egui::Popup::from_toggle_button_response(&resp)
+            .id(menu_id)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_min_width(210.0);
+                let app_lbl = if cur_scope == SettingsScope::App {
+                    format!("{ICON_CHECK}  App settings (This computer)")
+                } else {
+                    "App settings (This computer)".to_string()
+                };
+                if ui.button(app_lbl).clicked() {
+                    chosen = Some(SettingsScope::App);
+                    ui.close();
+                }
+                ui.separator();
+                let local_srv = SettingsScope::Server(ServerScope::Local);
+                let local_lbl = if cur_scope == local_srv {
+                    format!("{ICON_CHECK}  Server \u{00b7} This computer")
+                } else {
+                    "Server \u{00b7} This computer".to_string()
+                };
+                if ui.button(local_lbl).clicked() {
+                    chosen = Some(local_srv);
+                    ui.close();
+                }
+                for srv in &servers {
+                    let target = SettingsScope::Server(ServerScope::remote(srv.host.clone()));
+                    let (_, status) = super::super::server_rail::conn_status_color(
+                        self.remote.state(&srv.host).as_ref(),
+                        time,
+                    );
+                    let lbl = if cur_scope == target {
+                        format!(
+                            "{ICON_CHECK}  Server \u{00b7} {} ({status})",
+                            srv.display_name()
+                        )
+                    } else {
+                        format!("Server \u{00b7} {} ({status})", srv.display_name())
+                    };
+                    if ui.button(lbl).clicked() {
+                        chosen = Some(target);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui.button("Add server (SSH)\u{2026}").clicked() {
+                    open_add = true;
+                    ui.close();
+                }
+            });
+        if open_add {
+            self.open_remote_dialog();
+        }
+        chosen
+    }
+
+    fn render_settings_nav(&mut self, ui: &mut Ui) -> Option<SettingsScope> {
+        let mut switch_scope: Option<SettingsScope> = None;
+        let mut first_group = true;
+        for group in SETTINGS_NAV.iter() {
+            let visible: Vec<_> = group
+                .items
+                .iter()
+                .copied()
+                .filter(|(tab, _, _)| self.settings_tab_in_scope(*tab))
+                .collect();
+            if visible.is_empty() {
+                continue;
+            }
+            if !first_group {
                 ui.add_space(SPACE_SM);
             }
+            first_group = false;
             if !group.caption.is_empty() {
                 crate::ui::chrome::sidebar_caption(ui, group.caption);
                 ui.add_space(2.0);
             }
-            for (tab, icon, label) in group.items {
-                let selected = self.conv.settings_page.tab == *tab;
-                let dirty = self.settings_tab_dirty(*tab);
+            for (tab, icon, label) in visible {
+                let selected = self.conv.settings_page.tab == tab;
+                let dirty = self.settings_tab_dirty(tab);
                 let response = settings_nav_row(ui, icon, label, selected, dirty);
                 if response.clicked() {
-                    if *tab == SettingsTab::Providers {
+                    if tab == SettingsTab::Providers {
                         self.conv.settings_page.provider_detail_open = false;
                     }
-                    self.conv.settings_page.tab = *tab;
+                    self.conv.settings_page.tab = tab;
                 }
                 ui.add_space(1.0);
             }
         }
+        // Quick cross-link at the bottom of the Settings nav (OpenBot style).
+        if self.settings_scope_split_active() {
+            ui.add_space(SPACE_MD);
+            crate::ui::chrome::hairline(ui);
+            ui.add_space(SPACE_SM);
+            let (link_icon, link_label, target) = match &self.conv.settings_page.scope {
+                SettingsScope::App => {
+                    let srv = self.conv.servers.active.clone();
+                    let label = match &srv {
+                        ServerScope::Local => {
+                            "Server settings (This computer) \u{2192}".to_string()
+                        }
+                        ServerScope::Remote { host } => {
+                            format!(
+                                "Server settings ({}) \u{2192}",
+                                self.conv.servers.display_name(host)
+                            )
+                        }
+                    };
+                    (ICON_SERVER, label, SettingsScope::Server(srv))
+                }
+                SettingsScope::Server(_) => (
+                    ICON_APPEARANCE,
+                    "App settings (This computer) \u{2192}".to_string(),
+                    SettingsScope::App,
+                ),
+            };
+            if crate::ui::chrome::flat_button_icon(
+                ui,
+                link_icon,
+                &link_label,
+                FS_TINY,
+                egui::vec2(ui.available_width(), CONTROL_HEIGHT),
+                c_text_muted(),
+            )
+            .clicked()
+            {
+                switch_scope = Some(target);
+            }
+        }
+        switch_scope
     }
 
     fn go_to_settings_target(
         &mut self,
         ctx: &egui::Context,
         target: super::search::SettingsTarget,
-    ) {
+    ) -> Option<SettingsScope> {
         use super::search::SettingsTarget;
+        let target_tab = match target {
+            SettingsTarget::Page { tab, .. } => tab,
+            SettingsTarget::Provider { .. } => SettingsTab::Providers,
+        };
+        // If the user searches for a setting belonging to the other scope (e.g. searching "OpenAI"
+        // while in App Settings), smoothly hop to the appropriate scope!
+        let mut switch_scope = None;
+        if !self.settings_tab_in_scope(target_tab) {
+            switch_scope = Some(if target_tab.is_server_tab() {
+                SettingsScope::Server(self.conv.servers.active.clone())
+            } else {
+                SettingsScope::App
+            });
+        }
         match target {
             SettingsTarget::Page { tab, card } => {
                 self.conv.settings_page.tab = tab;
@@ -760,9 +1291,90 @@ impl OxiApp {
             }
         }
         self.conv.settings_page.search.clear();
+        switch_scope
     }
 
     fn render_settings_body(&mut self, ui: &mut Ui) {
+        if let Some(host) = self.remote_settings_host().map(str::to_string) {
+            let status = self.remote.settings.get(&host).map(|c| c.status.clone());
+            let stale = self.remote.settings.get(&host).is_some_and(|c| c.stale);
+            let name = self.conv.servers.display_name(&host);
+            match status {
+                None | Some(RemoteSettingsStatus::Loading) => {
+                    ui.add_space(28.0);
+                    crate::ui::chrome::card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            crate::theme::small_spinner(ui);
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(format!("Loading settings from {name}\u{2026}"))
+                                    .size(FS_SMALL)
+                                    .color(c_text()),
+                            );
+                        });
+                        if let Some(crate::remote::client::ConnState::Connecting) =
+                            self.remote.state(&host)
+                        {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!("Connecting to {host} over SSH\u{2026}"))
+                                    .size(FS_TINY)
+                                    .color(c_text_muted()),
+                            );
+                        }
+                    });
+                    return;
+                }
+                Some(RemoteSettingsStatus::Failed(err)) => {
+                    ui.add_space(28.0);
+                    crate::ui::chrome::card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(strong_rich(
+                            format!("Could not load settings from {name}"),
+                            FS_H2,
+                            c_error_fg(),
+                        ));
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(&err).size(FS_SMALL).color(c_text_muted()));
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if primary_button(ui, "Retry").clicked() {
+                                self.retry_remote_host(&host);
+                                self.remote_fetch_settings(&host);
+                            }
+                            if ghost_button(ui, "Back to App settings", false).clicked() {
+                                self.conv.settings_page.scope = SettingsScope::App;
+                                self.ensure_tab_matches_scope();
+                            }
+                        });
+                    });
+                    return;
+                }
+                Some(RemoteSettingsStatus::Ready) => {
+                    if stale {
+                        crate::ui::chrome::alert_banner(
+                            ui,
+                            &format!(
+                                "Settings changed on {name} while you were editing. Reload to see the latest values, or keep editing to overwrite."
+                            ),
+                            false,
+                        );
+                        ui.horizontal(|ui| {
+                            if primary_button(ui, "Reload from server").clicked() {
+                                self.remote_fetch_settings(&host);
+                            }
+                            if ghost_button(ui, "Keep my edits", false).clicked()
+                                && let Some(cache) = self.remote.settings.get_mut(&host)
+                            {
+                                cache.stale = false;
+                            }
+                        });
+                        ui.add_space(SPACE_MD);
+                    }
+                }
+            }
+        }
         match self.conv.settings_page.tab {
             SettingsTab::Providers => self.render_settings_providers_panel(ui),
             SettingsTab::ImageGen => self.render_settings_image_gen_panel(ui),
@@ -1087,5 +1699,228 @@ mod tests {
         app.request_settings_exit(SettingsExitAction::BackToChat);
         assert!(!app.conv.settings_page.open, "left Settings straight away");
         assert!(!app.settings_dirty());
+    }
+
+    #[test]
+    fn remote_scope_swap_isolates_local_settings_and_never_clobbers_local_keys() {
+        let mut app = app_with_settings_open();
+        app.conv.settings.system_prompt = "local prompt".into();
+        app.conv.settings.github_token = "local-secret-token".into();
+        app.conv.settings_page.original = Some(app.conv.settings.clone());
+
+        let remote_settings = crate::settings::AppSettings {
+            system_prompt: "remote prompt".into(),
+            ..Default::default()
+        };
+        app.remote.settings.insert(
+            "devbox".into(),
+            crate::app::remote::RemoteSettingsCache {
+                status: RemoteSettingsStatus::Ready,
+                current: remote_settings.clone(),
+                original: remote_settings,
+                meta: serde_json::json!({}),
+                stale: false,
+                saving: false,
+                fetching: false,
+                cli_probes: std::collections::HashMap::new(),
+                cli_probing: false,
+                cli_checked_at: None,
+                cli_unsupported: false,
+            },
+        );
+        app.conv.settings_page.scope = SettingsScope::Server(ServerScope::remote("devbox"));
+
+        app.with_settings_scope(|app| {
+            assert!(app.conv.settings_page.swapped);
+            assert_eq!(app.conv.settings.system_prompt, "remote prompt");
+            assert!(app.conv.settings.github_token.is_empty());
+            app.conv.settings.system_prompt = "edited remote prompt".into();
+            assert!(app.settings_dirty());
+            // Offline host returns false without touching local disk or local secrets.
+            assert!(!app.save_settings_page());
+            assert!(app.conv.settings_page.save_error.is_some());
+        });
+
+        assert!(!app.conv.settings_page.swapped);
+        assert_eq!(app.conv.settings.system_prompt, "local prompt");
+        assert_eq!(app.conv.settings.github_token, "local-secret-token");
+        assert_eq!(
+            app.remote.settings["devbox"].current.system_prompt,
+            "edited remote prompt"
+        );
+    }
+
+    #[test]
+    fn scope_splits_app_and_server_tabs_when_remote_servers_exist() {
+        let mut app = app_with_settings_open();
+        // Single-machine mode (no remote servers): App scope shows every tab.
+        app.conv.servers.servers.clear();
+        assert!(app.settings_tab_in_scope(SettingsTab::Appearance));
+        assert!(app.settings_tab_in_scope(SettingsTab::Providers));
+
+        // Once a remote server is saved, App and Server scopes separate cleanly.
+        app.conv.servers.ensure_saved("devbox");
+        app.conv.settings_page.scope = SettingsScope::App;
+        assert!(app.settings_tab_in_scope(SettingsTab::Appearance));
+        assert!(app.settings_tab_in_scope(SettingsTab::Editor));
+        assert!(!app.settings_tab_in_scope(SettingsTab::Providers));
+        assert!(!app.settings_tab_in_scope(SettingsTab::Connectors));
+
+        app.conv.settings_page.scope = SettingsScope::Server(ServerScope::remote("devbox"));
+        assert!(!app.settings_tab_in_scope(SettingsTab::Appearance));
+        assert!(app.settings_tab_in_scope(SettingsTab::Providers));
+        assert!(app.settings_tab_in_scope(SettingsTab::Connectors));
+        assert!(app.settings_tab_in_scope(SettingsTab::Agent));
+        assert!(app.settings_tab_in_scope(SettingsTab::Server));
+    }
+
+    #[test]
+    fn remote_server_settings_sync_imports_workspaces_and_respects_remote_provider_readiness() {
+        let mut app = app_with_settings_open();
+        app.conv.settings_page.open = false;
+        app.conv.settings.active_provider = LlmProviderKind::OpenAi;
+        app.conv
+            .settings
+            .providers
+            .get_mut(&LlmProviderKind::OpenAi)
+            .unwrap()
+            .api_key
+            .clear();
+
+        let mut remote_settings = crate::settings::AppSettings::default();
+        remote_settings.normalize();
+        remote_settings.active_provider = LlmProviderKind::OpenRouter;
+        remote_settings
+            .providers
+            .get_mut(&LlmProviderKind::OpenRouter)
+            .unwrap()
+            .model_id = "anthropic/claude-sonnet-4".into();
+        remote_settings.workspaces = vec![
+            crate::settings::WorkspaceEntry {
+                root_path: "/home/manu/app".into(),
+                folded: false,
+                pinned: vec!["/home/manu/.config/oxi/chats/chat1.json".into()],
+                archived: vec![],
+                folded_groups: vec![],
+                added_at: Some(100),
+            },
+            crate::settings::WorkspaceEntry {
+                root_path: "ssh://other/skip".into(),
+                folded: false,
+                pinned: vec![],
+                archived: vec![],
+                folded_groups: vec![],
+                added_at: None,
+            },
+        ];
+        remote_settings.pinned_projects = vec!["/home/manu/app".into()];
+        remote_settings.last_active_workspace_root_path = Some("/home/manu/app".into());
+
+        let snapshot = serde_json::json!({
+            "settings": serde_json::to_value(&remote_settings).unwrap(),
+            "codex_oauth_signed_in": true,
+            "providers": [
+                {"id": "openrouter", "configured": true, "has_key": true},
+                {"id": "openai", "configured": false, "has_key": false},
+            ]
+        });
+
+        let mut cache = crate::app::remote::RemoteSettingsCache {
+            status: RemoteSettingsStatus::Loading,
+            current: crate::settings::AppSettings::default(),
+            original: crate::settings::AppSettings::default(),
+            meta: serde_json::Value::Null,
+            stale: false,
+            saving: false,
+            fetching: false,
+            cli_probes: std::collections::HashMap::new(),
+            cli_probing: false,
+            cli_checked_at: None,
+            cli_unsupported: false,
+        };
+        cache.apply_snapshot(&snapshot).unwrap();
+        app.conv.servers.ensure_saved("devbox");
+        app.conv.servers.active = ServerScope::remote("devbox");
+        app.remote.settings.insert("devbox".into(), cache);
+
+        app.sync_remote_server_workspaces_in_memory("devbox");
+
+        // Local workspace from server is imported with ssh:// prefix; nested ssh:// is skipped.
+        let imported = app
+            .conv
+            .workspaces
+            .iter()
+            .position(|w| w.root_path == "ssh://devbox/home/manu/app");
+        assert!(imported.is_some());
+        assert!(
+            !app.conv
+                .workspaces
+                .iter()
+                .any(|w| w.root_path.contains("other/skip"))
+        );
+        let wi = imported.unwrap();
+        assert_eq!(app.conv.active_workspace, wi);
+        assert!(
+            app.conv.workspaces[wi]
+                .pinned
+                .contains(&"ssh://devbox/home/manu/.config/oxi/chats/chat1.json".to_string())
+        );
+        assert!(
+            app.conv
+                .settings
+                .pinned_projects
+                .contains(&"ssh://devbox/home/manu/app".to_string())
+        );
+
+        // New chat config on this remote workspace adopts the server's active provider & model.
+        let key = crate::app::SessionKey {
+            workspace_idx: wi,
+            session_idx: 0,
+        };
+        app.session_mut_by_key(key).config = None;
+        let cfg = app.ensure_session_config(key);
+        assert_eq!(cfg.provider, LlmProviderKind::OpenRouter);
+        assert_eq!(cfg.model_id, "anthropic/claude-sonnet-4");
+
+        // Remote provider readiness trusts server metadata instead of empty wire api_key.
+        app.conv.settings_page.open = true;
+        app.conv.settings_page.scope = SettingsScope::Server(ServerScope::remote("devbox"));
+        app.with_settings_scope(|app| {
+            assert!(app.active_provider_ready());
+            assert!(!app.provider_key_missing(LlmProviderKind::OpenRouter));
+            assert!(app.provider_key_missing(LlmProviderKind::OpenAi));
+        });
+    }
+
+    #[test]
+    fn sidebar_projects_filters_by_active_server() {
+        let mut app = app_with_settings_open();
+        app.conv.no_workspace = false;
+        app.conv.workspaces.clear();
+        for root in [
+            "/tmp/local-a",
+            "ssh://devbox/home/u/api",
+            "ssh://gpu/srv/train",
+        ] {
+            app.conv.workspaces.push(crate::app::Workspace {
+                root_path: root.into(),
+                sessions: vec![OxiApp::blank_session("New chat")],
+                active: 0,
+                sidebar_folded: false,
+                pinned: Vec::new(),
+                archived: Vec::new(),
+                folded_groups: Vec::new(),
+                added_at: None,
+                worktree: None,
+            });
+        }
+        app.conv.servers.active = ServerScope::Local;
+        assert_eq!(app.sidebar_projects(), vec![0]);
+
+        app.conv.servers.active = ServerScope::remote("devbox");
+        assert_eq!(app.sidebar_projects(), vec![1]);
+
+        app.conv.servers.active = ServerScope::remote("gpu");
+        assert_eq!(app.sidebar_projects(), vec![2]);
     }
 }

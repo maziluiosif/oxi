@@ -255,9 +255,21 @@ fn server_file() -> Option<std::path::PathBuf> {
     if cfg!(all(target_os = "macos", not(test))) {
         return Some(server_file_path());
     }
-    std::env::var_os(SERVER_FILE_ENV)
-        .filter(|v| !v.is_empty())
-        .map(|_| server_file_path())
+    let path = server_file_path();
+    let env_set = std::env::var_os(SERVER_FILE_ENV).is_some_and(|v| !v.is_empty());
+    if env_set || (!cfg!(test) && path.exists()) {
+        return Some(path);
+    }
+    None
+}
+
+/// Last modification time of `server-secrets.json`, if it exists on disk.
+/// Used by the headless daemon to reload secrets when the local desktop app updates them.
+pub fn server_file_mtime() -> Option<std::time::SystemTime> {
+    if cfg!(test) {
+        return None;
+    }
+    file_mtime(&server_file_path())
 }
 
 fn server_file_path() -> std::path::PathBuf {

@@ -177,6 +177,12 @@ impl eframe::App for OxiApp {
             self.render_status_bar(ui);
         }
 
+        // OpenBot-style leftmost Server Rail: shown above the status bar whenever at least one
+        // remote SSH server exists (or toggled on), and wide enough.
+        if self.server_rail_visible(viewport_size.x) {
+            self.render_server_rail(ui);
+        }
+
         // Bottom terminal panel (added before the CentralPanel so it claims the bottom strip and
         // the chat area fills what's left). Hidden while the settings page is open.
         if self.conv.terminal_panel.open && !self.conv.settings_page.open {
@@ -217,6 +223,7 @@ impl eframe::App for OxiApp {
         self.render_comment_draft(ui.ctx());
         self.render_pr_dialog(ui.ctx());
         self.render_remote_dialog(ui.ctx());
+        self.render_server_rename_dialog(ui.ctx());
         self.render_editor_prompt(ui.ctx());
         self.render_shortcuts_sheet(ui.ctx());
         crate::ui::image_viewer::show(ui.ctx());
@@ -484,6 +491,14 @@ impl OxiApp {
             ctx.input(|i| i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::O));
         let search_chats =
             ctx.input(|i| i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::E));
+        // ⌃⌘1…9 on macOS (Ctrl+Shift+1…9 elsewhere) switches servers in rail order (1 = Local,
+        // 2…9 = saved SSH hosts). Consumed before `take_project_digit`.
+        let server_digit =
+            if super::file_explorer::chord_pending(ctx) || self.conv.editor.file_picker_open {
+                None
+            } else {
+                ctx.input_mut(take_server_digit)
+            };
         // Ctrl+1…9 (⌃ on macOS, where ⌘1…9 picks editor tabs) opens the nth sidebar project.
         // A pending Cmd/Ctrl+K chord owns the digit (Ctrl+K Ctrl+1 folds, off macOS).
         let project_digit = if super::file_explorer::chord_pending(ctx) {
@@ -531,6 +546,9 @@ impl OxiApp {
         if search_chats && pickers_free {
             self.open_sidebar_search();
         }
+        if let Some(slot) = server_digit {
+            self.switch_server_slot(slot);
+        }
         if let Some(n) = project_digit
             && pickers_free
             && let Some(&wi) = self.sidebar_projects().get(n - 1)
@@ -563,8 +581,12 @@ impl OxiApp {
             self.toggle_settings_page();
         }
         if self.conv.settings_page.open {
-            if save_file && self.settings_dirty() {
-                self.save_settings_page();
+            if save_file {
+                self.with_settings_scope(|app| {
+                    if app.settings_dirty() {
+                        app.save_settings_page();
+                    }
+                });
             }
             if find_file {
                 self.conv.settings_page.focus_search = true;
@@ -712,6 +734,32 @@ impl OxiApp {
             self.focus_active_view_next_frame();
         }
     }
+}
+
+/// Takes ⌃⌘1…9 (macOS) or Ctrl+Shift+1…9 (Windows/Linux) for switching servers in rail order.
+fn take_server_digit(input: &mut egui::InputState) -> Option<usize> {
+    let pressed = |event: &egui::Event| match event {
+        egui::Event::Key {
+            key,
+            physical_key,
+            pressed: true,
+            modifiers,
+            ..
+        } if if cfg!(target_os = "macos") {
+            modifiers.ctrl && modifiers.mac_cmd && !modifiers.alt && !modifiers.shift
+        } else {
+            modifiers.ctrl && modifiers.shift && !modifiers.alt && !modifiers.mac_cmd
+        } =>
+        {
+            super::file_explorer::digit(physical_key.unwrap_or(*key))
+        }
+        _ => None,
+    };
+    let position = input
+        .events
+        .iter()
+        .position(|event| pressed(event).is_some())?;
+    pressed(&input.events.remove(position))
 }
 
 /// Takes a Ctrl+digit press (Ctrl alone: no Alt, which is AltGr on Windows, nor Shift or Cmd)
