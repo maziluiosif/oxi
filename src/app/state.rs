@@ -477,6 +477,8 @@ pub struct SessionRunState {
     /// until the user returns to the chat so the sidebar can draw an attention indicator.
     pub completion_unseen: bool,
     pub waiting_response: bool,
+    /// Hide routine server and checklist progress until the next turn in this chat.
+    pub progress_hidden: bool,
     pub stream_started_at: Option<Instant>,
     /// When the running turn last produced any event; drives the "no updates" notice.
     pub last_event_at: Option<Instant>,
@@ -533,6 +535,7 @@ impl SessionRunState {
     pub fn keeps_chat_modes(&self) -> bool {
         self.plan_mode
             || self.evidence_mode.enabled()
+            || self.progress_hidden
             || self.last_turn_planned
             || !self.queued.is_empty()
     }
@@ -554,6 +557,7 @@ impl SessionRunState {
     pub fn begin_waiting_response(&mut self) {
         self.completion_unseen = false;
         self.waiting_response = true;
+        self.progress_hidden = false;
         self.stream_started_at = Some(Instant::now());
         self.last_event_at = self.stream_started_at;
         self.turn_usage = TokenUsage::default();
