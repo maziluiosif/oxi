@@ -36,7 +36,7 @@ use crate::settings::{AppSettings, LlmProviderKind};
 mod daemon;
 pub mod phone;
 mod remote_app;
-mod settings_api;
+pub(crate) mod settings_api;
 pub use remote_app::HISTORY_MISMATCH;
 
 pub const SUBCOMMAND: &str = "headless";
@@ -327,6 +327,7 @@ struct Server {
     tx: Sender<Input>,
     settings: AppSettings,
     settings_mtime: Option<SystemTime>,
+    secrets_mtime: Option<SystemTime>,
     executor: AgentExecutor,
     tunnels: crate::compute::TunnelManager,
     acp: crate::agent::acp::AcpManager,
@@ -369,6 +370,7 @@ impl Server {
         Self {
             tx,
             settings_mtime: settings_mtime(),
+            secrets_mtime: secrets_mtime(),
             settings,
             executor,
             tunnels: crate::compute::TunnelManager::spawn(),
@@ -393,17 +395,22 @@ impl Server {
         }
     }
 
-    /// Pick up settings changed in the app (keys, providers, approvals) since the last turn.
-    fn refresh_settings(&mut self) {
+    /// Pick up settings or secrets changed in the local app (keys, providers, approvals,
+    /// workspaces) since the last check. Returns `true` when anything was reloaded from disk.
+    fn refresh_settings(&mut self) -> bool {
         #[cfg(test)]
         if self.settings_pinned {
-            return;
+            return false;
         }
         let mtime = settings_mtime();
-        if mtime != self.settings_mtime {
+        let smtime = secrets_mtime();
+        if mtime != self.settings_mtime || smtime != self.secrets_mtime {
             self.settings = AppSettings::load();
             self.settings_mtime = mtime;
+            self.secrets_mtime = smtime;
+            return true;
         }
+        false
     }
 
     /// Change the settings file without clobbering edits the app made since it was read.
@@ -421,6 +428,7 @@ impl Server {
         }
         self.settings = settings;
         self.settings_mtime = settings_mtime();
+        self.secrets_mtime = secrets_mtime();
     }
 
     /// Serve until an editor stops the server or, see [`Self::should_exit`], it is done.
@@ -618,6 +626,10 @@ impl Server {
             "settings.get" => self.settings_get(),
             "settings.set" => self.settings_set(&params),
             "settings.set_secret" => self.settings_set_secret(&params),
+            "providers.cli_status" => match self.providers_cli_status(to) {
+                Ok(()) => return true,
+                Err(e) => Err(e),
+            },
             "chat.save" => self.save_chat(&params),
             "daemon.stop" => {
                 log::info!("headless: editor {client} stopped the server");
@@ -788,6 +800,9 @@ impl Server {
             return;
         }
         self.last_disk_check = Instant::now();
+        if self.refresh_settings() {
+            self.notify("settings_changed", Value::Null);
+        }
         let ids: Vec<String> = self.chats.keys().cloned().collect();
         for id in ids {
             self.reload_if_changed(&id);

@@ -1721,6 +1721,11 @@ mod tests {
                 meta: serde_json::json!({}),
                 stale: false,
                 saving: false,
+                fetching: false,
+                cli_probes: std::collections::HashMap::new(),
+                cli_probing: false,
+                cli_checked_at: None,
+                cli_unsupported: false,
             },
         );
         app.conv.settings_page.scope = SettingsScope::Server(ServerScope::remote("devbox"));
@@ -1767,6 +1772,124 @@ mod tests {
         assert!(app.settings_tab_in_scope(SettingsTab::Connectors));
         assert!(app.settings_tab_in_scope(SettingsTab::Agent));
         assert!(app.settings_tab_in_scope(SettingsTab::Server));
+    }
+
+    #[test]
+    fn remote_server_settings_sync_imports_workspaces_and_respects_remote_provider_readiness() {
+        let mut app = app_with_settings_open();
+        app.conv.settings_page.open = false;
+        app.conv.settings.active_provider = LlmProviderKind::OpenAi;
+        app.conv
+            .settings
+            .providers
+            .get_mut(&LlmProviderKind::OpenAi)
+            .unwrap()
+            .api_key
+            .clear();
+
+        let mut remote_settings = crate::settings::AppSettings::default();
+        remote_settings.normalize();
+        remote_settings.active_provider = LlmProviderKind::OpenRouter;
+        remote_settings
+            .providers
+            .get_mut(&LlmProviderKind::OpenRouter)
+            .unwrap()
+            .model_id = "anthropic/claude-sonnet-4".into();
+        remote_settings.workspaces = vec![
+            crate::settings::WorkspaceEntry {
+                root_path: "/home/manu/app".into(),
+                folded: false,
+                pinned: vec!["/home/manu/.config/oxi/chats/chat1.json".into()],
+                archived: vec![],
+                folded_groups: vec![],
+                added_at: Some(100),
+            },
+            crate::settings::WorkspaceEntry {
+                root_path: "ssh://other/skip".into(),
+                folded: false,
+                pinned: vec![],
+                archived: vec![],
+                folded_groups: vec![],
+                added_at: None,
+            },
+        ];
+        remote_settings.pinned_projects = vec!["/home/manu/app".into()];
+        remote_settings.last_active_workspace_root_path = Some("/home/manu/app".into());
+
+        let snapshot = serde_json::json!({
+            "settings": serde_json::to_value(&remote_settings).unwrap(),
+            "codex_oauth_signed_in": true,
+            "providers": [
+                {"id": "openrouter", "configured": true, "has_key": true},
+                {"id": "openai", "configured": false, "has_key": false},
+            ]
+        });
+
+        let mut cache = crate::app::remote::RemoteSettingsCache {
+            status: RemoteSettingsStatus::Loading,
+            current: crate::settings::AppSettings::default(),
+            original: crate::settings::AppSettings::default(),
+            meta: serde_json::Value::Null,
+            stale: false,
+            saving: false,
+            fetching: false,
+            cli_probes: std::collections::HashMap::new(),
+            cli_probing: false,
+            cli_checked_at: None,
+            cli_unsupported: false,
+        };
+        cache.apply_snapshot(&snapshot).unwrap();
+        app.conv.servers.ensure_saved("devbox");
+        app.conv.servers.active = ServerScope::remote("devbox");
+        app.remote.settings.insert("devbox".into(), cache);
+
+        app.sync_remote_server_workspaces_in_memory("devbox");
+
+        // Local workspace from server is imported with ssh:// prefix; nested ssh:// is skipped.
+        let imported = app
+            .conv
+            .workspaces
+            .iter()
+            .position(|w| w.root_path == "ssh://devbox/home/manu/app");
+        assert!(imported.is_some());
+        assert!(
+            !app.conv
+                .workspaces
+                .iter()
+                .any(|w| w.root_path.contains("other/skip"))
+        );
+        let wi = imported.unwrap();
+        assert_eq!(app.conv.active_workspace, wi);
+        assert!(
+            app.conv.workspaces[wi]
+                .pinned
+                .contains(&"ssh://devbox/home/manu/.config/oxi/chats/chat1.json".to_string())
+        );
+        assert!(
+            app.conv
+                .settings
+                .pinned_projects
+                .contains(&"ssh://devbox/home/manu/app".to_string())
+        );
+
+        // New chat config on this remote workspace adopts the server's active provider & model.
+        let key = crate::app::SessionKey {
+            workspace_idx: wi,
+            session_idx: 0,
+        };
+        app.session_mut_by_key(key).config = None;
+        let cfg = app.ensure_session_config(key);
+        assert_eq!(cfg.provider, LlmProviderKind::OpenRouter);
+        assert_eq!(cfg.model_id, "anthropic/claude-sonnet-4");
+
+        // Remote provider readiness trusts server metadata instead of empty wire api_key.
+        app.conv.settings_page.open = true;
+        app.conv.settings_page.scope = SettingsScope::Server(ServerScope::remote("devbox"));
+        app.with_settings_scope(|app| {
+            assert!(app.active_provider_ready());
+            assert!(!app.provider_key_missing(LlmProviderKind::OpenRouter));
+            assert!(app.provider_key_missing(LlmProviderKind::OpenAi));
+        });
     }
 
     #[test]

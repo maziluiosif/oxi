@@ -356,6 +356,13 @@ impl OxiApp {
         if let ServerScope::Remote { host } = &target {
             let host = host.clone();
             self.ensure_remote_connected(&host);
+            let needs_settings =
+                self.remote.settings.get(&host).is_none_or(|c| {
+                    c.status != super::remote::RemoteSettingsStatus::Ready || c.stale
+                });
+            if needs_settings {
+                self.remote_fetch_settings(&host);
+            }
             for wi in 0..self.conv.workspaces.len() {
                 if crate::remote::host_of(&self.conv.workspaces[wi].root_path) == Some(&host) {
                     self.remote_list_chats(wi);

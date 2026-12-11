@@ -6,6 +6,10 @@ pub(super) fn settings_mtime() -> Option<SystemTime> {
         .ok()
 }
 
+pub(super) fn secrets_mtime() -> Option<SystemTime> {
+    crate::secrets::server_file_mtime()
+}
+
 pub(super) fn unix_secs(time: SystemTime) -> u64 {
     time.duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_secs())

@@ -63,6 +63,10 @@ enum Asked {
         host: String,
         label: String,
     },
+    /// `providers.cli_status` probe of coding-agent CLIs installed on the server.
+    CliStatus {
+        host: String,
+    },
     /// Shown as a sidebar notice when it fails.
     Action(&'static str),
 }
@@ -78,12 +82,21 @@ pub(crate) struct RemoteSettingsCache {
     pub status: RemoteSettingsStatus,
     pub current: crate::settings::AppSettings,
     pub original: crate::settings::AppSettings,
-    /// Metadata returned by `settings.get`: `providers`, `has_github_token`,
-    /// `has_image_gen_key`, `mcp_secrets`, `path`.
+    /// Metadata returned by `settings.get`: `providers`, `codex_oauth_signed_in`,
+    /// `has_github_token`, `has_image_gen_key`, `mcp_secrets`, `path`.
     pub meta: Value,
     /// True when a `settings_changed` notification arrived while the user had local unsaved edits.
     pub stale: bool,
     pub saving: bool,
+    /// True while a `settings.get` request is currently in flight for this host.
+    pub fetching: bool,
+    /// Coding-agent CLI probes reported by the remote host via `providers.cli_status`.
+    pub cli_probes:
+        HashMap<crate::settings::LlmProviderKind, crate::agent::acp::cli_manage::CliProbeInfo>,
+    pub cli_probing: bool,
+    pub cli_checked_at: Option<std::time::Instant>,
+    /// True when the remote daemon is too old to implement `providers.cli_status`.
+    pub cli_unsupported: bool,
 }
 
 impl RemoteSettingsCache {
@@ -95,6 +108,11 @@ impl RemoteSettingsCache {
             meta: Value::Null,
             stale: false,
             saving: false,
+            fetching: false,
+            cli_probes: HashMap::new(),
+            cli_probing: false,
+            cli_checked_at: None,
+            cli_unsupported: false,
         }
     }
 
@@ -104,13 +122,14 @@ impl RemoteSettingsCache {
             .cloned()
             .ok_or_else(|| "missing settings payload".to_string())?;
         let (mut parsed, _) = crate::settings::AppSettings::from_current_value(settings_val);
-        parsed.normalize();
+        parsed.normalize_remote();
         self.current = parsed.clone();
         self.original = parsed;
         self.meta = snapshot.clone();
         self.status = RemoteSettingsStatus::Ready;
         self.stale = false;
         self.saving = false;
+        self.fetching = false;
         Ok(())
     }
 
@@ -141,8 +160,11 @@ pub(crate) struct RemoteState {
     pub(crate) dialog: Option<ConnectDialog>,
     /// Computer use on each machine, by host; [`LOCAL_MACHINE`] is this one.
     pub(crate) computer_use: Arc<Mutex<BTreeMap<String, Result<Value, String>>>>,
-    /// Per-host cached remote settings for Server Settings.
+    /// Per-host cached remote settings for Server Settings and active remote sessions.
     pub(crate) settings: HashMap<String, RemoteSettingsCache>,
+    /// Remote workspace roots the user explicitly removed this session, so a background
+    /// `settings.get` sync does not immediately re-add them.
+    pub(crate) dismissed_roots: HashSet<String>,
 }
 
 /// [`RemoteState::computer_use`] key of the machine running the app.
@@ -173,6 +195,7 @@ impl Default for RemoteState {
             dialog: None,
             computer_use: Arc::default(),
             settings: HashMap::new(),
+            dismissed_roots: HashSet::new(),
         }
     }
 }
@@ -300,7 +323,8 @@ impl OxiApp {
         (!info.is_null()).then_some(info)
     }
 
-    /// Request `settings.get` from `host` and cache the result for Server Settings.
+    /// Request `settings.get` from `host` and cache the result for Server Settings and
+    /// active remote workspaces.
     pub(crate) fn remote_fetch_settings(&mut self, host: &str) {
         let host_owned = host.to_string();
         self.ensure_remote_connected(&host_owned);
@@ -309,21 +333,181 @@ impl OxiApp {
             .settings
             .entry(host_owned.clone())
             .or_insert_with(RemoteSettingsCache::loading);
-        entry.status = RemoteSettingsStatus::Loading;
+        if entry.fetching {
+            return;
+        }
+        // Keep Ready visible during background refreshes so Settings doesn't flash a spinner.
+        if entry.status != RemoteSettingsStatus::Ready {
+            entry.status = RemoteSettingsStatus::Loading;
+        }
         entry.stale = false;
         let Some(client) = self.remote.connected(&host_owned) else {
             // Will auto-fetch once `on_remote_state` sees `ConnState::Connected`.
             if let Some(ConnState::Failed(err)) = self.remote.state(&host_owned)
                 && let Some(cache) = self.remote.settings.get_mut(&host_owned)
+                && cache.status != RemoteSettingsStatus::Ready
             {
                 cache.status = RemoteSettingsStatus::Failed(err);
             }
             return;
         };
         let pending = client.request("settings.get", json!({}));
+        if let Some(cache) = self.remote.settings.get_mut(&host_owned) {
+            cache.fetching = true;
+        }
         self.remote
             .asked
             .push((Asked::SettingsGet { host: host_owned }, pending));
+    }
+
+    /// Ask `host` to probe its installed coding-agent CLIs (`providers.cli_status`).
+    pub(crate) fn remote_probe_cli_agents(&mut self, host: &str) {
+        let host_owned = host.to_string();
+        if self
+            .remote
+            .settings
+            .get(&host_owned)
+            .is_some_and(|e| e.cli_probing || e.cli_unsupported)
+        {
+            return;
+        }
+        let Some(client) = self.remote.connected(&host_owned) else {
+            return;
+        };
+        let pending = client.request("providers.cli_status", json!({}));
+        let entry = self
+            .remote
+            .settings
+            .entry(host_owned.clone())
+            .or_insert_with(RemoteSettingsCache::loading);
+        entry.cli_probing = true;
+        self.remote
+            .asked
+            .push((Asked::CliStatus { host: host_owned }, pending));
+    }
+
+    /// Import workspaces saved in local `oxi` on `host` into this desktop's workspace list
+    /// (prefixed with `ssh://<host>/...`) so connecting to a server immediately shows its
+    /// projects, pins, and chats without adding every folder by hand.
+    pub(crate) fn sync_remote_server_workspaces(&mut self, host: &str) {
+        self.sync_remote_server_workspaces_inner(host, true);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sync_remote_server_workspaces_in_memory(&mut self, host: &str) {
+        self.sync_remote_server_workspaces_inner(host, false);
+    }
+
+    fn sync_remote_server_workspaces_inner(&mut self, host: &str, persist: bool) {
+        let Some(cache) = self.remote.settings.get(host) else {
+            return;
+        };
+        if cache.status != RemoteSettingsStatus::Ready {
+            return;
+        }
+        let remote_workspaces = cache.current.workspaces.clone();
+        let remote_pinned: HashSet<String> = cache
+            .current
+            .pinned_projects
+            .iter()
+            .filter(|p| !p.contains("://"))
+            .map(|p| crate::remote::location(host, &crate::session_store::normalize_root(p)))
+            .collect();
+        let remote_last_active = cache
+            .current
+            .last_active_workspace_root_path
+            .as_deref()
+            .filter(|p| !p.contains("://"))
+            .map(|p| crate::remote::location(host, &crate::session_store::normalize_root(p)));
+
+        let mut added_indices = Vec::new();
+        for entry in remote_workspaces {
+            let trimmed = entry.root_path.trim();
+            if trimmed.is_empty() || trimmed.contains("://") {
+                continue;
+            }
+            let normalized = crate::session_store::normalize_root(trimmed);
+            let root = crate::remote::location(host, &normalized);
+            if self.remote.dismissed_roots.contains(&root)
+                || self.conv.workspaces.iter().any(|w| w.root_path == root)
+            {
+                continue;
+            }
+            let pinned: Vec<String> = entry
+                .pinned
+                .iter()
+                .map(|f| {
+                    if crate::remote::is_remote(f) {
+                        f.clone()
+                    } else {
+                        crate::remote::location(host, f)
+                    }
+                })
+                .collect();
+            let archived: Vec<String> = entry
+                .archived
+                .iter()
+                .map(|f| {
+                    if crate::remote::is_remote(f) {
+                        f.clone()
+                    } else {
+                        crate::remote::location(host, f)
+                    }
+                })
+                .collect();
+            self.conv.workspaces.push(super::state::Workspace {
+                root_path: root.clone(),
+                sessions: placeholder_sessions(),
+                active: 0,
+                sidebar_folded: entry.folded,
+                pinned,
+                archived,
+                folded_groups: entry.folded_groups,
+                added_at: entry.added_at,
+                worktree: None,
+            });
+            let wi = self.conv.workspaces.len() - 1;
+            if remote_pinned.contains(&root) && !self.conv.settings.pinned_projects.contains(&root)
+            {
+                self.conv.settings.pinned_projects.push(root);
+            }
+            added_indices.push(wi);
+        }
+
+        if added_indices.is_empty() {
+            return;
+        }
+
+        for wi in &added_indices {
+            self.remote_list_chats(*wi);
+        }
+
+        // If the user is currently looking at this server and didn't have a workspace selected
+        // on it yet, focus the server's last active project (or its first imported project).
+        if self.conv.servers.active.host() == Some(host)
+            && !self.workspace_on_active_server(self.conv.active_workspace)
+        {
+            let target_wi = remote_last_active
+                .as_deref()
+                .and_then(|root| {
+                    self.conv
+                        .workspaces
+                        .iter()
+                        .position(|w| w.root_path == root)
+                })
+                .or_else(|| added_indices.first().copied());
+            if let Some(wi) = target_wi {
+                if persist {
+                    self.select_workspace(wi);
+                } else {
+                    self.conv.active_workspace = wi;
+                }
+            }
+        }
+        if persist {
+            self.drop_scratch_workspace();
+            self.sync_workspaces_to_settings();
+        }
     }
 
     /// Send an RFC 7396 merge patch to `host` via `settings.set`. Returns false if offline.
@@ -463,30 +647,28 @@ impl OxiApp {
                 ConnState::Connecting => {}
             }
         }
-        // When a remote server finishes connecting while Server Settings is open for it,
-        // automatically load (or retry) its settings.
-        if self.conv.settings_page.open && self.conv.settings_page.scope.remote_host() == Some(host)
-        {
-            match &state {
-                ConnState::Connected => {
-                    let needs_fetch = self
-                        .remote
-                        .settings
-                        .get(host)
-                        .is_none_or(|c| !matches!(c.status, RemoteSettingsStatus::Ready));
-                    if needs_fetch {
-                        self.remote_fetch_settings(host);
-                    }
+        // When a remote server finishes connecting, always load its settings so both
+        // Server Settings and remote chat/workspace views mirror the server's local oxi config.
+        match &state {
+            ConnState::Connected => {
+                let is_dirty = self
+                    .remote
+                    .settings
+                    .get(host)
+                    .is_some_and(RemoteSettingsCache::is_dirty);
+                if !is_dirty {
+                    self.remote_fetch_settings(host);
                 }
-                ConnState::Failed(err) => {
-                    if let Some(cache) = self.remote.settings.get_mut(host)
-                        && cache.status != RemoteSettingsStatus::Ready
-                    {
+            }
+            ConnState::Failed(err) => {
+                if let Some(cache) = self.remote.settings.get_mut(host) {
+                    cache.fetching = false;
+                    if cache.status != RemoteSettingsStatus::Ready {
                         cache.status = RemoteSettingsStatus::Failed(err.clone());
                     }
                 }
-                ConnState::Connecting => {}
             }
+            ConnState::Connecting => {}
         }
         if state != ConnState::Connected {
             return;
@@ -569,14 +751,20 @@ impl OxiApp {
                 }
             }
             "settings_changed" => {
-                if let Some(cache) = self.remote.settings.get_mut(host) {
-                    if cache.saving {
-                        // Our own save triggered this broadcast; the reply updates the cache.
-                    } else if cache.is_dirty() {
+                let (saving, dirty) = self
+                    .remote
+                    .settings
+                    .get(host)
+                    .map(|c| (c.saving, c.is_dirty()))
+                    .unwrap_or((false, false));
+                if saving {
+                    // Our own save triggered this broadcast; the reply updates the cache.
+                } else if dirty {
+                    if let Some(cache) = self.remote.settings.get_mut(host) {
                         cache.stale = true;
-                    } else {
-                        self.remote_fetch_settings(host);
                     }
+                } else {
+                    self.remote_fetch_settings(host);
                 }
             }
             _ => {}
@@ -593,19 +781,77 @@ impl OxiApp {
                     .insert(host, result);
             }
             Asked::SettingsGet { host } => {
-                let entry = self
-                    .remote
-                    .settings
-                    .entry(host.clone())
-                    .or_insert_with(RemoteSettingsCache::loading);
-                match result {
-                    Ok(snapshot) => {
-                        if let Err(e) = entry.apply_snapshot(&snapshot) {
-                            entry.status = RemoteSettingsStatus::Failed(e);
+                let mut ok = false;
+                let mut should_probe_cli = false;
+                {
+                    let entry = self
+                        .remote
+                        .settings
+                        .entry(host.clone())
+                        .or_insert_with(RemoteSettingsCache::loading);
+                    entry.fetching = false;
+                    match result {
+                        Ok(snapshot) => {
+                            if let Err(e) = entry.apply_snapshot(&snapshot) {
+                                entry.status = RemoteSettingsStatus::Failed(e);
+                            } else {
+                                ok = true;
+                                should_probe_cli = self.conv.settings_page.open
+                                    && self.conv.settings_page.scope.remote_host()
+                                        == Some(host.as_str())
+                                    && !entry.cli_probing
+                                    && entry.cli_checked_at.is_none()
+                                    && !entry.cli_unsupported;
+                            }
+                        }
+                        Err(e) => {
+                            if entry.status != RemoteSettingsStatus::Ready {
+                                entry.status = RemoteSettingsStatus::Failed(e);
+                            }
                         }
                     }
-                    Err(e) => {
-                        entry.status = RemoteSettingsStatus::Failed(e);
+                }
+                if ok {
+                    self.sync_remote_server_workspaces(&host);
+                    // If the active chat is a fresh unsaved chat on this host, adopt the
+                    // server's default provider/model now that its settings have arrived.
+                    let key = self.active_session_key();
+                    if crate::remote::host_of(&self.conv.workspaces[key.workspace_idx].root_path)
+                        == Some(host.as_str())
+                        && self.session_by_key(key).session_file.is_none()
+                        && self.session_by_key(key).messages.is_empty()
+                    {
+                        self.session_mut_by_key(key).config = None;
+                        self.restore_active_session_config();
+                    }
+                }
+                if should_probe_cli {
+                    self.remote_probe_cli_agents(&host);
+                }
+            }
+            Asked::CliStatus { host } => {
+                if let Some(cache) = self.remote.settings.get_mut(&host) {
+                    cache.cli_probing = false;
+                    cache.cli_checked_at = Some(std::time::Instant::now());
+                    match result {
+                        Ok(val) => {
+                            cache.cli_unsupported = false;
+                            if let Some(arr) = val["probes"].as_array() {
+                                cache.cli_probes.clear();
+                                for item in arr {
+                                    if let Some(probe) =
+                                        crate::headless::settings_api::cli_probe_from_json(item)
+                                    {
+                                        cache.cli_probes.insert(probe.kind, probe);
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            if e.contains("unknown method") {
+                                cache.cli_unsupported = true;
+                            }
+                        }
                     }
                 }
             }
@@ -824,6 +1070,7 @@ impl OxiApp {
                 Asked::SettingsGet { host }
                 | Asked::SettingsSet { host, .. }
                 | Asked::SettingsSecret { host, .. }
+                | Asked::CliStatus { host }
                 | Asked::ComputerUse { host }
                 | Asked::Turn { host, .. } => {
                     in_use.insert(host.as_str());
