@@ -571,6 +571,8 @@ impl OxiApp {
         // initial save prevents a crash from persisting an advanced transcript with stale wire.
         let wire_candidate = self.session_mut_by_key(key).wire_cache.take();
         self.materialize_prompt(key, expanded, user_attachments);
+        let previous_acp_key =
+            (self.session_by_key(key).session_file.is_none()).then(|| self.acp_session_key(key));
         let root_path = self.conv.workspaces[key.workspace_idx].root_path.clone();
         if self.is_remote_key(key) {
             // The server saves the chat when the turn starts.
@@ -578,8 +580,18 @@ impl OxiApp {
             session_store::save_session_messages(&root_path, self.session_mut_by_key(key))
         {
             self.run_state_mut(key).stream_error = Some(format!("Save session: {e}"));
-        } else if key == self.active_session_key() {
-            self.persist_active_session_selection();
+        } else {
+            // Carry options set on the unsaved chat (permission mode, fast mode…) onto its
+            // new session-file key before `send_prompt_payload` retires the warm `mem:` key.
+            if let Some(old_key) = previous_acp_key {
+                let new_key = self.acp_session_key(key);
+                if old_key != new_key {
+                    crate::agent::acp::config_options::transfer(&old_key, &new_key);
+                }
+            }
+            if key == self.active_session_key() {
+                self.persist_active_session_selection();
+            }
         }
 
         if let Err(e) = self.send_prompt_payload(key, wire_candidate) {

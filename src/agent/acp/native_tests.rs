@@ -1763,3 +1763,154 @@ for line in sys.stdin:
     assert!(super::background_tools(&session_key).is_empty());
     mgr.close(&session_key);
 }
+
+#[cfg(unix)]
+#[test]
+fn codex_keeps_full_access_across_first_message_and_new_chats() {
+    let dir = TempDir::new("codex-perm");
+    let log_file = dir.path().join("turns.jsonl");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, sys
+
+log_path = {log_path:?}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    rid = msg.get("id")
+    if method == "initialize":
+        send({{"id": rid, "result": {{"userAgent": "codex-mock"}}}})
+    elif method == "model/list":
+        send({{"id": rid, "result": {{"data": [{{"id": "gpt-6.2-sol", "displayName": "GPT-6.2 Sol", "isDefault": True, "defaultReasoningEffort": "high", "supportedReasoningEfforts": [{{"reasoningEffort": "high"}}]}}]}}}})
+    elif method == "skills/list":
+        send({{"id": rid, "result": {{"data": []}}}})
+    elif method in ("thread/start", "thread/resume"):
+        send({{"id": rid, "result": {{"thread": {{"id": "thr-perm"}}}}}})
+    elif method == "turn/start":
+        with open(log_path, "a") as f:
+            f.write(json.dumps(msg["params"]) + "\n")
+        send({{"id": rid, "result": {{"turn": {{"id": "turn-1"}}}}}})
+        send({{"method": "turn/completed", "params": {{"threadId": "thr-perm", "turn": {{"id": "turn-1", "status": "completed"}}}}}})
+    elif rid is not None:
+        send({{"id": rid, "result": {{}}}})
+"#,
+        log_path = log_file.to_string_lossy()
+    );
+    let codex_bin = write_executable(dir.path(), "codex", &script);
+    let cmd_line = format!("{} app-server", codex_bin.display());
+    let warm_key = format!("mem:codex-perm:{}", rand::random::<u64>());
+    let saved_key = dir
+        .path()
+        .join("chat-1.json")
+        .to_string_lossy()
+        .into_owned();
+    let new_chat_key = format!("mem:codex-perm-new:{}", rand::random::<u64>());
+
+    let rt = crate::runtime::runtime().unwrap();
+    let mgr = AcpManager::spawn();
+
+    // 1) Warm a brand-new chat on its temporary `mem:` key.
+    rt.block_on(mgr.warm(AcpWarm {
+        session_key: warm_key.clone(),
+        cwd: dir.path().to_path_buf(),
+        command_line: cmd_line.clone(),
+        env: Vec::new(),
+        model: "default".into(),
+        effort: String::new(),
+        mcp_servers: Vec::new(),
+    }))
+    .unwrap();
+
+    // 2) User switches permissions to Full access before sending the first message.
+    config_options::set_local(&warm_key, &cmd_line, "mode", &json!("full_access"));
+    config_options::remember_preferred(&cmd_line, "mode", &json!("full_access"));
+    rt.block_on(mgr.set_option(AcpSetOption {
+        session_key: warm_key.clone(),
+        command_line: cmd_line.clone(),
+        config_id: "mode".into(),
+        value: json!("full_access"),
+        model: None,
+        effort: None,
+    }))
+    .unwrap();
+
+    // 3) First message saves the chat (transferring options from `mem:` to its file key) and
+    // retires the warm subprocess.
+    config_options::transfer(&warm_key, &saved_key);
+    mgr.close(&warm_key);
+
+    let (ev_tx, _ev_rx) = channel();
+    let (_ap_tx, ap_rx) = channel();
+    rt.block_on(mgr.prompt(AcpPrompt {
+        session_key: saved_key.clone(),
+        cwd: dir.path().to_path_buf(),
+        command_line: cmd_line.clone(),
+        env: Vec::new(),
+        model: "gpt-6.2-sol".into(),
+        effort: "high".into(),
+        mcp_servers: Vec::new(),
+        text: "hello".into(),
+        history: String::new(),
+        missed: String::new(),
+        archive: Vec::new(),
+        images: Vec::new(),
+        resources: Vec::new(),
+        event_tx: ev_tx,
+        approval_rx: ap_rx,
+        approval_policy: ApprovalPolicy::new(true, true),
+        bash_allowlist: Vec::new(),
+        allowed_tools: Vec::new(),
+        cancel: Arc::new(AtomicBool::new(false)),
+        plan_mode: false,
+        steer: None,
+        evidence_policy: crate::evidence::Policy::default(),
+        evidence_base: None,
+    }))
+    .unwrap();
+
+    // Published mode must stay `full_access` after the turn, not snap back to `default`.
+    let opts = config_options::options(&saved_key, &cmd_line).unwrap();
+    assert!(opts.iter().any(|o| o.id == "mode"
+        && matches!(&o.kind, AcpConfigKind::Select { current, .. } if current == "full_access")));
+
+    // And the turn itself must have received `never` + `dangerFullAccess`.
+    let turn_params: Value = serde_json::from_str(
+        std::fs::read_to_string(&log_file)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(turn_params["approvalPolicy"], "never");
+    assert_eq!(turn_params["sandboxPolicy"]["type"], "dangerFullAccess");
+
+    // 4) A brand-new chat starts with the last-used permission mode (`full_access`).
+    let pre = config_options::before_launch(&new_chat_key, &cmd_line).unwrap();
+    assert!(pre.iter().any(|o| o.id == "mode"
+        && matches!(&o.kind, AcpConfigKind::Select { current, .. } if current == "full_access")));
+    rt.block_on(mgr.warm(AcpWarm {
+        session_key: new_chat_key.clone(),
+        cwd: dir.path().to_path_buf(),
+        command_line: cmd_line.clone(),
+        env: Vec::new(),
+        model: "default".into(),
+        effort: String::new(),
+        mcp_servers: Vec::new(),
+    }))
+    .unwrap();
+    let new_opts = config_options::options(&new_chat_key, &cmd_line).unwrap();
+    assert!(new_opts.iter().any(|o| o.id == "mode"
+        && matches!(&o.kind, AcpConfigKind::Select { current, .. } if current == "full_access")));
+
+    mgr.close(&saved_key);
+    mgr.close(&new_chat_key);
+}

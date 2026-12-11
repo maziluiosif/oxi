@@ -64,20 +64,6 @@ fn selector_popup_id(control: &ComposerSelector, options: &[AcpConfigOption]) ->
     }
 }
 
-/// The agent's permission option: its `mode` select (plan aside, which oxi's Plan toggle
-/// drives).
-fn is_permission_mode(option: &AcpConfigOption) -> bool {
-    let kind = if option.category.is_empty() {
-        option.id.as_str()
-    } else {
-        option.category.as_str()
-    };
-    matches!(
-        kind,
-        "mode" | "collaboration_mode" | "permission_mode" | "approval_mode"
-    ) && matches!(option.kind, AcpConfigKind::Select { .. })
-}
-
 /// The agent's fast-mode switch, shown as the thinking picker's "Speed" section.
 fn is_fast_switch(option: &AcpConfigOption) -> bool {
     matches!(option.kind, AcpConfigKind::Boolean(_))
@@ -88,7 +74,7 @@ fn is_fast_switch(option: &AcpConfigOption) -> bool {
 fn has_own_picker(option: &AcpConfigOption) -> bool {
     option.is_model()
         || option.is_thought_level()
-        || is_permission_mode(option)
+        || option.is_permission_mode()
         || is_fast_switch(option)
 }
 
@@ -901,7 +887,7 @@ impl OxiApp {
         &self,
         options: &[AcpConfigOption],
     ) -> Option<(String, &'static str, Option<AcpConfigOption>)> {
-        if let Some(option) = options.iter().find(|o| is_permission_mode(o)) {
+        if let Some(option) = options.iter().find(|o| o.is_permission_mode()) {
             let AcpConfigKind::Select { current, values } = &option.kind else {
                 return None;
             };
@@ -1128,6 +1114,9 @@ impl OxiApp {
         let session_key = self.acp_session_key(key);
         let command_line = self.conv.settings.active_config().effective_acp_command();
         config_options::set_local(&session_key, &command_line, &option.id, &value);
+        if option.is_permission_mode() {
+            config_options::remember_preferred(&command_line, &option.id, &value);
+        }
         if self.is_remote_key(key) {
             // The agent runs on the server. The model and effort travel with each prompt.
             if model.is_none() && effort.is_none() {

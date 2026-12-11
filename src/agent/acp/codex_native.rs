@@ -518,14 +518,6 @@ pub(super) async fn spawn_conn(
     state.apply_model(spec.model);
     state.apply_effort(spec.effort);
 
-    let previous = config_options::options(spec.session_key, spec.command_line).or_else(|| {
-        let picked = config_options::picked_before_launch(spec.session_key, spec.command_line);
-        (!picked.is_empty()).then(|| Arc::new(picked))
-    });
-    if let Some(prev) = previous.as_deref() {
-        state.restore_previous(prev);
-    }
-
     // Resume existing thread (including sessions created under legacy codex-acp!) or start fresh.
     let existing_id = sessions::lookup_with_fallbacks(
         spec.session_key,
@@ -604,9 +596,13 @@ pub(super) async fn spawn_conn(
     }
 
     sessions::remember(spec.session_key, spec.command_line, spec.cwd, &thread_id);
-    let opts_json = state.to_config_options();
     if needs_history {
-        config_options::remember_defaults(spec.command_line, &opts_json);
+        let defaults_json = state.to_config_options();
+        config_options::remember_defaults(spec.command_line, &defaults_json);
+    }
+    let previous = config_options::options_for_launch(spec.session_key, spec.command_line);
+    if !previous.is_empty() {
+        state.restore_previous(&previous);
     }
     state.publish();
 
@@ -782,7 +778,7 @@ pub(super) async fn run_prompt(
     let _ = event_tx.send(AgentEvent::AgentStart);
     let _ = event_tx.send(AgentEvent::SteerAvailable);
 
-    let mut auto_approve = false;
+    let mut auto_approve = !effective_plan_mode && mode == MODE_FULL_ACCESS;
     let mut followups = 0;
 
     let final_result: Result<(), String> = loop {
@@ -1081,22 +1077,21 @@ fn turn_policies(
             json!({ "type": "readOnly", "networkAccess": false }),
         );
     }
+    if mode == MODE_FULL_ACCESS {
+        return ("never", json!({ "type": "dangerFullAccess" }));
+    }
     let ask = if approval_policy.bash || approval_policy.write_edit {
         "untrusted"
     } else {
         "never"
     };
-    let sandbox = if mode == MODE_FULL_ACCESS {
-        json!({ "type": "dangerFullAccess" })
-    } else {
-        json!({
-            "type": "workspaceWrite",
-            "writableRoots": [cwd.to_string_lossy()],
-            "networkAccess": true,
-            "excludeTmpdirEnvVar": false,
-            "excludeSlashTmp": false,
-        })
-    };
+    let sandbox = json!({
+        "type": "workspaceWrite",
+        "writableRoots": [cwd.to_string_lossy()],
+        "networkAccess": true,
+        "excludeTmpdirEnvVar": false,
+        "excludeSlashTmp": false,
+    });
     (ask, sandbox)
 }
 

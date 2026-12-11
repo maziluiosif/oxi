@@ -1475,11 +1475,9 @@ async fn spawn_conn(
         config_options::remember_defaults(command_line, options);
     }
     // What the composer showed for this chat before: when its agent ran last, or what was
-    // picked from the remembered options while it launched.
-    let previous = config_options::options(session_key, command_line).or_else(|| {
-        let picked = config_options::picked_before_launch(session_key, command_line);
-        (!picked.is_empty()).then(|| std::sync::Arc::new(picked))
-    });
+    // picked from the remembered options while it launched (falling back to the last-used
+    // permission mode for this agent).
+    let previous = config_options::options_for_launch(session_key, command_line);
     let available_models = parse_available_models(&res);
     let mut config_options = res.get("configOptions").cloned().unwrap_or(Value::Null);
     config_options = set_matching_config_option(
@@ -1501,19 +1499,18 @@ async fn spawn_conn(
         effort,
     )
     .await?;
-    let config_options = match previous {
-        Some(previous) => {
-            restore_options(
-                &stdin,
-                &next_id,
-                &pending,
-                &session_id,
-                config_options,
-                &previous,
-            )
-            .await
-        }
-        None => config_options,
+    let config_options = if !previous.is_empty() {
+        restore_options(
+            &stdin,
+            &next_id,
+            &pending,
+            &session_id,
+            config_options,
+            &previous,
+        )
+        .await
+    } else {
+        config_options
     };
     *modes.lock().unwrap_or_else(|e| e.into_inner()) = ModeState::new(
         config_options,
