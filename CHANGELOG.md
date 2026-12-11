@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.54.0] - 2026-12-11
+
+### Added
+- 1-click browser sign-in, Composio gateway for Google/Slack, and guided Bitwarden setup (#415)
+
+### Changed
+- Remove duplicated code in connectors, bridge, Bitwarden and the Settings panel
+- Shared find_program (also used by Bitwarden), gateway_by_catalog_id,
+- Display_title_for, is_auth_header, trimmed_answer, parse_template_url; drop unused
+- Server.version/repository
+- One apply_auth path for send/end_session, shared JSON batch unwrapping
+- Single with_cache helper
+- Settings panel: shared spawn_task/poll_rx, Job::connect/poll, button/pill/spinner
+- Helpers, one install-modal result path; Composio manage URL now read from the catalog
+- Shared helpers, table-driven assertions; update-connectors.py deduplicated
+- Add Composio Connect (https://connect.composio.dev/mcp) as a 1-click browser OAuth gateway covering Gmail, Google Workspace, Google Drive, Google Calendar, and Slack without Google Cloud setup
+- Launch 1-click browser sign-in immediately when clicking hosted OAuth connectors, with automatic single-field token fallback if a server does not support dynamic registration
+- Add guided Bitwarden CLI readiness check and in-modal sign-in (with 2FA support and child-only password env var), hiding technical env vars and CLI commands under Advanced settings
+- Humanize field labels, hide technical options behind Advanced settings, and replace generic badges with Sign in / API key / Local
+- Render card Add/Added icons via icon_label_job so Nerd-Font glyphs use the icon font instead of tofu boxes
+- Increase connector card height so 2-line descriptions do not overlap bottom badges
+- Remove the duplicate search icon outside sidebar_text_field
+- Use a file picker (and plain text input) for single-file filepath credentials while keeping folder picker for directories
+- Expand the featured catalog from 37 to 53 connectors: Google Workspace (Gmail, Drive, Calendar, Docs), Gmail, Google Drive, Google Calendar, Google Maps, Google Developer Docs, Bitwarden, Todoist, ClickUp, Miro, Datadog, DigitalOcean, Azure, Git, Memory, and Time
+- A catalog to add MCP servers in a couple of clicks (#413)
+
+### Fixed
+- Preserve permission mode across first message and new chats
+- The long command preview is now shortened on a char boundary (could panic on non-ASCII)
+- Fix missing glyph, card overlap, and add Google & Bitwarden connectors (#414)
+
+
 ## [1.53.2] - 2026-12-10
 
 ### Changed
@@ -1792,7 +1824,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.53.2...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.54.0...HEAD
+[1.54.0]: https://github.com/maziluiosif/oxi/compare/v1.53.2...v1.54.0
 [1.53.2]: https://github.com/maziluiosif/oxi/compare/v1.53.1...v1.53.2
 [1.53.1]: https://github.com/maziluiosif/oxi/compare/v1.53.0...v1.53.1
 [1.53.0]: https://github.com/maziluiosif/oxi/compare/v1.52.0...v1.53.0
