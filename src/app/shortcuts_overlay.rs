@@ -79,6 +79,16 @@ fn contextual() -> Vec<(&'static str, String, &'static str)> {
             format!("{cmd}= / {cmd}- / {cmd}0"),
             "Editor font size (window zoom elsewhere)",
         ),
+        (
+            "Servers",
+            if mac {
+                "⌃⌘1…9"
+            } else {
+                "Ctrl+Shift+1…9"
+            }
+            .into(),
+            "Switch server (or Settings scope while Settings is open)",
+        ),
     ]
 }
 

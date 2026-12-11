@@ -394,7 +394,8 @@ impl OxiApp {
     /// is being edited (the last result was for an older key) and for providers whose model
     /// list says nothing about the key.
     pub(super) fn key_status(&self, kind: LlmProviderKind) -> Option<(String, egui::Color32)> {
-        if !model_list_checks_key(kind)
+        if self.is_remote_settings_scope()
+            || !model_list_checks_key(kind)
             || self.conv.settings.provider(kind).api_key.trim().is_empty()
             || self
                 .conv
@@ -437,6 +438,10 @@ impl OxiApp {
     /// that checks the key and fills the model picker in one go. Waits for a list load
     /// that is already running, since it used the old key.
     pub(super) fn check_edited_key(&mut self, ctx: &egui::Context) {
+        if self.is_remote_settings_scope() {
+            self.conv.settings_page.key_edited = None;
+            return;
+        }
         let Some((kind, at)) = self.conv.settings_page.key_edited else {
             return;
         };
