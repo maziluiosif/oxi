@@ -18,7 +18,8 @@ use eframe::egui::{
 use super::super::OxiApp;
 use super::layout::{inactive_pill, success_pill};
 use crate::connectors::{
-    self, BITWARDEN_CATALOG_ID, ConnectKind, Field, Gateway, InstallOption, Server, Source,
+    self, BITWARDEN_CATALOG_ID, COMPOSIO_CATALOG_ID, ConnectKind, Field, Gateway, InstallOption,
+    Server, Source,
     bitwarden::{self, BitwardenStatus, LoginError},
 };
 use crate::oauth::mcp::{self as mcp_oauth, Probe, SignInStep};
@@ -38,8 +39,25 @@ const MODAL_W: f32 = 480.0;
 const SEARCH_DEBOUNCE_SECS: f64 = 0.35;
 /// Answer key for the optional token of a hosted connector that declares none.
 const TOKEN_KEY: &str = "\u{0}token";
-const COMPOSIO_CATALOG_ID: &str = "dev.composio/connect";
-const COMPOSIO_MANAGE_URL: &str = "https://connect.composio.dev";
+
+fn spawn_task<T: Send + 'static>(
+    ctx: &egui::Context,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Receiver<T> {
+    let (tx, rx) = channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+        ctx.request_repaint();
+    });
+    rx
+}
+
+fn poll_rx<T>(slot: &mut Option<Receiver<T>>) -> Option<T> {
+    let result = slot.as_ref()?.try_recv().ok()?;
+    *slot = None;
+    Some(result)
+}
 
 #[derive(Default)]
 pub(crate) struct ConnectorsState {
@@ -81,6 +99,7 @@ struct RegistrySearch {
 }
 
 /// Guided local setup state for Bitwarden (`@bitwarden/mcp-server`).
+#[derive(Default)]
 struct BitwardenSetup {
     status: Option<BitwardenStatus>,
     check_rx: Option<Receiver<BitwardenStatus>>,
@@ -96,30 +115,14 @@ struct BitwardenSetup {
 
 impl BitwardenSetup {
     fn start_check(ctx: &egui::Context) -> Self {
-        let mut setup = Self {
-            status: None,
-            check_rx: None,
-            email: String::new(),
-            password: String::new(),
-            show_two_step: false,
-            two_step_method: 0,
-            two_step_code: String::new(),
-            login_rx: None,
-            login_error: None,
-        };
+        let mut setup = Self::default();
         setup.refresh(ctx);
         setup
     }
 
     fn refresh(&mut self, ctx: &egui::Context) {
-        let (tx, rx) = channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(bitwarden::check_status());
-            ctx.request_repaint();
-        });
         self.status = None;
-        self.check_rx = Some(rx);
+        self.check_rx = Some(spawn_task(ctx, bitwarden::check_status));
         self.login_error = None;
     }
 
@@ -132,27 +135,17 @@ impl BitwardenSetup {
         } else {
             String::new()
         };
-        let (tx, rx) = channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(bitwarden::login(&email, &password, method, &code));
-            ctx.request_repaint();
-        });
-        self.login_rx = Some(rx);
+        self.login_rx = Some(spawn_task(ctx, move || {
+            bitwarden::login(&email, &password, method, &code)
+        }));
         self.login_error = None;
     }
 
     fn poll(&mut self) {
-        if let Some(rx) = &self.check_rx
-            && let Ok(status) = rx.try_recv()
-        {
+        if let Some(status) = poll_rx(&mut self.check_rx) {
             self.status = Some(status);
-            self.check_rx = None;
         }
-        if let Some(rx) = &self.login_rx
-            && let Ok(result) = rx.try_recv()
-        {
-            self.login_rx = None;
+        if let Some(result) = poll_rx(&mut self.login_rx) {
             match result {
                 Ok(status) => {
                     self.password.clear();
@@ -210,6 +203,14 @@ enum JobEvent {
     Done(Result<McpServerConfig, String>),
 }
 
+enum ModalMode {
+    Gateway(Gateway),
+    QuickConnect,
+    TokenFallback,
+    Bitwarden,
+    Standard,
+}
+
 impl InstallForm {
     fn new(server: Server, taken: &[String], ctx: &egui::Context) -> Self {
         let options = server.install_options();
@@ -236,9 +237,7 @@ impl InstallForm {
             && let Some(source) = form.source()
             && let Ok(config) = form.server.build(source, &form.name, &BTreeMap::new())
         {
-            form.job = Some(spawn_job(ctx, "Connecting\u{2026}", move |tx, ctx| {
-                connect(config, tx, ctx)
-            }));
+            form.start_connect(ctx, config);
         }
         form
     }
@@ -250,27 +249,95 @@ impl InstallForm {
     fn has_local_self_host(&self) -> bool {
         self.options.iter().any(|o| o.runtime.is_some())
     }
+
+    fn active_gateway(&self) -> Option<&Gateway> {
+        (!self.use_self_hosted)
+            .then_some(self.gateway.as_ref())
+            .flatten()
+    }
+
+    fn mode(&self) -> ModalMode {
+        if let Some(gw) = self.active_gateway() {
+            ModalMode::Gateway(gw.clone())
+        } else if self.quick_connect && !self.token_fallback {
+            ModalMode::QuickConnect
+        } else if self.token_fallback {
+            ModalMode::TokenFallback
+        } else if self.bitwarden.is_some() {
+            ModalMode::Bitwarden
+        } else {
+            ModalMode::Standard
+        }
+    }
+
+    fn start_connect(&mut self, ctx: &egui::Context, config: McpServerConfig) {
+        self.error = None;
+        self.job = Some(Job::connect(ctx, "Connecting\u{2026}", config));
+    }
+
+    fn build_gateway_config(&self, taken: &[String]) -> Result<McpServerConfig, String> {
+        let gw = self
+            .gateway
+            .as_ref()
+            .ok_or_else(|| "Gateway connector is missing from the catalog.".to_string())?;
+        let gw_featured = connectors::featured_by_name(&gw.catalog_id)
+            .ok_or_else(|| "Gateway connector is missing from the catalog.".to_string())?;
+        let source = gw_featured
+            .server
+            .install_options()
+            .first()
+            .map(|o| o.source)
+            .ok_or_else(|| "Gateway connector has no endpoint.".to_string())?;
+        let name = connectors::unique_name(&gw_featured.server.suggested_name(), taken);
+        gw_featured.server.build(source, &name, &BTreeMap::new())
+    }
+
+    fn build_config(&self, taken: &[String]) -> Option<Result<McpServerConfig, String>> {
+        let source = self.source()?;
+        let mut answers = self.answers.clone();
+        let token = answers.remove(TOKEN_KEY).unwrap_or_default();
+        Some(self.server.build(source, &self.name, &answers).and_then(|mut config| {
+            if config.transport == McpTransport::Http && !token.trim().is_empty() {
+                config.bearer_token = token.trim().trim_start_matches("Bearer ").to_string();
+            }
+            if taken.iter().any(|name| name.trim() == config.name) {
+                return Err(format!(
+                    "You already have a server named `{}`. Open Advanced settings to pick another name.",
+                    config.name
+                ));
+            }
+            Ok(config)
+        }))
+    }
 }
 
-/// Start `work` on a thread; its progress and result arrive through the returned job.
-fn spawn_job(
-    ctx: &egui::Context,
-    stage: &str,
-    work: impl FnOnce(&Sender<JobEvent>, &egui::Context) -> Result<McpServerConfig, String>
-    + Send
-    + 'static,
-) -> Job {
-    let (tx, rx) = channel();
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        let result = work(&tx, &ctx);
-        let _ = tx.send(JobEvent::Done(result));
-        ctx.request_repaint();
-    });
-    Job {
-        rx,
-        stage: stage.to_string(),
-        browser: None,
+impl Job {
+    /// Start connecting `config` on a background thread; progress arrives through the returned job.
+    fn connect(ctx: &egui::Context, stage: &str, config: McpServerConfig) -> Self {
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = connect(config, &tx, &ctx);
+            let _ = tx.send(JobEvent::Done(result));
+            ctx.request_repaint();
+        });
+        Self {
+            rx,
+            stage: stage.to_string(),
+            browser: None,
+        }
+    }
+
+    /// Drain events; `Some` once the job has finished.
+    fn poll(&mut self) -> Option<Result<McpServerConfig, String>> {
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                JobEvent::Stage(stage) => self.stage = stage,
+                JobEvent::Browser(url) => self.browser = Some(url),
+                JobEvent::Done(result) => return Some(result),
+            }
+        }
+        None
     }
 }
 
@@ -285,7 +352,7 @@ fn connect(
         || config
             .header_pairs()
             .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("authorization"));
+            .any(|(k, _)| connectors::is_auth_header(k));
     if config.transport != McpTransport::Http || has_auth {
         return Ok(config);
     }
@@ -310,18 +377,6 @@ fn connect(
     })?
 }
 
-/// Drain a job's events; `Some` once it finished.
-fn poll(job: &mut Job) -> Option<Result<McpServerConfig, String>> {
-    while let Ok(event) = job.rx.try_recv() {
-        match event {
-            JobEvent::Stage(stage) => job.stage = stage,
-            JobEvent::Browser(url) => job.browser = Some(url),
-            JobEvent::Done(result) => return Some(result),
-        }
-    }
-    None
-}
-
 fn needs_manual_token_fallback(error: &str) -> bool {
     error.contains("does not let apps like oxi sign in on their own")
         || error.contains("did not let oxi register for sign-in")
@@ -342,14 +397,21 @@ impl OxiApp {
         self.render_install_modal(ui.ctx());
     }
 
+    fn server_names(&self) -> Vec<String> {
+        self.conv
+            .settings
+            .mcp_servers
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
+    }
+
     fn poll_connector_jobs(&mut self, ctx: &egui::Context) {
         let state = &mut self.conv.settings_page.connectors;
         if let Some(search) = &mut state.registry
-            && let Some(rx) = &search.rx
-            && let Ok(result) = rx.try_recv()
+            && let Some(result) = poll_rx(&mut search.rx)
         {
             search.result = Some(result);
-            search.rx = None;
         }
         let mut added = None;
         if let Some(form) = &mut state.install {
@@ -357,7 +419,7 @@ impl OxiApp {
                 bw.poll();
             }
             if let Some(job) = &mut form.job
-                && let Some(result) = poll(job)
+                && let Some(result) = job.poll()
             {
                 form.job = None;
                 match result {
@@ -374,7 +436,7 @@ impl OxiApp {
         }
         let mut signed_in = None;
         if let Some((name, job)) = &mut state.sign_in
-            && let Some(result) = poll(job)
+            && let Some(result) = job.poll()
         {
             let name = name.clone();
             state.sign_in = None;
@@ -393,17 +455,8 @@ impl OxiApp {
                 .take()
                 .map(|f| f.server.display_title())
                 .unwrap_or_else(|| config.name.clone());
-            let title = connectors::featured_by_name(&config.catalog_id)
-                .map(|f| f.title.clone())
-                .unwrap_or(form_title);
-            let taken: Vec<String> = self
-                .conv
-                .settings
-                .mcp_servers
-                .iter()
-                .map(|s| s.name.clone())
-                .collect();
-            config.name = connectors::unique_name(&config.name, &taken);
+            let title = connectors::display_title_for(&config.catalog_id, &form_title);
+            config.name = connectors::unique_name(&config.name, &self.server_names());
             let notice = if config.catalog_id == COMPOSIO_CATALOG_ID {
                 "Composio is connected. Link Gmail, Drive, Calendar or Slack from Manage apps whenever you need them."
                     .to_string()
@@ -512,10 +565,9 @@ impl OxiApp {
                 for (row, i) in installed.iter().copied().enumerate() {
                     let server = &mut self.conv.settings.mcp_servers[i];
                     let status = statuses.iter().find(|s| s.name == server.name);
-                    let featured = connectors::featured_by_name(&server.catalog_id);
-                    let title = featured.map_or_else(|| server.name.clone(), |f| f.title.clone());
+                    let title = connectors::display_title_for(&server.catalog_id, &server.name);
                     let needs_sign_in = server.oauth && !signed_in[row];
-                    let is_composio = server.catalog_id == COMPOSIO_CATALOG_ID;
+                    let gateway = connectors::gateway_by_catalog_id(&server.catalog_id);
                     setting_item(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
@@ -523,7 +575,7 @@ impl OxiApp {
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
                                 ui.label(strong_rich(&title, FS_SMALL, c_text_strong()));
-                                let kind = if is_composio {
+                                let kind = if server.catalog_id == COMPOSIO_CATALOG_ID {
                                     "Gmail, Drive, Calendar, Slack & more"
                                 } else {
                                     match server.transport {
@@ -531,7 +583,7 @@ impl OxiApp {
                                         McpTransport::Stdio => "Runs on this computer",
                                     }
                                 };
-                                ui.label(RichText::new(kind).size(FS_TINY).color(c_text_muted()));
+                                muted_tiny(ui, kind);
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ghost_button(ui, "Remove", true).clicked() {
@@ -541,7 +593,7 @@ impl OxiApp {
                                     if ghost_button(ui, "Sign out", false).clicked() {
                                         sign_out = Some(i);
                                     }
-                                    if is_composio
+                                    if let Some(gw) = gateway
                                         && ghost_button_icon(
                                             ui,
                                             ICON_EXTERNAL,
@@ -550,7 +602,7 @@ impl OxiApp {
                                         )
                                         .clicked()
                                     {
-                                        let _ = webbrowser::open(COMPOSIO_MANAGE_URL);
+                                        let _ = webbrowser::open(&gw.manage_url);
                                     }
                                 } else if (needs_sign_in
                                     || status.is_some_and(|s| {
@@ -595,12 +647,9 @@ impl OxiApp {
                             {
                                 check = true;
                             }
-                            ui.label(
-                                RichText::new(
-                                    "Advanced configuration and custom servers live in Tools & MCP.",
-                                )
-                                .size(FS_TINY)
-                                .color(c_text_muted()),
+                            muted_tiny(
+                                ui,
+                                "Advanced configuration and custom servers live in Tools & MCP.",
                             );
                         });
                     });
@@ -613,15 +662,12 @@ impl OxiApp {
         }
         let ctx = ui.ctx().clone();
         if let Some(i) = sign_in {
-            let server = self.conv.settings.mcp_servers[i].clone();
+            let mut server = self.conv.settings.mcp_servers[i].clone();
             let name = server.name.clone();
-            let job = spawn_job(&ctx, "Checking\u{2026}", move |tx, ctx| {
-                let mut server = server;
-                // A sign-in that was turned down or forgotten: start over.
-                server.oauth = false;
-                server.bearer_token.clear();
-                connect(server, tx, ctx)
-            });
+            // A sign-in that was turned down or forgotten: start over.
+            server.oauth = false;
+            server.bearer_token.clear();
+            let job = Job::connect(&ctx, "Checking\u{2026}", server);
             self.conv.settings_page.connectors.sign_in = Some((name, job));
             self.conv.settings_page.connectors.notice = None;
         }
@@ -678,17 +724,11 @@ impl OxiApp {
                         state.query_edited_at = now;
                     }
                     ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                        if pill_tab(ui, "All", state.category.is_none()) {
-                            state.category = None;
-                        }
-                        for category in connectors::CATEGORIES {
-                            if pill_tab(ui, category, state.category == Some(*category)) {
-                                state.category = Some(category);
-                            }
-                        }
-                    });
+                    let categories = std::iter::once((None, "All"))
+                        .chain(connectors::CATEGORIES.iter().map(|c| (Some(*c), *c)));
+                    if let Some(category) = pill_row(ui, categories, state.category) {
+                        state.category = category;
+                    }
                 });
                 let query = state.query.trim().to_string();
                 let featured: Vec<&connectors::Featured> = connectors::featured()
@@ -702,16 +742,12 @@ impl OxiApp {
                 } else if state.registry.as_ref().is_none_or(|s| s.query != query) {
                     let wait = SEARCH_DEBOUNCE_SECS - (now - state.query_edited_at);
                     if wait <= 0.0 {
-                        let (tx, rx) = channel();
-                        let ctx = ui.ctx().clone();
                         let q = query.clone();
-                        std::thread::spawn(move || {
-                            let _ = tx.send(connectors::registry::search(&q));
-                            ctx.request_repaint();
-                        });
                         state.registry = Some(RegistrySearch {
-                            query: query.clone(),
-                            rx: Some(rx),
+                            query,
+                            rx: Some(spawn_task(ui.ctx(), move || {
+                                connectors::registry::search(&q)
+                            })),
                             result: None,
                         });
                     } else {
@@ -734,7 +770,7 @@ impl OxiApp {
                 cards.extend(community.iter().map(|s| (*s, false)));
                 setting_item(ui, |ui| {
                     if cards.is_empty() {
-                        let text = if query.is_empty() {
+                        let text = if state.query.trim().is_empty() {
                             "Nothing in this category yet."
                         } else {
                             "No connectors match yet."
@@ -747,14 +783,13 @@ impl OxiApp {
                     match state.registry.as_ref() {
                         Some(RegistrySearch { rx: Some(_), .. }) => {
                             ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                spinner(ui, 12.0, c_text_muted());
-                                ui.label(
-                                    RichText::new("Searching the MCP Registry\u{2026}")
-                                        .size(FS_TINY)
-                                        .color(c_text_muted()),
-                                );
-                            });
+                            spinner_row(
+                                ui,
+                                12.0,
+                                "Searching the MCP Registry\u{2026}",
+                                FS_TINY,
+                                c_text_muted(),
+                            );
                         }
                         Some(RegistrySearch {
                             result: Some(Err(e)),
@@ -780,13 +815,7 @@ impl OxiApp {
             },
         );
         if let Some(server) = open {
-            let taken: Vec<String> = self
-                .conv
-                .settings
-                .mcp_servers
-                .iter()
-                .map(|s| s.name.clone())
-                .collect();
+            let taken = self.server_names();
             self.conv.settings_page.connectors.install =
                 Some(InstallForm::new(server, &taken, ui.ctx()));
         }
@@ -799,7 +828,7 @@ impl OxiApp {
             .connectors
             .install
             .as_ref()
-            .and_then(|f| f.gateway.as_ref())
+            .and_then(InstallForm::active_gateway)
             .is_some_and(|gw| {
                 self.conv
                     .settings
@@ -821,40 +850,29 @@ impl OxiApp {
                 modal_frame(ui).show(ui, |ui| {
                     ui.set_width(MODAL_W);
                     let title = form.server.display_title();
-                    let subtitle = if let Some(gw) = &form.gateway
-                        && !form.use_self_hosted
-                    {
-                        format!("via {}", gw.label)
-                    } else {
-                        form.server.publisher()
-                    };
+                    let mode = form.mode();
+                    let subtitle = server_subtitle(&form.server, form.active_gateway());
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
                         avatar(ui, &title, 36.0);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
                             modal_title(ui, &format!("Connect {title}"));
-                            ui.label(RichText::new(subtitle).size(FS_TINY).color(c_text_muted()));
+                            muted_tiny(ui, subtitle);
                         });
                     });
                     ui.add_space(8.0);
                     ScrollArea::vertical()
                         .max_height(max_h - 140.0)
                         .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            if let Some(gw) = form.gateway.clone()
-                                && !form.use_self_hosted
-                            {
-                                gateway_form_body(ui, form, &gw, gateway_installed);
-                            } else if form.quick_connect && !form.token_fallback {
-                                quick_connect_body(ui, form);
-                            } else if form.token_fallback {
-                                token_fallback_body(ui, form);
-                            } else if form.bitwarden.is_some() {
-                                bitwarden_form_body(ui, ctx, form);
-                            } else {
-                                install_form_body(ui, form);
+                        .show(ui, |ui| match &mode {
+                            ModalMode::Gateway(gw) => {
+                                gateway_form_body(ui, form, gw, gateway_installed);
                             }
+                            ModalMode::QuickConnect => quick_connect_body(ui, form),
+                            ModalMode::TokenFallback => token_fallback_body(ui, form),
+                            ModalMode::Bitwarden => bitwarden_form_body(ui, ctx, form),
+                            ModalMode::Standard => install_form_body(ui, form),
                         });
                     ui.add_space(10.0);
                     if let Some(job) = &form.job {
@@ -867,76 +885,66 @@ impl OxiApp {
                     let row = egui::vec2(ui.available_width(), 28.0);
                     ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
                         let busy = form.job.is_some();
-                        if let Some(gw) = form.gateway.clone()
-                            && !form.use_self_hosted
-                        {
-                            if gateway_installed {
-                                if ui
-                                    .add(primary_button_widget(&format!("Open {}", gw.label)))
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    let _ = webbrowser::open(&gw.manage_url);
-                                    close = true;
-                                }
-                            } else {
-                                let label = if busy {
-                                    "Signing in\u{2026}".to_string()
+                        let mode = form.mode();
+                        match &mode {
+                            ModalMode::Gateway(gw) => {
+                                if gateway_installed {
+                                    if primary_button(ui, true, &format!("Open {}", gw.label)) {
+                                        let _ = webbrowser::open(&gw.manage_url);
+                                        close = true;
+                                    }
                                 } else {
-                                    format!("Sign in with {}", gw.label)
-                                };
-                                if ui
-                                    .add_enabled(!busy, primary_button_widget(&label))
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    connect_gateway = true;
+                                    let label = if busy {
+                                        "Signing in\u{2026}".to_string()
+                                    } else {
+                                        format!("Sign in with {}", gw.label)
+                                    };
+                                    if primary_button(ui, !busy, &label) {
+                                        connect_gateway = true;
+                                    }
                                 }
                             }
-                            if ghost_button(ui, "Close", false).clicked() {
-                                close = true;
+                            ModalMode::QuickConnect => {
+                                if !busy && primary_button(ui, true, "Try again") {
+                                    submit = true;
+                                }
                             }
-                        } else if form.quick_connect && !form.token_fallback {
-                            if !busy
-                                && ui
-                                    .add(primary_button_widget("Try again"))
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                            {
-                                submit = true;
-                            }
-                            if ghost_button(ui, "Cancel", false).clicked() {
-                                close = true;
-                            }
-                            if ghost_button(ui, "Use API key / options", false).clicked() {
-                                form.job = None;
-                                form.quick_connect = false;
-                                form.error = None;
-                            }
-                        } else {
-                            let bw_ready = form.bitwarden.as_ref().is_none_or(|bw| {
-                                matches!(bw.status, Some(BitwardenStatus::Ready { .. }))
-                            });
-                            let label = if busy {
-                                "Connecting\u{2026}"
-                            } else if form.bitwarden.is_some() {
-                                "Connect Bitwarden"
-                            } else {
-                                "Connect"
-                            };
-                            if ui
-                                .add_enabled(
+                            ModalMode::TokenFallback
+                            | ModalMode::Bitwarden
+                            | ModalMode::Standard => {
+                                let bw_ready = form.bitwarden.as_ref().is_none_or(|bw| {
+                                    matches!(bw.status, Some(BitwardenStatus::Ready { .. }))
+                                });
+                                let label = if busy {
+                                    "Connecting\u{2026}"
+                                } else if form.bitwarden.is_some() {
+                                    "Connect Bitwarden"
+                                } else {
+                                    "Connect"
+                                };
+                                if primary_button(
+                                    ui,
                                     !busy && !form.options.is_empty() && bw_ready,
-                                    primary_button_widget(label),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                submit = true;
+                                    label,
+                                ) {
+                                    submit = true;
+                                }
                             }
-                            if ghost_button(ui, "Cancel", false).clicked() {
-                                close = true;
-                            }
+                        }
+                        let close_label = if matches!(mode, ModalMode::Gateway(_)) {
+                            "Close"
+                        } else {
+                            "Cancel"
+                        };
+                        if ghost_button(ui, close_label, false).clicked() {
+                            close = true;
+                        }
+                        if matches!(mode, ModalMode::QuickConnect)
+                            && ghost_button(ui, "Use API key / options", false).clicked()
+                        {
+                            form.job = None;
+                            form.quick_connect = false;
+                            form.error = None;
                         }
                     });
                 });
@@ -949,73 +957,20 @@ impl OxiApp {
             self.conv.settings_page.connectors.install = None;
             return;
         }
-        if connect_gateway {
-            let Some(gw_id) = form.gateway.as_ref().map(|g| g.catalog_id.clone()) else {
-                return;
-            };
-            let Some(gw_featured) = connectors::featured_by_name(&gw_id) else {
-                form.error = Some("Gateway connector is missing from the catalog.".into());
-                return;
-            };
-            let Some(source) = gw_featured
-                .server
-                .install_options()
-                .first()
-                .map(|o| o.source)
-            else {
-                form.error = Some("Gateway connector has no endpoint.".into());
-                return;
-            };
-            let taken: Vec<String> = self
-                .conv
-                .settings
-                .mcp_servers
-                .iter()
-                .map(|s| s.name.clone())
-                .collect();
-            let name = connectors::unique_name(&gw_featured.server.suggested_name(), &taken);
-            match gw_featured.server.build(source, &name, &BTreeMap::new()) {
-                Ok(config) => {
-                    form.error = None;
-                    form.job = Some(spawn_job(ctx, "Connecting\u{2026}", move |tx, ctx| {
-                        connect(config, tx, ctx)
-                    }));
-                }
-                Err(e) => form.error = Some(e),
-            }
-            return;
-        }
-        if submit {
-            let Some(source) = form.source() else {
-                return;
-            };
-            let mut answers = form.answers.clone();
-            let token = answers.remove(TOKEN_KEY).unwrap_or_default();
-            match form.server.build(source, &form.name, &answers) {
-                Ok(mut config) => {
-                    if config.transport == McpTransport::Http && !token.trim().is_empty() {
-                        config.bearer_token =
-                            token.trim().trim_start_matches("Bearer ").to_string();
+        if connect_gateway || submit {
+            let taken = self.server_names();
+            if let Some(form) = self.conv.settings_page.connectors.install.as_mut() {
+                let built = if connect_gateway {
+                    Some(form.build_gateway_config(&taken))
+                } else {
+                    form.build_config(&taken)
+                };
+                if let Some(result) = built {
+                    match result {
+                        Ok(config) => form.start_connect(ctx, config),
+                        Err(e) => form.error = Some(e),
                     }
-                    if self
-                        .conv
-                        .settings
-                        .mcp_servers
-                        .iter()
-                        .any(|s| s.name.trim() == config.name)
-                    {
-                        form.error = Some(format!(
-                            "You already have a server named `{}`. Open Advanced settings to pick another name.",
-                            config.name
-                        ));
-                        return;
-                    }
-                    form.error = None;
-                    form.job = Some(spawn_job(ctx, "Connecting\u{2026}", move |tx, ctx| {
-                        connect(config, tx, ctx)
-                    }));
                 }
-                Err(e) => form.error = Some(e),
             }
         }
     }
@@ -1023,38 +978,30 @@ impl OxiApp {
 
 fn gateway_form_body(ui: &mut Ui, form: &mut InstallForm, gw: &Gateway, gateway_installed: bool) {
     let title = form.server.display_title();
-    if gateway_installed {
-        ui.label(
-            RichText::new(format!(
+    let (heading, hint) = if gateway_installed {
+        (
+            format!(
                 "{title} is already covered by your {} connection.",
                 gw.label
-            ))
-            .size(FS_SMALL)
-            .color(c_text_strong()),
-        );
-        ui.add_space(4.0);
-        field_hint(
-            ui,
-            &format!(
+            ),
+            format!(
                 "Open {} in your browser to link or switch your account, or simply ask an agent to use {title} and follow the sign-in link it gives you.",
                 gw.label
             ),
-        );
+        )
     } else {
-        ui.label(
-            RichText::new(format!(
+        (
+            format!(
                 "Connect {title} in your browser through {} with one sign-in.",
                 gw.label
-            ))
-            .size(FS_SMALL)
-            .color(c_text_strong()),
-        );
-        ui.add_space(4.0);
-        field_hint(
-            ui,
-            "One connection covers Gmail, Google Drive, Calendar, Docs, Sheets and Slack, with no Google Cloud setup or developer keys.",
-        );
-    }
+            ),
+            "One connection covers Gmail, Google Drive, Calendar, Docs, Sheets and Slack, with no Google Cloud setup or developer keys."
+                .to_string(),
+        )
+    };
+    ui.label(RichText::new(heading).size(FS_SMALL).color(c_text_strong()));
+    ui.add_space(4.0);
+    field_hint(ui, &hint);
     if form.has_local_self_host() {
         ui.add_space(10.0);
         let id = ui.id().with(("connector_self_host", &form.server.name));
@@ -1074,14 +1021,7 @@ fn gateway_form_body(ui: &mut Ui, form: &mut InstallForm, gw: &Gateway, gateway_
 }
 
 fn quick_connect_body(ui: &mut Ui, form: &InstallForm) {
-    if !form.server.description.trim().is_empty() {
-        ui.label(
-            RichText::new(form.server.description.trim())
-                .size(FS_SMALL)
-                .color(c_text()),
-        );
-        ui.add_space(6.0);
-    }
+    server_description(ui, &form.server, 6.0);
     field_hint(
         ui,
         "Your browser will open once to sign in. oxi keeps the connection refreshed automatically.",
@@ -1101,26 +1041,21 @@ fn token_fallback_body(ui: &mut Ui, form: &mut InstallForm) {
     let key = form
         .source()
         .and_then(|s| {
-            form.server.fields(s).into_iter().find(|f| {
-                matches!(&f.target, connectors::Target::Header(h) if h.eq_ignore_ascii_case("authorization"))
-            })
+            form.server
+                .fields(s)
+                .into_iter()
+                .find(Field::is_authorization_header)
         })
         .map(|f| f.key)
         .unwrap_or_else(|| TOKEN_KEY.to_string());
     field_label(ui, "Access token or API key");
     let value = form.answers.entry(key).or_default();
     settings_password_field(ui, value, "Paste token here");
-    if !form.server.website_url.trim().is_empty() {
-        ui.add_space(4.0);
-        ui.hyperlink_to(
-            RichText::new(format!(
-                "Open {} to create a token",
-                form.server.publisher()
-            ))
-            .size(FS_TINY),
-            form.server.website_url.trim(),
-        );
-    }
+    website_link(
+        ui,
+        &form.server,
+        &format!("Open {} to create a token", form.server.publisher()),
+    );
 }
 
 fn bitwarden_form_body(ui: &mut Ui, ctx: &egui::Context, form: &mut InstallForm) {
@@ -1150,14 +1085,13 @@ fn bitwarden_form_body(ui: &mut Ui, ctx: &egui::Context, form: &mut InstallForm)
     };
 
     if bw.check_rx.is_some() {
-        ui.horizontal(|ui| {
-            spinner(ui, 13.0, c_text_muted());
-            ui.label(
-                RichText::new("Checking Bitwarden CLI\u{2026}")
-                    .size(FS_SMALL)
-                    .color(c_text_muted()),
-            );
-        });
+        spinner_row(
+            ui,
+            13.0,
+            "Checking Bitwarden CLI\u{2026}",
+            FS_SMALL,
+            c_text_muted(),
+        );
     } else if let Some(status) = bw.status.clone() {
         match status {
             BitwardenStatus::MissingCli => {
@@ -1192,16 +1126,13 @@ fn bitwarden_form_body(ui: &mut Ui, ctx: &egui::Context, form: &mut InstallForm)
                 if bw.show_two_step {
                     ui.add_space(6.0);
                     field_label(ui, "Two-step method");
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                        for (code, label) in
-                            [(0u8, "Authenticator"), (1u8, "Email"), (3u8, "YubiKey")]
-                        {
-                            if pill_tab(ui, label, bw.two_step_method == code) {
-                                bw.two_step_method = code;
-                            }
-                        }
-                    });
+                    if let Some(code) = pill_row(
+                        ui,
+                        [(0u8, "Authenticator"), (1u8, "Email"), (3u8, "YubiKey")],
+                        bw.two_step_method,
+                    ) {
+                        bw.two_step_method = code;
+                    }
                     ui.add_space(4.0);
                     field_label(ui, "Verification code");
                     settings_text_field(ui, &mut bw.two_step_code, "123456");
@@ -1218,11 +1149,7 @@ fn bitwarden_form_body(ui: &mut Ui, ctx: &egui::Context, form: &mut InstallForm)
                     } else {
                         "Sign in to Bitwarden"
                     };
-                    if ui
-                        .add_enabled(!signing_in, primary_button_widget(label))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
+                    if primary_button(ui, !signing_in, label) {
                         bw.start_login(ctx);
                     }
                     if !bw.show_two_step && ghost_button(ui, "I use 2FA", false).clicked() {
@@ -1272,14 +1199,7 @@ fn checklist_row(ui: &mut Ui, ok: bool, text: &str) {
 }
 
 fn install_form_body(ui: &mut Ui, form: &mut InstallForm) {
-    if !form.server.description.trim().is_empty() {
-        ui.label(
-            RichText::new(form.server.description.trim())
-                .size(FS_SMALL)
-                .color(c_text()),
-        );
-        ui.add_space(8.0);
-    }
+    server_description(ui, &form.server, 8.0);
     if form.options.is_empty() {
         alert_banner(
             ui,
@@ -1311,16 +1231,15 @@ fn install_form_body(ui: &mut Ui, form: &mut InstallForm) {
     }
 
     let fields = form.server.fields(option.source);
-    let (required, _optional): (Vec<&Field>, Vec<&Field>) =
-        fields.iter().partition(|f| f.required && !f.boolean);
+    let required: Vec<&Field> = fields.iter().filter(|f| f.is_required_input()).collect();
     for field in &required {
         field_input(ui, field, &mut form.answers);
     }
-    if !required.is_empty() && !form.server.website_url.trim().is_empty() {
-        ui.add_space(4.0);
-        ui.hyperlink_to(
-            RichText::new(format!("Open {} website", form.server.publisher())).size(FS_TINY),
-            form.server.website_url.trim(),
+    if !required.is_empty() {
+        website_link(
+            ui,
+            &form.server,
+            &format!("Open {} website", form.server.publisher()),
         );
     }
     if required.is_empty() && option.runtime.is_some() {
@@ -1346,24 +1265,21 @@ fn render_advanced_disclosure(ui: &mut Ui, form: &mut InstallForm, skip_required
     ui.add_space(4.0);
     if form.options.len() > 1 {
         field_label(ui, "How to run it");
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            for (i, option) in form.options.iter().enumerate() {
-                if pill_tab(ui, &option.label, form.picked == i) && form.picked != i {
-                    form.picked = i;
-                    form.error = None;
-                }
-            }
-        });
+        let items = form
+            .options
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (i, o.label.as_str()));
+        if let Some(i) = pill_row(ui, items, form.picked)
+            && form.picked != i
+        {
+            form.picked = i;
+            form.error = None;
+        }
         ui.add_space(4.0);
     }
     let option = form.options[form.picked].clone();
-    ui.label(
-        RichText::new(&option.detail)
-            .size(FS_TINY)
-            .monospace()
-            .color(c_text_muted()),
-    );
+    mono_tiny(ui, &option.detail);
     ui.add_space(6.0);
     field_label(ui, "Server name");
     settings_text_field(ui, &mut form.name, "short name");
@@ -1372,11 +1288,9 @@ fn render_advanced_disclosure(ui: &mut Ui, form: &mut InstallForm, skip_required
     let fields = form.server.fields(option.source);
     let optional: Vec<&Field> = fields
         .iter()
-        .filter(|f| skip_required || !(f.required && !f.boolean))
+        .filter(|f| skip_required || !f.is_required_input())
         .collect();
-    let declares_auth = fields.iter().any(|f| {
-        matches!(&f.target, connectors::Target::Header(h) if h.eq_ignore_ascii_case("authorization"))
-    });
+    let declares_auth = fields.iter().any(Field::is_authorization_header);
     let token_field = (option.runtime.is_none() && !declares_auth).then(|| Field {
         key: TOKEN_KEY.to_string(),
         label: "API key or token".into(),
@@ -1414,20 +1328,11 @@ fn render_advanced_disclosure(ui: &mut Ui, form: &mut InstallForm, skip_required
     {
         ui.add_space(8.0);
         field_label(ui, "Command");
-        let mut line = std::iter::once(config.command.as_str())
+        let line = std::iter::once(config.command.as_str())
             .chain(config.args.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(" ");
-        if line.len() > 400 {
-            line.truncate(400);
-            line.push('\u{2026}');
-        }
-        ui.label(
-            RichText::new(line)
-                .size(FS_TINY)
-                .monospace()
-                .color(c_text_muted()),
-        );
+        mono_tiny(ui, truncate_with_ellipsis(&line, 400));
     }
 }
 
@@ -1448,14 +1353,13 @@ fn field_input(ui: &mut Ui, field: &Field, answers: &mut BTreeMap<String, String
         };
         field_label(ui, &label);
         if !field.choices.is_empty() && field.choices.len() <= 6 {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                for choice in &field.choices {
-                    if pill_tab(ui, choice, value == choice) {
-                        *value = choice.clone();
-                    }
-                }
-            });
+            if let Some(picked) = pill_row(
+                ui,
+                field.choices.iter().map(|c| (c.as_str(), c.as_str())),
+                value.as_str(),
+            ) {
+                *value = picked.to_string();
+            }
         } else if field.repeated {
             let hint = if field.path {
                 "one folder per line"
@@ -1500,26 +1404,91 @@ fn field_input(ui: &mut Ui, field: &Field, answers: &mut BTreeMap<String, String
         }
     }
     if !field.help.is_empty() {
-        let mut help: String = field.help.chars().take(240).collect();
-        if help.len() < field.help.len() {
-            help.push('\u{2026}');
-        }
-        field_hint(ui, &help);
+        field_hint(ui, &truncate_with_ellipsis(&field.help, 240));
     }
 }
 
-fn job_progress(ui: &mut Ui, stage: &str, browser: Option<&str>) {
-    ui.horizontal(|ui| {
-        spinner(ui, 13.0, c_text_muted());
-        ui.label(RichText::new(stage).size(FS_SMALL).color(c_text()));
+fn primary_button(ui: &mut Ui, enabled: bool, label: &str) -> bool {
+    let response = if enabled {
+        ui.add(primary_button_widget(label))
+    } else {
+        ui.add_enabled(false, primary_button_widget(label))
+    };
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+fn pill_row<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    items: impl IntoIterator<Item = (T, impl AsRef<str>)>,
+    selected: T,
+) -> Option<T> {
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        for (value, label) in items {
+            if pill_tab(ui, label.as_ref(), value == selected) {
+                picked = Some(value);
+            }
+        }
     });
+    picked
+}
+
+fn spinner_row(ui: &mut Ui, size: f32, text: &str, font_size: f32, color: Color32) {
+    ui.horizontal(|ui| {
+        spinner(ui, size, c_text_muted());
+        ui.label(RichText::new(text).size(font_size).color(color));
+    });
+}
+
+fn muted_tiny(ui: &mut Ui, text: impl Into<String>) {
+    ui.label(RichText::new(text).size(FS_TINY).color(c_text_muted()));
+}
+
+fn mono_tiny(ui: &mut Ui, text: impl Into<String>) {
+    ui.label(
+        RichText::new(text)
+            .size(FS_TINY)
+            .monospace()
+            .color(c_text_muted()),
+    );
+}
+
+fn server_description(ui: &mut Ui, server: &Server, space: f32) {
+    let desc = server.description.trim();
+    if !desc.is_empty() {
+        ui.label(RichText::new(desc).size(FS_SMALL).color(c_text()));
+        ui.add_space(space);
+    }
+}
+
+fn website_link(ui: &mut Ui, server: &Server, label: &str) {
+    let url = server.website_url.trim();
+    if !url.is_empty() {
+        ui.add_space(4.0);
+        ui.hyperlink_to(RichText::new(label).size(FS_TINY), url);
+    }
+}
+
+fn server_subtitle(server: &Server, gateway: Option<&Gateway>) -> String {
+    gateway.map_or_else(|| server.publisher(), |gw| format!("via {}", gw.label))
+}
+
+fn truncate_with_ellipsis(text: &str, max_chars: usize) -> String {
+    let mut out: String = text.chars().take(max_chars).collect();
+    if out.len() < text.len() {
+        out.push('\u{2026}');
+    }
+    out
+}
+
+fn job_progress(ui: &mut Ui, stage: &str, browser: Option<&str>) {
+    spinner_row(ui, 13.0, stage, FS_SMALL, c_text());
     if let Some(url) = browser {
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new("Browser did not open?")
-                    .size(FS_TINY)
-                    .color(c_text_muted()),
-            );
+            muted_tiny(ui, "Browser did not open?");
             ui.hyperlink_to(RichText::new("Open the sign-in page").size(FS_TINY), url);
         });
     }
@@ -1617,8 +1586,7 @@ fn connector_card(
     state: CardState,
 ) -> bool {
     let title = server.display_title();
-    let gateway = connectors::gateway_for(&server.name);
-    let subtitle = gateway.map_or_else(|| server.publisher(), |gw| format!("via {}", gw.label));
+    let subtitle = server_subtitle(server, connectors::gateway_for(&server.name));
     let kind = server.connect_kind();
     let response = ui
         .allocate_ui_with_layout(
@@ -1685,41 +1653,23 @@ fn connector_card(
                                 };
                                 badge(ui, kind_tag);
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    match state {
+                                    let (icon, label, color) = match state {
                                         CardState::Connected => {
-                                            ui.add(
-                                                egui::Label::new(icon_label_job(
-                                                    ICON_CHECK,
-                                                    "Connected",
-                                                    FS_TINY,
-                                                    c_success(),
-                                                ))
-                                                .selectable(false),
-                                            );
+                                            (ICON_CHECK, "Connected".into(), c_success())
                                         }
                                         CardState::ViaGateway(gw_label) => {
-                                            ui.add(
-                                                egui::Label::new(icon_label_job(
-                                                    ICON_CHECK,
-                                                    &format!("Via {gw_label}"),
-                                                    FS_TINY,
-                                                    c_success(),
-                                                ))
-                                                .selectable(false),
-                                            );
+                                            (ICON_CHECK, format!("Via {gw_label}"), c_success())
                                         }
                                         CardState::Available => {
-                                            ui.add(
-                                                egui::Label::new(icon_label_job(
-                                                    ICON_PLUS,
-                                                    "Connect",
-                                                    FS_TINY,
-                                                    c_accent(),
-                                                ))
-                                                .selectable(false),
-                                            );
+                                            (ICON_PLUS, "Connect".into(), c_accent())
                                         }
-                                    }
+                                    };
+                                    ui.add(
+                                        egui::Label::new(icon_label_job(
+                                            icon, &label, FS_TINY, color,
+                                        ))
+                                        .selectable(false),
+                                    );
                                 });
                             });
                         });

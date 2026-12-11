@@ -22,26 +22,28 @@ type Cache = HashMap<String, (Instant, Vec<Server>)>;
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 
+fn with_cache<R>(f: impl FnOnce(&mut Cache) -> R) -> R {
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    f(guard.get_or_insert_with(HashMap::new))
+}
+
 /// Servers whose name or description matches `query`, newest version of each, skipping
 /// deprecated ones and ones oxi cannot install. Blocks: call from a background thread.
 pub fn search(query: &str) -> Result<Vec<Server>, String> {
     let query = query.trim().to_lowercase();
-    if let Some((at, servers)) = CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .get(&query)
-        && at.elapsed() < CACHE_FOR
-    {
-        return Ok(servers.clone());
+    if let Some(cached) = with_cache(|cache| {
+        cache
+            .get(&query)
+            .filter(|(at, _)| at.elapsed() < CACHE_FOR)
+            .map(|(_, servers)| servers.clone())
+    }) {
+        return Ok(cached);
     }
     let body = crate::runtime::block_on(fetch(query.clone()))??;
     let servers = parse(&body);
-    CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .insert(query, (Instant::now(), servers.clone()));
+    with_cache(|cache| {
+        cache.insert(query, (Instant::now(), servers.clone()));
+    });
     Ok(servers)
 }
 

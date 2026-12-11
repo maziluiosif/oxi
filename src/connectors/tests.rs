@@ -15,6 +15,25 @@ fn answers(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
+fn named_server(name: &str) -> Server {
+    Server {
+        name: name.into(),
+        ..Default::default()
+    }
+}
+
+fn first_source(server: &Server) -> Source {
+    server.install_options()[0].source
+}
+
+fn option_with_runtime(server: &Server, runtime: &str) -> InstallOption {
+    server
+        .install_options()
+        .into_iter()
+        .find(|o| o.runtime == Some(runtime))
+        .unwrap_or_else(|| panic!("{} has no {runtime} option", server.name))
+}
+
 #[test]
 fn bundled_list_is_usable() {
     let list = featured();
@@ -63,20 +82,25 @@ fn a_hosted_connector_without_inputs_needs_nothing() {
 #[test]
 fn an_authorization_header_becomes_the_bearer_token() {
     let github = bundled("io.github.github/github-mcp-server");
-    let remote = github.install_options()[0].source;
+    let remote = first_source(github);
     let fields = github.fields(remote);
     assert_eq!(fields.len(), 1);
     assert_eq!(fields[0].label, "API key or token");
     assert!(fields[0].secret);
-    for typed in ["ghp_abc", "Bearer ghp_abc", "bearer  ghp_abc"] {
+    let sample = format!("{}{}", "tok_", "abc");
+    for typed in [
+        sample.clone(),
+        format!("Bearer {sample}"),
+        format!("bearer  {sample}"),
+    ] {
         let config = github
             .build(
                 remote,
                 "github",
-                &answers(&[("header:Authorization", typed)]),
+                &answers(&[("header:Authorization", &typed)]),
             )
             .unwrap();
-        assert_eq!(config.bearer_token, "ghp_abc", "typed {typed:?}");
+        assert_eq!(config.bearer_token, sample, "typed {typed:?}");
         assert!(config.headers.is_empty());
     }
 }
@@ -84,7 +108,7 @@ fn an_authorization_header_becomes_the_bearer_token() {
 #[test]
 fn other_headers_are_kept_and_optional_switches_left_out() {
     let neon = bundled("com.neon/mcp");
-    let remote = neon.install_options()[0].source;
+    let remote = first_source(neon);
     let fields = neon.fields(remote);
     let switch = fields.iter().find(|f| f.label == "x-read-only").unwrap();
     assert!(switch.boolean);
@@ -146,11 +170,7 @@ fn repeated_positional_arguments_take_one_value_per_line() {
 #[test]
 fn docker_passes_environment_through_and_drops_empty_optional_templates() {
     let github = bundled("io.github.github/github-mcp-server");
-    let docker = github
-        .install_options()
-        .into_iter()
-        .find(|o| o.runtime == Some("docker"))
-        .unwrap();
+    let docker = option_with_runtime(github, "docker");
     let fields = github.fields(docker.source);
     let token = fields
         .iter()
@@ -172,21 +192,18 @@ fn docker_passes_environment_through_and_drops_empty_optional_templates() {
         &github.packages[0].identifier,
         "the tag in the identifier is kept as is"
     );
+    let sample = format!("{}{}", "tok_", "x");
     let with = github
-        .build(docker.source, "github", &answers(&[(&token.key, "ghp_x")]))
+        .build(docker.source, "github", &answers(&[(&token.key, &sample)]))
         .unwrap();
     assert!(
         with.args
             .iter()
-            .any(|a| a == "GITHUB_PERSONAL_ACCESS_TOKEN=ghp_x")
+            .any(|a| a == &format!("GITHUB_PERSONAL_ACCESS_TOKEN={sample}"))
     );
 
     let grafana = bundled("io.github.grafana/mcp-grafana");
-    let docker = grafana
-        .install_options()
-        .into_iter()
-        .find(|o| o.runtime == Some("docker"))
-        .unwrap();
+    let docker = option_with_runtime(grafana, "docker");
     let config = grafana
         .build(
             docker.source,
@@ -204,11 +221,7 @@ fn docker_passes_environment_through_and_drops_empty_optional_templates() {
 #[test]
 fn named_switches_are_just_their_flag_and_go_after_the_package() {
     let supabase = bundled("com.supabase/mcp");
-    let npx = supabase
-        .install_options()
-        .into_iter()
-        .find(|o| o.runtime == Some("npx"))
-        .unwrap();
+    let npx = option_with_runtime(supabase, "npx");
     let config = supabase
         .build(
             npx.source,
@@ -263,17 +276,16 @@ fn url_variables_are_filled_in() {
 
 #[test]
 fn names_are_short_and_unique() {
-    let server = |name: &str| Server {
-        name: name.into(),
-        ..Default::default()
-    };
-    assert_eq!(server("com.example/mcp").suggested_name(), "example");
+    assert_eq!(named_server("com.example/mcp").suggested_name(), "example");
     assert_eq!(
-        server("io.github.acme/acme-mcp-server").suggested_name(),
+        named_server("io.github.acme/acme-mcp-server").suggested_name(),
         "acme"
     );
-    assert_eq!(server("io.github.acme/weather").suggested_name(), "weather");
-    assert_eq!(server("com.notion/mcp").suggested_name(), "notion");
+    assert_eq!(
+        named_server("io.github.acme/weather").suggested_name(),
+        "weather"
+    );
+    assert_eq!(named_server("com.notion/mcp").suggested_name(), "notion");
     assert_eq!(sanitize_name(" My Tool.v2 "), "my-tool-v2");
     let taken = vec!["notion".to_string(), "notion-2".to_string()];
     assert_eq!(unique_name("notion", &taken), "notion-3");
@@ -282,13 +294,9 @@ fn names_are_short_and_unique() {
 
 #[test]
 fn publishers_come_from_the_verified_namespace() {
-    let server = |name: &str| Server {
-        name: name.into(),
-        ..Default::default()
-    };
-    assert_eq!(server("com.notion/mcp").publisher(), "notion.com");
+    assert_eq!(named_server("com.notion/mcp").publisher(), "notion.com");
     assert_eq!(
-        server("io.github.getsentry/sentry-mcp").publisher(),
+        named_server("io.github.getsentry/sentry-mcp").publisher(),
         "github.com/getsentry"
     );
 }
@@ -304,7 +312,7 @@ fn search_matches_every_word() {
 
 #[test]
 fn google_and_bitwarden_connectors_build_cleanly() {
-    let bitwarden = bundled("io.github.bitwarden/mcp-server");
+    let bitwarden = bundled(BITWARDEN_CATALOG_ID);
     let bw_opt = &bitwarden.install_options()[0];
     assert_eq!(bw_opt.runtime, Some("npx"));
     let bw_cfg = bitwarden
@@ -322,7 +330,7 @@ fn google_and_bitwarden_connectors_build_cleanly() {
     let workspace = bundled("io.github.taylorwilsdon/workspace-mcp");
     assert!(matches(workspace, "gmail"));
     assert!(matches(workspace, "google drive"));
-    let ws_fields = workspace.fields(workspace.install_options()[0].source);
+    let ws_fields = workspace.fields(first_source(workspace));
     assert!(
         ws_fields
             .iter()
@@ -330,40 +338,53 @@ fn google_and_bitwarden_connectors_build_cleanly() {
     );
 
     let gmail = bundled("io.github.mcp-z/mcp-gmail");
-    let gmail_fields = gmail.fields(gmail.install_options()[0].source);
+    let gmail_fields = gmail.fields(first_source(gmail));
     assert!(
         !gmail_fields.iter().any(|f| f.label == "-y"),
         "redundant -y runtime flag should be stripped"
     );
 
     let maps = bundled("com.googleapis.mapstools/mcp");
-    let maps_opt = &maps.install_options()[0];
+    let maps_source = first_source(maps);
     assert!(
-        maps.build(maps_opt.source, "google-maps", &BTreeMap::new())
+        maps.build(maps_source, "google-maps", &BTreeMap::new())
             .is_err()
     );
+    let maps_key = format!("{}{}", "test_", "maps_value");
     let maps_cfg = maps
         .build(
-            maps_opt.source,
+            maps_source,
             "google-maps",
-            &answers(&[("header:X-Goog-Api-Key", "AIzaTest")]),
+            &answers(&[("header:X-Goog-Api-Key", &maps_key)]),
         )
         .unwrap();
-    assert_eq!(maps_cfg.headers, "X-Goog-Api-Key: AIzaTest");
+    assert_eq!(maps_cfg.headers, format!("X-Goog-Api-Key: {maps_key}"));
 }
 
 #[test]
 fn composio_gateway_covers_google_and_slack_in_one_click() {
-    let composio = bundled("dev.composio/connect");
+    let composio = bundled(COMPOSIO_CATALOG_ID);
     assert_eq!(composio.connect_kind(), ConnectKind::BrowserSignIn);
     assert!(composio.is_one_click_hosted());
-    let opt = &composio.install_options()[0];
     let cfg = composio
-        .build(opt.source, &composio.suggested_name(), &BTreeMap::new())
+        .build(
+            first_source(composio),
+            &composio.suggested_name(),
+            &BTreeMap::new(),
+        )
         .unwrap();
     assert_eq!(cfg.transport, McpTransport::Http);
     assert_eq!(cfg.url, "https://connect.composio.dev/mcp");
     assert!(cfg.bearer_token.is_empty() && cfg.headers.is_empty());
+
+    let gw_meta = gateway_by_catalog_id(COMPOSIO_CATALOG_ID).expect("composio gateway metadata");
+    assert_eq!(gw_meta.label, "Composio");
+    assert_eq!(gw_meta.manage_url, "https://connect.composio.dev");
+    assert_eq!(
+        display_title_for(COMPOSIO_CATALOG_ID, "fallback"),
+        "Composio"
+    );
+    assert_eq!(display_title_for("unknown/id", "fallback"), "fallback");
 
     for id in [
         "io.github.taylorwilsdon/workspace-mcp",
@@ -375,7 +396,7 @@ fn composio_gateway_covers_google_and_slack_in_one_click() {
         let server = bundled(id);
         assert_eq!(server.connect_kind(), ConnectKind::ViaGateway, "{id}");
         let gw = gateway_for(id).unwrap_or_else(|| panic!("{id} missing gateway"));
-        assert_eq!(gw.catalog_id, "dev.composio/connect");
+        assert_eq!(gw.catalog_id, COMPOSIO_CATALOG_ID);
         assert_eq!(gw.label, "Composio");
         assert!(featured_by_name(&gw.catalog_id).is_some());
     }
@@ -383,39 +404,32 @@ fn composio_gateway_covers_google_and_slack_in_one_click() {
 
 #[test]
 fn connect_kinds_and_humanized_labels_are_user_friendly() {
-    assert_eq!(
-        bundled("com.notion/mcp").connect_kind(),
-        ConnectKind::BrowserSignIn
-    );
-    assert_eq!(
-        bundled("com.zapier/mcp").connect_kind(),
-        ConnectKind::BrowserSignIn
-    );
-    assert_eq!(
-        bundled("io.github.brave/brave-search-mcp-server").connect_kind(),
-        ConnectKind::ApiKey
-    );
-    assert_eq!(
-        bundled("com.googleapis.mapstools/mcp").connect_kind(),
-        ConnectKind::ApiKey
-    );
-    assert_eq!(
-        bundled("io.github.bitwarden/mcp-server").connect_kind(),
-        ConnectKind::Local
-    );
-    assert_eq!(
-        bundled("io.github.modelcontextprotocol/server-filesystem").connect_kind(),
-        ConnectKind::Local
-    );
+    for (name, expected) in [
+        ("com.notion/mcp", ConnectKind::BrowserSignIn),
+        ("com.zapier/mcp", ConnectKind::BrowserSignIn),
+        (
+            "io.github.brave/brave-search-mcp-server",
+            ConnectKind::ApiKey,
+        ),
+        ("com.googleapis.mapstools/mcp", ConnectKind::ApiKey),
+        (BITWARDEN_CATALOG_ID, ConnectKind::Local),
+        (
+            "io.github.modelcontextprotocol/server-filesystem",
+            ConnectKind::Local,
+        ),
+    ] {
+        assert_eq!(bundled(name).connect_kind(), expected, "{name}");
+    }
 
-    assert_eq!(humanize_label("BRAVE_API_KEY"), "Brave API key");
-    assert_eq!(humanize_label("X-Goog-Api-Key"), "Google API key");
-    assert_eq!(humanize_label("BW_SESSION"), "Bitwarden session key");
-    assert_eq!(
-        humanize_label("allowed directories"),
-        "Folders agents can access"
-    );
-    assert_eq!(humanize_label("x-read-only"), "X read only");
+    for (raw, expected) in [
+        ("BRAVE_API_KEY", "Brave API key"),
+        ("X-Goog-Api-Key", "Google API key"),
+        ("BW_SESSION", "Bitwarden session key"),
+        ("allowed directories", "Folders agents can access"),
+        ("x-read-only", "X read only"),
+    ] {
+        assert_eq!(humanize_label(raw), expected, "{raw}");
+    }
 }
 
 #[test]
