@@ -48,6 +48,7 @@ mod menu_bar;
 mod notify;
 mod queue;
 mod remote;
+mod remote_admin;
 mod review;
 mod review_comments;
 mod rewind;

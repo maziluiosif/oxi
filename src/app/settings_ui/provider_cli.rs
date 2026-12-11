@@ -594,6 +594,59 @@ impl OxiApp {
             }
         });
 
+        // On a server, agents that need signing in get a one-click sign-in right here.
+        let mut sign_in_agent: Option<LlmProviderKind> = None;
+        if let Some(host) = remote_host.as_deref() {
+            let signed_out: Vec<LlmProviderKind> = CODING_AGENTS
+                .into_iter()
+                .filter(|kind| {
+                    self.conv.settings.is_provider_enabled(*kind)
+                        && self
+                            .remote
+                            .settings
+                            .get(host)
+                            .and_then(|c| c.cli_probes.get(kind))
+                            .is_some_and(|p| {
+                                p.installed() && matches!(p.auth, CliAuthState::SignedOut)
+                            })
+                })
+                .collect();
+            let job_running = self.remote.admin.terminal_job.is_some();
+            if !signed_out.is_empty() {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Signed out on {}:",
+                            self.conv.servers.display_name(host)
+                        ))
+                        .size(FS_TINY)
+                        .color(c_text_muted()),
+                    );
+                    for kind in signed_out {
+                        if ui
+                            .add_enabled(
+                                !job_running,
+                                egui::Button::new(
+                                    RichText::new(format!(
+                                        "Sign in to {}\u{2026}",
+                                        provider_display_name(kind)
+                                    ))
+                                    .size(FS_TINY),
+                                ),
+                            )
+                            .clicked()
+                        {
+                            sign_in_agent = Some(kind);
+                        }
+                    }
+                });
+            }
+        }
+        if let (Some(kind), Some(host)) = (sign_in_agent, remote_host.as_deref()) {
+            self.remote_cli_sign_in(ui.ctx(), host, kind);
+        }
+
         if refresh_clicked {
             if let Some(host) = remote_host {
                 self.remote_probe_cli_agents(&host);
@@ -1218,7 +1271,7 @@ fn format_agent_subline(
 }
 
 /// Clean display name for every provider in the Waku-style Providers list & detail header.
-pub(super) fn provider_display_name(kind: LlmProviderKind) -> &'static str {
+pub(crate) fn provider_display_name(kind: LlmProviderKind) -> &'static str {
     match kind {
         LlmProviderKind::ClaudeCodeAcp => "Claude Code",
         LlmProviderKind::CodexAcp => "Codex CLI",

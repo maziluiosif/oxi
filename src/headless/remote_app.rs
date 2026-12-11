@@ -192,7 +192,8 @@ pub(super) fn server_info() -> Value {
         "host": host_name(),
         "home": home,
         "general": crate::app_dirs::general_chats_dir().to_string_lossy(),
-        "features": [protocol::FEATURE],
+        "features": [protocol::FEATURE, protocol::ADMIN_FEATURE],
+        "service": super::server_admin::service_json(),
     })
 }
 

@@ -209,6 +209,11 @@ impl OxiApp {
     /// Kick off a background `/v1/models` fetch for `kind`, if one isn't already in
     /// flight. Results arrive on `conv.model_rxs` and are drained each frame.
     pub(crate) fn spawn_model_fetch(&mut self, ctx: &egui::Context, kind: LlmProviderKind) {
+        // While Settings shows a remote server, `self.conv.settings` is that server's copy:
+        // never start its agents or call its endpoints from this computer.
+        if self.conv.settings_page.swapped {
+            return;
+        }
         // Remote HF's useful catalog is the GGUF files downloaded on the SSH host. It must be
         // available while llama-server is stopped (so a model can be selected and started),
         // therefore list the managed directory over SSH rather than opening a runtime tunnel and

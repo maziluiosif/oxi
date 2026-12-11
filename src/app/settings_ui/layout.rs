@@ -241,6 +241,8 @@ impl OxiApp {
         }
         self.conv.settings_page.key_edited = None;
         self.conv.settings_page.key_first = None;
+        // A connector form or sign-in belongs to the machine it was started for.
+        self.conv.settings_page.connectors = Default::default();
         self.ensure_tab_matches_scope();
         if let Some(host) = target.remote_host() {
             let needs_load = self

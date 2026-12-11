@@ -6,6 +6,7 @@
 //! are `ssh://<host><path of the file on the host>`. Neither resolves to anything on this
 //! machine, so code that treats them as local paths finds nothing instead of the wrong files.
 
+pub mod admin;
 pub mod client;
 pub mod protocol;
 pub mod service;

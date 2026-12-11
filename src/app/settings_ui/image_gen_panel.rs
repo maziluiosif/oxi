@@ -16,8 +16,8 @@ use crate::settings::{
 };
 use crate::theme::*;
 use crate::ui::chrome::{
-    alert_banner, field_label_first, ghost_button, primary_button_widget, segmented_control,
-    setting_block, setting_number, setting_row, setting_select, setting_switch,
+    alert_banner, field_hint, field_label_first, ghost_button, primary_button_widget,
+    segmented_control, setting_block, setting_number, setting_row, setting_select, setting_switch,
     settings_password_field, settings_section, settings_section_title, settings_text_field,
 };
 use crate::ui::select_menu::SelectOption;
@@ -427,24 +427,41 @@ impl OxiApp {
             },
         );
 
-        let password = self
-            .conv
-            .settings_page
-            .image_gen
-            .ssh_password
-            .get_or_insert_with(crate::image_gen::ssh_password);
+        // The password, the test and the check all use this computer's keychain and network:
+        // a remote server opens its tunnel with its own SSH keys.
+        let remote = self.is_remote_settings_scope();
+        if remote {
+            let name = self
+                .remote_settings_host()
+                .map(|h| self.conv.servers.display_name(h))
+                .unwrap_or_default();
+            field_hint(
+                ui,
+                &format!(
+                    "{name} logs in to this host with its own SSH keys. Set up key access there; passwords are not sent from this computer."
+                ),
+            );
+        }
         let mut password_changed = None;
-        setting_block(
-            ui,
-            "SSH password",
-            Some("Optional: SSH keys are tried first. Kept in the OS keychain."),
-            |ui| {
-                field_label_first(ui, "Password or key passphrase");
-                if settings_password_field(ui, password, "Optional").changed() {
-                    password_changed = Some(password.clone());
-                }
-            },
-        );
+        if !remote {
+            let password = self
+                .conv
+                .settings_page
+                .image_gen
+                .ssh_password
+                .get_or_insert_with(crate::image_gen::ssh_password);
+            setting_block(
+                ui,
+                "SSH password",
+                Some("Optional: SSH keys are tried first. Kept in the OS keychain."),
+                |ui| {
+                    field_label_first(ui, "Password or key passphrase");
+                    if settings_password_field(ui, password, "Optional").changed() {
+                        password_changed = Some(password.clone());
+                    }
+                },
+            );
+        }
         if let Some(pw) = password_changed {
             let mut creds = crate::compute::load_ssh_credentials();
             if pw.is_empty() {
@@ -480,6 +497,9 @@ impl OxiApp {
             ),
         );
 
+        if remote {
+            return;
+        }
         let mut test = false;
         let testing = self.conv.settings_page.image_gen.ssh_testing;
         setting_row(
