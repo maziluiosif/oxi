@@ -29,6 +29,9 @@ impl OxiApp {
             || egui::DragAndDrop::has_payload_of_type::<ProjectDrag>(ui.ctx());
         self.hold_sidebar_order(hold);
 
+        // Active server switcher + Server Settings gear when remote servers are configured.
+        self.render_sidebar_server_header(ui);
+
         // One row on top: the toolbar, or the search field in its place while searching.
         if self.conv.sidebar.search_open || !self.conv.sidebar.search.is_empty() {
             self.render_sidebar_search(ui);
@@ -190,27 +193,50 @@ impl OxiApp {
                     .id(add_id)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
-                        if ui
-                            .button("Open folder…")
-                            .on_hover_text(
-                                "Add a project folder. Each project has its own chats; \
-                                 tools run with that folder as cwd.",
-                            )
-                            .clicked()
-                        {
-                            self.open_workspace_folder();
-                            ui.close();
-                        }
-                        if ui
-                            .button("Connect to remote host (SSH)…")
-                            .on_hover_text(
-                                "Open a folder on another machine over SSH; \
-                                 its oxi server runs the agents there.",
-                            )
-                            .clicked()
-                        {
-                            self.open_remote_dialog();
-                            ui.close();
+                        let active_remote = self.conv.servers.active.host().map(str::to_string);
+                        if let Some(host) = active_remote {
+                            let label = self.conv.servers.display_name(&host);
+                            if ui
+                                .button(format!("Open folder on {label}…"))
+                                .on_hover_text("Browse folders on this remote server")
+                                .clicked()
+                            {
+                                self.open_remote_dialog_for(&host);
+                                ui.close();
+                            }
+                            if ui
+                                .button("Add another server (SSH)…")
+                                .on_hover_text(
+                                    "Connect to another machine over SSH; its oxi server runs the agents there.",
+                                )
+                                .clicked()
+                            {
+                                self.open_remote_dialog();
+                                ui.close();
+                            }
+                        } else {
+                            if ui
+                                .button("Open folder…")
+                                .on_hover_text(
+                                    "Add a project folder. Each project has its own chats; \
+                                     tools run with that folder as cwd.",
+                                )
+                                .clicked()
+                            {
+                                self.open_workspace_folder();
+                                ui.close();
+                            }
+                            if ui
+                                .button("Connect to remote host (SSH)…")
+                                .on_hover_text(
+                                    "Open a folder on another machine over SSH; \
+                                     its oxi server runs the agents there.",
+                                )
+                                .clicked()
+                            {
+                                self.open_remote_dialog();
+                                ui.close();
+                            }
                         }
                     });
 
@@ -321,7 +347,8 @@ impl OxiApp {
         #[cfg(test)]
         self.conv.sidebar.drawn_stops.clear();
 
-        if self.conv.no_workspace && self.conv.workspaces.len() == 1 {
+        let active_remote = self.conv.servers.active.host().map(str::to_string);
+        if active_remote.is_none() && self.conv.no_workspace && self.conv.workspaces.len() == 1 {
             ui.add_space(12.0);
             ui.label(
                 egui::RichText::new("No projects yet. Open a folder to start.")
@@ -347,6 +374,70 @@ impl OxiApp {
             return;
         }
         let tops = self.sidebar_listed_projects();
+        if tops.is_empty()
+            && q.is_empty()
+            && !self.conv.sidebar.history
+            && let Some(host) = active_remote
+        {
+            let name = self.conv.servers.display_name(&host);
+            let conn = self.remote.state(&host);
+            ui.add_space(12.0);
+            match conn {
+                Some(crate::remote::client::ConnState::Connecting) => {
+                    ui.horizontal(|ui| {
+                        crate::theme::small_spinner(ui);
+                        ui.label(
+                            RichText::new(format!("Connecting to {name}…"))
+                                .size(FS_SMALL)
+                                .color(c_text_muted()),
+                        );
+                    });
+                }
+                Some(crate::remote::client::ConnState::Failed(err)) => {
+                    ui.label(
+                        RichText::new(format!("Could not reach {name}"))
+                            .size(FS_SMALL)
+                            .color(c_error_fg()),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(err).size(FS_TINY).color(c_text_muted()));
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if crate::ui::chrome::primary_button(ui, "Retry").clicked() {
+                            self.retry_remote_host(&host);
+                        }
+                        if crate::ui::chrome::ghost_button(ui, "Server settings", false).clicked() {
+                            self.open_settings_for(super::servers::SettingsScope::Server(
+                                super::servers::ServerScope::remote(host.clone()),
+                            ));
+                        }
+                        if crate::ui::chrome::ghost_button(ui, "This computer", false).clicked() {
+                            self.switch_server(super::servers::ServerScope::Local);
+                        }
+                    });
+                }
+                _ => {
+                    ui.label(
+                        RichText::new(format!("No folders open on {name} yet."))
+                            .size(FS_SMALL)
+                            .color(c_text_muted()),
+                    );
+                    ui.add_space(8.0);
+                    if crate::ui::chrome::primary_button(ui, &format!("Open folder on {name}…"))
+                        .clicked()
+                    {
+                        self.open_remote_dialog_for(&host);
+                    }
+                    ui.add_space(4.0);
+                    if crate::ui::chrome::ghost_button(ui, "Server settings", false).clicked() {
+                        self.open_settings_for(super::servers::SettingsScope::Server(
+                            super::servers::ServerScope::remote(host),
+                        ));
+                    }
+                }
+            }
+            return;
+        }
         let dragging = egui::DragAndDrop::has_payload_of_type::<ProjectDrag>(ui.ctx());
         let any_pinned = tops.iter().any(|&wi| self.project_is_pinned(wi));
         // Two titled sections: Pinned (only with a pinned project, or as the place to pin the

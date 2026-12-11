@@ -17,7 +17,7 @@ pub(crate) enum Activity {
 }
 
 impl Activity {
-    pub(super) fn needs_you(self) -> bool {
+    pub(crate) fn needs_you(self) -> bool {
         self != Self::Running
     }
 }
@@ -118,6 +118,16 @@ impl OxiApp {
         ui.add_space(SPACE_SM);
         if let Some((wi, si)) = open {
             self.close_subagent(ui.ctx());
+            // Inbox spans every server: opening a waiting chat on another server switches to it.
+            if let Some(ws) = self.conv.workspaces.get(wi) {
+                let target = crate::remote::host_of(&ws.root_path)
+                    .map(super::super::servers::ServerScope::remote)
+                    .unwrap_or(super::super::servers::ServerScope::Local);
+                if self.conv.servers.active != target {
+                    self.conv.servers.active = target;
+                    self.conv.servers.save();
+                }
+            }
             self.select_session_in_workspace(wi, si);
             return true;
         }
@@ -129,7 +139,13 @@ impl OxiApp {
         let ActivityItem { wi, si, activity } = item;
         let title = sidebar_session_title_display(&self.conv.workspaces[wi].sessions[si].title);
         let top = self.sidebar_top_project(wi);
-        let project = self.sidebar_project_label(top);
+        let mut project = self.sidebar_project_label(top);
+        if !self.workspace_on_active_server(top) {
+            let server_tag = crate::remote::host_of(&self.conv.workspaces[top].root_path)
+                .map(|h| self.conv.servers.display_name(h))
+                .unwrap_or_else(|| "local".to_string());
+            project = format!("{project} @ {server_tag}");
+        }
         let tag_color = self.sidebar_project_color(top);
         let place = match &self.conv.workspaces[wi].worktree {
             Some(info) if top != wi => format!("{project} · {}", info.branch),

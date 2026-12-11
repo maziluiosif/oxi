@@ -375,6 +375,29 @@ impl OxiApp {
                 Some("Files written to disk cannot be restored with Undo.".to_string()),
                 "Replace".to_string(),
             ),
+            ConfirmAction::RemoveServer { host } => {
+                let name = self.conv.servers.display_name(host);
+                let folders = self
+                    .conv
+                    .workspaces
+                    .iter()
+                    .filter(|w| crate::remote::host_of(&w.root_path) == Some(host.as_str()))
+                    .count();
+                let folder_note = match folders {
+                    0 => String::new(),
+                    1 => " Its 1 folder will also be removed from the sidebar.".to_string(),
+                    n => format!(" Its {n} folders will also be removed from the sidebar."),
+                };
+                (
+                    format!("Remove server \u{201c}{name}\u{201d}?"),
+                    format!(
+                        "Disconnects from {host} and removes it from your server list.{folder_note} \
+                         Files and chats on the server are kept."
+                    ),
+                    None,
+                    "Remove".to_string(),
+                )
+            }
         }
     }
 
@@ -437,6 +460,7 @@ impl OxiApp {
                 }
             }
             ConfirmAction::ReplaceInFiles { .. } => self.replace_in_files(),
+            ConfirmAction::RemoveServer { host } => self.remove_saved_server(&host),
         }
     }
 }

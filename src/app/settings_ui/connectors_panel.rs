@@ -384,6 +384,10 @@ fn needs_manual_token_fallback(error: &str) -> bool {
 
 impl OxiApp {
     pub(super) fn render_settings_connectors_panel(&mut self, ui: &mut Ui) {
+        if let Some(host) = self.remote_settings_host().map(str::to_string) {
+            self.render_remote_connectors_panel(ui, &host);
+            return;
+        }
         settings_section_title(
             ui,
             "Connectors",
@@ -404,6 +408,83 @@ impl OxiApp {
             .iter()
             .map(|s| s.name.clone())
             .collect()
+    }
+
+    fn render_remote_connectors_panel(&mut self, ui: &mut Ui, host: &str) {
+        let name = self.conv.servers.display_name(host);
+        settings_section_title(
+            ui,
+            "Connectors",
+            Some(&format!(
+                "MCP connectors configured on {name}. Enable, disable, or remove connectors here; browser sign-in flows run on {name} directly."
+            )),
+        );
+        let meta = self.remote_settings_meta().cloned();
+        let mut remove_idx: Option<usize> = None;
+        settings_section(ui, &format!("Connectors on {name}"), None, |ui| {
+            if self.conv.settings.mcp_servers.is_empty() {
+                ui.label(
+                    RichText::new(format!("No connectors configured on {name} yet."))
+                        .size(FS_SMALL)
+                        .color(c_text_muted()),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "You can add standard HTTP/stdio MCP servers under Tools & MCP, or sign into OAuth connectors from oxi on that machine.",
+                    )
+                    .size(FS_TINY)
+                    .color(c_text_faint()),
+                );
+                return;
+            }
+            for i in 0..self.conv.settings.mcp_servers.len() {
+                let srv_name = self.conv.settings.mcp_servers[i].name.clone();
+                let transport = self.conv.settings.mcp_servers[i].transport;
+                let detail = match transport {
+                    McpTransport::Http => self.conv.settings.mcp_servers[i].url.clone(),
+                    McpTransport::Stdio => self.conv.settings.mcp_servers[i].command.clone(),
+                };
+                let has_bearer = meta
+                    .as_ref()
+                    .and_then(|m| m["mcp_secrets"][&srv_name]["has_bearer"].as_bool())
+                    .unwrap_or(false);
+                ui.horizontal(|ui| {
+                    toggle(ui, &mut self.conv.settings.mcp_servers[i].enabled, "");
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(strong_rich(&srv_name, FS_SMALL, c_text_strong()));
+                            if has_bearer {
+                                success_pill(ui, "Token saved");
+                            } else if self.conv.settings.mcp_servers[i].oauth {
+                                inactive_pill(ui, "OAuth");
+                            }
+                        });
+                        if !detail.is_empty() {
+                            ui.label(
+                                RichText::new(detail)
+                                    .size(FS_TINY)
+                                    .monospace()
+                                    .color(c_text_muted()),
+                            );
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ghost_button(ui, "Remove", true).clicked() {
+                            remove_idx = Some(i);
+                        }
+                    });
+                });
+                if i + 1 < self.conv.settings.mcp_servers.len() {
+                    ui.add_space(4.0);
+                    crate::ui::chrome::hairline(ui);
+                    ui.add_space(4.0);
+                }
+            }
+        });
+        if let Some(i) = remove_idx {
+            self.conv.settings.mcp_servers.remove(i);
+        }
     }
 
     fn poll_connector_jobs(&mut self, ctx: &egui::Context) {

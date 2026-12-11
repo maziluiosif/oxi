@@ -131,6 +131,10 @@ impl ServerPanel {
 
 impl OxiApp {
     pub(super) fn render_settings_server_panel(&mut self, ui: &mut Ui) {
+        if let Some(host) = self.remote_settings_host().map(str::to_string) {
+            self.render_remote_server_overview(ui, &host);
+            return;
+        }
         let ctx = ui.ctx().clone();
         let panel = &mut self.conv.settings_page.server;
         panel.poll(&ctx);
@@ -381,6 +385,134 @@ impl OxiApp {
                 Err(e) => (e.as_str(), c_error_fg()),
             };
             ui.label(RichText::new(text).size(FS_SMALL).color(color));
+        }
+    }
+
+    /// Server overview shown in `Server & phone` when Settings is scoped to a remote SSH host.
+    fn render_remote_server_overview(&mut self, ui: &mut Ui, host: &str) {
+        let name = self.conv.servers.display_name(host);
+        let conn = self.remote.state(host);
+        let info = self.remote_server_info(host);
+        let settings_path = self
+            .remote_settings_meta()
+            .and_then(|m| m["path"].as_str())
+            .map(str::to_string);
+        let (dot_color, status_text) =
+            super::super::server_rail::conn_status_color(conn.as_ref(), ui.input(|i| i.time));
+
+        settings_section_title(
+            ui,
+            &format!("Server \u{00b7} {name}"),
+            Some(
+                "Connected over SSH. Changes in this scope edit this remote server's oxi settings.",
+            ),
+        );
+
+        let mut do_reconnect = false;
+        let mut do_open_folder = false;
+        let mut do_remove = false;
+        let mut label_draft = self
+            .conv
+            .servers
+            .find(host)
+            .and_then(|s| s.label.clone())
+            .unwrap_or_default();
+        let mut label_changed = false;
+
+        settings_section(ui, "Connection", None, |ui| {
+            setting_row(ui, "Status", Some(&format!("SSH host: {host}")), |ui| {
+                if crate::ui::chrome::ghost_button(ui, "Reconnect", false).clicked() {
+                    do_reconnect = true;
+                }
+                if crate::ui::chrome::ghost_button(ui, "Open folder\u{2026}", false).clicked() {
+                    do_open_folder = true;
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new(status_text).size(FS_SMALL).color(c_text()));
+                status_dot(ui, dot_color);
+            });
+            setting_row(
+                ui,
+                "Display name",
+                Some(
+                    "Shown in the server rail and sidebar header. Leave empty to use the SSH host.",
+                ),
+                |ui| {
+                    let resp = crate::ui::chrome::settings_text_field_width(
+                        ui,
+                        &mut label_draft,
+                        host,
+                        crate::ui::chrome::CONTROL_W + 20.0,
+                    );
+                    if resp.changed() {
+                        label_changed = true;
+                    }
+                },
+            );
+        });
+
+        if label_changed && self.conv.servers.rename(host, Some(label_draft)) {
+            self.conv.servers.save();
+        }
+
+        if let Some(info) = info {
+            settings_section(ui, "Remote host details", None, |ui| {
+                let rows: &[(&str, Option<String>)] = &[
+                    ("oxi version", info["version"].as_str().map(str::to_string)),
+                    ("OS", info["os"].as_str().map(str::to_string)),
+                    ("Hostname", info["host"].as_str().map(str::to_string)),
+                    ("Home folder", info["home"].as_str().map(str::to_string)),
+                    (
+                        "General chats",
+                        info["general"].as_str().map(str::to_string),
+                    ),
+                    ("Settings file", settings_path.clone()),
+                ];
+                for (label, value) in rows {
+                    let Some(val) = value.as_deref().filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    setting_row(ui, label, None, |ui| {
+                        ui.label(
+                            RichText::new(val)
+                                .size(FS_SMALL)
+                                .monospace()
+                                .color(c_text_muted()),
+                        );
+                    });
+                }
+            });
+        }
+
+        settings_section(
+            ui,
+            "Remove from this computer",
+            Some(
+                "Disconnects and removes this server from your rail. Files and chats on the server stay intact.",
+            ),
+            |ui| {
+                setting_row(ui, &format!("Remove {name}"), None, |ui| {
+                    if crate::ui::chrome::ghost_button(ui, "Remove server\u{2026}", true).clicked()
+                    {
+                        do_remove = true;
+                    }
+                });
+            },
+        );
+
+        if do_reconnect {
+            self.retry_remote_host(host);
+            self.remote_fetch_settings(host);
+        }
+        if do_open_folder {
+            self.close_settings_page();
+            self.switch_server(super::super::servers::ServerScope::remote(host));
+            self.open_remote_dialog_for(host);
+        }
+        if do_remove {
+            self.request_confirm(super::super::state::ConfirmAction::RemoveServer {
+                host: host.to_string(),
+            });
         }
     }
 }

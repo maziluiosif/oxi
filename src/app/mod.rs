@@ -52,6 +52,8 @@ mod review;
 mod review_comments;
 mod rewind;
 mod selection_to_chat;
+pub(crate) mod server_rail;
+pub(crate) mod servers;
 pub(crate) mod sessions;
 mod settings_ui;
 mod shortcuts_overlay;
@@ -235,6 +237,20 @@ impl OxiApp {
         {
             workspaces[active_workspace].active = active;
         }
+        let mut servers = servers::ServersStore::load();
+        if servers.seed_from_roots(workspaces.iter().map(|w| w.root_path.as_str())) {
+            servers.save();
+        }
+        // Keep the initial server scope aligned with the restored active workspace so the user
+        // lands straight on the workspace they were using last time.
+        if !no_workspace {
+            let active_scope = crate::remote::host_of(&workspaces[active_workspace].root_path)
+                .map(servers::ServerScope::remote)
+                .unwrap_or(servers::ServerScope::Local);
+            if servers.active != active_scope {
+                servers.active = active_scope;
+            }
+        }
         let (voice, voice_rx) = crate::voice_engine::VoiceManager::spawn();
         let mut app = Self {
             conn: ConnectionState {
@@ -274,6 +290,7 @@ impl OxiApp {
                     height: settings.terminal_height,
                     focus_next_frame: false,
                 },
+                servers,
                 settings: settings.clone(),
                 settings_page: state::SettingsPageState {
                     provider_tab: settings.active_provider,

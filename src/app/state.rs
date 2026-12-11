@@ -125,6 +125,10 @@ pub enum ConfirmAction {
         matches: usize,
         files: usize,
     },
+    /// Remove a saved SSH server and its sidebar folders (files on the host stay intact).
+    RemoveServer {
+        host: String,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -785,6 +789,8 @@ pub struct SidebarState {
     /// When set, the sidebar shows an inline rename field for `(workspace_idx, session_idx)`.
     pub renaming_session: Option<(usize, usize)>,
     pub rename_draft: String,
+    /// When set, a rename dialog is open for a saved SSH server `(host, draft_label)`.
+    pub renaming_server: Option<(String, String)>,
     /// Sidebar search results per chat, keyed by `(workspace_idx, session_idx)`.
     pub search_cache: std::collections::HashMap<(usize, usize), SidebarSearchHit>,
     /// Root of the project the sidebar last saw active, to fold it when the user switches away
@@ -864,6 +870,15 @@ pub struct SettingsPageState {
     pub saved_at: Option<f64>,
     pub open: bool,
     pub tab: SettingsTab,
+    /// Which machine's settings are being edited: desktop App settings, Local server, or a
+    /// remote SSH host.
+    pub scope: super::servers::SettingsScope,
+    /// True only inside `with_settings_scope` while `conv.settings` holds a remote host's
+    /// settings; guards against accidentally calling `AppSettings::save()` onto the local file.
+    pub swapped: bool,
+    /// In-memory drafts for secrets being typed into remote Server Settings (provider API keys,
+    /// GitHub token, image generation key, MCP bearer tokens), keyed by `<host>:<target>`.
+    pub remote_secret_drafts: std::collections::HashMap<String, String>,
     /// Settings search query (left nav); results replace the page list while non-empty.
     pub search: String,
     /// Focus the search field next frame (Cmd/Ctrl+F on the Settings page).
@@ -1065,6 +1080,8 @@ pub struct ConversationState {
     pub project_search: crate::app::file_explorer::ProjectSearchState,
     pub editor: EditorState,
     pub terminal_panel: TerminalPanelState,
+    /// Saved remote SSH servers, the active server scope, and per-server last workspace.
+    pub servers: super::servers::ServersStore,
     pub settings: AppSettings,
     pub settings_page: SettingsPageState,
     /// First launch (no settings.json yet): once provider discovery finishes, switch to a coding

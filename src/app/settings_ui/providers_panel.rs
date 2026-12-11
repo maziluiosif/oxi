@@ -400,11 +400,70 @@ impl OxiApp {
             return;
         }
         if provider.is_acp() {
-            self.render_cli_agent_section(ui, provider);
+            if let Some(host) = self.remote_settings_host().map(str::to_string) {
+                let name = self.conv.servers.display_name(&host);
+                let slug = provider.slug();
+                let meta_entry = self
+                    .remote_settings_meta()
+                    .and_then(|m| m["providers"].as_array())
+                    .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(slug)))
+                    .cloned();
+                let configured = meta_entry
+                    .as_ref()
+                    .and_then(|p| p["configured"].as_bool())
+                    .unwrap_or(false);
+                crate::ui::chrome::settings_section(
+                    ui,
+                    "Agent CLI on server",
+                    Some(&format!(
+                        "Runs on {name}. Install or sign in directly on that host if needed."
+                    )),
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            if configured {
+                                super::layout::success_pill(ui, &format!("Ready on {name}"));
+                            } else {
+                                super::layout::inactive_pill(
+                                    ui,
+                                    &format!("Not configured on {name}"),
+                                );
+                            }
+                            if let Some(cmd) = meta_entry
+                                .as_ref()
+                                .and_then(|p| p["default_acp_command"].as_str())
+                            {
+                                ui.label(
+                                    RichText::new(cmd)
+                                        .size(FS_TINY)
+                                        .monospace()
+                                        .color(c_text_muted()),
+                                );
+                            }
+                        });
+                    },
+                );
+            } else {
+                self.render_cli_agent_section(ui, provider);
+            }
+        }
+        if self.is_remote_settings_scope() && provider == LlmProviderKind::LocalHf {
+            let host = self
+                .remote_settings_host()
+                .map(|h| self.conv.servers.display_name(h))
+                .unwrap_or_else(|| "this server".to_string());
+            crate::ui::chrome::settings_section(
+                ui,
+                "Local Hugging Face runtime",
+                Some(&format!(
+                    "Downloading models and starting llama-server for Local HF is managed directly on {host}."
+                )),
+                |_| {},
+            );
+            return;
         }
         self.render_provider_config(ui, provider);
 
-        if provider == LlmProviderKind::GptCodex {
+        if provider == LlmProviderKind::GptCodex && !self.is_remote_settings_scope() {
             self.render_codex_oauth_section(ui);
         }
     }
@@ -586,6 +645,31 @@ impl OxiApp {
         &self,
         ctx: &egui::Context,
     ) -> (ProviderOverviewSnapshot, bool) {
+        if self.is_remote_settings_scope() {
+            let mut snap = ProviderOverviewSnapshot::default();
+            if let Some(arr) = self
+                .remote_settings_meta()
+                .and_then(|m| m["providers"].as_array())
+            {
+                for item in arr {
+                    let Some(slug) = item["id"].as_str() else {
+                        continue;
+                    };
+                    let Some(kind) = LlmProviderKind::ALL.into_iter().find(|k| k.slug() == slug)
+                    else {
+                        continue;
+                    };
+                    if item["configured"].as_bool() == Some(true) {
+                        snap.available.push(kind);
+                        if self.conv.settings.is_provider_enabled(kind) {
+                            snap.configured.push(kind);
+                        }
+                    }
+                }
+                return (snap, true);
+            }
+            return (snap, false);
+        }
         use std::hash::{Hash, Hasher};
         use std::sync::{Arc, Mutex};
         use std::time::{Duration, Instant};
