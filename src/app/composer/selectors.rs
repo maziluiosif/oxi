@@ -440,7 +440,7 @@ impl OxiApp {
         kind: LlmProviderKind,
         active_options: &[AcpConfigOption],
     ) -> Vec<(String, String, String, bool)> {
-        let settings = &self.conv.settings;
+        let settings = self.effective_provider_settings();
         match kind {
             LlmProviderKind::Router => {
                 return crate::settings::RouterStrategy::ALL
@@ -597,8 +597,7 @@ impl OxiApp {
                     for (id, name, detail, can_favorite) in self.picker_models_for(*kind, options) {
                         let favorite = can_favorite
                             && self
-                                .conv
-                                .settings
+                                .effective_provider_settings()
                                 .favorite_models
                                 .contains(&favorite_key(*kind, &id));
                         models.push(PickerModel {
@@ -624,13 +623,33 @@ impl OxiApp {
                 PickerEvent::ToggleFavorite(i) => {
                     if let Some((kind, id)) = entries.get(i) {
                         let key = favorite_key(*kind, id);
-                        let favorites = &mut self.conv.settings.favorite_models;
-                        if let Some(at) = favorites.iter().position(|f| *f == key) {
-                            favorites.remove(at);
+                        if let Some(host) = self.active_remote_host().map(str::to_string)
+                            && let Some(cache) = self.remote.settings.get_mut(&host)
+                            && cache.status == crate::app::remote::RemoteSettingsStatus::Ready
+                        {
+                            let before = cache.original.clone();
+                            let favorites = &mut cache.current.favorite_models;
+                            if let Some(at) = favorites.iter().position(|f| *f == key) {
+                                favorites.remove(at);
+                            } else {
+                                favorites.push(key);
+                            }
+                            let updated = cache.current.favorite_models.clone();
+                            cache.original.favorite_models = updated.clone();
+                            let _ = self.remote_save_settings_patch(
+                                &host,
+                                json!({"favorite_models": updated}),
+                                before,
+                            );
                         } else {
-                            favorites.push(key);
+                            let favorites = &mut self.conv.settings.favorite_models;
+                            if let Some(at) = favorites.iter().position(|f| *f == key) {
+                                favorites.remove(at);
+                            } else {
+                                favorites.push(key);
+                            }
+                            self.save_settings_quietly();
                         }
-                        self.save_settings_quietly();
                     }
                 }
                 PickerEvent::ShowProvider(p) => {

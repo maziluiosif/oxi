@@ -703,15 +703,82 @@ impl OxiApp {
         }
     }
 
+    /// Remote host currently targeted by the active UI context: the Settings page's remote
+    /// server when Settings is open, otherwise the active workspace's / active server's host.
+    pub(crate) fn active_remote_host(&self) -> Option<&str> {
+        if self.conv.settings_page.open {
+            return self.remote_settings_host();
+        }
+        if !self.conv.no_workspace
+            && let Some(ws) = self.conv.workspaces.get(self.conv.active_workspace)
+            && let Some(host) = crate::remote::host_of(&ws.root_path)
+        {
+            return Some(host);
+        }
+        self.conv.servers.active.host()
+    }
+
+    /// Cached remote settings for [`Self::active_remote_host`] once loaded.
+    pub(crate) fn active_remote_settings_cache(&self) -> Option<&remote::RemoteSettingsCache> {
+        let host = self.active_remote_host()?;
+        self.remote
+            .settings
+            .get(host)
+            .filter(|c| c.status == remote::RemoteSettingsStatus::Ready)
+    }
+
+    /// Provider/agent settings that govern the current view: the active remote server's
+    /// settings when viewing or chatting on a connected remote host, otherwise local settings.
+    pub(crate) fn effective_provider_settings(&self) -> &crate::settings::AppSettings {
+        if self.conv.settings_page.swapped {
+            return &self.conv.settings;
+        }
+        if let Some(cache) = self.active_remote_settings_cache() {
+            return &cache.current;
+        }
+        &self.conv.settings
+    }
+
+    fn remote_provider_meta_flags(
+        &self,
+        kind: crate::settings::LlmProviderKind,
+    ) -> Option<(bool, bool)> {
+        let host = self.active_remote_host()?;
+        let cache = self.remote.settings.get(host)?;
+        if cache.status != remote::RemoteSettingsStatus::Ready {
+            return None;
+        }
+        let slug = kind.slug();
+        let entry = cache
+            .meta
+            .get("providers")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(slug)))?;
+        Some((
+            entry["configured"].as_bool().unwrap_or(false),
+            entry["has_key"].as_bool().unwrap_or(false),
+        ))
+    }
+
     /// Cheap check (safe per frame) for whether the active provider can plausibly send: false
     /// only for hosted APIs that certainly need a key and have none, in settings or the
     /// environment. Local servers, ACP agents and OAuth-backed providers are assumed ready;
     /// they report their own, more specific errors.
     pub(crate) fn active_provider_ready(&self) -> bool {
-        let settings = &self.conv.settings;
-        let kind = settings.active_provider;
-        !self.provider_needs_key(kind)
-            || settings.provider_is_configured(kind, &crate::oauth::OAuthStore::default())
+        let kind = if self.conv.settings_page.open && !self.conv.settings_page.swapped {
+            self.effective_provider_settings().active_provider
+        } else {
+            self.conv.settings.active_provider
+        };
+        if !self.provider_needs_key(kind) {
+            return true;
+        }
+        if let Some((configured, has_key)) = self.remote_provider_meta_flags(kind) {
+            return configured || has_key;
+        }
+        self.conv
+            .settings
+            .provider_is_configured(kind, &crate::oauth::OAuthStore::default())
     }
 
     /// Whether `kind` is a hosted API that certainly needs a key to send (a key may already
@@ -719,8 +786,7 @@ impl OxiApp {
     pub(crate) fn provider_needs_key(&self, kind: crate::settings::LlmProviderKind) -> bool {
         use crate::settings::LlmProviderKind::*;
         let base_url = self
-            .conv
-            .settings
+            .effective_provider_settings()
             .provider(kind)
             .base_url
             .to_ascii_lowercase();
@@ -734,11 +800,16 @@ impl OxiApp {
 
     /// A hosted API that needs a key and has none, in settings or the environment.
     pub(crate) fn provider_key_missing(&self, kind: crate::settings::LlmProviderKind) -> bool {
-        self.provider_needs_key(kind)
-            && !self
-                .conv
-                .settings
-                .provider_is_available(kind, &crate::oauth::OAuthStore::default())
+        if !self.provider_needs_key(kind) {
+            return false;
+        }
+        if let Some((configured, has_key)) = self.remote_provider_meta_flags(kind) {
+            return !configured && !has_key;
+        }
+        !self
+            .conv
+            .settings
+            .provider_is_available(kind, &crate::oauth::OAuthStore::default())
     }
 
     pub(crate) fn blank_session(title: impl Into<String>) -> Session {
@@ -827,14 +898,27 @@ impl OxiApp {
         if let Some(config) = self.session_by_key(key).config.clone() {
             return config;
         }
-        let config = self
-            .conv
-            .settings
-            .acp_workspace_preferences
-            .get(&self.conv.workspaces[key.workspace_idx].root_path)
-            .filter(|preference| preference.config.provider.is_acp())
-            .map(|preference| preference.config.clone())
-            .unwrap_or_else(|| SessionConfig::from_provider(self.conv.settings.active_config()));
+        let root_path = &self.conv.workspaces[key.workspace_idx].root_path;
+        let config = if let Some((host, remote_path)) = crate::remote::split(root_path)
+            && let Some(cache) = self.remote.settings.get(host)
+            && cache.status == remote::RemoteSettingsStatus::Ready
+        {
+            cache
+                .current
+                .acp_workspace_preferences
+                .get(remote_path.as_ref())
+                .filter(|preference| preference.config.provider.is_acp())
+                .map(|preference| preference.config.clone())
+                .unwrap_or_else(|| SessionConfig::from_provider(cache.current.active_config()))
+        } else {
+            self.conv
+                .settings
+                .acp_workspace_preferences
+                .get(root_path)
+                .filter(|preference| preference.config.provider.is_acp())
+                .map(|preference| preference.config.clone())
+                .unwrap_or_else(|| SessionConfig::from_provider(self.conv.settings.active_config()))
+        };
         self.session_mut_by_key(key).config = Some(config.clone());
         config
     }
@@ -844,14 +928,29 @@ impl OxiApp {
         provider: crate::settings::LlmProviderKind,
     ) {
         let key = self.active_session_key();
-        let mut config = self
-            .conv
-            .settings
-            .acp_workspace_preferences
-            .get(&self.active_workspace().root_path)
-            .filter(|preference| provider.is_acp() && preference.config.provider == provider)
-            .map(|preference| preference.config.clone())
-            .unwrap_or_else(|| SessionConfig::from_provider(self.conv.settings.provider(provider)));
+        let root_path = self.active_workspace().root_path.clone();
+        let mut config = if let Some((host, remote_path)) = crate::remote::split(&root_path)
+            && let Some(cache) = self.remote.settings.get(host)
+            && cache.status == remote::RemoteSettingsStatus::Ready
+        {
+            cache
+                .current
+                .acp_workspace_preferences
+                .get(remote_path.as_ref())
+                .filter(|preference| provider.is_acp() && preference.config.provider == provider)
+                .map(|preference| preference.config.clone())
+                .unwrap_or_else(|| SessionConfig::from_provider(cache.current.provider(provider)))
+        } else {
+            self.conv
+                .settings
+                .acp_workspace_preferences
+                .get(&root_path)
+                .filter(|preference| provider.is_acp() && preference.config.provider == provider)
+                .map(|preference| preference.config.clone())
+                .unwrap_or_else(|| {
+                    SessionConfig::from_provider(self.conv.settings.provider(provider))
+                })
+        };
         config.keep_worker_role(self.session_by_key(key).config.as_ref());
         config.apply_to_settings(&mut self.conv.settings);
         self.session_mut_by_key(key).config = Some(config);

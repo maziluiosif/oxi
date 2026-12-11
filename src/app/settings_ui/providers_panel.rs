@@ -260,12 +260,20 @@ impl OxiApp {
         let cli_probe = provider
             .is_acp()
             .then(|| {
-                self.conv
-                    .settings_page
-                    .cli_agents
-                    .probes
-                    .get(&provider)
-                    .cloned()
+                if let Some(host) = self.remote_settings_host() {
+                    self.remote
+                        .settings
+                        .get(host)
+                        .and_then(|c| c.cli_probes.get(&provider))
+                        .cloned()
+                } else {
+                    self.conv
+                        .settings_page
+                        .cli_agents
+                        .probes
+                        .get(&provider)
+                        .cloned()
+                }
             })
             .flatten();
         let enabled = self.conv.settings.is_provider_enabled(provider);
@@ -412,36 +420,109 @@ impl OxiApp {
                     .as_ref()
                     .and_then(|p| p["configured"].as_bool())
                     .unwrap_or(false);
+                let probe = self
+                    .remote
+                    .settings
+                    .get(&host)
+                    .and_then(|c| c.cli_probes.get(&provider))
+                    .cloned();
+                let probing = self
+                    .remote
+                    .settings
+                    .get(&host)
+                    .is_some_and(|c| c.cli_probing);
+                let mut trigger_refresh = false;
                 crate::ui::chrome::settings_section(
                     ui,
                     "Agent CLI on server",
                     Some(&format!(
-                        "Runs on {name}. Install or sign in directly on that host if needed."
+                        "Runs on {name}. Install, update, or sign in directly on that host if needed."
                     )),
                     |ui| {
-                        ui.horizontal(|ui| {
-                            if configured {
-                                super::layout::success_pill(ui, &format!("Ready on {name}"));
-                            } else {
-                                super::layout::inactive_pill(
-                                    ui,
-                                    &format!("Not configured on {name}"),
-                                );
+                        ui.horizontal_wrapped(|ui| {
+                            match probe.as_ref() {
+                                Some(p) if p.installed() => {
+                                    match &p.auth {
+                                        CliAuthState::SignedIn { detail, short } => {
+                                            let lbl = if !detail.is_empty() {
+                                                format!("Signed in \u{00b7} {detail}")
+                                            } else if !short.is_empty() {
+                                                format!("Signed in \u{00b7} {short}")
+                                            } else {
+                                                format!("Ready on {name}")
+                                            };
+                                            super::layout::success_pill(ui, &lbl);
+                                        }
+                                        CliAuthState::SignedOut => {
+                                            super::layout::warning_pill(
+                                                ui,
+                                                &format!("Signed out on {name}"),
+                                            );
+                                        }
+                                        CliAuthState::Unknown => {
+                                            super::layout::success_pill(
+                                                ui,
+                                                &format!("Installed on {name}"),
+                                            );
+                                        }
+                                    }
+                                    if let Some(ver) = p.version.as_deref() {
+                                        ui.label(
+                                            RichText::new(format!("v{ver}"))
+                                                .size(FS_TINY)
+                                                .monospace()
+                                                .color(c_text_muted()),
+                                        );
+                                    }
+                                    if let Some(bin) = p.binary_path.as_deref() {
+                                        ui.label(
+                                            RichText::new(bin.to_string_lossy().as_ref())
+                                                .size(FS_TINY)
+                                                .monospace()
+                                                .color(c_text_faint()),
+                                        );
+                                    }
+                                }
+                                Some(_) => {
+                                    super::layout::inactive_pill(
+                                        ui,
+                                        &format!("Not installed on {name}"),
+                                    );
+                                }
+                                None => {
+                                    if configured {
+                                        super::layout::success_pill(
+                                            ui,
+                                            &format!("Ready on {name}"),
+                                        );
+                                    } else {
+                                        super::layout::inactive_pill(
+                                            ui,
+                                            &format!("Not configured on {name}"),
+                                        );
+                                    }
+                                    if let Some(cmd) = meta_entry
+                                        .as_ref()
+                                        .and_then(|p| p["default_acp_command"].as_str())
+                                    {
+                                        ui.label(
+                                            RichText::new(cmd)
+                                                .size(FS_TINY)
+                                                .monospace()
+                                                .color(c_text_muted()),
+                                        );
+                                    }
+                                }
                             }
-                            if let Some(cmd) = meta_entry
-                                .as_ref()
-                                .and_then(|p| p["default_acp_command"].as_str())
-                            {
-                                ui.label(
-                                    RichText::new(cmd)
-                                        .size(FS_TINY)
-                                        .monospace()
-                                        .color(c_text_muted()),
-                                );
+                            if !probing && ghost_button(ui, "Refresh", false).clicked() {
+                                trigger_refresh = true;
                             }
                         });
                     },
                 );
+                if trigger_refresh {
+                    self.remote_probe_cli_agents(&host);
+                }
             } else {
                 self.render_cli_agent_section(ui, provider);
             }
@@ -645,12 +726,20 @@ impl OxiApp {
         &self,
         ctx: &egui::Context,
     ) -> (ProviderOverviewSnapshot, bool) {
-        if self.is_remote_settings_scope() {
+        if let Some(host) = self.active_remote_host() {
             let mut snap = ProviderOverviewSnapshot::default();
-            if let Some(arr) = self
-                .remote_settings_meta()
-                .and_then(|m| m["providers"].as_array())
+            if let Some(cache) = self.remote.settings.get(host)
+                && cache.status == super::super::remote::RemoteSettingsStatus::Ready
+                && let Some(arr) = cache.meta["providers"].as_array()
             {
+                let eff = if self.conv.settings_page.swapped {
+                    &self.conv.settings
+                } else {
+                    &cache.current
+                };
+                snap.codex_oauth_signed_in = cache.meta["codex_oauth_signed_in"]
+                    .as_bool()
+                    .unwrap_or(false);
                 for item in arr {
                     let Some(slug) = item["id"].as_str() else {
                         continue;
@@ -661,7 +750,7 @@ impl OxiApp {
                     };
                     if item["configured"].as_bool() == Some(true) {
                         snap.available.push(kind);
-                        if self.conv.settings.is_provider_enabled(kind) {
+                        if eff.is_provider_enabled(kind) {
                             snap.configured.push(kind);
                         }
                     }

@@ -161,6 +161,16 @@ impl AppSettings {
     }
 
     pub(crate) fn normalize(&mut self) {
+        self.normalize_inner(true);
+    }
+
+    /// Normalize settings received from a remote host without validating remote paths or fonts
+    /// against this machine's local filesystem.
+    pub(crate) fn normalize_remote(&mut self) {
+        self.normalize_inner(false);
+    }
+
+    fn normalize_inner(&mut self, check_local_fs: bool) {
         // Resize to the current tool count: older settings files have fewer flags, and any
         // newly-added tools default to enabled.
         if self.tools_enabled.len() != ALL_TOOL_NAMES.len() {
@@ -265,11 +275,13 @@ impl AppSettings {
             "dejavu_mono" => "system:DejaVu Sans Mono".to_string(),
             _ => self.mono_font.clone(),
         };
-        if !crate::theme::ui_font_is_known(&self.ui_font) {
-            self.ui_font = default_font_id();
-        }
-        if !crate::theme::mono_font_is_known(&self.mono_font) {
-            self.mono_font = default_font_id();
+        if check_local_fs {
+            if !crate::theme::ui_font_is_known(&self.ui_font) {
+                self.ui_font = default_font_id();
+            }
+            if !crate::theme::mono_font_is_known(&self.mono_font) {
+                self.mono_font = default_font_id();
+            }
         }
         if let Some(legacy_require_approval) = self.require_approval.take() {
             self.require_write_edit_approval = legacy_require_approval;
@@ -300,11 +312,12 @@ impl AppSettings {
         if self.local_hf.context_size == 0 {
             self.local_hf.context_size = default_local_hf_context();
         }
-        // Workspaces: drop entries whose folder vanished, dedupe by path. Work trees used to
-        // be saved as `/a/b/` and opened again as `/a/b`: one entry keeps both lists of chats.
+        // Workspaces: drop local entries whose folder vanished, dedupe by path. Keep `ssh://`
+        // entries and remote snapshots untouched — their paths live on another machine.
         let mut workspaces: Vec<WorkspaceEntry> = Vec::with_capacity(self.workspaces.len());
         for mut entry in std::mem::take(&mut self.workspaces) {
-            if !std::path::Path::new(&entry.root_path).is_dir() {
+            let is_remote = crate::remote::is_remote(&entry.root_path);
+            if check_local_fs && !is_remote && !std::path::Path::new(&entry.root_path).is_dir() {
                 continue;
             }
             entry.root_path = crate::session_store::normalize_root(&entry.root_path);
@@ -335,9 +348,11 @@ impl AppSettings {
             }
         }
         // Entries saved before `added_at` existed date from their folder's creation.
-        for entry in &mut workspaces {
-            if entry.added_at.is_none() {
-                entry.added_at = folder_added_at(std::path::Path::new(&entry.root_path));
+        if check_local_fs {
+            for entry in &mut workspaces {
+                if entry.added_at.is_none() && !crate::remote::is_remote(&entry.root_path) {
+                    entry.added_at = folder_added_at(std::path::Path::new(&entry.root_path));
+                }
             }
         }
         self.workspaces = workspaces;
@@ -356,13 +371,17 @@ impl AppSettings {
         if let Some(root) = self.last_active_workspace_root_path.as_mut() {
             *root = crate::session_store::normalize_root(root);
         }
-        if let Some(root) = self.last_active_workspace_root_path.as_deref()
+        if check_local_fs
+            && let Some(root) = self.last_active_workspace_root_path.as_deref()
+            && !crate::remote::is_remote(root)
             && !std::path::Path::new(root).is_dir()
         {
             self.last_active_workspace_root_path = None;
             self.last_active_session_file = None;
         }
-        if let Some(file) = self.last_active_session_file.as_deref()
+        if check_local_fs
+            && let Some(file) = self.last_active_session_file.as_deref()
+            && !crate::remote::is_remote(file)
             && !std::path::Path::new(file).is_file()
         {
             self.last_active_session_file = None;

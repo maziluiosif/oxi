@@ -145,6 +145,7 @@ impl OxiApp {
     /// Show workspace `path` in the sidebar (adding it when new) and make it active.
     pub(crate) fn open_workspace_path(&mut self, path: String) {
         let path = crate::session_store::normalize_root(&path);
+        self.remote.dismissed_roots.remove(&path);
         if let Some(i) = self
             .conv
             .workspaces
@@ -522,6 +523,11 @@ impl OxiApp {
             self.conv.no_workspace = true;
         }
         let removed = self.conv.workspaces.remove(wi);
+        if crate::remote::is_remote(&removed.root_path) {
+            self.remote
+                .dismissed_roots
+                .insert(removed.root_path.clone());
+        }
         self.parked_terminals.remove(&removed.root_path);
 
         self.flow.sessions = std::mem::take(&mut self.flow.sessions)

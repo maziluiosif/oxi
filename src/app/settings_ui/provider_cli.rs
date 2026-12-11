@@ -386,11 +386,42 @@ impl OxiApp {
 
     /// Waku-inspired "Coding agents" overview card in Settings → Providers.
     pub(super) fn render_coding_agents_card(&mut self, ui: &mut Ui) {
-        self.ensure_cli_agents_probed(ui.ctx());
+        let remote_host = self.remote_settings_host().map(str::to_string);
+        if let Some(host) = remote_host.as_deref() {
+            let should_probe = self.remote.settings.get(host).is_some_and(|c| {
+                c.cli_checked_at.is_none() && !c.cli_probing && !c.cli_unsupported
+            });
+            if should_probe {
+                self.remote_probe_cli_agents(host);
+            }
+        } else {
+            self.ensure_cli_agents_probed(ui.ctx());
+        }
 
+        let checked_at = if let Some(host) = remote_host.as_deref() {
+            self.remote
+                .settings
+                .get(host)
+                .and_then(|c| c.cli_checked_at)
+        } else {
+            self.conv.settings_page.cli_agents.checked_at
+        };
+        let probing = if let Some(host) = remote_host.as_deref() {
+            self.remote
+                .settings
+                .get(host)
+                .is_some_and(|c| c.cli_probing)
+        } else {
+            self.conv.settings_page.cli_agents.probing
+        };
+        let remote_unsupported = remote_host.as_deref().is_some_and(|h| {
+            self.remote
+                .settings
+                .get(h)
+                .is_some_and(|c| c.cli_unsupported)
+        });
         // Keep the relative timestamp ("Checked just now" → "Checked 1m ago") fresh while focused.
-        if self.conv.settings_page.cli_agents.checked_at.is_some() && ui.ctx().input(|i| i.focused)
-        {
+        if checked_at.is_some() && ui.ctx().input(|i| i.focused) {
             ui.ctx().request_repaint_after(Duration::from_secs(30));
         }
 
@@ -404,11 +435,10 @@ impl OxiApp {
             // ── Header: title + subtitle left, Refresh button + timestamp right ──
             let header_full = ui.available_rect_before_wrap();
             let top = ui.cursor().top();
-            let probing = self.conv.settings_page.cli_agents.probing;
             // While checking, the button itself says so.
             let checked_label = if probing {
                 String::new()
-            } else if let Some(at) = self.conv.settings_page.cli_agents.checked_at {
+            } else if let Some(at) = checked_at {
                 format_checked_ago(at.elapsed())
             } else {
                 String::new()
@@ -426,11 +456,14 @@ impl OxiApp {
             right_ui.spacing_mut().item_spacing.y = 4.0;
             let btn_resp = right_ui
                 .horizontal(|ui| {
-                    ui.add_enabled(!probing, refresh_button_widget(probing))
-                        .on_hover_text(
-                            "Look again for installed coding agents, their versions and sign-in",
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    ui.add_enabled(
+                        !probing && !remote_unsupported,
+                        refresh_button_widget(probing),
+                    )
+                    .on_hover_text(
+                        "Look again for installed coding agents, their versions and sign-in",
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                 })
                 .inner;
             if btn_resp.clicked() {
@@ -457,13 +490,19 @@ impl OxiApp {
             );
             left_ui.spacing_mut().item_spacing.y = 3.0;
             left_ui.label(strong_rich("Coding agents", FS_BODY, c_text_strong()));
+            let subtitle = if let Some(host) = remote_host.as_deref() {
+                format!(
+                    "oxi drives agent CLIs installed on {}. Click any agent to configure or make it active.",
+                    self.conv.servers.display_name(host)
+                )
+            } else {
+                "oxi drives agent CLIs installed on this computer. Click any agent to update or sign in, then refresh.".to_string()
+            };
             left_ui.add(
                 egui::Label::new(
-                    RichText::new(
-                        "oxi drives agent CLIs installed on this computer. Click any agent to update or sign in, then refresh.",
-                    )
-                    .size(FS_TINY)
-                    .color(c_text_muted()),
+                    RichText::new(subtitle)
+                        .size(FS_TINY)
+                        .color(c_text_muted()),
                 )
                 .wrap()
                 .selectable(false),
@@ -484,16 +523,37 @@ impl OxiApp {
                     Stroke::new(1.0, card_divider_color()),
                 );
 
-                let probe = self.conv.settings_page.cli_agents.probes.get(&kind);
-                let busy = self.conv.settings_page.cli_agents.busy.get(&kind);
-                let installed = probe.is_some_and(CliProbeInfo::installed);
+                let (probe, busy, remote_configured) = if let Some(host) = remote_host.as_deref() {
+                    let cache = self.remote.settings.get(host);
+                    let probe = cache.and_then(|c| c.cli_probes.get(&kind));
+                    let configured = cache
+                        .and_then(|c| c.meta["providers"].as_array())
+                        .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(kind.slug())))
+                        .and_then(|p| p["configured"].as_bool())
+                        .unwrap_or(false);
+                    (probe, None, Some(configured))
+                } else {
+                    (
+                        self.conv.settings_page.cli_agents.probes.get(&kind),
+                        self.conv.settings_page.cli_agents.busy.get(&kind),
+                        None,
+                    )
+                };
+                let installed = match (probe, remote_configured) {
+                    (Some(p), _) => p.installed(),
+                    (None, Some(configured)) => configured,
+                    (None, None) => false,
+                };
                 let enabled = self.conv.settings.is_provider_enabled(kind);
-                let model_count = self
-                    .conv
-                    .fetched_models
-                    .get(&kind)
-                    .map(|f| f.models.len())
-                    .filter(|&n| n > 0);
+                let model_count = if remote_host.is_some() {
+                    None
+                } else {
+                    self.conv
+                        .fetched_models
+                        .get(&kind)
+                        .map(|f| f.models.len())
+                        .filter(|&n| n > 0)
+                };
                 let dot = if !installed || !enabled {
                     ProviderDot::Muted
                 } else if matches!(probe.map(|p| &p.auth), Some(CliAuthState::SignedOut)) {
@@ -501,8 +561,15 @@ impl OxiApp {
                 } else {
                     ProviderDot::Ready
                 };
-                let subline =
-                    format_agent_subline(kind, probe, model_count, probing && probe.is_none());
+                let subline = if remote_host.is_some() && probe.is_none() && !probing {
+                    if installed {
+                        "Configured on server".to_string()
+                    } else {
+                        "Not configured on server".to_string()
+                    }
+                } else {
+                    format_agent_subline(kind, probe, model_count, probing && probe.is_none())
+                };
 
                 let row_outcome = render_provider_list_row(
                     ui,
@@ -528,7 +595,11 @@ impl OxiApp {
         });
 
         if refresh_clicked {
-            self.spawn_cli_agents_probe(ui.ctx());
+            if let Some(host) = remote_host {
+                self.remote_probe_cli_agents(&host);
+            } else {
+                self.spawn_cli_agents_probe(ui.ctx());
+            }
         }
         if let Some(kind) = clicked_agent {
             self.conv.settings_page.provider_tab = kind;

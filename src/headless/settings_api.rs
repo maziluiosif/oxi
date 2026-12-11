@@ -34,6 +34,7 @@ impl Server {
         next.save()?;
         self.settings = next;
         self.settings_mtime = super::settings_mtime();
+        self.secrets_mtime = super::secrets_mtime();
         self.notify("settings_changed", Value::Null);
         settings_json(&self.settings)
     }
@@ -52,6 +53,7 @@ impl Server {
             settings.save()?;
             self.settings = settings;
             self.settings_mtime = super::settings_mtime();
+            self.secrets_mtime = super::secrets_mtime();
             self.notify("settings_changed", Value::Null);
         }
         let guide = params["guide"].as_bool() == Some(true);
@@ -77,9 +79,96 @@ impl Server {
         settings.save()?;
         self.settings = settings;
         self.settings_mtime = super::settings_mtime();
+        self.secrets_mtime = super::secrets_mtime();
         self.notify("settings_changed", Value::Null);
         settings_json(&self.settings)
     }
+
+    /// Probe installed coding-agent CLIs (binary, version, auth) on this host in the background.
+    pub(super) fn providers_cli_status(&mut self, to: ReplyTo) -> Result<(), String> {
+        self.refresh_settings();
+        let configs: Vec<(LlmProviderKind, ProviderConfig)> =
+            crate::agent::acp::cli_manage::CODING_AGENTS
+                .iter()
+                .map(|&kind| (kind, self.settings.provider(kind).clone()))
+                .collect();
+        let tx = self.tx.clone();
+        std::thread::Builder::new()
+            .name("oxi-headless-cli-probe".into())
+            .spawn(move || {
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| format!("runtime: {e}"))
+                    .map(|rt| {
+                        let probes =
+                            rt.block_on(crate::agent::acp::cli_manage::probe_all_agents(configs));
+                        json!({
+                            "probes": probes.iter().map(cli_probe_to_json).collect::<Vec<_>>()
+                        })
+                    });
+                let _ = tx.send(Input::Reply { to, result });
+            })
+            .map_err(|e| format!("spawn cli probe: {e}"))?;
+        Ok(())
+    }
+}
+
+pub(crate) fn cli_probe_to_json(probe: &crate::agent::acp::cli_manage::CliProbeInfo) -> Value {
+    use crate::agent::acp::cli_manage::CliAuthState;
+    let auth = match &probe.auth {
+        CliAuthState::SignedIn { short, detail } => json!({
+            "state": "signed_in",
+            "short": short,
+            "detail": detail,
+        }),
+        CliAuthState::SignedOut => json!({"state": "signed_out"}),
+        CliAuthState::Unknown => json!({"state": "unknown"}),
+    };
+    json!({
+        "id": probe.kind.slug(),
+        "expected_binary": probe.expected_binary,
+        "binary_path": probe.binary_path.as_ref().map(|p| p.to_string_lossy().to_string()),
+        "version": probe.version,
+        "auth": auth,
+        "supports_login": probe.supports_login,
+        "update_hint": probe.update_method.as_ref().map(|m| m.command_hint()),
+    })
+}
+
+pub(crate) fn cli_probe_from_json(
+    v: &Value,
+) -> Option<crate::agent::acp::cli_manage::CliProbeInfo> {
+    use crate::agent::acp::cli_manage::{CliAuthState, CliProbeInfo, expected_binary};
+    let slug = v["id"].as_str()?;
+    let kind = LlmProviderKind::ALL
+        .into_iter()
+        .find(|k| k.slug() == slug)?;
+    let binary_path = v["binary_path"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    let version = v["version"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let auth = match v["auth"]["state"].as_str() {
+        Some("signed_in") => CliAuthState::SignedIn {
+            short: v["auth"]["short"].as_str().unwrap_or_default().to_string(),
+            detail: v["auth"]["detail"].as_str().unwrap_or_default().to_string(),
+        },
+        Some("signed_out") => CliAuthState::SignedOut,
+        _ => CliAuthState::Unknown,
+    };
+    Some(CliProbeInfo {
+        kind,
+        expected_binary: expected_binary(kind),
+        binary_path,
+        version,
+        auth,
+        update_method: None,
+        supports_login: v["supports_login"].as_bool().unwrap_or(false),
+    })
 }
 
 fn apply_secret_update(settings: &mut AppSettings, params: &Value) -> Result<(), String> {
@@ -148,6 +237,7 @@ fn settings_json(settings: &AppSettings) -> Result<Value, String> {
     Ok(json!({
         "settings": serde_json::to_value(settings).map_err(|e| e.to_string())?,
         "providers": providers,
+        "codex_oauth_signed_in": oauth.openai_codex.is_some(),
         "tools": ALL_TOOL_NAMES,
         "has_github_token": !settings.github_token.trim().is_empty(),
         "has_image_gen_key": !settings.image_gen.api_key.trim().is_empty(),
@@ -260,5 +350,33 @@ mod tests {
         assert_eq!(val["has_image_gen_key"], json!(true));
         assert_eq!(val["mcp_secrets"]["docs"]["has_bearer"], json!(true));
         assert_eq!(val["mcp_secrets"]["docs"]["has_env"], json!(true));
+        assert!(val["codex_oauth_signed_in"].is_boolean());
+    }
+
+    #[test]
+    fn cli_probe_json_round_trips_auth_and_version() {
+        use crate::agent::acp::cli_manage::{CliAuthState, CliProbeInfo, expected_binary};
+        let probe = CliProbeInfo {
+            kind: LlmProviderKind::ClaudeCodeAcp,
+            expected_binary: expected_binary(LlmProviderKind::ClaudeCodeAcp),
+            binary_path: Some(std::path::PathBuf::from("/usr/local/bin/claude")),
+            version: Some("2.1.40".into()),
+            auth: CliAuthState::SignedIn {
+                short: "pro".into(),
+                detail: "user@example.com · pro".into(),
+            },
+            update_method: None,
+            supports_login: true,
+        };
+        let encoded = cli_probe_to_json(&probe);
+        let decoded = cli_probe_from_json(&encoded).unwrap();
+        assert_eq!(decoded.kind, LlmProviderKind::ClaudeCodeAcp);
+        assert_eq!(
+            decoded.binary_path.as_deref(),
+            Some(std::path::Path::new("/usr/local/bin/claude"))
+        );
+        assert_eq!(decoded.version.as_deref(), Some("2.1.40"));
+        assert_eq!(decoded.auth, probe.auth);
+        assert!(decoded.supports_login);
     }
 }
