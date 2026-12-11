@@ -29,9 +29,6 @@ impl OxiApp {
             || egui::DragAndDrop::has_payload_of_type::<ProjectDrag>(ui.ctx());
         self.hold_sidebar_order(hold);
 
-        // Active server switcher + Server Settings gear when remote servers are configured.
-        self.render_sidebar_server_header(ui);
-
         // One row on top: the toolbar, or the search field in its place while searching.
         if self.conv.sidebar.search_open || !self.conv.sidebar.search.is_empty() {
             self.render_sidebar_search(ui);

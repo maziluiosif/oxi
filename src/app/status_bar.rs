@@ -42,6 +42,9 @@ impl OxiApp {
                     let key_comma = if mac { "\u{2318}," } else { "Ctrl+," };
                     let key_term = if mac { "\u{2318}`" } else { "Ctrl+`" };
 
+                    self.render_server_picker(ui);
+                    status_bar_divider(ui);
+
                     // Settings takes over the window, so no sidebar view reads as active.
                     let settings_on = self.conv.settings_page.open;
                     let sidebar_on = !settings_on

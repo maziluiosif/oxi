@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -188,7 +191,26 @@ fun AddServerScreen(vm: OxiViewModel, state: UiState) {
     }
 }
 
-/** The server picker under the home screen's title. */
+/** Keep the connection indicator in the same place in the chat list and in a conversation. */
+@Composable
+fun ServerSwitchButton(vm: OxiViewModel, state: UiState) {
+    var open by remember { mutableStateOf(false) }
+    // Text drafts are saved per server, but pending attachments belong to this open chat.
+    val canSwitch = state.chat?.let { !it.sending && it.attaching == 0 && it.attachments.isEmpty() } ?: true
+    IconButton(onClick = { open = true }, enabled = canSwitch) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ConnDot(state.conn)
+            Icon(
+                Icons.Rounded.ExpandMore,
+                "Switch server, current server ${state.active?.name.orEmpty()}",
+                tint = if (canSwitch) Oxi.muted else Oxi.faint,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+    if (open && canSwitch) ServersSheet(vm, state) { open = false }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ServersSheet(vm: OxiViewModel, state: UiState, onDismiss: () -> Unit) {
@@ -197,37 +219,44 @@ fun ServersSheet(vm: OxiViewModel, state: UiState, onDismiss: () -> Unit) {
     var removing by remember { mutableStateOf<Server?>(null) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = Oxi.surface) {
         Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-            Box(Modifier.padding(horizontal = 16.dp)) { SectionLabel("Servers") }
-            state.servers.forEach { server ->
-                val active = server.id == state.activeId
-                var menu by remember { mutableStateOf(false) }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { vm.switchServer(server.id); onDismiss() }
-                        .padding(start = 20.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(if (active) Oxi.copperDim else Oxi.raised),
-                        contentAlignment = Alignment.Center,
-                    ) { Icon(Icons.Rounded.Dns, null, tint = if (active) Oxi.copper else Oxi.muted, modifier = Modifier.size(18.dp)) }
-                    Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                        Text(server.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val detail = if (active) when (val c = state.conn) {
-                            is ConnState.Connected -> "Connected · oxi ${c.version}"
-                            ConnState.Connecting -> "Connecting…"
-                            is ConnState.Failed -> "Offline · ${c.message}"
-                            ConnState.Idle -> ""
-                        } else "${server.host}:${server.port}"
-                        Text(detail, style = MaterialTheme.typography.bodySmall, color = Oxi.faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (active) Icon(Icons.Rounded.Check, null, tint = Oxi.copper)
-                    Box {
-                        IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "More", tint = Oxi.muted) }
-                        DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; renaming = server })
-                            DropdownMenuItem(text = { Text("Remove", color = Oxi.red) }, onClick = { menu = false; removing = server })
+            Box(Modifier.padding(horizontal = 16.dp)) { SectionLabel("Switch server") }
+            LazyColumn(Modifier.weight(1f, fill = false)) {
+                items(state.servers, key = { it.id }) { server ->
+                    val active = server.id == state.activeId
+                    var menu by remember { mutableStateOf(false) }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(if (active) Oxi.copperDim else Oxi.surface)
+                            .clickable { vm.switchServer(server.id); onDismiss() }
+                            .padding(start = 20.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(if (active) Oxi.copperDim else Oxi.raised),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(Icons.Rounded.Dns, null, tint = if (active) Oxi.copper else Oxi.muted, modifier = Modifier.size(18.dp)) }
+                        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                            Text(server.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val detail = if (active) when (val c = state.conn) {
+                                is ConnState.Connected -> "Connected · oxi ${c.version}"
+                                ConnState.Connecting -> "Connecting…"
+                                is ConnState.Failed -> "Offline · ${c.message}"
+                                ConnState.Idle -> "Disconnected"
+                            } else "${server.host}:${server.port}"
+                            Text(detail, style = MaterialTheme.typography.bodySmall, color = Oxi.faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (active && state.conn is ConnState.Failed) {
+                            TextButton(onClick = { vm.retryConnection() }) { Text("Retry") }
+                        } else if (active) {
+                            Icon(Icons.Rounded.Check, "Current server", tint = Oxi.copper)
+                        }
+                        Box {
+                            IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "Manage ${server.name}", tint = Oxi.muted) }
+                            DropdownMenu(menu, { menu = false }) {
+                                DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; renaming = server })
+                                DropdownMenuItem(text = { Text("Remove", color = Oxi.red) }, onClick = { menu = false; removing = server })
+                            }
                         }
                     }
                 }
@@ -272,7 +301,7 @@ fun ServersSheet(vm: OxiViewModel, state: UiState, onDismiss: () -> Unit) {
 @Composable
 fun ServerTitle(state: UiState, onClick: () -> Unit) {
     Row(
-        Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 4.dp),
+        Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ConnDot(state.conn)
@@ -280,6 +309,7 @@ fun ServerTitle(state: UiState, onClick: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     state.active?.name ?: "oxi",
+                    modifier = Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -287,10 +317,10 @@ fun ServerTitle(state: UiState, onClick: () -> Unit) {
                 Icon(Icons.Rounded.ExpandMore, "Switch server", tint = Oxi.muted, modifier = Modifier.size(20.dp))
             }
             val sub = when (val c = state.conn) {
-                is ConnState.Connected -> "oxi ${c.version}"
+                is ConnState.Connected -> "Connected · oxi ${c.version}"
                 ConnState.Connecting -> "Connecting…"
                 is ConnState.Failed -> "Offline · retrying"
-                ConnState.Idle -> ""
+                ConnState.Idle -> "Disconnected"
             }
             Text(sub, style = MaterialTheme.typography.bodySmall, color = Oxi.muted, maxLines = 1)
         }

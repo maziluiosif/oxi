@@ -53,7 +53,7 @@ mod review;
 mod review_comments;
 mod rewind;
 mod selection_to_chat;
-pub(crate) mod server_rail;
+pub(crate) mod server_picker;
 pub(crate) mod servers;
 pub(crate) mod sessions;
 mod settings_ui;
