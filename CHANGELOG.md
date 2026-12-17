@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.60.0] - 2026-12-17
+
+### Added
+- Show connected subscription usage badges in status bar
+
+### Fixed
+- Show each provider's own models in the picker before a selection
+
+
 ## [1.59.0] - 2026-12-17
 
 ### Added
@@ -1976,7 +1985,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.59.0...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.60.0...HEAD
+[1.60.0]: https://github.com/maziluiosif/oxi/compare/v1.59.0...v1.60.0
 [1.59.0]: https://github.com/maziluiosif/oxi/compare/v1.58.0...v1.59.0
 [1.58.0]: https://github.com/maziluiosif/oxi/compare/v1.57.2...v1.58.0
 [1.57.2]: https://github.com/maziluiosif/oxi/compare/v1.57.1...v1.57.2
