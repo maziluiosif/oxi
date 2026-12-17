@@ -106,10 +106,15 @@ pub fn modal_shown_recently(ctx: &egui::Context) -> bool {
         .is_some_and(|pass| pass + 1 >= ctx.cumulative_pass_nr())
 }
 
-/// Dimmed full-window backdrop behind a modal. Clicking it counts as dismissing.
-pub fn modal_backdrop(ctx: &egui::Context, id: &str) -> bool {
+/// Record that a modal dialog is on screen this pass so widgets underneath leave keys to it.
+pub fn mark_modal_shown(ctx: &egui::Context) {
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| d.insert_temp(modal_pass_id(), pass));
+}
+
+/// Dimmed full-window backdrop behind a modal. Clicking it counts as dismissing.
+pub fn modal_backdrop(ctx: &egui::Context, id: &str) -> bool {
+    mark_modal_shown(ctx);
     let screen = ctx.content_rect();
     let mut clicked = false;
     egui::Area::new(egui::Id::new(id))
@@ -206,9 +211,15 @@ pub fn confirm_modal(
         });
 
     if outcome == ModalOutcome::Open {
-        if confirm_enabled && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+        let (enter, escape) = ctx.input_mut(|i| {
+            (
+                confirm_enabled && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+            )
+        });
+        if enter {
             outcome = ModalOutcome::Confirmed;
-        } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        } else if escape {
             outcome = ModalOutcome::Cancelled;
         }
     }

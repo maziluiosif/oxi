@@ -81,28 +81,40 @@ impl OxiApp {
                 ui.set_min_height(ui.max_rect().height());
 
                 self.render_git_header(ui);
-                ui.add_space(8.0);
-                self.render_git_tabs(ui);
-                ui.add_space(6.0);
 
                 if !self.conv.git.repo && !self.conv.git.busy {
-                    ui.add_space(12.0);
-                    ui.label(
-                        RichText::new("Not a git repository")
-                            .size(FS_SMALL)
-                            .color(c_text_muted()),
-                    );
+                    ui.add_space(16.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(crate::ui::chrome::icon_glyph_rich(
+                            ICON_GIT,
+                            FS_SMALL,
+                            c_text_faint(),
+                        ));
+                        ui.label(
+                            RichText::new("Not a git repository")
+                                .size(FS_SMALL)
+                                .color(c_text_muted()),
+                        );
+                    });
                     ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "Workspace root isn't inside a git worktree:\n{}",
-                            self.active_workspace().root_path
-                        ))
-                        .size(FS_TINY)
-                        .color(c_text_faint()),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "Workspace root isn't inside a git worktree:\n{}",
+                                self.active_workspace().root_path
+                            ))
+                            .size(FS_TINY)
+                            .color(c_text_faint()),
+                        )
+                        .wrap(),
                     );
                     return;
                 }
+
+                ui.add_space(8.0);
+                self.render_git_tabs(ui);
+                ui.add_space(6.0);
 
                 if let Some(err) = self.conv.git.error.clone() {
                     if crate::ui::chrome::dismissible_notice(ui, "git_error", &err) {

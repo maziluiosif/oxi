@@ -576,6 +576,22 @@ impl OxiApp {
         self.conv.project_search.focus_query = true;
     }
 
+    /// Open Project Search scoped to `folder` inside the active workspace (or whole workspace if
+    /// `folder` is the workspace root).
+    pub(crate) fn show_project_search_in(&mut self, folder: &Path) {
+        let root = PathBuf::from(&self.active_workspace().root_path);
+        let include = folder
+            .strip_prefix(&root)
+            .ok()
+            .filter(|rel| !rel.as_os_str().is_empty())
+            .map(|rel| format!("{}/**", rel.to_string_lossy().replace('\\', "/")))
+            .unwrap_or_default();
+        self.conv.project_search.include = include;
+        self.conv.project_search.kind = None;
+        self.conv.project_search.searched = None;
+        self.show_project_search();
+    }
+
     /// Find References (Shift+F12) for the identifier at the editor caret.
     pub(crate) fn find_references_at_caret(&mut self, ctx: &egui::Context) {
         let Some(document) = self.conv.editor.active_document() else {
@@ -1002,6 +1018,19 @@ impl OxiApp {
                 } else {
                     c_text_faint()
                 }))
+                .wrap(),
+            );
+            ui.add_space(4.0);
+        } else if search.query.trim().is_empty() && references.is_none() {
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Type to search across files. Use Include / Exclude globs (e.g. src/**, *.rs) to narrow scope.",
+                    )
+                    .size(FS_TINY)
+                    .color(c_text_faint()),
+                )
                 .wrap(),
             );
             ui.add_space(4.0);
@@ -1658,5 +1687,19 @@ mod tests {
             .collect();
         assert_eq!(files, [("a.txt".to_owned(), 2), ("b.txt".to_owned(), 1)]);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn show_project_search_in_scopes_include_glob_to_folder() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        let root = PathBuf::from(&app.active_workspace().root_path);
+        app.show_project_search_in(&root.join("src/ui"));
+        assert!(app.conv.sidebar.open);
+        assert!(app.conv.sidebar.mode == crate::app::state::SidebarMode::Search);
+        assert_eq!(app.conv.project_search.include, "src/ui/**");
+
+        app.show_project_search_in(&root);
+        assert!(app.conv.project_search.include.is_empty());
     }
 }

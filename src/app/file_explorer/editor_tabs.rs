@@ -376,9 +376,9 @@ impl OxiApp {
                                         }
                                         ui.separator();
                                         let pin_label = if document.pinned {
-                                            "Unpin Tab"
+                                            "Unpin tab"
                                         } else {
-                                            "Pin Tab"
+                                            "Pin tab"
                                         };
                                         if ui.button(pin_label).clicked() {
                                             toggle_pin = Some(index);

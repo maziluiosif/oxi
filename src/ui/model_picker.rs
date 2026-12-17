@@ -7,8 +7,8 @@
 //! dropdown.
 
 use eframe::egui::{
-    self, Color32, CornerRadius, Frame, Id, Margin, PopupCloseBehavior, RectAlign, Response,
-    RichText, Sense, Stroke, TextEdit, Ui,
+    self, CornerRadius, Frame, Id, Margin, PopupCloseBehavior, RectAlign, Response, RichText,
+    Sense, Stroke, TextEdit, Ui,
 };
 
 use crate::settings::LlmProviderKind;
@@ -244,21 +244,7 @@ impl<'a> ModelPicker<'a> {
 }
 
 fn popup_frame() -> Frame {
-    Frame::new()
-        .fill(c_bg_elevated())
-        .stroke(Stroke::new(1.0, c_border()))
-        .corner_radius(CornerRadius::same(RADIUS_CARD))
-        .inner_margin(Margin::same(0))
-        .shadow(egui::epaint::Shadow {
-            offset: [0, 6],
-            blur: 18,
-            spread: 0,
-            color: if active_palette().dark_base {
-                Color32::from_black_alpha(115)
-            } else {
-                Color32::from_black_alpha(28)
-            },
-        })
+    crate::ui::chrome::popup_frame().inner_margin(Margin::same(0))
 }
 
 /// Indices of the rows the current tab and query show.
@@ -372,7 +358,12 @@ fn body(
             Tab::Provider(pos - 1)
         };
         state.query.clear();
-        state.highlighted = 0;
+        let next_rows = visible(models, providers, &state);
+        state.highlighted = next_rows
+            .iter()
+            .position(|&i| models[i].selected)
+            .unwrap_or(0);
+        state.scroll = true;
     }
 
     ui.horizontal_top(|ui| {
@@ -417,7 +408,12 @@ fn body(
                 if fav.clicked() {
                     state.tab = Tab::Favorites;
                     state.query.clear();
-                    state.highlighted = 0;
+                    let next_rows = visible(models, providers, &state);
+                    state.highlighted = next_rows
+                        .iter()
+                        .position(|&i| models[i].selected)
+                        .unwrap_or(0);
+                    state.scroll = true;
                 }
                 let sep_y = ui.cursor().top() + 2.0;
                 ui.painter().hline(
@@ -446,7 +442,12 @@ fn body(
                     if resp.clicked() {
                         state.tab = Tab::Provider(p);
                         state.query.clear();
-                        state.highlighted = 0;
+                        let next_rows = visible(models, providers, &state);
+                        state.highlighted = next_rows
+                            .iter()
+                            .position(|&i| models[i].selected)
+                            .unwrap_or(0);
+                        state.scroll = true;
                         events.push(PickerEvent::ShowProvider(p));
                     }
                 }
@@ -532,22 +533,33 @@ fn rail_item(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(hover);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, hover));
-    let hovered = resp.hovered();
+    let hovered = resp.hovered() || resp.has_focus();
+    let radius = CornerRadius::same(RADIUS_BUTTON);
     if on || hovered {
         ui.painter().rect_filled(
             rect,
-            CornerRadius::same(RADIUS_BUTTON),
+            radius,
             if on { c_row_active() } else { c_row_hover() },
         );
     }
+    crate::ui::chrome::keyboard_focus_ring(ui, &resp, radius);
     paint(ui.painter(), rect, on, hovered);
     resp
 }
 
 fn search_field(ui: &mut Ui, popup_id: Id, query: &mut String) -> Response {
+    let id = popup_id.with("search");
+    let focused = ui.ctx().memory(|m| m.has_focus(id));
     let resp = Frame::new()
         .fill(c_bg_input())
-        .stroke(Stroke::new(1.0, c_border_subtle()))
+        .stroke(Stroke::new(
+            1.0,
+            if focused {
+                c_composer_focus_border()
+            } else {
+                c_border_subtle()
+            },
+        ))
         .corner_radius(CornerRadius::same(RADIUS_BUTTON))
         .inner_margin(Margin::symmetric(8, 5))
         .show(ui, |ui| {
@@ -560,7 +572,7 @@ fn search_field(ui: &mut Ui, popup_id: Id, query: &mut String) -> Response {
                 ));
                 ui.add(
                     TextEdit::singleline(query)
-                        .id(popup_id.with("search"))
+                        .id(id)
                         .hint_text(
                             RichText::new("Search models\u{2026}  (Tab: next provider)")
                                 .size(FS_BODY)
@@ -617,7 +629,7 @@ fn model_row(
         return (resp, star_clicked);
     }
     let painter = ui.painter();
-    if highlighted || resp.hovered() {
+    if highlighted {
         painter.rect_filled(rect, CornerRadius::same(RADIUS_ROW), c_row_hover());
     }
     let left = rect.left() + 10.0;

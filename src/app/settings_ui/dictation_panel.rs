@@ -8,12 +8,30 @@ use crate::app::task_runner::spawn_async_task;
 use crate::theme::*;
 use crate::ui::chrome::{
     alert_banner, ghost_button, ghost_button_icon, ghost_button_icon_enabled, setting_row,
-    setting_switch, settings_section, settings_section_title, settings_text_field_width,
+    setting_select, setting_switch, settings_section, settings_section_title, show_toast,
 };
+use crate::ui::select_menu::SelectOption;
 use crate::voice_models::{self, VOICE_MODEL_CATALOG, VoiceModelCatalogEntry, VoiceModelMsg};
 
 use super::super::OxiApp;
 use super::layout::active_pill;
+
+const DICTATION_LANGUAGES: &[(&str, &str)] = &[
+    ("auto", "Auto-detect"),
+    ("en", "English"),
+    ("ro", "Rom\u{00e2}n\u{0103}"),
+    ("de", "Deutsch"),
+    ("fr", "Fran\u{00e7}ais"),
+    ("es", "Espa\u{00f1}ol"),
+    ("it", "Italiano"),
+    ("pt", "Portugu\u{00ea}s"),
+    ("nl", "Nederlands"),
+    ("pl", "Polski"),
+    ("ru", "Русский"),
+    ("ja", "日本語"),
+    ("ko", "한국어"),
+    ("zh", "中文"),
+];
 
 impl OxiApp {
     pub(super) fn render_settings_voice_panel(&mut self, ui: &mut Ui) {
@@ -33,17 +51,40 @@ impl OxiApp {
             if !self.conv.settings.dictation.enabled {
                 return;
             }
-            setting_row(
+            let cur_lang = self.conv.settings.dictation.language.trim().to_lowercase();
+            let cur_code = if cur_lang.is_empty() {
+                "auto"
+            } else {
+                cur_lang.as_str()
+            };
+            let current_label = DICTATION_LANGUAGES
+                .iter()
+                .find(|(code, _)| *code == cur_code)
+                .map(|(_, name)| (*name).to_owned())
+                .unwrap_or_else(|| cur_code.to_owned());
+            if let Some(i) = setting_select(
                 ui,
+                "dictation_language",
                 "Language",
-                Some("A code like en or ro, or auto to detect it."),
-                |ui| {
-                    let mut language = self.conv.settings.dictation.language.clone();
-                    if settings_text_field_width(ui, &mut language, "auto", 72.0).changed() {
-                        self.conv.settings.dictation.language = language;
-                    }
+                Some("Auto-detect works across languages; picking yours can improve accuracy."),
+                &current_label,
+                || {
+                    DICTATION_LANGUAGES
+                        .iter()
+                        .map(|(code, name)| {
+                            let opt = SelectOption::new(*name, *code == cur_code);
+                            if *code == "auto" {
+                                opt
+                            } else {
+                                opt.badge(*code)
+                            }
+                        })
+                        .collect()
                 },
-            );
+            ) && let Some((code, _)) = DICTATION_LANGUAGES.get(i)
+            {
+                self.conv.settings.dictation.language = (*code).to_owned();
+            }
             setting_row(
                 ui,
                 "Keep model loaded after use",
@@ -61,6 +102,7 @@ impl OxiApp {
                             .clicked()
                         {
                             self.voice.unload();
+                            show_toast(ui.ctx(), "Whisper model unloaded");
                         }
                     }
                 },
@@ -104,17 +146,29 @@ impl OxiApp {
                                 self.conv.settings.dictation.model_id = Some(m.id.clone());
                             }
                         } else if downloading {
-                            let text = match self.conv.voice_ui.download_progress {
-                                Some((done, Some(total))) if total > 0 => format!(
-                                    "{:.0}% ({}/{})",
-                                    done as f64 * 100.0 / total as f64,
-                                    fmt_bytes(done),
-                                    fmt_bytes(total)
+                            let (frac, text) = match self.conv.voice_ui.download_progress {
+                                Some((done, Some(total))) if total > 0 => (
+                                    Some((done as f32 / total as f32).clamp(0.0, 1.0)),
+                                    format!(
+                                        "{:.0}% ({}/{})",
+                                        done as f64 * 100.0 / total as f64,
+                                        fmt_bytes(done),
+                                        fmt_bytes(total)
+                                    ),
                                 ),
-                                Some((done, _)) => fmt_bytes(done),
-                                None => "…".to_string(),
+                                Some((done, _)) => (None, fmt_bytes(done)),
+                                None => (None, "Starting\u{2026}".to_string()),
                             };
                             ui.label(RichText::new(text).size(FS_TINY).color(c_text_muted()));
+                            if let Some(frac) = frac {
+                                ui.add(
+                                    egui::ProgressBar::new(frac)
+                                        .desired_width(90.0)
+                                        .desired_height(6.0),
+                                );
+                            } else {
+                                small_spinner(ui);
+                            }
                         } else if ghost_button_icon_enabled(
                             ui,
                             ICON_DOWNLOAD,

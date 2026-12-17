@@ -114,6 +114,12 @@ impl OxiApp {
             1 + document.view.extra.len(),
         );
         let dirty = if document.is_dirty() { " \u{2022}" } else { "" };
+        let goto_tip = if cfg!(target_os = "macos") {
+            "Go to line (⌃G)"
+        } else {
+            "Go to line"
+        };
+        let bg_slot = ui.painter().add(egui::Shape::Noop);
         let response = ui
             .add(
                 egui::Label::new(
@@ -124,7 +130,8 @@ impl OxiApp {
                 .sense(egui::Sense::click()),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Go to line");
+            .on_hover_text(goto_tip);
+        crate::ui::chrome::paint_status_bar_hover(ui, bg_slot, response.rect, &response, false);
         if response.clicked() {
             self.open_file_picker_with(":");
         }
@@ -150,15 +157,34 @@ impl OxiApp {
         let tabs = unit == "\t";
         let width = if tabs { 4 } else { unit.len() };
 
-        let item = |ui: &mut egui::Ui, text: String| {
-            ui.add(
-                egui::Label::new(RichText::new(text).size(FS_TINY).color(c_text_muted()))
+        let syntax_menu_id = ui.id().with("status_syntax_menu");
+        let indent_menu_id = ui.id().with("status_indent_menu");
+        let syntax_open = egui::Popup::is_id_open(ui.ctx(), syntax_menu_id);
+        let indent_open = egui::Popup::is_id_open(ui.ctx(), indent_menu_id);
+
+        let item = |ui: &mut egui::Ui, text: String, active: bool, tip: &str| {
+            let bg_slot = ui.painter().add(egui::Shape::Noop);
+            let resp = ui
+                .add(
+                    egui::Label::new(RichText::new(text).size(FS_TINY).color(if active {
+                        c_text_strong()
+                    } else {
+                        c_text_muted()
+                    }))
                     .sense(egui::Sense::click()),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(tip);
+            crate::ui::chrome::paint_status_bar_hover(ui, bg_slot, resp.rect, &resp, active);
+            resp
         };
         // Right-to-left: the syntax is the rightmost item, as in Sublime.
-        let syntax = item(ui, syntax_name(language).to_owned());
+        let syntax = item(
+            ui,
+            syntax_name(language).to_owned(),
+            syntax_open,
+            "Change syntax highlighting",
+        );
         ui.add_space(10.0);
         let indentation = item(
             ui,
@@ -167,21 +193,39 @@ impl OxiApp {
             } else {
                 format!("Spaces: {width}")
             },
+            indent_open,
+            "Change indentation settings",
         );
 
         let mut pick_syntax = None;
-        egui::Popup::menu(&syntax).show(|ui| {
-            ui.set_min_width(170.0);
-            egui::ScrollArea::vertical()
-                .max_height(360.0)
-                .show(ui, |ui| {
-                    for (name, id) in SYNTAXES {
-                        if ui.selectable_label(*id == language, *name).clicked() {
-                            pick_syntax = Some(*id);
+        egui::Popup::menu(&syntax)
+            .id(syntax_menu_id)
+            .align(egui::RectAlign::TOP_END)
+            .gap(4.0)
+            .frame(crate::ui::chrome::popup_frame().inner_margin(egui::Margin::same(4)))
+            .show(|ui| {
+                ui.set_width(180.0);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                egui::ScrollArea::vertical()
+                    .max_height(360.0)
+                    .show(ui, |ui| {
+                        for (name, id) in SYNTAXES {
+                            if crate::ui::chrome::menu_item_row(
+                                ui,
+                                None,
+                                name,
+                                None,
+                                *id == language,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                pick_syntax = Some(*id);
+                                ui.close();
+                            }
                         }
-                    }
-                });
-        });
+                    });
+            });
 
         enum Indent {
             UseSpaces(bool),
@@ -190,32 +234,91 @@ impl OxiApp {
             Guess,
         }
         let mut pick_indent = None;
-        egui::Popup::menu(&indentation).show(|ui| {
-            ui.set_min_width(220.0);
-            if ui.selectable_label(!tabs, "Indent using spaces").clicked() {
-                pick_indent = Some(Indent::UseSpaces(tabs));
-            }
-            ui.separator();
-            for candidate in 1..=8 {
-                if ui
-                    .selectable_label(candidate == width, format!("Tab Width: {candidate}"))
-                    .clicked()
+        egui::Popup::menu(&indentation)
+            .id(indent_menu_id)
+            .align(egui::RectAlign::TOP_END)
+            .gap(4.0)
+            .frame(crate::ui::chrome::popup_frame().inner_margin(egui::Margin::same(4)))
+            .show(|ui| {
+                ui.set_width(220.0);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                if crate::ui::chrome::menu_item_row(
+                    ui,
+                    None,
+                    "Indent using spaces",
+                    None,
+                    !tabs,
+                    false,
+                )
+                .clicked()
                 {
-                    pick_indent = Some(Indent::Width(candidate));
+                    pick_indent = Some(Indent::UseSpaces(tabs));
+                    ui.close();
                 }
-            }
-            ui.separator();
-            if ui.button("Guess settings from file").clicked() {
-                pick_indent = Some(Indent::Guess);
-            }
-            ui.separator();
-            if ui.button("Convert indentation to spaces").clicked() {
-                pick_indent = Some(Indent::Convert(false));
-            }
-            if ui.button("Convert indentation to tabs").clicked() {
-                pick_indent = Some(Indent::Convert(true));
-            }
-        });
+                ui.add_space(2.0);
+                crate::ui::chrome::hairline(ui);
+                ui.add_space(2.0);
+                for candidate in 1..=8 {
+                    if crate::ui::chrome::menu_item_row(
+                        ui,
+                        None,
+                        &format!("Tab Width: {candidate}"),
+                        None,
+                        candidate == width,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        pick_indent = Some(Indent::Width(candidate));
+                        ui.close();
+                    }
+                }
+                ui.add_space(2.0);
+                crate::ui::chrome::hairline(ui);
+                ui.add_space(2.0);
+                if crate::ui::chrome::menu_item_row(
+                    ui,
+                    None,
+                    "Guess settings from file",
+                    None,
+                    false,
+                    false,
+                )
+                .clicked()
+                {
+                    pick_indent = Some(Indent::Guess);
+                    ui.close();
+                }
+                ui.add_space(2.0);
+                crate::ui::chrome::hairline(ui);
+                ui.add_space(2.0);
+                if crate::ui::chrome::menu_item_row(
+                    ui,
+                    None,
+                    "Convert indentation to spaces",
+                    None,
+                    false,
+                    false,
+                )
+                .clicked()
+                {
+                    pick_indent = Some(Indent::Convert(false));
+                    ui.close();
+                }
+                if crate::ui::chrome::menu_item_row(
+                    ui,
+                    None,
+                    "Convert indentation to tabs",
+                    None,
+                    false,
+                    false,
+                )
+                .clicked()
+                {
+                    pick_indent = Some(Indent::Convert(true));
+                    ui.close();
+                }
+            });
 
         if let Some(id) = pick_syntax {
             let document = &mut self.conv.editor.documents[index];

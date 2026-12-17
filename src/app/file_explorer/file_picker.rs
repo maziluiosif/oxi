@@ -1354,15 +1354,16 @@ impl OxiApp {
         let keyboard_navigation = arrow_up || arrow_down;
         let pointer_moved = ctx.input(|input| input.pointer.delta() != egui::Vec2::ZERO);
         if !matches.is_empty() {
+            let len = matches.len();
+            self.conv.editor.file_picker_selected =
+                self.conv.editor.file_picker_selected.min(len - 1);
             if arrow_down {
                 self.conv.editor.file_picker_selected =
-                    (self.conv.editor.file_picker_selected + 1).min(matches.len() - 1);
+                    (self.conv.editor.file_picker_selected + 1) % len;
             } else if arrow_up {
                 self.conv.editor.file_picker_selected =
-                    self.conv.editor.file_picker_selected.saturating_sub(1);
+                    (self.conv.editor.file_picker_selected + len - 1) % len;
             }
-            self.conv.editor.file_picker_selected =
-                self.conv.editor.file_picker_selected.min(matches.len() - 1);
         } else {
             self.conv.editor.file_picker_selected = 0;
         }
@@ -1416,6 +1417,7 @@ impl OxiApp {
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
+            .frame(crate::ui::chrome::popup_frame().inner_margin(egui::Margin::same(10)))
             .pivot(egui::Align2::CENTER_TOP)
             .fixed_pos(picker_pos)
             .fixed_size(picker_size)

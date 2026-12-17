@@ -212,10 +212,21 @@ impl OxiApp {
         ui.add_space(4.0);
 
         let Some(data) = self.conv.git_ui.compare.data.take() else {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                crate::theme::small_spinner(ui);
+                ui.label(
+                    RichText::new("Comparing branches…")
+                        .size(FS_SMALL)
+                        .color(c_text_muted()),
+                );
+            });
             return;
         };
         if let Some(error) = &data.error {
-            ui.label(RichText::new(error).size(FS_SMALL).color(c_text_muted()));
+            ui.add_space(6.0);
+            crate::ui::chrome::alert_banner(ui, error, true);
             self.conv.git_ui.compare.data = Some(data);
             return;
         }

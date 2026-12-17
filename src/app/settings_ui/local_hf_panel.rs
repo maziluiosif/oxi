@@ -12,7 +12,7 @@ use crate::theme::*;
 use crate::ui::chrome::{
     alert_banner, card_frame, field_hint, field_label, field_label_first, ghost_button_icon,
     hairline, icon_glyph_rich, primary_button_icon_widget, settings_password_field,
-    settings_text_field, settings_text_field_width,
+    settings_text_field,
 };
 
 use super::super::OxiApp;
@@ -51,15 +51,12 @@ impl OxiApp {
             );
             self.render_compute_target_section(ui, kind);
             step += 1;
-            ui.add_space(16.0);
             self.ensure_remote_models_listed(ui.ctx());
         }
 
         self.render_hf_runtime_step(ui, kind, step);
         step += 1;
-        ui.add_space(16.0);
         self.render_hf_models_step(ui, kind, step);
-        ui.add_space(16.0);
         self.render_hf_advanced(ui, kind);
     }
 
@@ -179,7 +176,7 @@ impl OxiApp {
                 let running = running_id.as_deref() == Some(m.id.as_str());
                 model_row(ui, |ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if crate::ui::chrome::icon_button(ui, ICON_TRASH, 26.0, false)
+                        if ghost_button_icon(ui, ICON_TRASH, "Delete", true)
                             .on_hover_text("Delete this model")
                             .clicked()
                         {
@@ -252,11 +249,13 @@ impl OxiApp {
             };
             if let Some(s) = runtime_status {
                 ui.add_space(8.0);
-                alert_banner(
-                    ui,
-                    &s,
-                    s.contains("failed") || s.contains("exited") || s.contains("Could not"),
-                );
+                let is_err =
+                    s.contains("failed") || s.contains("exited") || s.contains("Could not");
+                if is_err {
+                    alert_banner(ui, &s, true);
+                } else {
+                    crate::ui::chrome::success_banner(ui, &s);
+                }
             }
 
             ui.add_space(12.0);
@@ -464,81 +463,113 @@ impl OxiApp {
     fn render_hf_advanced(&mut self, ui: &mut Ui, kind: LlmProviderKind) {
         let is_remote = kind == LlmProviderKind::RemoteHf;
         ui.push_id(("hf_advanced", kind.slug()), |ui| {
-            crate::ui::chrome::settings_disclosure(
-                ui,
-                "Advanced",
-                &[
-                    "Port",
-                    "Context (tokens)",
-                    "GPU layers",
-                    "llama-server path",
-                    "API key",
-                ],
-                |ui| {
-                    card_frame().show(ui, |ui| {
+            card_frame().show(ui, |ui| {
+                crate::ui::chrome::settings_disclosure(
+                    ui,
+                    "Advanced",
+                    &[
+                        "Port",
+                        "Context (tokens)",
+                        "GPU layers",
+                        "llama-server path",
+                        "API key",
+                    ],
+                    |ui| {
                         ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 16.0;
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(16.0, 8.0);
                             ui.vertical(|ui| {
                                 field_label_first(ui, "Port");
-                                let configured = if is_remote {
+                                let default_port = if is_remote {
+                                    kind.default_remote_runtime_port()
+                                } else {
+                                    18080
+                                };
+                                let mut port = if is_remote {
                                     self.conv
                                         .settings
                                         .provider(kind)
                                         .ssh_config()
                                         .map(|cfg| cfg.remote_runtime_port)
-                                        .unwrap_or_else(|| kind.default_remote_runtime_port())
+                                        .unwrap_or(default_port)
                                 } else {
                                     self.conv.local_models.runtime_port
                                 };
-                                let mut port = configured.to_string();
                                 let hint = if is_remote { "18081" } else { "18080" };
-                                if settings_text_field_width(ui, &mut port, hint, 90.0).changed()
-                                    && let Ok(p) = port.parse::<u16>()
+                                if crate::ui::chrome::draft_number_field(
+                                    ui,
+                                    ("hf_port", is_remote),
+                                    &mut port,
+                                    default_port,
+                                    1,
+                                    u16::MAX,
+                                    hint,
+                                    90.0,
+                                )
+                                .changed()
                                 {
                                     if is_remote {
                                         if let ComputeLocation::RemoteSsh(cfg) =
                                             &mut self.conv.settings.provider_mut(kind).location
                                         {
-                                            cfg.remote_runtime_port = p;
+                                            cfg.remote_runtime_port = port;
                                             self.conv.local_models.remote_list_for = None;
                                         }
                                     } else {
-                                        self.conv.local_models.runtime_port = p;
-                                        self.conv.settings.local_hf.runtime_port = p;
+                                        self.conv.local_models.runtime_port = port;
+                                        self.conv.settings.local_hf.runtime_port = port;
                                     }
                                 }
                             });
                             ui.vertical(|ui| {
                                 field_label_first(ui, "Context (tokens)");
-                                let mut ctx = self.conv.local_models.context_size.to_string();
-                                if settings_text_field_width(ui, &mut ctx, "8192", 100.0).changed()
-                                    && let Ok(n) = ctx.parse::<usize>()
+                                let mut ctx_size = self.conv.local_models.context_size;
+                                if crate::ui::chrome::draft_number_field(
+                                    ui,
+                                    "hf_context",
+                                    &mut ctx_size,
+                                    32768,
+                                    512,
+                                    1_048_576,
+                                    "32768",
+                                    100.0,
+                                )
+                                .changed()
                                 {
-                                    let n = n.max(512);
-                                    self.conv.local_models.context_size = n;
-                                    self.conv.settings.local_hf.context_size = n;
+                                    self.conv.local_models.context_size = ctx_size;
+                                    self.conv.settings.local_hf.context_size = ctx_size;
                                     // One number for both sides: the server's context and what oxi
                                     // budgets the conversation against.
                                     for hf in [LlmProviderKind::LocalHf, LlmProviderKind::RemoteHf] {
-                                        self.conv.settings.provider_mut(hf).context_window = Some(n);
+                                        self.conv.settings.provider_mut(hf).context_window =
+                                            Some(ctx_size);
                                     }
                                 }
                             });
                             ui.vertical(|ui| {
                                 field_label_first(ui, "GPU layers");
-                                let mut ngl = self.conv.local_models.gpu_layers.to_string();
-                                if settings_text_field_width(ui, &mut ngl, "-1", 80.0).changed()
-                                    && let Ok(n) = ngl.parse::<i32>()
+                                let mut ngl = self.conv.local_models.gpu_layers;
+                                if crate::ui::chrome::draft_number_field(
+                                    ui,
+                                    "hf_gpu_layers",
+                                    &mut ngl,
+                                    999,
+                                    -1,
+                                    999,
+                                    "999",
+                                    80.0,
+                                )
+                                .changed()
                                 {
-                                    self.conv.local_models.gpu_layers = n;
-                                    self.conv.settings.local_hf.gpu_layers = n;
+                                    self.conv.local_models.gpu_layers = ngl;
+                                    self.conv.settings.local_hf.gpu_layers = ngl;
                                 }
                             });
                         });
                         field_hint(
                             ui,
-                            "Changes apply the next time a model starts. GPU layers -1 offloads every layer when supported.",
+                            "Changes apply the next time a model starts. GPU layers -1 or 999 offloads every layer when supported.",
                         );
                         if !is_remote {
                             field_label(ui, "llama-server path");
@@ -554,9 +585,10 @@ impl OxiApp {
                             &mut self.conv.settings.provider_mut(kind).api_key,
                             "Only if your llama-server was started with --api-key",
                         );
-                    });
-                },
-            );
+                        ui.add_space(6.0);
+                    },
+                );
+            });
         });
     }
 }

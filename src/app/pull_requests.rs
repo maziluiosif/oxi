@@ -221,6 +221,8 @@ impl OxiApp {
                 egui::TextFormat::simple(font, *color),
             );
         }
+        let menu_id = ui.id().with("status_pr_menu");
+        let menu_open = egui::Popup::is_id_open(ui.ctx(), menu_id);
         let bg_slot = ui.painter().add(egui::Shape::Noop);
         let response = ui
             .add(egui::Label::new(job).sense(egui::Sense::click()))
@@ -229,31 +231,84 @@ impl OxiApp {
                 "Pull request #{}: {}\n{}",
                 pr.number, pr.title, pr.url
             ));
-        crate::ui::chrome::paint_status_bar_hover(ui, bg_slot, response.rect, &response, false);
+        crate::ui::chrome::paint_status_bar_hover(ui, bg_slot, response.rect, &response, menu_open);
         let mut action = None;
-        egui::Popup::menu(&response).show(|ui| {
-            ui.set_min_width(220.0);
-            if ui.button("Open on GitHub").clicked() {
-                action = Some(0);
-            }
-            if ui.button("Review changes").clicked() {
-                action = Some(1);
-            }
-            if pr.checks.failed > 0
-                && ui
-                    .button("Fix failing checks")
+        egui::Popup::menu(&response)
+            .id(menu_id)
+            .align(egui::RectAlign::TOP_END)
+            .gap(4.0)
+            .frame(crate::ui::chrome::popup_frame().inner_margin(egui::Margin::same(4)))
+            .show(|ui| {
+                ui.set_width(210.0);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                if crate::ui::chrome::menu_item_row(
+                    ui,
+                    Some(ICON_EXTERNAL),
+                    "Open on GitHub",
+                    None,
+                    false,
+                    false,
+                )
+                .clicked()
+                {
+                    action = Some(0);
+                    ui.close();
+                }
+                if crate::ui::chrome::menu_item_row(
+                    ui,
+                    Some(ICON_GIT),
+                    "Review changes",
+                    None,
+                    false,
+                    false,
+                )
+                .clicked()
+                {
+                    action = Some(1);
+                    ui.close();
+                }
+                if pr.checks.failed > 0
+                    && crate::ui::chrome::menu_item_row(
+                        ui,
+                        Some(ICON_WARNING),
+                        "Fix failing checks",
+                        None,
+                        false,
+                        false,
+                    )
                     .on_hover_text("Ask the agent of this chat to fix them")
                     .clicked()
-            {
-                action = Some(2);
-            }
-            if ui.button("Copy link").clicked() {
-                action = Some(3);
-            }
-            if ui.button("Refresh").clicked() {
-                action = Some(4);
-            }
-        });
+                {
+                    action = Some(2);
+                    ui.close();
+                }
+                if crate::ui::chrome::menu_item_row(
+                    ui,
+                    Some(ICON_COPY),
+                    "Copy link",
+                    None,
+                    false,
+                    false,
+                )
+                .clicked()
+                {
+                    action = Some(3);
+                    ui.close();
+                }
+                if crate::ui::chrome::menu_item_row(
+                    ui,
+                    Some(ICON_REFRESH),
+                    "Refresh",
+                    None,
+                    false,
+                    false,
+                )
+                .clicked()
+                {
+                    action = Some(4);
+                    ui.close();
+                }
+            });
         match action {
             Some(0) => {
                 let _ = webbrowser::open(&pr.url);
@@ -486,8 +541,17 @@ impl OxiApp {
                         .color(c_text_muted()),
                     );
                     ui.add_space(10.0);
+                    let focus_id = egui::Id::new("pr_dialog_title_focused");
                     ui.add_enabled_ui(!busy, |ui| {
-                        crate::ui::chrome::settings_text_field(ui, &mut dialog.new.title, "Title");
+                        let title_resp = crate::ui::chrome::settings_text_field(
+                            ui,
+                            &mut dialog.new.title,
+                            "Title",
+                        );
+                        if !ctx.data(|d| d.get_temp::<bool>(focus_id).unwrap_or(false)) {
+                            title_resp.request_focus();
+                            ctx.data_mut(|d| d.insert_temp(focus_id, true));
+                        }
                         ui.add_space(6.0);
                         egui::ScrollArea::vertical()
                             .max_height(220.0)
@@ -504,7 +568,7 @@ impl OxiApp {
                     });
                     if let Some(error) = &dialog.error {
                         ui.add_space(6.0);
-                        ui.label(RichText::new(error).size(FS_SMALL).color(c_error_fg()));
+                        crate::ui::chrome::alert_banner(ui, error, true);
                     }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
@@ -543,8 +607,11 @@ impl OxiApp {
                     });
                 });
             });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !busy {
+        if !busy && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             close = true;
+        }
+        if close {
+            ctx.data_mut(|d| d.remove::<bool>(egui::Id::new("pr_dialog_title_focused")));
         }
         if submit {
             let (tx, rx) = std::sync::mpsc::channel();

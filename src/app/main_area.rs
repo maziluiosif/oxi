@@ -847,19 +847,7 @@ impl OxiApp {
             .align_alternatives(&[egui::RectAlign::BOTTOM_END, egui::RectAlign::TOP_START])
             .gap(6.0)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .frame(
-                Frame::new()
-                    .fill(c_bg_elevated())
-                    .stroke(Stroke::new(1.0, c_border()))
-                    .corner_radius(egui::CornerRadius::same(RADIUS_CARD))
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 4],
-                        blur: 14,
-                        spread: 0,
-                        color: Color32::from_black_alpha(48),
-                    })
-                    .inner_margin(Margin::same(4)),
-            )
+            .frame(crate::ui::chrome::popup_frame().inner_margin(Margin::same(4)))
             .show(|ui| {
                 ui.set_min_width(240.0);
                 ui.set_max_width(360.0);
@@ -1098,11 +1086,17 @@ fn switcher_action_row(ui: &mut Ui, icon: &str, label: &str, shortcut: &str) -> 
         if hovered { c_text_strong() } else { c_text() },
     );
     if !shortcut.is_empty() {
-        painter.text(
-            egui::pos2(rect.right() - 10.0, cy),
-            egui::Align2::RIGHT_CENTER,
+        let galley = painter.layout_job(crate::ui::chrome::shortcut_job(
             shortcut,
-            egui::FontId::proportional(FS_TINY),
+            FS_TINY,
+            c_text_faint(),
+        ));
+        painter.galley(
+            egui::pos2(
+                rect.right() - 10.0 - galley.size().x,
+                cy - galley.size().y * 0.5,
+            ),
+            galley,
             c_text_faint(),
         );
     }

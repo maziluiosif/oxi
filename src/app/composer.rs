@@ -713,7 +713,7 @@ impl OxiApp {
                         if te_output.response.has_focus()
                             && enter_pressed
                             && !shift_held
-                            && !self.confirm_prompt_open()
+                            && !self.any_modal_open(ui.ctx())
                             && self.composer_has_message()
                         {
                             let (command, alt) =

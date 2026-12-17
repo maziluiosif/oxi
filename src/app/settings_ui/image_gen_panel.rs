@@ -118,7 +118,7 @@ impl OxiApp {
             settings_section(
                 ui,
                 "Quick test",
-                Some("Generates one image with the settings above, saved or not."),
+                Some("Generates one image using the settings above."),
                 |ui| self.render_image_test(ui),
             );
         }
@@ -627,17 +627,34 @@ impl OxiApp {
                 settings_text_field(ui, &mut self.conv.settings.image_gen.cli_binary, &hint);
                 if !is_remote {
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let (text, color) = match &detected {
-                            None => ("Looking for mflux\u{2026}".to_string(), c_text_muted()),
-                            Some(Some(path)) => (format!("{ICON_CHECK} Found {path}"), c_success()),
-                            Some(None) => (
-                                "mflux not found. Install it with `uv tool install mflux`, or set the path."
-                                    .to_string(),
-                                c_text_muted(),
-                            ),
-                        };
-                        ui.label(RichText::new(text).size(FS_TINY).color(color));
+                    ui.horizontal_wrapped(|ui| {
+                        match &detected {
+                            None => {
+                                ui.label(
+                                    RichText::new("Looking for mflux\u{2026}")
+                                        .size(FS_TINY)
+                                        .color(c_text_muted()),
+                                );
+                            }
+                            Some(Some(path)) => {
+                                ui.label(crate::ui::chrome::icon_label_job(
+                                    ICON_CHECK,
+                                    &format!("Found {path}"),
+                                    FS_TINY,
+                                    c_success(),
+                                ));
+                            }
+                            Some(None) => {
+                                ui.add(
+                                    egui::Label::new(crate::ui::chrome::help_text_job(
+                                        "mflux not found. Install it with `uv tool install mflux`, or set the path.",
+                                        FS_TINY,
+                                        c_text_muted(),
+                                    ))
+                                    .wrap(),
+                                );
+                            }
+                        }
                         if detected.is_some()
                             && crate::ui::chrome::mini_button(ui, "Detect again").clicked()
                         {

@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use eframe::egui::{self, RichText, Ui};
 
 use crate::theme::*;
-use crate::ui::chrome::{setting_row, settings_section, settings_section_title};
+use crate::ui::chrome::{setting_item, setting_row, settings_section, settings_section_title};
 
 use super::super::OxiApp;
 use super::super::state::SettingsTab;
@@ -504,31 +504,44 @@ impl OxiApp {
                         }
                     });
                 }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            !running,
-                            crate::ui::chrome::ghost_button_widget("Measure again", false),
-                        )
-                        .clicked()
-                    {
-                        start(&ctx, &state, None);
-                    }
-                    if running {
-                        crate::theme::spinner(ui, 12.0, c_text_muted());
-                    }
-                    if let Some(note) = &note {
-                        ui.label(RichText::new(note).size(FS_SMALL).color(c_text_muted()));
-                    }
+                setting_item(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                !running,
+                                crate::ui::chrome::ghost_button_widget("Measure again", false),
+                            )
+                            .clicked()
+                        {
+                            start(&ctx, &state, None);
+                        }
+                        if running {
+                            crate::theme::spinner(ui, 12.0, c_text_muted());
+                        }
+                        if let Some(note) = &note {
+                            ui.label(RichText::new(note).size(FS_SMALL).color(c_text_muted()));
+                        }
+                    });
                 });
-                ui.add_space(6.0);
             },
         );
         if let Some(item) = clean {
             start(&ctx, &state, Some(item));
         }
         if let Some((item, tab)) = goto {
+            if tab.is_server_tab()
+                && !matches!(
+                    self.conv.settings_page.scope,
+                    super::super::servers::SettingsScope::Server(
+                        super::super::servers::ServerScope::Local
+                    )
+                )
+                && self.conv.servers.has_remote()
+            {
+                self.switch_settings_scope(super::super::servers::SettingsScope::Server(
+                    super::super::servers::ServerScope::Local,
+                ));
+            }
             self.conv.settings_page.tab = tab;
             if item == Item::LocalModels {
                 self.conv.settings_page.provider_tab = crate::settings::LlmProviderKind::LocalHf;
@@ -558,8 +571,8 @@ impl OxiApp {
                     ui,
                     "Import settings",
                     Some(
-                        "Load an exported file. Nothing changes until you Save; this \
-                         computer's API keys are kept.",
+                        "Load an exported file and save automatically. This computer's API keys \
+                         and sign-ins are kept.",
                     ),
                     |ui| {
                         if crate::ui::chrome::ghost_button(ui, "Import\u{2026}", false).clicked() {
@@ -567,7 +580,6 @@ impl OxiApp {
                         }
                     },
                 );
-                ui.add_space(6.0);
             },
         );
     }
@@ -610,10 +622,7 @@ impl OxiApp {
         match crate::settings::AppSettings::imported_from(&bytes, &self.conv.settings) {
             Ok(imported) => {
                 self.conv.settings = imported;
-                crate::ui::chrome::show_toast(
-                    &self.conv.git_ctx,
-                    "Settings imported. Review them, then Save.",
-                );
+                crate::ui::chrome::show_toast(&self.conv.git_ctx, "Settings imported");
             }
             Err(e) => self.conv.settings_page.save_error = Some(format!("Import failed: {e}")),
         }

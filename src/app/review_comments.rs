@@ -317,13 +317,17 @@ impl OxiApp {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let ready = !draft.text.trim().is_empty();
+                                    let submit_key = super::commands::shortcut_label(
+                                        egui::Modifiers::COMMAND,
+                                        egui::Key::Enter,
+                                    );
                                     if ui
                                         .add_enabled(
                                             ready,
                                             crate::ui::chrome::primary_button_widget("Add comment"),
                                         )
                                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .on_hover_text("Cmd/Ctrl+Enter")
+                                        .on_hover_text(submit_key)
                                         .clicked()
                                         || (submit && ready)
                                     {
@@ -340,7 +344,7 @@ impl OxiApp {
                         });
                     });
             });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             cancel = true;
         }
         if add {

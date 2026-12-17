@@ -99,11 +99,20 @@ impl OxiApp {
                 action = Some(BranchAction::Create(&name));
             }
         } else if matches.is_empty() {
-            ui.label(
-                RichText::new("No local branches")
-                    .size(FS_SMALL)
-                    .color(c_text_muted()),
-            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(crate::ui::chrome::icon_glyph_rich(
+                    ICON_BRANCH,
+                    FS_SMALL,
+                    c_text_faint(),
+                ));
+                ui.label(
+                    RichText::new("No local branches")
+                        .size(FS_SMALL)
+                        .color(c_text_muted()),
+                );
+            });
         }
         ScrollArea::vertical()
             .id_salt("git_branches_scroll")
@@ -281,11 +290,20 @@ impl OxiApp {
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
                 if log.is_empty() {
-                    ui.label(
-                        RichText::new("No commits yet")
-                            .size(FS_SMALL)
-                            .color(c_text_muted()),
-                    );
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(crate::ui::chrome::icon_glyph_rich(
+                            ICON_GIT,
+                            FS_SMALL,
+                            c_text_faint(),
+                        ));
+                        ui.label(
+                            RichText::new("No commits yet")
+                                .size(FS_SMALL)
+                                .color(c_text_muted()),
+                        );
+                    });
                     return;
                 }
                 for (i, commit) in log.iter().enumerate() {
@@ -358,7 +376,8 @@ impl OxiApp {
             self.conv.editor.diff_tab_active = true;
         } else if response.secondary_clicked() {
             let hash = commit.hash.clone();
-            ui.ctx().copy_text(hash.clone());
+            ui.ctx().copy_text(hash);
+            crate::ui::chrome::show_toast(ui.ctx(), "Commit hash copied");
         }
         if hovered {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

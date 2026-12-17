@@ -335,6 +335,8 @@ impl OxiApp {
         let (mut plus_clicked, mut worktree_clicked, mut pin_clicked) = (false, false, false);
         if show_actions {
             let mut slot = 0;
+            let new_chat_key =
+                super::super::commands::shortcut_label(egui::Modifiers::COMMAND, egui::Key::N);
             let plus = row_action(
                 ui,
                 action_rect(slot),
@@ -342,7 +344,7 @@ impl OxiApp {
                 ICON_PLUS,
                 false,
                 &format!("New chat in {root_label}"),
-                "New chat in this project (Cmd/Ctrl+N)",
+                &format!("New chat in this project ({new_chat_key})"),
             );
             slot += 1;
             action_hovered |= plus.hovered();
@@ -535,9 +537,19 @@ impl OxiApp {
                         self.merge_worktree(wi);
                         ui.close();
                     }
-                    let remove =
-                        ui.add_enabled(!ws_running, egui::Button::new("Remove work tree…"));
-                    if remove.clicked() {
+                    let remove = ui.add_enabled(
+                        !ws_running,
+                        egui::Button::new(
+                            RichText::new("Remove work tree…").color(if ws_running {
+                                c_text_faint()
+                            } else {
+                                c_danger()
+                            }),
+                        ),
+                    );
+                    if ws_running {
+                        remove.on_disabled_hover_text("A chat in this work tree is still running");
+                    } else if remove.clicked() {
                         self.request_confirm(crate::app::state::ConfirmAction::RemoveWorktree {
                             wi,
                         });
@@ -571,7 +583,16 @@ impl OxiApp {
                 }
             }
             ui.separator();
-            let resp = ui.add_enabled(!ws_running, egui::Button::new("Remove from sidebar"));
+            let resp = ui.add_enabled(
+                !ws_running,
+                egui::Button::new(
+                    RichText::new("Remove from sidebar…").color(if ws_running {
+                        c_text_faint()
+                    } else {
+                        c_danger()
+                    }),
+                ),
+            );
             if ws_running {
                 resp.on_disabled_hover_text("A chat in this project is still running");
             } else if resp.clicked() {
@@ -853,19 +874,32 @@ impl OxiApp {
                                         ui.close();
                                     }
                                 }
-                                if wi == self.conv.active_workspace && !running {
-                                    if ui.button("Rename chat").clicked() {
-                                        self.conv.sidebar.renaming_session = Some((wi, si));
-                                        self.conv.sidebar.rename_draft =
-                                            self.conv.workspaces[wi].sessions[si].title.clone();
-                                        ui.close();
+                                if wi == self.conv.active_workspace {
+                                    if !running {
+                                        if ui.button("Rename chat").clicked() {
+                                            self.conv.sidebar.renaming_session = Some((wi, si));
+                                            self.conv.sidebar.rename_draft =
+                                                self.conv.workspaces[wi].sessions[si].title.clone();
+                                            ui.close();
+                                        }
+                                        if ui.button("Export as Markdown…").clicked() {
+                                            self.select_session_in_workspace(wi, si);
+                                            self.export_active_session_markdown();
+                                            ui.close();
+                                        }
                                     }
-                                    if ui.button("Export as Markdown…").clicked() {
-                                        self.select_session_in_workspace(wi, si);
-                                        self.export_active_session_markdown();
-                                        ui.close();
-                                    }
-                                    if ui.button("Delete chat").clicked() {
+                                    ui.separator();
+                                    let del = ui.add_enabled(
+                                        !running,
+                                        egui::Button::new(RichText::new("Delete chat…").color(
+                                            if running { c_text_faint() } else { c_danger() },
+                                        )),
+                                    );
+                                    if running {
+                                        del.on_disabled_hover_text(
+                                            "Stop this chat before deleting it",
+                                        );
+                                    } else if del.clicked() {
                                         self.request_confirm(
                                             crate::app::state::ConfirmAction::DeleteSession {
                                                 wi,
@@ -1257,6 +1291,7 @@ fn sidebar_quiet_link(ui: &mut Ui, label: &str) -> egui::Response {
 /// Inline rename field for a sidebar chat row. `Some(true)` commits on Enter,
 /// `Some(false)` cancels on Escape or when focus moves elsewhere.
 fn session_rename_field(ui: &mut Ui, rect: egui::Rect, draft: &mut String) -> Option<bool> {
+    let id = ui.id().with("sidebar_session_rename");
     let resp = ui
         .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             egui::Frame::new()
@@ -1267,6 +1302,7 @@ fn session_rename_field(ui: &mut Ui, rect: egui::Rect, draft: &mut String) -> Op
                 .show(ui, |ui| {
                     ui.add(
                         egui::TextEdit::singleline(draft)
+                            .id(id)
                             .frame(egui::Frame::NONE)
                             .font(FontId::proportional(FS_SMALL))
                             .desired_width((rect.width() - 14.0).max(24.0)),
@@ -1471,7 +1507,13 @@ fn row_action(
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
     });
-    let hovered = response.hovered();
+    let hovered = response.hovered() || response.has_focus();
+    let radius = CornerRadius::same(RADIUS_ROW);
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter().rect_filled(rect, radius, c_row_active());
+    }
+    crate::ui::chrome::keyboard_focus_ring(ui, &response, radius);
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,

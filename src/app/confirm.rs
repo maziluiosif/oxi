@@ -69,6 +69,21 @@ impl OxiApp {
         self.conv.confirm_prompt.is_some() || self.conv.editor.prompt.is_some()
     }
 
+    /// True while any modal dialog covers the window so global shortcuts, Escape, and composer
+    /// keys never leak behind an active dialog.
+    pub(crate) fn any_modal_open(&self, ctx: &egui::Context) -> bool {
+        self.confirm_prompt_open()
+            || self.conv.settings_page.connectors.has_install_modal()
+            || self.remote.dialog.is_some()
+            || self.conv.sidebar.renaming_server.is_some()
+            || self.conv.setup_script_editor.is_some()
+            || self.pull_requests.dialog.is_some()
+            || self.conv.import_sessions.is_some()
+            || self.remote.admin.terminal_job.is_some()
+            || self.conv.comment_draft.is_some()
+            || crate::ui::chrome::modal_shown_recently(ctx)
+    }
+
     pub(crate) fn render_confirm_prompt(&mut self, ctx: &egui::Context) {
         let Some(action) = self.conv.confirm_prompt.clone() else {
             return;

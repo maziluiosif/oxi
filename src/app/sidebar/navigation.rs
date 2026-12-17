@@ -494,11 +494,9 @@ impl OxiApp {
                     .stroke(Stroke::new(1.0, border))
                     .corner_radius(CornerRadius::same(RADIUS_CHIP))
                     .min_size(egui::vec2(0.0, COMPACT_HEIGHT));
-                if ui
-                    .add(btn)
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
+                let resp = ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand);
+                crate::ui::chrome::keyboard_focus_ring(ui, &resp, CornerRadius::same(RADIUS_CHIP));
+                if resp.clicked() {
                     self.conv.sidebar.history_days = days;
                 }
             }

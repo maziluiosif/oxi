@@ -47,6 +47,7 @@ pub fn show(ctx: &egui::Context) {
     sz *= scale;
 
     let mut close = false;
+    crate::ui::chrome::mark_modal_shown(ctx);
     let radius = CornerRadius::same(crate::theme::RADIUS_CARD);
     let modal = egui::Modal::new(state_id())
         .frame(Frame::new().corner_radius(radius))

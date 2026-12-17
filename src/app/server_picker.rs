@@ -105,7 +105,9 @@ impl OxiApp {
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(format!("{tip}\n{hint}"));
         let painter = ui.painter();
-        if open || resp.hovered() {
+        if open {
+            painter.rect_filled(rect, CornerRadius::same(RADIUS_ROW), c_row_active());
+        } else if resp.hovered() {
             painter.rect_filled(rect, CornerRadius::same(RADIUS_ROW), c_row_hover());
         }
         let center = rect.left_center() + Vec2::new(10.0, 0.0);
@@ -129,17 +131,18 @@ impl OxiApp {
         painter.text(
             rect.right_center() - Vec2::new(9.0, 0.0),
             Align2::CENTER_CENTER,
-            ICON_ANGLE_UP,
+            if open { ICON_ANGLE_DOWN } else { ICON_ANGLE_UP },
             FontId::new(9.0, icon_font()),
-            c_text_faint(),
+            if open { c_text_muted() } else { c_text_faint() },
         );
         crate::ui::chrome::keyboard_focus_ring(ui, &resp, CornerRadius::same(RADIUS_ROW));
         egui::Popup::menu(&resp)
             .id(menu)
             .align(egui::RectAlign::TOP_START)
+            .gap(4.0)
+            .frame(crate::ui::chrome::popup_frame().inner_margin(egui::Margin::same(6)))
             .show(|ui| {
                 ui.set_width(276.0);
-                ui.spacing_mut().button_padding = Vec2::new(10.0, 4.0);
                 self.server_menu(ui, &current, time);
             });
     }
@@ -148,24 +151,24 @@ impl OxiApp {
         let settings = self.conv.settings_page.open;
         let host = current.remote_host();
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(
-            RichText::new(if settings {
-                "Settings for"
-            } else {
-                "Switch server"
-            })
-            .size(FS_SMALL)
-            .color(c_text_muted()),
-        );
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(if settings {
+                    "Settings for"
+                } else {
+                    "Switch server"
+                })
+                .font(FontId::new(FS_TINY, strong_font()))
+                .color(c_sidebar_section()),
+            );
+        });
+        ui.add_space(2.0);
         let mut pick = None;
         ScrollArea::vertical()
             .max_height((ui.ctx().content_rect().height() - 260.0).clamp(48.0, 320.0))
             .show(ui, |ui| {
-                if settings
-                    && ui
-                        .selectable_label(*current == SettingsScope::App, "App settings")
-                        .clicked()
-                {
+                if settings && app_settings_picker_row(ui, *current == SettingsScope::App) {
                     pick = Some(SettingsScope::App);
                 }
                 for (idx, server) in std::iter::once(None)
@@ -186,19 +189,18 @@ impl OxiApp {
             }
             ui.close();
         }
-        ui.separator();
-        let action = |ui: &mut Ui, icon, title, color| {
-            ui.button(crate::ui::chrome::icon_label_job(
-                icon, title, FS_SMALL, color,
-            ))
-            .clicked()
+        ui.add_space(2.0);
+        crate::ui::chrome::hairline(ui);
+        ui.add_space(2.0);
+        let action = |ui: &mut Ui, icon: &str, title: &str, danger: bool| {
+            crate::ui::chrome::menu_item_row(ui, Some(icon), title, None, false, danger).clicked()
         };
-        if action(ui, ICON_PLUS, "Add server (SSH)…", c_text_strong()) {
+        if action(ui, ICON_PLUS, "Add server (SSH)…", false) {
             self.open_remote_dialog();
             ui.close();
         }
         if !settings {
-            if action(ui, ICON_FOLDER_OPEN, "Open folder…", c_text_strong()) {
+            if action(ui, ICON_FOLDER_OPEN, "Open folder…", false) {
                 if let Some(host) = host {
                     self.open_remote_dialog_for(host);
                 } else {
@@ -206,23 +208,25 @@ impl OxiApp {
                 }
                 ui.close();
             }
-            if action(ui, ICON_SETTINGS, "Server settings", c_text_strong()) {
+            if action(ui, ICON_SETTINGS, "Server settings", false) {
                 self.open_settings_for(current.clone());
                 ui.close();
             }
         }
         if let Some(host) = host {
-            ui.separator();
-            if action(ui, ICON_REFRESH, "Reconnect", c_text_strong()) {
+            ui.add_space(2.0);
+            crate::ui::chrome::hairline(ui);
+            ui.add_space(2.0);
+            if action(ui, ICON_REFRESH, "Reconnect", false) {
                 self.retry_remote_host(host);
                 ui.close();
             }
-            if action(ui, ICON_PENCIL, "Rename server…", c_text_strong()) {
+            if action(ui, ICON_PENCIL, "Rename server…", false) {
                 self.conv.sidebar.renaming_server =
                     Some((host.into(), self.conv.servers.display_name(host)));
                 ui.close();
             }
-            if action(ui, ICON_TRASH, "Remove server…", c_danger()) {
+            if action(ui, ICON_TRASH, "Remove server…", true) {
                 self.request_confirm(ConfirmAction::RemoveServer { host: host.into() });
                 ui.close();
             }
@@ -332,6 +336,23 @@ impl OxiApp {
                 FontId::new(FS_SMALL, icon_font()),
                 c_accent(),
             );
+        } else {
+            let shortcut = server_slot_shortcut(slot);
+            if !shortcut.is_empty() {
+                let sg = p.layout_job(crate::ui::chrome::shortcut_job(
+                    &shortcut,
+                    FS_TINY,
+                    c_text_faint(),
+                ));
+                p.galley(
+                    egui::pos2(
+                        row.right() - 10.0 - sg.size().x,
+                        row.center().y - sg.size().y * 0.5,
+                    ),
+                    sg,
+                    c_text_faint(),
+                );
+            }
         }
         response.clicked().then_some(target)
     }
@@ -343,6 +364,8 @@ impl OxiApp {
         };
         let mut close = crate::ui::chrome::modal_backdrop(ctx, "server_rename_backdrop");
         let mut save = false;
+        let focus_id = egui::Id::new("server_rename_focused");
+        let input_id = egui::Id::new("server_rename_input");
         egui::Area::new(egui::Id::new("server_rename_modal"))
             .order(egui::Order::Foreground)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -357,35 +380,126 @@ impl OxiApp {
                             .color(c_text_muted()),
                     );
                     ui.add_space(10.0);
-                    let resp = crate::ui::chrome::settings_text_field(ui, &mut draft, &host);
+                    let (_, resp) = crate::ui::chrome::framed_singleline_input(
+                        ui,
+                        input_id,
+                        &mut draft,
+                        &host,
+                        ui.available_width(),
+                        8,
+                    );
+                    if !ctx.data(|d| d.get_temp::<bool>(focus_id).unwrap_or(false)) {
+                        resp.request_focus();
+                        if let Some(mut state) = egui::TextEdit::load_state(ctx, input_id) {
+                            let end = draft.chars().count();
+                            state
+                                .cursor
+                                .set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    egui::text::CCursor::new(end),
+                                )));
+                            state.store(ctx, input_id);
+                        }
+                        ctx.data_mut(|d| d.insert_temp(focus_id, true));
+                    }
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         save = true;
                     }
                     ui.add_space(12.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if crate::ui::chrome::primary_button(ui, "Save").clicked() {
+                    let row = egui::vec2(ui.available_width(), 28.0);
+                    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+                        if crate::ui::chrome::primary_button(ui, "Save")
+                            .on_hover_text("Enter")
+                            .clicked()
+                        {
                             save = true;
                         }
-                        if crate::ui::chrome::ghost_button(ui, "Cancel", false).clicked() {
+                        if crate::ui::chrome::ghost_button(ui, "Cancel", false)
+                            .on_hover_text("Esc")
+                            .clicked()
+                        {
                             close = true;
                         }
                     });
                 });
             });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             close = true;
         }
         if save {
+            ctx.data_mut(|d| d.remove::<bool>(focus_id));
             if self.conv.servers.rename(&host, Some(draft)) {
                 self.conv.servers.save();
             }
             self.conv.sidebar.renaming_server = None;
         } else if close {
+            ctx.data_mut(|d| d.remove::<bool>(focus_id));
             self.conv.sidebar.renaming_server = None;
         } else {
             self.conv.sidebar.renaming_server = Some((host, draft));
         }
     }
+}
+
+/// Matching 44px row for "App settings" inside the server picker while Settings is open.
+fn app_settings_picker_row(ui: &mut Ui, selected: bool) -> bool {
+    let (row, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            selected,
+            "App settings, This computer",
+        )
+    });
+    let p = ui.painter();
+    let radius = CornerRadius::same(RADIUS_ROW);
+    if selected || response.hovered() {
+        p.rect_filled(
+            row,
+            radius,
+            if selected {
+                c_row_active()
+            } else {
+                c_row_hover()
+            },
+        );
+    }
+    crate::ui::chrome::keyboard_focus_ring(ui, &response, radius);
+    let avatar = row.left_center() + Vec2::new(21.0, 0.0);
+    p.text(
+        avatar,
+        Align2::CENTER_CENTER,
+        ICON_SETTINGS,
+        FontId::new(14.0, icon_font()),
+        if selected { c_accent() } else { c_text_muted() },
+    );
+    p.text(
+        row.min + Vec2::new(44.0, 5.0),
+        Align2::LEFT_TOP,
+        "App settings",
+        FontId::new(FS_SMALL, strong_font()),
+        c_text_strong(),
+    );
+    p.text(
+        row.min + Vec2::new(44.0, 23.0),
+        Align2::LEFT_TOP,
+        "This computer",
+        FontId::proportional(FS_TINY),
+        c_text_muted(),
+    );
+    if selected {
+        p.text(
+            row.right_center() - Vec2::new(14.0, 0.0),
+            Align2::CENTER_CENTER,
+            ICON_CHECK,
+            FontId::new(FS_SMALL, icon_font()),
+            c_accent(),
+        );
+    }
+    response.clicked()
 }
 
 #[cfg(test)]

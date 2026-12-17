@@ -79,6 +79,7 @@ fn code(key: Key) -> Option<Code> {
         Key::OpenBracket => Code::BracketLeft,
         Key::CloseBracket => Code::BracketRight,
         Key::Space => Code::Space,
+        Key::Tab => Code::Tab,
         Key::Equals => Code::Equal,
         Key::Minus => Code::Minus,
         Key::Num0 => Code::Digit0,

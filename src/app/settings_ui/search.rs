@@ -26,6 +26,8 @@ pub(super) struct SettingsHit {
     /// "Page › Card" breadcrumb shown under the label.
     pub page: &'static str,
     pub card: Option<&'static str>,
+    /// Specific row or disclosure title to reveal when it differs from `card`.
+    pub reveal: Option<&'static str>,
     pub target: SettingsTarget,
 }
 
@@ -73,6 +75,12 @@ const ENTRIES: &[Entry] = &[
         "Allow phones to connect",
         "android mobile pair qr tailscale token",
     ),
+    (
+        SettingsTab::Server,
+        "Phone access",
+        "Also allow phones on my local network",
+        "lan wifi local network phone android",
+    ),
     // Prompts
     (
         SettingsTab::Prompts,
@@ -104,12 +112,18 @@ const ENTRIES: &[Entry] = &[
         "Name new chats with this model",
         "chat title naming",
     ),
+    (
+        SettingsTab::Prompts,
+        "Commit messages & chat titles",
+        "Helper model provider",
+        "commit message title provider model",
+    ),
     // Tools & MCP
     (
         SettingsTab::Agent,
         "Built-in tools",
         "Enabled tools",
-        "read grep find ls bash edit write delete web_search web_fetch codebase_search task todo scratchpad git",
+        "read grep find ls bash edit write delete move mkdir diagnostics web_search web_fetch codebase_search task todo_write scratchpad git_status git_diff delegate_task task_status task_cancel generate_image",
     ),
     (
         SettingsTab::Agent,
@@ -127,7 +141,7 @@ const ENTRIES: &[Entry] = &[
         SettingsTab::Agent,
         "Web search",
         "Web search backend",
-        "searxng duckduckgo internet",
+        "searxng duckduckgo bing internet",
     ),
     // Connectors
     (
@@ -154,6 +168,12 @@ const ENTRIES: &[Entry] = &[
         "Approvals",
         "Always allowed commands",
         "allowlist bash whitelist",
+    ),
+    (
+        SettingsTab::Permissions,
+        "Approvals",
+        "Always allowed workspace tools",
+        "allowlist workspace tools approve",
     ),
     (
         SettingsTab::Permissions,
@@ -195,6 +215,12 @@ const ENTRIES: &[Entry] = &[
     (
         SettingsTab::GitHub,
         "GitHub authentication",
+        "GitHub username",
+        "account login handle",
+    ),
+    (
+        SettingsTab::GitHub,
+        "GitHub authentication",
         "Personal access token",
         "pat token login username account",
     ),
@@ -203,6 +229,12 @@ const ENTRIES: &[Entry] = &[
         "System Git",
         "Use system Git for push, pull, and fetch",
         "git executable ssh remote libgit2 native engine",
+    ),
+    (
+        SettingsTab::GitHub,
+        "System Git",
+        "Git executable",
+        "git path binary cli",
     ),
     // Voice
     (
@@ -326,6 +358,12 @@ const ENTRIES: &[Entry] = &[
     ),
     (
         SettingsTab::Appearance,
+        "Chat",
+        "Collapse other projects when switching",
+        "sidebar fold focus active project",
+    ),
+    (
+        SettingsTab::Appearance,
         "While agents work",
         "Notify me in the background",
         "notification desktop alert",
@@ -353,26 +391,38 @@ const ENTRIES: &[Entry] = &[
         SettingsTab::Storage,
         "Settings backup",
         "Export settings",
-        "backup export import move another computer sync",
+        "backup export move another computer sync json",
+    ),
+    (
+        SettingsTab::Storage,
+        "Settings backup",
+        "Import settings",
+        "restore backup import json",
     ),
     // About
     (
         SettingsTab::About,
         "Updates",
         "Install updates automatically",
-        "update version release",
+        "update version release check",
     ),
     (
         SettingsTab::About,
         "Diagnostics",
         "Diagnostics",
-        "activity log logs debug",
+        "activity log logs debug config folder copy",
     ),
     (
         SettingsTab::About,
         "Keyboard shortcuts",
         "Keyboard shortcuts",
         "keybindings hotkeys keys",
+    ),
+    (
+        SettingsTab::About,
+        "Bundled font licenses",
+        "Bundled font licenses",
+        "ofl ufl legal fonts credits",
     ),
 ];
 
@@ -420,10 +470,34 @@ const PROVIDER_ENTRIES: &[ProviderEntry] = &[
         "ssh remote host tunnel tailscale lan network port compute target server address test detect",
     ),
     (
+        Some(LlmProviderKind::OpenRouter),
+        "OpenRouter headers",
+        "OpenRouter headers (HTTP-Referer & X-Title)",
+        "openrouter headers referer title ranking",
+    ),
+    (
+        Some(LlmProviderKind::GptCodex),
+        "Sign-in",
+        "ChatGPT / Codex OAuth sign-in",
+        "oauth login browser chatgpt codex account",
+    ),
+    (
+        Some(LlmProviderKind::LocalHf),
+        "Advanced",
+        "Local HF runtime (port, context, GPU layers)",
+        "local hf llama-server port context tokens gpu layers gguf",
+    ),
+    (
         Some(LlmProviderKind::Orchestrator),
         "Lead",
         "Lead agent",
         "orchestrator lead model main agent",
+    ),
+    (
+        Some(LlmProviderKind::Orchestrator),
+        "Lead",
+        "Lead model",
+        "orchestrator lead model override",
     ),
     (
         Some(LlmProviderKind::Orchestrator),
@@ -448,6 +522,12 @@ const PROVIDER_ENTRIES: &[ProviderEntry] = &[
         "How it decides",
         "Default routing strategy",
         "router strategy jev classification",
+    ),
+    (
+        Some(LlmProviderKind::Router),
+        "Task classification",
+        "Use Jev to classify tasks",
+        "router jev classifier openrouter multilingual",
     ),
     (
         Some(LlmProviderKind::Router),
@@ -545,6 +625,11 @@ pub(super) fn search(query: &str) -> Vec<SettingsHit> {
                 label,
                 page,
                 card: (card != label).then_some(card),
+                reveal: Some(if label == "Enabled tools" {
+                    "Enabled tools"
+                } else {
+                    card
+                }),
                 target: SettingsTarget::Page {
                     tab,
                     card: Some(card),
@@ -567,6 +652,7 @@ pub(super) fn search(query: &str) -> Vec<SettingsHit> {
                     label: info.name,
                     page,
                     card: Some(group),
+                    reveal: Some(info.name),
                     target: SettingsTarget::Page {
                         tab: SettingsTab::Permissions,
                         card: Some(info.name),
@@ -585,6 +671,7 @@ pub(super) fn search(query: &str) -> Vec<SettingsHit> {
                     label,
                     page: tab_title(SettingsTab::Providers),
                     card: None,
+                    reveal: None,
                     target: SettingsTarget::Provider {
                         kind: Some(kind),
                         card: None,
@@ -597,12 +684,18 @@ pub(super) fn search(query: &str) -> Vec<SettingsHit> {
         let owner = kind.map_or("provider", |kind| kind.label());
         let haystack = format!("{label} {card} {owner} {keywords}").to_lowercase();
         if matches(&haystack) {
+            let reveal = match label {
+                "Agent command" => Some("Agent command"),
+                "This machine / Network / SSH tunnel" => Some("Connection mode"),
+                _ => Some(card),
+            };
             hits.push((
                 rank(label, &terms),
                 SettingsHit {
                     label,
                     page: kind.map_or(tab_title(SettingsTab::Providers), |kind| kind.label()),
                     card: (card != label).then_some(card),
+                    reveal,
                     target: SettingsTarget::Provider {
                         kind,
                         card: Some(card),
@@ -635,6 +728,7 @@ pub(super) fn search(query: &str) -> Vec<SettingsHit> {
                     label: page,
                     page: "Page",
                     card: None,
+                    reveal: None,
                     target: SettingsTarget::Page { tab, card: None },
                 },
             ));
@@ -665,10 +759,22 @@ fn kind_keywords(kind: LlmProviderKind) -> &'static str {
             "anthropic acp agent subscription cli login sign in update"
         }
         LlmProviderKind::CodexAcp | LlmProviderKind::GptCodex => {
-            "openai chatgpt gpt cli login sign in update"
+            "openai chatgpt gpt cli login sign in update oauth"
         }
         LlmProviderKind::AntigravityAcp => "google gemini agy acp agent subscription cli update",
-        LlmProviderKind::Router => "auto routing quota",
+        LlmProviderKind::CopilotAcp => "github copilot acp agent cli",
+        LlmProviderKind::OpenCodeAcp | LlmProviderKind::OpenCodeGo => "opencode agent cli api",
+        LlmProviderKind::CustomAnthropic => "anthropic claude api key custom endpoint",
+        LlmProviderKind::OpenAi => "openai gpt api key compatible endpoint",
+        LlmProviderKind::OpenRouter => "openrouter api key multi-model",
+        LlmProviderKind::AzureOpenAi => "azure microsoft openai deployment",
+        LlmProviderKind::LocalHf | LlmProviderKind::RemoteHf => {
+            "huggingface hf gguf local llama-server runtime self-hosted"
+        }
+        LlmProviderKind::Ollama | LlmProviderKind::LmStudio | LlmProviderKind::LlamaCpp => {
+            "local self-hosted ssh tailscale lan open models"
+        }
+        LlmProviderKind::Router => "auto routing quota failover budget",
         LlmProviderKind::Orchestrator => "lead team workers parallel agents worktree delegate",
         _ => "",
     }

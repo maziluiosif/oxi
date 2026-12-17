@@ -2,8 +2,8 @@
 
 use super::super::OxiApp;
 use crate::ui::chrome::{
-    CONTROL_W, ghost_button, setting_row, setting_switch, settings_section, settings_section_title,
-    settings_text_field_width,
+    CONTROL_W, ghost_button, setting_block, setting_row, setting_switch, settings_section,
+    settings_section_title, settings_text_field_width,
 };
 use eframe::egui::{self, Ui};
 use std::collections::HashMap;
@@ -115,31 +115,36 @@ impl OxiApp {
                     };
                     let mut do_save = false;
                     let mut do_clear = false;
-                    setting_row(ui, "Personal access token", Some(help), |ui| {
-                        if token_set && ghost_button(ui, "Clear", true).clicked() {
-                            do_clear = true;
-                        }
-                        let can_save = !draft.trim().is_empty();
-                        if ui
-                            .add_enabled(can_save, crate::ui::chrome::primary_button_widget("Save"))
-                            .clicked()
-                        {
-                            do_save = true;
-                        }
-                        ui.add_space(6.0);
-                        let resp = crate::ui::chrome::settings_password_field_width(
-                            ui,
-                            &mut draft,
-                            if token_set {
-                                "Saved — paste to replace…"
-                            } else {
-                                "github_pat_\u{2026}"
-                            },
-                            CONTROL_W - 60.0,
-                        );
-                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            do_save = true;
-                        }
+                    setting_block(ui, "Personal access token", Some(help), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let resp = crate::ui::chrome::settings_password_field_width(
+                                ui,
+                                &mut draft,
+                                if token_set {
+                                    "Saved — paste to replace…"
+                                } else {
+                                    "github_pat_\u{2026}"
+                                },
+                                (ui.available_width() - 160.0).clamp(180.0, 340.0),
+                            );
+                            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                do_save = true;
+                            }
+                            let can_save = !draft.trim().is_empty();
+                            if ui
+                                .add_enabled(
+                                    can_save,
+                                    crate::ui::chrome::primary_button_widget("Save"),
+                                )
+                                .clicked()
+                            {
+                                do_save = true;
+                            }
+                            if token_set && ghost_button(ui, "Clear", true).clicked() {
+                                do_clear = true;
+                            }
+                        });
                     });
                     if do_clear {
                         self.conv
@@ -178,23 +183,32 @@ impl OxiApp {
                     } else {
                         "Organization repositories may also need SSO authorization."
                     };
-                    setting_row(ui, "Personal access token", Some(help), |ui| {
-                        if token_set {
-                            if ghost_button(ui, "Clear", true).clicked() {
-                                self.conv.settings.github_token.clear();
-                            }
-                        } else if ghost_button(ui, "Create on GitHub", false).clicked() {
-                            let _ = webbrowser::open(
-                                "https://github.com/settings/personal-access-tokens/new?name=oxi&description=Native%20Git%20push%20from%20oxi&contents=write",
+                    setting_block(ui, "Personal access token", Some(help), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            crate::ui::chrome::settings_password_field_width(
+                                ui,
+                                &mut self.conv.settings.github_token,
+                                "github_pat_\u{2026}",
+                                (ui.available_width() - 160.0).clamp(180.0, 340.0),
                             );
-                        }
-                        ui.add_space(6.0);
-                        crate::ui::chrome::settings_password_field_width(
-                            ui,
-                            &mut self.conv.settings.github_token,
-                            "github_pat_\u{2026}",
-                            CONTROL_W - 40.0,
-                        )
+                            if token_set {
+                                if ghost_button(ui, "Clear", true).clicked() {
+                                    self.conv.settings.github_token.clear();
+                                }
+                            } else if crate::ui::chrome::ghost_button_icon(
+                                ui,
+                                crate::theme::ICON_EXTERNAL,
+                                "Create on GitHub",
+                                false,
+                            )
+                            .clicked()
+                            {
+                                let _ = webbrowser::open(
+                                    "https://github.com/settings/personal-access-tokens/new?name=oxi&description=Native%20Git%20push%20from%20oxi&contents=write",
+                                );
+                            }
+                        });
                     });
                 }
             },

@@ -531,12 +531,17 @@ impl OxiApp {
                         .color(c_text_muted()),
                     );
                     ui.add_space(8.0);
-                    crate::ui::chrome::settings_text_area_mono(
+                    let focus_id = egui::Id::new("worktree_setup_focused");
+                    let resp = crate::ui::chrome::settings_text_area_mono(
                         ui,
                         &mut draft,
                         "npm ci\ncp \"$OXI_MAIN_CHECKOUT/.env\" .",
                         6,
                     );
+                    if !ctx.data(|d| d.get_temp::<bool>(focus_id).unwrap_or(false)) {
+                        resp.request_focus();
+                        ctx.data_mut(|d| d.insert_temp(focus_id, true));
+                    }
                     ui.add_space(14.0);
                     let row = egui::vec2(ui.available_width(), 28.0);
                     ui.allocate_ui_with_layout(
@@ -556,8 +561,11 @@ impl OxiApp {
                     );
                 });
             });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             done = true;
+        }
+        if done || save {
+            ctx.data_mut(|d| d.remove::<bool>(egui::Id::new("worktree_setup_focused")));
         }
         if done {
             return;

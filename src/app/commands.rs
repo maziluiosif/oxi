@@ -334,7 +334,7 @@ fn build_menus() -> Vec<MenuSpec> {
                 c(Command::clipboard("Copy", Action::Copy, Key::C)),
                 c(Command::clipboard("Paste", Action::Paste, Key::V)),
                 Separator,
-                editor(keys("Find", cmd(), Key::F)),
+                c(keys("Find", cmd(), Key::F)),
                 editor(keys("Replace", replace.0, replace.1)),
                 editor(keys("Find Next", cmd(), Key::G)),
                 editor(keys("Find Previous", cmd_shift(), Key::G)),

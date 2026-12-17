@@ -73,12 +73,21 @@ pub fn sidebar_toggle(ui: &mut Ui, open: bool) -> bool {
         origin + egui::vec2(SIDEBAR_TOGGLE_X, (TITLEBAR_H - TOGGLE_SIZE) * 0.5),
         egui::vec2(TOGGLE_SIZE, TOGGLE_SIZE),
     );
-    let label = if open { "Hide sidebar" } else { "Show sidebar" };
+    let key = if cfg!(target_os = "macos") {
+        "⌘B"
+    } else {
+        "Ctrl+B"
+    };
+    let label = if open {
+        format!("Hide sidebar ({key})")
+    } else {
+        format!("Show sidebar ({key})")
+    };
     panel_toggle(
         ui,
         rect,
         "titlebar_sidebar_toggle",
-        label,
+        &label,
         open,
         PanelSide::Left,
     )
@@ -94,16 +103,21 @@ pub fn git_panel_toggle(ui: &mut Ui, open: bool) -> bool {
         ),
         egui::vec2(TOGGLE_SIZE, TOGGLE_SIZE),
     );
-    let label = if open {
-        "Hide git panel"
+    let key = if cfg!(target_os = "macos") {
+        "⇧⌘B"
     } else {
-        "Show git panel"
+        "Ctrl+Shift+B"
+    };
+    let label = if open {
+        format!("Hide git panel ({key})")
+    } else {
+        format!("Show git panel ({key})")
     };
     panel_toggle(
         ui,
         rect,
         "titlebar_git_panel_toggle",
-        label,
+        &label,
         open,
         PanelSide::Right,
     )

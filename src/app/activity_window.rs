@@ -256,6 +256,9 @@ impl OxiApp {
             activity_log::set_enabled(recording);
             self.save_settings_quietly();
         }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            open = false;
+        }
         view.open = open;
         store_view(ctx, view);
         if recording {

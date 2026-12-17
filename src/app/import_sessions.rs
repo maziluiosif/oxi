@@ -366,7 +366,8 @@ impl OxiApp {
                     );
                 });
             });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !list_open {
+        if !list_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
             open = false;
         }
         let changed_provider = provider != dialog.provider;

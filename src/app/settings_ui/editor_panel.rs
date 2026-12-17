@@ -5,7 +5,7 @@ use eframe::egui::{self, Ui};
 use crate::settings::{DrawWhiteSpace, EDITOR_FONT_SIZE_MAX, EDITOR_FONT_SIZE_MIN, EditorSettings};
 use crate::theme::*;
 use crate::ui::chrome::{
-    SECTION_GAP, setting_row, setting_segmented, setting_switch, settings_section,
+    setting_row, setting_segmented, setting_slider, setting_switch, settings_section,
     settings_section_title,
 };
 
@@ -39,17 +39,15 @@ impl OxiApp {
                 "{mod_key}= and {mod_key}- change it while a file is open; {mod_key}0 resets. \
                  The code font is under General."
             );
-            setting_row(ui, "Font size", Some(&help), |ui| {
-                ui.spacing_mut().slider_width = 150.0;
-                ui.add(
-                    egui::Slider::new(
-                        &mut prefs.font_size,
-                        EDITOR_FONT_SIZE_MIN..=EDITOR_FONT_SIZE_MAX,
-                    )
-                    .step_by(0.5)
-                    .suffix(" pt"),
-                )
-            });
+            setting_slider(
+                ui,
+                "Font size",
+                Some(&help),
+                &mut prefs.font_size,
+                EDITOR_FONT_SIZE_MIN..=EDITOR_FONT_SIZE_MAX,
+                Some(0.5),
+                Some(" pt"),
+            );
             ui.add_space(2.0);
             preview(ui, prefs);
             ui.add_space(10.0);
@@ -123,15 +121,22 @@ impl OxiApp {
                     "Ensure newline at end of file",
                     None,
                 );
+                if *prefs != EditorSettings::default() {
+                    setting_row(
+                        ui,
+                        "Editor defaults",
+                        Some("Reset font size, layout, editing, and save preferences."),
+                        |ui| {
+                            if crate::ui::chrome::ghost_button(ui, "Restore defaults", false)
+                                .clicked()
+                            {
+                                *prefs = EditorSettings::default();
+                            }
+                        },
+                    );
+                }
             },
         );
-
-        if *prefs != EditorSettings::default() {
-            if crate::ui::chrome::ghost_button(ui, "Restore editor defaults", false).clicked() {
-                *prefs = EditorSettings::default();
-            }
-            ui.add_space(SECTION_GAP);
-        }
 
         self.render_settings_terminal_section(ui);
     }

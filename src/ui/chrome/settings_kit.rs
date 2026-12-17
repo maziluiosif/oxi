@@ -21,6 +21,10 @@ const ROW_GAP: f32 = 20.0;
 pub const SECTION_GAP: f32 = 20.0;
 /// Width of select and short text controls on the right of a row.
 pub const CONTROL_W: f32 = 220.0;
+/// Standard width for slider controls in settings rows.
+pub const SLIDER_W: f32 = 140.0;
+/// Minimum label column width before a setting row stacks its control below the text.
+const MIN_ROW_TEXT_W: f32 = 150.0;
 
 /// A titled group of rows: one elevated card, the title and an optional one-line description at
 /// its top, rows separated by hairlines.
@@ -151,10 +155,53 @@ fn setting_row_tagged<R>(
 ) -> R {
     row_separator(ui);
     let id = ui.id().with(("setting_row", label, code_tag));
+    let ctrl_w_id = id.with("ctrl_w");
     let flash = ui.painter().add(egui::Shape::Noop);
     let full = ui.available_rect_before_wrap();
     let top = ui.cursor().top();
     let content_top = top + ROW_PAD;
+
+    let prev_ctrl_w = ui.data(|d| d.get_temp::<f32>(ctrl_w_id));
+    let stack = prev_ctrl_w.is_some_and(|w| w > 0.5 && full.width() - w - ROW_GAP < MIN_ROW_TEXT_W);
+
+    if stack {
+        let text_rect = row_text_tagged(
+            ui,
+            egui::Rect::from_min_max(
+                egui::pos2(full.left(), content_top),
+                egui::pos2(full.right(), content_top + 4000.0),
+            ),
+            label,
+            code_tag,
+            help,
+            id,
+        );
+        let ctrl_top = text_rect.bottom() + 6.0;
+        let mut control_ui = ui.new_child(
+            UiBuilder::new()
+                .id_salt(id.with("control"))
+                .max_rect(egui::Rect::from_min_max(
+                    egui::pos2(full.left(), ctrl_top),
+                    egui::pos2(full.right(), ctrl_top + 4000.0),
+                ))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let inner = control(&mut control_ui);
+        let control_rect = control_ui.min_rect();
+        ui.data_mut(|d| d.insert_temp(ctrl_w_id, control_rect.width()));
+        let bottom = control_rect.bottom().max(text_rect.bottom()) + ROW_PAD;
+        let row = egui::Rect::from_min_max(
+            egui::pos2(full.left(), top),
+            egui::pos2(full.right(), bottom),
+        );
+        settings_reveal_flash(ui, label, text_rect, flash);
+        if let Some(tag) = code_tag {
+            settings_reveal_flash(ui, tag, text_rect, flash);
+        }
+        ui.advance_cursor_after_rect(row);
+        return inner;
+    }
+
     let mut control_ui = ui.new_child(
         UiBuilder::new()
             .id_salt(id.with("control"))
@@ -166,6 +213,7 @@ fn setting_row_tagged<R>(
     );
     let inner = control(&mut control_ui);
     let control_rect = control_ui.min_rect();
+    ui.data_mut(|d| d.insert_temp(ctrl_w_id, control_rect.width()));
     let text_right = if control_rect.width() > 0.5 {
         control_rect.left() - ROW_GAP
     } else {
@@ -288,8 +336,14 @@ pub fn segmented_control(
         );
         widths.push((g.size().x + 18.0).max(MIN_SEG_W));
     }
-    let seg_w = widths.into_iter().fold(MIN_SEG_W, f32::max);
-    let total_w = seg_w * options.len() as f32 + PAD * 2.0;
+    let min_w = widths.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_w = widths.iter().copied().fold(MIN_SEG_W, f32::max);
+    // Keep equal widths when labels are close in length (e.g. Auto / Ask); use natural widths
+    // when one option is much longer so short siblings don't bloat the row.
+    if max_w - min_w <= 22.0 {
+        widths.fill(max_w);
+    }
+    let total_w = widths.iter().sum::<f32>() + PAD * 2.0;
 
     let (track_rect, _) = ui.allocate_exact_size(egui::vec2(total_w, H), Sense::hover());
     ui.painter().rect(
@@ -302,31 +356,35 @@ pub fn segmented_control(
 
     let mut picked = None;
     let base_id = ui.id().with(("segmented", id_salt));
-    for (i, &opt) in options.iter().enumerate() {
+    let enabled = ui.is_enabled();
+    let mut seg_left = track_rect.left() + PAD;
+    for (i, (&opt, &seg_w)) in options.iter().zip(widths.iter()).enumerate() {
         let seg_rect = egui::Rect::from_min_size(
-            egui::pos2(
-                track_rect.left() + PAD + i as f32 * seg_w,
-                track_rect.top() + PAD,
-            ),
+            egui::pos2(seg_left, track_rect.top() + PAD),
             egui::vec2(seg_w, H - PAD * 2.0),
         );
-        let resp = ui.interact(seg_rect, base_id.with(i), Sense::click());
+        seg_left += seg_w;
+        let resp = ui.interact(
+            seg_rect,
+            base_id.with(i),
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
         let is_selected = i == selected;
         let is_accented = is_selected && accent_index == Some(i);
-        let hovered = ui.is_enabled() && (resp.hovered() || resp.has_focus());
+        let hovered = enabled && (resp.hovered() || resp.has_focus());
 
         resp.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::WidgetType::RadioButton,
-                ui.is_enabled(),
-                is_selected,
-                opt,
-            )
+            egui::WidgetInfo::selected(egui::WidgetType::RadioButton, enabled, is_selected, opt)
         });
 
+        let alpha = if enabled { 1.0 } else { 0.5 };
         let seg_radius = CornerRadius::same(RADIUS_BUTTON.saturating_sub(2));
         if is_accented {
-            let accent = c_accent();
+            let accent = c_accent().gamma_multiply(alpha);
             let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 34);
             let stroke = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 120);
             ui.painter().rect(
@@ -341,7 +399,7 @@ pub fn segmented_control(
                 seg_rect,
                 seg_radius,
                 c_bg_elevated_2(),
-                Stroke::new(1.0, c_border()),
+                Stroke::new(1.0, c_border().gamma_multiply(alpha)),
                 egui::StrokeKind::Inside,
             );
         } else if hovered {
@@ -358,7 +416,8 @@ pub fn segmented_control(
             c_text()
         } else {
             c_text_muted()
-        };
+        }
+        .gamma_multiply(alpha);
         let font = if is_selected {
             FontId::new(FS_SMALL, strong_font())
         } else {
@@ -371,7 +430,7 @@ pub fn segmented_control(
         if hovered {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if resp.clicked() && !is_selected {
+        if enabled && resp.clicked() && !is_selected {
             picked = Some(i);
         }
     }
@@ -432,6 +491,49 @@ pub fn setting_permission_row(
     })
 }
 
+/// A framed numeric field with a focus-persisted draft buffer so typing `-`, clearing all digits,
+/// or backspacing mid-edit never fights the parsed value on every keystroke.
+#[allow(clippy::too_many_arguments)]
+pub fn draft_number_field<T>(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    value: &mut T,
+    empty: T,
+    min: T,
+    max: T,
+    hint: &str,
+    width: f32,
+) -> egui::Response
+where
+    T: Copy + PartialOrd + std::fmt::Display + std::str::FromStr,
+{
+    let id = ui.id().with(("draft_number_field", id_salt));
+    let mut text = ui
+        .data(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(|| value.to_string());
+    let response = super::settings_text_field_width(ui, &mut text, hint, width);
+    if response.changed() {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            *value = empty;
+        } else if let Ok(n) = trimmed.parse::<T>() {
+            *value = if n < min {
+                min
+            } else if n > max {
+                max
+            } else {
+                n
+            };
+        }
+    }
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+    response
+}
+
 /// A whole-number setting typed into a short field. Empty input means `empty`.
 pub fn setting_number(
     ui: &mut Ui,
@@ -442,27 +544,39 @@ pub fn setting_number(
     clamp: std::ops::RangeInclusive<u32>,
 ) -> egui::Response {
     setting_row(ui, label, help, |ui| {
-        // The draft lives in egui memory while the field is focused, so typing "12" into a
-        // field showing "0" doesn't fight the parsed value on every key.
-        let id = ui.id().with(("setting_number", label));
-        let mut text = ui
-            .data(|d| d.get_temp::<String>(id))
-            .unwrap_or_else(|| value.to_string());
-        let response = super::settings_text_field_width(ui, &mut text, &empty.to_string(), 72.0);
-        if response.changed() {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                *value = empty;
-            } else if let Ok(n) = trimmed.parse::<u32>() {
-                *value = n.clamp(*clamp.start(), *clamp.end());
-            }
+        draft_number_field(
+            ui,
+            label,
+            value,
+            empty,
+            *clamp.start(),
+            *clamp.end(),
+            &empty.to_string(),
+            72.0,
+        )
+    })
+}
+
+/// A slider setting with consistent width across all settings panels.
+pub fn setting_slider<N: egui::emath::Numeric>(
+    ui: &mut Ui,
+    label: &str,
+    help: Option<&str>,
+    value: &mut N,
+    range: std::ops::RangeInclusive<N>,
+    step_by: Option<f64>,
+    suffix: Option<&str>,
+) -> egui::Response {
+    setting_row(ui, label, help, |ui| {
+        ui.spacing_mut().slider_width = SLIDER_W;
+        let mut slider = egui::Slider::new(value, range);
+        if let Some(step) = step_by {
+            slider = slider.step_by(step);
         }
-        if response.has_focus() {
-            ui.data_mut(|d| d.insert_temp(id, text));
-        } else {
-            ui.data_mut(|d| d.remove::<String>(id));
+        if let Some(suf) = suffix {
+            slider = slider.suffix(suf);
         }
-        response
+        ui.add(slider)
     })
 }
 
@@ -525,27 +639,31 @@ pub fn settings_disclosure_badge(
         egui::FontId::new(FS_MICRO, icon_font()),
         color,
     );
+    let badge_galley = badge.filter(|b| !b.is_empty()).map(|b| {
+        ui.painter()
+            .layout_no_wrap(b.to_owned(), FontId::proportional(FS_TINY), c_text_muted())
+    });
+    let badge_reserve = badge_galley
+        .as_ref()
+        .map_or(0.0, |g| g.size().x + 14.0 + 12.0);
     let flash = ui.painter().add(egui::Shape::Noop);
-    let galley = ui.painter().layout_no_wrap(
-        title.to_owned(),
-        if open {
-            FontId::new(FS_SMALL, strong_font())
-        } else {
-            FontId::proportional(FS_SMALL)
-        },
-        color,
+    let title_font = if open {
+        FontId::new(FS_SMALL, strong_font())
+    } else {
+        FontId::proportional(FS_SMALL)
+    };
+    let mut title_job =
+        egui::text::LayoutJob::simple_singleline(title.to_owned(), title_font, color);
+    title_job.wrap = egui::text::TextWrapping::truncate_at_width(
+        (rect.width() - 22.0 - badge_reserve).max(40.0),
     );
+    let galley = ui.painter().layout_job(title_job);
     let text_pos = egui::pos2(rect.left() + 18.0, rect.center().y - galley.size().y * 0.5);
     let text_rect = egui::Rect::from_min_size(text_pos, galley.size());
     ui.painter().galley(text_pos, galley, color);
     settings_reveal_flash(ui, title, text_rect, flash);
 
-    if let Some(badge) = badge.filter(|b| !b.is_empty()) {
-        let bg_galley = ui.painter().layout_no_wrap(
-            badge.to_owned(),
-            FontId::proportional(FS_TINY),
-            c_text_muted(),
-        );
+    if let Some(bg_galley) = badge_galley {
         let pill_size = egui::vec2(bg_galley.size().x + 14.0, 20.0);
         let pill_rect = egui::Rect::from_center_size(
             egui::pos2(rect.right() - pill_size.x * 0.5 - 2.0, rect.center().y),

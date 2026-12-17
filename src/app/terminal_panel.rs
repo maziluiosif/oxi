@@ -1040,8 +1040,8 @@ impl OxiApp {
 
                 if crate::ui::chrome::icon_button_plain_enabled(
                     ui,
-                    ICON_ANGLE_UP,
-                    22.0,
+                    ICON_ARROW_UP,
+                    CONTROL_HEIGHT,
                     false,
                     total > 0,
                 )
@@ -1052,8 +1052,8 @@ impl OxiApp {
                 }
                 if crate::ui::chrome::icon_button_plain_enabled(
                     ui,
-                    ICON_ANGLE_DOWN,
-                    22.0,
+                    ICON_ARROW_DOWN,
+                    CONTROL_HEIGHT,
                     false,
                     total > 0,
                 )
@@ -1246,9 +1246,9 @@ impl OxiApp {
                         }
                         if ui
                             .button(if is_split {
-                                "Unsplit Terminal"
+                                "Unsplit terminal"
                             } else {
-                                "Split Terminal"
+                                "Split terminal"
                             })
                             .clicked()
                         {

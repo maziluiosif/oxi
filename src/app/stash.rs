@@ -70,9 +70,13 @@ impl OxiApp {
             let draft = self.take_composer_payload();
             self.conv.composer.stash.push(draft);
             self.save_stash();
-            self.notify_composer(
-                "Draft stashed. Cmd/Ctrl+Shift+S with an empty composer brings it back.",
+            let key = super::commands::shortcut_label(
+                egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+                egui::Key::S,
             );
+            self.notify_composer(format!(
+                "Draft stashed. {key} with an empty composer brings it back."
+            ));
         }
     }
 
@@ -111,12 +115,16 @@ impl OxiApp {
         for (i, preview) in rows.iter().enumerate().rev() {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                let key = super::commands::shortcut_label(
+                    egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+                    egui::Key::S,
+                );
                 ui.label(
                     RichText::new("Stashed")
                         .size(FS_SMALL)
                         .color(c_text_muted()),
                 )
-                .on_hover_text("Put aside with Cmd/Ctrl+Shift+S");
+                .on_hover_text(format!("Put aside with {key}"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if crate::ui::chrome::dismiss_button(ui)
                         .on_hover_text("Discard")
