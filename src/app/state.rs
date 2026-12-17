@@ -731,6 +731,7 @@ pub struct SidebarSearchHit {
     /// Message count and the size of the last message: changes whenever the chat does.
     pub stamp: (usize, usize),
     pub hit: bool,
+    pub preview: Option<String>,
 }
 
 /// Cached measured height of one transcript unit at a given column width and content state.
@@ -1091,8 +1092,8 @@ pub struct ConversationState {
     /// First launch (no settings.json yet): once provider discovery finishes, switch to a coding
     /// agent found on this computer instead of greeting the user with "needs an API key".
     pub first_run_pick_pending: bool,
-    /// The keyboard shortcuts sheet is open (see `shortcuts_overlay`).
-    pub shortcuts_open: bool,
+    /// Search text while the keyboard shortcuts sheet is open.
+    pub shortcuts_query: Option<String>,
     pub diff_view: DiffViewState,
     pub transcript: TranscriptState,
     /// Work tree create/merge operations running in the background.

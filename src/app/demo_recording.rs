@@ -1422,6 +1422,17 @@ fn review_dialogs(rec: &mut Recorder<'_>) {
         rec.still(&format!("dialog-remote-{theme}"));
         rec.app().remote.dialog = None;
 
+        rec.app().toggle_shortcuts_sheet();
+        for width in [SIZE.x, 520.0] {
+            rec.harness.set_size(egui::vec2(width, SIZE.y));
+            rec.harness.run_steps(4);
+            rec.still(&format!("dialog-shortcuts-{theme}-{width}"));
+        }
+        rec.harness.key_press(egui::Key::Escape);
+        rec.harness.run_steps(2);
+        assert!(rec.app().conv.shortcuts_query.is_none());
+        rec.harness.set_size(SIZE);
+
         for text in [
             "Also check the percentile helper",
             "Write the changelog entry",

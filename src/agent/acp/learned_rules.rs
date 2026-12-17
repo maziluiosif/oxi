@@ -142,6 +142,10 @@ pub(super) fn expand(text: &str, cwd: &Path) -> Option<String> {
     Some(prompt)
 }
 
+/// Also identifies oxi's block on import, where literal XML can be part of a request.
+pub(super) const RULES_INTRO: &str =
+    "Rules the user set for this project after earlier corrections.";
+
 /// `text` with the project's learned rules ahead of it, when it has any.
 pub(super) fn with_rules(cwd: &Path, text: &str) -> String {
     let rules = read(cwd);
@@ -153,7 +157,7 @@ pub(super) fn with_rules(cwd: &Path, text: &str) -> String {
     let start = rules.char_indices().nth(skip).map_or(0, |(at, _)| at);
     let rules = &rules[start..];
     format!(
-        "<project_rules>\nRules the user set for this project after earlier corrections. Follow them, and check your work against them before you call it done.\n{rules}\n</project_rules>\n\n{text}"
+        "<project_rules>\n{RULES_INTRO} Follow them, and check your work against them before you call it done.\n{rules}\n</project_rules>\n\n{text}"
     )
 }
 
@@ -250,7 +254,10 @@ mod tests {
         let dir = temp();
         assert_eq!(with_rules(&dir, "hi"), "hi");
         save(&dir, &["Old ă rule".to_string()]).unwrap();
-        assert!(with_rules(&dir, "hi").contains("- Old ă rule\n</project_rules>\n\nhi"));
+        let wrapped = with_rules(&dir, "hi");
+        assert!(wrapped.contains("- Old ă rule\n</project_rules>\n\nhi"));
+        assert!(super::super::is_preamble_title(&wrapped));
+        assert_eq!(super::super::without_oxi_preamble(&wrapped), "hi");
 
         let long = "x".repeat(MAX_CHARS);
         save(&dir, &[long, "Newest rule".to_string()]).unwrap();

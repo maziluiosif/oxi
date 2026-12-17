@@ -18,6 +18,12 @@ use super::OxiApp;
 use super::commands::shortcut_label;
 use projects::{ProjectDrag, ProjectSection, ProjectSlot};
 
+/// Compute matches once per frame so project headers, result counts and rows agree.
+struct SidebarSearch<'a> {
+    query: &'a str,
+    matches: std::collections::HashMap<usize, stepping::Listed>,
+}
+
 impl OxiApp {
     /// Sidebar list and controls.
     pub(crate) fn render_sidebar(&mut self, ui: &mut Ui) {
@@ -370,7 +376,54 @@ impl OxiApp {
         if self.render_sidebar_inbox(ui, show_inbox) {
             return;
         }
-        let tops = self.sidebar_listed_projects();
+        let mut tops = self.sidebar_listed_projects();
+        let mut search = SidebarSearch {
+            query: &q,
+            matches: Default::default(),
+        };
+        if !q.is_empty() {
+            tops.retain(|&wi| {
+                let before = search.matches.len();
+                for checkout in std::iter::once(wi).chain(self.sidebar_worktrees(wi)) {
+                    let listed = self.sidebar_row_chats(checkout, false, &q, ui.ctx());
+                    if !listed.rows.is_empty() {
+                        search.matches.insert(checkout, listed);
+                    }
+                }
+                search.matches.len() > before
+            });
+            let count = search
+                .matches
+                .values()
+                .map(|list| list.rows.len())
+                .sum::<usize>();
+            let pending = self.content_search.pending(&q);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add_space(6.0);
+                let label = if pending {
+                    crate::theme::small_spinner(ui);
+                    "Searching messages…".to_string()
+                } else {
+                    match count {
+                        0 => "No chats found".to_string(),
+                        1 => "1 chat found".to_string(),
+                        n => format!("{n} chats found"),
+                    }
+                };
+                ui.label(RichText::new(label).size(FS_TINY).color(c_text_muted()));
+                if count == 0
+                    && !pending
+                    && crate::ui::chrome::ghost_button(ui, "Clear", false).clicked()
+                {
+                    self.conv.sidebar.search.clear();
+                    self.open_sidebar_search();
+                }
+            });
+            if count == 0 {
+                return;
+            }
+        }
         if tops.is_empty()
             && q.is_empty()
             && !self.conv.sidebar.history
@@ -463,7 +516,7 @@ impl OxiApp {
             let width = ui.available_width();
             #[cfg(test)]
             let drawn_before = self.conv.sidebar.drawn_stops.len();
-            if self.render_sidebar_workspace(ui, wi, None, false, &q, &children) {
+            if self.render_sidebar_workspace(ui, wi, None, false, &mut search, &children) {
                 return;
             }
             // A project row with no chats under it is a stop of its own (`sidebar_stops`).
@@ -505,7 +558,7 @@ impl OxiApp {
             }
             // Empty, it stays as the place to unpin; History filtered to a pinned project
             // needs it only while one is dragged.
-            if dragging || self.sidebar_history_project().is_none() {
+            if dragging || (q.is_empty() && self.sidebar_history_project().is_none()) {
                 projects_title =
                     Some(self.render_sidebar_section_header(ui, ProjectSection::Projects, false));
             }
@@ -528,7 +581,7 @@ impl OxiApp {
         wi: usize,
         parent: usize,
         parent_folded: bool,
-        q: &str,
+        search: &mut SidebarSearch<'_>,
     ) -> bool {
         let mut sidebar_changed = false;
         ui.horizontal(|ui| {
@@ -549,7 +602,7 @@ impl OxiApp {
             );
             ui.vertical(|ui| {
                 sidebar_changed =
-                    self.render_sidebar_workspace(ui, wi, Some(parent), parent_folded, q, &[]);
+                    self.render_sidebar_workspace(ui, wi, Some(parent), parent_folded, search, &[]);
             });
         });
         sidebar_changed
@@ -586,16 +639,23 @@ impl OxiApp {
         {
             return cached.hit;
         }
-        let contains = |text: &str| text.to_lowercase().contains(query);
-        let hit = contains(&session.title)
-            || session.messages.iter().any(|m| {
-                contains(&m.text)
-                    || m.blocks.iter().any(|b| match b {
-                        crate::model::AssistantBlock::Answer(t)
-                        | crate::model::AssistantBlock::Thinking(t) => contains(t),
-                        crate::model::AssistantBlock::Tool { output, .. } => contains(output),
+        // Loaded chats can have unsaved matches, or no file at all. Give them the same
+        // preview as disk matches without scanning the transcript again each frame.
+        let title_hit = session.title.to_lowercase().contains(query);
+        let mut preview = None;
+        if !title_hit {
+            use crate::model::AssistantBlock;
+            let excerpt = |text: &str| super::chat_search::excerpt(text, query);
+            preview = session.messages.iter().find_map(|m| {
+                excerpt(&m.text).or_else(|| {
+                    m.blocks.iter().find_map(|b| match b {
+                        AssistantBlock::Answer(t) | AssistantBlock::Thinking(t) => excerpt(t),
+                        AssistantBlock::Tool { output, .. } => excerpt(output),
                     })
+                })
             });
+        }
+        let hit = title_hit || preview.is_some();
         let title = session.title.clone();
         self.conv.sidebar.search_cache.insert(
             (wi, si),
@@ -604,9 +664,17 @@ impl OxiApp {
                 title,
                 stamp,
                 hit,
+                preview,
             },
         );
         hit
+    }
+
+    fn sidebar_search_preview(&self, wi: usize, si: usize, query: &str) -> Option<&str> {
+        self.content_search_hit(wi, si, query).or_else(|| {
+            let cached = self.conv.sidebar.search_cache.get(&(wi, si))?;
+            cached.preview.as_deref().filter(|_| cached.query == query)
+        })
     }
 }
 

@@ -329,6 +329,11 @@ fn steering(rec: &mut Recorder<'_>) {
     ));
     rec.harness.run_steps(4);
     rec.still("steer-queue");
+    rec.app().conv.composer.input = "Include a short usage example".into();
+    rec.app().conv.composer.focus_next_frame = true;
+    rec.harness.run_steps(4);
+    rec.still("steer-draft");
+    rec.app().conv.composer.input.clear();
     rec.app().steer_into_turn(key, 0);
     rec.harness.run_steps(3);
     assert_eq!(rec.app().run_state(key).unwrap().steer_pending.len(), 1);

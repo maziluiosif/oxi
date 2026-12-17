@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::acp::import::import_title;
 
 // ── External session listing & import (`thread/list` + `thread/read`) ────────
 
@@ -68,9 +69,8 @@ pub(in crate::agent::acp) async fn list_sessions(
                 }
                 let title = t["name"]
                     .as_str()
-                    .or_else(|| t["preview"].as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .and_then(import_title)
+                    .or_else(|| t["preview"].as_str().and_then(import_title))
                     .unwrap_or("Untitled session")
                     .to_owned();
                 let updated_at = t["updatedAt"]

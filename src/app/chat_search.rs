@@ -29,8 +29,27 @@ pub(crate) struct ContentSearch {
     generation: Arc<AtomicU64>,
     rx: Option<Receiver<HashMap<String, String>>>,
     /// Chat file → excerpt around its first match.
-    pub hits: HashMap<String, String>,
-    pub running: bool,
+    pub(super) hits: HashMap<String, String>,
+}
+
+impl ContentSearch {
+    /// Cancel stale reads immediately. Wait for a pause after the *last* edit.
+    fn set_query(&mut self, query: &str, now: Instant) {
+        if self.query == query {
+            return;
+        }
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.rx = None;
+        self.hits.clear();
+        query.clone_into(&mut self.query);
+        self.changed_at = (query.chars().count() >= MIN_QUERY).then_some(now);
+    }
+
+    pub(super) fn pending(&self, query: &str) -> bool {
+        // The text field may have changed since this frame's poll.
+        query.chars().count() >= MIN_QUERY
+            && (self.query != query || self.changed_at.is_some() || self.rx.is_some())
+    }
 }
 
 /// The text of a `message` line of a chat file: its user text, or its answer and thinking.
@@ -63,19 +82,16 @@ pub(crate) fn excerpt_around(text: &str, query: &str, context: usize) -> Option<
     // Lowercasing can change byte lengths; map back through char positions.
     let at = lower.find(query)?;
     let char_at = lower[..at].chars().count();
-    let chars: Vec<char> = text.chars().collect();
-    let end = (char_at + query.chars().count() + context).min(chars.len());
-    // `char_at` can run past the original text when lowercasing grew it.
-    let start = char_at.saturating_sub(context).min(end);
-    let mut out: String = chars[start..end]
-        .iter()
-        .map(|c| if c.is_whitespace() { ' ' } else { *c })
-        .collect();
-    out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let start = char_at.saturating_sub(context);
+    let end = char_at + query.chars().count() + context;
+    // Keep only the visible slice, even for megabytes of tool output.
+    let mut chars = text.chars().skip(start);
+    let slice: String = chars.by_ref().take(end - start).collect();
+    let mut out = slice.split_whitespace().collect::<Vec<_>>().join(" ");
     if start > 0 {
         out.insert(0, '…');
     }
-    if end < chars.len() {
+    if chars.next().is_some() {
         out.push('…');
     }
     Some(out)
@@ -84,10 +100,15 @@ pub(crate) fn excerpt_around(text: &str, query: &str, context: usize) -> Option<
 /// The excerpt of the first message of chat file `path` that contains `query`.
 fn search_file(path: &str, query: &str) -> Option<String> {
     let content = std::fs::read_to_string(path).ok()?;
+    // The raw JSON doubles backslashes in Windows paths and escapes quoted text.
+    let escaped = serde_json::to_string(query).ok()?;
+    let raw_query = &escaped[1..escaped.len() - 1];
     content
         .lines()
         // Cheap pre-filter: only lines that mention the query somewhere get parsed.
-        .filter(|line| line.contains("\"type\":\"message\"") && line.to_lowercase().contains(query))
+        .filter(|line| {
+            line.contains("\"type\":\"message\"") && line.to_lowercase().contains(raw_query)
+        })
         .find_map(|line| message_text(line).and_then(|text| excerpt(&text, query)))
 }
 
@@ -96,40 +117,29 @@ impl OxiApp {
     pub(crate) fn poll_content_search(&mut self, ctx: &eframe::egui::Context) {
         let query = self.conv.sidebar.search.trim().to_lowercase();
         let search = &mut self.content_search;
+        search.set_query(&query, Instant::now());
         if let Some(rx) = search.rx.as_ref() {
             match rx.try_recv() {
                 Ok(hits) => {
                     search.hits = hits;
                     search.rx = None;
-                    search.running = false;
                 }
                 Err(TryRecvError::Disconnected) => {
                     search.rx = None;
-                    search.running = false;
                 }
                 Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
             }
         }
-        if query == search.query {
-            search.changed_at = None;
+        let Some(changed_at) = search.changed_at else {
             return;
-        }
-        if query.chars().count() < MIN_QUERY {
-            search.query = query;
-            search.hits.clear();
-            search.rx = None;
-            search.running = false;
-            search.generation.fetch_add(1, Ordering::SeqCst);
-            return;
-        }
-        let changed_at = *search.changed_at.get_or_insert_with(Instant::now);
-        if changed_at.elapsed() < SEARCH_AFTER {
-            ctx.request_repaint_after(SEARCH_AFTER - changed_at.elapsed());
+        };
+        let remaining = SEARCH_AFTER.saturating_sub(changed_at.elapsed());
+        if !remaining.is_zero() {
+            ctx.request_repaint_after(remaining);
             return;
         }
         search.changed_at = None;
-        search.query = query.clone();
-        let generation = search.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let generation = search.generation.load(Ordering::SeqCst);
         let current = search.generation.clone();
         let files: Vec<String> = self
             .conv
@@ -138,9 +148,7 @@ impl OxiApp {
             .flat_map(|w| w.sessions.iter().filter_map(|s| s.session_file.clone()))
             .collect();
         let (tx, rx) = std::sync::mpsc::channel();
-        let search = &mut self.content_search;
         search.rx = Some(rx);
-        search.running = true;
         let ctx = ctx.clone();
         let _ = std::thread::Builder::new()
             .name("oxi-chat-search".into())
@@ -162,7 +170,7 @@ impl OxiApp {
     /// The excerpt of chat `(wi, si)`'s first match of `query` (the sidebar's, lowercased and
     /// trimmed), once its search finished.
     pub(crate) fn content_search_hit(&self, wi: usize, si: usize, query: &str) -> Option<&str> {
-        if self.content_search.query != query || self.content_search.running {
+        if self.content_search.query != query {
             return None;
         }
         let file = self.conv.workspaces[wi].sessions[si]
@@ -175,6 +183,28 @@ impl OxiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_last_query_can_finish_searching() {
+        let mut search = ContentSearch::default();
+        let first = Instant::now();
+        search.set_query("ox", first);
+        assert!(search.pending("ox"));
+        let last = first + Duration::from_millis(100);
+        search.set_query("oxi", last);
+        search.set_query("oxi", last + SEARCH_AFTER);
+        assert_eq!(search.changed_at, Some(last));
+        search.changed_at = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        search.rx = Some(rx);
+        assert!(search.pending("oxi"));
+        let generation = search.generation.load(Ordering::SeqCst);
+        search.set_query("", last + SEARCH_AFTER);
+        assert_ne!(generation, search.generation.load(Ordering::SeqCst));
+        assert!(tx.send(HashMap::new()).is_err());
+        assert!(!search.pending(""));
+        assert!(search.changed_at.is_none());
+    }
 
     #[test]
     fn an_excerpt_keeps_the_match_with_some_context_on_one_line() {
@@ -207,12 +237,18 @@ mod tests {
                 "\n",
                 r#"{"message":{"content":"hello","role":"user"},"type":"message"}"#,
                 "\n",
+                r#"{"message":{"content":"Open C:\\Work\\app.rs","role":"user"},"type":"message"}"#,
+                "\n",
                 r#"{"message":{"content":[{"thinking":"hmm","type":"thinking"},{"text":"The Zebra crossing","type":"text"}],"role":"assistant"},"type":"message"}"#,
                 "\n",
             ),
         )
         .unwrap();
         let path = file.to_string_lossy();
+        assert_eq!(
+            search_file(&path, r"c:\work\app.rs").as_deref(),
+            Some(r"Open C:\Work\app.rs")
+        );
         assert_eq!(
             search_file(&path, "zebra").as_deref(),
             Some("hmm The Zebra crossing")

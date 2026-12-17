@@ -1307,12 +1307,12 @@ impl Server {
                 .session
                 .messages
                 .iter()
-                .find(|m| m.role == MsgRole::User && !m.is_summary)
+                .find(|m| m.role == MsgRole::User && !m.is_summary && !m.is_system_report())
             else {
                 continue;
             };
-            if chat.session.title != make_session_title(&first.text) || chat.session.title == title
-            {
+            let prompt = crate::app::mentions::strip_mention_context(&first.text);
+            if chat.session.title != make_session_title(prompt) || chat.session.title == title {
                 continue;
             }
             chat.session.title = title.clone();

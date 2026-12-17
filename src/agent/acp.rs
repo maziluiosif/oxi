@@ -140,6 +140,7 @@ mod sessions;
 #[path = "acp/import.rs"]
 mod import;
 pub use import::{AcpImport, ExternalSession, bind_session, list_sessions, load_session};
+pub(crate) use import::{is_preamble_title, without_oxi_preamble};
 
 #[path = "acp/session_info.rs"]
 mod session_info;

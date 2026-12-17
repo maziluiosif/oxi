@@ -45,8 +45,9 @@ impl OxiApp {
         let (Some(first), None) = (users.next(), users.next()) else {
             return;
         };
-        let auto_title = make_session_title(&first.text);
-        if session.title != auto_title || first.text.trim().is_empty() {
+        let prompt = super::mentions::strip_mention_context(&first.text);
+        let auto_title = make_session_title(prompt);
+        if session.title != auto_title || prompt.trim().is_empty() {
             return;
         }
         // Already short: a model call would not make it any clearer.
@@ -65,7 +66,7 @@ impl OxiApp {
         {
             return;
         }
-        let excerpt: String = first.text.chars().take(TITLE_PROMPT_CHARS).collect();
+        let excerpt: String = prompt.chars().take(TITLE_PROMPT_CHARS).collect();
         let (rx, _handle) = crate::agent::spawn_completion(crate::agent::CompleteRequest {
             config,
             system_prompt: TITLE_SYSTEM_PROMPT.to_string(),
@@ -132,7 +133,8 @@ impl OxiApp {
             let Some(first) = first else {
                 continue;
             };
-            let auto_title = make_session_title(&first.text);
+            let auto_title =
+                make_session_title(super::mentions::strip_mention_context(&first.text));
             let Some(title) = clean_title(&title) else {
                 continue;
             };
@@ -206,6 +208,9 @@ fn clean_title(raw: &str) -> Option<String> {
         .trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*' | '“' | '”'))
         .trim_end_matches('.')
         .trim();
+    if crate::agent::acp::is_preamble_title(line) {
+        return None;
+    }
     let words = line.split_whitespace().count();
     (1..=10)
         .contains(&words)
@@ -227,6 +232,11 @@ mod tests {
             Some("CSV export")
         );
         assert_eq!(clean_title("   \n"), None);
+        assert_eq!(clean_title("**<project_rules>**\r\n- Rule"), None);
+        assert_eq!(
+            clean_title("Title: Fix <project_rules>").as_deref(),
+            Some("Fix <project_rules>")
+        );
         assert_eq!(
             clean_title("one two three four five six seven eight nine ten eleven"),
             None

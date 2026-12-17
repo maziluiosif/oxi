@@ -30,10 +30,10 @@ fn with<R>(f: impl FnOnce(&mut HashMap<String, Info>) -> R) -> R {
     f(info.get_or_insert_with(HashMap::new))
 }
 
-/// Record a session title reported directly by a native client. Returns `true` if non-empty.
+/// Ignore echoed prompt wrappers before they displace a good title or suppress the helper.
 pub(super) fn note_title(session_key: &str, title: &str) -> bool {
     let title = title.trim();
-    if title.is_empty() {
+    if title.is_empty() || super::is_preamble_title(title) {
         return false;
     }
     with(|info| {
@@ -149,6 +149,27 @@ mod tests {
     }
 
     #[test]
+    fn prompt_wrappers_never_take_the_place_of_a_title() {
+        let key = "session-info-preamble";
+        for title in [
+            "<project_rules>",
+            "<project_rules>\n- A rule",
+            "\r\n <project_rules>\r\nRules the user set for this project",
+            r"\<project_rules>",
+            "Title: `<project_rules>`",
+            "<conversation_history>",
+            "<conversation_update>",
+        ] {
+            assert!(!note(
+                key,
+                "a",
+                &json!({"sessionUpdate":"session_info_update", "title":title})
+            ));
+            assert!(!has_title(key));
+        }
+    }
+
+    #[test]
     fn a_title_is_taken_once_and_can_be_deferred() {
         let key = "session-info-title";
         assert!(note(
@@ -156,6 +177,7 @@ mod tests {
             "a",
             &json!({ "sessionUpdate": "session_info_update", "title": " Fix login " })
         ));
+        assert!(!note_title(key, "<project_rules>"));
         assert!(!note(
             key,
             "a",

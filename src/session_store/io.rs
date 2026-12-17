@@ -398,29 +398,23 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 
 fn extract_first_user_message(message: &Value) -> Option<String> {
     let role = message.get("role").and_then(Value::as_str)?;
-    if role != "user" {
+    if role != "user" || message["summary"].as_bool() == Some(true) {
         return None;
     }
 
-    if let Some(content) = message.get("content").and_then(Value::as_str) {
-        let trimmed = content.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-    }
-
-    let parts = message.get("content").and_then(Value::as_array)?;
-    for part in parts {
-        if part.get("type").and_then(Value::as_str) == Some("text")
-            && let Some(text) = part.get("text").and_then(Value::as_str)
-        {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
+    let content = message.get("content")?;
+    let text = content
+        .as_str()
+        .or_else(|| {
+            content
+                .as_array()?
+                .iter()
+                .filter(|part| part["type"] == "text")
+                .filter_map(|part| part["text"].as_str())
+                .find(|text| !text.trim().is_empty())
+        })?
+        .trim();
+    (!text.is_empty() && !crate::delegation::is_report_message(text)).then(|| text.to_owned())
 }
 
 #[cfg(test)]
