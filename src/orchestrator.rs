@@ -50,6 +50,10 @@ const MAX_PROMPT: usize = 100_000;
 const MAX_BATCH: usize = 8;
 /// A worker's report in `worker_status` beyond this is cut (the whole one is in its chat).
 const MAX_REPORT: usize = 12_000;
+/// Ended workers listed in the team summary each turn; `worker_status` lists all of them.
+const MAX_LISTED_ENDED: usize = 8;
+/// Longest worker title, in characters (it names the worker's chat).
+const MAX_TITLE: usize = 80;
 
 /// A chat's part in an orchestration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -376,14 +380,29 @@ fn team_summary(team: Option<&Team>, workers: &[Status]) -> String {
             "(no agents available: set them up in oxi's Settings → Providers → Orchestrator)\n",
         ),
     }
-    let live: Vec<_> = workers
+    let running = workers.iter().filter(|s| !s.state.ended());
+    // Ended workers the lead can still follow up on or merge: started, not released. The
+    // newest few only, so a long orchestration does not grow every turn's preamble.
+    let open: Vec<&Status> = workers
         .iter()
-        .filter(|s| s.worker.as_ref().is_some_and(|w| !w.released) || !s.state.ended())
+        .filter(|s| {
+            s.state.ended()
+                && s.state != TaskState::Rejected
+                && s.chat.is_some()
+                && s.worker.as_ref().is_some_and(|w| !w.released)
+        })
         .collect();
-    if !live.is_empty() {
+    let older = open.len().saturating_sub(MAX_LISTED_ENDED);
+    let listed: Vec<&Status> = running.chain(open.into_iter().skip(older)).collect();
+    if !listed.is_empty() {
         text.push_str("Workers:\n");
-        for s in live {
+        for s in listed {
             text.push_str(&format!("- {}\n", worker_line(s, None)));
+        }
+        if older > 0 {
+            text.push_str(&format!(
+                "({older} older ended worker(s) not shown: {STATUS} lists every worker.)\n"
+            ));
         }
     }
     text
@@ -609,6 +628,15 @@ fn cut(text: &str, limit: usize) -> String {
     )
 }
 
+/// A lead's title on one line, at most [`MAX_TITLE`] characters.
+fn short_title(title: &str) -> String {
+    let one_line = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() <= MAX_TITLE {
+        return one_line;
+    }
+    one_line.chars().take(MAX_TITLE - 1).chain(['…']).collect()
+}
+
 fn spawn(dir: &Path, args: &Value) -> Result<String, String> {
     let list = args["workers"]
         .as_array()
@@ -694,7 +722,7 @@ fn spawn(dir: &Path, args: &Value) -> Result<String, String> {
             provider,
             model,
             title: crate::delegation::string_arg(w, "title")
-                .map(str::to_owned)
+                .map(short_title)
                 .unwrap_or_else(|| crate::model::make_session_title(prompt)),
             prompt: prompt.to_string(),
             access,
@@ -713,40 +741,46 @@ fn spawn(dir: &Path, args: &Value) -> Result<String, String> {
             workers: requests,
         },
     )?;
-    let started = Instant::now();
-    loop {
-        let statuses: Vec<Option<Status>> = ids
-            .iter()
-            .map(|id| crate::delegation::read_status(dir, id))
-            .collect();
-        if statuses.iter().all(Option::is_some) {
-            let lines: Vec<String> = statuses
-                .into_iter()
-                .flatten()
-                .map(|s| format!("- {}", worker_line(&s, None)))
-                .collect();
-            return Ok(format!(
-                "{}\nTheir reports come back to this chat when they all ended; {STATUS} shows progress meanwhile.",
-                lines.join("\n")
-            ));
-        }
-        if started.elapsed() >= ACCEPT_TIMEOUT {
-            let _ = std::fs::remove_file(&file);
-            return Err("The oxi app did not take the request.".into());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let statuses = crate::delegation::await_answer(
+        &file,
+        ACCEPT_TIMEOUT,
+        crate::delegation::TAKEN_TIMEOUT,
+        || {
+            ids.iter()
+                .map(|id| crate::delegation::read_status(dir, id))
+                .collect::<Option<Vec<Status>>>()
+        },
+    )
+    .map_err(|e| match e {
+        crate::delegation::NoAnswer::NotTaken => "The oxi app did not take the request.".to_string(),
+        crate::delegation::NoAnswer::Lost => format!(
+            "The oxi app took the request but has not started every worker ({}). Check {STATUS} before spawning them again.",
+            ids.join(", ")
+        ),
+    })?;
+    let lines: Vec<String> = statuses
+        .iter()
+        .map(|s| format!("- {}", worker_line(s, None)))
+        .collect();
+    Ok(format!(
+        "{}\nTheir reports come back to this chat when they all ended; {STATUS} shows progress meanwhile.",
+        lines.join("\n")
+    ))
 }
 
 fn status(dir: &Path, args: &Value) -> Result<String, String> {
-    let ids: Vec<String> = args["ids"]
+    let mut ids: Vec<String> = Vec::new();
+    for id in args["ids"]
         .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::trim))
+        .filter(|id| !id.is_empty())
+    {
+        if !ids.iter().any(|seen| seen == id) {
+            ids.push(id.to_string());
+        }
+    }
     let wait = args["wait"].as_str().unwrap_or("none");
     let limit = Duration::from_secs(args["wait_seconds"].as_u64().unwrap_or(if wait == "none" {
         0
@@ -812,24 +846,23 @@ fn worker_request(
         .join(format!("{}-{reply}.json", crate::delegation::now_millis()));
     let response = reply_path(dir, reply);
     crate::delegation::write_json(&file, &request(reply))?;
-    let started = Instant::now();
-    loop {
-        if let Ok(bytes) = std::fs::read(&response) {
-            let _ = std::fs::remove_file(&response);
-            return serde_json::from_slice(&bytes)
-                .map_err(|e| format!("Invalid worker response: {e}"))?;
+    let bytes = crate::delegation::await_answer(
+        &file,
+        ACCEPT_TIMEOUT,
+        crate::delegation::TAKEN_TIMEOUT,
+        || std::fs::read(&response).ok(),
+    )
+    .map_err(|e| match e {
+        crate::delegation::NoAnswer::NotTaken => {
+            "The oxi app did not take the request.".to_string()
         }
-        if started.elapsed() >= ACCEPT_TIMEOUT && std::fs::remove_file(&file).is_ok() {
-            return Err("The oxi app did not take the request.".into());
+        crate::delegation::NoAnswer::Lost => {
+            "The request was taken but has not returned. Check worker_status before retrying."
+                .to_string()
         }
-        if started.elapsed() >= Duration::from_secs(120) {
-            return Err(
-                "The request was taken but has not returned. Check worker_status before retrying."
-                    .into(),
-            );
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    })?;
+    let _ = std::fs::remove_file(&response);
+    serde_json::from_slice(&bytes).map_err(|e| format!("Invalid worker response: {e}"))?
 }
 
 fn reply_path(dir: &Path, reply: u64) -> PathBuf {
@@ -902,11 +935,57 @@ fn diff(dir: &Path, args: &Value) -> Result<String, String> {
 
 fn merge(dir: &Path, args: &Value) -> Result<String, String> {
     let id = crate::delegation::string_arg(args, "id").ok_or("id is required")?;
-    worker(dir, id)?;
+    if let Some(answer) = merge_without_tree(id, &worker(dir, id)?) {
+        return answer;
+    }
     worker_request(dir, |reply| crate::delegation::Request::Merge {
         task: id.into(),
         reply,
     })
+}
+
+/// The answer to merging an ended worker that has no work tree to hand off, or `None` when the
+/// app has to look (it still runs, or it has a work tree).
+pub fn merge_without_tree(id: &str, status: &Status) -> Option<Result<String, String>> {
+    let w = status.worker.as_ref()?;
+    if w.released {
+        return Some(Err(format!(
+            "Worker {id}'s work tree was merged or removed already."
+        )));
+    }
+    if !status.state.ended() {
+        return None;
+    }
+    if status.state == TaskState::Rejected || status.chat.is_none() {
+        return Some(Err(format!(
+            "Worker {id} never started, so there is nothing to merge."
+        )));
+    }
+    if w.access == Access::ReadOnly {
+        return Some(Ok(format!(
+            "Worker {id} was read-only: it changed no files, so there is nothing to merge."
+        )));
+    }
+    (w.cwd == w.root).then(|| {
+        Ok(format!(
+            "Worker {id} worked in the workspace itself. Its changes are already there as uncommitted changes."
+        ))
+    })
+}
+
+/// Record how a worker's merge or discard ended. A failure's reason replaces the shown error;
+/// a success clears an earlier failed attempt's reason from a worker that ended well.
+pub fn record_cleanup(status: &mut Status, result: &Result<String, String>) {
+    if let Some(w) = status.worker.as_mut() {
+        w.released = result.is_ok();
+    }
+    match result {
+        Err(e) => status.error = Some(e.clone()),
+        Ok(_) if matches!(status.state, TaskState::Completed | TaskState::Cancelled) => {
+            status.error = None;
+        }
+        Ok(_) => {}
+    }
 }
 
 /// Called off the UI thread while the app holds exclusive ownership of the ended worker.
@@ -1203,6 +1282,133 @@ mod tests {
         let status = call(Some(&dir), STATUS, &json!({})).unwrap();
         assert_eq!(status.lines().filter(|l| l.starts_with("- w")).count(), 2);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn ended_worker(task: &str, state: TaskState, access: Access, cwd: &str) -> Status {
+        Status {
+            task: task.into(),
+            state,
+            provider: "codexacp".into(),
+            model: String::new(),
+            title: task.into(),
+            chat: (state != TaskState::Rejected).then(|| format!("{task}.jsonl")),
+            worktree: None,
+            result: None,
+            error: None,
+            worker: Some(WorkerInfo {
+                batch: "b".into(),
+                access,
+                root: "/repo".into(),
+                cwd: cwd.into(),
+                base: Some("abc".into()),
+                turns: 1,
+                ..Default::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn the_team_summary_skips_workers_that_never_started_and_caps_ended_ones() {
+        let mut workers = vec![
+            ended_worker("wrejected", TaskState::Rejected, Access::Edit, ""),
+            ended_worker("wrunning", TaskState::Running, Access::Edit, "/repo"),
+        ];
+        let mut released = ended_worker("wreleased", TaskState::Completed, Access::Edit, "/wt");
+        released.worker.as_mut().unwrap().released = true;
+        workers.push(released);
+        for i in 0..MAX_LISTED_ENDED + 2 {
+            workers.push(ended_worker(
+                &format!("wdone{i:02}"),
+                TaskState::Completed,
+                Access::ReadOnly,
+                "/repo",
+            ));
+        }
+        let summary = team_summary(None, &workers);
+        assert!(!summary.contains("wrejected"), "{summary}");
+        assert!(!summary.contains("wreleased"), "{summary}");
+        assert!(summary.contains("wrunning"), "{summary}");
+        // The oldest two ended workers make room for the newest ones.
+        assert!(!summary.contains("wdone00") && !summary.contains("wdone01"));
+        assert!(summary.contains(&format!("wdone{:02}", MAX_LISTED_ENDED + 1)));
+        assert!(
+            summary.contains("2 older ended worker(s) not shown"),
+            "{summary}"
+        );
+        assert_eq!(
+            summary.lines().filter(|l| l.starts_with("- w")).count(),
+            MAX_LISTED_ENDED + 1
+        );
+    }
+
+    #[test]
+    fn merging_a_worker_without_a_work_tree_says_why_nothing_moves() {
+        let rejected = ended_worker("w1", TaskState::Rejected, Access::Edit, "");
+        let err = merge_without_tree("w1", &rejected).unwrap().unwrap_err();
+        assert!(err.contains("never started"), "{err}");
+
+        let reader = ended_worker("w2", TaskState::Completed, Access::ReadOnly, "/repo");
+        let ok = merge_without_tree("w2", &reader).unwrap().unwrap();
+        assert!(ok.contains("read-only"), "{ok}");
+
+        let in_place = ended_worker("w3", TaskState::Completed, Access::Edit, "/repo");
+        let ok = merge_without_tree("w3", &in_place).unwrap().unwrap();
+        assert!(ok.contains("already there"), "{ok}");
+
+        // Still running, or with a work tree: the app decides.
+        let running = ended_worker("w4", TaskState::Running, Access::Edit, "/repo");
+        assert!(merge_without_tree("w4", &running).is_none());
+        let mut isolated = ended_worker("w5", TaskState::Completed, Access::Edit, "/wt");
+        assert!(merge_without_tree("w5", &isolated).is_none());
+
+        // A failed merge's reason goes away once a later merge or discard succeeds...
+        record_cleanup(&mut isolated, &Err("Unresolved paths: a.rs".into()));
+        assert!(!isolated.worker.as_ref().unwrap().released);
+        assert_eq!(isolated.error.as_deref(), Some("Unresolved paths: a.rs"));
+        record_cleanup(&mut isolated, &Ok("Worker released.".into()));
+        assert!(isolated.worker.as_ref().unwrap().released);
+        assert_eq!(isolated.error, None);
+        let err = merge_without_tree("w5", &isolated).unwrap().unwrap_err();
+        assert!(err.contains("merged or removed already"), "{err}");
+        // ...but a failed worker keeps saying why it failed.
+        let mut failed = ended_worker("w6", TaskState::Failed, Access::Edit, "/wt");
+        failed.error = Some("Ended without a report".into());
+        record_cleanup(&mut failed, &Ok("Worker released.".into()));
+        assert_eq!(failed.error.as_deref(), Some("Ended without a report"));
+    }
+
+    #[test]
+    fn merge_answers_for_read_only_and_never_started_workers_without_the_app() {
+        let dir = lead_dir();
+        for s in [
+            ended_worker("wreader", TaskState::Completed, Access::ReadOnly, "/repo"),
+            ended_worker("wnever", TaskState::Rejected, Access::Edit, ""),
+        ] {
+            crate::delegation::write_status(&dir, &s);
+        }
+        // No app runs here: an answer that needed it would wait and fail instead.
+        let ok = call(Some(&dir), MERGE, &json!({"id": "wreader"})).unwrap();
+        assert!(ok.contains("nothing to merge"), "{ok}");
+        let err = call(Some(&dir), MERGE, &json!({"id": "wnever"})).unwrap_err();
+        assert!(err.contains("never started"), "{err}");
+        assert!(crate::delegation::take_requests(&dir).is_empty());
+        // Asking twice for one worker lists it once.
+        let status = call(
+            Some(&dir),
+            STATUS,
+            &json!({"ids": ["wreader", " wreader ", "wreader"]}),
+        )
+        .unwrap();
+        assert_eq!(status.lines().filter(|l| l.starts_with("- w")).count(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn long_titles_are_cut_to_one_short_line() {
+        assert_eq!(short_title("  Fix\nthe   parser "), "Fix the parser");
+        let long = short_title(&"x".repeat(500));
+        assert_eq!(long.chars().count(), MAX_TITLE);
+        assert!(long.ends_with('…'));
     }
 
     #[test]

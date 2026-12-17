@@ -422,10 +422,13 @@ fn restart_restores_handoff_and_a_failed_merge_preserves_its_tree() {
     );
     crate::fsutil::write_atomic(&wt.join("image.bin"), &[0, 3, 4]).unwrap();
     crate::fsutil::write_atomic(&root.join("image.bin"), &[0, 5, 6]).unwrap();
+    let i = app.task_index(&dir, "isolated").unwrap();
+    // The fixture provider has no key, so the worker failed; pretend it finished its work.
+    app.conv.delegations[i].status.state = TaskState::Completed;
+    app.conv.delegations[i].status.error = None;
     app.begin_merge(&dir, "isolated", None).unwrap();
     assert!(app.message_worker(&dir, "isolated", "run".into()).is_err());
     assert!(app.begin_merge(&dir, "isolated", None).is_err());
-    let i = app.task_index(&dir, "isolated").unwrap();
     wait_for(&mut app, |a| a.conv.delegations[i].cleanup.is_none());
     let status = crate::delegation::read_status(&dir, "isolated").unwrap();
     assert!(!status.worker.unwrap().released);
@@ -452,6 +455,20 @@ fn restart_restores_handoff_and_a_failed_merge_preserves_its_tree() {
             .unwrap()
             .released
     );
+    // The failed merge's reason no longer shows once the discard succeeded.
+    assert_eq!(app.conv.delegations[i].status.error, None);
+    assert_eq!(
+        crate::delegation::read_status(&dir, "isolated")
+            .unwrap()
+            .error,
+        None
+    );
+    // Released, delivered and idle: its row can be dismissed now.
+    app.conv.delegations[i].delivered = true;
+    assert!(app.conv.delegations[i].dismissable());
+    // A merge request for it says it was released instead of claiming its changes are there.
+    let err = app.begin_merge(&dir, "isolated", None).unwrap_err();
+    assert!(err.contains("released"), "{err}");
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -838,4 +855,50 @@ fn worker_ending_without_answer_is_marked_failed() {
 
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn dismiss_is_offered_only_when_it_acts() {
+    let task = |state: TaskState, delivered: bool, cwd: &str, released: bool| DelegatedTask {
+        dir: PathBuf::from("/tmp/oxi-dismiss-lead"),
+        parent: "mem:0:0".into(),
+        status: Status {
+            task: "wdismiss".into(),
+            state,
+            provider: "openai".into(),
+            model: String::new(),
+            title: "t".into(),
+            chat: Some("w.jsonl".into()),
+            worktree: None,
+            result: None,
+            error: None,
+            worker: Some(WorkerInfo {
+                batch: "b".into(),
+                access: Access::Edit,
+                root: "/repo".into(),
+                cwd: cwd.into(),
+                released,
+                ..Default::default()
+            }),
+        },
+        prompt: String::new(),
+        plan_mode: false,
+        prep_rx: None,
+        ended_at: None,
+        delivered,
+        discard_pending: false,
+        cleanup: None,
+        checkout_lease: None,
+        parent_deleted: false,
+    };
+    assert!(task(TaskState::Completed, true, "/repo", false).dismissable());
+    // Still running, or its batch report not sent yet: Dismiss would do nothing.
+    assert!(!task(TaskState::Running, true, "/repo", false).dismissable());
+    assert!(!task(TaskState::Completed, false, "/repo", false).dismissable());
+    // Unmerged work tree: Merge or Discard first.
+    assert!(!task(TaskState::Completed, true, "/wt", false).dismissable());
+    assert!(task(TaskState::Completed, true, "/wt", true).dismissable());
+    let mut pending = task(TaskState::Cancelled, true, "/wt", false);
+    pending.discard_pending = true;
+    assert!(!pending.dismissable());
 }

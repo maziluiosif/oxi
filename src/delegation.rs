@@ -38,6 +38,45 @@ const ACCEPT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const MAX_WAIT: Duration = Duration::from_secs(60);
 /// Longest prompt handed to a delegated task.
 const MAX_PROMPT: usize = 100_000;
+/// How long a tool keeps waiting for its answer once the app took the request: the work may
+/// already be starting, so giving up earlier would invite a retry that starts it twice.
+pub(crate) const TAKEN_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Why [`await_answer`] gave up.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NoAnswer {
+    /// Nobody took the request; it was withdrawn, so no later app runs it unexpectedly.
+    NotTaken,
+    /// The app took the request but has not answered.
+    Lost,
+}
+
+/// Poll `answer` until it yields. After `accept` without an answer, give up only if request
+/// `file` is still waiting (it is removed then); once the app took it (renamed it away), keep
+/// waiting up to `taken` in all.
+pub(crate) fn await_answer<T>(
+    file: &Path,
+    accept: Duration,
+    taken: Duration,
+    mut answer: impl FnMut() -> Option<T>,
+) -> Result<T, NoAnswer> {
+    let started = Instant::now();
+    loop {
+        if let Some(value) = answer() {
+            return Ok(value);
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= accept {
+            if std::fs::remove_file(file).is_ok() {
+                return Err(NoAnswer::NotTaken);
+            }
+            if elapsed >= taken {
+                return Err(NoAnswer::Lost);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
 
 static AVAILABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -408,30 +447,34 @@ fn delegate(dir: &Path, args: &Value) -> Result<String, String> {
     };
     let request_file = requests_dir(dir).join(format!("{}-{task}.json", now_millis()));
     write_json(&request_file, &request)?;
-    let started = Instant::now();
-    while started.elapsed() < ACCEPT_TIMEOUT {
-        if let Some(status) = read_status(dir, &task) {
-            if status.state == TaskState::Rejected {
-                return Err(status
-                    .error
-                    .unwrap_or_else(|| "The task was not started.".into()));
-            }
-            return Ok(format!(
-                "Started task {task} on {}{}. Its report comes back to this chat as a message \
-                 when it ends; {STATUS} with task_id \"{task}\" shows its state meanwhile.",
-                kind.label(),
-                status
-                    .worktree
-                    .as_deref()
-                    .map(|w| format!(" in work tree {w}"))
-                    .unwrap_or_default(),
-            ));
+    let status = await_answer(&request_file, ACCEPT_TIMEOUT, TAKEN_TIMEOUT, || {
+        read_status(dir, &task)
+    })
+    .map_err(|e| match e {
+        NoAnswer::NotTaken => {
+            "The oxi app did not take the task (delegation runs in the oxi desktop app)."
+                .to_string()
         }
-        std::thread::sleep(Duration::from_millis(100));
+        NoAnswer::Lost => format!(
+            "The oxi app took task {task} but has not started it. Check {STATUS} with task_id \
+             \"{task}\" before delegating it again."
+        ),
+    })?;
+    if status.state == TaskState::Rejected {
+        return Err(status
+            .error
+            .unwrap_or_else(|| "The task was not started.".into()));
     }
-    // Nobody took it: leave nothing behind that a later app would run unexpectedly.
-    let _ = std::fs::remove_file(&request_file);
-    Err("The oxi app did not take the task (delegation runs in the oxi desktop app).".into())
+    Ok(format!(
+        "Started task {task} on {}{}. Its report comes back to this chat as a message \
+         when it ends; {STATUS} with task_id \"{task}\" shows its state meanwhile.",
+        kind.label(),
+        status
+            .worktree
+            .as_deref()
+            .map(|w| format!(" in work tree {w}"))
+            .unwrap_or_default(),
+    ))
 }
 
 fn status(dir: &Path, args: &Value) -> Result<String, String> {
@@ -504,6 +547,34 @@ pub fn describe(status: &Status) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_taken_request_is_waited_for_instead_of_reported_as_not_taken() {
+        let dir = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-await", "d");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("1-req.json");
+
+        // Still waiting after the accept time: withdrawn, so no later app runs it.
+        crate::fsutil::write_atomic(&file, b"{}").unwrap();
+        let never = await_answer(&file, Duration::ZERO, TAKEN_TIMEOUT, || None::<()>);
+        assert_eq!(never, Err(NoAnswer::NotTaken));
+        assert!(!file.exists());
+
+        // Taken (renamed away) right at the accept deadline: the answer that follows a moment
+        // later still reaches the caller, so a retry cannot start the work twice.
+        let mut polls = 0;
+        let late = await_answer(&file, Duration::ZERO, TAKEN_TIMEOUT, || {
+            polls += 1;
+            (polls >= 3).then_some("started")
+        });
+        assert_eq!(late, Ok("started"));
+        assert_eq!(polls, 3);
+
+        // Taken but never answered: reported as such once the longer bound passes.
+        let lost = await_answer(&file, Duration::ZERO, Duration::ZERO, || None::<()>);
+        assert_eq!(lost, Err(NoAnswer::Lost));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_request_is_taken_by_the_app_and_its_status_read_back() {

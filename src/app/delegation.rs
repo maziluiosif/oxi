@@ -101,6 +101,17 @@ impl DelegatedTask {
             .as_ref()
             .is_some_and(|w| !self.status.state.ended() || (!w.released && w.cwd != w.root))
     }
+
+    /// Whether its row's Dismiss button does something: it ended, its report went out (or was
+    /// not needed), and nothing of it is still owned by a running step.
+    fn dismissable(&self) -> bool {
+        self.status.state.ended()
+            && self.delivered
+            && !self.worker_in_use()
+            && self.prep_rx.is_none()
+            && self.cleanup.is_none()
+            && !self.discard_pending
+    }
 }
 
 /// Wake the UI when a mailbox of this process has a request, so a task starts while the app is
