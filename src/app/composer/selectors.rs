@@ -499,14 +499,24 @@ impl OxiApp {
         }
         let config = settings.provider(kind);
         if config.is_acp() {
-            let options = if kind == settings.active_provider {
-                Some(std::sync::Arc::new(active_options.to_vec()))
+            // The chat's agent can differ from the server default. Only its own tab
+            // may reuse the options that supplied the composer label.
+            let other_options;
+            let options = if kind == self.conv.settings.active_provider {
+                active_options
             } else {
                 let session_key = self.acp_session_key(self.active_session_key());
-                config_options::before_launch(&session_key, &config.effective_acp_command())
+                // Remote options are registered under the local command for this provider.
+                let command = self.conv.settings.provider(kind).effective_acp_command();
+                other_options = config_options::options(&session_key, &command).or_else(|| {
+                    config_options::before_launch(&session_key, &config.effective_acp_command())
+                });
+                other_options
+                    .as_deref()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
             };
-            if let Some(options) = options
-                && let Some(model) = options.iter().find(|o| o.is_model())
+            if let Some(model) = options.iter().find(|o| o.is_model())
                 && let AcpConfigKind::Select { values, .. } = &model.kind
                 && !values.is_empty()
             {
@@ -1204,5 +1214,68 @@ fn short_level(label: &str) -> String {
         format!("{short} \u{26a1}")
     } else {
         short.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::remote::{RemoteSettingsCache, RemoteSettingsStatus};
+    use crate::settings::LlmProviderKind::{ClaudeCodeAcp, CodexAcp};
+
+    #[test]
+    fn picker_keeps_provider_models_separate_before_selection() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.conv.settings_page.open = false;
+        app.conv.no_workspace = false;
+        let key = app.active_session_key();
+        let mut server = app.conv.settings.clone();
+        server.active_provider = CodexAcp;
+        app.remote.settings.insert(
+            "devbox".into(),
+            RemoteSettingsCache {
+                status: RemoteSettingsStatus::Ready,
+                current: server.clone(),
+                original: server,
+                meta: Value::Null,
+                stale: false,
+                saving: false,
+                fetching: false,
+                cli_probes: Default::default(),
+                cli_probing: false,
+                cli_checked_at: None,
+                cli_unsupported: false,
+            },
+        );
+
+        for root in ["/project", "ssh://devbox/project"] {
+            app.active_workspace_mut().root_path = root.into();
+            app.session_mut_by_key(key).session_file = Some(format!("{root}/picker-test"));
+            let session = app.acp_session_key(key);
+            for (kind, model) in [(ClaudeCodeAcp, "sonnet"), (CodexAcp, "gpt-test")] {
+                let command = app.conv.settings.provider(kind).effective_acp_command();
+                config_options::show(
+                    &session,
+                    &command,
+                    config_options::parse(&json!([{
+                        "id": "model", "name": "Model", "type": "select", "currentValue": model,
+                        "options": [{"value": model, "name": model}]
+                    }])),
+                );
+            }
+            for active in [ClaudeCodeAcp, CodexAcp] {
+                app.conv.settings.active_provider = active;
+                let options = app.active_agent_options().unwrap();
+                let ids = |kind| {
+                    app.picker_models_for(kind, &options)
+                        .into_iter()
+                        .map(|m| m.0)
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(ids(CodexAcp), ["gpt-test"]);
+                assert_eq!(ids(ClaudeCodeAcp), ["sonnet"]);
+            }
+        }
     }
 }
