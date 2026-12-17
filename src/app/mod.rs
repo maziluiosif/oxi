@@ -64,6 +64,7 @@ mod state;
 mod status_bar;
 mod streaming;
 mod subagents;
+mod subscription_status;
 mod task_runner;
 mod terminal_panel;
 pub(crate) mod title_gen;

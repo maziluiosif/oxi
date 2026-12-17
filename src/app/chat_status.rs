@@ -56,13 +56,33 @@ fn context_card_open(ctx: &egui::Context) -> bool {
             .is_some_and(|s| s.open)
 }
 
+/// Close a hover-opened context card (leaving click-pinned cards intact).
+pub(super) fn close_hover_context_card(ctx: &egui::Context) {
+    let state_id = egui::Id::new(CONTEXT_CARD_ID).with("hover");
+    ctx.data_mut(|d| {
+        if let Some(st) = d.get_temp::<CardHover>(state_id)
+            && st.open
+        {
+            let mut next = st;
+            next.open = false;
+            next.hover_since = None;
+            next.left_at = None;
+            d.insert_temp(state_id, next);
+        }
+    });
+}
+
 impl OxiApp {
     pub(crate) fn render_chat_status(&mut self, ui: &mut egui::Ui) {
         let quota = self.subscription_status(ui.ctx());
         let card_open = context_card_open(ui.ctx());
         let (context_resp, figures) = self.render_context_trigger(ui, card_open);
+        if context_resp.hovered() {
+            super::subscription_status::close_hover_subscription_card(ui.ctx());
+        }
         let mut quota_resp = None;
-        if let Some(quota) = &quota {
+        let subs_shown = self.render_subscription_badges(ui);
+        if !subs_shown && let Some(quota) = &quota {
             status_sep(ui);
             let bg_slot = ui.painter().add(egui::Shape::Noop);
             let response = ui
@@ -125,7 +145,7 @@ impl OxiApp {
 
     /// Active provider config, resolving the Orchestrator pseudo-provider to its lead agent so
     /// context window, live ACP context/cost readings, and subscription quota follow the lead.
-    fn effective_active_config(&self) -> crate::settings::ProviderConfig {
+    pub(super) fn effective_active_config(&self) -> crate::settings::ProviderConfig {
         if self.conv.settings.active_provider == LlmProviderKind::Orchestrator {
             crate::orchestrator::lead_config(&self.conv.settings)
         } else {
@@ -547,7 +567,7 @@ impl OxiApp {
 
     /// Asks for fresh subscription usage every [`QUOTA_POLL_SECS`] while frames run;
     /// [`crate::router::quota::refresh`] throttles the probes itself.
-    fn maybe_refresh_quota_in_background(&self, ctx: &egui::Context) {
+    pub(super) fn maybe_refresh_quota_in_background(&self, ctx: &egui::Context) {
         use crate::router::quota;
         let id = egui::Id::new("status_bar_quota_refresh");
         let t = ctx.input(|i| i.time);
@@ -781,7 +801,7 @@ fn mini_bar(ui: &mut egui::Ui, frac: f32, color: Color32) {
     }
 }
 
-fn status_sep(ui: &mut egui::Ui) {
+pub(super) fn status_sep(ui: &mut egui::Ui) {
     ui.add_space(4.0);
     ui.label(RichText::new("·").size(FS_TINY).color(c_text_faint()));
     ui.add_space(4.0);
