@@ -155,12 +155,21 @@ const CONTINUE_WORDS: &[&str] = &[
     "hai",
 ];
 
+pub(super) fn estimate_input(input: &ClassifyInput<'_>) -> u64 {
+    let cpt = if input.chars_per_token.is_finite() {
+        input.chars_per_token.max(1.0)
+    } else {
+        1.0
+    };
+    let bytes = input.history_chars.saturating_add(input.text.len());
+    ((bytes as f64 / f64::from(cpt)).ceil() as u64).saturating_add(4_000)
+}
+
 pub fn classify(input: &ClassifyInput<'_>) -> TaskProfile {
     let text = input.text.trim();
     let lower = text.to_lowercase();
     let chars = text.chars().count();
-    let cpt = input.chars_per_token.max(1.0);
-    let est_input_tokens = ((input.history_chars + text.len()) as f32 / cpt) as u64 + 4_000;
+    let est_input_tokens = estimate_input(input);
 
     let mut signals: Vec<String> = Vec::new();
     let mut heavy = 0i32;
@@ -173,7 +182,13 @@ pub fn classify(input: &ClassifyInput<'_>) -> TaskProfile {
                 .strip_prefix(w.trim_end())
                 .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()))
         });
-    if is_continuation && let Some(prev) = input.previous_tier {
+    if is_continuation
+        && let Some(prev) = input.previous_tier
+        && !input.plan_mode
+        && !input.has_images
+        && !HEAVY_WORDS.iter().any(|w| lower.contains(w))
+        && est_input_tokens <= 80_000
+    {
         return TaskProfile {
             tier: prev,
             est_input_tokens,
@@ -199,6 +214,10 @@ pub fn classify(input: &ClassifyInput<'_>) -> TaskProfile {
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
+    }
+    if input.has_images {
+        heavy += 1;
+        signals.push("image attached".into());
     }
     if input.plan_mode {
         heavy += 2;
@@ -316,6 +335,26 @@ mod tests {
             run("hai sa implementam toate astea, refactorizeaza modulul de provideri").tier,
             Tier::Heavy
         );
+    }
+
+    #[test]
+    fn short_image_continuations_and_large_context_are_not_light() {
+        let mut input = ClassifyInput {
+            text: "yes",
+            has_images: true,
+            plan_mode: false,
+            history_chars: 0,
+            chars_per_token: 4.0,
+            prior_tool_calls: 0,
+            previous_tier: Some(Tier::Light),
+        };
+        assert!(classify(&input).tier >= Tier::Standard);
+        input.has_images = false;
+        input.text = "yes, implement the migration";
+        assert_eq!(classify(&input).tier, Tier::Heavy);
+        input.history_chars = usize::MAX;
+        input.chars_per_token = f32::INFINITY;
+        assert!(classify(&input).est_input_tokens > 80_000);
     }
 
     #[test]

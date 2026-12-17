@@ -78,10 +78,14 @@ pub fn estimate_cost(kind: LlmProviderKind, model: &str, usage: &TokenUsage) -> 
         .then(|| super::quota::openrouter_price(model))
         .flatten()
         .or_else(|| super::catalog::price(model))?;
+    Some(cost_at(price, usage))
+}
+
+fn cost_at(price: super::catalog::Price, usage: &TokenUsage) -> f64 {
     let input = usage.input_tokens as f64
         + usage.cache_read_input_tokens as f64 * 0.1
         + usage.cache_creation_input_tokens as f64 * 1.25;
-    Some((input * price.input + usage.output_tokens as f64 * price.output) / 1_000_000.0)
+    (input * price.input + usage.output_tokens as f64 * price.output) / 1_000_000.0
 }
 
 /// Append one round. Cheap enough for the UI thread (a single short line append).
@@ -90,7 +94,8 @@ pub fn record(kind: LlmProviderKind, model: &str, billing: Billing, usage: &Toke
         return;
     }
     let cost = match billing {
-        Billing::PayPerUse => estimate_cost(kind, model, usage).unwrap_or(0.0),
+        Billing::PayPerUse => estimate_cost(kind, model, usage)
+            .unwrap_or_else(|| cost_at(super::catalog::UNKNOWN_PRICE, usage)),
         Billing::Subscription | Billing::Local => 0.0,
     };
     record_cost(kind, model, usage, cost);
@@ -98,7 +103,7 @@ pub fn record(kind: LlmProviderKind, model: &str, billing: Billing, usage: &Toke
 
 /// Record an explicitly reported cost (e.g. an OpenRouter Decisions request).
 pub(super) fn record_cost(kind: LlmProviderKind, model: &str, usage: &TokenUsage, cost: f64) {
-    if kind.is_pseudo() {
+    if kind.is_pseudo() || !cost.is_finite() || cost < 0.0 {
         return;
     }
     let entry = LedgerEntry {
@@ -131,12 +136,17 @@ pub(super) fn record_cost(kind: LlmProviderKind, model: &str, usage: &TokenUsage
 
 /// Totals for one provider (or all when `None`) since `since` (unix seconds).
 pub fn totals(kind: Option<LlmProviderKind>, since: u64) -> Totals {
+    let now = now_secs();
     let l = ledger().lock().unwrap_or_else(|e| e.into_inner());
     l.entries
         .iter()
-        .filter(|e| e.ts >= since && kind.is_none_or(|k| e.provider == k))
+        .filter(|e| {
+            e.ts >= since && e.ts <= now && e.cost >= 0.0 && kind.is_none_or(|k| e.provider == k)
+        })
         .fold(Totals::default(), |mut t, e| {
-            t.tokens += e.input + e.output + e.cache_read + e.cache_write;
+            for n in [e.input, e.output, e.cache_read, e.cache_write] {
+                t.tokens = t.tokens.saturating_add(n);
+            }
             t.cost += e.cost;
             t.requests += 1;
             t
@@ -179,6 +189,23 @@ mod tests {
         )
         .unwrap();
         assert!((c - 0.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn unknown_paid_models_use_router_estimate_and_bad_costs_cannot_refund_spend() {
+        let k = LlmProviderKind::MetaMuse;
+        let usage = TokenUsage {
+            input_tokens: 1_000_000,
+            output_tokens: 500_000,
+            ..Default::default()
+        };
+        let before = totals(Some(k), 0);
+        record(k, "unlisted", Billing::PayPerUse, &usage);
+        record_cost(k, "unlisted", &usage, -1.0);
+        record_cost(k, "unlisted", &usage, f64::NAN);
+        let after = totals(Some(k), 0);
+        assert_eq!(after.cost - before.cost, 6.0);
+        assert_eq!(after.requests - before.requests, 1);
     }
 
     #[test]

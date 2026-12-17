@@ -525,9 +525,9 @@ pub(super) fn claude_assistant_error_text(code: &str) -> &'static str {
 
 pub(super) fn extract_result_error(msg: &Value) -> Option<String> {
     if let Some(arr) = msg["errors"].as_array() {
-        let joined: Vec<&str> = arr
+        let joined: Vec<String> = arr
             .iter()
-            .filter_map(Value::as_str)
+            .map(|err| crate::router::quota::provider_error(err, ""))
             .filter(|s| !s.trim().is_empty())
             .collect();
         if !joined.is_empty() {
@@ -539,4 +539,21 @@ pub(super) fn extract_result_error(msg: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use super::*;
+    #[test]
+    fn structured_error_wins_over_generic_result() {
+        let error = extract_result_error(
+            &json!({"errors":[{"type":"rate_limit_error","message":"denied"}],"result":"failed"}),
+        )
+        .unwrap();
+        assert!(crate::router::quota::is_quota_error(&error));
+        assert_eq!(
+            extract_result_error(&json!({"errors":["a","b"]})).unwrap(),
+            "a\nb"
+        );
+    }
 }

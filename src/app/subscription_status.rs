@@ -115,7 +115,8 @@ impl OxiApp {
             return Vec::new();
         }
         let configured = self.cached_configured_providers(ctx);
-        let active = self.effective_active_config().provider;
+        let active_config = self.effective_active_config();
+        let active = active_config.provider;
         let now = quota::now_secs();
         let mut entries = Vec::new();
 
@@ -143,19 +144,25 @@ impl OxiApp {
                 continue;
             }
 
-            let cooldown_left = quota::cooldown_left(kind);
+            let model = if is_active {
+                &active_config.model_id
+            } else {
+                &self.conv.settings.provider(kind).model_id
+            };
+            let cooldown_left = quota::cooldown_for(kind, model);
             let rings = if usage_enabled {
                 snapshot
                     .as_ref()
-                    .map(|s| extract_rings(s, now, cooldown_left.is_some()))
+                    .map(|s| extract_rings(s, model, now, cooldown_left.is_some()))
                     .unwrap_or_default()
             } else {
                 RingPair::default()
             };
-            let alert_dot = usage_enabled
-                && (cooldown_left.is_some()
-                    || snapshot.as_ref().is_some_and(|s| {
-                        s.limit_reached || snapshot_worst_used_pct(s, now) >= 95.0
+            let alert_dot = cooldown_left.is_some()
+                || (usage_enabled
+                    && snapshot.as_ref().is_some_and(|s| {
+                        s.is_exhausted_for(model, now)
+                            || s.used_pct_for(model).is_some_and(|u| u >= 95.0)
                     }));
             entries.push(SubBadgeEntry {
                 kind,
@@ -622,6 +629,25 @@ fn render_subscription_card(
 
         ui.add_space(2.0);
 
+        if let Some(left_secs) = entry.cooldown_left {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Cooling down · {}",
+                        crate::router::decide::short_duration(left_secs)
+                    ))
+                    .size(FS_TINY)
+                    .color(c_warning_fg()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if crate::ui::chrome::mini_button(ui, "Clear").clicked() {
+                        *clear_cooldown = Some(entry.kind);
+                    }
+                });
+            });
+        }
+
         if !entry.usage_enabled {
             ui.add(
                 egui::Label::new(
@@ -651,6 +677,13 @@ fn render_subscription_card(
             return;
         };
 
+        if snap.unexplained_limit() {
+            ui.label(
+                RichText::new("Usage limit reached")
+                    .size(FS_TINY)
+                    .color(c_error_fg()),
+            );
+        }
         if snap.windows.is_empty() && snap.credits_left.is_none() {
             if let Some(err) = &snap.error {
                 ui.add(
@@ -667,7 +700,7 @@ fn render_subscription_card(
             for (idx, window) in snap.windows.iter().enumerate() {
                 let used = window_used_pct(window, now);
                 let left = (100.0 - used).clamp(0.0, 100.0);
-                let is_limit = snap.limit_reached && window.model_scope.is_none();
+                let is_limit = used >= 100.0;
                 let bar_color = bar_fill_color(left, is_limit, window, idx);
                 let pct_color = if is_limit || left <= 10.0 {
                     c_error_fg()
@@ -700,25 +733,6 @@ fn render_subscription_card(
                     ui.add_space(4.0);
                 }
             }
-        }
-
-        if let Some(left_secs) = entry.cooldown_left {
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "Cooling down · {}",
-                        crate::router::decide::short_duration(left_secs)
-                    ))
-                    .size(FS_TINY)
-                    .color(c_warning_fg()),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if crate::ui::chrome::mini_button(ui, "Clear").clicked() {
-                        *clear_cooldown = Some(entry.kind);
-                    }
-                });
-            });
         }
 
         if let Some(credits) = snap.credits_left {
@@ -809,15 +823,6 @@ fn window_used_pct(window: &UsageWindow, now: u64) -> f64 {
     }
 }
 
-fn snapshot_worst_used_pct(snap: &QuotaSnapshot, now: u64) -> f64 {
-    let has_unscoped = snap.windows.iter().any(|w| w.model_scope.is_none());
-    snap.windows
-        .iter()
-        .filter(|w| !has_unscoped || w.model_scope.is_none())
-        .map(|w| window_used_pct(w, now))
-        .fold(0.0, f64::max)
-}
-
 fn is_not_signed_in_snapshot(snap: &QuotaSnapshot) -> bool {
     if !snap.windows.is_empty() || snap.credits_left.is_some() {
         return false;
@@ -851,27 +856,20 @@ fn is_long_window(label: &str) -> bool {
 /// Map a snapshot's windows onto `(outer, inner)` rings:
 /// - `outer` = weekly / longer window (or the tightest window when single-tier)
 /// - `inner` = session / shorter window (when a distinct shorter window exists, or second pool)
-fn extract_rings(snap: &QuotaSnapshot, now: u64, cooling_down: bool) -> RingPair {
+fn extract_rings(snap: &QuotaSnapshot, model: &str, now: u64, cooling_down: bool) -> RingPair {
     if snap.windows.is_empty() {
         return RingPair::default();
     }
-    let has_unscoped = snap.windows.iter().any(|w| w.model_scope.is_none());
-    let primary_pool: Vec<&UsageWindow> = snap
+    let pool: Vec<_> = snap
         .windows
         .iter()
-        .filter(|w| !has_unscoped || w.model_scope.is_none())
+        .filter(|w| w.applies_to(model))
         .collect();
-    let pool = if primary_pool.is_empty() {
-        snap.windows.iter().collect()
-    } else {
-        primary_pool
-    };
 
     let make_ring = |w: &UsageWindow| -> RingData {
         let used = window_used_pct(w, now);
         let remaining = ((100.0 - used) / 100.0).clamp(0.0, 1.0) as f32;
-        let exhausted =
-            cooling_down || (snap.limit_reached && w.model_scope.is_none()) || used >= 90.0;
+        let exhausted = cooling_down || snap.unexplained_limit() || used >= 90.0;
         RingData {
             remaining_frac: remaining,
             used_pct: used,
@@ -1069,7 +1067,7 @@ mod tests {
             updated_at: now,
             ..Default::default()
         };
-        let rings = extract_rings(&snap, now, false);
+        let rings = extract_rings(&snap, "sonnet", now, false);
         let outer = rings.outer.expect("outer ring");
         let inner = rings.inner.expect("inner ring");
         // Unscoped 7d (11% used -> 89% left) wins over scoped 7d Opus for the outer ring.
@@ -1083,13 +1081,15 @@ mod tests {
         let now = 5_000;
         let snap = QuotaSnapshot {
             windows: vec![
-                window("5h", 95.0, Some(now - 10), None),
+                window("5h", 100.0, Some(now - 10), None),
                 window("7d", 40.0, Some(now + 3_600), None),
             ],
+            limit_reached: true,
             updated_at: now - 100,
             ..Default::default()
         };
-        let rings = extract_rings(&snap, now, false);
+        let rings = extract_rings(&snap, "sonnet", now, false);
+        assert!(!rings.outer.unwrap().exhausted && !rings.inner.unwrap().exhausted);
         assert!((rings.inner.unwrap().remaining_frac - 1.0).abs() < 0.001);
         assert!((rings.outer.unwrap().remaining_frac - 0.60).abs() < 0.001);
     }
@@ -1106,9 +1106,12 @@ mod tests {
             updated_at: now,
             ..Default::default()
         };
-        let rings = extract_rings(&snap, now, false);
-        // Tightest short window is Claude/GPT 5h (60% used -> 40% left); long is Gemini 7d (90% left).
-        assert!((rings.inner.unwrap().remaining_frac - 0.40).abs() < 0.001);
+        let rings = extract_rings(&snap, "default", now, false);
+        // Default uses Gemini only. A GPT model uses the shared Claude/GPT pool.
+        let gpt = extract_rings(&snap, "gpt-5", now, false);
+        assert!((gpt.outer.unwrap().remaining_frac - 0.40).abs() < 0.001);
+        assert!(gpt.inner.is_none());
+        assert!((rings.inner.unwrap().remaining_frac - 0.70).abs() < 0.001);
         assert!((rings.outer.unwrap().remaining_frac - 0.90).abs() < 0.001);
     }
 

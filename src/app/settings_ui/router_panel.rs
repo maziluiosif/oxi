@@ -93,17 +93,17 @@ impl OxiApp {
                     &mut router.failover,
                     "Continue with another provider when quota is reached",
                     Some(
-                        "Keeps progress and approval rules. An agent picked in the composer only moves to other ACP agents set up here.",
+                        "Router can switch to enabled local or paid models within your budget. A manually selected ACP agent switches only to another enabled ACP agent without an API key. Pending approvals or running tools stop the switch.",
                     ),
                 );
-                setting_switch(
-                    ui,
-                    &mut router.wait_for_quota,
-                    "Wait for quota to reset when every provider is out",
-                    Some(
-                        "The turn pauses until the first provider resets (up to 24 hours), then continues.",
-                    ),
-                );
+                ui.add_enabled_ui(router.failover, |ui| {
+                    setting_switch(
+                        ui,
+                        &mut router.wait_for_quota,
+                        "Wait for quota to reset when every provider is out",
+                        Some("Wait for the earliest known reset, up to 24 hours in total. Stop cancels the wait."),
+                    );
+                });
                 settings_disclosure(
                     ui,
                     "Task classification",
@@ -179,7 +179,9 @@ impl OxiApp {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let (badge_rect, _) =
                         ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
-                    let dot = if quota::cooldown_left(kind).is_some() {
+                    let model = &self.conv.settings.provider(kind).model_id;
+                    let cooldown = quota::cooldown_for(kind, model);
+                    let dot = if quota::is_exhausted(kind, model) {
                         ProviderDot::Warning
                     } else {
                         ProviderDot::Ready
@@ -199,7 +201,7 @@ impl OxiApp {
                                     .size(FS_TINY)
                                     .color(c_text_faint()),
                             );
-                            if let Some(left) = quota::cooldown_left(kind) {
+                            if let Some(left) = cooldown {
                                 ui.label(
                                     RichText::new(format!(
                                         "cooling down {}",
@@ -217,6 +219,9 @@ impl OxiApp {
                         if let Some(snap) = quota::snapshot(kind) {
                             let mut parts: Vec<String> =
                                 snap.windows.iter().map(|w| w.summary(now)).collect();
+                            if snap.unexplained_limit() {
+                                parts.push("Usage limit reached".into());
+                            }
                             if let Some(c) = snap.credits_left {
                                 parts.push(format!("${c:.2} credit left"));
                             }

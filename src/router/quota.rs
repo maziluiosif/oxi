@@ -46,14 +46,45 @@ impl UsageWindow {
         let Some(scope) = self.model_scope.as_deref() else {
             return true;
         };
-        let m = model.trim().to_ascii_lowercase();
-        let is_default = m.is_empty() || m == "default";
-        scope.split('|').any(|token| {
-            let t = token.trim();
-            !t.is_empty() && (m.contains(t) || (is_default && t == "gemini"))
-        })
+        scope_matches(scope, model)
     }
 
+    fn exhausted(&self, now: u64) -> bool {
+        self.resets_at.is_none_or(|t| t > now) && self.used_pct >= 100.0
+    }
+
+    fn merge_reading(&mut self, used: f64, reset: Option<u64>, now: u64) {
+        // Keep the reset paired with the tightest active reading.
+        let current = if self.resets_at.is_some_and(|t| t <= now) {
+            0.0
+        } else {
+            self.used_pct
+        };
+        let incoming = if reset.is_some_and(|t| t <= now) {
+            0.0
+        } else {
+            used
+        };
+        if incoming > current || (incoming == current && reset > self.resets_at) {
+            self.used_pct = used;
+            self.resets_at = reset;
+        }
+    }
+}
+
+fn scope_matches(scope: &str, model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    let is_default = m.is_empty() || m == "default";
+    scope.split('|').any(|token| {
+        let t = token.trim();
+        if t == "gemini" {
+            return is_default || (m.contains(t) && !m.contains("argon"));
+        }
+        !t.is_empty() && m.contains(t)
+    })
+}
+
+impl UsageWindow {
     /// `5h 34% used (resets in 2h 10m)`; a window whose reset already passed reads as empty.
     pub fn summary(&self, now: u64) -> String {
         match self.resets_at {
@@ -106,25 +137,30 @@ impl QuotaSnapshot {
         if self.credits_left.is_some_and(|c| c <= 0.0) {
             return true;
         }
-        let applicable_exhausted = self.windows.iter().any(|w| {
-            w.applies_to(model) && w.resets_at.is_none_or(|t| t > now) && w.used_pct >= 99.0
-        });
-        if applicable_exhausted {
-            return true;
+        self.windows
+            .iter()
+            .any(|w| w.applies_to(model) && w.exhausted(now))
+            || self.unexplained_limit()
+    }
+
+    // Window-derived flags can outlive a reset or belong to a different pool.
+    pub(crate) fn unexplained_limit(&self) -> bool {
+        self.limit_reached && !self.windows.iter().any(|w| w.used_pct >= 100.0)
+    }
+
+    pub(crate) fn reset_in(&self, model: &str, now: u64) -> Option<u64> {
+        if self.credits_left.is_some_and(|c| c <= 0.0) || self.unexplained_limit() {
+            return None;
         }
-        if !self.limit_reached {
-            return false;
-        }
-        // If `limit_reached` came from an exhausted window whose reset already passed,
-        // treat the window as reset while waiting for the next probe.
-        let had_applicable_exhausted = self
+        let mut latest = None;
+        for w in self
             .windows
             .iter()
-            .any(|w| w.applies_to(model) && w.used_pct >= 99.0);
-        if had_applicable_exhausted {
-            return false;
+            .filter(|w| w.applies_to(model) && w.exhausted(now))
+        {
+            latest = latest.max(Some(w.resets_at? - now));
         }
-        !self.windows.iter().any(|w| w.used_pct >= 99.0)
+        latest
     }
 }
 
@@ -132,7 +168,7 @@ impl QuotaSnapshot {
 struct Board {
     snapshots: HashMap<LlmProviderKind, QuotaSnapshot>,
     /// Provider → unix seconds until which the router should avoid it.
-    cooldowns: HashMap<LlmProviderKind, u64>,
+    cooldowns: HashMap<(LlmProviderKind, Option<String>), u64>,
     /// OpenRouter live prices by model id.
     openrouter_prices: HashMap<String, Price>,
     /// Unix seconds of the last [`refresh`] start, to rate-limit probing.
@@ -177,13 +213,38 @@ pub fn clear_snapshot_for_tests(kind: LlmProviderKind) {
 }
 
 pub fn snapshot(kind: LlmProviderKind) -> Option<QuotaSnapshot> {
-    with_board(|b| b.snapshots.get(&kind).cloned())
+    with_board(|b| b.snapshots.get(&kind).cloned()).map(|mut snap| {
+        // A failed probe must not permanently pin an undated limit. Preserve known resets.
+        let now = now_secs();
+        if snap.updated_at > now.saturating_add(AUTO_REFRESH_SECS)
+            || (snap.updated_at != 0 && now.saturating_sub(snap.updated_at) > 3 * AUTO_REFRESH_SECS)
+        {
+            snap.windows
+                .retain(|w| w.resets_at.is_some_and(|t| t > now));
+            snap.limit_reached = false;
+            snap.credits_left = None;
+            snap.error
+                .get_or_insert_with(|| "Usage data is stale. Refresh to check again.".into());
+        }
+        // Keep the summary flag used by headless and compact status views in sync
+        // with live windows, even between probes. A standalone denial is independent.
+        if !snap.unexplained_limit() {
+            snap.limit_reached = snap.credits_left.is_some_and(|c| c <= 0.0)
+                || snap
+                    .windows
+                    .iter()
+                    .any(|w| w.model_scope.is_none() && w.exhausted(now))
+                || (kind == LlmProviderKind::AntigravityAcp
+                    && antigravity_limit_reached(&snap.windows, now));
+        }
+        snap
+    })
 }
 
 /// Is `kind` (with `model`) known to be out of quota/credit right now (cooling down after a
-/// quota error, flagged `limit_reached`, or at >= 99% of an active usage window)?
+/// quota error, flagged `limit_reached`, or at 100% of an active usage window)?
 pub fn is_exhausted(kind: LlmProviderKind, model: &str) -> bool {
-    cooldown_left(kind).is_some()
+    cooldown_for(kind, model).is_some()
         || snapshot(kind).is_some_and(|s| s.is_exhausted_for(model, now_secs()))
 }
 
@@ -193,42 +254,84 @@ pub fn openrouter_price(model: &str) -> Option<Price> {
 
 /// Seconds left on a provider's cooldown, if it is cooling down.
 pub fn cooldown_left(kind: LlmProviderKind) -> Option<u64> {
-    let now = now_secs();
-    with_board(|b| b.cooldowns.get(&kind).copied())
-        .filter(|until| *until > now)
-        .map(|until| until - now)
+    remaining_cooldown(kind, None)
 }
 
-/// Keep the router away from `kind` for a while after a rate-limit / quota failure. Uses the
-/// reported reset time when the snapshot has one for an exhausted window.
-pub fn start_cooldown(kind: LlmProviderKind, default: Duration) {
+pub fn cooldown_for(kind: LlmProviderKind, model: &str) -> Option<u64> {
+    remaining_cooldown(kind, Some(model))
+}
+
+fn remaining_cooldown(kind: LlmProviderKind, model: Option<&str>) -> Option<u64> {
     let now = now_secs();
     with_board(|b| {
-        let reset = b.snapshots.get(&kind).and_then(|s| {
-            s.windows
-                .iter()
-                .filter(|w| w.used_pct >= 99.0)
-                .filter_map(|w| w.resets_at)
-                .filter(|t| *t > now)
-                .min()
-        });
-        let until = reset.unwrap_or(now + default.as_secs());
-        b.cooldowns.insert(kind, until);
+        b.cooldowns
+            .iter()
+            .filter(|((k, scope), until)| {
+                *k == kind
+                    && **until > now
+                    && scope
+                        .as_deref()
+                        .is_none_or(|s| model.is_some_and(|m| scope_matches(s, m)))
+            })
+            .map(|(_, until)| until - now)
+            .max()
+    })
+}
+
+/// A live rejection is stronger evidence than a lagging successful usage probe.
+pub(crate) fn start_cooldown(kind: LlmProviderKind, model: &str, error: &str, default: Duration) {
+    let now = now_secs();
+    let snap = snapshot(kind).unwrap_or_default();
+    let scope = if snap
+        .windows
+        .iter()
+        .any(|w| w.model_scope.is_none() && w.exhausted(now))
+    {
+        None
+    } else {
+        snap.windows
+            .iter()
+            .find(|w| {
+                w.applies_to(model)
+                    && w.model_scope.is_some()
+                    && (w.exhausted(now) || kind == LlmProviderKind::AntigravityAcp)
+            })
+            .and_then(|w| w.model_scope.clone())
+            .or_else(|| {
+                (kind == LlmProviderKind::AntigravityAcp)
+                    .then(|| {
+                        if model.trim().is_empty() || model.eq_ignore_ascii_case("default") {
+                            Some("gemini".into())
+                        } else {
+                            antigravity_family_scope(model, true).1
+                        }
+                    })
+                    .flatten()
+            })
+    };
+    let reset = snap
+        .windows
+        .iter()
+        .filter(|w| w.model_scope == scope && w.exhausted(now))
+        .filter_map(|w| w.resets_at)
+        .max();
+    let until = reset
+        .max(retry_at(error, now))
+        .unwrap_or_else(|| now.saturating_add(default.as_secs()));
+    with_board(|b| {
+        b.cooldowns.retain(|_, t| *t > now);
+        let t = b.cooldowns.entry((kind, scope)).or_default();
+        *t = (*t).max(until);
     });
 }
 
 pub fn clear_cooldown(kind: LlmProviderKind) {
-    with_board(|b| {
-        b.cooldowns.remove(&kind);
-    });
+    with_board(|b| b.cooldowns.retain(|(k, _), _| *k != kind));
 }
 
 fn store(kind: LlmProviderKind, result: Result<QuotaSnapshot, String>) {
     with_board(|b| match result {
         Ok(snap) => {
-            if !snap.limit_reached {
-                b.cooldowns.remove(&kind);
-            }
             b.snapshots.insert(kind, snap);
         }
         Err(e) => {
@@ -239,29 +342,152 @@ fn store(kind: LlmProviderKind, result: Result<QuotaSnapshot, String>) {
 
 /// Does `error` (an agent run failure) mean the provider is out of quota or rate limited?
 pub fn is_quota_error(error: &str) -> bool {
-    let e = error.to_ascii_lowercase();
+    let e = error.to_ascii_lowercase().replace(['_', '-'], " ");
+    if matches!(e.trim(), "429" | "402") || e.starts_with("429:") || e.starts_with("402:") {
+        return true;
+    }
     [
         "http 429",
+        "status 429",
+        "status code 429",
+        "payment required",
         "http 402",
         "rate limit",
-        "rate_limit",
+        "ratelimitexceeded",
+        "ratelimiterror",
+        "quotaexceeded",
+        "quota has exceeded",
+        "exhausted your quota",
+        "exhausted your usage",
+        "exceeded the quota",
+        "exceeded the usage limit",
+        "no credits remaining",
+        "not enough credits",
+        "credit balance too low",
+        "too many requests",
+        "resource exhausted",
+        "resourceexhausted",
+        "usagelimitexceeded",
+        "credit balance is too low",
+        "credit limit",
+        "credits exhausted",
+        "insufficient quota",
+        "quota has been exceeded",
+        "exceeded your quota",
+        "hit your usage",
+        "hit your weekly limit",
+        "hit your session limit",
+        "hit your 5 hour limit",
+        "hit your 5h limit",
+        "hit your claude limit",
+        "hit your codex limit",
+        "quota has been exhausted",
         "quota exceeded",
         "quota exhausted",
         "quota reached",
         "out of quota",
-        "quota_exceeded",
         "exceeded your current quota",
         "quota limit",
         "out of credits",
         "usage limit",
-        "usage_limit",
-        "limit reached",
         "hit your limit",
-        "insufficient_quota",
         "insufficient credits",
     ]
     .iter()
     .any(|needle| e.contains(needle))
+}
+
+/// Preserve machine-readable quota signals even when the message only says "request failed".
+/// Do not forward arbitrary error metadata to chat.
+pub(crate) fn provider_error(err: &Value, fallback: &str) -> String {
+    let message = err["message"]
+        .as_str()
+        .or_else(|| err.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(fallback);
+    let mut result = message.to_owned();
+    let mut reset = None;
+    let now = now_secs();
+    for node in [err, &err["error"], &err["data"], &err["data"]["error"]] {
+        let quota = ["code", "type", "status", "message", "codexErrorInfo"]
+            .iter()
+            .any(|key| {
+                let v = &node[*key];
+                matches!(v.as_u64(), Some(429 | 402)) || v.as_str().is_some_and(is_quota_error)
+            })
+            || node.as_str().is_some_and(is_quota_error);
+        if (quota || is_quota_error(fallback)) && !is_quota_error(&result) {
+            result = format!("Usage limit reached. {result}");
+        }
+        reset = reset.max(parse_reset_timestamp(node, now));
+    }
+    if is_quota_error(&result)
+        && let Some(ts) = reset.filter(|t| *t > now)
+        && let Some(date) = chrono::DateTime::from_timestamp(ts as i64, 0)
+    {
+        result.push_str(&format!(" (reset at {})", date.to_rfc3339()));
+    }
+    result
+}
+
+/// A generic final failure must not mask a preceding fatal quota notification.
+pub(crate) fn turn_error(last: Option<String>, final_error: Option<String>) -> Option<String> {
+    if last.as_deref().is_some_and(is_quota_error)
+        && !final_error
+            .as_deref()
+            .is_some_and(|e| is_quota_error(e) && retry_at(e, now_secs()).is_some())
+    {
+        last
+    } else {
+        final_error.or(last)
+    }
+}
+
+fn retry_at(error: &str, now: u64) -> Option<u64> {
+    let lower = error.to_ascii_lowercase();
+    let valid = |ts: &u64| *ts > now && *ts <= now.saturating_add(366 * 86400);
+    for marker in [
+        "retry-after:",
+        "reset at ",
+        "limit reached|",
+        "\"resets_at\":",
+        "\"reset_at\":",
+        "\"retry_after\":",
+    ] {
+        if let Some((_, rest)) = lower.rsplit_once(marker) {
+            if marker == "reset at "
+                && let Some(token) = rest.split([')', ' ', '\n']).next()
+                && let Ok(date) = chrono::DateTime::parse_from_rfc3339(token)
+                && let Ok(ts) = u64::try_from(date.timestamp())
+                && valid(&ts)
+            {
+                return Some(ts);
+            }
+            let digits = rest
+                .trim_start_matches([' ', '"'])
+                .split(|c: char| !c.is_ascii_digit())
+                .next()?;
+            if let Ok(n) = digits.parse::<u64>() {
+                let ts = if marker.contains("retry") {
+                    now.saturating_add(n)
+                } else {
+                    n
+                };
+                if valid(&ts) {
+                    return Some(ts);
+                }
+            }
+        }
+    }
+    ["retry in ", "try again in ", "resets in ", "reset in "]
+        .iter()
+        .find_map(|m| {
+            lower
+                .split_once(m)
+                .and_then(|(_, rest)| parse_duration_secs(rest.split(['\n', ')', '.']).next()?))
+        })
+        .and_then(|secs| now.checked_add(secs))
+        .filter(valid)
 }
 
 // ── Response headers ─────────────────────────────────────────────────────────
@@ -273,8 +499,21 @@ pub fn observe_headers(headers: &reqwest::header::HeaderMap) {
         with_board(|b| {
             let entry = b.snapshots.entry(LlmProviderKind::GptCodex).or_default();
             // Headers carry the windows only; keep plan / credits from the last full probe.
-            entry.windows = snap.windows;
-            if snap.credits_left.is_some() {
+            let mut windows = snap.windows;
+            // A partial response must not erase the other exhausted meter.
+            for old in &entry.windows {
+                if old.exhausted(now_secs())
+                    && !windows.iter().any(|w| w.label == old.label)
+                    && windows.len() < 2
+                {
+                    windows.push(old.clone());
+                }
+            }
+            entry.windows = windows;
+            if snap.credits_left.is_some()
+                || headers.contains_key("x-codex-credits-balance")
+                || headers.contains_key("x-codex-credits-unlimited")
+            {
                 entry.credits_left = snap.credits_left;
             }
             entry.limit_reached = false;
@@ -293,7 +532,11 @@ fn parse_codex_headers(headers: &reqwest::header::HeaderMap) -> Option<QuotaSnap
             .map(str::trim)
             .filter(|s| !s.is_empty())
     };
-    let num = |name: &str| get(name).and_then(|s| s.parse::<f64>().ok());
+    let num = |name: &str| {
+        get(name)
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|n| n.is_finite() && *n >= 0.0)
+    };
     let mut windows = Vec::new();
     for which in ["primary", "secondary"] {
         let Some(used) = num(&format!("x-codex-{which}-used-percent")) else {
@@ -301,9 +544,10 @@ fn parse_codex_headers(headers: &reqwest::header::HeaderMap) -> Option<QuotaSnap
         };
         let minutes = num(&format!("x-codex-{which}-window-minutes"));
         let resets_at = num(&format!("x-codex-{which}-reset-at"))
-            .map(|t| t as u64)
+            .and_then(epoch_seconds)
             .or_else(|| {
-                num(&format!("x-codex-{which}-reset-after-seconds")).map(|s| now_secs() + s as u64)
+                num(&format!("x-codex-{which}-reset-after-seconds"))
+                    .and_then(|s| reset_after(now_secs(), s))
             });
         windows.push(UsageWindow {
             label: minutes
@@ -318,10 +562,10 @@ fn parse_codex_headers(headers: &reqwest::header::HeaderMap) -> Option<QuotaSnap
         return None;
     }
     let unlimited = get("x-codex-credits-unlimited") == Some("true");
-    let credits_left = if unlimited {
+    let credits_left = if unlimited || get("x-codex-credits-has-credits") == Some("false") {
         None
     } else {
-        num("x-codex-credits-balance")
+        num("x-codex-credits-balance").filter(|c| *c > 0.0)
     };
     Some(QuotaSnapshot {
         windows,
@@ -366,7 +610,8 @@ impl Drop for RefreshGuard {
 pub async fn refresh(settings: &AppSettings, force: bool) {
     let now = now_secs();
     let due = with_board(|b| {
-        if force || now.saturating_sub(b.last_refresh) >= AUTO_REFRESH_SECS {
+        if force || now < b.last_refresh || now.saturating_sub(b.last_refresh) >= AUTO_REFRESH_SECS
+        {
             b.last_refresh = now;
             true
         } else {
@@ -480,6 +725,9 @@ async fn probe_codex(
     }
     let v = get_json(req).await?;
     let mut snap = parse_codex_usage(&v);
+    if snap.windows.is_empty() && !snap.limit_reached && snap.credits_left.is_none() {
+        return Err("Codex returned no usage data".into());
+    }
     snap.source = format!("ChatGPT usage ({via})");
     Ok(snap)
 }
@@ -493,12 +741,10 @@ pub(crate) fn parse_codex_usage(v: &Value) -> QuotaSnapshot {
     let rl = &v["rate_limit"];
     for key in ["primary_window", "secondary_window"] {
         let w = &rl[key];
-        let Some(used) = as_f64(&w["used_percent"]) else {
+        let Some(used) = as_f64(&w["used_percent"]).filter(|n| *n >= 0.0) else {
             continue;
         };
-        let resets_at = as_f64(&w["reset_at"])
-            .map(|t| t as u64)
-            .or_else(|| as_f64(&w["reset_after_seconds"]).map(|s| now + s as u64));
+        let resets_at = parse_reset_timestamp(w, now);
         let label = as_f64(&w["limit_window_seconds"])
             .map(|s| window_label(s as u64))
             .unwrap_or_else(|| key.trim_end_matches("_window").to_string());
@@ -516,6 +762,7 @@ pub(crate) fn parse_codex_usage(v: &Value) -> QuotaSnapshot {
         credits_left: (!unlimited)
             .then(|| as_f64(&credits["balance"]))
             .flatten()
+            .filter(|c| *c > 0.0)
             .filter(|_| credits["has_credits"].as_bool().unwrap_or(true)),
         plan: v["plan_type"].as_str().map(str::to_string),
         limit_reached: rl["limit_reached"].as_bool().unwrap_or(false),
@@ -533,6 +780,9 @@ async fn probe_claude(client: &reqwest::Client, token: &str) -> Result<QuotaSnap
         .header("content-type", "application/json");
     let v = get_json(req).await?;
     let mut snap = parse_claude_usage(&v);
+    if snap.windows.is_empty() {
+        return Err("Claude returned no usage windows".into());
+    }
     snap.source = "Claude usage (Claude Code login)".into();
     Ok(snap)
 }
@@ -603,7 +853,11 @@ async fn probe_claude_cli() -> Result<QuotaSnapshot, String> {
             if usage["rate_limits_available"] != true || usage["rate_limits"].is_null() {
                 return Err("Claude Code is not signed in with a Claude subscription".into());
             }
-            return Ok(parse_claude_usage(&usage["rate_limits"]));
+            let snap = parse_claude_usage(&usage["rate_limits"]);
+            if snap.windows.is_empty() {
+                return Err("Claude returned no usage windows".into());
+            }
+            return Ok(snap);
         }
         Err("claude CLI exited without usage data".to_string())
     };
@@ -629,14 +883,10 @@ pub(crate) fn parse_claude_usage(v: &Value) -> QuotaSnapshot {
         ("seven_day_sonnet", "7d Sonnet", Some("sonnet")),
     ] {
         let w = &v[key];
-        let Some(used) = as_f64(&w["utilization"]) else {
+        let Some(used) = as_f64(&w["utilization"]).filter(|n| *n >= 0.0) else {
             continue;
         };
-        let resets_at = w["resets_at"]
-            .as_str()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map(|t| t.timestamp().max(0) as u64)
-            .or_else(|| as_f64(&w["resets_at"]).map(|t| t as u64));
+        let resets_at = parse_reset_timestamp(w, now_secs());
         windows.push(UsageWindow {
             label: label.into(),
             used_pct: used,
@@ -829,16 +1079,12 @@ pub(crate) fn parse_antigravity_usage(v: &Value) -> Result<QuotaSnapshot, String
             };
             let resets_at = parse_reset_timestamp(model, now);
             // Models in the same billing pool share one meter; merge identical labels keeping
-            // the fullest reading and earliest reset.
+            // the fullest active reading with its own reset.
             if let Some(existing) = windows
                 .iter_mut()
                 .find(|w| w.label == label && w.model_scope == scope)
             {
-                existing.used_pct = existing.used_pct.max(used_pct);
-                existing.resets_at = match (existing.resets_at, resets_at) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                };
+                existing.merge_reading(used_pct, resets_at, now);
             } else {
                 windows.push(UsageWindow {
                     label,
@@ -866,7 +1112,7 @@ pub(crate) fn parse_antigravity_usage(v: &Value) -> Result<QuotaSnapshot, String
     if windows.is_empty() {
         return Err("Antigravity CLI returned no quota windows".into());
     }
-    let limit_reached = antigravity_limit_reached(&windows);
+    let limit_reached = antigravity_limit_reached(&windows, now);
     Ok(QuotaSnapshot {
         windows,
         plan,
@@ -888,12 +1134,14 @@ fn parse_antigravity_usage_text(text: &str) -> Result<QuotaSnapshot, String> {
         };
         let before = line[..pct_idx].trim_end();
         let num_start = before
-            .rfind(|c: char| !(c.is_ascii_digit() || c == '.'))
-            .map(|i| i + 1)
-            .unwrap_or(0);
+            .trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')
+            .len();
         let Ok(pct) = before[num_start..].parse::<f64>() else {
             continue;
         };
+        if !pct.is_finite() || before[..num_start].ends_with('-') {
+            continue;
+        }
         let lower = line.to_ascii_lowercase();
         let used_pct = if lower.contains("remain") || lower.contains("left") {
             (100.0 - pct).clamp(0.0, 100.0)
@@ -923,8 +1171,7 @@ fn parse_antigravity_usage_text(text: &str) -> Result<QuotaSnapshot, String> {
             .iter_mut()
             .find(|w: &&mut UsageWindow| w.label == label && w.model_scope == scope)
         {
-            existing.used_pct = existing.used_pct.max(used_pct);
-            existing.resets_at = existing.resets_at.or(resets_at);
+            existing.merge_reading(used_pct, resets_at, now);
         } else {
             windows.push(UsageWindow {
                 label,
@@ -937,7 +1184,7 @@ fn parse_antigravity_usage_text(text: &str) -> Result<QuotaSnapshot, String> {
     if windows.is_empty() {
         return Err("could not parse Antigravity /usage output".into());
     }
-    let limit_reached = antigravity_limit_reached(&windows);
+    let limit_reached = antigravity_limit_reached(&windows, now);
     Ok(QuotaSnapshot {
         windows,
         limit_reached,
@@ -948,13 +1195,13 @@ fn parse_antigravity_usage_text(text: &str) -> Result<QuotaSnapshot, String> {
 
 /// For multi-pool Antigravity snapshots, the provider as a whole is only at its limit when
 /// an unscoped window hits 100%, or when every scoped pool has an exhausted window.
-fn antigravity_limit_reached(windows: &[UsageWindow]) -> bool {
+fn antigravity_limit_reached(windows: &[UsageWindow], now: u64) -> bool {
     if windows.is_empty() {
         return false;
     }
     if windows
         .iter()
-        .any(|w| w.model_scope.is_none() && w.used_pct >= 100.0)
+        .any(|w| w.model_scope.is_none() && w.exhausted(now))
     {
         return true;
     }
@@ -973,7 +1220,7 @@ fn antigravity_limit_reached(windows: &[UsageWindow]) -> bool {
         && scopes.iter().all(|&scope| {
             windows
                 .iter()
-                .any(|w| w.model_scope.as_deref() == Some(scope) && w.used_pct >= 100.0)
+                .any(|w| w.model_scope.as_deref() == Some(scope) && w.exhausted(now))
         })
 }
 
@@ -1001,7 +1248,7 @@ fn antigravity_family_scope(family: &str, multi_group: bool) -> (String, Option<
         if multi_group {
             return ("Gemini".into(), Some("gemini".into()));
         }
-        return (String::new(), None);
+        return (String::new(), Some("gemini".into()));
     }
     (String::new(), None)
 }
@@ -1045,40 +1292,66 @@ fn bucket_used_pct(v: &Value) -> Option<f64> {
 }
 
 fn as_percent(v: &Value) -> Option<f64> {
-    v.as_f64().or_else(|| {
-        v.as_str()
-            .map(str::trim)
-            .and_then(|s| s.strip_suffix('%').unwrap_or(s).trim().parse::<f64>().ok())
-    })
+    v.as_f64()
+        .or_else(|| {
+            v.as_str()
+                .map(str::trim)
+                .and_then(|s| s.strip_suffix('%').unwrap_or(s).trim().parse::<f64>().ok())
+        })
+        .filter(|n| n.is_finite())
+}
+
+// Normalize epoch milliseconds as well as seconds. Reject nonsensical timestamps
+// rather than locking a provider until the end of time.
+fn epoch_seconds(value: f64) -> Option<u64> {
+    let seconds = if value >= 1e12 { value / 1000.0 } else { value };
+    (1.0..253_402_300_800.0)
+        .contains(&seconds)
+        .then_some(seconds as u64)
+}
+
+fn reset_after(now: u64, seconds: f64) -> Option<u64> {
+    if !(0.0..=366.0 * 86_400.0).contains(&seconds) {
+        return None;
+    }
+    now.checked_add(seconds.ceil() as u64)
 }
 
 fn parse_reset_timestamp(v: &Value, now: u64) -> Option<u64> {
-    for key in ["reset_time", "resetTime", "resets_at", "resetsAt"] {
+    for key in [
+        "reset_time",
+        "resetTime",
+        "resets_at",
+        "resetsAt",
+        "reset_at",
+    ] {
         let node = &v[key];
         if let Some(s) = node.as_str()
             && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s)
         {
             return Some(dt.timestamp().max(0) as u64);
         }
-        if let Some(ts) = as_f64(node) {
-            return Some(ts.max(0.0) as u64);
+        if let Some(ts) = as_f64(node).and_then(epoch_seconds) {
+            return Some(ts);
         }
     }
     for key in [
         "reset_in_seconds",
+        "resets_in_seconds",
+        "retry_after",
         "resetInSeconds",
         "reset_after_seconds",
         "resetAfterSeconds",
     ] {
-        if let Some(secs) = as_f64(&v[key]) {
-            return Some(now + secs.max(0.0) as u64);
+        if let Some(ts) = as_f64(&v[key]).and_then(|s| reset_after(now, s)) {
+            return Some(ts);
         }
     }
     for key in ["resets_in", "resetsIn"] {
         if let Some(s) = v[key].as_str()
             && let Some(secs) = parse_duration_secs(s)
         {
-            return Some(now + secs);
+            return reset_after(now, secs as f64);
         }
     }
     None
@@ -1086,7 +1359,7 @@ fn parse_reset_timestamp(v: &Value, now: u64) -> Option<u64> {
 
 fn extract_reset_from_text(lower: &str, now: u64) -> Option<u64> {
     let idx = lower.find("reset")?;
-    parse_duration_secs(&lower[idx..]).map(|secs| now + secs)
+    parse_duration_secs(&lower[idx..]).and_then(|secs| reset_after(now, secs as f64))
 }
 
 /// Parse compact human durations like `"4h 59m"`, `"2d 3h"`, `"105h 49m"`, `"45s"`.
@@ -1107,6 +1380,9 @@ fn parse_duration_secs(s: &str) -> Option<u64> {
         let Ok(n) = s[start..i].parse::<u64>() else {
             continue;
         };
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
         let unit_start = i;
         while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
             i += 1;
@@ -1151,6 +1427,11 @@ async fn probe_openrouter_key(
     let v = get_json(client.get(url).bearer_auth(key)).await?;
     let d = &v["data"];
     let credits_left = as_f64(&d["limit_remaining"]);
+    if d.get("limit_remaining").is_none()
+        || (!d["limit_remaining"].is_null() && credits_left.is_none())
+    {
+        return Err("OpenRouter returned no valid credit data".into());
+    }
     Ok(QuotaSnapshot {
         credits_left,
         limit_reached: credits_left.is_some_and(|c| c <= 0.0),
@@ -1179,6 +1460,9 @@ async fn fetch_openrouter_prices(
         ) else {
             continue;
         };
+        if input < 0.0 || output < 0.0 || !(input * 1e6 + output * 1e6).is_finite() {
+            continue;
+        }
         // Per-token strings → per million.
         out.insert(
             id.to_string(),
@@ -1195,6 +1479,7 @@ async fn fetch_openrouter_prices(
 fn as_f64(v: &Value) -> Option<f64> {
     v.as_f64()
         .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        .filter(|n| n.is_finite())
 }
 
 // ── Other apps' credentials (opt-in, read-only) ───────────────────────────────
@@ -1342,6 +1627,173 @@ mod tests {
         assert_eq!(s.windows[0].label, "5h");
         assert_eq!(s.windows[1].label, "7d");
         assert!(parse_codex_headers(&reqwest::header::HeaderMap::new()).is_none());
+    }
+
+    #[test]
+    fn rejects_nonfinite_values_and_handles_unicode_meters() {
+        let v = json!({"rate_limit":{"primary_window":{"used_percent":"NaN"},
+            "secondary_window":{"used_percent":"Infinity"}}});
+        assert!(parse_codex_usage(&v).windows.is_empty());
+        assert!(
+            parse_claude_usage(&json!({"five_hour":{"utilization":-1}}))
+                .windows
+                .is_empty()
+        );
+        let s =
+            parse_antigravity_usage_text("Gemini 5h █90% remaining (resets in 1 hour 2 minutes)")
+                .unwrap();
+        assert_eq!(s.windows[0].used_pct, 10.0);
+        assert!(s.windows[0].resets_at.unwrap() >= s.updated_at + 3720);
+        assert_eq!(
+            parse_reset_timestamp(&json!({"resets_in":"18446744073709551615d"}), 500),
+            None
+        );
+    }
+
+    #[test]
+    fn reset_times_reject_impossible_values_and_accept_milliseconds() {
+        let v = json!({"reset_time":1700000000000_u64});
+        assert_eq!(parse_reset_timestamp(&v, 0), Some(1_700_000_000));
+        for v in [
+            json!({"reset_time":-5}),
+            json!({"reset_at":1e100}),
+            json!({"retry_after":-1}),
+            json!({"reset_after_seconds":1e100}),
+        ] {
+            assert_eq!(parse_reset_timestamp(&v, 60), None);
+        }
+        assert_eq!(
+            parse_reset_timestamp(&json!({"reset_at":0,"reset_after_seconds":3.5}), 60),
+            Some(64)
+        );
+    }
+
+    #[test]
+    fn native_failure_keeps_rejection_and_its_reset() {
+        let now = now_secs();
+        let rejected = provider_error(
+            &json!({"message":"denied","resetsAt":now+800}),
+            "Claude Code usage rate limit reached.",
+        );
+        let result = turn_error(Some(rejected), Some("request failed".into())).unwrap();
+        assert!(is_quota_error(&result));
+        assert_eq!(retry_at(&result, now), Some(now + 800));
+        assert_eq!(
+            turn_error(Some("warning".into()), Some("authentication failed".into())).as_deref(),
+            Some("authentication failed")
+        );
+    }
+
+    #[test]
+    fn reset_requires_all_applicable_windows_and_ignores_expired_flags() {
+        let mut s = parse_codex_usage(&json!({"rate_limit":{"limit_reached":true,
+            "primary_window":{"used_percent":100, "reset_at":120},
+            "secondary_window":{"used_percent":100, "reset_at":200}}}));
+        assert_eq!(s.reset_in("default", 100), Some(100));
+        assert!(s.is_exhausted_for("default", 120));
+        assert!(!s.is_exhausted_for("default", 200));
+        s.windows[0].resets_at = None;
+        assert_eq!(s.reset_in("default", 100), None);
+    }
+
+    #[test]
+    fn quota_errors_keep_structured_codes_and_reset_hints() {
+        let now = now_secs();
+        for err in [
+            json!({"message":"denied","code":"insufficient_quota"}),
+            json!({"message":"denied","type":"rate_limit_error"}),
+            json!({"message":"denied","data":{"error":{"status":"RESOURCE_EXHAUSTED"}}}),
+            json!({"code":429}),
+            json!({"codexErrorInfo":"usageLimitExceeded"}),
+        ] {
+            assert!(is_quota_error(&provider_error(&err, "API error")), "{err}");
+        }
+        let err = json!({"data":{"code":429,"resetsAt":now+25,"private":"secret"}});
+        let text = provider_error(&err, "ACP error");
+        assert!(!text.contains("secret"));
+        assert_eq!(retry_at(&text, now), Some(now + 25));
+        assert_eq!(retry_at("HTTP 429 Retry-After: 417", now), Some(now + 417));
+        assert_eq!(retry_at("try again in 1h 2m 3s.", now), Some(now + 3723));
+        assert_eq!(
+            retry_at(&format!("Claude AI usage limit reached|{}", now + 15), now),
+            Some(now + 15)
+        );
+        assert_eq!(retry_at("retry in 18446744073709551615d", now), None);
+        for msg in [
+            "context limit reached",
+            "output token limit reached",
+            "turn limit reached",
+            "model not found",
+        ] {
+            assert!(!is_quota_error(msg));
+        }
+    }
+
+    #[test]
+    fn live_cooldown_survives_probe_without_blocking_other_pools() {
+        let _guard = TEST_LOCK.blocking_lock();
+        let k = LlmProviderKind::AntigravityAcp;
+        let now = now_secs();
+        clear_cooldown(k);
+        let snap = parse_antigravity_usage(&json!({"groups":[
+            {"family":"Gemini","buckets":[{"used_percent":100,"reset_time":now+50}]},
+            {"family":"Claude/GPT","buckets":[{"used_percent":2,"reset_time":now+20}]}
+        ]}))
+        .unwrap();
+        store(k, Ok(snap));
+        start_cooldown(
+            k,
+            "gpt-5",
+            "HTTP 429 Retry-After: 240",
+            Duration::from_secs(900),
+        );
+        store(k, Ok(QuotaSnapshot::default()));
+        assert!(matches!(cooldown_for(k, "claude-sonnet"), Some(237..=240)));
+        assert!(!is_exhausted(k, "default"));
+        assert!(is_exhausted(k, "gpt-5"));
+        assert_eq!(cooldown_left(k), None);
+        clear_cooldown(k);
+        clear_snapshot_for_tests(k);
+    }
+
+    #[test]
+    fn stale_unknown_limits_expire_but_future_resets_survive() {
+        let _guard = TEST_LOCK.blocking_lock();
+        let k = LlmProviderKind::CodexAcp;
+        let now = now_secs();
+        let mut snap = QuotaSnapshot {
+            updated_at: now - 3600,
+            limit_reached: true,
+            ..Default::default()
+        };
+        set_snapshot_for_tests(k, snap.clone());
+        assert!(!snapshot(k).unwrap().is_exhausted_for("x", now));
+        snap.windows.push(UsageWindow {
+            label: "7d".into(),
+            used_pct: 100.0,
+            resets_at: Some(now + 100),
+            model_scope: None,
+        });
+        set_snapshot_for_tests(k, snap.clone());
+        assert!(snapshot(k).unwrap().is_exhausted_for("x", now));
+        assert!(snapshot(k).unwrap().limit_reached);
+        snap.updated_at = now;
+        snap.windows[0].resets_at = Some(now - 1);
+        set_snapshot_for_tests(k, snap);
+        assert!(!snapshot(k).unwrap().limit_reached);
+        clear_snapshot_for_tests(k);
+    }
+
+    #[test]
+    fn codex_zero_extra_credit_does_not_exhaust_a_subscription() {
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert("x-codex-primary-used-percent", "20".parse().unwrap());
+        h.insert("x-codex-credits-balance", "0".parse().unwrap());
+        assert!(
+            !parse_codex_headers(&h)
+                .unwrap()
+                .is_exhausted_for("default", now_secs())
+        );
     }
 
     #[test]
@@ -1501,6 +1953,19 @@ mod tests {
         assert!(s.is_exhausted_for("gemini-4-neon", now));
         assert!(s.is_exhausted_for("claude-sonnet-4-6", now));
         assert!(s.is_exhausted_for("gpt-5", now));
+    }
+
+    #[test]
+    fn single_gemini_pool_does_not_cover_argon_or_claude() {
+        let snap = parse_antigravity_usage(&json!({"groups":[
+            {"family":"Gemini","buckets":[{"used_percent":100}]}
+        ]}))
+        .unwrap();
+        let now = now_secs();
+        assert!(snap.is_exhausted_for("default", now));
+        assert!(snap.is_exhausted_for("gemini-4-neon", now));
+        assert!(!snap.is_exhausted_for("gemini-4-argon", now));
+        assert!(!snap.is_exhausted_for("claude-opus", now));
     }
 
     #[test]

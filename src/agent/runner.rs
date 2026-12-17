@@ -180,7 +180,12 @@ fn spawn_agent_attempt(
             if let AgentOutcome::Failed { error } = &outcome
                 && crate::router::quota::is_quota_error(error)
             {
-                crate::router::quota::start_cooldown(cfg.provider, QUOTA_COOLDOWN);
+                crate::router::quota::start_cooldown(
+                    cfg.provider,
+                    &cfg.model_id,
+                    error,
+                    QUOTA_COOLDOWN,
+                );
             }
             report_acp_turn_changes(&cwd, &undo_journal, &tx).await;
             let _ = tx.send(AgentEvent::Finished(outcome));
@@ -354,7 +359,12 @@ fn spawn_agent_attempt(
                 _ if cancel.load(Ordering::SeqCst) => AgentOutcome::Cancelled,
                 Err(error) => {
                     if crate::router::quota::is_quota_error(&error) {
-                        crate::router::quota::start_cooldown(cfg.provider, QUOTA_COOLDOWN);
+                        crate::router::quota::start_cooldown(
+                            cfg.provider,
+                            &cfg.model_id,
+                            &error,
+                            QUOTA_COOLDOWN,
+                        );
                     }
                     AgentOutcome::Failed { error }
                 }

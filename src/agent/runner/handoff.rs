@@ -236,9 +236,14 @@ fn transcript(chat: &[ChatMessage], offset: usize, detail: Detail) -> String {
     let header = if files.is_empty() {
         String::new()
     } else {
-        format!("[Files changed in this conversation: {}]", files.join(", "))
+        head(
+            &format!("[Files changed in this conversation: {}]", files.join(", ")),
+            8_000,
+        )
     };
-    let mut budget = ACP_HISTORY_MAX_CHARS.saturating_sub(header.len());
+    // Account for separators and omission notices as well as message contents.
+    const LEFT_OUT_NOTE_CHARS: usize = 200;
+    let mut budget = ACP_HISTORY_MAX_CHARS.saturating_sub(header.len() + 4 + LEFT_OUT_NOTE_CHARS);
     let mut first = None;
     if let Some(t) = turns.first()
         && chat.first().is_some_and(|m| m.role == MsgRole::User)
@@ -250,14 +255,13 @@ fn transcript(chat: &[ChatMessage], offset: usize, detail: Detail) -> String {
     let floor = usize::from(first.is_some());
     let mut start = turns.len();
     let mut total = 0;
-    while start > floor && total + turns[start - 1].text.len() <= budget {
+    while start > floor && total + turns[start - 1].text.len() + 2 <= budget {
         start -= 1;
         total += turns[start].text.len() + 2;
     }
     // The newest turn alone is over the budget (a huge paste): send its start rather than
     // no recent turn at all. Room is kept for the
     // note about the turns left out before it.
-    const LEFT_OUT_NOTE_CHARS: usize = 200;
     let mut newest = None;
     if start == turns.len() && start > floor {
         start -= 1;
@@ -266,12 +270,7 @@ fn transcript(chat: &[ChatMessage], offset: usize, detail: Detail) -> String {
             "\n[Turn #{} cut for length. Read it in full with oxi's chat_read tool.]",
             t.n
         );
-        newest = Some(
-            head(
-                &t.text,
-                budget.saturating_sub(note.len() + LEFT_OUT_NOTE_CHARS),
-            ) + &note,
-        );
+        newest = Some(head(&t.text, budget.saturating_sub(note.len() + 2)) + &note);
     }
     let mut parts: Vec<String> = Vec::new();
     if !header.is_empty() && !turns.is_empty() {
@@ -354,7 +353,10 @@ fn tail(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
     }
-    let mut cut = s.len() - max;
+    let Some(available) = max.checked_sub("[…]".len()) else {
+        return String::new();
+    };
+    let mut cut = s.len() - available;
     while !s.is_char_boundary(cut) {
         cut += 1;
     }
@@ -365,7 +367,9 @@ fn head(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
     }
-    let mut cut = max;
+    let Some(mut cut) = max.checked_sub("[…]".len()) else {
+        return String::new();
+    };
     while !s.is_char_boundary(cut) {
         cut -= 1;
     }
@@ -375,8 +379,9 @@ fn head(s: &str, max: usize) -> String {
 /// Paths written by edit-like tools, in first-touched order.
 fn changed_files(chat: &[ChatMessage]) -> Vec<String> {
     let mut files: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut add = |path: &str| {
-        if !path.is_empty() && !files.iter().any(|f| f == path) {
+        if !path.is_empty() && seen.insert(path.to_owned()) {
             files.push(path.to_string());
         }
     };

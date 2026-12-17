@@ -1510,10 +1510,10 @@ async fn read_loop(
             && let Some(id) = msg.get("id").and_then(Value::as_i64)
         {
             let res = if let Some(err) = msg.get("error") {
-                Err(err["message"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| err.to_string()))
+                Err(crate::router::quota::provider_error(
+                    err,
+                    "Codex request failed",
+                ))
             } else {
                 Ok(msg.get("result").cloned().unwrap_or(Value::Null))
             };

@@ -444,19 +444,13 @@ fn process_responses_event(
         }
         // In-band failures: surface for the round-retry logic instead of aborting.
         "error" => {
-            let msg = v
-                .get("message")
-                .and_then(|x| x.as_str())
-                .or_else(|| v.get("code").and_then(|x| x.as_str()))
-                .unwrap_or("Codex API error");
-            *stream_error = Some(msg.to_string());
+            *stream_error = Some(crate::router::quota::provider_error(v, "Codex API error"));
         }
         "response.failed" => {
-            let msg = v
-                .pointer("/response/error/message")
-                .and_then(|x| x.as_str())
-                .unwrap_or("response.failed");
-            *stream_error = Some(msg.to_string());
+            *stream_error = Some(crate::router::quota::provider_error(
+                &v["response"]["error"],
+                "response.failed",
+            ));
         }
         _ => {}
     }
@@ -635,6 +629,12 @@ pub async fn run_codex_responses_loop(
         // The stream died (dropped connection or in-band error event) before the round
         // completed. No tool has been executed yet, so re-sending the round is safe.
         if let Some(err) = stream_error {
+            if crate::router::quota::is_quota_error(&err) {
+                if !round_usage.is_zero() {
+                    let _ = tx.send(AgentEvent::Usage(round_usage));
+                }
+                return Err(err);
+            }
             if cancel.load(Ordering::SeqCst) {
                 break;
             }

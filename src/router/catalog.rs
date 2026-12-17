@@ -17,6 +17,12 @@ pub struct Price {
     pub output: f64,
 }
 
+/// Shared fallback estimate for routing and ledger entries without a list price.
+pub(super) const UNKNOWN_PRICE: Price = Price {
+    input: 2.0,
+    output: 8.0,
+};
+
 /// Normalized id: lowercase, without a vendor prefix (`anthropic/claude-…` → `claude-…`).
 fn normalize(model: &str) -> String {
     let m = model.trim().to_ascii_lowercase();
@@ -36,6 +42,7 @@ const FAMILIES: &[Family] = &[
     ("gpt-5-nano", 2, Some((0.05, 0.4))),
     ("gpt-5-mini", 3, Some((0.25, 2.0))),
     ("codex-mini", 3, Some((0.25, 2.0))),
+    ("minimax", 4, Some((0.3, 1.2))),
     ("-mini", 3, Some((0.25, 2.0))),
     ("-nano", 2, Some((0.05, 0.4))),
     ("gpt-5", 5, Some((1.25, 10.0))),
@@ -62,7 +69,6 @@ const FAMILIES: &[Family] = &[
     ("deepseek", 4, Some((0.3, 1.2))),
     ("qwen3-coder-480b", 4, Some((0.4, 1.6))),
     ("qwen3-coder-plus", 4, Some((0.4, 1.6))),
-    ("minimax", 4, Some((0.3, 1.2))),
     ("grok-4", 5, Some((3.0, 15.0))),
     ("grok-code", 3, Some((0.2, 1.5))),
     ("grok", 4, Some((3.0, 15.0))),
@@ -159,6 +165,7 @@ mod tests {
         assert_eq!(quality("haiku"), 3);
         assert_eq!(quality("gpt-5.2-codex"), 5);
         assert_eq!(quality("gpt-5-mini"), 3);
+        assert_eq!(quality("vendor-minimax-m2"), 4);
         assert_eq!(quality("gemini-4-carbon"), 5);
         assert_eq!(quality("gemini-4-neon"), 5);
         assert_eq!(quality("gemini-4-argon"), 4);

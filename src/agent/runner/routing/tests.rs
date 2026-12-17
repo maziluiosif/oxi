@@ -19,16 +19,14 @@ for line in sys.stdin:
     elif method == 'session/prompt':
         prompt_id = m['id']
         Path(log).write_text(json.dumps(m['params']))
-        if mode == 'quotaonce':
-            marker = Path(log + '.ran')
-            mode = 'success' if marker.exists() else 'quota'
-            marker.write_text('1')
         if mode == 'auth':
             send(dict(id=prompt_id, error=dict(code=-32000,message='not authenticated')))
         elif mode in ['quota', 'pending', 'error']:
             update(dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text='Parser updated.')))
             update(dict(sessionUpdate='tool_call', toolCallId='edit-1', kind='edit', status='in_progress' if mode == 'pending' else 'completed', rawInput=dict(path='parser.rs'), content=[dict(type='content', content=dict(type='text',text='Applied parser patch; tests passed.'))]))
             send(dict(id=prompt_id, error=dict(code=-32000,message='model not found' if mode == 'error' else 'usage limit reached')))
+        elif mode == 'structured':
+            send(dict(id=prompt_id, error=dict(code=-32000,message='request failed',data=dict(error=dict(status='RESOURCE_EXHAUSTED')))))
         elif mode == 'wait':
             update(dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text='Waiting.')))
         else:
@@ -85,6 +83,9 @@ async fn run_case(
         active_provider: if matches!(
             mode,
             "pinned"
+                | "pinned_full"
+                | "worker_full"
+                | "direct_full"
                 | "direct"
                 | "directwait"
                 | "authwait"
@@ -127,7 +128,14 @@ async fn run_case(
     );
     if matches!(
         mode,
-        "directwait" | "authwait" | "initialwait" | "initialcancel"
+        "directwait"
+            | "authwait"
+            | "initialwait"
+            | "initialcancel"
+            | "preferred_full"
+            | "pinned_full"
+            | "worker_full"
+            | "direct_full"
     ) {
         // Codex's 5h window is used up and resets in a few seconds.
         crate::router::quota::set_snapshot_for_tests(
@@ -147,10 +155,21 @@ async fn run_case(
     for kind in LlmProviderKind::ALL {
         settings.router.prefs_mut(kind).enabled = false;
     }
-    let server = if matches!(mode, "http" | "tohttp") {
+    if mode == "fourth" {
+        settings.provider_mut(LlmProviderKind::Router).model_id = "subscriptions-first".into();
+    }
+    let api_first = matches!(mode, "http" | "http429" | "streamquota");
+    let server = if api_first || matches!(mode, "tohttp" | "fourth") {
         let server = wiremock::MockServer::start().await;
         let response = if mode == "http" {
             wiremock::ResponseTemplate::new(402).set_body_string("insufficient credits")
+        } else if mode == "http429" {
+            wiremock::ResponseTemplate::new(429)
+                .insert_header("Retry-After", "321")
+                .set_body_string("busy")
+        } else if mode == "streamquota" {
+            wiremock::ResponseTemplate::new(200).insert_header("content-type","text/event-stream")
+            .set_body_string("data: {\"error\":{\"code\":\"insufficient_quota\",\"message\":\"denied\"}}\n\n")
         } else {
             wiremock::ResponseTemplate::new(200).insert_header("content-type", "text/event-stream")
                 .set_body_string("data: {\"choices\":[{\"delta\":{\"content\":\"Continued through API.\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
@@ -158,6 +177,7 @@ async fn run_case(
         wiremock::Mock::given(wiremock::matchers::method("POST"))
             .and(wiremock::matchers::path("/v1/chat/completions"))
             .respond_with(response)
+            .expect(1)
             .mount(&server)
             .await;
         settings.router.prefs_mut(LlmProviderKind::OpenAi).enabled = true;
@@ -173,13 +193,15 @@ async fn run_case(
     for (kind, adapter_mode, log) in [
         (
             LlmProviderKind::CodexAcp,
-            if matches!(mode, "directwait" | "authwait") {
-                "quotaonce"
-            } else if matches!(mode, "initialwait" | "initialcancel" | "worker") {
+            if matches!(
+                mode,
+                "directwait" | "authwait" | "initialwait" | "initialcancel" | "worker"
+            ) {
                 "success"
             } else if matches!(
                 mode,
                 "exhaust"
+                    | "fourth"
                     | "tohttp"
                     | "pinned"
                     | "direct"
@@ -197,7 +219,7 @@ async fn run_case(
             LlmProviderKind::ClaudeCodeAcp,
             if mode == "authwait" {
                 "auth"
-            } else if matches!(mode, "exhaust" | "directwait" | "chain") {
+            } else if matches!(mode, "exhaust" | "fourth" | "directwait" | "chain") {
                 "quota"
             } else {
                 "success"
@@ -215,7 +237,7 @@ async fn run_case(
             log.display()
         );
     }
-    if mode == "http" {
+    if api_first {
         settings.router.prefs_mut(LlmProviderKind::CodexAcp).enabled = false;
     }
     if matches!(mode, "tohttp" | "initialwait" | "initialcancel") {
@@ -224,7 +246,7 @@ async fn run_case(
             .prefs_mut(LlmProviderKind::ClaudeCodeAcp)
             .enabled = false;
     }
-    if matches!(mode, "exhaust" | "chain") {
+    if matches!(mode, "exhaust" | "fourth" | "chain") {
         settings
             .router
             .prefs_mut(LlmProviderKind::CursorAcp)
@@ -255,7 +277,10 @@ async fn run_case(
     let mut session_key = format!("routing-test-{}", root.display());
     if matches!(mode, "lead") {
         session_key.push_str("#lead");
-    } else if matches!(mode, "worker" | "worker_quota" | "worker_team_bound") {
+    } else if matches!(
+        mode,
+        "worker" | "worker_quota" | "worker_team_bound" | "worker_full"
+    ) {
         session_key.push_str("#worker");
     }
     let executor = AgentExecutor::new().unwrap();
@@ -268,7 +293,7 @@ async fn run_case(
             mcp: crate::agent::mcp::McpManager::new(),
             acp_session_key: session_key.clone(),
             cwd: root.clone(),
-            chat_for_history: vec![user(if mode == "http" {
+            chat_for_history: vec![user(if api_first {
                 "Use OpenAI API for this task"
             } else if mode == "image" {
                 "Generează o imagine cu o pisică pe lună"
@@ -277,6 +302,8 @@ async fn run_case(
             } else if matches!(
                 mode,
                 "direct"
+                    | "direct_full"
+                    | "worker_full"
                     | "directwait"
                     | "authwait"
                     | "initialwait"
@@ -328,8 +355,18 @@ async fn run_case(
     }
     timeout.expect("router fixture timed out");
     handle.await.unwrap();
+    if matches!(
+        mode,
+        "preferred_full" | "worker_full" | "direct_full" | "pinned_full"
+    ) {
+        assert!(
+            !root.join("first.json").exists(),
+            "exhausted provider was launched for {mode}"
+        );
+        crate::router::quota::clear_snapshot_for_tests(LlmProviderKind::CodexAcp);
+    }
     acp.close(&session_key);
-    let replay = if mode == "tohttp" {
+    let replay = if matches!(mode, "tohttp" | "fourth") {
         let requests = server.as_ref().unwrap().received_requests().await.unwrap();
         String::from_utf8(requests.last().unwrap().body.clone()).unwrap()
     } else {
@@ -349,6 +386,24 @@ async fn run_case(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn acp_failover_replays_progress_preserves_permissions_and_stops_safely() {
     let _quota_guard = crate::router::quota::TEST_LOCK.lock().await;
+    for mode in ["preferred_full", "direct_full", "worker_full"] {
+        let (events, _) = run_case(mode, false, false, false).await;
+        assert!(
+            matches!(
+                events.last(),
+                Some(AgentEvent::Finished(AgentOutcome::Success { .. }))
+            ),
+            "{mode}: {events:?}"
+        );
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::Routed(n) if n.provider == LlmProviderKind::ClaudeCodeAcp)), "{mode}: {events:?}");
+    }
+    for mode in ["pinned_full", "preferred_full"] {
+        let (events, _) = run_case(mode, true, false, false).await;
+        assert!(
+            matches!(events.last(), Some(AgentEvent::Finished(AgentOutcome::Failed { error })) if error.contains("Earliest known retry")),
+            "{events:?}"
+        );
+    }
     // Provider directives in user/worker text never reroute the lead or a worker.
     for mode in ["lead", "worker", "solo"] {
         let (events, second_prompt) = run_case(mode, false, false, false).await;
@@ -502,7 +557,14 @@ async fn acp_failover_replays_progress_preserves_permissions_and_stops_safely() 
         events.last(),
         Some(AgentEvent::Finished(AgentOutcome::Success { .. }))
     ));
-    for mode in ["http", "tohttp"] {
+    let (events, _) = run_case("structured", false, false, false).await;
+    assert!(
+        events.iter().any(
+            |e| matches!(e, AgentEvent::Routed(n) if n.provider == LlmProviderKind::ClaudeCodeAcp)
+        ),
+        "{events:?}"
+    );
+    for mode in ["http", "http429", "streamquota", "tohttp", "fourth"] {
         crate::router::quota::clear_cooldown(LlmProviderKind::OpenAi);
         let (events, replay) = run_case(mode, false, false, false).await;
         let routes: Vec<_> = events
@@ -512,7 +574,21 @@ async fn acp_failover_replays_progress_preserves_permissions_and_stops_safely() 
                 _ => None,
             })
             .collect();
-        assert_eq!(routes.len(), 2, "{mode}: {events:?}");
+        assert_eq!(
+            routes.len(),
+            if mode == "fourth" { 4 } else { 2 },
+            "{mode}: {events:?}"
+        );
+        if mode == "http429" {
+            assert!(matches!(
+                crate::router::quota::cooldown_left(LlmProviderKind::OpenAi),
+                Some(300..=321)
+            ));
+        }
+        if mode == "fourth" {
+            assert_eq!(routes.last(), Some(&LlmProviderKind::OpenAi));
+            assert!(replay.contains("tests passed"));
+        }
         assert!(routes.contains(&LlmProviderKind::OpenAi));
         assert!(
             matches!(

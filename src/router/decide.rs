@@ -17,6 +17,7 @@ pub struct Signals {
     pub quota: HashMap<LlmProviderKind, QuotaSnapshot>,
     /// Providers cooling down after a rate-limit / quota error, with seconds left.
     pub cooldown: HashMap<LlmProviderKind, u64>,
+    pub model_cooldown: HashMap<(LlmProviderKind, String), u64>,
     /// Estimated pay-per-use spend this month (USD).
     pub month_spend: f64,
 }
@@ -72,7 +73,7 @@ pub fn supports_effort(kind: LlmProviderKind) -> bool {
 
 /// Model ids worth considering for a provider: one per tier (falling back to the provider's
 /// selected model), deduplicated.
-fn provider_models(settings: &AppSettings, kind: LlmProviderKind) -> Vec<String> {
+pub(crate) fn provider_models(settings: &AppSettings, kind: LlmProviderKind) -> Vec<String> {
     let prefs = settings.router.prefs(kind);
     let selected = settings.provider(kind).model_id.trim().to_string();
     let mut out: Vec<String> = Vec::new();
@@ -119,7 +120,7 @@ pub fn rank(input: &DecideInput<'_>) -> (Vec<Scored>, Vec<Rejected>) {
             continue;
         }
         let prefs = s.router.prefs(kind);
-        if !prefs.enabled {
+        if !prefs.enabled || !s.is_provider_enabled(kind) {
             continue;
         }
         let billing = s.router.billing(kind);
@@ -141,8 +142,17 @@ pub fn rank(input: &DecideInput<'_>) -> (Vec<Scored>, Vec<Rejected>) {
                 why,
             })
         };
-        for model in provider_models(s, kind) {
-            if let Some(secs) = input.signals.cooldown.get(&kind) {
+        let models = provider_models(s, kind);
+        if models.is_empty() {
+            reject(&mut rejected, "", "choose a model in Providers".into());
+        }
+        for model in models {
+            let cooldown = input
+                .signals
+                .cooldown
+                .get(&kind)
+                .or_else(|| input.signals.model_cooldown.get(&(kind, model.clone())));
+            if let Some(secs) = cooldown {
                 reject(
                     &mut rejected,
                     &model,
@@ -225,12 +235,23 @@ pub fn rank(input: &DecideInput<'_>) -> (Vec<Scored>, Vec<Rejected>) {
                             RouterStrategy::Best => 0.0,
                         };
                     let snap = input.signals.quota.get(&kind);
+                    let now = super::quota::now_secs();
+                    if let Some(snap) = snap
+                        && snap.is_exhausted_for(&model, now)
+                    {
+                        let reset = snap
+                            .reset_in(&model, now)
+                            .map(|s| format!(" (resets in {})", short_duration(s)))
+                            .unwrap_or_default();
+                        reject(
+                            &mut rejected,
+                            &model,
+                            format!("subscription limit reached{reset}"),
+                        );
+                        continue;
+                    }
                     match snap.and_then(|q| q.used_pct_for(&model).map(|u| (q, u))) {
                         Some((snap, used)) => {
-                            if snap.limit_reached || used >= 99.0 {
-                                reject(&mut rejected, &model, "subscription limit reached".into());
-                                continue;
-                            }
                             let left = 100.0 - used;
                             if p.tier != Tier::Heavy && left < f64::from(s.router.reserve_pct) {
                                 reject(
@@ -255,10 +276,7 @@ pub fn rank(input: &DecideInput<'_>) -> (Vec<Scored>, Vec<Rejected>) {
                         .flatten()
                         .or_else(|| catalog::price(&model));
                     let known = price.is_some();
-                    let price = price.unwrap_or(catalog::Price {
-                        input: 2.0,
-                        output: 8.0,
-                    });
+                    let price = price.unwrap_or(catalog::UNKNOWN_PRICE);
                     let input_tokens =
                         (p.est_input_tokens as f64 * (1.0 + 0.25 * (rounds(p.tier) - 1.0))) as u64;
                     let cost = catalog::request_cost(price, input_tokens, p.est_output_tokens);
@@ -285,7 +303,7 @@ pub fn rank(input: &DecideInput<'_>) -> (Vec<Scored>, Vec<Rejected>) {
                     });
                     if let Some(credits) =
                         input.signals.quota.get(&kind).and_then(|q| q.credits_left)
-                        && credits < cost
+                        && (credits <= 0.0 || credits < cost)
                     {
                         reject(&mut rejected, &model, "out of credit".into());
                         continue;
@@ -319,7 +337,17 @@ pub fn rank(input: &DecideInput<'_>) -> (Vec<Scored>, Vec<Rejected>) {
             });
         }
     }
-    scored.sort_by(|a, b| b.score.total_cmp(&a.score));
+    // Stable sort preserves configured order on ties. The subscription-first strategy
+    // must not spend money just because a metered model earned a cache bonus.
+    scored.sort_by(|a, b| {
+        let paid = |kind| {
+            strategy == RouterStrategy::Subscriptions
+                && s.router.billing(kind) == Billing::PayPerUse
+        };
+        paid(a.kind)
+            .cmp(&paid(b.kind))
+            .then_with(|| b.score.total_cmp(&a.score))
+    });
     (scored, rejected)
 }
 
@@ -393,16 +421,12 @@ fn provider_model(kind: LlmProviderKind, model: &str) -> String {
 }
 
 fn window_summary(snap: &QuotaSnapshot, model: &str) -> String {
-    let m = model.to_ascii_lowercase();
+    let now = super::quota::now_secs();
     let parts: Vec<String> = snap
         .windows
         .iter()
-        .filter(|w| {
-            w.model_scope
-                .as_ref()
-                .is_none_or(|s| m.contains(s.as_str()))
-        })
-        .map(|w| format!("{} {:.0}% used", w.label, w.used_pct))
+        .filter(|w| w.applies_to(model))
+        .map(|w| w.summary(now))
         .collect();
     if parts.is_empty() {
         "usage unknown".into()
@@ -598,6 +622,105 @@ mod tests {
         sig.cooldown.insert(LlmProviderKind::ClaudeCodeAcp, 600);
         let r = pick(&s, RouterStrategy::Balanced, Tier::Heavy, ALL, &sig);
         assert_eq!(r.provider, LlmProviderKind::Ollama);
+    }
+
+    #[test]
+    fn subscription_rank_honors_flags_resets_and_model_specific_limits() {
+        let k = LlmProviderKind::ClaudeCodeAcp;
+        let s = settings();
+        let p = profile(Tier::Heavy);
+        let mut sig = Signals::default();
+        let rank_models = |signals: &Signals| {
+            rank(&DecideInput {
+                settings: &s,
+                strategy: RouterStrategy::Balanced,
+                profile: &p,
+                configured: &[k],
+                previous: None,
+                exclude: &[],
+                http_only: false,
+                signals,
+            })
+            .0
+        };
+        sig.quota.insert(
+            k,
+            QuotaSnapshot {
+                limit_reached: true,
+                ..Default::default()
+            },
+        );
+        assert!(rank_models(&sig).is_empty());
+        let mut snap = window(100.0);
+        snap.limit_reached = true;
+        snap.windows[0].resets_at = Some(1);
+        sig.quota.insert(k, snap);
+        let scored = rank_models(&sig);
+        assert_eq!(scored[0].model, "opus");
+        assert!(
+            scored[0]
+                .notes
+                .iter()
+                .any(|note| note.contains("0% used") && !note.contains("100%"))
+        );
+        sig.quota.insert(k, window(99.0));
+        sig.model_cooldown.insert((k, "opus".into()), 60);
+        let scored = rank_models(&sig);
+        assert!(!scored.is_empty() && scored.iter().all(|m| m.model != "opus"));
+    }
+
+    #[test]
+    fn subscription_first_beats_paid_cache_bonus_and_disabled_providers() {
+        let mut s = settings();
+        let paid = LlmProviderKind::OpenRouter;
+        let sub = LlmProviderKind::CodexAcp;
+        s.provider_mut(sub).model_id = "tiny-1b".into();
+        let prev = RouteNote::direct(paid, &s.provider(paid).model_id, "");
+        let p = profile(Tier::Heavy);
+        let pick = |settings: &AppSettings, configured: &[LlmProviderKind]| {
+            decide(&DecideInput {
+                settings,
+                strategy: RouterStrategy::Subscriptions,
+                profile: &p,
+                configured,
+                previous: Some(&prev),
+                exclude: &[],
+                http_only: false,
+                signals: &Signals::default(),
+            })
+        };
+        assert!(pick(&s, &[]).is_err());
+        assert_eq!(pick(&s, &[paid, sub]).unwrap().provider, sub);
+        s.set_provider_enabled(sub, false);
+        assert_eq!(pick(&s, &[paid, sub]).unwrap().provider, paid);
+        s.router.prefs_mut(paid).enabled = false;
+        assert!(pick(&s, &[paid, sub]).is_err());
+    }
+
+    #[test]
+    fn stable_ties_follow_configuration_until_a_previous_route_exists() {
+        let s = settings();
+        let kinds = [LlmProviderKind::CursorAcp, LlmProviderKind::CodexAcp];
+        let p = profile(Tier::Standard);
+        let pick = |previous: Option<&RouteNote>| {
+            decide(&DecideInput {
+                settings: &s,
+                strategy: RouterStrategy::Balanced,
+                profile: &p,
+                configured: &kinds,
+                previous,
+                exclude: &[],
+                http_only: false,
+                signals: &Signals::default(),
+            })
+            .unwrap()
+            .provider
+        };
+        assert_eq!(pick(None), kinds[0]);
+        assert_eq!(
+            pick(Some(&RouteNote::direct(kinds[1], "default", ""))),
+            kinds[1]
+        );
     }
 
     #[test]
