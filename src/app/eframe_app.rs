@@ -8,6 +8,7 @@ use super::OxiApp;
 impl eframe::App for OxiApp {
     fn on_exit(&mut self) {
         self.flush_drafts_now();
+        crate::browser::BrowserManager::shared().shutdown();
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
@@ -57,6 +58,7 @@ impl eframe::App for OxiApp {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.bind_git_ctx(ctx);
+        self.poll_browser_panel(ctx);
         self.guard_editor_exit(ctx);
         self.poll_windows_clipboard_image_paste(ctx);
         self.handle_hold_space_dictation(ctx);
@@ -395,6 +397,7 @@ impl OxiApp {
             toggle_sidebar,
             toggle_explorer,
             toggle_git,
+            toggle_browser,
             open_file,
             command_palette,
             open_settings,
@@ -424,6 +427,7 @@ impl OxiApp {
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::B),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::E),
                 i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::B),
+                i.modifiers.matches_exact(cmd.plus(Modifiers::ALT)) && i.key_pressed(Key::B),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::P),
                 i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::P),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::Comma),
@@ -596,6 +600,9 @@ impl OxiApp {
         }
         if toggle_git {
             self.request_settings_exit(super::state::SettingsExitAction::ToggleGitPanel);
+        }
+        if toggle_browser {
+            self.request_settings_exit(super::state::SettingsExitAction::ToggleBrowserPanel);
         }
         if open_file && !self.conv.settings_page.open && !self.conv.editor.file_picker_open {
             self.open_file_picker();

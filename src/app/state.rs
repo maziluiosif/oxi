@@ -75,6 +75,7 @@ pub enum SettingsExitAction {
     ToggleTerminal,
     ToggleGitPanel,
     ToggleGitBranches,
+    ToggleBrowserPanel,
 }
 
 /// A destructive action waiting on the shared confirmation modal (see `app::confirm`).
@@ -1125,6 +1126,7 @@ pub struct ConversationState {
     /// Background filesystem chores (see [`super::chores`]).
     pub chores: Vec<super::chores::Chore>,
     pub git_ui: GitUiState,
+    pub browser_ui: super::browser_panel::BrowserPanelState,
     pub git: crate::git::GitState,
     /// Destructive action awaiting confirmation in the shared modal (delete chat /
     /// workspace / model, git discard). At most one at a time, app-wide.

@@ -45,6 +45,9 @@ fn tool_guidance(enabled: &[&str]) -> String {
     if enabled.contains(&"task") {
         out.push_str("\n- Delegation: use `task` to hand a self-contained, read-only investigation to a sub-agent with fresh context (e.g. mapping how a feature is wired across many files). Launch several at once for independent questions. Sub-agents cannot edit files and do not see this conversation, so give complete instructions, then verify key claims yourself before editing.");
     }
+    if enabled.contains(&"browser_navigate") {
+        out.push_str("\n- Built-in browser: you can open and interact with web pages (including localhost dev servers) live inside oxi using `browser_navigate`, `browser_snapshot` (returns numbered interactive refs `[e1]`, `[e2]`, ...), `browser_click`, `browser_type`, `browser_press`, `browser_scroll`, `browser_eval`, `browser_screenshot`, `browser_tabs`, `browser_console`, and `browser_wait`. Prefer `browser_snapshot` before clicking or typing, and use `browser_console` to inspect JS exceptions and failed HTTP requests.");
+    }
     if enabled.contains(&"delegate_task") {
         out.push_str("\n- Other agents: `delegate_task` hands a task to another provider or model (e.g. a second opinion or an independent review of your change) as a separate chat with the same approval rules. It returns at once; the report comes back to this chat as a message, or read it with `task_status`. Give it the complete task, and use `worktree` when it would change files.");
     }
@@ -210,7 +213,12 @@ mod tests {
         for (on, name) in settings.tools_enabled.iter_mut().zip(ALL_TOOL_NAMES) {
             *on = !matches!(
                 name,
-                "todo_write" | "diagnostics" | "task" | "scratchpad" | "delegate_task"
+                "todo_write"
+                    | "diagnostics"
+                    | "task"
+                    | "scratchpad"
+                    | "delegate_task"
+                    | "browser_navigate"
             );
         }
         let prompt =

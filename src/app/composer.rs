@@ -896,6 +896,9 @@ impl OxiApp {
                 Some(SlashCommand::Evidence(None)) if !attached => {
                     ("Toggle evidence mode", "Toggle evidence mode (Enter)")
                 }
+                Some(SlashCommand::Browser(_)) if !attached => {
+                    ("Open browser", "Open or toggle built-in browser (Enter)")
+                }
                 Some(SlashCommand::Image(_)) => (
                     "Generate image",
                     if waiting {

@@ -11,6 +11,7 @@ use crate::settings::AppSettings;
 mod activity_window;
 mod agent_handlers;
 mod attachments;
+pub(crate) mod browser_panel;
 pub(crate) mod chat_search;
 mod chat_status;
 mod chat_sync;
@@ -185,6 +186,11 @@ impl OxiApp {
         crate::agent::activity_log::set_enabled(settings.activity_log_enabled);
         let git_open = settings.git_open;
         let git_width = settings.git_width;
+        let browser_panel_open = settings.browser_panel_open;
+        let browser_panel_width = settings.browser_panel_width;
+        let browser_binary_path = settings.browser_binary_path.clone();
+        crate::browser::BrowserManager::shared().set_custom_binary_path(&browser_binary_path);
+        let _ = crate::browser::ipc::ensure_started();
         let last_active_workspace_root_path = settings.last_active_workspace_root_path.clone();
         let last_active_session_file = settings.last_active_session_file.clone();
         // Restore persisted workspaces. Launching from a project folder opens it too (first),
@@ -316,6 +322,11 @@ impl OxiApp {
                 git_ui: state::GitUiState {
                     open: git_open,
                     width: git_width,
+                    ..Default::default()
+                },
+                browser_ui: browser_panel::BrowserPanelState {
+                    open: browser_panel_open,
+                    width: browser_panel_width,
                     ..Default::default()
                 },
                 git: crate::git::GitState::default(),

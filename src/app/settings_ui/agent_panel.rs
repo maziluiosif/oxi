@@ -34,6 +34,22 @@ const TOOL_GROUPS: &[(&str, &[&str])] = &[
     ("Notes", &["scratchpad"]),
     ("Git", &["git_status", "git_diff"]),
     ("Web", &["web_search", "web_fetch"]),
+    (
+        "Browser",
+        &[
+            "browser_navigate",
+            "browser_snapshot",
+            "browser_click",
+            "browser_type",
+            "browser_press",
+            "browser_scroll",
+            "browser_eval",
+            "browser_screenshot",
+            "browser_tabs",
+            "browser_console",
+            "browser_wait",
+        ],
+    ),
     ("Media", &["generate_image"]),
 ];
 
@@ -113,6 +129,7 @@ impl OxiApp {
         );
 
         // ── Computer use ───────────────────────────────────────────────────
+        self.render_builtin_browser_section(ui);
         self.render_computer_use_section(ui);
 
         // ── Web search ─────────────────────────────────────────────────────
@@ -397,6 +414,74 @@ impl OxiApp {
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(250));
                 }
+            },
+        );
+    }
+
+    fn render_builtin_browser_section(&mut self, ui: &mut Ui) {
+        settings_section(
+            ui,
+            "Built-in browser",
+            Some(
+                "Controllable Chromium browser rendered inside oxi's Browser panel and exposed to both built-in and external (Claude, Codex, ACP) agents.",
+            ),
+            |ui| {
+                let mgr = crate::browser::BrowserManager::shared();
+                mgr.set_custom_binary_path(&self.conv.settings.browser_binary_path);
+                let snap = mgr.ui_snapshot();
+                setting_row(
+                    ui,
+                    "Browser engine",
+                    Some(
+                        snap.binary_name
+                            .as_deref()
+                            .or(snap.detected_binary.as_deref())
+                            .unwrap_or(
+                                "No Chromium browser detected (install Chrome, Brave, Edge, or set a custom path below)",
+                            ),
+                    ),
+                    |ui| {
+                        if snap.running {
+                            success_pill(ui, "Running");
+                        } else if snap.detected_binary.is_some() {
+                            active_pill(ui, "Ready");
+                        } else {
+                            warning_pill(ui, "Not found");
+                        }
+                    },
+                );
+                setting_switch(
+                    ui,
+                    &mut self.conv.settings.browser_auto_open,
+                    "Auto-open Browser panel when agents browse",
+                    Some(
+                        "Reveals the live Browser panel automatically when an agent navigates or clicks.",
+                    ),
+                );
+                setting_block(
+                    ui,
+                    "Custom browser executable (optional)",
+                    Some("Leave blank to auto-detect Chrome, Brave, Edge, Chromium, or Arc."),
+                    |ui| {
+                        settings_text_field(
+                            ui,
+                            &mut self.conv.settings.browser_binary_path,
+                            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                        );
+                    },
+                );
+                setting_row(
+                    ui,
+                    "Browser session data",
+                    Some(
+                        "Isolated cookies, localStorage, and cache stored under oxi's data folder.",
+                    ),
+                    |ui| {
+                        if ghost_button(ui, "Reset session", false).clicked() {
+                            let _ = mgr.reset_profile();
+                        }
+                    },
+                );
             },
         );
     }

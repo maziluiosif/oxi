@@ -408,6 +408,9 @@ pub(super) fn tool_icon(name: &str) -> &'static str {
         "ls" => "\u{f0645}",    // nf-md-file_tree
         "web_search" => crate::theme::ICON_WEB_SEARCH,
         "web_fetch" => crate::theme::ICON_GLOBE,
+        "browser_screenshot" => crate::theme::ICON_CAMERA,
+        "browser_console" => crate::theme::ICON_TERMINAL,
+        n if n.starts_with("browser_") => crate::theme::ICON_GLOBE,
         "todo_write" => crate::theme::ICON_TASKS,
         "scratchpad" | "scratchpad_read" => crate::theme::ICON_PROMPTS,
         "diagnostics" => "\u{f04d9}", // nf-md-stethoscope
@@ -469,11 +472,35 @@ fn tool_short_arg(name: &str, args_summary: Option<&String>) -> Option<String> {
             });
         }
     }
-    // Shortened URL for web_fetch.
-    if name == "web_fetch"
+    // Shortened URL for web_fetch and browser_navigate / browser_tabs.
+    if matches!(name, "web_fetch" | "browser_navigate" | "browser_tabs")
         && let Some(u) = v.get("url").and_then(|x| x.as_str())
     {
         return Some(short_url(u, 44));
+    }
+    if name == "browser_click" {
+        if let Some(r) = v.get("ref").and_then(|x| x.as_str()) {
+            return Some(format!("[{r}]"));
+        }
+        if let Some(sel) = v.get("selector").and_then(|x| x.as_str()) {
+            return Some(sel.chars().take(44).collect());
+        }
+        if let (Some(x), Some(y)) = (
+            v.get("x").and_then(|x| x.as_f64()),
+            v.get("y").and_then(|x| x.as_f64()),
+        ) {
+            return Some(format!("({x:.0}, {y:.0})"));
+        }
+    }
+    if name == "browser_type"
+        && let Some(t) = v.get("text").and_then(|x| x.as_str())
+    {
+        let preview: String = t.chars().take(32).collect();
+        let ellipsis = if t.chars().count() > 32 { "…" } else { "" };
+        if let Some(r) = v.get("ref").and_then(|x| x.as_str()) {
+            return Some(format!("[{r}] \"{preview}{ellipsis}\""));
+        }
+        return Some(format!("\"{preview}{ellipsis}\""));
     }
     // Fallback: the first string value in the object.
     if let serde_json::Value::Object(map) = &v

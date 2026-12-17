@@ -32,6 +32,10 @@ const LOCAL_COMMANDS: &[(&str, &str)] = &[
         "image",
         "Generate an image with your local or remote image model",
     ),
+    (
+        "browser",
+        "Toggle the built-in browser panel; /browser <url> opens it at that address",
+    ),
 ];
 
 const ROW_H: f32 = 26.0;
@@ -353,16 +357,18 @@ mod tests {
         assert_eq!(
             names(&merged),
             [
-                "new", "plan", "evidence", "learn", "image", "compact", "init"
+                "new", "plan", "evidence", "learn", "image", "browser", "compact", "init"
             ]
         );
-        assert_eq!(merged[5].description, "");
+        assert_eq!(merged[6].description, "");
         assert_eq!(merged[4].hint.as_deref(), Some("prompt"));
         assert!(!merged[1].description.is_empty());
         let local_only = merge_commands(&[]);
         assert_eq!(
             names(&local_only),
-            ["new", "compact", "plan", "evidence", "learn", "image"]
+            [
+                "new", "compact", "plan", "evidence", "learn", "image", "browser"
+            ]
         );
     }
 }

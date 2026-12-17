@@ -189,6 +189,35 @@ impl OxiApp {
                                 crate::app::state::SettingsExitAction::ToggleTerminal,
                             );
                         }
+                        let key_browser = super::commands::shortcut_label(
+                            egui::Modifiers::COMMAND.plus(egui::Modifiers::ALT),
+                            egui::Key::B,
+                        );
+                        let browser_snap = crate::browser::BrowserManager::shared().ui_snapshot();
+                        let browser_on = !settings_on && self.conv.browser_ui.open;
+                        let browser_hover = if browser_snap.error_count > 0 {
+                            format!(
+                                "Toggle built-in browser ({key_browser}) · {} error(s)",
+                                browser_snap.error_count
+                            )
+                        } else if browser_snap.running {
+                            format!("Toggle built-in browser ({key_browser}) · running")
+                        } else {
+                            format!("Toggle built-in browser ({key_browser})")
+                        };
+                        if crate::ui::chrome::icon_button_plain(
+                            ui,
+                            ICON_GLOBE,
+                            20.0,
+                            browser_on || browser_snap.agent_activity.is_some(),
+                        )
+                        .on_hover_text(browser_hover)
+                        .clicked()
+                        {
+                            self.request_settings_exit(
+                                crate::app::state::SettingsExitAction::ToggleBrowserPanel,
+                            );
+                        }
                         if file_shown || self.conv.git.repo || self.update_available().is_some() {
                             status_bar_divider(ui);
                         }

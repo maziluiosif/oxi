@@ -13,14 +13,16 @@ use serde_json::Value;
 pub enum OxiToolGroup {
     Orchestrator,
     Delegation,
+    Browser,
     NotesAndChat,
     Other,
 }
 
 impl OxiToolGroup {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Orchestrator,
         Self::Delegation,
+        Self::Browser,
         Self::NotesAndChat,
         Self::Other,
     ];
@@ -29,6 +31,7 @@ impl OxiToolGroup {
         match self {
             Self::Orchestrator => "Orchestrator",
             Self::Delegation => "Delegation",
+            Self::Browser => "Browser",
             Self::NotesAndChat => "Notes & chat",
             Self::Other => "Evidence",
         }
@@ -64,7 +67,7 @@ const fn tool(
     }
 }
 
-use OxiToolGroup::{Delegation, NotesAndChat, Orchestrator, Other};
+use OxiToolGroup::{Browser, Delegation, NotesAndChat, Orchestrator, Other};
 
 /// Every oxi tool the setting covers. Defaults keep what oxi did before the setting existed.
 pub const OXI_TOOLS: &[OxiToolInfo] = &[
@@ -147,6 +150,94 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
         false,
         false,
         "Stops a delegated task.",
+    ),
+    tool(
+        "browser_navigate",
+        "Navigate browser",
+        Browser,
+        false,
+        false,
+        "Opens a URL or navigates back, forward, or reloads in oxi's browser.",
+    ),
+    tool(
+        "browser_snapshot",
+        "Inspect page",
+        Browser,
+        false,
+        true,
+        "Reads the current page URL, title, interactive elements, and visible text.",
+    ),
+    tool(
+        "browser_click",
+        "Click element",
+        Browser,
+        false,
+        false,
+        "Clicks an element or coordinate in oxi's browser.",
+    ),
+    tool(
+        "browser_type",
+        "Type into page",
+        Browser,
+        false,
+        false,
+        "Types text into an input field in oxi's browser.",
+    ),
+    tool(
+        "browser_press",
+        "Press key",
+        Browser,
+        false,
+        false,
+        "Sends a keyboard key press to oxi's browser.",
+    ),
+    tool(
+        "browser_scroll",
+        "Scroll page",
+        Browser,
+        false,
+        false,
+        "Scrolls the active page in oxi's browser.",
+    ),
+    tool(
+        "browser_eval",
+        "Run JavaScript",
+        Browser,
+        true,
+        false,
+        "Evaluates arbitrary JavaScript inside the active browser tab.",
+    ),
+    tool(
+        "browser_screenshot",
+        "Capture screenshot",
+        Browser,
+        false,
+        true,
+        "Saves a PNG screenshot of the active browser page.",
+    ),
+    tool(
+        "browser_tabs",
+        "Manage tabs",
+        Browser,
+        false,
+        false,
+        "Lists, opens, switches, or closes tabs in oxi's browser.",
+    ),
+    tool(
+        "browser_console",
+        "Read console logs",
+        Browser,
+        false,
+        true,
+        "Reads console messages and failed network requests from the active tab.",
+    ),
+    tool(
+        "browser_wait",
+        "Wait on page",
+        Browser,
+        false,
+        true,
+        "Waits for a selector or text to appear in oxi's browser.",
     ),
     tool(
         "todo_write",
@@ -331,6 +422,7 @@ mod tests {
         for name in crate::orchestrator::NAMES
             .into_iter()
             .chain(crate::delegation::NAMES)
+            .chain(crate::browser::tools::NAMES)
             .chain(crate::evidence::tools::NAMES)
         {
             assert!(oxi_tool_info(name).is_some(), "{name} missing");

@@ -79,6 +79,7 @@ pub(crate) enum Panel {
     Explorer,
     Search,
     SourceControl,
+    Browser,
     Terminal,
     ActivityLog,
     WordWrap,
@@ -486,6 +487,9 @@ fn build_menus() -> Vec<MenuSpec> {
                 c(keys("Source Control", cmd_shift(), Key::B)
                     .palette("View: Toggle Source Control")
                     .panel(Panel::SourceControl)),
+                c(keys("Browser", cmd().plus(Modifiers::ALT), Key::B)
+                    .palette("View: Toggle Browser")
+                    .panel(Panel::Browser)),
                 c(keys("Terminal", terminal.0, terminal.1)
                     .palette("View: Toggle Terminal")
                     .panel(Panel::Terminal)),
@@ -841,6 +845,7 @@ impl OxiApp {
             Panel::Explorer => sidebar(SidebarMode::Explorer),
             Panel::Search => sidebar(SidebarMode::Search),
             Panel::SourceControl => self.conv.git_ui.open,
+            Panel::Browser => self.conv.browser_ui.open,
             Panel::Terminal => self.conv.terminal_panel.open,
             Panel::ActivityLog => super::activity_window::activity_window_open(ctx),
             Panel::WordWrap => self.conv.settings.editor.word_wrap,

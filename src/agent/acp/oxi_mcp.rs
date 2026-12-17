@@ -49,6 +49,10 @@ pub(super) fn server_spec(
             dir.to_string_lossy().into_owned(),
         ));
     }
+    if let Some(ep) = crate::browser::ipc::active_endpoint() {
+        env.push((crate::browser::ipc::BRIDGE_URL_ENV.to_string(), ep.url));
+        env.push((crate::browser::ipc::BRIDGE_TOKEN_ENV.to_string(), ep.token));
+    }
     Some(ServerSpec {
         command: exe.to_string_lossy().into_owned(),
         args: vec![SUBCOMMAND.to_string()],
@@ -107,6 +111,7 @@ pub(super) fn oxi_tool_name(s: &str) -> Option<&'static str> {
         .chain(crate::evidence::tools::NAMES)
         .chain(crate::delegation::NAMES)
         .chain(crate::orchestrator::NAMES)
+        .chain(crate::browser::tools::NAMES)
         .find(|tool| {
             s.strip_suffix(tool)
                 .and_then(|rest| rest.strip_suffix(['_', '.', '/', ':']))
@@ -198,6 +203,22 @@ fn offers_orchestration() -> bool {
     orchestrator_role() == Some(crate::orchestrator::Role::Lead)
 }
 
+fn offers_browser() -> bool {
+    if std::env::var_os(crate::browser::ipc::BRIDGE_URL_ENV).is_none() {
+        return false;
+    }
+    let index = crate::settings::ALL_TOOL_NAMES
+        .iter()
+        .position(|name| *name == crate::browser::tools::NAVIGATE);
+    let settings = std::fs::read(crate::settings::AppSettings::config_path())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    match (index, settings) {
+        (Some(index), Some(settings)) => settings["tools_enabled"][index].as_bool().unwrap_or(true),
+        _ => true,
+    }
+}
+
 fn instructions() -> String {
     let mut text = String::from(
         "oxi shows the todo_write checklist live above the user's composer. \
@@ -223,6 +244,11 @@ fn instructions() -> String {
     if offers_orchestration() {
         text.push(' ');
         text.push_str(crate::orchestrator::INSTRUCTIONS);
+    }
+    if offers_browser() {
+        text.push_str(
+            " browser_navigate, browser_snapshot, browser_click, browser_type, browser_press,              browser_scroll, browser_eval, browser_screenshot, browser_tabs, browser_console,              and browser_wait control oxi's built-in browser live in the user's app.",
+        );
     }
     text
 }
@@ -312,6 +338,9 @@ fn handle(msg: &Value) -> Option<Value> {
             if offers_orchestration() {
                 tools.extend(crate::orchestrator::tool_definitions().iter().map(as_mcp));
             }
+            if offers_browser() {
+                tools.extend(crate::browser::tools::mcp_tool_definitions());
+            }
             json!({ "tools": tools })
         }
         "tools/call"
@@ -329,6 +358,19 @@ fn handle(msg: &Value) -> Option<Value> {
                 Ok(text) => (text, false),
                 Err(e) => (e, true),
             };
+            json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
+        }
+        "tools/call"
+            if msg["params"]["name"]
+                .as_str()
+                .is_some_and(|name| crate::browser::tools::NAMES.contains(&name)) =>
+        {
+            let name = msg["params"]["name"].as_str().unwrap_or_default();
+            let (text, is_error) =
+                match crate::browser::tools::call(name, &msg["params"]["arguments"]) {
+                    Ok(text) => (text, false),
+                    Err(e) => (e, true),
+                };
             json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
         }
         "tools/call"
@@ -446,6 +488,15 @@ mod tests {
         );
         assert_eq!(oxi_tool_name("mcp_oxi_task_status"), Some("task_status"));
         assert_eq!(oxi_tool_name("mcp_oxi_task_cancel"), Some("task_cancel"));
+        assert_eq!(
+            oxi_tool_name("mcp__oxi__browser_navigate"),
+            Some("browser_navigate")
+        );
+        assert_eq!(oxi_tool_name("oxi.browser_click"), Some("browser_click"));
+        assert_eq!(
+            oxi_tool_name("mcp_oxi_browser_console"),
+            Some("browser_console")
+        );
         assert_eq!(
             oxi_tool(
                 &json!({"title": "Scratchpad", "_meta": {"claudeCode": {"toolName": "mcp__oxi__scratchpad"}}})

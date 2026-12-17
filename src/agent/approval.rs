@@ -50,6 +50,11 @@ pub fn approval_summary(name: &str, args: &Option<Value>) -> String {
         "move" => &["from", "From"],
         "scratchpad" => &["mode"],
         "generate_image" => &["prompt"],
+        "browser_navigate" => &["url", "action"],
+        "browser_click" => &["ref", "selector"],
+        "browser_type" => &["text", "ref", "selector"],
+        "browser_eval" => &["expression"],
+        "browser_wait" => &["selector", "text"],
         _ => &[],
     };
     fields

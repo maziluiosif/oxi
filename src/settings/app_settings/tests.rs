@@ -277,7 +277,7 @@ fn tools_enabled_default_all_true() {
 
 #[test]
 fn all_tool_names_has_expected_tools() {
-    assert_eq!(ALL_TOOL_NAMES.len(), 23);
+    assert_eq!(ALL_TOOL_NAMES.len(), 34);
     // Positional flags: new tools are appended after the original ones.
     assert_eq!(
         &ALL_TOOL_NAMES[15..],
@@ -289,7 +289,18 @@ fn all_tool_names_has_expected_tools() {
             "delegate_task",
             "task_status",
             "task_cancel",
-            "generate_image"
+            "generate_image",
+            "browser_navigate",
+            "browser_snapshot",
+            "browser_click",
+            "browser_type",
+            "browser_press",
+            "browser_scroll",
+            "browser_eval",
+            "browser_screenshot",
+            "browser_tabs",
+            "browser_console",
+            "browser_wait",
         ]
     );
     assert!(ALL_TOOL_NAMES.contains(&"bash"));

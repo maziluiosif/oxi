@@ -12,6 +12,7 @@
 mod agent;
 mod app;
 mod app_dirs;
+mod browser;
 mod child_env;
 mod code_nav;
 mod compute;

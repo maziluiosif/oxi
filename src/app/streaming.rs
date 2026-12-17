@@ -440,6 +440,17 @@ impl OxiApp {
                     }
                 }
             }
+            Some(super::compaction::SlashCommand::Browser(url)) => {
+                self.push_input_history(&text);
+                self.conv.composer.history_index = None;
+                self.conv.composer.history_draft.clear();
+                self.conv.composer.input.clear();
+                match url {
+                    Some(u) => self.open_browser_url(&u),
+                    None => self.toggle_browser_panel(),
+                }
+                return;
+            }
             // The agent's connection turns it into the real prompt; the chat keeps `/learn`.
             Some(super::compaction::SlashCommand::Learn) => {
                 if !self.ensure_session_config(key).provider.is_acp() {
