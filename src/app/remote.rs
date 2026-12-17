@@ -66,8 +66,65 @@ enum Asked {
     CliStatus {
         host: String,
     },
+    /// `delegations.list` snapshot of delegated tasks & Orchestrator workers on `host`.
+    DelegationsList {
+        host: String,
+    },
+    /// `prompt.unsteer` reply so `steer_pending` only moves back when the daemon hadn't read it.
+    Unsteer {
+        file: String,
+        index: usize,
+    },
     /// Shown as a sidebar notice when it fails.
     Action(&'static str),
+}
+
+/// One delegated task or Orchestrator worker reported by a daemon (local or SSH).
+#[derive(Clone, Debug)]
+pub(crate) struct DaemonDelegationRow {
+    pub host: String,
+    pub parent: String,
+    pub status: crate::delegation::Status,
+    pub delivered: bool,
+    pub discardable: bool,
+    pub in_use: bool,
+    pub preparing: bool,
+    pub cleaning_up: bool,
+}
+
+impl DaemonDelegationRow {
+    pub(crate) fn is_worker(&self) -> bool {
+        self.status.worker.is_some()
+    }
+
+    pub(crate) fn chat_location(&self) -> Option<String> {
+        self.status
+            .chat
+            .as_deref()
+            .map(|c| daemon_location(&self.host, c))
+    }
+
+    pub(crate) fn worktree_location(&self) -> Option<String> {
+        self.status
+            .worktree
+            .as_deref()
+            .map(|w| daemon_location(&self.host, w))
+    }
+
+    fn from_wire(host: &str, v: &Value) -> Option<Self> {
+        let status: crate::delegation::Status = serde_json::from_value(v["status"].clone()).ok()?;
+        let parent = v["parent"].as_str()?.to_string();
+        Some(Self {
+            host: host.to_string(),
+            parent,
+            status,
+            delivered: v["delivered"].as_bool().unwrap_or(false),
+            discardable: v["discardable"].as_bool().unwrap_or(false),
+            in_use: v["in_use"].as_bool().unwrap_or(false),
+            preparing: v["preparing"].as_bool().unwrap_or(false),
+            cleaning_up: v["cleaning_up"].as_bool().unwrap_or(false),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,10 +223,30 @@ pub(crate) struct RemoteState {
     pub(crate) dismissed_roots: HashSet<String>,
     /// Updating, restarting and signing in on each server (`super::remote_admin`).
     pub(crate) admin: super::remote_admin::RemoteAdminState,
+    /// Live delegated tasks & Orchestrator workers reported by connected daemons (local + SSH).
+    pub(crate) delegations: Vec<DaemonDelegationRow>,
 }
 
-/// [`RemoteState::computer_use`] key of the machine running the app.
-pub(crate) const LOCAL_MACHINE: &str = "";
+/// [`RemoteState::computer_use`] key of the machine running the app (and the local daemon host key).
+pub(crate) const LOCAL_MACHINE: &str = crate::remote::client::LOCAL_HOST;
+
+/// Turn a daemon-side path on `host` into the app's workspace/session path (`ssh://host/...` for
+/// remote servers, or the plain local path for [`LOCAL_MACHINE`]).
+pub(crate) fn daemon_location(host: &str, path: &str) -> String {
+    if host == LOCAL_MACHINE {
+        path.to_string()
+    } else {
+        crate::remote::location(host, path)
+    }
+}
+
+fn daemon_host_label(host: &str) -> &str {
+    if host == LOCAL_MACHINE {
+        "the local oxi daemon"
+    } else {
+        host
+    }
+}
 
 /// The button that asks for computer use's Accessibility access; on a Mac it opens System
 /// Settings at that list.
@@ -198,6 +275,7 @@ impl Default for RemoteState {
             settings: HashMap::new(),
             dismissed_roots: HashSet::new(),
             admin: Default::default(),
+            delegations: Vec::new(),
         }
     }
 }
@@ -214,7 +292,11 @@ impl RemoteState {
                     ctx.request_repaint();
                 }
             });
-            let client = Client::connect(host, None, self.notes_tx.clone(), waker);
+            let client = if host == LOCAL_MACHINE {
+                Client::connect_local(self.notes_tx.clone(), waker)
+            } else {
+                Client::connect(host, None, self.notes_tx.clone(), waker)
+            };
             self.clients.insert(host.to_string(), client);
         }
         &self.clients[host]
@@ -297,8 +379,48 @@ impl OxiApp {
         }
     }
 
+    pub(crate) fn uses_local_daemon(&self) -> bool {
+        self.conn.local_daemon && !self.conn.no_session
+    }
+
+    pub(crate) fn local_daemon_connected(&self) -> bool {
+        self.uses_local_daemon() && self.remote.connected(LOCAL_MACHINE).is_some()
+    }
+
+    /// The daemon host serving workspace `wi`: an SSH host alias for remote workspaces,
+    /// [`LOCAL_MACHINE`] (`""`) for local workspaces when the local daemon is enabled, or `None`
+    /// in in-process fallback mode (`--no-session` / tests).
+    pub(crate) fn daemon_host_of_workspace(&self, wi: usize) -> Option<&str> {
+        let root = &self.conv.workspaces.get(wi)?.root_path;
+        if let Some(host) = crate::remote::host_of(root) {
+            Some(host)
+        } else if self.uses_local_daemon() {
+            Some(LOCAL_MACHINE)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn is_daemon_workspace(&self, wi: usize) -> bool {
+        self.daemon_host_of_workspace(wi).is_some()
+    }
+
+    pub(crate) fn is_daemon_key(&self, key: SessionKey) -> bool {
+        self.is_daemon_workspace(key.workspace_idx)
+    }
+
+    pub(crate) fn daemon_split_path(&self, path: &str) -> Option<(String, String)> {
+        if let Some((host, p)) = crate::remote::split(path) {
+            Some((host.to_string(), p.to_string()))
+        } else if self.uses_local_daemon() {
+            Some((LOCAL_MACHINE.to_string(), path.to_string()))
+        } else {
+            None
+        }
+    }
+
     pub(super) fn remote_offline(&self, key: SessionKey) -> bool {
-        crate::remote::host_of(&self.conv.workspaces[key.workspace_idx].root_path)
+        self.daemon_host_of_workspace(key.workspace_idx)
             .is_some_and(|host| self.remote.connected(host).is_none())
     }
 
@@ -306,7 +428,7 @@ impl OxiApp {
         self.is_remote_workspace(key.workspace_idx)
     }
 
-    /// Connect to the hosts of the remote workspaces restored at start (and the active server).
+    /// Connect to the hosts of the remote workspaces restored at start (and the local daemon).
     pub(crate) fn connect_remote_workspaces(&mut self) {
         let mut hosts: HashSet<String> = self
             .conv
@@ -316,6 +438,9 @@ impl OxiApp {
             .collect();
         if let Some(active_host) = self.conv.servers.active.host() {
             hosts.insert(active_host.to_string());
+        }
+        if self.uses_local_daemon() {
+            hosts.insert(LOCAL_MACHINE.to_string());
         }
         for host in hosts {
             self.remote.client(&host);
@@ -589,10 +714,16 @@ impl OxiApp {
 
     /// Workspaces showing folder `path` of `host`.
     fn workspaces_at(&self, host: &str, path: &str) -> Vec<usize> {
+        let normalized = crate::session_store::normalize_root(path);
         (0..self.conv.workspaces.len())
             .filter(|&wi| {
-                crate::remote::split(&self.conv.workspaces[wi].root_path)
-                    .is_some_and(|(h, p)| h == host && p == path)
+                let root = &self.conv.workspaces[wi].root_path;
+                if host == LOCAL_MACHINE {
+                    !crate::remote::is_remote(root)
+                        && crate::session_store::normalize_root(root) == normalized
+                } else {
+                    crate::remote::split(root).is_some_and(|(h, p)| h == host && p == path)
+                }
             })
             .collect()
     }
@@ -622,13 +753,15 @@ impl OxiApp {
                     params,
                 } => self.on_remote_notification(&host, &method, &params),
                 Note::Resync { host, chat, result } => {
-                    let file = crate::remote::location(&host, &chat);
+                    let file = daemon_location(&host, &chat);
                     if let Some(key) = self.key_for_file(&file) {
                         self.apply_remote_snapshot(key, &result);
                         // An approval may have arrived or been resolved from another
                         // client while this one was offline.
                         let run = self.run_state_mut(key);
                         run.pending_approval = snapshot_approval(&result);
+                        run.remote_steer_available =
+                            result["steer_available"].as_bool().unwrap_or(false);
                         run.last_event_at = Some(std::time::Instant::now());
                         run.stream_retrying = None;
                     }
@@ -653,57 +786,64 @@ impl OxiApp {
     }
 
     fn on_remote_state(&mut self, host: &str, state: ConnState) {
-        if let Some(dialog) = self.remote.dialog.as_mut()
-            && dialog.connected_host.as_deref() == Some(host)
-        {
+        let is_local = host == LOCAL_MACHINE;
+        if !is_local {
+            if let Some(dialog) = self.remote.dialog.as_mut()
+                && dialog.connected_host.as_deref() == Some(host)
+            {
+                match &state {
+                    ConnState::Connected => {
+                        if dialog.pending.is_none() {
+                            let path = dialog.current_path();
+                            self.remote_browse(&path);
+                        }
+                    }
+                    ConnState::Failed(_) | ConnState::Connecting => {
+                        dialog.pending = None;
+                        dialog.error = None;
+                    }
+                }
+            }
+            self.on_remote_admin_state(host, &state);
+            // When a remote server finishes connecting, always load its settings so both
+            // Server Settings and remote chat/workspace views mirror the server's local oxi config.
             match &state {
                 ConnState::Connected => {
-                    if dialog.pending.is_none() {
-                        let path = dialog.current_path();
-                        self.remote_browse(&path);
+                    let is_dirty = self
+                        .remote
+                        .settings
+                        .get(host)
+                        .is_some_and(RemoteSettingsCache::is_dirty);
+                    if !is_dirty {
+                        self.remote_fetch_settings(host);
                     }
                 }
-                ConnState::Failed(_) | ConnState::Connecting => {
-                    dialog.pending = None;
-                    dialog.error = None;
-                }
-            }
-        }
-        self.on_remote_admin_state(host, &state);
-        // When a remote server finishes connecting, always load its settings so both
-        // Server Settings and remote chat/workspace views mirror the server's local oxi config.
-        match &state {
-            ConnState::Connected => {
-                let is_dirty = self
-                    .remote
-                    .settings
-                    .get(host)
-                    .is_some_and(RemoteSettingsCache::is_dirty);
-                if !is_dirty {
-                    self.remote_fetch_settings(host);
-                }
-            }
-            ConnState::Failed(err) => {
-                if let Some(cache) = self.remote.settings.get_mut(host) {
-                    cache.fetching = false;
-                    if cache.status != RemoteSettingsStatus::Ready {
-                        cache.status = RemoteSettingsStatus::Failed(err.clone());
+                ConnState::Failed(err) => {
+                    if let Some(cache) = self.remote.settings.get_mut(host) {
+                        cache.fetching = false;
+                        if cache.status != RemoteSettingsStatus::Ready {
+                            cache.status = RemoteSettingsStatus::Failed(err.clone());
+                        }
                     }
                 }
+                ConnState::Connecting => {}
             }
-            ConnState::Connecting => {}
         }
         if state != ConnState::Connected {
             return;
         }
-        self.remote
-            .load_failed
-            .retain(|f| crate::remote::host_of(f) != Some(host));
+        self.remote.load_failed.retain(|f| {
+            if is_local {
+                crate::remote::is_remote(f)
+            } else {
+                crate::remote::host_of(f) != Some(host)
+            }
+        });
         if !self.remote.was_connected.insert(host.to_string()) {
             // Back after a drop: what was read before may be out of date. Idle chats are read
             // again when shown (the open one right away); followed turns re-attach themselves.
             for wi in 0..self.conv.workspaces.len() {
-                if crate::remote::host_of(&self.conv.workspaces[wi].root_path) != Some(host) {
+                if self.daemon_host_of_workspace(wi) != Some(host) {
                     continue;
                 }
                 for si in 0..self.conv.workspaces[wi].sessions.len() {
@@ -719,8 +859,9 @@ impl OxiApp {
             }
             self.ensure_active_session_loaded();
         }
+        self.remote_fetch_delegations(host);
         for wi in 0..self.conv.workspaces.len() {
-            if crate::remote::host_of(&self.conv.workspaces[wi].root_path) == Some(host) {
+            if self.daemon_host_of_workspace(wi) == Some(host) {
                 self.remote_list_chats(wi);
             }
         }
@@ -728,7 +869,7 @@ impl OxiApp {
 
     fn on_remote_notification(&mut self, host: &str, method: &str, params: &Value) {
         let chat = params["chat"].as_str().unwrap_or_default();
-        let file = crate::remote::location(host, chat);
+        let file = daemon_location(host, chat);
         match method {
             "chats_changed" => {
                 let root = str_of(params, "root");
@@ -773,7 +914,65 @@ impl OxiApp {
                     }
                 }
             }
-            "settings_changed" => {
+            "delegations" => {
+                let parent = str_of(params, "parent");
+                if !parent.is_empty() {
+                    self.remote
+                        .delegations
+                        .retain(|d| !(d.host == host && d.parent == parent));
+                    if let Some(tasks) = params["tasks"].as_array() {
+                        for item in tasks {
+                            if let Some(row) = DaemonDelegationRow::from_wire(host, item) {
+                                self.remote.delegations.push(row);
+                            }
+                        }
+                    }
+                }
+            }
+            "worktree_added" => {
+                let path = str_of(params, "path");
+                if !path.is_empty() {
+                    let loc = daemon_location(host, &path);
+                    if !self.conv.workspaces.iter().any(|w| w.root_path == loc) {
+                        if host == LOCAL_MACHINE {
+                            self.add_background_worktree(std::path::Path::new(&path));
+                        } else {
+                            self.conv.workspaces.push(super::state::Workspace {
+                                root_path: loc,
+                                sessions: placeholder_sessions(),
+                                active: 0,
+                                sidebar_folded: false,
+                                pinned: Vec::new(),
+                                archived: Vec::new(),
+                                folded_groups: Vec::new(),
+                                added_at: Some(crate::settings::unix_now()),
+                                worktree: None,
+                            });
+                            let wi = self.conv.workspaces.len() - 1;
+                            self.remote_list_chats(wi);
+                        }
+                    }
+                }
+            }
+            "worktree_removed" => {
+                let path = str_of(params, "path");
+                if !path.is_empty() {
+                    let loc = daemon_location(host, &path);
+                    if let Some(wi) = self.conv.workspaces.iter().position(|w| w.root_path == loc) {
+                        self.delete_workspace(wi);
+                    }
+                    self.request(crate::git::GitOp::Refresh);
+                    self.conv.explorer.cache.invalidate();
+                }
+            }
+            "delegation_notice" => {
+                if let Some(text) = params["text"].as_str()
+                    && !text.is_empty()
+                {
+                    self.notify_composer(text);
+                }
+            }
+            "settings_changed" if host != LOCAL_MACHINE => {
                 let (saving, dirty) = self
                     .remote
                     .settings
@@ -986,22 +1185,31 @@ impl OxiApp {
                 }) else {
                     return;
                 };
-                let file = crate::remote::location(&host, &str_of(&value, "chat"));
+                let file = daemon_location(&host, &str_of(&value, "chat"));
                 let new_chat = self.session_by_key(key).session_file.is_none();
-                let session = self.session_mut_by_key(key);
-                session.session_file = Some(file);
-                if let Some(title) = value["title"].as_str().filter(|t| !t.is_empty()) {
-                    session.title = title.to_string();
-                }
-                // The prompt as the server stored it (its @mentions expanded).
-                if let Some(index) = value["user_index"].as_u64().map(|i| i as usize)
-                    && let Some(stored) = protocol::messages_from_json(&value["user"]).pop()
-                    && session
-                        .messages
-                        .get(index)
-                        .is_some_and(|m| m.role == MsgRole::User)
+                let previous_acp_key = new_chat.then(|| self.acp_session_key(key));
                 {
-                    session.messages[index] = stored;
+                    let session = self.session_mut_by_key(key);
+                    session.session_file = Some(file);
+                    if let Some(title) = value["title"].as_str().filter(|t| !t.is_empty()) {
+                        session.title = title.to_string();
+                    }
+                    // The prompt as the server stored it (its @mentions expanded).
+                    if let Some(index) = value["user_index"].as_u64().map(|i| i as usize)
+                        && let Some(stored) = protocol::messages_from_json(&value["user"]).pop()
+                        && session
+                            .messages
+                            .get(index)
+                            .is_some_and(|m| m.role == MsgRole::User)
+                    {
+                        session.messages[index] = stored;
+                    }
+                }
+                if let Some(old_key) = previous_acp_key {
+                    let new_key = self.acp_session_key(key);
+                    if old_key != new_key {
+                        crate::agent::acp::config_options::transfer(&old_key, &new_key);
+                    }
                 }
                 if new_chat && key == self.active_session_key() {
                     self.persist_active_session_selection();
@@ -1030,6 +1238,34 @@ impl OxiApp {
                 } else {
                     // Something else happened to the chat too; read all of it again.
                     self.remote_load_session(key);
+                }
+            }
+            Asked::DelegationsList { host } => {
+                if let Ok(value) = result {
+                    self.remote.delegations.retain(|d| d.host != host);
+                    if let Some(tasks) = value["tasks"].as_array() {
+                        for item in tasks {
+                            if let Some(row) = DaemonDelegationRow::from_wire(&host, item) {
+                                self.remote.delegations.push(row);
+                            }
+                        }
+                    }
+                }
+            }
+            Asked::Unsteer { file, index } => {
+                if let Ok(value) = result
+                    && value["removed"].as_bool() == Some(true)
+                    && let Some(key) = self.key_for_file(&file)
+                {
+                    let run = self.run_state_mut(key);
+                    if index < run.steer_pending.len() {
+                        let text = run.steer_pending.remove(index);
+                        run.queued.push_front(super::compaction::QueuedSend {
+                            text,
+                            images: Vec::new(),
+                            texts: Vec::new(),
+                        });
+                    }
                 }
             }
             Asked::Action(what) => {
@@ -1066,6 +1302,9 @@ impl OxiApp {
         {
             in_use.insert(host);
         }
+        if self.uses_local_daemon() {
+            in_use.insert(LOCAL_MACHINE);
+        }
         in_use.extend(self.remote.admin.hosts_in_use());
         for (asked, _) in &self.remote.asked {
             match asked {
@@ -1074,6 +1313,7 @@ impl OxiApp {
                 | Asked::SettingsSecret { host, .. }
                 | Asked::CliStatus { host }
                 | Asked::ComputerUse { host }
+                | Asked::DelegationsList { host }
                 | Asked::Turn { host, .. } => {
                     in_use.insert(host.as_str());
                 }
@@ -1103,14 +1343,14 @@ impl OxiApp {
     /// Ask for workspace `wi`'s chats (once at a time; asked again after if more changed).
     pub(crate) fn remote_list_chats(&mut self, wi: usize) {
         let root = self.conv.workspaces[wi].root_path.clone();
-        let Some((host, path)) = crate::remote::split(&root) else {
+        let Some((host, path)) = self.daemon_split_path(&root) else {
             return;
         };
         if self.remote.listing.contains(&root) {
             self.remote.relist.insert(root);
             return;
         }
-        let Some(client) = self.remote.connected(host) else {
+        let Some(client) = self.remote.connected(&host) else {
             return;
         };
         let pending = client.request("chats.list", json!({"root": path}));
@@ -1128,7 +1368,7 @@ impl OxiApp {
         else {
             return;
         };
-        let Some(host) = crate::remote::host_of(root).map(str::to_string) else {
+        let Some(host) = self.daemon_host_of_workspace(wi).map(str::to_string) else {
             return;
         };
         let mut listed: Vec<(String, Value)> = chats
@@ -1136,7 +1376,7 @@ impl OxiApp {
             .map(|chats| {
                 chats
                     .iter()
-                    .map(|c| (crate::remote::location(&host, &str_of(c, "id")), c.clone()))
+                    .map(|c| (daemon_location(&host, &str_of(c, "id")), c.clone()))
                     .collect()
             })
             .unwrap_or_default();
@@ -1224,7 +1464,7 @@ impl OxiApp {
         for (file, chat) in added {
             self.insert_session_row(wi, session_from(file, chat));
         }
-        // Titles and ages of the chats both sides know.
+        // Titles, ages, and background-tool status of the chats both sides know.
         for (file, chat) in &listed {
             if let Some(key) = self.key_for_file(file) {
                 let renaming = self.conv.sidebar.renaming_session
@@ -1235,6 +1475,10 @@ impl OxiApp {
                     session.title = str_of(chat, "title");
                 }
                 session.modified = modified_from(chat);
+                let bg = chat["background_tools"].as_bool().unwrap_or(false);
+                if bg || self.flow.sessions.contains_key(&key) {
+                    self.run_state_mut(key).remote_background_tools = bg;
+                }
             }
         }
         self.follow_listed_turns(&listed);
@@ -1253,12 +1497,12 @@ impl OxiApp {
         }
     }
 
-    /// Ask for a remote chat's transcript (and follow its turn if one runs).
+    /// Ask for a daemon-backed chat's transcript (and follow its turn if one runs).
     pub(crate) fn remote_load_session(&mut self, key: SessionKey) {
         let Some(file) = self.session_by_key(key).session_file.clone() else {
             return;
         };
-        let Some((host, chat)) = crate::remote::split(&file) else {
+        let Some((host, chat)) = self.daemon_split_path(&file) else {
             return;
         };
         if self.remote.loading.contains(&file) || self.remote.load_failed.contains(&file) {
@@ -1266,7 +1510,7 @@ impl OxiApp {
         }
         let root = self.conv.workspaces[key.workspace_idx].root_path.clone();
         let root_path = crate::remote::path_of(&root).to_string();
-        let Some(client) = self.remote.connected(host) else {
+        let Some(client) = self.remote.connected(&host) else {
             return;
         };
         let (pending, rx) = client.attach(&root_path, &chat);
@@ -1328,6 +1572,10 @@ impl OxiApp {
         if key == self.active_session_key() {
             self.restore_active_session_config();
         }
+        let bg = snapshot["background_tools"].as_bool().unwrap_or(false);
+        if bg || self.flow.sessions.contains_key(&key) {
+            self.run_state_mut(key).remote_background_tools = bg;
+        }
     }
 
     /// Show a turn the server runs for `key` (started elsewhere) as if it ran here.
@@ -1339,23 +1587,24 @@ impl OxiApp {
         run.approval_tx = None;
         run.cancel_agent = Some(Arc::new(AtomicBool::new(false)));
         run.pending_approval = snapshot_approval(snapshot);
+        run.remote_steer_available = snapshot["steer_available"].as_bool().unwrap_or(false);
         run.plan_mode = snapshot["plan"].as_bool().unwrap_or(run.plan_mode);
         run.evidence_mode
             .set(snapshot["evidence"].as_bool().unwrap_or(false));
     }
 
-    /// `send_prompt_payload` for a remote chat: start the turn on the server. The chat ends
+    /// `send_prompt_payload` for a daemon-backed chat (local daemon or SSH server). The chat ends
     /// with the prompt and the empty reply the events stream into.
     pub(crate) fn start_remote_turn(&mut self, key: SessionKey) -> Result<(), String> {
         let root = self.conv.workspaces[key.workspace_idx].root_path.clone();
-        let (host, root_path) =
-            crate::remote::split(&root).ok_or("internal: not a remote workspace")?;
-        let host = host.to_string();
-        let root_path = root_path.to_string();
+        let (host, root_path) = self
+            .daemon_split_path(&root)
+            .ok_or("internal: not a daemon-backed workspace")?;
         if self.remote.connected(&host).is_none() {
             self.remote.client(&host).retry_now();
             return Err(format!(
-                "Not connected to {host}. Reconnecting; try again in a moment."
+                "Not connected to {}. Reconnecting; try again in a moment.",
+                daemon_host_label(&host)
             ));
         }
         let config = self.ensure_session_config(key);
@@ -1401,6 +1650,9 @@ impl OxiApp {
                 params["history"] = history_json.clone();
             }
         }
+        let steer_immediately = !config.provider.is_acp()
+            && config.provider != crate::settings::LlmProviderKind::Router
+            && config.provider != crate::settings::LlmProviderKind::Orchestrator;
         let client = self.remote.client(&host);
         let (pending, rx) = client.start_turn(params, history_json);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1409,6 +1661,7 @@ impl OxiApp {
         run.agent_rx = Some(rx);
         run.approval_tx = None;
         run.pending_approval = None;
+        run.remote_steer_available = steer_immediately;
         run.cancel_agent = Some(Arc::clone(&cancel));
         run.undo_journal = None;
         self.remote
@@ -1417,12 +1670,104 @@ impl OxiApp {
         Ok(())
     }
 
-    /// The chat's host and id on it, when it is a saved remote chat.
+    /// The chat's daemon host, daemon-side chat id, and daemon-side root path, when it is a
+    /// saved daemon-backed chat.
     fn remote_chat(&self, key: SessionKey) -> Option<(String, String, String)> {
         let file = self.session_by_key(key).session_file.as_deref()?;
-        let (host, chat) = crate::remote::split(file)?;
+        let (host, chat) = self.daemon_split_path(file)?;
         let root = crate::remote::path_of(&self.conv.workspaces[key.workspace_idx].root_path);
-        Some((host.to_string(), chat.to_string(), root.to_string()))
+        Some((host, chat, root.to_string()))
+    }
+
+    /// Hand a mid-turn follow-up message to the daemon running `key`'s turn.
+    pub(crate) fn remote_steer_prompt(&mut self, key: SessionKey, text: &str) -> bool {
+        let Some((host, chat, _)) = self.remote_chat(key) else {
+            return false;
+        };
+        let Some(client) = self.remote.connected(&host) else {
+            return false;
+        };
+        let pending = client.request("prompt.steer", json!({"chat": chat, "text": text}));
+        self.remote.asked.push((
+            Asked::Action("Could not send the follow-up message"),
+            pending,
+        ));
+        true
+    }
+
+    /// Ask the daemon to remove a pending steered message before the agent reads it.
+    pub(crate) fn remote_unsteer_prompt(&mut self, key: SessionKey, index: usize) {
+        let Some((host, chat, _)) = self.remote_chat(key) else {
+            return;
+        };
+        let Some(file) = self.session_by_key(key).session_file.clone() else {
+            return;
+        };
+        let Some(client) = self.remote.connected(&host) else {
+            return;
+        };
+        let pending = client.request("prompt.unsteer", json!({"chat": chat, "index": index}));
+        self.remote
+            .asked
+            .push((Asked::Unsteer { file, index }, pending));
+    }
+
+    /// Fetch the current delegated tasks & Orchestrator workers tracked by `host`.
+    pub(crate) fn remote_fetch_delegations(&mut self, host: &str) {
+        let Some(client) = self.remote.connected(host) else {
+            return;
+        };
+        let pending = client.request("delegations.list", json!({}));
+        self.remote.asked.push((
+            Asked::DelegationsList {
+                host: host.to_string(),
+            },
+            pending,
+        ));
+    }
+
+    pub(crate) fn remote_cancel_delegation(&mut self, host: &str, parent: &str, task: &str) {
+        if let Some(client) = self.remote.connected(host) {
+            let pending =
+                client.request("delegation.cancel", json!({"parent": parent, "task": task}));
+            self.remote
+                .asked
+                .push((Asked::Action("Could not stop the task"), pending));
+        }
+    }
+
+    pub(crate) fn remote_merge_delegation(&mut self, host: &str, parent: &str, task: &str) {
+        if let Some(client) = self.remote.connected(host) {
+            let pending =
+                client.request("delegation.merge", json!({"parent": parent, "task": task}));
+            self.remote
+                .asked
+                .push((Asked::Action("Could not merge the worker"), pending));
+        }
+    }
+
+    pub(crate) fn remote_discard_delegation(&mut self, host: &str, parent: &str, task: &str) {
+        if let Some(client) = self.remote.connected(host) {
+            let pending = client.request(
+                "delegation.discard",
+                json!({"parent": parent, "task": task}),
+            );
+            self.remote
+                .asked
+                .push((Asked::Action("Could not discard the worker"), pending));
+        }
+    }
+
+    pub(crate) fn remote_dismiss_delegation(&mut self, host: &str, parent: &str, task: &str) {
+        if let Some(client) = self.remote.connected(host) {
+            let pending = client.request(
+                "delegation.dismiss",
+                json!({"parent": parent, "task": task}),
+            );
+            self.remote
+                .asked
+                .push((Asked::Action("Could not dismiss the task"), pending));
+        }
     }
 
     pub(super) fn remote_stop_subagent(
@@ -1677,16 +2022,17 @@ impl OxiApp {
                 .push((Asked::Action("Could not rename the chat"), pending));
         } else {
             self.conv.sidebar.notice = Some(format!(
-                "Not connected to {host}; the chat keeps its name there."
+                "Not connected to {}; the chat keeps its name there.",
+                daemon_host_label(&host)
             ));
         }
     }
 
     pub(crate) fn remote_delete_chat(&mut self, root: &str, file: &str) {
-        let Some((host, chat)) = crate::remote::split(file) else {
+        let Some((host, chat)) = self.daemon_split_path(file) else {
             return;
         };
-        if let Some(client) = self.remote.connected(host) {
+        if let Some(client) = self.remote.connected(&host) {
             let pending = client.request(
                 "chat.delete",
                 json!({"root": crate::remote::path_of(root), "chat": chat}),
@@ -1695,8 +2041,10 @@ impl OxiApp {
                 .asked
                 .push((Asked::Action("Could not delete the chat"), pending));
         } else {
-            self.conv.sidebar.notice =
-                Some(format!("Not connected to {host}; the chat stays there."));
+            self.conv.sidebar.notice = Some(format!(
+                "Not connected to {}; the chat stays there.",
+                daemon_host_label(&host)
+            ));
         }
     }
 
@@ -1760,5 +2108,71 @@ mod tests {
                 approval["tool"].as_str().map(str::to_owned)
             );
         }
+    }
+
+    #[test]
+    fn local_daemon_routing_and_delegation_notifications_work_without_ssh() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.conn.local_daemon = true;
+        app.conn.no_session = false;
+        app.active_workspace_mut().root_path = "/tmp/local-project".into();
+        let key = app.active_session_key();
+        assert!(!app.is_remote_key(key));
+        assert!(app.is_daemon_key(key));
+        assert_eq!(
+            app.daemon_host_of_workspace(key.workspace_idx),
+            Some(LOCAL_MACHINE)
+        );
+        assert_eq!(
+            daemon_location(LOCAL_MACHINE, "/tmp/chat.jsonl"),
+            "/tmp/chat.jsonl"
+        );
+        assert_eq!(
+            daemon_location("mini", "/tmp/chat.jsonl"),
+            "ssh://mini/tmp/chat.jsonl"
+        );
+
+        let ctx = egui::Context::default();
+        app.remote.ctx.lock().unwrap().replace(ctx.clone());
+        app.remote
+            .notes_tx
+            .send(Note::Server {
+                host: LOCAL_MACHINE.into(),
+                method: "delegations".into(),
+                params: json!({
+                    "parent": "/tmp/lead.jsonl#lead",
+                    "parent_chat": "/tmp/lead.jsonl",
+                    "tasks": [{
+                        "parent": "/tmp/lead.jsonl#lead",
+                        "status": {
+                            "task": "w1",
+                            "state": "running",
+                            "provider": "codexacp",
+                            "model": "gpt-5",
+                            "title": "Fix bug",
+                            "chat": "/tmp/wt/worker.jsonl",
+                            "worktree": "/tmp/wt",
+                            "worker": {
+                                "batch": "b1",
+                                "access": "edit",
+                                "root": "/tmp/local-project",
+                                "cwd": "/tmp/wt",
+                                "turns": 1
+                            }
+                        },
+                        "delivered": false,
+                        "discardable": false,
+                        "in_use": true,
+                        "preparing": false,
+                        "cleaning_up": false
+                    }]
+                }),
+            })
+            .unwrap();
+        app.drain_remote(&ctx);
+        assert_eq!(app.remote.delegations.len(), 1);
+        assert!(app.hidden_worker_chat(Some("/tmp/wt/worker.jsonl")));
+        assert!(app.hidden_worker_workspace("/tmp/wt"));
     }
 }

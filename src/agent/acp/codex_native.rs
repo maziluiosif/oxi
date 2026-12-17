@@ -255,6 +255,18 @@ struct CodexServerReq {
     id: Value,
     method: String,
     params: Value,
+    withdrawn: Arc<AtomicBool>,
+}
+
+/// Stable map key for a JSON-RPC `RequestId` (integer or string).
+fn request_id_key(id: &Value) -> Option<String> {
+    if let Some(s) = id.as_str() {
+        Some(format!("s:{s}"))
+    } else if let Some(n) = id.as_i64() {
+        Some(format!("i:{n}"))
+    } else {
+        id.as_u64().map(|n| format!("u:{n}"))
+    }
 }
 
 /// Completion payload delivered when `turn/completed` arrives.
@@ -269,6 +281,8 @@ struct CodexTurnCtx {
     event_tx: StdSender<AgentEvent>,
     req_tx: mpsc::UnboundedSender<CodexServerReq>,
     done_tx: Option<oneshot::Sender<TurnCompletion>>,
+    /// Pending server→client requests by JSON-RPC id, cancelled by `serverRequest/resolved`.
+    withdrawn_map: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     /// Per-item accumulated command output & metadata.
     tools: HashMap<String, CodexToolState>,
     /// Tracks whether `item/agentMessage/delta` already streamed text for an item.
@@ -595,7 +609,12 @@ pub(super) async fn spawn_conn(
         state.apply_effort(e);
     }
 
-    sessions::remember(spec.session_key, spec.command_line, spec.cwd, &thread_id);
+    // Persist only resumed sessions at spawn time; a brand-new blank thread created during
+    // `warm` is remembered once its first prompt actually starts, so switching away before
+    // prompting never leaves an empty thread in `sessions.json` that would later skip history.
+    if !needs_history {
+        sessions::remember(spec.session_key, spec.command_line, spec.cwd, &thread_id);
+    }
     if needs_history {
         let defaults_json = state.to_config_options();
         config_options::remember_defaults(spec.command_line, &defaults_json);
@@ -751,14 +770,16 @@ pub(super) async fn run_prompt(
     } else {
         text
     };
+    let send_history = !slash_command && handles.needs_history.load(Ordering::SeqCst);
+    let send_rules = !slash_command && handles.needs_rules.load(Ordering::SeqCst);
     let text = if slash_command {
         text
-    } else if handles.needs_history.swap(false, Ordering::SeqCst) {
+    } else if send_history {
         with_history(&history, &text)
     } else {
         with_missed(&missed, &text)
     };
-    let text = if !slash_command && handles.needs_rules.swap(false, Ordering::SeqCst) {
+    let text = if send_rules {
         learned_rules::with_rules(&cwd, &text)
     } else {
         text
@@ -794,6 +815,7 @@ pub(super) async fn run_prompt(
                 event_tx: event_tx.clone(),
                 req_tx,
                 done_tx: Some(done_tx),
+                withdrawn_map: Arc::new(Mutex::new(HashMap::new())),
                 tools: HashMap::new(),
                 streamed_messages: HashSet::new(),
                 streamed_reasoning: HashSet::new(),
@@ -844,6 +866,13 @@ pub(super) async fn run_prompt(
         .await;
         let turn_id = match started {
             Ok(Ok(res)) => {
+                if send_history {
+                    handles.needs_history.store(false, Ordering::SeqCst);
+                }
+                if send_rules {
+                    handles.needs_rules.store(false, Ordering::SeqCst);
+                }
+                sessions::remember(&session_key, &command_line, &cwd, &handles.thread_id);
                 if sets_mode {
                     handles
                         .native_plan
@@ -1197,8 +1226,11 @@ async fn handle_server_request(
                         name: "bash".into(),
                         args: Some(args),
                     });
-                    let d = wait_decision(approval_rx, cancel, None, None).await;
+                    let d = wait_decision(approval_rx, cancel, None, Some(&req.withdrawn)).await;
                     let _ = event_tx.send(AgentEvent::ApprovalResolved);
+                    if req.withdrawn.load(Ordering::SeqCst) {
+                        return;
+                    }
                     d
                 };
             let wire_decision =
@@ -1226,8 +1258,11 @@ async fn handle_server_request(
                     name: "edit".into(),
                     args: Some(args),
                 });
-                let d = wait_decision(approval_rx, cancel, None, None).await;
+                let d = wait_decision(approval_rx, cancel, None, Some(&req.withdrawn)).await;
                 let _ = event_tx.send(AgentEvent::ApprovalResolved);
+                if req.withdrawn.load(Ordering::SeqCst) {
+                    return;
+                }
                 d
             };
             let wire_decision =
@@ -1248,8 +1283,11 @@ async fn handle_server_request(
                     name: "permissions".into(),
                     args: Some(req.params.clone()),
                 });
-                let d = wait_decision(approval_rx, cancel, None, None).await;
+                let d = wait_decision(approval_rx, cancel, None, Some(&req.withdrawn)).await;
                 let _ = event_tx.send(AgentEvent::ApprovalResolved);
+                if req.withdrawn.load(Ordering::SeqCst) {
+                    return;
+                }
                 d
             };
             // Allow-prefix / allow-tool grants don't map onto a permissions profile, so they
@@ -1276,8 +1314,11 @@ async fn handle_server_request(
             let _ = event_tx.send(AgentEvent::ElicitationRequest {
                 params: elicit_params,
             });
-            let decision = wait_decision(approval_rx, cancel, None, None).await;
+            let decision = wait_decision(approval_rx, cancel, None, Some(&req.withdrawn)).await;
             let _ = event_tx.send(AgentEvent::ApprovalResolved);
+            if req.withdrawn.load(Ordering::SeqCst) {
+                return;
+            }
             let answers = elicitation_to_codex_answers(&questions, decision);
             let _ = write_line(
                 stdin,
@@ -1293,8 +1334,11 @@ async fn handle_server_request(
             let _ = event_tx.send(AgentEvent::ElicitationRequest {
                 params: elicit_params,
             });
-            let decision = wait_decision(approval_rx, cancel, None, None).await;
+            let decision = wait_decision(approval_rx, cancel, None, Some(&req.withdrawn)).await;
             let _ = event_tx.send(AgentEvent::ApprovalResolved);
+            if req.withdrawn.load(Ordering::SeqCst) {
+                return;
+            }
             let response = crate::agent::elicitation::response(decision);
             let _ = write_line(
                 stdin,
@@ -1488,10 +1532,18 @@ async fn read_loop(
         if let Some(id) = msg.get("id").filter(|id| !id.is_null()).cloned() {
             let ctx = turn_ctx.lock().await;
             if let Some(ctx) = ctx.as_ref() {
+                let withdrawn = Arc::new(AtomicBool::new(false));
+                if let Some(k) = request_id_key(&id) {
+                    ctx.withdrawn_map
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(k, withdrawn.clone());
+                }
                 let _ = ctx.req_tx.send(CodexServerReq {
                     id,
                     method: method.to_owned(),
                     params,
+                    withdrawn,
                 });
             }
             continue;
@@ -1506,6 +1558,18 @@ async fn read_loop(
         }
         let mut ctx = turn_ctx.lock().await;
         if let Some(ctx) = ctx.as_mut() {
+            if method == "serverRequest/resolved" {
+                if let Some(k) = params.get("requestId").and_then(request_id_key)
+                    && let Some(flag) = ctx
+                        .withdrawn_map
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&k)
+                {
+                    flag.store(true, Ordering::SeqCst);
+                }
+                continue;
+            }
             ctx.handle_notification(method, &params);
         }
     }

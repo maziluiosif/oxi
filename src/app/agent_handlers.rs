@@ -244,7 +244,11 @@ impl OxiApp {
             AgentEvent::SteerAvailable => {
                 let run = self.run_state_mut(key);
                 if run.waiting_response {
-                    run.steer = run.steer_offered.take();
+                    if let Some(inbox) = run.steer_offered.take() {
+                        run.steer = Some(inbox);
+                    } else {
+                        run.remote_steer_available = true;
+                    }
                 }
             }
             AgentEvent::SteerReturned => self.return_steered_message(key),
@@ -420,7 +424,17 @@ impl OxiApp {
                 }
             }
             AgentEvent::ContextUsage { used, size } => {
-                let provider = self.ensure_session_config(key).provider;
+                let provider = self
+                    .run_state(key)
+                    .and_then(|r| r.usage_target.as_ref().map(|(p, _)| *p))
+                    .unwrap_or_else(|| {
+                        let configured = self.ensure_session_config(key).provider;
+                        if configured == crate::settings::LlmProviderKind::Orchestrator {
+                            crate::orchestrator::lead_config(&self.conv.settings).provider
+                        } else {
+                            configured
+                        }
+                    });
                 self.session_mut_by_key(key).agent_context = Some((provider, used, size));
             }
             AgentEvent::SubagentUsage(usage) | AgentEvent::ExternalUsage(usage) => {

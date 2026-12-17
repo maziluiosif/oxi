@@ -232,6 +232,36 @@ impl ManagedHandles {
     }
 }
 
+/// Whether `conn` belongs to `kind`, so updating or signing into one CLI only recycles idle
+/// subprocesses for that provider instead of tearing down unrelated live agents.
+fn conn_matches_provider(kind: crate::settings::LlmProviderKind, conn: &ManagedConn) -> bool {
+    use crate::settings::LlmProviderKind;
+    match conn {
+        ManagedConn::Claude(_) => kind == LlmProviderKind::ClaudeCodeAcp,
+        ManagedConn::Codex(_) => kind == LlmProviderKind::CodexAcp,
+        ManagedConn::Acp(c) => {
+            let lower = c.command_line.to_ascii_lowercase();
+            match kind {
+                LlmProviderKind::ClaudeCodeAcp => lower.contains("claude"),
+                LlmProviderKind::CodexAcp => lower.contains("codex"),
+                LlmProviderKind::AntigravityAcp => {
+                    lower.contains("agy") || lower.contains("antigravity")
+                }
+                LlmProviderKind::CursorAcp => {
+                    lower.contains("cursor")
+                        || backend::split_shell_words(&lower)
+                            .first()
+                            .is_some_and(|w| backend::binary_stem(w) == "agent")
+                }
+                LlmProviderKind::CopilotAcp => lower.contains("copilot"),
+                LlmProviderKind::OpenCodeAcp => lower.contains("opencode"),
+                LlmProviderKind::MuseCodeAcp => lower.contains("muse"),
+                _ => false,
+            }
+        }
+    }
+}
+
 /// The running agents, plus one launch lock per session so a warm-up and the prompt right
 /// behind it share one subprocess instead of each starting their own.
 #[derive(Clone, Default)]
@@ -263,16 +293,7 @@ impl Agents {
                 if conn.busy() || conn.activity().background() {
                     return None;
                 }
-                let matches_kind = matches!(
-                    (kind, conn),
-                    (
-                        crate::settings::LlmProviderKind::ClaudeCodeAcp,
-                        ManagedConn::Claude(_)
-                    ) | (
-                        crate::settings::LlmProviderKind::CodexAcp,
-                        ManagedConn::Codex(_)
-                    ) | (_, ManagedConn::Acp(_))
-                );
+                let matches_kind = conn_matches_provider(kind, conn);
                 matches_kind.then(|| key.clone())
             })
             .collect();
@@ -1471,7 +1492,12 @@ async fn spawn_conn(
             (id, res, true)
         }
     };
-    sessions::remember(session_key, command_line, cwd, &session_id);
+    // Persist only resumed sessions at spawn time; a brand-new blank session created during
+    // `warm` is remembered once its first prompt actually runs, so switching away before
+    // prompting never leaves an empty session in `sessions.json` that would later skip history.
+    if !needs_history {
+        sessions::remember(session_key, command_line, cwd, &session_id);
+    }
     if needs_history && let Some(options) = res.get("configOptions") {
         config_options::remember_defaults(command_line, options);
     }
@@ -2030,14 +2056,16 @@ async fn run_prompt(
     } else {
         text
     };
+    let send_history = !slash_command && handles.needs_history.load(Ordering::SeqCst);
+    let send_rules = !slash_command && handles.needs_rules.load(Ordering::SeqCst);
     let text = if slash_command {
         text
-    } else if handles.needs_history.swap(false, Ordering::SeqCst) {
+    } else if send_history {
         with_history(&history, &text)
     } else {
         with_missed(&missed, &text)
     };
-    let text = if !slash_command && handles.needs_rules.swap(false, Ordering::SeqCst) {
+    let text = if send_rules {
         learned_rules::with_rules(&cwd, &text)
     } else {
         text
@@ -2169,6 +2197,13 @@ async fn run_prompt(
             .note_user_command();
     }
     if let Ok(res) = &result {
+        if send_history {
+            handles.needs_history.store(false, Ordering::SeqCst);
+        }
+        if send_rules {
+            handles.needs_rules.store(false, Ordering::SeqCst);
+        }
+        sessions::remember(&session_key, &command_line, &cwd, &handles.session_id);
         if let Some(notice) = stop_notice(res["stopReason"].as_str().unwrap_or_default()) {
             let _ = event_tx.send(AgentEvent::TextDelta(notice.to_string()));
         }

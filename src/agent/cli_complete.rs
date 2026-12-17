@@ -209,28 +209,40 @@ async fn codex(
     dir: &Path,
 ) -> Result<String, String> {
     let answer = dir.join("answer.txt");
-    let mut args: Vec<OsString> = [
-        "exec",
-        "--skip-git-repo-check",
-        "--sandbox",
-        "read-only",
-        "--color",
-        "never",
-        "-c",
-        "model_reasoning_effort=\"low\"",
-        "--output-last-message",
-    ]
-    .map(OsString::from)
-    .to_vec();
-    args.push(answer.clone().into_os_string());
-    let model = cfg.model_id.trim();
-    if !model.is_empty() && model != "default" {
-        args.extend(["--model", model].map(OsString::from));
-    }
-    // The prompt comes on stdin.
-    args.push("-".into());
+    let build_args = |ephemeral: bool| {
+        let mut args: Vec<OsString> = [
+            "exec",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            "--color",
+            "never",
+            "-c",
+            "model_reasoning_effort=\"low\"",
+        ]
+        .map(OsString::from)
+        .to_vec();
+        if ephemeral {
+            args.push("--ephemeral".into());
+        }
+        args.push("--output-last-message".into());
+        args.push(answer.clone().into_os_string());
+        let model = cfg.model_id.trim();
+        if !model.is_empty() && model != "default" {
+            args.extend(["--model", model].map(OsString::from));
+        }
+        // The prompt comes on stdin.
+        args.push("-".into());
+        args
+    };
     let input = format!("{system}\n\n{prompt}");
-    let output = run(program, &args, &input, dir, &cfg.acp_env()).await?;
+    let mut output = run(program, &build_args(true), &input, dir, &cfg.acp_env()).await?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("unexpected argument") || stderr.contains("unknown option") {
+            output = run(program, &build_args(false), &input, dir, &cfg.acp_env()).await?;
+        }
+    }
     if !output.status.success() {
         return Err(format!("codex exec failed: {}", tail(&output.stderr)));
     }
@@ -461,7 +473,24 @@ input=$(cat); printf 'Fix: %s\n[%s]' "$input" "$*" > "$out""#,
             "{answer}"
         );
         assert!(answer.contains("--sandbox read-only"), "{answer}");
+        assert!(answer.contains("--ephemeral"), "{answer}");
         assert!(!answer.contains("--model"), "{answer}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn older_codex_without_ephemeral_flag_falls_back() {
+        let (dir, program) = fake(
+            "codex",
+            r#"case "$*" in *--ephemeral*) echo "error: unexpected argument '--ephemeral'" >&2; exit 2;; esac
+out=""; prev=""; for a in "$@"; do [ "$prev" = "--output-last-message" ] && out="$a"; prev="$a"; done
+cat >/dev/null; printf 'Fallback [%s]' "$*" > "$out""#,
+        );
+        let cfg = config(LlmProviderKind::CodexAcp, "gpt-6.3-astra");
+        let answer = block_on(codex(&program, &cfg, "s", "p", &dir)).unwrap();
+        assert!(answer.contains("--sandbox read-only"), "{answer}");
+        assert!(answer.contains("--model gpt-6.3-astra"), "{answer}");
+        assert!(!answer.contains("--ephemeral"), "{answer}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

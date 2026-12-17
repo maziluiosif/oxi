@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::Shutdown;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -23,6 +24,9 @@ use serde_json::{Value, json};
 
 use super::protocol;
 use crate::agent::{AgentEvent, AgentOutcome};
+
+/// Host key used for the local `oxi headless --daemon` client (never collides with SSH hosts).
+pub const LOCAL_HOST: &str = "";
 
 /// The answer to one request.
 pub type Pending = Receiver<Result<Value, String>>;
@@ -109,14 +113,67 @@ enum Waiting {
     },
 }
 
-struct Link {
-    stdin: ChildStdin,
-    child: Child,
+enum Link {
+    Ssh {
+        stdin: ChildStdin,
+        child: Child,
+    },
+    Local {
+        stream: crate::headless::daemon::LocalStream,
+    },
+}
+
+impl Link {
+    fn write_line(&mut self, line: &str) -> bool {
+        match self {
+            Self::Ssh { stdin, .. } => {
+                stdin.write_all(line.as_bytes()).is_ok()
+                    && stdin.write_all(b"\n").is_ok()
+                    && stdin.flush().is_ok()
+            }
+            Self::Local { stream } => {
+                stream.write_all(line.as_bytes()).is_ok()
+                    && stream.write_all(b"\n").is_ok()
+                    && stream.flush().is_ok()
+            }
+        }
+    }
+
+    fn close(self, wait_child: bool) {
+        match self {
+            Self::Ssh { mut child, .. } => {
+                let _ = child.kill();
+                if wait_child {
+                    let _ = child.wait();
+                }
+            }
+            Self::Local { stream } => {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        }
+    }
+}
+
+enum Transport {
+    Ssh {
+        command: String,
+    },
+    Local,
+    #[cfg(test)]
+    CustomLocal(
+        Arc<dyn Fn() -> std::io::Result<crate::headless::daemon::LocalConnection> + Send + Sync>,
+    ),
+}
+
+impl Transport {
+    fn is_local(&self) -> bool {
+        !matches!(self, Self::Ssh { .. })
+    }
 }
 
 struct Shared {
     host: String,
-    command: String,
+    transport: Transport,
     notes: Sender<Note>,
     waker: Waker,
     next_id: AtomicU64,
@@ -131,6 +188,16 @@ struct Shared {
     /// Ask the connection thread to try again now instead of after its pause.
     retry_now: AtomicBool,
     info: Mutex<Value>,
+}
+
+impl Shared {
+    fn host_label(&self) -> &str {
+        if self.host.is_empty() {
+            "the local oxi daemon"
+        } else {
+            &self.host
+        }
+    }
 }
 
 pub struct Client {
@@ -172,14 +239,14 @@ pub fn call(host: &str, method: &str, params: Value, timeout: Duration) -> Resul
 impl Drop for Client {
     fn drop(&mut self) {
         self.shared.closed.store(true, Ordering::SeqCst);
-        if let Some(mut link) = self
+        if let Some(link) = self
             .shared
             .link
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
         {
-            let _ = link.child.kill();
+            link.close(false);
         }
     }
 }
@@ -202,12 +269,41 @@ pub fn default_remote_command() -> String {
 impl Client {
     /// Start connecting to `host` (an `ssh` destination: a `~/.ssh/config` alias, `user@host`).
     pub fn connect(host: &str, command: Option<&str>, notes: Sender<Note>, waker: Waker) -> Self {
+        let command = command
+            .filter(|c| !c.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(default_remote_command);
+        Self::spawn(host, Transport::Ssh { command }, notes, waker)
+    }
+
+    /// Connect directly to the local `oxi headless --daemon` (Unix socket / loopback TCP),
+    /// starting it if needed. Uses the exact same protocol as SSH connections.
+    pub fn connect_local(notes: Sender<Note>, waker: Waker) -> Self {
+        Self::spawn(LOCAL_HOST, Transport::Local, notes, waker)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn connect_local_with(
+        connector: impl Fn() -> std::io::Result<crate::headless::daemon::LocalConnection>
+        + Send
+        + Sync
+        + 'static,
+        notes: Sender<Note>,
+        waker: Waker,
+    ) -> Self {
+        Self::spawn(
+            LOCAL_HOST,
+            Transport::CustomLocal(Arc::new(connector)),
+            notes,
+            waker,
+        )
+    }
+
+    fn spawn(host: &str, transport: Transport, notes: Sender<Note>, waker: Waker) -> Self {
+        let is_local = transport.is_local();
         let shared = Arc::new(Shared {
             host: host.to_string(),
-            command: command
-                .filter(|c| !c.trim().is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(default_remote_command),
+            transport,
             notes,
             waker,
             next_id: AtomicU64::new(1),
@@ -220,14 +316,21 @@ impl Client {
             retry_now: AtomicBool::new(false),
             info: Mutex::new(Value::Null),
         });
-        REGISTRY
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(HashMap::new)
-            .insert(host.to_string(), Arc::downgrade(&shared));
+        if !is_local {
+            REGISTRY
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(HashMap::new)
+                .insert(host.to_string(), Arc::downgrade(&shared));
+        }
         let thread_shared = Arc::clone(&shared);
+        let thread_name = if is_local {
+            "oxi-local-daemon".to_string()
+        } else {
+            format!("oxi-remote-{host}")
+        };
         let _ = std::thread::Builder::new()
-            .name(format!("oxi-remote-{host}"))
+            .name(thread_name)
             .spawn(move || connection_loop(&thread_shared));
         Self { shared }
     }
@@ -370,9 +473,7 @@ impl Shared {
                 {
                     return false;
                 }
-                link.stdin.write_all(line.as_bytes()).is_ok()
-                    && link.stdin.write_all(b"\n").is_ok()
-                    && link.stdin.flush().is_ok()
+                link.write_line(&line)
             })
         };
         if !written {
@@ -382,7 +483,11 @@ impl Shared {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&id);
             if let Some(waiting) = waiting {
-                self.fail(id, waiting, format!("Not connected to {}", self.host));
+                self.fail(
+                    id,
+                    waiting,
+                    format!("Not connected to {}", self.host_label()),
+                );
             }
         }
     }
@@ -573,7 +678,11 @@ impl Shared {
             .drain()
             .collect();
         for (id, w) in waiting {
-            self.fail(id, w, format!("Connection to {} lost: {reason}", self.host));
+            self.fail(
+                id,
+                w,
+                format!("Connection to {} lost: {reason}", self.host_label()),
+            );
         }
         let mut routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
         for route in routes.values_mut() {
@@ -622,7 +731,7 @@ impl Shared {
     }
 }
 
-fn spawn_ssh(shared: &Shared) -> std::io::Result<Child> {
+fn spawn_ssh(host: &str, ssh_command: &str) -> std::io::Result<Child> {
     let mut command = Command::new("ssh");
     command
         .args([
@@ -636,8 +745,8 @@ fn spawn_ssh(shared: &Shared) -> std::io::Result<Child> {
             "-o",
             "ServerAliveCountMax=4",
             "--",
-            &shared.host,
-            &shared.command,
+            host,
+            ssh_command,
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -655,7 +764,26 @@ fn spawn_ssh(shared: &Shared) -> std::io::Result<Child> {
 
 /// Connect, serve until the connection drops, pause, repeat; until the client is dropped.
 fn connection_loop(shared: &Arc<Shared>) {
-    let pauses = [1u64, 2, 5, 10, 20, 30];
+    let ssh_pauses = [
+        Duration::from_secs(1),
+        Duration::from_secs(2),
+        Duration::from_secs(5),
+        Duration::from_secs(10),
+        Duration::from_secs(20),
+        Duration::from_secs(30),
+    ];
+    let local_pauses = [
+        Duration::from_millis(200),
+        Duration::from_millis(500),
+        Duration::from_secs(1),
+        Duration::from_secs(2),
+        Duration::from_secs(5),
+    ];
+    let pauses = if shared.transport.is_local() {
+        &local_pauses[..]
+    } else {
+        &ssh_pauses[..]
+    };
     let mut failures = 0usize;
     while !shared.closed.load(Ordering::SeqCst) {
         shared.set_state(ConnState::Connecting);
@@ -667,14 +795,14 @@ fn connection_loop(shared: &Arc<Shared>) {
         if shared.closed.load(Ordering::SeqCst) {
             return;
         }
-        log::warn!("remote {}: {error}", shared.host);
+        log::warn!("daemon {}: {error}", shared.host_label());
         shared.disconnected(&error);
         shared.set_state(ConnState::Failed(error));
         // A connection that lasted a while starts the pauses over.
         if started.elapsed() > Duration::from_secs(60) {
             failures = 0;
         }
-        let pause = Duration::from_secs(pauses[failures.min(pauses.len() - 1)]);
+        let pause = pauses[failures.min(pauses.len() - 1)];
         failures += 1;
         let until = Instant::now() + pause;
         while Instant::now() < until && !shared.closed.load(Ordering::SeqCst) {
@@ -687,7 +815,93 @@ fn connection_loop(shared: &Arc<Shared>) {
 }
 
 fn serve_once(shared: &Arc<Shared>) -> Result<(), String> {
-    let mut child = spawn_ssh(shared).map_err(|e| format!("could not run ssh: {e}"))?;
+    match &shared.transport {
+        Transport::Ssh { command } => serve_once_ssh(shared, command),
+        Transport::Local => serve_once_local(shared, crate::headless::daemon::connect_local),
+        #[cfg(test)]
+        Transport::CustomLocal(connect) => serve_once_local(shared, || connect()),
+    }
+}
+
+fn serve_once_local(
+    shared: &Arc<Shared>,
+    connect: impl FnOnce() -> std::io::Result<crate::headless::daemon::LocalConnection>,
+) -> Result<(), String> {
+    let conn = connect().map_err(|e| format!("could not connect to local oxi daemon: {e}"))?;
+    if conn.hello["daemon"] != true {
+        return Err("local oxi daemon handshake failed".into());
+    }
+    let write_stream = conn
+        .stream
+        .try_clone()
+        .map_err(|e| format!("local daemon stream clone: {e}"))?;
+    *shared.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(Link::Local {
+        stream: write_stream,
+    });
+    for line in conn.early {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            shared.handle_line(trimmed);
+        }
+    }
+
+    let (hello_tx, hello_rx) = mpsc::channel();
+    let hello_id = shared.next_id.fetch_add(1, Ordering::Relaxed);
+    shared.send(
+        hello_id,
+        "client.features",
+        &json!({"events": true, "client": "oxi-app", "version": env!("CARGO_PKG_VERSION")}),
+        Waiting::Plain(hello_tx),
+    );
+    let (info_tx, info_rx) = mpsc::channel();
+    let info_id = shared.next_id.fetch_add(1, Ordering::Relaxed);
+    shared.send(info_id, "server.info", &json!({}), Waiting::Plain(info_tx));
+
+    let mut reader = conn.reader;
+    let mut features_ok = false;
+    let mut line = String::new();
+    let result = loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break Err("the local daemon closed the connection".into()),
+            Ok(_) => {}
+            Err(e) => break Err(e.to_string()),
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        shared.handle_line(trimmed);
+        if !features_ok && let Ok(features) = hello_rx.try_recv() {
+            let ok = features.as_ref().is_ok_and(|f| {
+                f["features"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|x| x == protocol::FEATURE))
+            });
+            if !ok {
+                break Err("the running local oxi daemon is outdated".into());
+            }
+            features_ok = true;
+        }
+        if features_ok && let Ok(result) = info_rx.try_recv() {
+            let info = match result {
+                Ok(info) => info,
+                Err(error) => break Err(error),
+            };
+            *shared.info.lock().unwrap_or_else(|e| e.into_inner()) = info;
+            shared.reattach();
+            shared.set_state(ConnState::Connected);
+        }
+    };
+    if let Some(link) = shared.link.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        link.close(false);
+    }
+    result
+}
+
+fn serve_once_ssh(shared: &Arc<Shared>, command: &str) -> Result<(), String> {
+    let mut child =
+        spawn_ssh(&shared.host, command).map_err(|e| format!("could not run ssh: {e}"))?;
     let stdin = child.stdin.take().ok_or("ssh: no stdin")?;
     let stdout = child.stdout.take().ok_or("ssh: no stdout")?;
     let stderr = child.stderr.take();
@@ -708,7 +922,7 @@ fn serve_once(shared: &Arc<Shared>) -> Result<(), String> {
                 }
             });
     }
-    *shared.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(Link { stdin, child });
+    *shared.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(Link::Ssh { stdin, child });
 
     let (hello_tx, hello_rx) = mpsc::channel();
     let hello_id = shared.next_id.fetch_add(1, Ordering::Relaxed);
@@ -781,9 +995,8 @@ fn serve_once(shared: &Arc<Shared>) -> Result<(), String> {
             shared.set_state(ConnState::Connected);
         }
     };
-    if let Some(mut link) = shared.link.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        let _ = link.child.kill();
-        let _ = link.child.wait();
+    if let Some(link) = shared.link.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        link.close(true);
     }
     // Drain what the reader still holds so the pipe closes cleanly.
     let _ = reader.read_to_end(&mut Vec::new());

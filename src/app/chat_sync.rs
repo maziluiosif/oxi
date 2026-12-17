@@ -147,7 +147,7 @@ impl OxiApp {
     /// Read chats again that another oxi process changed on disk. Runs every frame; does
     /// real work only when the watcher saw a change.
     pub(crate) fn sync_chats_from_disk(&mut self, ctx: &egui::Context) {
-        if self.conn.no_session {
+        if self.conn.no_session || self.local_daemon_connected() {
             return;
         }
         if !self.chat_watch.started {

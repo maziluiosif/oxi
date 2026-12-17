@@ -61,29 +61,69 @@ pub(in crate::agent::acp) fn list_sessions_from_project_dir(
 }
 
 pub(super) fn extract_jsonl_title(path: &Path) -> Option<String> {
-    use std::io::BufRead;
-    let file = std::fs::File::open(path).ok()?;
-    let reader = std::io::BufReader::new(file);
+    use std::io::{BufRead, Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let file_len = file.metadata().ok().map(|m| m.len()).unwrap_or(0);
     let mut first_user: Option<String> = None;
     let mut custom_title: Option<String> = None;
-    for line in reader.lines().take(200).flatten() {
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if v["type"].as_str() == Some("custom-title")
-            && let Some(t) = v["customTitle"].as_str().and_then(import_title)
-        {
-            custom_title = Some(t.to_owned());
+    let mut reached_eof = true;
+    {
+        let reader = std::io::BufReader::new(&file);
+        for (idx, line) in reader.lines().enumerate() {
+            if idx >= 200 {
+                reached_eof = false;
+                break;
+            }
+            let Ok(line) = line else {
+                continue;
+            };
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if v["type"].as_str() == Some("custom-title")
+                && let Some(t) = v["customTitle"].as_str().and_then(import_title)
+            {
+                custom_title = Some(t.to_owned());
+            }
+            if first_user.is_none()
+                && v["type"].as_str() == Some("user")
+                && v["isMeta"].as_bool() != Some(true)
+                && v["isSidechain"].as_bool() != Some(true)
+            {
+                let text = claude_message_text(&v["message"]["content"]);
+                let clean = without_oxi_preamble(&text).trim().to_owned();
+                if !clean.is_empty() {
+                    first_user = Some(crate::model::make_session_title(&clean));
+                }
+            }
         }
-        if first_user.is_none()
-            && v["type"].as_str() == Some("user")
-            && v["isMeta"].as_bool() != Some(true)
-            && v["isSidechain"].as_bool() != Some(true)
-        {
-            let text = claude_message_text(&v["message"]["content"]);
-            let clean = without_oxi_preamble(&text).trim().to_owned();
-            if !clean.is_empty() {
-                first_user = Some(crate::model::make_session_title(&clean));
+    }
+    // Long sessions can append a `custom-title` well past line 200; inspect the tail in O(1)
+    // without linearly reading the entire transcript.
+    if !reached_eof && file_len > 0 {
+        const TAIL_BYTES: u64 = 64 * 1024;
+        let offset = file_len.saturating_sub(TAIL_BYTES);
+        if file.seek(SeekFrom::Start(offset)).is_ok() {
+            let mut tail = Vec::new();
+            if file.read_to_end(&mut tail).is_ok() {
+                let text = String::from_utf8_lossy(&tail);
+                // If we jumped mid-line, skip the partial first fragment.
+                let lines = if offset > 0 {
+                    text.split_once('\n').map_or("", |(_, rest)| rest).lines()
+                } else {
+                    text.lines()
+                };
+                for line in lines {
+                    if !line.contains("custom-title") {
+                        continue;
+                    }
+                    if let Ok(v) = serde_json::from_str::<Value>(line)
+                        && v["type"].as_str() == Some("custom-title")
+                        && let Some(t) = v["customTitle"].as_str().and_then(import_title)
+                    {
+                        custom_title = Some(t.to_owned());
+                    }
+                }
             }
         }
     }

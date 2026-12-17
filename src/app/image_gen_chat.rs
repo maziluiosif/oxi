@@ -441,6 +441,8 @@ impl OxiApp {
             crate::session_store::save_session_messages(&root, self.session_mut_by_key(key))
         {
             self.run_state_mut(key).stream_error = Some(format!("Save session: {e}"));
+        } else if self.is_daemon_key(key) {
+            self.remote_save_session(key);
         }
         self.conv.transcript.scroll_to_bottom_once = key == self.active_session_key();
         if let Err(e) = result {

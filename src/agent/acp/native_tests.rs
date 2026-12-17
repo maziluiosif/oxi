@@ -1914,3 +1914,381 @@ for line in sys.stdin:
     mgr.close(&saved_key);
     mgr.close(&new_chat_key);
 }
+
+#[cfg(unix)]
+#[test]
+fn codex_warm_without_prompt_does_not_persist_empty_thread_and_preserves_history() {
+    let dir = TempDir::new("codex-warm-handover");
+    let log_file = dir.path().join("turns.jsonl");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, sys
+
+log_path = {log_path:?}
+tid_counter = 0
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    rid = msg.get("id")
+    if method == "initialize":
+        send({{"id": rid, "result": {{"userAgent": "codex-mock"}}}})
+    elif method == "model/list":
+        send({{"id": rid, "result": {{"data": [{{"id": "gpt-6.3-astra", "displayName": "GPT-6.3 Astra", "isDefault": True, "defaultReasoningEffort": "high", "supportedReasoningEfforts": [{{"reasoningEffort": "high"}}]}}]}}}})
+    elif method == "skills/list":
+        send({{"id": rid, "result": {{"data": []}}}})
+    elif method == "thread/start":
+        tid_counter += 1
+        send({{"id": rid, "result": {{"thread": {{"id": f"thr-fresh-{{tid_counter}}"}}}}}})
+    elif method == "thread/resume":
+        tid = msg["params"]["threadId"]
+        send({{"id": rid, "result": {{"thread": {{"id": tid}}}}}})
+    elif method == "turn/start":
+        with open(log_path, "a") as f:
+            f.write(json.dumps(msg["params"]) + "\n")
+        send({{"id": rid, "result": {{"turn": {{"id": "turn-1"}}}}}})
+        send({{"method": "turn/completed", "params": {{"threadId": msg["params"]["threadId"], "turn": {{"id": "turn-1", "status": "completed"}}}}}})
+    elif rid is not None:
+        send({{"id": rid, "result": {{}}}})
+"#,
+        log_path = log_file.to_string_lossy()
+    );
+    let codex_bin = write_executable(dir.path(), "codex", &script);
+    let cmd_line = format!("{} app-server", codex_bin.display());
+    let saved_key = dir
+        .path()
+        .join("chat-handover.json")
+        .to_string_lossy()
+        .into_owned();
+
+    let rt = crate::runtime::runtime().unwrap();
+    let mgr = AcpManager::spawn();
+
+    // 1) Warm Codex on a saved chat, then stop it without prompting (simulates switching away).
+    rt.block_on(mgr.warm(AcpWarm {
+        session_key: saved_key.clone(),
+        cwd: dir.path().to_path_buf(),
+        command_line: cmd_line.clone(),
+        env: Vec::new(),
+        model: "default".into(),
+        effort: String::new(),
+        mcp_servers: Vec::new(),
+    }))
+    .unwrap();
+    assert_eq!(
+        super::sessions::lookup(&saved_key, &cmd_line, dir.path()),
+        None,
+        "warm alone must not persist an empty thread id"
+    );
+    mgr.stop(&saved_key);
+
+    // 2) Later prompt Codex on the same chat: it must start fresh and receive full history.
+    let (ev_tx, _ev_rx) = channel();
+    let (_ap_tx, ap_rx) = channel();
+    rt.block_on(
+        mgr.prompt(AcpPrompt {
+            session_key: saved_key.clone(),
+            cwd: dir.path().to_path_buf(),
+            command_line: cmd_line.clone(),
+            env: Vec::new(),
+            model: "gpt-6.3-astra".into(),
+            effort: "high".into(),
+            mcp_servers: Vec::new(),
+            text: "continue from claude".into(),
+            history:
+                "[#1] User: fix parser\n\n[#2] Assistant (Claude Code · sonnet): edited parse.rs"
+                    .into(),
+            missed: String::new(),
+            archive: Vec::new(),
+            images: Vec::new(),
+            resources: Vec::new(),
+            event_tx: ev_tx,
+            approval_rx: ap_rx,
+            approval_policy: ApprovalPolicy::new(false, false),
+            bash_allowlist: Vec::new(),
+            allowed_tools: Vec::new(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            plan_mode: false,
+            steer: None,
+            evidence_policy: crate::evidence::Policy::default(),
+            evidence_base: None,
+        }),
+    )
+    .unwrap();
+
+    let turn_params: Value = serde_json::from_str(
+        std::fs::read_to_string(&log_file)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    let sent_text = turn_params["input"][0]["text"].as_str().unwrap_or("");
+    assert!(
+        sent_text.contains("<conversation_history>") && sent_text.contains("edited parse.rs"),
+        "expected full history on first real prompt: {sent_text}"
+    );
+    assert!(
+        super::sessions::lookup(&saved_key, &cmd_line, dir.path()).is_some(),
+        "thread id should be persisted after first prompt starts"
+    );
+    mgr.close(&saved_key);
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_server_request_resolved_withdraws_pending_approval_and_handles_v0178_items() {
+    let dir = TempDir::new("codex-resolved-and-items");
+    let responses_log = dir.path().join("client_responses.jsonl");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, sys, time
+
+resp_log = {resp_log:?}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    rid = msg.get("id")
+    if method is None and rid is not None:
+        with open(resp_log, "a") as f:
+            f.write(json.dumps(msg) + "\n")
+        continue
+    if method == "initialize":
+        send({{"id": rid, "result": {{"userAgent": "codex-mock"}}}})
+    elif method == "model/list":
+        send({{"id": rid, "result": {{"data": []}}}})
+    elif method == "skills/list":
+        send({{"id": rid, "result": {{"data": []}}}})
+    elif method == "thread/start":
+        send({{"id": rid, "result": {{"thread": {{"id": "thr-v178"}}}}}})
+    elif method == "turn/start":
+        send({{"id": rid, "result": {{"turn": {{"id": "turn-1"}}}}}})
+        # Emit a live patch update, MCP progress, and v0.178 items.
+        send({{"method": "item/fileChange/patchUpdated", "params": {{"threadId": "thr-v178", "turnId": "turn-1", "itemId": "fc-1", "changes": [{{"path": "src/lib.rs", "diff": "+hello"}}]}}}})
+        send({{"method": "item/mcpToolCall/progress", "params": {{"threadId": "thr-v178", "turnId": "turn-1", "itemId": "mcp-1", "message": "indexing 50%"}}}})
+        send({{"method": "item/completed", "params": {{"threadId": "thr-v178", "item": {{"type": "dynamicToolCall", "id": "dyn-1", "namespace": "dev", "tool": "lint", "arguments": {{"all": True}}, "status": "completed", "success": True, "contentItems": [{{"type": "inputText", "text": "0 warnings"}}]}}}}}})
+        send({{"method": "item/completed", "params": {{"threadId": "thr-v178", "item": {{"type": "subAgentActivity", "id": "sa-1", "agentPath": "reviewer", "agentThreadId": "t-sub", "kind": "completed"}}}}}})
+        send({{"method": "item/completed", "params": {{"threadId": "thr-v178", "item": {{"type": "contextCompaction", "id": "cmp-1"}}}}}})
+        # Send an approval request, then resolve it externally so oxi withdraws the prompt.
+        send({{"id": 42, "method": "item/commandExecution/requestApproval", "params": {{"threadId": "thr-v178", "turnId": "turn-1", "itemId": "cmd-1", "command": "cargo check", "startedAtMs": 1}}}})
+        time.sleep(0.15)
+        send({{"method": "serverRequest/resolved", "params": {{"threadId": "thr-v178", "requestId": 42}}}})
+        send({{"method": "turn/completed", "params": {{"threadId": "thr-v178", "turn": {{"id": "turn-1", "status": "completed"}}}}}})
+    elif method == "thread/turns/list":
+        cur = msg["params"].get("cursor")
+        if cur is None:
+            send({{"id": rid, "result": {{"data": [{{"id": "t1", "items": [{{"type": "userMessage", "id": "u1", "content": [{{"type": "text", "text": "check docs"}}]}}, {{"type": "webSearch", "id": "ws1", "query": "rust async"}}]}}], "nextCursor": "p2"}}}})
+        else:
+            send({{"id": rid, "result": {{"data": [{{"id": "t2", "items": [{{"type": "dynamicToolCall", "id": "d1", "tool": "ping", "arguments": {{}}, "status": "completed", "success": True, "contentItems": [{{"type": "inputText", "text": "pong"}}]}}, {{"type": "agentMessage", "id": "a2", "text": "All set."}}]}}], "nextCursor": None}}}})
+    elif rid is not None:
+        send({{"id": rid, "result": {{}}}})
+"#,
+        resp_log = responses_log.to_string_lossy()
+    );
+    let codex_bin = write_executable(dir.path(), "codex", &script);
+    let cmd_line = format!("{} app-server", codex_bin.display());
+    let session_key = format!("mem:codex-v178:{}", rand::random::<u64>());
+
+    let rt = crate::runtime::runtime().unwrap();
+    let mgr = AcpManager::spawn();
+    let (ev_tx, ev_rx) = channel();
+    let (_ap_tx, ap_rx) = channel();
+    rt.block_on(mgr.prompt(AcpPrompt {
+        session_key: session_key.clone(),
+        cwd: dir.path().to_path_buf(),
+        command_line: cmd_line.clone(),
+        env: Vec::new(),
+        model: "default".into(),
+        effort: String::new(),
+        mcp_servers: Vec::new(),
+        text: "go".into(),
+        history: String::new(),
+        missed: String::new(),
+        archive: Vec::new(),
+        images: Vec::new(),
+        resources: Vec::new(),
+        event_tx: ev_tx,
+        approval_rx: ap_rx,
+        approval_policy: ApprovalPolicy::new(true, true),
+        bash_allowlist: Vec::new(),
+        allowed_tools: Vec::new(),
+        cancel: Arc::new(AtomicBool::new(false)),
+        plan_mode: false,
+        steer: None,
+        evidence_policy: crate::evidence::Policy::default(),
+        evidence_base: None,
+    }))
+    .unwrap();
+
+    let events: Vec<AgentEvent> = ev_rx.try_iter().collect();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ApprovalRequest { name, .. } if name == "bash"))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ApprovalResolved))
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolUpdate(u) if u.tool_call_id == "fc-1" && u.diff.as_deref() == Some("+hello")
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolUpdate(u) if u.tool_call_id == "mcp-1" && u.output.contains("indexing 50%")
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolUpdate(u) if u.tool_call_id == "dyn-1" && u.name == "dev.lint" && u.output == "0 warnings"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolUpdate(u) if u.tool_call_id == "sa-1" && u.name == "subagent"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolUpdate(u) if u.tool_call_id == "cmp-1" && u.name == "compact"
+    )));
+    assert!(
+        !responses_log.exists(),
+        "withdrawn server request must not send a stale decision response"
+    );
+
+    // Paginated `thread/turns/list` import should read both pages and preserve new item types.
+    let imported = rt
+        .block_on(load_session(
+            &AcpImport {
+                command_line: cmd_line,
+                cwd: dir.path().to_path_buf(),
+                env: Vec::new(),
+            },
+            "thr-v178",
+        ))
+        .unwrap();
+    assert_eq!(imported.len(), 3);
+    assert!(imported[0].role == MsgRole::User);
+    assert!(imported[1].blocks.iter().any(|b| matches!(
+        b,
+        AssistantBlock::Tool { name, .. } if name == "web_search"
+    )));
+    assert!(imported[2].blocks.iter().any(|b| matches!(
+        b,
+        AssistantBlock::Tool { name, output, .. } if name == "ping" && output == "pong"
+    )));
+    mgr.close(&session_key);
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_auto_mode_drops_when_switching_to_model_without_auto_and_reads_late_title() {
+    let dir = TempDir::new("claude-auto-title");
+    let script = r#"#!/usr/bin/env python3
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("type") != "control_request":
+        continue
+    rid = msg["request_id"]
+    req = msg["request"]
+    sub = req.get("subtype")
+    if sub == "initialize":
+        send({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": rid,
+                "response": {
+                    "models": [
+                        {"value": "opus", "displayName": "Opus", "supportsAutoMode": True, "supportedEffortLevels": ["high"]},
+                        {"value": "haiku", "displayName": "Haiku", "supportsAutoMode": False, "supportedEffortLevels": []}
+                    ],
+                    "commands": [],
+                    "current_permission_mode": "auto"
+                }
+            }
+        })
+    else:
+        send({
+            "type": "control_response",
+            "response": {"subtype": "success", "request_id": rid, "response": {}}
+        })
+"#;
+    let claude_bin = write_executable(dir.path(), "claude", script);
+    let cmd_line = claude_bin.to_string_lossy().into_owned();
+    let session_key = format!("mem:claude-auto:{}", rand::random::<u64>());
+
+    let rt = crate::runtime::runtime().unwrap();
+    let mgr = AcpManager::spawn();
+    rt.block_on(mgr.warm(AcpWarm {
+        session_key: session_key.clone(),
+        cwd: dir.path().to_path_buf(),
+        command_line: cmd_line.clone(),
+        env: Vec::new(),
+        model: "opus".into(),
+        effort: String::new(),
+        mcp_servers: Vec::new(),
+    }))
+    .unwrap();
+    let opts = config_options::options(&session_key, &cmd_line).unwrap();
+    assert!(opts.iter().any(|o| o.id == "mode"
+        && matches!(&o.kind, AcpConfigKind::Select { current, values } if current == "auto" && values.iter().any(|v| v.value == "auto"))));
+
+    // Switching to Haiku (supportsAutoMode: false) must drop mode from `auto` to `default`.
+    rt.block_on(mgr.set_option(AcpSetOption {
+        session_key: session_key.clone(),
+        command_line: cmd_line.clone(),
+        config_id: "model".into(),
+        value: json!("haiku"),
+        model: Some("haiku".into()),
+        effort: None,
+    }))
+    .unwrap();
+    let opts = config_options::options(&session_key, &cmd_line).unwrap();
+    assert!(opts.iter().any(|o| o.id == "mode"
+        && matches!(&o.kind, AcpConfigKind::Select { current, values } if current == "default" && !values.iter().any(|v| v.value == "auto"))));
+    mgr.close(&session_key);
+
+    // Late `custom-title` appended past line 200 in a long Claude JSONL transcript.
+    let jsonl = dir.path().join("long-session.jsonl");
+    let mut content = String::new();
+    content.push_str(r#"{"type":"user","message":{"content":"initial prompt"}}"#);
+    content.push('\n');
+    for i in 0..260 {
+        content.push_str(&format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"turn {i}\"}}]}}}}\n"
+        ));
+    }
+    content.push_str(r#"{"type":"custom-title","customTitle":"Renamed late in session"}"#);
+    content.push('\n');
+    std::fs::write(&jsonl, content).unwrap();
+    let listed =
+        claude_native::list_sessions_from_project_dir(dir.path(), &HashSet::new()).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].title, "Renamed late in session");
+}

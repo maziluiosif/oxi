@@ -1138,8 +1138,8 @@ impl OxiApp {
         if option.is_permission_mode() {
             config_options::remember_preferred(&command_line, &option.id, &value);
         }
-        if self.is_remote_key(key) {
-            // The agent runs on the server. The model and effort travel with each prompt.
+        if self.is_daemon_key(key) {
+            // The agent runs in the daemon. The model and effort travel with each prompt.
             if model.is_none() && effort.is_none() {
                 self.remote_set_agent_option(key, &option.id, &value);
             }

@@ -4,6 +4,43 @@ use crate::agent::acp::import::import_title;
 // ── External session listing & import (`thread/list` + `thread/read`) ────────
 
 pub(super) const MAX_IMPORT_PAGES: usize = 5;
+const MAX_TURN_PAGES: usize = 20;
+
+async fn load_turns_paginated(
+    stdin: &Arc<AsyncMutex<ChildStdin>>,
+    next_id: &Arc<AtomicI64>,
+    pending: &Pending,
+    session_id: &str,
+) -> Result<Option<Vec<Value>>, String> {
+    let mut turns = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..MAX_TURN_PAGES {
+        let mut params = json!({
+            "threadId": session_id,
+            "sortDirection": "asc",
+            "itemsView": "full",
+            "limit": 50,
+        });
+        if let Some(c) = &cursor {
+            params["cursor"] = json!(c);
+        }
+        let page = tokio::time::timeout(
+            Duration::from_secs(30),
+            codex_request(stdin, next_id, pending, "thread/turns/list", params),
+        )
+        .await
+        .map_err(|_| "Codex took too long to list session turns.".to_string())??;
+        let Some(arr) = page["data"].as_array() else {
+            return Ok(None);
+        };
+        turns.extend(arr.iter().cloned());
+        cursor = page["nextCursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(Some(turns))
+}
 
 pub(in crate::agent::acp) async fn list_sessions(
     req: &AcpImport,
@@ -135,19 +172,30 @@ pub(in crate::agent::acp) async fn load_session(
             &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
         )
         .await?;
-        let data = tokio::time::timeout(
-            Duration::from_secs(60),
-            codex_request(
-                &stdin,
-                &next_id,
-                &pending,
-                "thread/read",
-                json!({ "threadId": session_id, "includeTurns": true }),
-            ),
-        )
-        .await
-        .map_err(|_| "Codex took too long to read the session.".to_string())??;
-        let messages = thread_to_messages(&data["thread"]);
+        // Prefer paginated `thread/turns/list` (Codex 0.178+); fall back to `thread/read`
+        // (`includeTurns: true`) for older Codex CLIs that don't expose `thread/turns/list`.
+        let turns = match load_turns_paginated(&stdin, &next_id, &pending, session_id).await {
+            Ok(Some(turns)) => turns,
+            Ok(None) | Err(_) => {
+                let data = tokio::time::timeout(
+                    Duration::from_secs(60),
+                    codex_request(
+                        &stdin,
+                        &next_id,
+                        &pending,
+                        "thread/read",
+                        json!({ "threadId": session_id, "includeTurns": true }),
+                    ),
+                )
+                .await
+                .map_err(|_| "Codex took too long to read the session.".to_string())??;
+                data["thread"]["turns"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            }
+        };
+        let messages = thread_to_messages(&json!({ "turns": turns }));
         if messages.is_empty() {
             return Err("The Codex thread has no messages to import.".into());
         }
@@ -265,6 +313,159 @@ pub(in crate::agent::acp) fn thread_to_messages(thread: &Value) -> Vec<ChatMessa
                             name: Some(tool.to_owned()),
                             locations: Vec::new(),
                             status: map_codex_status(item["status"].as_str(), true),
+                        },
+                    };
+                    apply_tool_update(&mut msg.blocks, update);
+                }
+                Some("webSearch") => {
+                    let msg =
+                        assistant.get_or_insert_with(|| ChatMessage::streaming_assistant(None));
+                    let query = item["query"].as_str().unwrap_or("");
+                    let update = ToolUpdate {
+                        tool_call_id: item["id"].as_str().unwrap_or("search").to_owned(),
+                        name: "web_search".into(),
+                        args: (!query.is_empty()).then(|| json!({ "query": query })),
+                        output: String::new(),
+                        diff: None,
+                        output_truncated: false,
+                        metadata: ToolMetadata {
+                            title: if query.is_empty() {
+                                "Web search".into()
+                            } else {
+                                query.to_owned()
+                            },
+                            kind: "search".into(),
+                            name: Some("web_search".into()),
+                            locations: Vec::new(),
+                            status: ToolStatus::Completed,
+                        },
+                    };
+                    apply_tool_update(&mut msg.blocks, update);
+                }
+                Some("imageView") => {
+                    let msg =
+                        assistant.get_or_insert_with(|| ChatMessage::streaming_assistant(None));
+                    let path = item["path"].as_str().unwrap_or("");
+                    let update = ToolUpdate {
+                        tool_call_id: item["id"].as_str().unwrap_or("image").to_owned(),
+                        name: "read".into(),
+                        args: (!path.is_empty()).then(|| json!({ "path": path })),
+                        output: String::new(),
+                        diff: None,
+                        output_truncated: false,
+                        metadata: ToolMetadata {
+                            title: if path.is_empty() {
+                                "View image".into()
+                            } else {
+                                path.to_owned()
+                            },
+                            kind: "read".into(),
+                            name: Some("read".into()),
+                            locations: if path.is_empty() {
+                                Vec::new()
+                            } else {
+                                vec![ToolLocation {
+                                    path: path.to_owned(),
+                                    line: None,
+                                }]
+                            },
+                            status: ToolStatus::Completed,
+                        },
+                    };
+                    apply_tool_update(&mut msg.blocks, update);
+                }
+                Some("collabAgentToolCall") => {
+                    let msg =
+                        assistant.get_or_insert_with(|| ChatMessage::streaming_assistant(None));
+                    let tool_kind = item["tool"].as_str().unwrap_or("subagent");
+                    let prompt = item["prompt"].as_str().unwrap_or("");
+                    let update = ToolUpdate {
+                        tool_call_id: item["id"].as_str().unwrap_or("subagent").to_owned(),
+                        name: "subagent".into(),
+                        args: (!prompt.is_empty()).then(|| json!({ "prompt": prompt })),
+                        output: String::new(),
+                        diff: None,
+                        output_truncated: false,
+                        metadata: ToolMetadata {
+                            title: format!("Subagent ({tool_kind})"),
+                            kind: "think".into(),
+                            name: Some("subagent".into()),
+                            locations: Vec::new(),
+                            status: map_codex_status(item["status"].as_str(), true),
+                        },
+                    };
+                    apply_tool_update(&mut msg.blocks, update);
+                }
+                Some("dynamicToolCall") => {
+                    let msg =
+                        assistant.get_or_insert_with(|| ChatMessage::streaming_assistant(None));
+                    let raw_tool = item["tool"].as_str().unwrap_or("tool");
+                    let full = match item["namespace"].as_str().filter(|s| !s.is_empty()) {
+                        Some(ns) => format!("{ns}.{raw_tool}"),
+                        None => raw_tool.to_owned(),
+                    };
+                    let status = if item["success"].as_bool() == Some(false) {
+                        ToolStatus::Failed
+                    } else {
+                        map_codex_status(item["status"].as_str(), true)
+                    };
+                    let update = ToolUpdate {
+                        tool_call_id: item["id"].as_str().unwrap_or("dyn").to_owned(),
+                        name: full.clone(),
+                        args: Some(item["arguments"].clone()).filter(|v| !v.is_null()),
+                        output: extract_dynamic_tool_output(item),
+                        diff: None,
+                        output_truncated: false,
+                        metadata: ToolMetadata {
+                            title: full,
+                            kind: "other".into(),
+                            name: Some(raw_tool.to_owned()),
+                            locations: Vec::new(),
+                            status,
+                        },
+                    };
+                    apply_tool_update(&mut msg.blocks, update);
+                }
+                Some("imageGeneration") => {
+                    let msg =
+                        assistant.get_or_insert_with(|| ChatMessage::streaming_assistant(None));
+                    let saved = item["savedPath"].as_str().filter(|s| !s.is_empty());
+                    let prompt = item["revisedPrompt"].as_str().filter(|s| !s.is_empty());
+                    let failure = item["failure"]["message"]
+                        .as_str()
+                        .or_else(|| item["failure"].as_str())
+                        .filter(|s| !s.is_empty());
+                    let update = ToolUpdate {
+                        tool_call_id: item["id"].as_str().unwrap_or("img").to_owned(),
+                        name: "generate_image".into(),
+                        args: prompt.map(|p| json!({ "prompt": p })),
+                        output: failure.or(saved).unwrap_or("").to_owned(),
+                        diff: None,
+                        output_truncated: false,
+                        metadata: ToolMetadata {
+                            title: prompt
+                                .map(|p| {
+                                    format!(
+                                        "Generate image: {}",
+                                        p.chars().take(80).collect::<String>()
+                                    )
+                                })
+                                .unwrap_or_else(|| "Generate image".into()),
+                            kind: "other".into(),
+                            name: Some("generate_image".into()),
+                            locations: saved
+                                .map(|p| {
+                                    vec![ToolLocation {
+                                        path: p.to_owned(),
+                                        line: None,
+                                    }]
+                                })
+                                .unwrap_or_default(),
+                            status: if failure.is_some() {
+                                ToolStatus::Failed
+                            } else {
+                                map_codex_status(item["status"].as_str(), true)
+                            },
                         },
                     };
                     apply_tool_update(&mut msg.blocks, update);

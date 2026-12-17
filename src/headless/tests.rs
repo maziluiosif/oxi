@@ -410,3 +410,332 @@ fn last_client_leaving_keeps_the_turn_and_its_saved_answer() {
         crate::remote::protocol::messages_hash(&saved.messages)
     );
 }
+
+#[test]
+fn two_local_clients_stream_same_turn_live_over_local_daemon() {
+    let (tx, rx) = mpsc::channel();
+    let (mut server, root) = fake_agent_server(tx.clone(), "headless-two-local-windows");
+    let gate = PathBuf::from(&root).join("release-turn");
+    let _ = std::fs::remove_file(&gate);
+    // Replace the fake agent with one that emits chunk 1, waits for `gate`, then emits chunk 2.
+    let gated_agent = format!(
+        r#"
+import json, os, sys, time
+gate = {gate:?}
+def send(v):
+    print(json.dumps(dict(jsonrpc='2.0', **v)), flush=True)
+for line in sys.stdin:
+    m = json.loads(line)
+    method = m.get('method')
+    if method == 'initialize':
+        send(dict(id=m['id'], result=dict(protocolVersion=1, agentCapabilities={{}})))
+    elif method == 'session/new':
+        send(dict(id=m['id'], result=dict(sessionId='fake', configOptions=[])))
+    elif method == 'session/prompt':
+        send(dict(method='session/update', params=dict(sessionId='fake', update=dict(
+            sessionUpdate='agent_message_chunk', content=dict(type='text', text='part-one ')))))
+        deadline = time.time() + 15
+        while not os.path.exists(gate) and time.time() < deadline:
+            time.sleep(0.02)
+        send(dict(method='session/update', params=dict(sessionId='fake', update=dict(
+            sessionUpdate='agent_message_chunk', content=dict(type='text', text='part-two')))))
+        send(dict(id=m['id'], result=dict(stopReason='end_turn')))
+    elif 'id' in m:
+        send(dict(id=m['id'], result={{}}))
+"#,
+        gate = gate.to_string_lossy()
+    );
+    let script = PathBuf::from(&root).join("agent.py");
+    std::fs::write(&script, gated_agent).unwrap();
+    server.daemon = true;
+
+    #[cfg(unix)]
+    let (sock_path, listener) = {
+        let p = std::env::temp_dir().join(format!(
+            "oxi-two-win-{}-{}.sock",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_file(&p);
+        let l = std::os::unix::net::UnixListener::bind(&p).unwrap();
+        (p, l)
+    };
+    #[cfg(windows)]
+    let (addr, listener) = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let a = l.local_addr().unwrap();
+        (a, l)
+    };
+
+    let accept_tx = tx.clone();
+    std::thread::spawn(move || {
+        for (client, stream) in (1u64..).zip(listener.incoming().flatten()) {
+            let tx = accept_tx.clone();
+            std::thread::spawn(move || {
+                let Ok(write_half) = stream.try_clone() else {
+                    return;
+                };
+                let mut reader = std::io::BufReader::new(stream);
+                let mut line = String::new();
+                if std::io::BufRead::read_line(&mut reader, &mut line).unwrap_or(0) == 0 {
+                    return;
+                }
+                let Ok(hello) = serde_json::from_str::<Value>(&line) else {
+                    return;
+                };
+                let close_half = write_half.try_clone().ok();
+                daemon::add_client(
+                    &tx,
+                    client,
+                    Box::new(reader),
+                    Box::new(write_half),
+                    Box::new(move || {
+                        if let Some(s) = close_half {
+                            let _ = s.shutdown(std::net::Shutdown::Both);
+                        }
+                    }),
+                );
+                let _ = tx.send(Input::Request {
+                    client,
+                    request: hello,
+                });
+            });
+        }
+    });
+
+    let server_thread = std::thread::spawn(move || {
+        server.run(&rx);
+    });
+
+    let connect_client = || {
+        let (notes_tx, notes_rx) = mpsc::channel();
+        let waker: crate::remote::client::Waker = Arc::new(|| {});
+        #[cfg(unix)]
+        let path = sock_path.clone();
+        let client = crate::remote::client::Client::connect_local_with(
+            move || {
+                #[cfg(unix)]
+                let stream = std::os::unix::net::UnixStream::connect(&path)?;
+                #[cfg(windows)]
+                let stream = std::net::TcpStream::connect(addr)?;
+                daemon::handshake_stream(stream, None)
+            },
+            notes_tx,
+            waker,
+        );
+        // Wait for Connected.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while client.state() != crate::remote::client::ConnState::Connected {
+            assert!(
+                Instant::now() < deadline,
+                "client failed to connect: {:?}",
+                client.state()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (client, notes_rx)
+    };
+
+    let (win1, _notes1) = connect_client();
+    let (win2, notes2) = connect_client();
+
+    // Window 1 starts a turn.
+    let (reply_rx, ev1) = win1.start_turn(
+        json!({"root": root, "text": "hello from window 1", "requestId": "req-live"}),
+        json!([]),
+    );
+    let reply = reply_rx
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    let chat = reply["chat"].as_str().unwrap().to_string();
+
+    // Wait until Window 1 receives the first streamed chunk while the turn is STILL running.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut win1_saw_part1 = false;
+    while Instant::now() < deadline && !win1_saw_part1 {
+        if let Ok(AgentEvent::TextDelta(d)) = ev1.recv_timeout(Duration::from_millis(200))
+            && d.contains("part-one")
+        {
+            win1_saw_part1 = true;
+        }
+    }
+    assert!(
+        win1_saw_part1,
+        "window 1 should stream part-one before turn ends"
+    );
+
+    // Window 2 should have received a live server notification (`turn`/`agent_event`/`chats_changed`)
+    // and can attach mid-turn to see part-one in the snapshot AND stream part-two live!
+    let mut win2_notified = false;
+    while let Ok(note) = notes2.try_recv() {
+        if let crate::remote::client::Note::Server { host, .. } = note {
+            assert_eq!(host, crate::remote::client::LOCAL_HOST);
+            win2_notified = true;
+        }
+    }
+    assert!(
+        win2_notified,
+        "window 2 should receive live notifications from local daemon"
+    );
+
+    let (snap_rx, ev2) = win2.attach(&root, &chat);
+    let snap = snap_rx
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        snap["running"], true,
+        "turn must still be running when window 2 attaches"
+    );
+    assert!(
+        snap["messages"].to_string().contains("part-one"),
+        "window 2 snapshot should already contain part-one: {}",
+        snap["messages"]
+    );
+
+    // Release the gate so part-two streams live into BOTH Window 1 and Window 2.
+    std::fs::write(&gate, "go").unwrap();
+    let mut win2_saw_part2 = false;
+    let mut win2_finished = false;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && !win2_finished {
+        match ev2.recv_timeout(Duration::from_millis(200)) {
+            Ok(AgentEvent::TextDelta(d)) if d.contains("part-two") => win2_saw_part2 = true,
+            Ok(AgentEvent::Finished(AgentOutcome::Success { .. })) => win2_finished = true,
+            _ => {}
+        }
+    }
+    assert!(
+        win2_saw_part2,
+        "window 2 must receive part-two live while streaming"
+    );
+    assert!(win2_finished, "window 2 must receive Finished");
+
+    drop(win1);
+    drop(win2);
+    let _ = tx.send(Input::Exit);
+    let _ = server_thread.join();
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(&sock_path);
+    let _ = std::fs::remove_file(&chat);
+}
+
+#[test]
+fn steering_rpcs_push_and_unsteer_on_running_turn() {
+    let (tx, _rx) = mpsc::channel();
+    let (mut server, root) = fake_agent_server(tx, "headless-steering");
+    let sent = server
+        .send_prompt(&json!({"root": root, "text": "hello", "requestId": "steer-1"}))
+        .unwrap();
+    let chat = sent["chat"].as_str().unwrap().to_string();
+    // Simulate agent reporting SteerAvailable.
+    let run_id = server.chats[&chat].run.as_ref().unwrap().id;
+    server.apply_event(&chat, run_id, AgentEvent::SteerAvailable);
+
+    let snap = server
+        .get_chat(&json!({"root": root, "chat": chat}))
+        .unwrap();
+    assert_eq!(snap["steer_available"], true);
+
+    server
+        .steer_prompt(&json!({"chat": chat, "text": "actually do B"}))
+        .unwrap();
+    let unsteered = server
+        .unsteer_prompt(&json!({"chat": chat, "index": 0}))
+        .unwrap();
+    assert_eq!(unsteered["removed"], true);
+    let unsteered_again = server
+        .unsteer_prompt(&json!({"chat": chat, "index": 0}))
+        .unwrap();
+    assert_eq!(unsteered_again["removed"], false);
+
+    server.acp.close(&chat);
+    let _ = std::fs::remove_file(&chat);
+}
+
+#[test]
+fn daemon_delegation_runs_task_broadcasts_and_dismisses() {
+    let (tx, rx) = mpsc::channel();
+    let (mut server, root) = fake_agent_server(tx, "headless-delegation");
+    server.delegation_enabled = true;
+    let (writer, reader) = mpsc::channel();
+    server.handle(Input::Connected { client: 1, writer });
+    server.client_features(1, &json!({"events": true}));
+
+    // Create a parent chat and let its first turn finish.
+    let sent = server
+        .send_prompt(&json!({"root": root, "text": "parent", "requestId": "del-parent"}))
+        .unwrap();
+    let parent_chat = sent["chat"].as_str().unwrap().to_string();
+    while server.chats[&parent_chat].run.is_some() {
+        let input = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("parent hung");
+        server.handle(input);
+    }
+
+    // Drop a Delegate request into the parent's mailbox and process it in the daemon.
+    let dir = crate::delegation::dir_for(&parent_chat);
+    server.handle_delegation_request(
+        &dir,
+        crate::delegation::Request::Delegate {
+            task: "t1".into(),
+            provider: "claude".into(),
+            model: None,
+            prompt: "review this".into(),
+            title: Some("Review".into()),
+            worktree: false,
+        },
+    );
+
+    let listed = server.list_delegations(&json!({}));
+    assert_eq!(listed["tasks"].as_array().unwrap().len(), 1);
+    let child_chat = listed["tasks"][0]["status"]["chat"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Drive the child chat to completion.
+    while server.chats[&child_chat].run.is_some() {
+        let input = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("child hung");
+        server.handle(input);
+    }
+    server.last_delegation_check = Instant::now() - Duration::from_secs(5);
+    server.poll_delegations_if_due();
+
+    let listed = server.list_delegations(&json!({}));
+    assert_eq!(listed["tasks"][0]["status"]["state"], "completed");
+
+    // Verify `"delegations"` notification reached the connected client.
+    let mut saw_broadcast = false;
+    while let Ok(line) = reader.try_recv() {
+        if line.contains("\"method\":\"delegations\"") && line.contains("\"t1\"") {
+            saw_broadcast = true;
+        }
+    }
+    assert!(
+        saw_broadcast,
+        "daemon must broadcast delegation updates to clients"
+    );
+
+    // Mark delivered and dismiss via RPC.
+    server.delegations[0].delivered = true;
+    server
+        .rpc_dismiss_delegation(&json!({"parent": parent_chat, "task": "t1"}))
+        .unwrap();
+    assert!(
+        server.list_delegations(&json!({}))["tasks"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    server.acp.close(&parent_chat);
+    server.acp.close(&child_chat);
+    let _ = std::fs::remove_file(&parent_chat);
+    let _ = std::fs::remove_file(&child_chat);
+    let _ = std::fs::remove_dir_all(&dir);
+}

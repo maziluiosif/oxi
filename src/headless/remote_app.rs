@@ -54,8 +54,13 @@ impl Server {
         let id = str_param(params, "chat")?;
         self.load_chat(&root, &id)?;
         let config = self.ensure_config(&id);
+        if config.provider == crate::settings::LlmProviderKind::Orchestrator {
+            self.restore_lead_if_present(&id, &root);
+        }
+        let acp_key = super::acp_session_key_for(&id, Some(&config));
         let agent_options =
-            crate::agent::acp::config_options::options(&id, &self.agent_command(&id));
+            crate::agent::acp::config_options::options(&acp_key, &self.agent_command(&id));
+        let bg_tools = crate::agent::acp::has_background_tools(&acp_key);
         let chat = &self.chats[&id];
         let messages = &chat.session.messages;
         let from = (params["from"].as_u64().unwrap_or(0) as usize).min(messages.len());
@@ -72,6 +77,8 @@ impl Server {
             "hash": protocol::messages_hash(messages),
             "streaming": streaming,
             "running": chat.run.is_some(),
+            "background_tools": bg_tools,
+            "steer_available": chat.run.as_ref().is_some_and(|r| r.steer_available),
             "queued": chat.queued.len(),
             "approval": chat.pending_approval,
             "agent_options": agent_options.as_deref(),
@@ -124,7 +131,8 @@ impl Server {
         let title = chat.session.title.clone();
         if reset_agent {
             // The agent's own memory of the chat no longer matches the transcript.
-            self.acp.close(&id);
+            let acp_key = super::acp_session_key_for(&id, chat.session.config.as_ref());
+            self.acp.close(&acp_key);
         }
         self.notify("chat_reloaded", json!({"chat": id}));
         self.notify("title", json!({"chat": id, "title": title}));
@@ -150,7 +158,8 @@ impl Server {
                 chat.session.messages = messages;
                 chat.session.wire_cache = None;
                 if let Some(id) = chat.id() {
-                    self.acp.close(id);
+                    let acp_key = super::acp_session_key_for(id, chat.session.config.as_ref());
+                    self.acp.close(&acp_key);
                 }
             }
         }
