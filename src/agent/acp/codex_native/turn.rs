@@ -140,6 +140,87 @@ impl CodexTurnCtx {
                     self.emit_tool(id, &snapshot);
                 }
             }
+            "item/fileChange/patchUpdated" => {
+                if let Some(id) = params["itemId"].as_str().filter(|s| !s.is_empty()) {
+                    let (title, diff, locations) = extract_file_changes(&params["changes"]);
+                    let tool = self
+                        .tools
+                        .entry(id.to_owned())
+                        .or_insert_with(|| CodexToolState {
+                            name: "edit".into(),
+                            kind: "edit".into(),
+                            status: ToolStatus::InProgress,
+                            ..Default::default()
+                        });
+                    tool.name = "edit".into();
+                    tool.kind = "edit".into();
+                    if !title.is_empty() {
+                        tool.title = title;
+                    }
+                    if diff.is_some() {
+                        tool.diff = diff;
+                    }
+                    if !locations.is_empty() {
+                        tool.locations = locations;
+                    }
+                    let snapshot = CodexToolState {
+                        name: tool.name.clone(),
+                        kind: tool.kind.clone(),
+                        title: tool.title.clone(),
+                        args: tool.args.clone(),
+                        output: tool.output.clone(),
+                        diff: tool.diff.clone(),
+                        locations: tool.locations.clone(),
+                        status: tool.status,
+                    };
+                    self.emit_tool(id, &snapshot);
+                }
+            }
+            "item/mcpToolCall/progress" => {
+                if let (Some(id), Some(message)) = (
+                    params["itemId"].as_str().filter(|s| !s.is_empty()),
+                    params["message"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
+                ) {
+                    let limit = crate::agent::tools::MAX_TOOL_OUTPUT_CHARS;
+                    let tool = self
+                        .tools
+                        .entry(id.to_owned())
+                        .or_insert_with(|| CodexToolState {
+                            name: "mcp".into(),
+                            kind: "other".into(),
+                            status: ToolStatus::InProgress,
+                            ..Default::default()
+                        });
+                    if tool.output.len() <= limit * 4 {
+                        if !tool.output.is_empty() && !tool.output.ends_with('\n') {
+                            tool.output.push('\n');
+                        }
+                        tool.output.push_str(message);
+                    }
+                    let snapshot = CodexToolState {
+                        name: tool.name.clone(),
+                        kind: tool.kind.clone(),
+                        title: tool.title.clone(),
+                        args: tool.args.clone(),
+                        output: tool.output.clone(),
+                        diff: tool.diff.clone(),
+                        locations: tool.locations.clone(),
+                        status: tool.status,
+                    };
+                    self.emit_tool(id, &snapshot);
+                }
+            }
+            "model/rerouted" => {
+                if let (Some(from), Some(to)) =
+                    (params["fromModel"].as_str(), params["toModel"].as_str())
+                {
+                    let reason = params["reason"].as_str().unwrap_or("unspecified");
+                    log::info!("codex model rerouted: {from} -> {to} ({reason})");
+                }
+            }
             "item/started" => {
                 self.handle_item(&params["item"], false);
             }
@@ -392,6 +473,157 @@ impl CodexTurnCtx {
                     diff: None,
                     locations: Vec::new(),
                     status: map_codex_status(item["status"].as_str(), completed),
+                };
+                self.emit_tool(&id, &tool);
+            }
+            "subAgentActivity" => {
+                if id.is_empty() {
+                    return;
+                }
+                let path = item["agentPath"].as_str().unwrap_or("subagent");
+                let activity = item["kind"].as_str().unwrap_or("started");
+                let status = match activity {
+                    "completed" => ToolStatus::Completed,
+                    "interrupted" => ToolStatus::Interrupted,
+                    _ if completed => ToolStatus::Completed,
+                    _ => ToolStatus::InProgress,
+                };
+                let tool = CodexToolState {
+                    name: "subagent".into(),
+                    kind: "think".into(),
+                    title: format!("Subagent {path} ({activity})"),
+                    args: None,
+                    output: String::new(),
+                    diff: None,
+                    locations: Vec::new(),
+                    status,
+                };
+                self.emit_tool(&id, &tool);
+            }
+            "dynamicToolCall" => {
+                if id.is_empty() {
+                    return;
+                }
+                let raw_tool = item["tool"].as_str().unwrap_or("tool");
+                let full_name = match item["namespace"].as_str().filter(|s| !s.is_empty()) {
+                    Some(ns) => format!("{ns}.{raw_tool}"),
+                    None => raw_tool.to_owned(),
+                };
+                let status = if item["success"].as_bool() == Some(false) {
+                    ToolStatus::Failed
+                } else {
+                    map_codex_status(item["status"].as_str(), completed)
+                };
+                let output = extract_dynamic_tool_output(item);
+                let tool = self.tools.entry(id.clone()).or_default();
+                tool.name = full_name.clone();
+                tool.kind = "other".into();
+                tool.title = full_name;
+                tool.args = Some(item["arguments"].clone()).filter(|v| !v.is_null());
+                tool.status = status;
+                if !output.is_empty() {
+                    tool.output = output;
+                }
+                let snapshot = CodexToolState {
+                    name: tool.name.clone(),
+                    kind: tool.kind.clone(),
+                    title: tool.title.clone(),
+                    args: tool.args.clone(),
+                    output: tool.output.clone(),
+                    diff: tool.diff.clone(),
+                    locations: tool.locations.clone(),
+                    status: tool.status,
+                };
+                self.emit_tool(&id, &snapshot);
+            }
+            "imageGeneration" => {
+                if id.is_empty() {
+                    return;
+                }
+                let saved_path = item["savedPath"].as_str().filter(|s| !s.is_empty());
+                let prompt = item["revisedPrompt"].as_str().filter(|s| !s.is_empty());
+                let failure = item["failure"]["message"]
+                    .as_str()
+                    .or_else(|| item["failure"].as_str())
+                    .filter(|s| !s.is_empty());
+                let status = if failure.is_some() {
+                    ToolStatus::Failed
+                } else {
+                    map_codex_status(item["status"].as_str(), completed)
+                };
+                let locations = saved_path
+                    .map(|p| {
+                        vec![ToolLocation {
+                            path: p.to_owned(),
+                            line: None,
+                        }]
+                    })
+                    .unwrap_or_default();
+                let output = failure.or(saved_path).unwrap_or("").to_owned();
+                let tool = CodexToolState {
+                    name: "generate_image".into(),
+                    kind: "other".into(),
+                    title: prompt
+                        .map(|p| {
+                            format!("Generate image: {}", p.chars().take(80).collect::<String>())
+                        })
+                        .unwrap_or_else(|| "Generate image".into()),
+                    args: prompt.map(|p| json!({ "prompt": p })),
+                    output,
+                    diff: None,
+                    locations,
+                    status,
+                };
+                self.emit_tool(&id, &tool);
+            }
+            "enteredReviewMode" | "exitedReviewMode" => {
+                if id.is_empty() {
+                    return;
+                }
+                let review = item["review"].as_str().unwrap_or("").trim();
+                let exited = kind == "exitedReviewMode";
+                let title = if review.is_empty() {
+                    if exited {
+                        "Review completed".into()
+                    } else {
+                        "Reviewing changes".into()
+                    }
+                } else {
+                    format!("Review: {review}")
+                };
+                let tool = CodexToolState {
+                    name: "review".into(),
+                    kind: "think".into(),
+                    title,
+                    args: None,
+                    output: String::new(),
+                    diff: None,
+                    locations: Vec::new(),
+                    status: if exited || completed {
+                        ToolStatus::Completed
+                    } else {
+                        ToolStatus::InProgress
+                    },
+                };
+                self.emit_tool(&id, &tool);
+            }
+            "contextCompaction" => {
+                if id.is_empty() {
+                    return;
+                }
+                let tool = CodexToolState {
+                    name: "compact".into(),
+                    kind: "think".into(),
+                    title: "Compacted context".into(),
+                    args: None,
+                    output: String::new(),
+                    diff: None,
+                    locations: Vec::new(),
+                    status: if completed {
+                        ToolStatus::Completed
+                    } else {
+                        ToolStatus::InProgress
+                    },
                 };
                 self.emit_tool(&id, &tool);
             }

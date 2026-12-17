@@ -52,6 +52,7 @@ pub enum CliAuthState {
 pub enum CliUpdateMethod {
     ClaudeSelfUpdate(PathBuf),
     CodexSelfUpdate(PathBuf),
+    AntigravitySelfUpdate(PathBuf),
     BrewCask { cask: &'static str },
     BrewFormula { formula: &'static str },
     NpmGlobal { package: &'static str },
@@ -64,6 +65,7 @@ impl CliUpdateMethod {
         match self {
             Self::ClaudeSelfUpdate(_) => "claude update".to_owned(),
             Self::CodexSelfUpdate(_) => "codex update".to_owned(),
+            Self::AntigravitySelfUpdate(_) => "agy update".to_owned(),
             Self::BrewCask { cask } => format!("brew upgrade --cask {cask}"),
             Self::BrewFormula { formula } => format!("brew upgrade {formula}"),
             Self::NpmGlobal { package } => format!("npm install -g {package}@latest"),
@@ -167,8 +169,15 @@ fn install_command_from(hint: &'static str, macos: bool) -> Option<&'static str>
 pub fn supports_cli_login(kind: LlmProviderKind) -> bool {
     matches!(
         kind,
-        LlmProviderKind::ClaudeCodeAcp | LlmProviderKind::CodexAcp
+        LlmProviderKind::ClaudeCodeAcp
+            | LlmProviderKind::CodexAcp
+            | LlmProviderKind::AntigravityAcp
     )
+}
+
+fn is_antigravity_cli_binary(bin: &Path) -> bool {
+    let stem = super::backend::binary_stem(&bin.to_string_lossy());
+    matches!(stem.as_str(), "agy" | "antigravity")
 }
 
 /// Probe every coding agent concurrently so Settings → Refresh stays fast.
@@ -294,6 +303,13 @@ async fn probe_auth(kind: LlmProviderKind, bin: &Path) -> CliAuthState {
             let combined = format!("{}\n{}", out.stdout.trim(), out.stderr.trim());
             parse_codex_login_status(out.success, &combined)
         }
+        LlmProviderKind::AntigravityAcp if is_antigravity_cli_binary(bin) => {
+            let Ok(out) = run_capture(bin, &["login", "--status"], PROBE_TIMEOUT).await else {
+                return CliAuthState::Unknown;
+            };
+            let combined = format!("{}\n{}", out.stdout.trim(), out.stderr.trim());
+            parse_antigravity_login_status(out.success, &combined)
+        }
         _ => CliAuthState::Unknown,
     }
 }
@@ -351,6 +367,8 @@ fn detect_update_method_for_paths(
                 Some(CliUpdateMethod::BrewCask {
                     cask: "antigravity",
                 })
+            } else if is_antigravity_cli_binary(bin) {
+                Some(CliUpdateMethod::AntigravitySelfUpdate(bin.to_path_buf()))
             } else {
                 None
             }
@@ -413,6 +431,9 @@ pub async fn update_agent_cli(
             run_capture(bin, &["update"], UPDATE_TIMEOUT).await
         }
         CliUpdateMethod::CodexSelfUpdate(bin) => {
+            run_capture(bin, &["update"], UPDATE_TIMEOUT).await
+        }
+        CliUpdateMethod::AntigravitySelfUpdate(bin) => {
             run_capture(bin, &["update"], UPDATE_TIMEOUT).await
         }
         CliUpdateMethod::BrewCask { cask } => {
@@ -499,6 +520,13 @@ pub async fn login_agent_cli(
     let args: &[&str] = match kind {
         LlmProviderKind::ClaudeCodeAcp => &["auth", "login"],
         LlmProviderKind::CodexAcp => &["login"],
+        LlmProviderKind::AntigravityAcp if is_antigravity_cli_binary(&bin) => &["login"],
+        LlmProviderKind::AntigravityAcp => {
+            return (
+                Err("Install the Antigravity CLI (`agy`) to sign in from Settings.".to_owned()),
+                probe,
+            );
+        }
         _ => {
             return (
                 Err(format!(
@@ -633,6 +661,7 @@ pub async fn logout_agent_cli(
     let args: &[&str] = match kind {
         LlmProviderKind::ClaudeCodeAcp => &["auth", "logout"],
         LlmProviderKind::CodexAcp => &["logout"],
+        LlmProviderKind::AntigravityAcp if is_antigravity_cli_binary(&bin) => &["logout"],
         _ => {
             return (
                 Err(format!("{} does not support CLI sign-out.", kind.label())),
@@ -829,6 +858,55 @@ pub fn parse_codex_login_status(exit_ok: bool, output: &str) -> CliAuthState {
     }
 }
 
+/// Parse output of `agy login --status` (exits `0` when signed in, `1` when signed out).
+pub fn parse_antigravity_login_status(exit_ok: bool, output: &str) -> CliAuthState {
+    let cleaned = strip_ansi(output);
+    let lower = cleaned.to_ascii_lowercase();
+    // Older `agy` builds without `login --status` or sandboxed/permission-denied probes must not
+    // be misreported as signed out.
+    if lower.contains("unknown subcommand")
+        || lower.contains("unknown flag")
+        || lower.contains("flag provided but not defined")
+        || lower.contains("operation not permitted")
+        || lower.contains("permission denied")
+    {
+        return CliAuthState::Unknown;
+    }
+    if lower.contains("not signed in")
+        || lower.contains("not logged in")
+        || lower.contains("not authenticated")
+        || lower.contains("logged out")
+        || lower.contains("signed out")
+    {
+        return CliAuthState::SignedOut;
+    }
+    if exit_ok {
+        let line = cleaned
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !is_glog_line(l) && !l.contains("[Admin Control]"))
+            .unwrap_or("Signed in to Google");
+        let short = if lower.contains("api key") {
+            "API key".to_owned()
+        } else {
+            "Google".to_owned()
+        };
+        return CliAuthState::SignedIn {
+            short,
+            detail: line.to_owned(),
+        };
+    }
+    CliAuthState::SignedOut
+}
+
+fn is_glog_line(line: &str) -> bool {
+    let b = line.as_bytes();
+    b.len() >= 6
+        && matches!(b[0], b'W' | b'I' | b'E' | b'F')
+        && b[1..5].iter().all(u8::is_ascii_digit)
+        && b[5] == b' '
+}
+
 fn extract_https_url(line: &str) -> Option<String> {
     let idx = line.find("https://")?;
     let rest = &line[idx..];
@@ -1002,6 +1080,56 @@ mod tests {
             Some(CliUpdateMethod::BrewCask {
                 cask: "antigravity-cli"
             })
+        );
+        assert_eq!(
+            detect_update_method_for_paths(
+                LlmProviderKind::AntigravityAcp,
+                &agy_cfg,
+                Path::new("/Users/u/.local/bin/agy"),
+                Path::new("/Users/u/.local/bin/agy"),
+            ),
+            Some(CliUpdateMethod::AntigravitySelfUpdate(PathBuf::from(
+                "/Users/u/.local/bin/agy"
+            )))
+        );
+        assert_eq!(
+            detect_update_method_for_paths(
+                LlmProviderKind::AntigravityAcp,
+                &agy_cfg,
+                Path::new("/Users/u/.local/share/oxi/acp/antigravity/1.4.0/agy_acp_server.par"),
+                Path::new("/Users/u/.local/share/oxi/acp/antigravity/1.4.0/agy_acp_server.par"),
+            ),
+            None
+        );
+        assert!(supports_cli_login(LlmProviderKind::AntigravityAcp));
+    }
+
+    #[test]
+    fn parses_antigravity_login_status() {
+        assert_eq!(
+            parse_antigravity_login_status(
+                true,
+                "W1217 12:00:00.000000 1 admin_settings.go:10] [Admin Control] note\nSigned in as dev@example.com\n"
+            ),
+            CliAuthState::SignedIn {
+                short: "Google".to_owned(),
+                detail: "Signed in as dev@example.com".to_owned(),
+            }
+        );
+        assert_eq!(
+            parse_antigravity_login_status(false, "Not signed in\n"),
+            CliAuthState::SignedOut
+        );
+        assert_eq!(
+            parse_antigravity_login_status(false, "Error: unknown subcommand: login\n"),
+            CliAuthState::Unknown
+        );
+        assert_eq!(
+            parse_antigravity_login_status(
+                false,
+                "Error: open /Users/u/.gemini/antigravity-cli/token: operation not permitted\n"
+            ),
+            CliAuthState::Unknown
         );
     }
 

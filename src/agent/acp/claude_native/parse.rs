@@ -257,7 +257,8 @@ pub(super) fn map_claude_tool_name(raw: &str) -> (String, &'static str, bool) {
         "Read" => ("read".into(), "read", true),
         "Grep" | "Glob" | "LS" => ("grep".into(), "search", true),
         "WebFetch" | "WebSearch" => ("web_fetch".into(), "fetch", true),
-        "Agent" | "Task" | "TodoWrite" | "ExitPlanMode" => ("task".into(), "think", true),
+        "Agent" | "Task" | "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" | "TodoWrite"
+        | "EnterPlanMode" | "ExitPlanMode" | "AskUserQuestion" => ("task".into(), "think", true),
         other => (other.to_owned(), "other", false),
     }
 }

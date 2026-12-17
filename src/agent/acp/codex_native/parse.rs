@@ -392,6 +392,16 @@ pub(super) fn extract_mcp_result(item: &Value) -> String {
     String::new()
 }
 
+pub(super) fn extract_dynamic_tool_output(item: &Value) -> String {
+    item["contentItems"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub(super) fn format_turn_error(err: &Value) -> Option<String> {
     if err.is_null() {
         return None;

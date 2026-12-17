@@ -97,7 +97,7 @@ impl ClaudeState {
     }
 
     fn supports_auto_mode(&self) -> bool {
-        self.models.iter().any(|m| m.supports_auto)
+        self.active_model().is_some_and(|m| m.supports_auto)
     }
 
     fn available_model_ids(&self) -> Vec<String> {
@@ -490,6 +490,9 @@ impl ClaudeHandles {
                 let m = model.trim();
                 if !m.is_empty() && m != st.model {
                     st.model = m.to_owned();
+                    if st.mode == "auto" && !st.supports_auto_mode() {
+                        st.mode = "default".to_owned();
+                    }
                     true
                 } else {
                     false
@@ -559,6 +562,9 @@ impl ClaudeHandles {
                 .await?;
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.model = val.to_owned();
+                if st.mode == "auto" && !st.supports_auto_mode() {
+                    st.mode = "default".to_owned();
+                }
                 st.publish();
             }
             "mode" => {
@@ -961,14 +967,16 @@ pub(super) async fn run_prompt(
     } else {
         text
     };
+    let send_history = !slash_command && handles.needs_history.load(Ordering::SeqCst);
+    let send_rules = !slash_command && handles.needs_rules.load(Ordering::SeqCst);
     let text = if slash_command {
         text
-    } else if handles.needs_history.swap(false, Ordering::SeqCst) {
+    } else if send_history {
         with_history(&history, &text)
     } else {
         with_missed(&missed, &text)
     };
-    let text = if !slash_command && handles.needs_rules.swap(false, Ordering::SeqCst) {
+    let text = if send_rules {
         learned_rules::with_rules(&cwd, &text)
     } else {
         text
@@ -1120,11 +1128,23 @@ pub(super) async fn run_prompt(
         }
         if !result.ok {
             if cancel.load(Ordering::SeqCst) {
+                if send_history {
+                    handles.needs_history.store(false, Ordering::SeqCst);
+                }
+                if send_rules {
+                    handles.needs_rules.store(false, Ordering::SeqCst);
+                }
                 break Ok(());
             }
             break Err(result
                 .error
                 .unwrap_or_else(|| "Claude Code turn failed.".to_string()));
+        }
+        if send_history {
+            handles.needs_history.store(false, Ordering::SeqCst);
+        }
+        if send_rules {
+            handles.needs_rules.store(false, Ordering::SeqCst);
         }
 
         if evidence_enabled()
