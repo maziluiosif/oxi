@@ -516,7 +516,7 @@ impl OxiApp {
 
     /// Add the work tree at `path` to the sidebar without switching to it, and run the
     /// repository's setup script there. Returns its workspace index.
-    pub(super) fn add_background_worktree(&mut self, path: &Path) -> usize {
+    pub(in crate::app) fn add_background_worktree(&mut self, path: &Path) -> usize {
         let root = path.to_string_lossy().into_owned();
         self.conv.workspaces.push(Workspace {
             root_path: root.clone(),

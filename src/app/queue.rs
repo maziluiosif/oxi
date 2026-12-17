@@ -9,10 +9,11 @@ use super::{OxiApp, SessionKey};
 use crate::theme::{FS_SMALL, FS_TINY, ICON_SEND, c_accent, c_text, c_text_muted, icon_font};
 
 impl super::state::SessionRunState {
-    /// Only plain text can go to the running agent. Remote chats and agents without
-    /// mid-turn support have no steering inbox.
+    /// Only plain text can go to the running agent.
     pub(super) fn accepts_follow_up(&self, has_attachments: bool) -> bool {
-        self.waiting_response && self.steer.is_some() && !has_attachments
+        self.waiting_response
+            && (self.steer.is_some() || self.remote_steer_available)
+            && !has_attachments
     }
 }
 
@@ -105,32 +106,50 @@ impl OxiApp {
             return;
         }
         let cwd = std::path::PathBuf::from(&self.conv.workspaces[key.workspace_idx].root_path);
-        let run = self.run_state_mut(key);
-        let (Some(inbox), Some(item)) = (run.steer.clone(), run.queued.remove(index)) else {
-            return;
+        let (inbox, remote_steer, item) = {
+            let run = self.run_state_mut(key);
+            let Some(item) = run.queued.remove(index) else {
+                return;
+            };
+            (run.steer.clone(), run.remote_steer_available, item)
         };
-        run.steer_pending.push(item.text.clone());
-        if crate::orchestrator::is_worker_report(&item.text) {
-            inbox.push(item.text);
-        } else {
-            inbox.push(super::mentions::expand_at_mentions(&item.text, &cwd));
+        if let Some(inbox) = inbox {
+            self.run_state_mut(key)
+                .steer_pending
+                .push(item.text.clone());
+            if crate::orchestrator::is_worker_report(&item.text) {
+                inbox.push(item.text);
+            } else {
+                inbox.push(super::mentions::expand_at_mentions(&item.text, &cwd));
+            }
+        } else if remote_steer {
+            if self.remote_steer_prompt(key, &item.text) {
+                self.run_state_mut(key).steer_pending.push(item.text);
+            } else {
+                self.run_state_mut(key).queued.insert(index, item);
+            }
         }
     }
 
     /// Take a message handed to the running turn back into the queue, if the agent has not
     /// read it yet.
     fn unsteer(&mut self, key: SessionKey, index: usize) {
-        let run = self.run_state_mut(key);
-        let Some(inbox) = run.steer.clone() else {
-            return;
+        let (inbox, remote_steer) = {
+            let run = self.run_state_mut(key);
+            (run.steer.clone(), run.remote_steer_available)
         };
-        if inbox.remove(index).is_some() && index < run.steer_pending.len() {
-            let text = run.steer_pending.remove(index);
-            run.queued.push_front(QueuedSend {
-                text,
-                images: Vec::new(),
-                texts: Vec::new(),
-            });
+        if let Some(inbox) = inbox {
+            let run = self.run_state_mut(key);
+            if inbox.remove(index).is_some() && index < run.steer_pending.len() {
+                let text = run.steer_pending.remove(index);
+                run.queued.push_front(QueuedSend {
+                    text,
+                    images: Vec::new(),
+                    texts: Vec::new(),
+                });
+            }
+        } else if remote_steer && index < self.run_state_mut(key).steer_pending.len() {
+            self.remote_unsteer_prompt(key, index);
         }
     }
 
@@ -379,7 +398,7 @@ impl OxiApp {
     /// Keep `key`'s queued messages on disk with the chat, so a restart brings them back
     /// (they were never sent; sending them later repeats nothing).
     pub(crate) fn persist_queue(&mut self, key: SessionKey) {
-        if self.is_remote_key(key) || self.conn.no_session {
+        if self.is_daemon_key(key) || self.conn.no_session {
             return;
         }
         let Some(file) = self.session_by_key(key).session_file.clone() else {
@@ -402,7 +421,7 @@ impl OxiApp {
     /// (marked in the transcript, with its unfinished calls) and the messages it had queued
     /// (back in the queue, not sent). Nothing is resent by itself.
     pub(crate) fn recover_interrupted_run(&mut self, key: SessionKey) {
-        if self.is_remote_key(key) || self.conn.no_session {
+        if self.is_daemon_key(key) || self.conn.no_session {
             return;
         }
         if self.run_state(key).is_some_and(|r| r.waiting_response) {

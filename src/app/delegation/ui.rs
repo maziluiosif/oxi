@@ -24,10 +24,17 @@ impl OxiApp {
             };
             (lead, cfg.worker_access, session.session_file.clone())
         };
+        let host = self
+            .daemon_host_of_workspace(key.workspace_idx)
+            .map(str::to_string);
         let lead_key = self.session_key_for_acp(&lead_acp_key).or_else(|| {
-            lead_acp_key
-                .strip_suffix("#lead")
-                .and_then(|file| self.chat_by_file(file))
+            let bare = lead_acp_key.strip_suffix("#lead").unwrap_or(&lead_acp_key);
+            self.chat_by_file(bare).or_else(|| {
+                host.as_deref().and_then(|h| {
+                    let loc = crate::app::remote::daemon_location(h, bare);
+                    self.chat_by_file(&loc)
+                })
+            })
         });
         let worker_info = session_file.as_deref().and_then(|file| {
             self.conv
@@ -35,6 +42,13 @@ impl OxiApp {
                 .iter()
                 .find(|t| t.is_worker() && t.status.chat.as_deref() == Some(file))
                 .and_then(|t| t.status.worker.as_ref())
+                .or_else(|| {
+                    self.remote
+                        .delegations
+                        .iter()
+                        .find(|t| t.is_worker() && t.chat_location().as_deref() == Some(file))
+                        .and_then(|t| t.status.worker.as_ref())
+                })
         });
         let summary = match worker_info {
             Some(w) if w.access == Access::ReadOnly => "read-only",
@@ -86,8 +100,26 @@ impl OxiApp {
     pub(in crate::app) fn render_delegations(&mut self, ui: &mut Ui) {
         let key = self.active_session_key();
         let parent = self.acp_session_key(key);
+        let daemon_host = self
+            .daemon_host_of_workspace(key.workspace_idx)
+            .map(str::to_string);
+        let daemon_parent = crate::remote::path_of(&parent).into_owned();
+
+        enum RowRef {
+            Local(usize),
+            Daemon {
+                host: String,
+                parent: String,
+                task: String,
+                delivered: bool,
+            },
+        }
         struct Row {
-            index: usize,
+            source: RowRef,
+            is_worker: bool,
+            in_use: bool,
+            preparing: bool,
+            cleaning_up: bool,
             label: String,
             state: TaskState,
             chat: Option<String>,
@@ -97,49 +129,100 @@ impl OxiApp {
             needs_approval: bool,
             discardable: bool,
         }
-        let rows: Vec<Row> = self
+        let build_label_and_detail = |status: &crate::delegation::Status, is_worker: bool| {
+            let who = crate::delegation::parse_provider(&status.provider)
+                .map(|k| crate::app::composer::composer_provider_label(k).to_string())
+                .unwrap_or_else(|| status.provider.clone());
+            let who = if is_worker && !status.model.is_empty() {
+                format!("{who} · {}", status.model)
+            } else {
+                who
+            };
+            let w = status.worker.as_ref();
+            let rerouted_from = w.and_then(|w| w.rerouted_from.clone());
+            let detail = w.and_then(|w| {
+                if !status.state.ended() {
+                    w.activity.clone()
+                } else if w.released {
+                    Some("merged / removed".into())
+                } else if w.access == Access::Edit && w.cwd != w.root {
+                    Some("changes in its work tree".into())
+                } else {
+                    None
+                }
+            });
+            (
+                format!("{who} · {}", status.title),
+                detail,
+                rerouted_from,
+                w.is_some_and(|w| w.needs_approval),
+            )
+        };
+        let mut rows: Vec<Row> = self
             .conv
             .delegations
             .iter()
             .enumerate()
             .filter(|(_, t)| t.parent == parent)
             .map(|(i, t)| {
-                let who = crate::delegation::parse_provider(&t.status.provider)
-                    .map(|k| crate::app::composer::composer_provider_label(k).to_string())
-                    .unwrap_or_else(|| t.status.provider.clone());
-                let who = if t.is_worker() && !t.status.model.is_empty() {
-                    format!("{who} · {}", t.status.model)
-                } else {
-                    who
-                };
+                let is_worker = t.is_worker();
+                let (label, detail, rerouted_from, needs_approval) =
+                    build_label_and_detail(&t.status, is_worker);
                 let w = t.status.worker.as_ref();
-                let rerouted_from = w.and_then(|w| w.rerouted_from.clone());
-                let detail = w.and_then(|w| {
-                    if !t.status.state.ended() {
-                        w.activity.clone()
-                    } else if w.released {
-                        Some("merged / removed".into())
-                    } else if w.access == Access::Edit && w.cwd != w.root {
-                        Some("changes in its work tree".into())
-                    } else {
-                        None
-                    }
-                });
                 Row {
-                    index: i,
-                    label: format!("{who} · {}", t.status.title),
+                    source: RowRef::Local(i),
+                    is_worker,
+                    in_use: t.worker_in_use(),
+                    preparing: t.prep_rx.is_some(),
+                    cleaning_up: t.cleanup.is_some(),
+                    label,
                     state: t.status.state,
                     chat: t.status.chat.clone(),
                     error: t.status.error.clone(),
                     detail,
                     rerouted_from,
-                    needs_approval: w.is_some_and(|w| w.needs_approval),
+                    needs_approval,
                     discardable: w.is_some_and(|w| !w.released && w.cwd != w.root)
                         && !t.discard_pending
                         && t.cleanup.is_none(),
                 }
             })
             .collect();
+        if rows.is_empty()
+            && let Some(host) = daemon_host.as_deref()
+        {
+            rows = self
+                .remote
+                .delegations
+                .iter()
+                .filter(|t| t.host == host && t.parent == daemon_parent)
+                .map(|t| {
+                    let is_worker = t.is_worker();
+                    let (label, detail, rerouted_from, needs_approval) =
+                        build_label_and_detail(&t.status, is_worker);
+                    Row {
+                        source: RowRef::Daemon {
+                            host: t.host.clone(),
+                            parent: t.parent.clone(),
+                            task: t.status.task.clone(),
+                            delivered: t.delivered,
+                        },
+                        is_worker,
+                        in_use: t.in_use,
+                        preparing: t.preparing,
+                        cleaning_up: t.cleaning_up,
+                        label,
+                        state: t.status.state,
+                        chat: t.chat_location(),
+                        error: t.status.error.clone(),
+                        detail,
+                        rerouted_from,
+                        needs_approval,
+                        discardable: t.discardable,
+                    }
+                })
+                .collect();
+        }
         if rows.is_empty() {
             return;
         }
@@ -193,19 +276,17 @@ impl OxiApp {
             return;
         }
         let mut open = None;
-        let mut stop = None;
-        let mut dismiss = None;
-        let mut discard = None;
-        let mut merge = None;
-        for row in &rows {
+        let mut stop: Option<usize> = None;
+        let mut dismiss: Option<usize> = None;
+        let mut discard: Option<usize> = None;
+        let mut merge: Option<usize> = None;
+        for (ri, row) in rows.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (text, color) = match row.state {
                     _ if row.needs_approval => ("Needs approval", c_warning_fg()),
                     TaskState::Starting => ("Starting", c_text_muted()),
-                    TaskState::Running if self.conv.delegations[row.index].is_worker() => {
-                        ("Working", c_accent())
-                    }
+                    TaskState::Running if row.is_worker => ("Working", c_accent()),
                     TaskState::Running => ("Delegated", c_accent()),
                     TaskState::Completed => ("Done", c_success()),
                     TaskState::Failed => ("Failed", c_error_fg()),
@@ -226,16 +307,15 @@ impl OxiApp {
                     state_label.on_hover_text(note);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let in_use = self.conv.delegations[row.index].worker_in_use();
                     if row.state.ended()
-                        && !in_use
-                        && self.conv.delegations[row.index].prep_rx.is_none()
-                        && self.conv.delegations[row.index].cleanup.is_none()
+                        && !row.in_use
+                        && !row.preparing
+                        && !row.cleaning_up
                         && crate::ui::chrome::dismiss_button(ui)
                             .on_hover_text("Dismiss")
                             .clicked()
                     {
-                        dismiss = Some(row.index);
+                        dismiss = Some(ri);
                     }
                     if row.state.ended()
                         && row.discardable
@@ -243,7 +323,7 @@ impl OxiApp {
                             .on_hover_text("Remove its work tree and its changes")
                             .clicked()
                     {
-                        discard = Some(row.index);
+                        discard = Some(ri);
                     }
                     if row.state.ended()
                         && row.discardable
@@ -253,14 +333,14 @@ impl OxiApp {
                             )
                             .clicked()
                     {
-                        merge = Some(row.index);
+                        merge = Some(ri);
                     }
                     if !row.state.ended()
                         && crate::ui::chrome::mini_button(ui, "Stop")
                             .on_hover_text("Stop this task")
                             .clicked()
                     {
-                        stop = Some(row.index);
+                        stop = Some(ri);
                     }
                     if let Some(chat) = &row.chat
                         && crate::ui::chrome::mini_button(ui, "Open")
@@ -301,26 +381,63 @@ impl OxiApp {
             });
         }
         ui.add_space(4.0);
-        if let Some(index) = merge {
-            let t = &self.conv.delegations[index];
-            let (dir, id) = (t.dir.clone(), t.status.task.clone());
-            if let Err(e) = self.begin_merge(&dir, &id, None) {
-                self.notify_composer(e);
+        if let Some(ri) = merge {
+            match &rows[ri].source {
+                RowRef::Local(index) => {
+                    let t = &self.conv.delegations[*index];
+                    let (dir, id) = (t.dir.clone(), t.status.task.clone());
+                    if let Err(e) = self.begin_merge(&dir, &id, None) {
+                        self.notify_composer(e);
+                    }
+                }
+                RowRef::Daemon {
+                    host, parent, task, ..
+                } => {
+                    self.remote_merge_delegation(host, parent, task);
+                }
             }
         }
-        if let Some(index) = stop {
-            self.cancel_delegation(index);
-        } else if let Some(index) = discard {
-            self.discard_worker(index);
-        } else if let Some(index) = dismiss
-            && self.conv.delegations[index].delivered
-        {
-            let t = self.conv.delegations.remove(index);
-            let _ = std::fs::remove_file(crate::delegation::status_path(
-                &crate::delegation::worker_records(&t.parent),
-                &t.status.task,
-            ));
-            let _ = std::fs::remove_file(crate::delegation::status_path(&t.dir, &t.status.task));
+        if let Some(ri) = stop {
+            match &rows[ri].source {
+                RowRef::Local(index) => self.cancel_delegation(*index),
+                RowRef::Daemon {
+                    host, parent, task, ..
+                } => {
+                    self.remote_cancel_delegation(host, parent, task);
+                }
+            }
+        } else if let Some(ri) = discard {
+            match &rows[ri].source {
+                RowRef::Local(index) => self.discard_worker(*index),
+                RowRef::Daemon {
+                    host, parent, task, ..
+                } => {
+                    self.remote_discard_delegation(host, parent, task);
+                }
+            }
+        } else if let Some(ri) = dismiss {
+            match &rows[ri].source {
+                RowRef::Local(index) if self.conv.delegations[*index].delivered => {
+                    let t = self.conv.delegations.remove(*index);
+                    let _ = std::fs::remove_file(crate::delegation::status_path(
+                        &crate::delegation::worker_records(&t.parent),
+                        &t.status.task,
+                    ));
+                    let _ = std::fs::remove_file(crate::delegation::status_path(
+                        &t.dir,
+                        &t.status.task,
+                    ));
+                }
+                RowRef::Daemon {
+                    host,
+                    parent,
+                    task,
+                    delivered: true,
+                } => {
+                    self.remote_dismiss_delegation(host, parent, task);
+                }
+                _ => {}
+            }
         }
         if let Some(file) = open
             && let Some(key) = self.chat_by_file(&file)

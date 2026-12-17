@@ -544,9 +544,9 @@ impl OxiApp {
 
         // Expand @path mentions into attached file/folder context for the agent.
         let cwd = PathBuf::from(&self.conv.workspaces[key.workspace_idx].root_path);
-        let remote = self.is_remote_key(key);
-        // A remote chat's files are on its host, whose server expands the mentions.
-        let expanded = if remote {
+        let daemon = self.is_daemon_key(key);
+        // A daemon-backed chat's server expands the mentions.
+        let expanded = if daemon {
             text.clone()
         } else {
             super::mentions::expand_at_mentions(&text, &cwd)
@@ -579,8 +579,8 @@ impl OxiApp {
         let previous_acp_key =
             (self.session_by_key(key).session_file.is_none()).then(|| self.acp_session_key(key));
         let root_path = self.conv.workspaces[key.workspace_idx].root_path.clone();
-        if self.is_remote_key(key) {
-            // The server saves the chat when the turn starts.
+        if self.is_daemon_key(key) {
+            // The daemon saves the chat when the turn starts.
         } else if let Err(e) =
             session_store::save_session_messages(&root_path, self.session_mut_by_key(key))
         {
@@ -720,10 +720,7 @@ impl OxiApp {
             self.admit_worker_turn(key)?;
         }
         let plan_mode = self.worker_plan_mode(key, &session_config);
-        if self.is_remote_key(key) {
-            if session_config.provider == crate::settings::LlmProviderKind::Orchestrator {
-                self.notify_composer(crate::orchestrator::SOLO_NOTICE);
-            }
+        if self.is_daemon_key(key) {
             return self.start_remote_turn(key);
         }
         let cwd = PathBuf::from(self.conv.workspaces[key.workspace_idx].root_path.trim());
@@ -885,7 +882,7 @@ impl OxiApp {
                     workspace_idx: wi,
                     session_idx: si,
                 };
-                if self.is_remote_key(key)
+                if self.is_daemon_key(key)
                     || self
                         .run_state(key)
                         .is_some_and(|run| run.waiting_response || run.agent_rx.is_some())
@@ -963,8 +960,8 @@ impl OxiApp {
             }
         }
         for key in due {
-            if self.is_remote_key(key) {
-                // The host's server saves a remote chat.
+            if self.is_daemon_key(key) {
+                // The daemon saves the chat.
                 self.session_mut_by_key(key).delegated.unsaved_since = None;
                 continue;
             }
@@ -1120,8 +1117,8 @@ impl OxiApp {
         // Do not force the transcript back to the bottom when streaming ends. The user may
         // have scrolled up to read earlier content while the response was being generated.
         let root_path = self.conv.workspaces[key.workspace_idx].root_path.clone();
-        if self.is_remote_key(key) {
-            // Saved by the server; take its version of the reply.
+        if self.is_daemon_key(key) {
+            // Saved by the daemon; take its version of the reply.
             self.remote_reconcile(key);
         } else if let Err(e) =
             session_store::save_session_messages(&root_path, self.session_mut_by_key(key))

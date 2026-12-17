@@ -288,7 +288,7 @@ impl OxiApp {
             run.last_user_prompt = None;
             run.stream_error = None;
         }
-        if self.is_remote_key(key) {
+        if self.is_daemon_key(key) {
             self.remote_save_session(key);
         } else if !self.conn.no_session {
             let root = self.conv.workspaces[key.workspace_idx].root_path.clone();

@@ -97,7 +97,20 @@ impl OxiApp {
 
         let cfg = self.conv.settings.provider(kind).clone();
         let key = self.active_session_key();
-        let acp_session_key = self.acp_session_key(key);
+        // Only bind the warmed subprocess to the active chat when warming the active chat's
+        // own idle provider. Browsing another provider in the model picker or refreshing in
+        // Settings must probe under a disposable key so it never kills the active chat's live
+        // agent or disrupts a running turn.
+        let use_probe_key = kind != self.conv.settings.active_provider
+            || self.is_remote_key(key)
+            || self
+                .run_state(key)
+                .is_some_and(|r| r.waiting_response || r.agent_rx.is_some());
+        let acp_session_key = if use_probe_key {
+            format!("mem:probe:{}:{}", kind.slug(), rand::random::<u64>())
+        } else {
+            self.acp_session_key(key)
+        };
         // A remote chat's agent runs on its host; the one warmed here only lists the models.
         let cwd = if self.is_remote_key(key) {
             dirs::home_dir().unwrap_or_default()
@@ -124,7 +137,7 @@ impl OxiApp {
             },
             move |rt| {
                 let r = rt.block_on(acp.warm(crate::agent::acp::AcpWarm {
-                    session_key: acp_session_key,
+                    session_key: acp_session_key.clone(),
                     cwd,
                     command_line,
                     env,
@@ -132,6 +145,9 @@ impl OxiApp {
                     effort: cfg.effort.clone(),
                     mcp_servers,
                 }));
+                if use_probe_key {
+                    acp.close(&acp_session_key);
+                }
                 let _ = tx.send(ModelFetchMsg {
                     provider: kind,
                     result: r,
@@ -152,8 +168,8 @@ impl OxiApp {
             return;
         }
         let key = self.active_session_key();
-        // A remote chat's agent runs on its host.
-        if self.is_remote_key(key) {
+        // A daemon-backed chat's agent runs in its daemon.
+        if self.is_daemon_key(key) {
             return;
         }
         // A new chat is warmed as soon as it opens (`new_chat_needs_acp_warm`).

@@ -91,7 +91,9 @@ impl eframe::App for OxiApp {
         self.drain_update_check(ctx);
         self.drain_update_install();
         self.start_git_worker();
-        super::delegation::watch(ctx);
+        if !self.uses_local_daemon() {
+            super::delegation::watch(ctx);
+        }
         self.ensure_active_models_fetched(ctx);
         self.drain_git(ctx);
         self.drain_commit_gen(ctx);
@@ -133,9 +135,15 @@ impl eframe::App for OxiApp {
                     .is_some_and(|m| m.role == MsgRole::Assistant && m.streaming)
             })
         });
+        let any_daemon_bg_tools = self
+            .flow
+            .sessions
+            .values()
+            .any(|r| r.remote_background_tools);
         if self.any_waiting_response()
             || any_assistant_streaming
             || crate::agent::acp::any_background_tools()
+            || any_daemon_bg_tools
             || self.conv.voice_ui.transcribing
         {
             // Agent events repaint on arrival; this only drives the "working" animations.

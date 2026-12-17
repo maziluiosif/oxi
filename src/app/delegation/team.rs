@@ -10,7 +10,7 @@ use crate::model::{AssistantBlock, MsgRole};
 use crate::orchestrator::Access;
 
 /// The preamble of a delegated task's prompt.
-pub(super) fn task_prompt(parent: &str, prompt: &str) -> String {
+pub(crate) fn task_prompt(parent: &str, prompt: &str) -> String {
     format!(
         "Another agent ({parent}) working in oxi delegated this task to you. Work on it, then end \
          with a concise report of what you did and found: it is passed back to that agent.\n\n\
@@ -19,7 +19,7 @@ pub(super) fn task_prompt(parent: &str, prompt: &str) -> String {
 }
 
 /// The preamble of an orchestrator worker's first prompt.
-pub(super) fn worker_prompt(lead: &str, access: Access, own_tree: bool, prompt: &str) -> String {
+pub(crate) fn worker_prompt(lead: &str, access: Access, own_tree: bool, prompt: &str) -> String {
     let place = match (access, own_tree) {
         (Access::ReadOnly, _) => {
             "This is a read-only task: do not change, create or delete files. Read, run read-only \
@@ -44,12 +44,12 @@ pub(super) fn worker_prompt(lead: &str, access: Access, own_tree: bool, prompt: 
 }
 
 /// What goes back to the parent chat when a task ends.
-pub(super) fn report_message(status: &Status) -> String {
+pub(crate) fn report_message(status: &Status) -> String {
     format!("[Delegated task] {}", crate::delegation::describe(status))
 }
 
 /// What goes back to a lead when the workers of a batch ended.
-pub(super) fn workers_report(statuses: &[&Status]) -> String {
+pub(crate) fn workers_report(statuses: &[&Status]) -> String {
     let mut text = String::from(if statuses.len() == 1 {
         "[Worker finished]"
     } else {
@@ -82,7 +82,7 @@ pub(super) fn workers_report(statuses: &[&Status]) -> String {
 }
 
 /// What a worker chat is doing, from its last reply: its latest tool call.
-pub(super) fn activity_of(messages: &[crate::model::ChatMessage]) -> Option<String> {
+pub(crate) fn activity_of(messages: &[crate::model::ChatMessage]) -> Option<String> {
     let reply = messages.last().filter(|m| m.role == MsgRole::Assistant)?;
     reply.blocks.iter().rev().find_map(|b| match b {
         AssistantBlock::Tool {
@@ -209,28 +209,28 @@ pub(crate) fn orchestrator_team(
 }
 
 /// If a worker failed over mid-turn to another team subscription, reflect its new provider/model
-/// on `task.status` so the UI and lead report match who actually did the work.
-pub(super) fn sync_worker_route(
-    task: &mut DelegatedTask,
+/// on `status` so the UI and lead report match who actually did the work.
+pub(crate) fn sync_worker_route_status(
+    status: &mut Status,
     routed: Option<(crate::settings::LlmProviderKind, String)>,
 ) -> bool {
     let Some((provider, model)) = routed else {
         return false;
     };
     let slug = provider.slug();
-    if task.status.provider == slug {
+    if status.provider == slug {
         return false;
     }
-    let previous = crate::delegation::parse_provider(&task.status.provider)
+    let previous = crate::delegation::parse_provider(&status.provider)
         .map(|k| crate::app::composer::composer_provider_label(k).to_string())
-        .unwrap_or_else(|| task.status.provider.clone());
-    task.status.provider = slug.to_string();
-    task.status.model = if model == "default" {
+        .unwrap_or_else(|| status.provider.clone());
+    status.provider = slug.to_string();
+    status.model = if model == "default" {
         String::new()
     } else {
         model
     };
-    if let Some(w) = task.status.worker.as_mut()
+    if let Some(w) = status.worker.as_mut()
         && w.rerouted_from.is_none()
     {
         w.rerouted_from = Some(previous);
@@ -238,8 +238,17 @@ pub(super) fn sync_worker_route(
     true
 }
 
+/// If a worker failed over mid-turn to another team subscription, reflect its new provider/model
+/// on `task.status` so the UI and lead report match who actually did the work.
+pub(super) fn sync_worker_route(
+    task: &mut DelegatedTask,
+    routed: Option<(crate::settings::LlmProviderKind, String)>,
+) -> bool {
+    sync_worker_route_status(&mut task.status, routed)
+}
+
 /// The checkout identity shared by every lead, including roots opened via a subdirectory or alias.
-pub(super) fn checkout_path(root: &str) -> PathBuf {
+pub(crate) fn checkout_path(root: &str) -> PathBuf {
     let root = Path::new(root);
     let checkout = git2::Repository::discover(root)
         .ok()

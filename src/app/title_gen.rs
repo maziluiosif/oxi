@@ -7,19 +7,19 @@ use super::{OxiApp, SessionKey};
 use crate::model::{MsgRole, make_session_title};
 use crate::session_store;
 
-const TITLE_SYSTEM_PROMPT: &str = "You name chat conversations. Reply with a title of 2 to 6 \
+pub(crate) const TITLE_SYSTEM_PROMPT: &str = "You name chat conversations. Reply with a title of 2 to 6 \
 words that summarizes the user's request. Use sentence case, no quotes, no trailing period, \
 no emoji. Reply with the title only.";
 
 /// Longest prompt excerpt sent for titling; the opening of a request carries its topic.
-const TITLE_PROMPT_CHARS: usize = 1500;
+pub(crate) const TITLE_PROMPT_CHARS: usize = 1500;
 
 impl OxiApp {
     /// Start a title completion when `key` just finished its first turn and still carries the
     /// automatic first-prompt title (a manual rename is never overwritten).
     pub(crate) fn maybe_start_title_gen(&mut self, key: SessionKey) {
-        // A remote chat's server names it.
-        if !self.conv.settings.auto_title_chats || self.is_remote_key(key) {
+        // A daemon-backed chat's daemon names it.
+        if !self.conv.settings.auto_title_chats || self.is_daemon_key(key) {
             return;
         }
         let config = crate::router::helper_config(
@@ -198,7 +198,7 @@ impl OxiApp {
 }
 
 /// First line of the model's reply, stripped of quotes, markdown and a trailing period.
-fn clean_title(raw: &str) -> Option<String> {
+pub(crate) fn clean_title(raw: &str) -> Option<String> {
     let line = raw.lines().map(str::trim).find(|l| !l.is_empty())?;
     let line = line
         .trim_start_matches(|c: char| c == '#' || c == '*' || c.is_whitespace())

@@ -22,7 +22,7 @@ mod composer_helpers;
 mod confirm;
 mod connection;
 mod conversation;
-mod delegation;
+pub(crate) mod delegation;
 #[cfg(test)]
 mod demo_recording;
 mod drafts;
@@ -66,7 +66,7 @@ mod streaming;
 mod subagents;
 mod task_runner;
 mod terminal_panel;
-mod title_gen;
+pub(crate) mod title_gen;
 mod turn_changes;
 mod update_check;
 pub(crate) mod worktree_setup;
@@ -257,6 +257,7 @@ impl OxiApp {
             conn: ConnectionState {
                 connect_error: None,
                 no_session: false,
+                local_daemon: !cfg!(test),
                 oauth_rx: None,
             },
             flow: RunState {
@@ -389,7 +390,9 @@ impl OxiApp {
         app.connect_remote_workspaces();
         // The constructor doesn't have an egui::Context yet; it's bound on the first
         // `update()` via `eframe_app.rs` -> `bind_git_ctx`.
-        app.restore_worker_records();
+        if !app.uses_local_daemon() {
+            app.restore_worker_records();
+        }
         app.restore_drafts();
         app.ensure_active_session_loaded();
         app.restore_active_session_config();
@@ -452,7 +455,7 @@ impl OxiApp {
     /// Send an approval decision for the active session's pending tool call and clear it.
     pub(crate) fn respond_to_approval(&mut self, decision: crate::agent::ApprovalDecision) {
         let key = self.active_session_key();
-        if self.is_remote_key(key) && !self.remote_respond_to_approval(key, &decision) {
+        if self.is_daemon_key(key) && !self.remote_respond_to_approval(key, &decision) {
             return;
         }
         if let Some(run) = self.flow.sessions.get_mut(&key) {
@@ -491,15 +494,19 @@ impl OxiApp {
         &self,
         key: SessionKey,
     ) -> Vec<crate::agent::acp::BackgroundTool> {
-        if self.is_remote_key(key) {
+        if self.is_daemon_key(key) {
             return Vec::new();
         }
         crate::agent::acp::background_tools(&self.acp_session_key(key))
     }
 
     pub(crate) fn session_has_acp_background_tools(&self, key: SessionKey) -> bool {
-        !self.is_remote_key(key)
-            && crate::agent::acp::has_background_tools(&self.acp_session_key(key))
+        if self.is_daemon_key(key) {
+            return self
+                .run_state(key)
+                .is_some_and(|r| r.remote_background_tools);
+        }
+        crate::agent::acp::has_background_tools(&self.acp_session_key(key))
     }
 
     /// Ground truth for "model still running" on a session row (`workspace_idx`, session index in that workspace):
@@ -887,7 +894,7 @@ impl OxiApp {
 
         // Existing chats must retain the selection across restarts, not just while this process
         // is alive. Brand-new empty chats remain in memory until their first message as before.
-        if self.is_remote_key(key) {
+        if self.is_daemon_key(key) {
             self.remote_save_session(key);
         } else if self.session_by_key(key).session_file.is_some() {
             let root_path = self.conv.workspaces[key.workspace_idx].root_path.clone();
@@ -959,7 +966,9 @@ impl OxiApp {
         };
         config.keep_worker_role(self.session_by_key(key).config.as_ref());
         config.apply_to_settings(&mut self.conv.settings);
-        self.session_mut_by_key(key).config = Some(config);
+        let session = self.session_mut_by_key(key);
+        session.config = Some(config);
+        session.wire_cache = None;
     }
 
     pub(crate) fn set_active_session_model(&mut self, model_id: String) {
@@ -1059,7 +1068,7 @@ impl OxiApp {
             }
             session.session_file.clone()
         };
-        if self.is_remote_key(key) {
+        if self.is_remote_key(key) || (self.is_daemon_key(key) && self.local_daemon_connected()) {
             self.remote_load_session(key);
             return;
         }

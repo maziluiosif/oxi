@@ -528,6 +528,10 @@ pub struct SessionRunState {
     /// A remote chat's last prompt and the request id it went with: sending the same prompt
     /// again after the connection dropped reuses the id, so the server does not run it twice.
     pub remote_request: Option<(String, String)>,
+    /// Daemon-backed turn accepts mid-turn steering (`prompt.steer` / `prompt.unsteer`).
+    pub remote_steer_available: bool,
+    /// Daemon-backed chat still has an active ACP background tool running after `end_turn`.
+    pub remote_background_tools: bool,
 }
 
 impl SessionRunState {
@@ -567,6 +571,7 @@ impl SessionRunState {
         self.waiting_response = false;
         self.stream_started_at = None;
         self.last_event_at = None;
+        self.remote_steer_available = false;
     }
 }
 
@@ -575,6 +580,9 @@ pub struct ConnectionState {
     pub connect_error: Option<String>,
     /// When true, skip loading session files from the old pi format (standalone uses in-memory chats).
     pub no_session: bool,
+    /// Route local workspaces' chat execution through the local `oxi headless --daemon`.
+    /// Enabled in the real app and disabled by default in unit tests unless opted in.
+    pub local_daemon: bool,
     /// OAuth login progress (`OAuthUiMsg`) from background threads.
     pub oauth_rx: Option<std::sync::mpsc::Receiver<crate::oauth::OAuthUiMsg>>,
 }

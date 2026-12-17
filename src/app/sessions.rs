@@ -174,6 +174,10 @@ impl OxiApp {
         self.drop_scratch_workspace();
         self.sync_workspaces_to_settings();
         self.connect_remote_workspaces();
+        let wi = self.conv.active_workspace;
+        if self.is_daemon_workspace(wi) {
+            self.remote_list_chats(wi);
+        }
     }
 
     /// Start a chat that isn't about any project. It runs in a folder of its own
@@ -301,8 +305,8 @@ impl OxiApp {
         {
             return;
         }
-        // The server renames a remote chat on its own copy, so its history needn't be here.
-        if self.is_remote_key(key) {
+        // The daemon renames a daemon-backed chat on its own copy, so its history needn't be here.
+        if self.is_daemon_key(key) {
             self.remote_rename_chat(key, title);
             return;
         }
@@ -400,7 +404,10 @@ impl OxiApp {
             == Some(crate::orchestrator::Role::Lead);
         self.acp.close(&acp_key);
 
-        if let Some(session_file) = session_file.clone().filter(|f| crate::remote::is_remote(f)) {
+        if let Some(session_file) = session_file
+            .clone()
+            .filter(|_| self.is_daemon_key(delete_key))
+        {
             let root = self.active_workspace().root_path.clone();
             self.remote_delete_chat(&root, &session_file);
         } else if let Some(session_file) = session_file {
@@ -484,7 +491,7 @@ impl OxiApp {
                 self.active_workspace_mut().active = new_active;
             }
         }
-        if deleting_lead {
+        if deleting_lead && !self.is_daemon_key(delete_key) {
             self.cleanup_deleted_lead(&acp_key);
         }
         self.persist_active_session_selection();

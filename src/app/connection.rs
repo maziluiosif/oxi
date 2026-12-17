@@ -15,8 +15,8 @@ impl OxiApp {
             self.notify_composer("Couldn’t stop the remote task. Reconnect and try again.");
             return;
         }
-        // The server stops it and sends the end of the turn like for any other turn.
-        if self.is_remote_key(key) && self.remote_cancel(key) {
+        // The daemon stops it and sends the end of the turn like for any other turn.
+        if self.is_daemon_key(key) && self.remote_cancel(key) {
             return;
         }
         self.invalidate_wire_cache(key);
@@ -36,7 +36,7 @@ impl OxiApp {
         }
 
         let root_path = self.conv.workspaces[key.workspace_idx].root_path.clone();
-        if self.is_remote_key(key) {
+        if self.is_daemon_key(key) {
         } else if let Err(e) =
             session_store::save_session_messages(&root_path, self.session_mut_by_key(key))
         {

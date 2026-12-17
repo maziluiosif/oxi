@@ -647,7 +647,7 @@ impl OxiApp {
         child: String,
         task: bool,
     ) {
-        if self.is_remote_key(key) {
+        if self.is_daemon_key(key) {
             self.remote_stop_subagent(key, root, child, task);
             return;
         }

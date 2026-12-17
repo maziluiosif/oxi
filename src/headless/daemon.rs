@@ -36,9 +36,11 @@ const HELLO_ID: &str = "oxi-bridge-hello";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[cfg(unix)]
-type Stream = std::os::unix::net::UnixStream;
+pub(crate) type LocalStream = std::os::unix::net::UnixStream;
 #[cfg(windows)]
-type Stream = std::net::TcpStream;
+pub(crate) type LocalStream = std::net::TcpStream;
+
+type Stream = LocalStream;
 
 fn run_dir() -> PathBuf {
     crate::app_dirs::config_dir().join("run")
@@ -351,13 +353,15 @@ pub(super) fn add_stdio_client(tx: &Sender<Input>) {
 
 // ---- bridge side ------------------------------------------------------------------------
 
-struct Connection {
-    stream: Stream,
-    reader: BufReader<Stream>,
-    hello: Value,
-    /// Lines that arrived before the hello's answer, for the editor.
-    early: Vec<String>,
+pub(crate) struct LocalConnection {
+    pub(crate) stream: LocalStream,
+    pub(crate) reader: BufReader<LocalStream>,
+    pub(crate) hello: Value,
+    /// Lines that arrived before the hello's answer.
+    pub(crate) early: Vec<String>,
 }
+
+type Connection = LocalConnection;
 
 #[cfg(unix)]
 fn connect() -> io::Result<(Stream, Option<String>)> {
@@ -502,6 +506,21 @@ fn request_stop(connection: Connection) {
         let _ = reader.get_ref().set_read_timeout(Some(START_TIMEOUT));
         let _ = io::copy(&mut reader, &mut io::sink());
     }
+}
+
+/// Perform the `daemon.hello` handshake on an already-connected local stream.
+#[cfg(test)]
+pub(crate) fn handshake_stream(
+    stream: LocalStream,
+    token: Option<String>,
+) -> io::Result<LocalConnection> {
+    handshake((stream, token))
+}
+
+/// Connect directly to the local `oxi headless --daemon`, starting (or upgrading, if idle)
+/// it when needed.
+pub(crate) fn connect_local() -> io::Result<LocalConnection> {
+    daemon_connection()
 }
 
 /// A connection to a daemon running the current binary, started if needed.

@@ -9,7 +9,7 @@
 //! trees once merged or dropped.
 
 mod lifecycle;
-mod team;
+pub(crate) mod team;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -168,6 +168,11 @@ impl OxiApp {
             .delegations
             .iter()
             .any(|t| t.is_worker() && t.status.chat.as_deref() == Some(file))
+            || self
+                .remote
+                .delegations
+                .iter()
+                .any(|t| t.is_worker() && t.chat_location().as_deref() == Some(file))
     }
 
     pub(crate) fn hidden_worker_workspace(&self, root: &str) -> bool {
@@ -175,6 +180,11 @@ impl OxiApp {
             .delegations
             .iter()
             .any(|t| t.is_worker() && t.status.worktree.as_deref() == Some(root))
+            || self
+                .remote
+                .delegations
+                .iter()
+                .any(|t| t.is_worker() && t.worktree_location().as_deref() == Some(root))
     }
 
     fn task_index(&self, dir: &Path, task: &str) -> Option<usize> {
