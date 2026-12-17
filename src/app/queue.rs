@@ -604,15 +604,28 @@ mod tests {
         crate::secrets::use_mock_store();
         let root = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-recover", "d");
         std::fs::create_dir_all(&root).unwrap();
+        let root_str = root.to_string_lossy().into_owned();
         let mut app = OxiApp::new();
+        // Start from an isolated workspace and blank session: tests share one config dir, so
+        // `OxiApp::new()` can inherit a `session_file` saved by another test, and a concurrent
+        // `OxiApp::new()` would then recover that same `.run` journal out from under this test.
+        app.conv.workspaces = vec![crate::app::Workspace {
+            root_path: root_str.clone(),
+            sessions: vec![OxiApp::blank_session("New chat")],
+            active: 0,
+            sidebar_folded: false,
+            pinned: vec![],
+            archived: Vec::new(),
+            folded_groups: vec![],
+            added_at: None,
+            worktree: None,
+        }];
+        app.conv.active_workspace = 0;
+        app.conv.no_workspace = false;
+        app.flow.sessions.clear();
         let key = app.active_session_key();
-        app.conv.workspaces[key.workspace_idx].root_path = root.to_string_lossy().into_owned();
         app.active_session_mut().messages = vec![crate::model::ChatMessage::user("Fix it", &[])];
-        crate::session_store::save_session_messages(
-            &root.to_string_lossy(),
-            app.active_session_mut(),
-        )
-        .unwrap();
+        crate::session_store::save_session_messages(&root_str, app.active_session_mut()).unwrap();
         let file = app.active_session().session_file.clone().unwrap();
         // An earlier process ran the turn and died mid-command.
         let mut journal = TurnJournal::start(&file, "Fix it", None).unwrap();
