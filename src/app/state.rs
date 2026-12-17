@@ -731,6 +731,7 @@ pub struct SidebarSearchHit {
     /// Message count and the size of the last message: changes whenever the chat does.
     pub stamp: (usize, usize),
     pub hit: bool,
+    pub preview: Option<String>,
 }
 
 /// Cached measured height of one transcript unit at a given column width and content state.

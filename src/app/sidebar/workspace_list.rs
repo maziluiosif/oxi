@@ -11,9 +11,10 @@ impl OxiApp {
         wi: usize,
         parent: Option<usize>,
         parent_folded: bool,
-        q: &str,
+        search: &mut SidebarSearch<'_>,
         worktrees: &[usize],
     ) -> bool {
+        let q = search.query;
         let mut sidebar_changed = false;
         let checkout_row = parent == Some(wi);
         let project_header = parent.is_none();
@@ -139,11 +140,13 @@ impl OxiApp {
         // can open the project.
         let remote = self.is_remote_workspace(wi);
         let show_actions = row_hovered && !dragging_any;
+        // Search and History always show the matches, regardless of the daily list's folds.
+        let show_fold = show_actions && !searching_all;
         let fold_rect = egui::Rect::from_min_max(
             rect.left_top(),
             egui::pos2(rect.left() + 4.0 + GLYPH_W + 2.0, rect.bottom()),
         );
-        let fold_toggle = show_actions.then(|| {
+        let fold_toggle = show_fold.then(|| {
             let toggle = ui.interact(
                 fold_rect,
                 ui.id().with(("ws_fold", wi, checkout_row)),
@@ -159,7 +162,7 @@ impl OxiApp {
             toggle
         });
         let fold_hovered = fold_toggle.as_ref().is_some_and(egui::Response::hovered);
-        let glyph = match (show_actions, folded) {
+        let glyph = match (show_fold, folded) {
             (false, _) if !is_main || checkout_row => ICON_BRANCH,
             (true, true) => ICON_CHEVRON_RIGHT,
             (true, false) => ICON_ANGLE_DOWN,
@@ -169,7 +172,7 @@ impl OxiApp {
         };
         let glyph_color = if fold_hovered {
             c_text_strong()
-        } else if show_actions {
+        } else if show_fold {
             c_text_muted()
         } else if project_header {
             self.sidebar_project_color(wi)
@@ -390,33 +393,27 @@ impl OxiApp {
         } else if pin_clicked {
             self.set_project_pinned(wi, !pinned);
             sidebar_changed = true;
-        } else if response.clicked()
-            && !action_hovered
-            && !self.sidebar_row_is_open(wi, project_header)
-        {
-            if remote_status.is_some() {
-                self.retry_remote(wi);
-            }
-            // Opening a project goes to its last chat; a work tree or checkout row opens that
-            // checkout. Panels that follow the open project (files, source control) follow.
-            if project_header {
-                self.switch_to_project(wi);
-            } else {
-                self.open_checkout(wi);
-            }
-            sidebar_changed = true;
         } else if fold_clicked || (response.clicked() && !action_hovered) {
-            // The chevron folds; so does clicking the row that is already open.
             if remote_status.is_some() {
                 self.retry_remote(wi);
             }
-            // Unfolding a row kept under a folded project unfolds the project too.
-            if let Some(pi) = parent
-                && folded
-            {
-                self.conv.workspaces[pi].sidebar_folded = false;
+            if !fold_clicked && !self.sidebar_row_is_open(wi, project_header) {
+                // A project opens its last chat, a checkout row opens that checkout.
+                if project_header {
+                    self.switch_to_project(wi);
+                } else {
+                    self.open_checkout(wi);
+                }
+                sidebar_changed = true;
+            } else if !searching_all {
+                // The chevron and the already-open row toggle the daily list's fold.
+                if let Some(pi) = parent
+                    && folded
+                {
+                    self.conv.workspaces[pi].sidebar_folded = false;
+                }
+                self.set_sidebar_row_folded(wi, checkout_row, !folded);
             }
-            self.set_sidebar_row_folded(wi, checkout_row, !folded);
         }
         // Dropping another project on a pinned one pins it above, or below a folded one when
         // released over its lower half (an unfolded project's chats follow its row). Unpinned
@@ -593,20 +590,31 @@ impl OxiApp {
         // level; without work trees its chats sit right under the project row.
         if project_header && is_main && !worktrees.is_empty() {
             // Folding keeps only checkouts with the open chat.
-            if !folded || self.sidebar_workspace_has_kept_chats(wi) {
+            if (q.is_empty() || search.matches.contains_key(&wi))
+                && (!folded || self.sidebar_workspace_has_kept_chats(wi))
+            {
                 ui.push_id(("main_checkout", wi), |ui| {
                     ui.horizontal(|ui| {
                         ui.add_space(16.0);
                         ui.vertical(|ui| {
-                            sidebar_changed =
-                                self.render_sidebar_workspace(ui, wi, Some(wi), folded, q, &[]);
+                            sidebar_changed = self.render_sidebar_workspace(
+                                ui,
+                                wi,
+                                Some(wi),
+                                folded,
+                                search,
+                                &[],
+                            );
                         });
                     });
                 });
             }
             let trees = self.sidebar_row_worktrees(worktrees, folded, q, ui.ctx());
             for child in trees.rows {
-                if self.render_sidebar_worktree_child(ui, child, wi, folded, q) {
+                if !q.is_empty() && !search.matches.contains_key(&child) {
+                    continue;
+                }
+                if self.render_sidebar_worktree_child(ui, child, wi, folded, search) {
                     return true;
                 }
             }
@@ -620,13 +628,15 @@ impl OxiApp {
             return sidebar_changed;
         }
         let mut row_advance: Option<f32> = None;
-        let row = self.sidebar_row_chats(wi, folded, q, ui.ctx());
-        let no_chats = row.rows.is_empty();
+        let row = search
+            .matches
+            .remove(&wi)
+            .unwrap_or_else(|| self.sidebar_row_chats(wi, folded, q, ui.ctx()));
         let searching = !q.is_empty();
         // A checkout or work tree row with no chats under it is a stop of its own
         // (`sidebar_stops`).
         #[cfg(test)]
-        if no_chats && parent.is_some() && !searching && !self.conv.sidebar.history {
+        if row.rows.is_empty() && parent.is_some() && !searching && !self.conv.sidebar.history {
             self.conv
                 .sidebar
                 .drawn_stops
@@ -785,7 +795,7 @@ impl OxiApp {
                                 } else {
                                     self.select_session_in_workspace(wi, si);
                                     // Opened from a search: show where it matched.
-                                    if searching && self.content_search_hit(wi, si, q).is_some() {
+                                    if searching && self.sidebar_search_preview(wi, si, q).is_some() {
                                         self.find_in_chat(q);
                                     }
                                 }
@@ -941,20 +951,43 @@ impl OxiApp {
                 });
             });
             row_advance.get_or_insert(ui.cursor().min.y - row_top);
-            if searching && let Some(excerpt) = self.content_search_hit(wi, si, q) {
+            if searching && let Some(excerpt) = self.sidebar_search_preview(wi, si, q) {
                 let response = ui
                     .horizontal(|ui| {
                         ui.add_space(14.0);
+                        let font = FontId::proportional(FS_TINY);
+                        // A narrow checkout can truncate the entire highlighted word.
+                        // Drop the lead-in when needed, keeping the full context on hover.
+                        let mut visible = excerpt;
+                        let shortened;
+                        if let Some(hit) = find_ignore_case(excerpt, q)
+                            && hit.start > 0
+                            && ui
+                                .painter()
+                                .layout_no_wrap(
+                                    format!("{}…", &excerpt[..hit.end]),
+                                    font.clone(),
+                                    c_text_muted(),
+                                )
+                                .size()
+                                .x
+                                > ui.available_width()
+                        {
+                            shortened = format!("…{}", &excerpt[hit.start..]);
+                            visible = &shortened;
+                        }
                         ui.add(
                             egui::Label::new(search_highlight_job(
-                                excerpt,
+                                visible,
                                 q,
-                                FontId::proportional(FS_TINY),
+                                font,
                                 c_text_muted(),
                             ))
                             .truncate()
+                            .show_tooltip_when_elided(false)
                             .sense(Sense::click()),
                         )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(excerpt)
                     })
                     .inner;
@@ -975,23 +1008,6 @@ impl OxiApp {
                 .clicked()
         {
             self.open_project_history(parent.unwrap_or(wi));
-        }
-        // A project with no chats to list is just its header: its open/closed folder already
-        // says whether it is unfolded. Only an empty search explains itself, with a way out.
-        if no_chats && searching {
-            ui.horizontal(|ui| {
-                ui.add_space(10.0);
-                ui.label(
-                    RichText::new("No chats found")
-                        .size(FS_TINY)
-                        .color(c_text_muted()),
-                );
-                if crate::ui::chrome::ghost_button(ui, "Clear", false).clicked() {
-                    self.conv.sidebar.search.clear();
-                    self.conv.sidebar.search_open = false;
-                }
-            });
-            ui.add_space(4.0);
         }
         sidebar_changed
     }

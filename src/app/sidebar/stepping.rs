@@ -105,19 +105,14 @@ impl OxiApp {
         }
         let searching = !q.is_empty();
         let history = self.conv.sidebar.history;
-        if searching {
-            return if self.session_matches_search(wi, si, q) {
-                Listing::Listed
-            } else {
-                Listing::Hidden
-            };
+        if history && !self.sidebar_session_in_history_period(wi, si) {
+            return Listing::Hidden;
         }
-        if history {
-            return if self.sidebar_session_in_history_period(wi, si) {
-                Listing::Listed
-            } else {
-                Listing::Hidden
-            };
+        if searching && !self.session_matches_search(wi, si, q) {
+            return Listing::Hidden;
+        }
+        if history || searching {
+            return Listing::Listed;
         }
         // Folded: only the open chat stays; its running and waiting neighbours are listed
         // under "Needs you" / "Running" at the top instead.
@@ -666,6 +661,22 @@ mod tests {
             [chat_stop(0, 1), chat_stop(1, 1)],
             "A2 and B2 match; no project stops while searching"
         );
+    }
+
+    #[test]
+    fn searching_history_respects_the_selected_period() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.conv.sidebar.search = "old".into();
+        app.conv.sidebar.history = true;
+        app.conv.sidebar.history_days = Some(1);
+        assert!(app.sidebar_stops(&ctx).is_empty());
+        app.conv.sidebar.history_days = Some(30);
+        assert_eq!(app.sidebar_stops(&ctx), [chat_stop(0, 2)]);
+
+        app.conv.sidebar.history_days = Some(1);
+        app.conv.sidebar.history = false;
+        assert_eq!(app.sidebar_stops(&ctx), [chat_stop(0, 2)]);
     }
 
     /// Draw the sidebar and check that ⌥⌘← / → walks exactly the rows it drew.
@@ -1218,6 +1229,68 @@ mod tests {
         let project = &harness.state().conv.workspaces[0];
         assert!(!project.sidebar_folded);
         assert!(project.folded_groups.is_empty());
+    }
+
+    #[test]
+    fn loaded_message_matches_get_a_preview_without_a_saved_file() {
+        let mut app = app();
+        let session = &mut app.conv.workspaces[0].sessions[0];
+        session.session_file = None;
+        session.messages.push(crate::model::ChatMessage::user(
+            "Verifică exportul CSV",
+            &[],
+        ));
+        assert!(app.session_matches_search(0, 0, "csv"));
+        assert_eq!(
+            app.sidebar_search_preview(0, 0, "csv"),
+            Some("Verifică exportul CSV")
+        );
+        assert!(!app.session_matches_search(0, 0, "json"));
+        assert!(app.sidebar_search_preview(0, 0, "json").is_none());
+    }
+
+    #[test]
+    fn search_lists_only_matching_checkouts_and_one_empty_state() {
+        let mut app = app_with_a_work_tree();
+        app.conv.sidebar.search = "t1".into();
+        let mut harness = sidebar_harness(app);
+        assert!(harness.query_by_label("Project oxi-step-a").is_some());
+        assert!(harness.query_by_label("Project oxi-step-b").is_none());
+        assert!(harness.query_by_label_contains("Checkout ").is_none());
+        assert_eq!(harness.state().conv.sidebar.drawn_stops, [chat_stop(3, 0)]);
+        assert!(harness.query_by_label("No chats found").is_none());
+        // A two-character query waits for the file scan before calling the result empty.
+        harness.state_mut().conv.sidebar.search = "zz".into();
+        harness.run_steps(2);
+        assert_eq!(harness.query_all_by_label("Searching messages…").count(), 1);
+        assert!(harness.query_by_label("No chats found").is_none());
+        harness.state_mut().conv.sidebar.search = "z".into();
+        harness.run_steps(2);
+        assert_eq!(harness.query_all_by_label("No chats found").count(), 1);
+        harness.get_by_label("Clear").click();
+        harness.run_steps(2);
+        assert!(harness.state().conv.sidebar.search.is_empty());
+        assert!(harness.query_by_label("Project oxi-step-b").is_some());
+    }
+
+    #[test]
+    fn search_and_history_allow_switching_projects_without_folding_rows() {
+        for (history, query) in [(true, ""), (false, "1")] {
+            let mut app = app();
+            app.conv.sidebar.history = history;
+            app.conv.sidebar.search = query.into();
+            let mut harness = sidebar_harness(app);
+            harness.get_by_label("Project oxi-step-a").hover();
+            harness.run_steps(2);
+            assert_eq!(harness.query_all_by_label("Fold oxi-step-a").count(), 0);
+            harness.get_by_label("Project oxi-step-a").click();
+            harness.run_steps(3);
+            assert!(!harness.state().conv.workspaces[0].sidebar_folded);
+            harness.get_by_label("Project oxi-step-b").click();
+            harness.run_steps(3);
+            assert_eq!(harness.state().conv.active_workspace, 1);
+            assert!(harness.state().conv.workspaces[1].sidebar_folded);
+        }
     }
 
     #[test]
