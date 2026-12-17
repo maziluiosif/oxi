@@ -14,6 +14,9 @@ impl eframe::App for OxiApp {
         #[cfg(target_os = "macos")]
         self.take_menu_actions();
         self.replay_queued_actions(ctx, raw_input);
+        if self.conv.shortcuts_query.is_some() {
+            return;
+        }
         self.route_transcript_right_click(ctx, raw_input);
         if self.conv.settings_page.open
             || !ctx.memory(|m| m.has_focus(egui::Id::new("composer_input")))
@@ -57,11 +60,8 @@ impl eframe::App for OxiApp {
         self.guard_editor_exit(ctx);
         self.poll_windows_clipboard_image_paste(ctx);
         self.handle_hold_space_dictation(ctx);
-        self.run_pending_app_actions(ctx);
         self.sync_editor_prefs(ctx);
-        self.handle_font_size_keys(ctx);
-        self.handle_editor_tab_keys(ctx);
-        self.handle_global_shortcuts(ctx);
+        self.handle_app_keys(ctx);
         self.consume_dropped_files(ctx);
         self.drain_remote(ctx);
         self.drain_agent(ctx);
@@ -247,6 +247,7 @@ impl OxiApp {
         let composer_has_focus = ctx.memory(|m| m.has_focus(egui::Id::new("composer_input")));
         let eligible = self.conv.settings.dictation.enabled
             && !self.conv.settings_page.open
+            && self.conv.shortcuts_query.is_none()
             && !self.confirm_prompt_open()
             && !self.conv.voice_ui.transcribing
             && (!self.conv.voice_ui.recording || self.conv.voice_ui.hold_space_active)
@@ -313,7 +314,9 @@ impl OxiApp {
     fn poll_windows_clipboard_image_paste(&mut self, ctx: &egui::Context) {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 
-        if !ctx.memory(|m| m.has_focus(egui::Id::new("composer_input"))) {
+        if self.conv.shortcuts_query.is_some()
+            || !ctx.memory(|m| m.has_focus(egui::Id::new("composer_input")))
+        {
             self.clipboard_image_paste_key_down = false;
             return;
         }
@@ -337,6 +340,27 @@ impl OxiApp {
     #[cfg(not(windows))]
     fn poll_windows_clipboard_image_paste(&mut self, _ctx: &egui::Context) {}
 
+    fn handle_app_keys(&mut self, ctx: &egui::Context) {
+        let sheet_was_open = self.conv.shortcuts_query.is_some();
+        if sheet_was_open {
+            // Some macOS menu shortcuts arrive as actions, without a key event.
+            use super::commands::AppAction;
+            self.pending_app_actions
+                .retain(|action| matches!(action, AppAction::KeyboardShortcuts | AppAction::Quit));
+        }
+        self.run_pending_app_actions(ctx);
+        if sheet_was_open || !self.confirm_prompt_open() {
+            self.handle_shortcuts_sheet_key(ctx);
+        }
+        // The sheet owns the whole key press, including the frame that dismisses it.
+        if sheet_was_open || self.conv.shortcuts_query.is_some() {
+            return;
+        }
+        self.handle_font_size_keys(ctx);
+        self.handle_editor_tab_keys(ctx);
+        self.handle_global_shortcuts(ctx);
+    }
+
     /// Global shortcuts that work outside the composer TextEdit.
     /// Cmd/Ctrl+N new chat, Cmd/Ctrl+` (and Ctrl+` on macOS) terminal, Cmd/Ctrl+B chats sidebar,
     /// Cmd/Ctrl+E workspace explorer, Cmd/Ctrl+Shift+N opens the scratchpad,
@@ -349,7 +373,6 @@ impl OxiApp {
         if self.confirm_prompt_open() {
             return;
         }
-        self.handle_shortcuts_sheet_key(ctx);
         let cmd = Modifiers::COMMAND;
         let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
         // A focused terminal pane (or its find bar) owns Escape, Find Next/Previous, Cmd/Ctrl+\
@@ -778,4 +801,47 @@ fn take_project_digit(input: &mut egui::InputState) -> Option<usize> {
         .iter()
         .position(|event| pressed(event).is_some())?;
     pressed(&input.events.remove(position))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_sheet_owns_keys_and_reopens_with_an_empty_search() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.conv.settings_page.open = true;
+        app.conv.settings_page.search = "models".into();
+        app.conv.settings_page.focus_search = false;
+        let ctx = egui::Context::default();
+        let press = |app: &mut OxiApp, modifiers, key| {
+            ctx.input_mut(|input| {
+                input.modifiers = modifiers;
+                input.events = vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }];
+            });
+            app.handle_app_keys(&ctx);
+        };
+        let toggle = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+        press(&mut app, toggle, Key::Slash);
+        app.conv.shortcuts_query.as_mut().unwrap().push_str("send");
+        press(&mut app, Modifiers::COMMAND, Key::F);
+        assert!(!app.conv.settings_page.focus_search);
+        press(&mut app, toggle, Key::Questionmark);
+        assert!(app.conv.shortcuts_query.is_none());
+        app.toggle_shortcuts_sheet();
+        assert_eq!(app.conv.shortcuts_query.as_deref(), Some(""));
+        press(&mut app, Modifiers::NONE, Key::Escape);
+        assert!(app.conv.shortcuts_query.is_none());
+        assert!(!ctx.input(|i| i.key_pressed(Key::Escape)));
+        assert_eq!(app.conv.settings_page.search, "models");
+        press(&mut app, Modifiers::COMMAND, Key::F);
+        assert!(app.conv.settings_page.focus_search);
+    }
 }

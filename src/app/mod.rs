@@ -298,7 +298,7 @@ impl OxiApp {
                     ..Default::default()
                 },
                 first_run_pick_pending: first_run,
-                shortcuts_open: false,
+                shortcuts_query: None,
                 diff_view: state::DiffViewState::default(),
                 transcript: state::TranscriptState::default(),
                 worktree_ops: Vec::new(),

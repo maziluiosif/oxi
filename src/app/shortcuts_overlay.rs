@@ -12,7 +12,7 @@ use super::OxiApp;
 use super::commands::{Entry, menus, shortcut_label};
 
 /// Keys that aren't menu commands: (section, keys, what they do). `⌘` reads `Ctrl+` off macOS.
-fn contextual() -> Vec<(&'static str, String, &'static str)> {
+fn contextual(steer_follow_ups: bool) -> Vec<(&'static str, String, &'static str)> {
     let mac = cfg!(target_os = "macos");
     let (cmd, shift, alt) = if mac {
         ("⌘", "⇧", "⌥")
@@ -37,7 +37,11 @@ fn contextual() -> Vec<(&'static str, String, &'static str)> {
         (
             "Composer",
             format!("{cmd}Enter"),
-            "While the agent answers: queue instead of steering (or the reverse)",
+            if steer_follow_ups {
+                "Queue a follow-up for the next response"
+            } else {
+                "Send a text follow-up now if supported"
+            },
         ),
         (
             "Composer",
@@ -93,8 +97,8 @@ fn contextual() -> Vec<(&'static str, String, &'static str)> {
 }
 
 /// (section, keys, label) for every row of the sheet.
-fn rows() -> Vec<(String, String, String)> {
-    let mut rows: Vec<(String, String, String)> = contextual()
+fn rows(steer_follow_ups: bool) -> Vec<(String, String, String)> {
+    let mut rows: Vec<(String, String, String)> = contextual(steer_follow_ups)
         .into_iter()
         .map(|(section, keys, label)| (section.to_string(), keys, label.to_string()))
         .collect();
@@ -119,14 +123,17 @@ fn rows() -> Vec<(String, String, String)> {
 
 impl OxiApp {
     pub(crate) fn toggle_shortcuts_sheet(&mut self) {
-        self.conv.shortcuts_open = !self.conv.shortcuts_open;
+        self.conv.shortcuts_query = self.conv.shortcuts_query.is_none().then(String::new);
     }
 
-    /// ⌘? (Ctrl+Shift+/) toggles the sheet from anywhere.
+    /// Take Escape here, before Settings, chat find or the composer can act on it.
     pub(crate) fn handle_shortcuts_sheet_key(&mut self, ctx: &egui::Context) {
         let pressed = ctx.input_mut(|i| {
             let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
-            i.consume_key(cmd_shift, Key::Slash) || i.consume_key(cmd_shift, Key::Questionmark)
+            i.consume_key(cmd_shift, Key::Slash)
+                || i.consume_key(cmd_shift, Key::Questionmark)
+                || (self.conv.shortcuts_query.is_some()
+                    && i.consume_key(Modifiers::NONE, Key::Escape))
         });
         if pressed {
             self.toggle_shortcuts_sheet();
@@ -134,22 +141,17 @@ impl OxiApp {
     }
 
     pub(crate) fn render_shortcuts_sheet(&mut self, ctx: &egui::Context) {
-        if !self.conv.shortcuts_open {
+        let Some(query) = &mut self.conv.shortcuts_query else {
             return;
-        }
-        let query_id = egui::Id::new("shortcuts_sheet_query");
-        let mut query: String = ctx.data(|d| d.get_temp(query_id)).unwrap_or_default();
+        };
         let mut close = crate::ui::chrome::modal_backdrop(ctx, "shortcuts_sheet_backdrop");
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            close = true;
-        }
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::new("shortcuts_sheet"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 crate::ui::chrome::modal_frame(ui).show(ui, |ui| {
-                    let width = 760.0_f32.min(screen.width() - 64.0);
+                    let width = (screen.width() - 64.0).clamp(0.0, 760.0);
                     ui.set_width(width);
                     ui.horizontal(|ui| {
                         ui.label(crate::ui::chrome::icon_glyph_rich(
@@ -169,7 +171,7 @@ impl OxiApp {
                     });
                     ui.add_space(8.0);
                     let search = ui.add(
-                        TextEdit::singleline(&mut query)
+                        TextEdit::singleline(query)
                             .hint_text("Search shortcuts…")
                             .desired_width(f32::INFINITY),
                     );
@@ -177,27 +179,58 @@ impl OxiApp {
                         search.request_focus();
                     }
                     ui.add_space(8.0);
-                    render_rows(ui, &query, (screen.height() - 220.0).clamp(200.0, 560.0));
+                    render_rows(
+                        ui,
+                        query,
+                        (screen.height() - 220.0).clamp(80.0, 560.0),
+                        search.changed() || search.gained_focus(),
+                        self.conv.settings.steer_follow_ups,
+                    );
                 });
             });
-        ctx.data_mut(|d| d.insert_temp(query_id, query));
         if close {
-            self.conv.shortcuts_open = false;
-            ctx.data_mut(|d| d.remove::<String>(query_id));
+            self.conv.shortcuts_query = None;
         }
     }
 }
 
-fn render_rows(ui: &mut Ui, query: &str, max_h: f32) {
+type Section = (String, Vec<(String, String)>);
+
+/// Keep sections together, with enough room in each column for the keys and a label.
+fn column_break(sections: &[Section], width: f32) -> usize {
+    if width < 640.0 || sections.len() < 2 {
+        return sections.len();
+    }
+    // Allow two rows for each section's heading and spacing.
+    let total: usize = sections.iter().map(|(_, rows)| rows.len() + 2).sum();
+    let mut left = 0usize;
+    let mut best = sections.len();
+    let mut imbalance = total;
+    for (index, (_, rows)) in sections.iter().enumerate() {
+        left += rows.len() + 2;
+        let gap = left.abs_diff(total - left);
+        if gap < imbalance {
+            imbalance = gap;
+            best = index + 1;
+        }
+    }
+    best
+}
+
+fn render_rows(ui: &mut Ui, query: &str, max_h: f32, reset_scroll: bool, steer_follow_ups: bool) {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    let rows: Vec<_> = rows()
+    let rows: Vec<_> = rows(steer_follow_ups)
         .into_iter()
         .filter(|(section, keys, label)| {
             let hay = format!("{section} {keys} {label}").to_lowercase();
             words.iter().all(|w| hay.contains(w))
         })
         .collect();
-    egui::ScrollArea::vertical()
+    let mut scroll = egui::ScrollArea::vertical();
+    if reset_scroll {
+        scroll = scroll.vertical_scroll_offset(0.0);
+    }
+    scroll
         .max_height(max_h)
         .auto_shrink([false, true])
         .show(ui, |ui| {
@@ -209,25 +242,16 @@ fn render_rows(ui: &mut Ui, query: &str, max_h: f32) {
                 );
                 return;
             }
-            // Two columns of sections, filled in order.
-            let mut sections: Vec<(String, Vec<(String, String)>)> = Vec::new();
+            let mut sections: Vec<Section> = Vec::new();
             for (section, keys, label) in rows {
                 match sections.iter_mut().find(|(s, _)| *s == section) {
                     Some((_, list)) => list.push((keys, label)),
                     None => sections.push((section, vec![(keys, label)])),
                 }
             }
-            let total: usize = sections.iter().map(|(_, l)| l.len() + 2).sum();
-            let mut left_count = 0;
-            let split = sections
-                .iter()
-                .position(|(_, l)| {
-                    left_count += l.len() + 2;
-                    left_count * 2 >= total
-                })
-                .map_or(sections.len(), |i| i + 1);
+            let split = column_break(&sections, ui.available_width());
             let (left, right) = sections.split_at(split);
-            ui.columns(2, |columns| {
+            ui.columns(if right.is_empty() { 1 } else { 2 }, |columns| {
                 for (column, half) in columns.iter_mut().zip([left, right]) {
                     for (section, list) in half {
                         column.label(strong_rich(section, FS_SMALL, c_text_strong()));
@@ -267,8 +291,27 @@ fn render_rows(ui: &mut Ui, query: &str, max_h: f32) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn columns_adapt_to_width_and_matching_sections() {
+        let section = |n| (String::new(), vec![(String::new(), String::new()); n]);
+        let sections = [section(2), section(10), section(6)];
+        assert_eq!(super::column_break(&sections, 500.0), 3);
+        assert_eq!(super::column_break(&sections[..1], 760.0), 1);
+        assert_eq!(super::column_break(&sections[..2], 760.0), 1);
+        assert_eq!(super::column_break(&sections, 760.0), 2);
+    }
+
+    #[test]
     fn sheet_lists_menu_commands_and_composer_keys() {
-        let rows = super::rows();
+        let rows = super::rows(true);
+        assert!(
+            rows.iter()
+                .any(|(_, _, l)| l.starts_with("Queue a follow-up"))
+        );
+        assert!(
+            super::rows(false)
+                .iter()
+                .any(|(_, _, l)| l.starts_with("Send a text follow-up"))
+        );
         assert!(rows.iter().any(|(_, _, l)| l == "Send the message"));
         assert!(rows.iter().any(|(s, _, _)| s == "Chat"));
         // No row twice.
