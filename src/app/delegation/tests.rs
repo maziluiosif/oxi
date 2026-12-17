@@ -290,6 +290,94 @@ fn spawn_workers_reroutes_exhausted_subscription_to_other_enabled_team_member() 
 }
 
 #[test]
+fn orchestrator_team_uses_scoped_cooldown_and_latest_overlapping_reset() {
+    use crate::router::quota::{QuotaSnapshot, UsageWindow};
+    use crate::settings::{AppSettings, LlmProviderKind, WorkerSlot};
+
+    let _quota_guard = crate::router::quota::TEST_LOCK.blocking_lock();
+    let agy = LlmProviderKind::AntigravityAcp;
+    let claude = LlmProviderKind::ClaudeCodeAcp;
+    let now = crate::router::quota::now_secs();
+    crate::router::quota::clear_cooldown(agy);
+    crate::router::quota::clear_snapshot_for_tests(agy);
+    crate::router::quota::clear_cooldown(claude);
+    crate::router::quota::clear_snapshot_for_tests(claude);
+
+    crate::router::quota::start_cooldown(
+        agy,
+        "claude-opus-4-6",
+        "rate limit",
+        std::time::Duration::from_secs(600),
+    );
+    crate::router::quota::set_snapshot_for_tests(
+        claude,
+        QuotaSnapshot {
+            windows: vec![
+                UsageWindow {
+                    label: "5h".into(),
+                    used_pct: 100.0,
+                    resets_at: Some(now + 3_600),
+                    model_scope: None,
+                },
+                UsageWindow {
+                    label: "7d".into(),
+                    used_pct: 100.0,
+                    resets_at: Some(now + 2 * 86_400),
+                    model_scope: None,
+                },
+            ],
+            updated_at: now,
+            ..Default::default()
+        },
+    );
+
+    let mut settings = AppSettings::default();
+    settings.orchestrator.workers = vec![
+        WorkerSlot {
+            provider: agy,
+            model: "claude-opus-4-6".into(),
+            note: String::new(),
+            enabled: true,
+        },
+        WorkerSlot {
+            provider: agy,
+            model: "gemini-2.5-pro".into(),
+            note: String::new(),
+            enabled: true,
+        },
+        WorkerSlot {
+            provider: claude,
+            model: "claude-sonnet-4-6".into(),
+            note: String::new(),
+            enabled: true,
+        },
+    ];
+
+    let team = orchestrator_team(&settings, &[agy, claude], false);
+    assert_eq!(team.members.len(), 3);
+    assert!(
+        team.members[0].exhausted,
+        "scoped cooldown must mark agy claude slot exhausted"
+    );
+    assert!(
+        !team.members[1].exhausted,
+        "agy gemini slot must stay available during claude|gpt cooldown"
+    );
+    assert!(team.members[2].exhausted);
+    assert!(
+        team.members[2]
+            .quota
+            .as_deref()
+            .is_some_and(|q| q.contains("limit reached (resets in 2d")),
+        "expected latest overlapping reset, got: {:?}",
+        team.members[2].quota
+    );
+
+    crate::router::quota::clear_cooldown(agy);
+    crate::router::quota::clear_snapshot_for_tests(claude);
+}
+
+#[test]
 fn preparation_failures_wake_the_lead_with_one_literal_report() {
     let root = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-prep-report", "d");
     let (mut app, lead, dir) = test_lead(&root);

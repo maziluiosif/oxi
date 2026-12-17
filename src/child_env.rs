@@ -56,8 +56,9 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn nothing_is_added_outside_windows() {
+        let before = std::env::var_os(AGY_DISABLE_AUTO_UPDATE.0);
         init();
         assert!(added_by_oxi().is_empty());
-        assert!(std::env::var_os(AGY_DISABLE_AUTO_UPDATE.0).is_none());
+        assert_eq!(std::env::var_os(AGY_DISABLE_AUTO_UPDATE.0), before);
     }
 }

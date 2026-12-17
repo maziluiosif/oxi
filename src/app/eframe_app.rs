@@ -9,6 +9,7 @@ impl eframe::App for OxiApp {
     fn on_exit(&mut self) {
         self.flush_drafts_now();
         crate::browser::BrowserManager::shared().shutdown();
+        crate::browser::ipc::cleanup_endpoint_file();
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {

@@ -359,7 +359,7 @@ fn slot_quota_badge(
     now: u64,
 ) -> Option<(String, egui::Color32, String)> {
     let snap = crate::router::quota::snapshot(provider);
-    let cooldown = crate::router::quota::cooldown_left(provider);
+    let cooldown = crate::router::quota::cooldown_for(provider, effective_model);
     let snap_exhausted = snap
         .as_ref()
         .is_some_and(|s| s.is_exhausted_for(effective_model, now));
@@ -372,25 +372,24 @@ fn slot_quota_badge(
             ));
         }
         if let Some(snap) = &snap {
-            let m = effective_model.to_ascii_lowercase();
-            let shortest_reset = snap
+            if let Some(secs) = snap.reset_in(effective_model, now) {
+                hover_parts.push(format!(
+                    "Resets in {}",
+                    crate::router::decide::short_duration(secs)
+                ));
+            }
+            let applicable: Vec<&crate::router::quota::UsageWindow> = snap
                 .windows
                 .iter()
-                .filter(|w| {
-                    w.model_scope
-                        .as_ref()
-                        .is_none_or(|s| m.contains(s.as_str()))
-                        && w.used_pct >= 99.0
-                        && w.resets_at.is_some_and(|t| t > now)
-                })
-                .filter_map(|w| w.resets_at.map(|t| (t - now, w.summary(now))))
-                .min_by_key(|(left, _)| *left);
-            if let Some((_, summary)) = shortest_reset {
-                hover_parts.push(summary);
+                .filter(|w| w.applies_to(effective_model))
+                .collect();
+            let windows = if applicable.is_empty() {
+                snap.windows.iter().collect::<Vec<_>>()
             } else {
-                for w in &snap.windows {
-                    hover_parts.push(w.summary(now));
-                }
+                applicable
+            };
+            for w in windows {
+                hover_parts.push(w.summary(now));
             }
             if let Some(c) = snap.credits_left
                 && c <= 0.0
@@ -410,15 +409,10 @@ fn slot_quota_badge(
     if snap.windows.is_empty() {
         return None;
     }
-    let m = effective_model.to_ascii_lowercase();
     let applicable: Vec<&crate::router::quota::UsageWindow> = snap
         .windows
         .iter()
-        .filter(|w| {
-            w.model_scope
-                .as_ref()
-                .is_none_or(|s| m.contains(s.as_str()))
-        })
+        .filter(|w| w.applies_to(effective_model))
         .collect();
     let windows = if applicable.is_empty() {
         snap.windows.iter().collect::<Vec<_>>()
@@ -445,4 +439,90 @@ fn slot_quota_badge(
         c_text_muted()
     };
     Some((parts.join(" \u{00b7} "), color, hover_parts.join("\n")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::router::quota::{QuotaSnapshot, TEST_LOCK, UsageWindow};
+
+    #[test]
+    fn slot_quota_badge_tracks_scoped_cooldown_and_overlapping_resets() {
+        let _guard = TEST_LOCK.blocking_lock();
+        let agy = LlmProviderKind::AntigravityAcp;
+        let claude = LlmProviderKind::ClaudeCodeAcp;
+        let now = crate::router::quota::now_secs();
+        crate::router::quota::clear_cooldown(agy);
+        crate::router::quota::clear_snapshot_for_tests(agy);
+        crate::router::quota::clear_cooldown(claude);
+        crate::router::quota::clear_snapshot_for_tests(claude);
+
+        // Model-scoped cooldown hits Antigravity's Claude/GPT pool only, leaving Gemini available.
+        crate::router::quota::start_cooldown(
+            agy,
+            "claude-opus-4-6",
+            "rate limit",
+            std::time::Duration::from_secs(600),
+        );
+        let agy_claude = slot_quota_badge(agy, "claude-opus-4-6", now);
+        let agy_gemini = slot_quota_badge(agy, "gemini-2.5-pro", now);
+        assert_eq!(
+            agy_claude.as_ref().map(|b| b.0.as_str()),
+            Some("Out of quota")
+        );
+        assert!(
+            agy_gemini.is_none(),
+            "gemini pool should not show claude|gpt cooldown"
+        );
+        crate::router::quota::clear_cooldown(agy);
+
+        // Overlapping exhausted windows report the latest blocking reset (7d, not 5h),
+        // while a 99% window is not treated as exhausted.
+        crate::router::quota::set_snapshot_for_tests(
+            claude,
+            QuotaSnapshot {
+                windows: vec![
+                    UsageWindow {
+                        label: "5h".into(),
+                        used_pct: 100.0,
+                        resets_at: Some(now + 3_600),
+                        model_scope: None,
+                    },
+                    UsageWindow {
+                        label: "7d".into(),
+                        used_pct: 100.0,
+                        resets_at: Some(now + 3 * 86_400),
+                        model_scope: None,
+                    },
+                ],
+                updated_at: now,
+                ..Default::default()
+            },
+        );
+        let badge = slot_quota_badge(claude, "claude-sonnet-4-6", now).unwrap();
+        assert_eq!(badge.0, "Out of quota");
+        assert!(
+            badge.2.contains("Resets in 3d"),
+            "expected latest overlapping reset in hover, got: {}",
+            badge.2
+        );
+
+        crate::router::quota::set_snapshot_for_tests(
+            claude,
+            QuotaSnapshot {
+                windows: vec![UsageWindow {
+                    label: "5h".into(),
+                    used_pct: 99.0,
+                    resets_at: Some(now + 3_600),
+                    model_scope: None,
+                }],
+                updated_at: now,
+                ..Default::default()
+            },
+        );
+        let nearly = slot_quota_badge(claude, "claude-sonnet-4-6", now).unwrap();
+        assert_eq!(nearly.0, "5h 99%");
+
+        crate::router::quota::clear_snapshot_for_tests(claude);
+    }
 }

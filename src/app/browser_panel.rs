@@ -158,11 +158,15 @@ impl OxiApp {
                     h_rect.bottom() - 0.5,
                     Stroke::new(1.0, c_border_subtle()),
                 );
+                let right_pad = if self.conv.git_ui.open {
+                    10.0
+                } else {
+                    crate::ui::window_chrome::RIGHT_CONTROLS_W + 4.0
+                };
                 let inner_h = egui::Rect::from_min_max(
                     egui::pos2(h_rect.left() + 10.0, h_rect.top()),
                     egui::pos2(
-                        (h_rect.right() - crate::ui::window_chrome::RIGHT_CONTROLS_W - 4.0)
-                            .max(h_rect.left() + 80.0),
+                        (h_rect.right() - right_pad).max(h_rect.left() + 80.0),
                         h_rect.bottom(),
                     ),
                 );
@@ -216,6 +220,18 @@ impl OxiApp {
                                 .clicked()
                             {
                                 let _ = webbrowser::open(&snap.url);
+                            }
+                            if snap.running
+                                && crate::ui::chrome::icon_button_plain(ui, ICON_STOP, 22.0, false)
+                                    .on_hover_text("Stop browser process")
+                                    .clicked()
+                            {
+                                BrowserManager::shared().shutdown();
+                                self.conv.browser_ui.texture = None;
+                                self.conv.browser_ui.uploaded_frame_seq = 0;
+                                self.conv.browser_ui.viewport_focused = false;
+                                self.conv.browser_ui.status_toast =
+                                    Some(("Browser stopped".to_string(), Instant::now()));
                             }
                             if snap.running
                                 && crate::ui::chrome::icon_button_plain(
@@ -634,7 +650,9 @@ impl OxiApp {
             ui.input(|i| {
                 for ev in &i.events {
                     match ev {
-                        egui::Event::Text(t) if !t.is_empty() => text_to_send.push_str(t),
+                        egui::Event::Text(t) | egui::Event::Paste(t) if !t.is_empty() => {
+                            text_to_send.push_str(t)
+                        }
                         egui::Event::Key {
                             key,
                             pressed: true,
@@ -748,6 +766,11 @@ impl OxiApp {
                     .size(FS_TINY)
                     .color(c_text_muted()),
                 );
+                ui.add_space(10.0);
+                if ui.button("Open Browser Settings").clicked() {
+                    self.conv.settings_page.open = true;
+                    self.conv.settings_page.tab = super::state::SettingsTab::Agent;
+                }
             }
         });
     }
@@ -811,7 +834,7 @@ impl OxiApp {
                         for entry in &snap.console_logs {
                             let color = match entry.level.as_str() {
                                 "error" | "exception" => c_error_fg(),
-                                "warning" | "warn" => Color32::from_rgb(230, 175, 65),
+                                "warning" | "warn" => c_warning_fg(),
                                 _ => c_text_muted(),
                             };
                             ui.label(
