@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.59.0] - 2026-12-17
+
+### Added
+- Run local chats through the local oxi daemon
+
+### Changed
+- Add a local transport to the remote client
+- Steer into running turns, helper-model chat titles and background tools in the daemon
+- Run Orchestrator workers and delegated tasks in the daemon
+- Probe models under a throwaway key so browsing providers never kills a live agent
+- Cancel pending Codex server requests on serverRequest/resolved
+- Recycle only the updated provider's idle subprocesses after a CLI update or sign-in
+- Read Claude custom titles from the transcript tail instead of the whole file
+- Fall back on older Codex builds without the ephemeral flag
+
+### Fixed
+- Harden native Codex and Claude CLI backends
+
+
 ## [1.58.0] - 2026-12-17
 
 ### Added
@@ -1957,7 +1976,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.58.0...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.59.0...HEAD
+[1.59.0]: https://github.com/maziluiosif/oxi/compare/v1.58.0...v1.59.0
 [1.58.0]: https://github.com/maziluiosif/oxi/compare/v1.57.2...v1.58.0
 [1.57.2]: https://github.com/maziluiosif/oxi/compare/v1.57.1...v1.57.2
 [1.57.1]: https://github.com/maziluiosif/oxi/compare/v1.57.0...v1.57.1
