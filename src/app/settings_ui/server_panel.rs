@@ -149,11 +149,11 @@ impl OxiApp {
         );
 
         let Some(status) = panel.status.clone() else {
-            ui.label(
-                RichText::new("Checking…")
-                    .size(FS_SMALL)
-                    .color(c_text_muted()),
-            );
+            settings_section(ui, "Run the oxi server", None, |ui| {
+                setting_row(ui, "Checking server status\u{2026}", None, |ui| {
+                    crate::theme::small_spinner(ui);
+                });
+            });
             return;
         };
         let busy = panel.busy.is_some();
@@ -300,12 +300,16 @@ impl OxiApp {
                             );
                             ui.add_space(8.0);
                             ui.horizontal_wrapped(|ui| {
-                                if ui
-                                    .add(ghost_button_widget("Copy pair link", false))
-                                    .clicked()
+                                if crate::ui::chrome::ghost_button_icon(
+                                    ui,
+                                    ICON_COPY,
+                                    "Copy pair link",
+                                    false,
+                                )
+                                .clicked()
                                 {
                                     ui.ctx().copy_text(link.clone());
-                                    panel.message = Some(Ok("Pair link copied.".into()));
+                                    crate::ui::chrome::show_toast(ui.ctx(), "Pair link copied");
                                 }
                                 if ui
                                     .add_enabled(!busy, ghost_button_widget("New token", true))
@@ -318,24 +322,31 @@ impl OxiApp {
                                         })
                                     });
                                 }
+                                if crate::ui::chrome::ghost_button(
+                                    ui,
+                                    if panel.show_link {
+                                        "Hide link"
+                                    } else {
+                                        "Show link"
+                                    },
+                                    false,
+                                )
+                                .clicked()
+                                {
+                                    panel.show_link = !panel.show_link;
+                                }
                             });
                             if panel.show_link {
                                 ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new(&link)
-                                        .size(FS_TINY)
-                                        .monospace()
-                                        .color(c_text_muted()),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&link)
+                                            .size(FS_TINY)
+                                            .monospace()
+                                            .color(c_text_muted()),
+                                    )
+                                    .wrap(),
                                 );
-                            } else if ui
-                                .link(
-                                    RichText::new("Show link")
-                                        .size(FS_TINY)
-                                        .color(c_text_faint()),
-                                )
-                                .clicked()
-                            {
-                                panel.show_link = true;
                             }
                         });
                     });
@@ -381,11 +392,10 @@ impl OxiApp {
             });
         } else if let Some(message) = &panel.message {
             ui.add_space(10.0);
-            let (text, color) = match message {
-                Ok(text) => (text.as_str(), c_text_muted()),
-                Err(e) => (e.as_str(), c_error_fg()),
-            };
-            ui.label(RichText::new(text).size(FS_SMALL).color(color));
+            match message {
+                Ok(text) => crate::ui::chrome::success_banner(ui, text),
+                Err(e) => crate::ui::chrome::alert_banner(ui, e, true),
+            }
         }
     }
 

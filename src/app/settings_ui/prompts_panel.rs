@@ -25,19 +25,19 @@ impl OxiApp {
                 ui,
                 &mut self.conv.settings.include_agents_md,
                 "Include project AGENTS.md",
-                Some("Appends the project's root AGENTS.md instructions."),
+                Some("Appends the project's root `AGENTS.md` instructions."),
             );
             setting_switch(
                 ui,
                 &mut self.conv.settings.include_oxi_rules,
                 "Include .oxi/rules and .cursor/rules",
-                Some("Appends the markdown rules in those folders."),
+                Some("Appends the markdown rules in `.oxi/rules` and `.cursor/rules`."),
             );
             settings_disclosure(ui, "Edit the system prompt", &["System prompt"], |ui| {
                 setting_row(
                     ui,
                     "System prompt",
-                    Some("{tools_list} is replaced by the enabled tools."),
+                    Some("`{tools_list}` is replaced by the enabled tools."),
                     |ui| {
                         if ghost_button(ui, "Reset to default", false).clicked() {
                             self.conv.settings.system_prompt =
@@ -65,7 +65,7 @@ impl OxiApp {
                     &mut self.conv.settings.auto_title_chats,
                     "Name new chats with this model",
                     Some(
-                        "After the first reply, a short summary replaces the title. Claude Code and Codex use their own CLI login (claude -p, codex exec); other ACP agents can't. Renamed chats are kept.",
+                        "After the first reply, a short summary replaces the title. Claude Code and Codex use their own CLI login (`claude -p`, `codex exec`); other ACP agents can't. Renamed chats are kept.",
                     ),
                 );
 

@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use eframe::egui::{
-    self, Color32, CornerRadius, Frame, Id, Margin, Order, RichText, Sense, Stroke, TextEdit, Ui,
+    self, CornerRadius, Frame, Id, Margin, Order, RichText, Sense, Stroke, TextEdit, Ui,
     text::CCursor, text::CCursorRange,
 };
 
@@ -300,7 +300,7 @@ impl OxiApp {
         if !focused {
             return;
         }
-        let state = load_state(ui.ctx());
+        let mut state = load_state(ui.ctx());
         if state.dismissed.as_deref() == Some(self.conv.composer.input.as_str()) {
             return;
         }
@@ -313,11 +313,12 @@ impl OxiApp {
         if items.is_empty() && !loading {
             return;
         }
-        let selected = if state.token == query && !items.is_empty() {
+        let mut selected = if state.token == query && !items.is_empty() {
             state.selected.min(items.len() - 1)
         } else {
             0
         };
+        let pointer_moved = ui.ctx().input(|i| i.pointer.delta() != egui::Vec2::ZERO);
         let width = ui.max_rect().width() + 2.0 * COMPOSER_FRAME_MARGIN;
         let pos = egui::pos2(
             anchor.left() - COMPOSER_FRAME_MARGIN,
@@ -329,16 +330,7 @@ impl OxiApp {
             .pivot(egui::Align2::LEFT_BOTTOM)
             .fixed_pos(pos)
             .show(ui.ctx(), |ui| {
-                Frame::new()
-                    .fill(c_bg_elevated())
-                    .stroke(Stroke::new(1.0, c_border()))
-                    .corner_radius(crate::theme::RADIUS_PANEL)
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 4],
-                        blur: 16,
-                        spread: 0,
-                        color: Color32::from_black_alpha(90),
-                    })
+                crate::ui::chrome::popup_frame()
                     .inner_margin(Margin::same(4))
                     .show(ui, |ui| {
                         ui.set_width((width - 8.0).max(200.0));
@@ -368,6 +360,9 @@ impl OxiApp {
                                     if is_selected && state.scroll {
                                         resp.scroll_to_me(None);
                                     }
+                                    if resp.hovered() && pointer_moved {
+                                        selected = i;
+                                    }
                                     if resp.clicked() {
                                         clicked = Some(item.clone());
                                     }
@@ -375,6 +370,12 @@ impl OxiApp {
                             });
                     });
             });
+        if state.selected != selected || state.scroll {
+            state.token = query;
+            state.selected = selected;
+            state.scroll = false;
+            store_state(ui.ctx(), state);
+        }
         if let Some(item) = clicked {
             self.accept_mention(ui.ctx(), input_id, start, end, &item);
         }
@@ -533,8 +534,8 @@ fn mention_menu_row(ui: &mut Ui, item: &MentionCandidate, selected: bool) -> egu
         ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let painter = ui.painter();
-    if selected || resp.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(RADIUS_CHIP), c_row_hover());
+    if selected {
+        painter.rect_filled(rect, CornerRadius::same(RADIUS_ROW), c_row_active());
     }
     let icon = if item.is_dir { ICON_FOLDER } else { ICON_FILE };
     let icon_col = if selected { c_accent() } else { c_text_muted() };

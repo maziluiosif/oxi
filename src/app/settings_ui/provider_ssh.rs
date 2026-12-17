@@ -41,38 +41,46 @@ pub(super) fn apply_host_suggestion(cfg: &mut SshConfig, h: &HostSuggestion) {
 
 /// Host / port / user (and the runtime port on the remote side) fields.
 pub(super) fn ssh_fields(ui: &mut Ui, cfg: &mut SshConfig, show_remote_port: bool) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
         ui.vertical(|ui| {
             field_label_first(ui, "SSH host");
             settings_text_field_width(ui, &mut cfg.host, "192.168.1.10 or myhost.local", 220.0);
         });
-        ui.add_space(8.0);
         ui.vertical(|ui| {
             field_label_first(ui, "SSH port");
-            let mut port_str = cfg.port.to_string();
-            if settings_text_field_width(ui, &mut port_str, "22", 80.0).changed()
-                && let Ok(p) = port_str.trim().parse::<u16>()
-            {
-                cfg.port = p;
-            }
+            crate::ui::chrome::draft_number_field(
+                ui,
+                "ssh_port",
+                &mut cfg.port,
+                22,
+                1,
+                u16::MAX,
+                "22",
+                80.0,
+            );
         });
     });
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
         ui.vertical(|ui| {
             field_label_first(ui, "SSH user");
             settings_text_field_width(ui, &mut cfg.user, "Empty uses your login name", 220.0);
         });
         if show_remote_port {
-            ui.add_space(8.0);
             ui.vertical(|ui| {
                 field_label_first(ui, "Remote runtime port");
-                let mut rport_str = cfg.remote_runtime_port.to_string();
-                if settings_text_field_width(ui, &mut rport_str, "11434", 80.0).changed()
-                    && let Ok(p) = rport_str.trim().parse::<u16>()
-                {
-                    cfg.remote_runtime_port = p;
-                }
+                crate::ui::chrome::draft_number_field(
+                    ui,
+                    "ssh_remote_runtime_port",
+                    &mut cfg.remote_runtime_port,
+                    11434,
+                    1,
+                    u16::MAX,
+                    "11434",
+                    80.0,
+                );
             });
         }
     });
@@ -96,11 +104,12 @@ pub(super) fn connected_bar(ui: &mut Ui, text: &str, button: &str, clicked: &mut
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("{ICON_CHECK_CIRCLE}  {text}"))
-                        .size(FS_SMALL)
-                        .color(c_success()),
-                );
+                ui.label(crate::ui::chrome::icon_label_job(
+                    ICON_CHECK_CIRCLE,
+                    text,
+                    FS_SMALL,
+                    c_success(),
+                ));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ghost_button(ui, button, false).clicked() {
                         *clicked = true;
@@ -172,15 +181,18 @@ impl OxiApp {
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                settings_card_header(ui, "Server", None);
+                let flash = ui.painter().add(egui::Shape::Noop);
+                let title = ui.label(strong_rich("Server", FS_H3, c_text_strong()));
+                crate::ui::chrome::settings_reveal_flash(ui, "Server", title.rect, flash);
                 if connected {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ghost_button(ui, "Done", false).clicked() {
                             self.conv.settings_page.connection.editing_remote_hf = false;
                         }
                     });
                 }
             });
+            ui.add_space(8.0);
             self.render_ssh_host_fields(ui, kind);
         });
         card_frame().show(ui, |ui| {
@@ -292,8 +304,9 @@ impl OxiApp {
                 let mut creds = crate::compute::load_ssh_credentials();
                 creds.set(kind.slug(), pw);
                 if let Err(e) = crate::compute::save_ssh_credentials(&creds) {
-                    self.run_state_mut(self.active_session_key()).stream_error =
-                        Some(format!("Save SSH password: {e}"));
+                    let msg = format!("Save SSH password: {e}");
+                    self.conv.settings_page.save_error = Some(msg.clone());
+                    crate::ui::chrome::show_error_toast(ui.ctx(), msg);
                 }
             }
             ui.add_space(8.0);
@@ -366,8 +379,9 @@ impl OxiApp {
                     cfg.pinned_host_key = Some(fp);
                 }
                 if let Err(e) = self.conv.settings.save() {
-                    self.run_state_mut(self.active_session_key()).stream_error =
-                        Some(format!("Save settings: {e}"));
+                    let msg = format!("Save settings: {e}");
+                    self.conv.settings_page.save_error = Some(msg.clone());
+                    crate::ui::chrome::show_error_toast(ui.ctx(), msg);
                 }
                 rerun_test = true;
             }
@@ -464,8 +478,9 @@ impl OxiApp {
             }
         }
         if changed && let Err(e) = self.conv.settings.save() {
-            self.run_state_mut(self.active_session_key()).stream_error =
-                Some(format!("Save settings: {e}"));
+            let msg = format!("Save settings: {e}");
+            self.conv.settings_page.save_error = Some(msg.clone());
+            crate::ui::chrome::show_error_toast(&self.conv.git_ctx, msg);
         }
     }
 

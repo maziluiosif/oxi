@@ -119,7 +119,7 @@ impl OxiApp {
         settings_section(
             ui,
             "Web search",
-            Some("Search engine used by the built-in web_search tool."),
+            Some("Search engine used by the built-in `web_search` tool."),
             |ui| {
                 use crate::settings::WebSearchBackend;
                 let current = self.conv.settings.web_search_backend;
@@ -165,7 +165,9 @@ impl OxiApp {
         settings_section(
             ui,
             "MCP servers",
-            Some("Local commands or remote HTTP servers. Their tools appear as mcp_<name>_<tool>."),
+            Some(
+                "Local commands or remote HTTP servers. Their tools appear as `mcp_<name>_<tool>`.",
+            ),
             |ui| {
                 let remote = self
                     .remote_settings_host()
@@ -201,8 +203,8 @@ impl OxiApp {
                             .inner_margin(Margin::symmetric(12, 10))
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
                                     crate::ui::chrome::toggle(ui, &mut server.enabled, "");
                                     settings_text_field_width(ui, &mut server.name, "name", 130.0);
                                     let transport_idx =
@@ -496,7 +498,7 @@ fn remote_mcp_secret(
         if ui
             .add_enabled(
                 named && !draft.trim().is_empty(),
-                egui::Button::new(RichText::new("Save").size(FS_SMALL)),
+                crate::ui::chrome::primary_button_widget("Save"),
             )
             .clicked()
         {

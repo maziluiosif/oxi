@@ -7,9 +7,9 @@ use crate::router::{ledger, quota};
 use crate::settings::{Billing, LlmProviderKind, RouterStrategy};
 use crate::theme::*;
 use crate::ui::chrome::{
-    card_divider_color, card_frame, field_hint, ghost_button_icon, setting_row, setting_select,
-    setting_switch, settings_card_header, settings_disclosure, settings_section,
-    settings_text_field_width,
+    card_divider_color, card_frame, draft_number_field, field_hint, ghost_button_icon, setting_row,
+    setting_select, setting_slider, setting_switch, settings_card_header, settings_disclosure,
+    settings_section, settings_text_field_width,
 };
 use crate::ui::select_menu::{SelectMenu, SelectOption};
 use eframe::egui::{self, Align, Layout, RichText, Stroke, Ui};
@@ -60,28 +60,33 @@ impl OxiApp {
                 }
 
                 let router = &mut self.conv.settings.router;
-                setting_row(
+                setting_slider(
                     ui,
                     "Subscription reserve",
                     Some(
                         "Light and standard tasks leave a subscription once less than this share of its window is left.",
                     ),
-                    |ui| {
-                        ui.spacing_mut().slider_width = 120.0;
-                        ui.add(egui::Slider::new(&mut router.reserve_pct, 0..=50).suffix("%"))
-                    },
+                    &mut router.reserve_pct,
+                    0..=50,
+                    None,
+                    Some("%"),
                 );
                 let budget_help = format!(
                     "Pay-per-use providers are skipped past it; 0 means no cap. Spent this month (est.): ${:.2}.",
                     ledger::spend_this_month()
                 );
                 setting_row(ui, "Monthly pay-per-use budget", Some(&budget_help), |ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut router.monthly_budget_usd)
-                            .range(0.0..=10_000.0)
-                            .speed(1.0)
-                            .prefix("$"),
-                    )
+                    draft_number_field(
+                        ui,
+                        "router_monthly_budget_usd",
+                        &mut router.monthly_budget_usd,
+                        0.0,
+                        0.0,
+                        10_000.0,
+                        "0",
+                        84.0,
+                    );
+                    ui.label(RichText::new("$").size(FS_SMALL).color(c_text_muted()));
                 });
                 setting_switch(
                     ui,
@@ -99,16 +104,21 @@ impl OxiApp {
                         "The turn pauses until the first provider resets (up to 24 hours), then continues.",
                     ),
                 );
-                settings_disclosure(ui, "Task classification", &[], |ui| {
-                    setting_switch(
-                        ui,
-                        &mut router.use_jev,
-                        "Use Jev to classify tasks",
-                        Some(
-                            "Multilingual, via your OpenRouter key; billed there and counted in the budget. Without a key, or when unsure, a local fallback decides.",
-                        ),
-                    );
-                });
+                settings_disclosure(
+                    ui,
+                    "Task classification",
+                    &["Use Jev to classify tasks", "Jev"],
+                    |ui| {
+                        setting_switch(
+                            ui,
+                            &mut router.use_jev,
+                            "Use Jev to classify tasks",
+                            Some(
+                                "Multilingual, via your OpenRouter key; billed there and counted in the budget. Without a key, or when unsure, a local fallback decides.",
+                            ),
+                        );
+                    },
+                );
             },
         );
     }
@@ -119,7 +129,7 @@ impl OxiApp {
                 // Hand-built header (it shares the row with Refresh), so it hooks into the
                 // Settings search reveal itself.
                 let flash = ui.painter().add(egui::Shape::Noop);
-                let title = ui.label(strong_rich("Usage & quota", FS_BODY, c_text_strong()));
+                let title = ui.label(strong_rich("Usage & quota", FS_H3, c_text_strong()));
                 crate::ui::chrome::settings_reveal_flash(ui, "Usage & quota", title.rect, flash);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if quota::is_refreshing() {
@@ -138,6 +148,24 @@ impl OxiApp {
 
             let now = quota::now_secs();
             let week_ago = now.saturating_sub(7 * 86_400);
+            if configured.is_empty() {
+                let y = ui.cursor().top();
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    y,
+                    Stroke::new(1.0, card_divider_color()),
+                );
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(
+                        "No providers configured yet. Sign in to a coding agent or add an API key in Providers to see usage here.",
+                    )
+                    .size(FS_SMALL)
+                    .color(c_text_muted()),
+                );
+                ui.add_space(4.0);
+                return;
+            }
             for &kind in configured {
                 let y = ui.cursor().top();
                 ui.painter().hline(
@@ -254,6 +282,24 @@ impl OxiApp {
                     "Providers the router may pick from, how each is billed, and which model to run per task tier. Empty tiers use the provider's selected model.",
                 ),
             );
+            if configured.is_empty() {
+                let y = ui.cursor().top();
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    y,
+                    Stroke::new(1.0, card_divider_color()),
+                );
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(
+                        "No candidate providers available yet. Configure at least one provider first.",
+                    )
+                    .size(FS_SMALL)
+                    .color(c_text_muted()),
+                );
+                ui.add_space(4.0);
+                return;
+            }
             for &kind in configured {
                 let y = ui.cursor().top();
                 ui.painter().hline(

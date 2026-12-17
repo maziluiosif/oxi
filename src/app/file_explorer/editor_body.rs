@@ -1059,7 +1059,7 @@ impl OxiApp {
                                     ui,
                                     "Add Selection to Chat",
                                     if cfg!(target_os = "macos") {
-                                        "⌘⌥L"
+                                        "⌥⌘L"
                                     } else {
                                         "Ctrl+Alt+L"
                                     },

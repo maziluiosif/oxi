@@ -145,6 +145,7 @@ fn command_for(key: Key, modifiers: Modifiers, mac: bool, chord_k: bool) -> Opti
         (Key::CloseBracket, false) => Indent,
         (Key::OpenBracket, false) => Unindent,
         (Key::J, false) => JoinLines,
+        (Key::T, false) if !mac => Transpose,
         (Key::M, false) if !mac => JumpToBracket,
         (Key::Space, true) => ExpandSelection,
         _ => return None,

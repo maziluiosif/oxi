@@ -12,7 +12,6 @@ use eframe::egui::{
 };
 
 use crate::theme::*;
-use crate::ui::chrome::sidebar_text_field;
 
 use super::OxiApp;
 use super::commands::shortcut_label;
@@ -304,43 +303,13 @@ impl OxiApp {
     /// The search field standing in for the toolbar. Escape or its close button clears the
     /// query and brings the toolbar back; so does leaving the field empty.
     fn render_sidebar_search(&mut self, ui: &mut Ui) {
-        const GAP: f32 = 2.0;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
-            ui.set_height(CONTROL_HEIGHT);
-            let search_w = (ui.available_width() - CONTROL_HEIGHT - GAP).max(48.0);
-            let field = ui
-                .allocate_ui_with_layout(
-                    egui::vec2(search_w, CONTROL_HEIGHT),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.set_width(search_w);
-                        sidebar_text_field(ui, &mut self.conv.sidebar.search, "Search chats…")
-                    },
-                )
-                .inner;
-            if std::mem::take(&mut self.conv.sidebar.focus_search) {
-                field.request_focus();
-            }
-            let escaped = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
-            if field.lost_focus() {
-                // The field lets go on Enter / Escape without taking the key; take it, or the
-                // approval card drawn later this frame reads it as Approve / Deny.
-                ui.input_mut(|i| {
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
-                });
-            }
-            let closed =
-                crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, CONTROL_HEIGHT, false)
-                    .on_hover_text("Close search (Esc)")
-                    .clicked();
-            let left_empty = field.lost_focus() && self.conv.sidebar.search.trim().is_empty();
-            if escaped || closed || left_empty {
-                self.conv.sidebar.search.clear();
-                self.conv.sidebar.search_open = false;
-            }
-        });
+        crate::ui::chrome::toolbar_search_field(
+            ui,
+            &mut self.conv.sidebar.search,
+            "Search chats…",
+            &mut self.conv.sidebar.search_open,
+            &mut self.conv.sidebar.focus_search,
+        );
     }
 
     fn render_sidebar_session_list(&mut self, ui: &mut Ui) {
@@ -412,10 +381,7 @@ impl OxiApp {
                     }
                 };
                 ui.label(RichText::new(label).size(FS_TINY).color(c_text_muted()));
-                if count == 0
-                    && !pending
-                    && crate::ui::chrome::ghost_button(ui, "Clear", false).clicked()
-                {
+                if count == 0 && !pending && crate::ui::chrome::mini_button(ui, "Clear").clicked() {
                     self.conv.sidebar.search.clear();
                     self.open_sidebar_search();
                 }

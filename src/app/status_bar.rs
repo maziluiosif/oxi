@@ -31,16 +31,28 @@ impl OxiApp {
                     let file_shown = self.conv.editor.active.is_some()
                         && !self.conv.settings_page.open
                         && !self.conv.editor.diff_tab_active;
-                    let mac = cfg!(target_os = "macos");
-                    let key_b = if mac { "\u{2318}B" } else { "Ctrl+B" };
-                    let key_e = if mac { "\u{2318}E" } else { "Ctrl+E" };
-                    let key_sf = if mac {
-                        "\u{2318}\u{21e7}F"
-                    } else {
-                        "Ctrl+Shift+F"
-                    };
-                    let key_comma = if mac { "\u{2318}," } else { "Ctrl+," };
-                    let key_term = if mac { "\u{2318}`" } else { "Ctrl+`" };
+                    let key_b =
+                        super::commands::shortcut_label(egui::Modifiers::COMMAND, egui::Key::B);
+                    let key_e =
+                        super::commands::shortcut_label(egui::Modifiers::COMMAND, egui::Key::E);
+                    let key_sf = super::commands::shortcut_label(
+                        egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+                        egui::Key::F,
+                    );
+                    let key_sb = super::commands::shortcut_label(
+                        egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+                        egui::Key::B,
+                    );
+                    let key_comma =
+                        super::commands::shortcut_label(egui::Modifiers::COMMAND, egui::Key::Comma);
+                    let key_term = super::commands::shortcut_label(
+                        if cfg!(target_os = "macos") {
+                            egui::Modifiers::CTRL
+                        } else {
+                            egui::Modifiers::COMMAND
+                        },
+                        egui::Key::Backtick,
+                    );
 
                     self.render_server_picker(ui);
                     status_bar_divider(ui);
@@ -103,7 +115,9 @@ impl OxiApp {
                             .on_hover_text(if settings_on {
                                 "Close settings (Esc)".to_string()
                             } else if self.conv.servers.has_remote() {
-                                format!("App settings ({key_comma})")
+                                format!(
+                                    "App settings ({key_comma}) · Right-click for server settings"
+                                )
                             } else {
                                 format!("Settings ({key_comma})")
                             });
@@ -198,8 +212,23 @@ impl OxiApp {
                                 label.push_str(&format!(" \u{2193}{}", self.conv.git.behind));
                             }
                             let bg_slot = ui.painter().add(egui::Shape::Noop);
+                            let branch_max_w = (ui.available_width() * 0.35).clamp(72.0, 220.0);
                             let branch_resp = ui
-                                .add(
+                                .add_sized(
+                                    [
+                                        branch_max_w.min(
+                                            ui.painter()
+                                                .layout_no_wrap(
+                                                    label.clone(),
+                                                    egui::FontId::proportional(FS_TINY),
+                                                    c_text_muted(),
+                                                )
+                                                .size()
+                                                .x
+                                                + 18.0,
+                                        ),
+                                        18.0,
+                                    ],
                                     egui::Label::new(crate::ui::chrome::icon_label_job(
                                         ICON_BRANCH,
                                         &label,
@@ -210,13 +239,15 @@ impl OxiApp {
                                             c_text_muted()
                                         },
                                     ))
+                                    .truncate()
+                                    .show_tooltip_when_elided(false)
                                     .sense(egui::Sense::click()),
                                 )
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text(if branches_on {
-                                    "Hide git panel"
+                                    format!("{label}\nHide git panel ({key_sb})")
                                 } else {
-                                    "Open git branches"
+                                    format!("{label}\nOpen git branches ({key_sb})")
                                 });
                             crate::ui::chrome::paint_status_bar_hover(
                                 ui,

@@ -173,6 +173,7 @@ impl OxiApp {
         let mut save = false;
         let mut discard = false;
         let mut cancel = false;
+        crate::ui::chrome::mark_modal_shown(ctx);
         let modal = egui::Modal::new(egui::Id::new("editor_unsaved_prompt"))
             .frame(egui::Frame::NONE)
             .backdrop_color(c_modal_backdrop())

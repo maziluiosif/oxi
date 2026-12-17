@@ -747,7 +747,7 @@ impl OxiApp {
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if finished.is_some() {
-                                if primary_button(ui, "Done").clicked() {
+                                if primary_button(ui, "Done").on_hover_text("Esc").clicked() {
                                     close = true;
                                 }
                                 ui.label(
@@ -765,6 +765,11 @@ impl OxiApp {
                     });
                 });
             });
+        if finished.is_some()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            close = true;
+        }
         if let Some(url) = open_link {
             let _ = webbrowser::open(&url);
         }

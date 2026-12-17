@@ -5,7 +5,9 @@ use eframe::egui::{self, RichText, Ui};
 use crate::app::task_runner::spawn_async_task;
 use crate::oauth::{OAuthUiMsg, clear_codex, load_oauth_store, save_oauth_store};
 use crate::theme::*;
-use crate::ui::chrome::{setting_row, settings_section};
+use crate::ui::chrome::{
+    alert_banner, setting_item, setting_row, settings_section, success_banner,
+};
 
 use super::super::OxiApp;
 use super::layout::{active_pill, inactive_pill};
@@ -29,46 +31,52 @@ impl OxiApp {
                     }
                 },
             );
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        !self.conv.settings_page.oauth_busy,
-                        crate::ui::chrome::primary_button_widget("Sign in with ChatGPT"),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    self.spawn_codex_oauth(ui.ctx());
-                }
-                if self.conv.settings_page.oauth_busy {
-                    crate::theme::spinner(ui, 13.0, c_text_muted());
-                    ui.label(
-                        RichText::new("Waiting for the browser sign-in…")
-                            .size(FS_TINY)
-                            .color(c_text_muted()),
-                    );
-                }
-                if ui
-                    .add_enabled(
-                        signed_in,
-                        crate::ui::chrome::ghost_button_widget("Sign out", false),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    let mut s = load_oauth_store();
-                    clear_codex(&mut s);
-                    self.conv.settings_page.oauth_last_message = Some(match save_oauth_store(&s) {
-                        Ok(()) => "Signed out Codex OAuth.".into(),
-                        Err(e) => format!("Could not update the OS keychain: {e}"),
-                    });
+            setting_item(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.conv.settings_page.oauth_busy,
+                            crate::ui::chrome::primary_button_widget("Sign in with ChatGPT"),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.spawn_codex_oauth(ui.ctx());
+                    }
+                    if self.conv.settings_page.oauth_busy {
+                        crate::theme::spinner(ui, 13.0, c_text_muted());
+                        ui.label(
+                            RichText::new("Waiting for the browser sign-in…")
+                                .size(FS_TINY)
+                                .color(c_text_muted()),
+                        );
+                    }
+                    if ui
+                        .add_enabled(
+                            signed_in,
+                            crate::ui::chrome::ghost_button_widget("Sign out", false),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        let mut s = load_oauth_store();
+                        clear_codex(&mut s);
+                        self.conv.settings_page.oauth_last_message =
+                            Some(match save_oauth_store(&s) {
+                                Ok(()) => "Signed out Codex OAuth.".into(),
+                                Err(e) => format!("Could not update the OS keychain: {e}"),
+                            });
+                    }
+                });
+                if let Some(ref msg) = self.conv.settings_page.oauth_last_message {
+                    ui.add_space(6.0);
+                    if msg.starts_with("Could not") || msg.contains("failed") {
+                        alert_banner(ui, msg, true);
+                    } else {
+                        success_banner(ui, msg);
+                    }
                 }
             });
-            if let Some(ref msg) = self.conv.settings_page.oauth_last_message {
-                ui.add_space(6.0);
-                ui.label(RichText::new(msg).size(FS_TINY).color(c_text_muted()));
-            }
         });
     }
 
@@ -97,41 +105,46 @@ impl OxiApp {
                     }
                 },
             );
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        !self.conv.settings_page.oauth_busy,
-                        crate::ui::chrome::primary_button_widget("Sign in with ChatGPT"),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    sign_in = true;
-                }
-                if self.conv.settings_page.oauth_busy {
-                    crate::theme::spinner(ui, 13.0, c_text_muted());
-                    ui.label(
-                        RichText::new("Waiting for the browser sign-in…")
-                            .size(FS_TINY)
-                            .color(c_text_muted()),
-                    );
-                }
-                if ui
-                    .add_enabled(
-                        signed_in,
-                        crate::ui::chrome::ghost_button_widget("Sign out", false),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    sign_out = true;
+            setting_item(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.conv.settings_page.oauth_busy,
+                            crate::ui::chrome::primary_button_widget("Sign in with ChatGPT"),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        sign_in = true;
+                    }
+                    if self.conv.settings_page.oauth_busy {
+                        crate::theme::spinner(ui, 13.0, c_text_muted());
+                        ui.label(
+                            RichText::new("Waiting for the browser sign-in…")
+                                .size(FS_TINY)
+                                .color(c_text_muted()),
+                        );
+                    }
+                    if ui
+                        .add_enabled(
+                            signed_in,
+                            crate::ui::chrome::ghost_button_widget("Sign out", false),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        sign_out = true;
+                    }
+                });
+                if let Some(ref msg) = self.conv.settings_page.oauth_last_message {
+                    ui.add_space(6.0);
+                    if msg.starts_with("Could not") || msg.contains("failed") {
+                        alert_banner(ui, msg, true);
+                    } else {
+                        success_banner(ui, msg);
+                    }
                 }
             });
-            if let Some(ref msg) = self.conv.settings_page.oauth_last_message {
-                ui.add_space(6.0);
-                ui.label(RichText::new(msg).size(FS_TINY).color(c_text_muted()));
-            }
         });
         if sign_in {
             self.spawn_remote_codex_oauth(ui.ctx(), host);

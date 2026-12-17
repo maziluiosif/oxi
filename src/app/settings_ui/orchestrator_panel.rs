@@ -9,7 +9,7 @@ use crate::settings::{LlmProviderKind, MAX_WORKERS_LIMIT, OXI_TOOLS, OxiToolGrou
 use crate::theme::*;
 use crate::ui::chrome::{
     card_divider_color, card_frame, field_hint, ghost_button, setting_row, setting_select,
-    settings_card_header, settings_section, settings_text_field_width,
+    setting_slider, settings_card_header, settings_section, settings_text_field_width,
 };
 use crate::ui::select_menu::{SelectMenu, SelectOption};
 use eframe::egui::{self, Align, Layout, RichText, Stroke, Ui};
@@ -119,17 +119,14 @@ impl OxiApp {
                         )
                     },
                 );
-                setting_row(
+                setting_slider(
                     ui,
                     "Workers at once",
                     Some("Per lead chat. Each worker runs in its own agent session."),
-                    |ui| {
-                        ui.spacing_mut().slider_width = 120.0;
-                        ui.add(egui::Slider::new(
-                            &mut self.conv.settings.orchestrator.max_workers,
-                            1..=MAX_WORKERS_LIMIT,
-                        ))
-                    },
+                    &mut self.conv.settings.orchestrator.max_workers,
+                    1..=MAX_WORKERS_LIMIT,
+                    None,
+                    None,
                 );
             },
         );

@@ -382,20 +382,7 @@ pub fn overflow_menu(
 
 /// The elevated, shadowed frame every dropdown list uses.
 fn popup_frame() -> Frame {
-    Frame::new()
-        .fill(c_bg_elevated())
-        .stroke(Stroke::new(1.0, c_border()))
-        .corner_radius(CornerRadius::same(RADIUS_CARD))
-        .shadow(egui::epaint::Shadow {
-            offset: [0, 6],
-            blur: 18,
-            spread: 0,
-            color: if active_palette().dark_base {
-                Color32::from_black_alpha(115)
-            } else {
-                Color32::from_black_alpha(28)
-            },
-        })
+    crate::ui::chrome::popup_frame()
 }
 
 fn list(
@@ -478,7 +465,16 @@ fn list(
                     group_header(ui, option.group.as_deref().unwrap_or_default());
                 }
                 last_group = Some(&option.group);
-                let resp = option_row(ui, option, n == state.highlighted, has_icons);
+                // Only reserve an icon column for rows whose group (or ungrouped list) uses icons,
+                // so a single icon in one section doesn't indent unrelated sections.
+                let row_has_icons = if option.group.is_some() {
+                    options
+                        .iter()
+                        .any(|o| o.group == option.group && o.icon.is_some())
+                } else {
+                    has_icons
+                };
+                let resp = option_row(ui, option, n == state.highlighted, row_has_icons);
                 if n == state.highlighted && state.scroll {
                     resp.scroll_to_me(None);
                 }
@@ -650,9 +646,19 @@ fn option_row(ui: &mut Ui, option: &SelectOption, highlighted: bool, has_icons: 
     });
     let badge_w = badge.as_ref().map_or(0.0, |g| g.size().x + 18.0);
     let text_w = (rect.width() - 20.0 - check_w - icon_w).max(0.0);
+    let label_color = if option.selected {
+        c_text_strong()
+    } else {
+        c_text()
+    };
+    let label_font = if option.selected {
+        egui::FontId::new(FS_BODY, strong_font())
+    } else {
+        egui::FontId::proportional(FS_BODY)
+    };
     let mut job = egui::text::LayoutJob::single_section(
         option.label.clone(),
-        egui::TextFormat::simple(egui::FontId::proportional(FS_BODY), c_text()),
+        egui::TextFormat::simple(label_font, label_color),
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width((text_w - badge_w).max(0.0));
     let galley = painter.layout_job(job);

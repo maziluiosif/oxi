@@ -4,7 +4,7 @@ use eframe::egui::{self, Ui};
 
 use crate::theme::*;
 use crate::ui::chrome::{
-    setting_row, setting_segmented, setting_select, setting_switch, settings_section,
+    setting_segmented, setting_select, setting_slider, setting_switch, settings_section,
     settings_section_title,
 };
 use crate::ui::select_menu::SelectOption;
@@ -172,20 +172,14 @@ impl OxiApp {
                 self.conv.settings.tool_detail = *detail;
             }
 
-            setting_row(
+            setting_slider(
                 ui,
                 "Chat width",
                 Some("Widest the message column gets on a wide window."),
-                |ui| {
-                    ui.spacing_mut().slider_width = 150.0;
-                    ui.add(
-                        egui::Slider::new(
-                            &mut self.conv.settings.chat_column_max_width,
-                            CHAT_COLUMN_WIDTH_MIN..=CHAT_COLUMN_WIDTH_MAX,
-                        )
-                        .suffix(" px"),
-                    )
-                },
+                &mut self.conv.settings.chat_column_max_width,
+                CHAT_COLUMN_WIDTH_MIN..=CHAT_COLUMN_WIDTH_MAX,
+                None,
+                Some(" px"),
             );
             setting_switch(
                 ui,

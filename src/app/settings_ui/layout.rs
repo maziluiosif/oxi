@@ -54,7 +54,7 @@ const SETTINGS_NAV: &[SettingsNavGroup] = &[
             (SettingsTab::ImageGen, ICON_IMAGE, "Image generation"),
             (SettingsTab::Agent, ICON_TOOLS, "Tools & MCP"),
             (SettingsTab::Connectors, ICON_PLUG, "Connectors"),
-            (SettingsTab::Permissions, ICON_AGENT, "Permissions"),
+            (SettingsTab::Permissions, ICON_SHIELD, "Permissions"),
             (SettingsTab::Prompts, ICON_PROMPTS, "Prompts"),
         ],
     },
@@ -291,7 +291,6 @@ impl OxiApp {
                     || cur.notify_in_background != orig.notify_in_background
                     || cur.keep_awake_while_working != orig.keep_awake_while_working
                     || cur.steer_follow_ups != orig.steer_follow_ups
-                    || cur.activity_log_enabled != orig.activity_log_enabled
             }
             SettingsTab::Editor => {
                 cur.editor != orig.editor || cur.windows_terminal != orig.windows_terminal
@@ -311,10 +310,15 @@ impl OxiApp {
                         .any(|t| cur.oxi_tool_asks(t.name) != orig.oxi_tool_asks(t.name))
             }
             SettingsTab::Agent => {
+                let non_catalog_changed = cur
+                    .mcp_servers
+                    .iter()
+                    .filter(|s| s.catalog_id.is_empty())
+                    .ne(orig.mcp_servers.iter().filter(|s| s.catalog_id.is_empty()));
                 cur.tools_enabled != orig.tools_enabled
                     || cur.web_search_backend != orig.web_search_backend
                     || cur.searxng_url != orig.searxng_url
-                    || cur.mcp_servers != orig.mcp_servers
+                    || non_catalog_changed
                     || cur.computer_use != orig.computer_use
             }
             SettingsTab::Permissions => {
@@ -346,8 +350,12 @@ impl OxiApp {
                     || cur.git_executable != orig.git_executable
             }
             SettingsTab::ImageGen => cur.image_gen != orig.image_gen,
-            // Connectors save as soon as they are added or removed.
-            SettingsTab::Server | SettingsTab::Storage | SettingsTab::Connectors => false,
+            SettingsTab::Connectors => cur
+                .mcp_servers
+                .iter()
+                .filter(|s| !s.catalog_id.is_empty())
+                .ne(orig.mcp_servers.iter().filter(|s| !s.catalog_id.is_empty())),
+            SettingsTab::Server | SettingsTab::Storage => false,
             SettingsTab::About => cur.auto_update != orig.auto_update,
         }
     }
@@ -710,6 +718,7 @@ impl OxiApp {
                         ScrollArea::vertical()
                             .id_salt((
                                 "settings_page_scroll",
+                                &self.conv.settings_page.scope,
                                 self.conv.settings_page.tab,
                                 provider_scroll_key,
                             ))
@@ -785,13 +794,22 @@ impl OxiApp {
             }
         };
         let painter = ui.painter();
-        let galley = painter.layout_no_wrap(
+        let pad = egui::vec2(10.0, 4.0);
+        let dot_w = if dot_color.is_some() { 13.0 } else { 0.0 };
+        // Leave room on the right for the "Saved" chip so the two titlebar pills never collide.
+        let right_reserve = if self.conv.settings_page.saved_at.is_some() {
+            92.0
+        } else {
+            12.0
+        };
+        let max_text_w = (w - right_reserve - dot_w - pad.x * 2.0).max(40.0);
+        let mut job = egui::text::LayoutJob::simple_singleline(
             text,
             egui::FontId::new(FS_SMALL, strong_font()),
             c_text_muted(),
         );
-        let pad = egui::vec2(10.0, 4.0);
-        let dot_w = if dot_color.is_some() { 13.0 } else { 0.0 };
+        job.wrap = egui::text::TextWrapping::truncate_at_width(max_text_w);
+        let galley = painter.layout_job(job);
         let size = egui::vec2(
             dot_w + galley.size().x + pad.x * 2.0,
             galley.size().y + pad.y * 2.0,
@@ -853,13 +871,18 @@ impl OxiApp {
                 {
                     self.conv.settings_page.save_error = None;
                 }
+                let retry_tip = if self.is_remote_settings_scope() {
+                    "Send changes to this server again"
+                } else {
+                    "Write settings.json again"
+                };
                 if primary_button(ui, "Try again")
-                    .on_hover_text("Write settings.json again")
+                    .on_hover_text(retry_tip)
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                     && self.save_settings_page()
                 {
-                    crate::ui::chrome::show_toast(ui.ctx(), "Settings saved");
+                    self.conv.settings_page.saved_at = Some(ui.input(|i| i.time));
                 }
                 if self.settings_dirty()
                     && ghost_button(ui, "Discard", false)
@@ -934,51 +957,88 @@ impl OxiApp {
             ui.add_space(SPACE_SM);
         }
 
-        let search = if self.conv.settings_page.search.is_empty() {
-            crate::ui::chrome::sidebar_text_field(
-                ui,
-                &mut self.conv.settings_page.search,
-                "Search settings\u{2026}",
-            )
-        } else {
-            let mut clear_clicked = false;
-            let resp = ui
-                .horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    let field_w = (ui.available_width() - CONTROL_HEIGHT - 2.0).max(60.0);
-                    let resp = ui
-                        .allocate_ui_with_layout(
-                            egui::vec2(field_w, CONTROL_HEIGHT),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.set_width(field_w);
-                                crate::ui::chrome::sidebar_text_field(
-                                    ui,
-                                    &mut self.conv.settings_page.search,
-                                    "Search settings\u{2026}",
-                                )
-                            },
+        let search_id = egui::Id::new("settings_sidebar_search_input");
+        let search_focused = ui.ctx().memory(|m| m.has_focus(search_id));
+        let query_before = self.conv.settings_page.search.clone();
+        // Keep one stable layout wrapper regardless of empty/non-empty state so typing the first
+        // character or clearing the last never alters the TextEdit's egui Id and drops focus.
+        let mut clear_clicked = false;
+        let search_frame = Frame::new()
+            .fill(c_bg_input())
+            .stroke(Stroke::new(
+                1.0,
+                if search_focused {
+                    c_composer_focus_border()
+                } else {
+                    c_border_subtle()
+                },
+            ))
+            .corner_radius(RADIUS_CHIP)
+            .inner_margin(Margin::symmetric(8, 3))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(crate::ui::chrome::icon_glyph_rich(
+                        ICON_SEARCH,
+                        FS_TINY,
+                        c_text_faint(),
+                    ));
+                    let has_text = !self.conv.settings_page.search.is_empty();
+                    let trailing_w = if has_text { 20.0 } else { 0.0 };
+                    let field_w = (ui.available_width() - trailing_w).max(40.0);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.conv.settings_page.search)
+                            .id(search_id)
+                            .frame(Frame::NONE)
+                            .margin(Margin::symmetric(1, 0))
+                            .font(egui::FontId::proportional(FS_SMALL))
+                            .desired_width(field_w)
+                            .hint_text("Search settings\u{2026}"),
+                    );
+                    if has_text
+                        && crate::ui::chrome::icon_button_inline(
+                            ui,
+                            ICON_CLOSE,
+                            FS_TINY,
+                            c_text_muted(),
                         )
-                        .inner;
-                    if crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, CONTROL_HEIGHT, false)
-                        .on_hover_text("Clear search")
+                        .on_hover_text("Clear search (Esc)")
                         .clicked()
                     {
                         clear_clicked = true;
                     }
                     resp
                 })
-                .inner;
-            if clear_clicked {
-                self.conv.settings_page.search.clear();
-            }
-            resp
-        };
+                .inner
+            });
+        let search = search_frame.inner;
+        if self.conv.settings_page.search.is_empty()
+            && !search.has_focus()
+            && search_frame.response.rect.width() >= 170.0
+        {
+            let key =
+                super::super::commands::shortcut_label(egui::Modifiers::COMMAND, egui::Key::F);
+            let hint_galley = ui.painter().layout_job(crate::ui::chrome::shortcut_job(
+                &key,
+                FS_TINY,
+                c_text_faint(),
+            ));
+            let pos = egui::pos2(
+                search_frame.response.rect.right() - 8.0 - hint_galley.size().x,
+                search_frame.response.rect.center().y - hint_galley.size().y * 0.5,
+            );
+            ui.painter().galley(pos, hint_galley, c_text_faint());
+        }
+        if clear_clicked {
+            self.conv.settings_page.search.clear();
+            search.request_focus();
+        }
         if std::mem::take(&mut self.conv.settings_page.focus_search) {
             search.request_focus();
         }
         let query = self.conv.settings_page.search.trim().to_owned();
-        let enter = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let query_changed = self.conv.settings_page.search != query_before;
         ui.add_space(SPACE_MD);
 
         if query.is_empty() {
@@ -992,36 +1052,87 @@ impl OxiApp {
                 });
         } else {
             let hits = super::search::search(&query);
-            let mut chosen = enter.then(|| hits.first().map(|hit| hit.target)).flatten();
+            let sel_id = egui::Id::new("settings_search_selected");
+            let mut selected_idx = if query_changed {
+                0
+            } else {
+                ui.ctx().data(|d| d.get_temp::<usize>(sel_id)).unwrap_or(0)
+            };
+            if !hits.is_empty() {
+                selected_idx = selected_idx.min(hits.len() - 1);
+            } else {
+                selected_idx = 0;
+            }
+            let (down, up, enter_key) = ui.input_mut(|i| {
+                let none = egui::Modifiers::NONE;
+                (
+                    i.consume_key(none, egui::Key::ArrowDown),
+                    i.consume_key(none, egui::Key::ArrowUp),
+                    i.consume_key(none, egui::Key::Enter),
+                )
+            });
+            let mut scroll_selected = false;
+            if !hits.is_empty() {
+                if down {
+                    selected_idx = (selected_idx + 1) % hits.len();
+                    scroll_selected = true;
+                } else if up {
+                    selected_idx = (selected_idx + hits.len() - 1) % hits.len();
+                    scroll_selected = true;
+                }
+            }
+            let enter =
+                enter_key || (search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            let mut chosen = enter
+                .then(|| hits.get(selected_idx).map(|hit| (hit.target, hit.reveal)))
+                .flatten();
             ScrollArea::vertical()
                 .id_salt("settings_search_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if hits.is_empty() {
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                         ui.label(
                             RichText::new("No matching settings")
                                 .size(FS_SMALL)
-                                .color(c_text_faint()),
+                                .color(c_text_muted()),
                         );
+                        ui.add_space(6.0);
+                        if crate::ui::chrome::mini_button(ui, "Clear search").clicked() {
+                            self.conv.settings_page.search.clear();
+                            search.request_focus();
+                        }
                     }
+                    let pointer_moved = ui.ctx().input(|i| i.pointer.delta() != egui::Vec2::ZERO);
                     for (i, hit) in hits.iter().enumerate() {
                         let crumb = match hit.card {
                             Some(card) => format!("{} \u{203a} {card}", hit.page),
                             None => hit.page.to_owned(),
                         };
-                        if settings_search_row(ui, hit.label, &crumb, i == 0)
-                            .on_hover_text(if i == 0 { "Enter" } else { "" })
-                            .clicked()
-                        {
-                            chosen = Some(hit.target);
+                        let is_selected = i == selected_idx;
+                        let resp = settings_search_row(ui, hit.label, &crumb, is_selected);
+                        if is_selected && scroll_selected {
+                            resp.scroll_to_me(None);
+                        }
+                        if resp.hovered() && pointer_moved {
+                            selected_idx = i;
+                        }
+                        let resp = if is_selected {
+                            resp.on_hover_text("Press Enter to open")
+                        } else {
+                            resp
+                        };
+                        if resp.clicked() {
+                            chosen = Some((hit.target, hit.reveal));
                         }
                     }
                 });
-            if let Some(target) = chosen
-                && let Some(s) = self.go_to_settings_target(ui.ctx(), target)
-            {
-                switch_scope = Some(s);
+            ui.ctx().data_mut(|d| d.insert_temp(sel_id, selected_idx));
+            if let Some((target, reveal)) = chosen {
+                ui.ctx().data_mut(|d| d.remove::<usize>(sel_id));
+                if let Some(s) = self.go_to_settings_target(ui.ctx(), target, reveal) {
+                    switch_scope = Some(s);
+                }
             }
         }
         switch_scope
@@ -1114,50 +1225,74 @@ impl OxiApp {
         let servers = self.conv.servers.servers.clone();
         egui::Popup::from_toggle_button_response(&resp)
             .id(menu_id)
+            .gap(4.0)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .frame(crate::ui::chrome::popup_frame().inner_margin(Margin::same(4)))
             .show(|ui| {
-                ui.set_min_width(210.0);
-                let app_lbl = if cur_scope == SettingsScope::App {
-                    format!("{ICON_CHECK}  App settings (This computer)")
-                } else {
-                    "App settings (This computer)".to_string()
-                };
-                if ui.button(app_lbl).clicked() {
+                ui.set_width(256.0);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                if crate::ui::chrome::menu_item_row(
+                    ui,
+                    Some(ICON_SETTINGS),
+                    "App settings",
+                    Some("This computer"),
+                    cur_scope == SettingsScope::App,
+                    false,
+                )
+                .clicked()
+                {
                     chosen = Some(SettingsScope::App);
                     ui.close();
                 }
-                ui.separator();
+                ui.add_space(2.0);
+                crate::ui::chrome::hairline(ui);
+                ui.add_space(2.0);
                 let local_srv = SettingsScope::Server(ServerScope::Local);
-                let local_lbl = if cur_scope == local_srv {
-                    format!("{ICON_CHECK}  Server \u{00b7} This computer")
-                } else {
-                    "Server \u{00b7} This computer".to_string()
-                };
-                if ui.button(local_lbl).clicked() {
+                if crate::ui::chrome::menu_item_row(
+                    ui,
+                    Some(ICON_HARDDISK),
+                    "This computer",
+                    Some("Local server"),
+                    cur_scope == local_srv,
+                    false,
+                )
+                .clicked()
+                {
                     chosen = Some(local_srv);
                     ui.close();
                 }
                 for srv in &servers {
                     let target = SettingsScope::Server(ServerScope::remote(srv.host.clone()));
-                    let (_, status) = super::super::server_picker::conn_status_color(
+                    let (dot_color, status) = super::super::server_picker::conn_status_color(
                         self.remote.state(&srv.host).as_ref(),
                         time,
                     );
-                    let lbl = if cur_scope == target {
-                        format!(
-                            "{ICON_CHECK}  Server \u{00b7} {} ({status})",
-                            srv.display_name()
-                        )
-                    } else {
-                        format!("Server \u{00b7} {} ({status})", srv.display_name())
-                    };
-                    if ui.button(lbl).clicked() {
+                    if settings_scope_server_row(
+                        ui,
+                        srv.display_name(),
+                        status,
+                        dot_color,
+                        cur_scope == target,
+                    )
+                    .clicked()
+                    {
                         chosen = Some(target);
                         ui.close();
                     }
                 }
-                ui.separator();
-                if ui.button("Add server (SSH)\u{2026}").clicked() {
+                ui.add_space(2.0);
+                crate::ui::chrome::hairline(ui);
+                ui.add_space(2.0);
+                if crate::ui::chrome::menu_item_row(
+                    ui,
+                    Some(ICON_PLUS),
+                    "Add server (SSH)\u{2026}",
+                    None,
+                    false,
+                    false,
+                )
+                .clicked()
+                {
                     open_add = true;
                     ui.close();
                 }
@@ -1249,6 +1384,7 @@ impl OxiApp {
         &mut self,
         ctx: &egui::Context,
         target: super::search::SettingsTarget,
+        reveal: Option<&'static str>,
     ) -> Option<SettingsScope> {
         use super::search::SettingsTarget;
         let target_tab = match target {
@@ -1268,27 +1404,42 @@ impl OxiApp {
         match target {
             SettingsTarget::Page { tab, card } => {
                 self.conv.settings_page.tab = tab;
-                if let Some(card) = card {
-                    crate::ui::chrome::request_settings_reveal(ctx, card);
+                if let Some(title) = reveal.or(card) {
+                    crate::ui::chrome::request_settings_reveal(ctx, title);
                 }
             }
             SettingsTarget::Provider { kind, card } => {
                 // A field every provider form has ("API key", "Base URL") opens the form already
-                // showing, or the active provider's when that is the Router, which has none.
+                // showing, or the active provider's — skipping Router/Orchestrator/managed HF
+                // which don't have those standard cards. ACP-only or self-hosted-only entries
+                // route to a provider that actually renders them.
                 let kind = kind.unwrap_or_else(|| {
-                    [
+                    let candidates = [
                         self.conv.settings_page.provider_tab,
                         self.conv.settings.active_provider,
-                    ]
-                    .into_iter()
-                    .find(|kind| *kind != LlmProviderKind::Router)
-                    .unwrap_or(LlmProviderKind::OpenAi)
+                    ];
+                    if reveal == Some("Agent command") {
+                        candidates
+                            .into_iter()
+                            .find(|k| k.is_acp())
+                            .unwrap_or(LlmProviderKind::ClaudeCodeAcp)
+                    } else if reveal == Some("Connection mode") {
+                        candidates
+                            .into_iter()
+                            .find(|k| super::provider_connection::uses_connection_card(*k))
+                            .unwrap_or(LlmProviderKind::Ollama)
+                    } else {
+                        candidates
+                            .into_iter()
+                            .find(|k| !k.is_pseudo() && !k.is_managed_hf())
+                            .unwrap_or(LlmProviderKind::OpenAi)
+                    }
                 });
                 self.conv.settings_page.tab = SettingsTab::Providers;
                 self.conv.settings_page.provider_tab = kind;
                 self.conv.settings_page.provider_detail_open = true;
-                if let Some(card) = card {
-                    crate::ui::chrome::request_settings_reveal(ctx, card);
+                if let Some(title) = reveal.or(card) {
+                    crate::ui::chrome::request_settings_reveal(ctx, title);
                 }
             }
         }
@@ -1493,38 +1644,125 @@ pub(super) fn tool_chip(ui: &mut Ui, name: &str, enabled: bool) -> egui::Respons
     response
 }
 
+/// One remote server row inside the Settings scope switcher popup: live status dot, display name,
+/// connection state, and checkmark when active.
+fn settings_scope_server_row(
+    ui: &mut Ui,
+    name: &str,
+    status: &str,
+    dot_color: Color32,
+    selected: bool,
+) -> egui::Response {
+    let w = ui.available_width().max(120.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), selected, name)
+    });
+    let hovered = ui.is_enabled() && (response.hovered() || response.has_focus());
+    let radius = CornerRadius::same(RADIUS_ROW);
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter().rect_filled(rect, radius, c_row_hover());
+    } else if selected {
+        ui.painter().rect_filled(rect, radius, c_row_active());
+    }
+    crate::ui::chrome::keyboard_focus_ring(ui, &response, radius);
+
+    let x = rect.left() + 10.0;
+    ui.painter()
+        .circle_filled(egui::pos2(x + 6.0, rect.center().y), 3.5, dot_color);
+    let label_x = x + 22.0;
+
+    let mut right = rect.right() - 10.0;
+    if selected {
+        ui.painter().text(
+            egui::pos2(right, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            ICON_CHECK,
+            egui::FontId::new(FS_SMALL, icon_font()),
+            c_accent(),
+        );
+        right -= 20.0;
+    }
+    let status_galley = ui.painter().layout_no_wrap(
+        status.to_owned(),
+        egui::FontId::proportional(FS_TINY),
+        c_text_faint(),
+    );
+    let sx = right - status_galley.size().x;
+    ui.painter().galley(
+        egui::pos2(sx, rect.center().y - status_galley.size().y * 0.5),
+        status_galley,
+        c_text_faint(),
+    );
+    right = sx - 8.0;
+
+    let fg = if selected || hovered {
+        c_text_strong()
+    } else {
+        c_text()
+    };
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        name.to_owned(),
+        if selected {
+            egui::FontId::new(FS_SMALL, strong_font())
+        } else {
+            egui::FontId::proportional(FS_SMALL)
+        },
+        fg,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - label_x).max(0.0));
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(
+        egui::pos2(label_x, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+    response
+}
+
 /// One Settings search result: the setting's name over a muted "Page › Card" breadcrumb.
-fn settings_search_row(ui: &mut Ui, label: &str, crumb: &str, first: bool) -> egui::Response {
+fn settings_search_row(ui: &mut Ui, label: &str, crumb: &str, selected: bool) -> egui::Response {
     let w = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(egui::vec2(w, 42.0), egui::Sense::click());
     let hovered = response.hovered() || response.has_focus();
-    if hovered || first {
+    if selected || hovered {
         ui.painter().rect_filled(
             rect,
             CornerRadius::same(RADIUS_ROW),
-            if hovered {
-                c_row_hover()
-            } else {
+            if selected {
                 c_row_active()
+            } else {
+                c_row_hover()
             },
         );
     }
+    if selected {
+        let rail = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 3.0, rect.center().y),
+            egui::vec2(2.5, rect.height() - 12.0),
+        );
+        ui.painter()
+            .rect_filled(rail, CornerRadius::same(2), c_accent());
+    }
     crate::ui::chrome::keyboard_focus_ring(ui, &response, CornerRadius::same(RADIUS_ROW));
     let text_w = rect.width() - 20.0;
-    let one_line = |text: &str, size: f32, color: Color32| {
-        let mut job = egui::text::LayoutJob::simple_singleline(
-            text.to_owned(),
-            egui::FontId::proportional(size),
-            color,
-        );
+    let one_line = |text: &str, size: f32, color: Color32, bold: bool| {
+        let font = if bold {
+            egui::FontId::new(size, strong_font())
+        } else {
+            egui::FontId::proportional(size)
+        };
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
         job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
         ui.painter().layout_job(job)
     };
-    let label_galley = one_line(label, FS_SMALL, c_text());
-    let crumb_galley = one_line(crumb, FS_TINY, c_text_faint());
+    let label_col = if selected { c_text_strong() } else { c_text() };
+    let label_galley = one_line(label, FS_SMALL, label_col, selected);
+    let crumb_galley = one_line(crumb, FS_TINY, c_text_faint(), false);
     let left = rect.left() + 10.0;
     ui.painter()
-        .galley(egui::pos2(left, rect.top() + 5.0), label_galley, c_text());
+        .galley(egui::pos2(left, rect.top() + 5.0), label_galley, label_col);
     ui.painter().galley(
         egui::pos2(left, rect.bottom() - 5.0 - crumb_galley.size().y),
         crumb_galley,
@@ -1924,5 +2162,100 @@ mod tests {
 
         app.conv.servers.active = ServerScope::remote("gpu");
         assert_eq!(app.sidebar_projects(), vec![2]);
+    }
+
+    #[test]
+    fn settings_search_routes_provider_fields_to_matching_provider_kinds() {
+        let mut app = app_with_settings_open();
+        let ctx = egui::Context::default();
+        app.conv.settings.active_provider = LlmProviderKind::Orchestrator;
+        app.conv.settings_page.provider_tab = LlmProviderKind::Orchestrator;
+
+        // Generic API key skips Orchestrator (which has no Connection card) and lands on OpenAi.
+        let hit = super::super::search::search("api key")
+            .into_iter()
+            .find(|h| h.label == "API key / token")
+            .expect("api key hit");
+        app.go_to_settings_target(&ctx, hit.target, hit.reveal);
+        assert_eq!(app.conv.settings_page.provider_tab, LlmProviderKind::OpenAi);
+
+        // Agent command routes to an ACP provider even when OpenAi is open.
+        let hit = super::super::search::search("agent command")
+            .into_iter()
+            .find(|h| h.label == "Agent command")
+            .expect("agent command hit");
+        app.go_to_settings_target(&ctx, hit.target, hit.reveal);
+        assert!(app.conv.settings_page.provider_tab.is_acp());
+
+        // Self-hosted connection mode routes to a local/self-hosted provider.
+        let hit = super::super::search::search("ssh tunnel")
+            .into_iter()
+            .find(|h| h.label == "This machine / Network / SSH tunnel")
+            .expect("connection mode hit");
+        app.go_to_settings_target(&ctx, hit.target, hit.reveal);
+        assert!(super::super::provider_connection::uses_connection_card(
+            app.conv.settings_page.provider_tab
+        ));
+    }
+
+    #[test]
+    fn every_settings_tab_and_search_keyboard_nav_render_cleanly() {
+        use egui_kittest::Harness;
+
+        crate::secrets::use_mock_store();
+        let app = app_with_settings_open();
+        let tabs = [
+            SettingsTab::Appearance,
+            SettingsTab::Editor,
+            SettingsTab::Voice,
+            SettingsTab::Providers,
+            SettingsTab::ImageGen,
+            SettingsTab::Agent,
+            SettingsTab::Connectors,
+            SettingsTab::Permissions,
+            SettingsTab::Prompts,
+            SettingsTab::GitHub,
+            SettingsTab::Server,
+            SettingsTab::Storage,
+            SettingsTab::About,
+        ];
+        let mut initialized = false;
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(960.0, 680.0))
+            .build_ui_state(
+                |ui, app: &mut OxiApp| {
+                    if !initialized {
+                        apply_theme(ui.ctx(), "dark");
+                        initialized = true;
+                        return;
+                    }
+                    app.render_settings_page(ui);
+                },
+                app,
+            );
+        harness.run_steps(2);
+        for tab in tabs {
+            harness.state_mut().conv.settings_page.tab = tab;
+            harness.run_steps(2);
+        }
+        // Search box keeps its focus across empty -> non-empty -> empty transitions.
+        let search_id = egui::Id::new("settings_sidebar_search_input");
+        harness.state_mut().conv.settings_page.focus_search = true;
+        harness.run_steps(2);
+        assert!(harness.ctx.memory(|m| m.has_focus(search_id)));
+        harness.state_mut().conv.settings_page.search.push('w');
+        harness.run_steps(2);
+        assert!(
+            harness.ctx.memory(|m| m.has_focus(search_id)),
+            "typing the first character must not drop focus from Settings search"
+        );
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run_steps(1);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(2);
+        assert!(
+            harness.state().conv.settings_page.search.is_empty(),
+            "pressing Enter on a search hit navigates and clears the query"
+        );
     }
 }

@@ -5,9 +5,9 @@ use super::layout::tool_chip;
 use crate::settings::{AppSettings, OXI_TOOLS, OxiToolGroup, oxi_tool_default};
 use crate::theme::*;
 use crate::ui::chrome::{
-    ghost_button, ghost_button_icon, icon_button_plain, setting_block, setting_number,
-    setting_permission_row, setting_row, settings_disclosure_badge, settings_section,
-    settings_section_title, settings_text_field_width,
+    alert_banner, ghost_button, ghost_button_icon, icon_button_inline_danger, setting_block,
+    setting_item, setting_number, setting_permission_row, setting_row, settings_disclosure_badge,
+    settings_section, settings_section_title, settings_text_field_width,
 };
 use eframe::egui::{self, RichText, Ui};
 
@@ -47,7 +47,9 @@ impl OxiApp {
                     self.conv.settings.require_write_edit_approval,
                     self.conv.settings.require_bash_approval,
                 ) {
-                    permissions_warning(ui, warning);
+                    setting_item(ui, |ui| {
+                        alert_banner(ui, warning, false);
+                    });
                 }
                 if self.conv.settings.require_bash_approval {
                     setting_block(
@@ -63,9 +65,14 @@ impl OxiApp {
                             {
                                 ui.horizontal(|ui| {
                                     settings_text_field_width(ui, entry, "cargo test", 240.0);
-                                    if icon_button_plain(ui, ICON_CLOSE, 22.0, false)
-                                        .on_hover_text("Remove")
-                                        .clicked()
+                                    if icon_button_inline_danger(
+                                        ui,
+                                        ICON_CLOSE,
+                                        FS_SMALL,
+                                        c_text_muted(),
+                                    )
+                                    .on_hover_text("Remove")
+                                    .clicked()
                                     {
                                         remove_idx = Some(i);
                                     }
@@ -230,19 +237,6 @@ fn approvals_warning(files_ask: bool, shell_asks: bool) -> Option<&'static str> 
         (false, true) => Some("Agents can change or delete files in your projects without asking."),
         (true, true) => None,
     }
-}
-
-fn permissions_warning(ui: &mut Ui, text: &str) {
-    ui.add_space(2.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new(ICON_WARNING)
-                .font(egui::FontId::new(FS_TINY, icon_font()))
-                .color(c_warning_fg()),
-        );
-        ui.label(RichText::new(text).size(FS_SMALL).color(c_warning_fg()));
-    });
-    ui.add_space(4.0);
 }
 
 /// Render `[ Auto | Ask ]` permission selectors for every oxi tool in `group`, writing explicit

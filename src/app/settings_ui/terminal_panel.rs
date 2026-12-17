@@ -12,7 +12,6 @@ impl OxiApp {
             #[cfg(windows)]
             {
                 use crate::settings::WindowsTerminal;
-                use crate::ui::select_menu::SelectOption;
                 let current = self.conv.settings.windows_terminal;
                 let wsl_available = crate::terminal::wsl_available();
                 // Only offered when installed: picking it would start a shell that can't run.
@@ -20,20 +19,15 @@ impl OxiApp {
                     .into_iter()
                     .filter(|terminal| *terminal != WindowsTerminal::Wsl || wsl_available)
                     .collect();
-                let picked = crate::ui::chrome::setting_select(
+                let labels: Vec<&str> = choices.iter().map(|t| t.label()).collect();
+                let selected = choices.iter().position(|t| *t == current).unwrap_or(0);
+                let picked = crate::ui::chrome::setting_segmented(
                     ui,
                     "windows_terminal",
                     "Shell",
                     Some("Used the next time the terminal starts."),
-                    current.label(),
-                    || {
-                        choices
-                            .iter()
-                            .map(|terminal| {
-                                SelectOption::new(terminal.label(), *terminal == current)
-                            })
-                            .collect()
-                    },
+                    &labels,
+                    selected,
                 );
                 if let Some(terminal) = picked
                     .and_then(|i| choices.get(i))

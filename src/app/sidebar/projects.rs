@@ -548,37 +548,36 @@ impl OxiApp {
         let popup_id = egui::Popup::default_response_id(&response);
         let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
         let dragging = egui::DragAndDrop::has_payload_of_type::<ProjectDrag>(ui.ctx());
-        let shown = open || (ui.rect_contains_pointer(title) && !dragging);
-        if shown {
-            if open || response.hovered() {
-                ui.painter().rect_filled(
-                    rect.shrink2(egui::vec2(0.0, 2.0)),
-                    CornerRadius::same(RADIUS_CHIP),
-                    if open { c_row_active() } else { c_row_hover() },
-                );
-            }
-            crate::ui::chrome::keyboard_focus_ring(ui, &response, CornerRadius::same(RADIUS_CHIP));
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                ICON_SLIDERS,
-                FontId::new(FS_TINY, icon_font()),
-                if open || response.hovered() {
-                    c_accent()
-                } else {
-                    c_text_faint()
-                },
+        let highlighted = open || response.hovered() || response.has_focus();
+        let row_hovered = ui.rect_contains_pointer(title) && !dragging;
+        if highlighted {
+            ui.painter().rect_filled(
+                rect.shrink2(egui::vec2(0.0, 2.0)),
+                CornerRadius::same(RADIUS_CHIP),
+                if open { c_row_active() } else { c_row_hover() },
             );
         }
-        let response = if shown {
-            response
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Sort projects, work trees and chats")
-        } else {
-            response
-        };
+        crate::ui::chrome::keyboard_focus_ring(ui, &response, CornerRadius::same(RADIUS_CHIP));
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            ICON_SLIDERS,
+            FontId::new(FS_TINY, icon_font()),
+            if highlighted {
+                c_accent()
+            } else if row_hovered {
+                c_text_muted()
+            } else {
+                c_text_faint().gamma_multiply(0.65)
+            },
+        );
+        let response = response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Sort projects, work trees and chats");
         egui::Popup::from_toggle_button_response(&response)
+            .gap(4.0)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .frame(crate::ui::chrome::popup_frame().inner_margin(egui::Margin::same(4)))
             .show(|ui| {
                 ui.set_min_width(140.0);
                 section_menu_title(ui, "Sort by");

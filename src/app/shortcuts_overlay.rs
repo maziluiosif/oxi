@@ -45,7 +45,7 @@ fn contextual(steer_follow_ups: bool) -> Vec<(&'static str, String, &'static str
         ),
         (
             "Composer",
-            format!("{cmd}{shift}Enter"),
+            format!("{shift}{cmd}Enter"),
             "Steer the first queued message into the reply",
         ),
         (
@@ -55,12 +55,12 @@ fn contextual(steer_follow_ups: bool) -> Vec<(&'static str, String, &'static str
         ),
         (
             "Composer",
-            format!("{cmd}{alt}Enter"),
+            format!("{alt}{cmd}Enter"),
             "Send, then start another chat",
         ),
         (
             "Composer",
-            format!("{cmd}{shift}S"),
+            format!("{shift}{cmd}S"),
             "Stash the draft / bring the last one back",
         ),
         (
@@ -80,8 +80,29 @@ fn contextual(steer_follow_ups: bool) -> Vec<(&'static str, String, &'static str
         ),
         (
             "Editor",
-            format!("{cmd}= / {cmd}- / {cmd}0"),
-            "Editor font size (window zoom elsewhere)",
+            if mac { "⌘1…9" } else { "Alt+1…9" }.into(),
+            "Switch to editor tab 1…9",
+        ),
+        (
+            "Editor",
+            format!("{cmd}K {cmd}U / {cmd}L"),
+            "Convert selection to upper / lower case",
+        ),
+        (
+            "Editor",
+            format!("{cmd}K {cmd}0 / 1 / 2"),
+            "Unfold all / fold to level 1 or 2",
+        ),
+        (
+            "Navigation",
+            if mac { "⌃1…9" } else { "Ctrl+1…9" }.into(),
+            "Switch to sidebar project 1…9",
+        ),
+        ("Settings", format!("{cmd}F"), "Search settings"),
+        (
+            "Settings",
+            "Esc".into(),
+            "Clear search, return to providers, or close Settings",
         ),
         (
             "Servers",
@@ -170,11 +191,62 @@ impl OxiApp {
                         });
                     });
                     ui.add_space(8.0);
-                    let search = ui.add(
-                        TextEdit::singleline(query)
-                            .hint_text("Search shortcuts…")
-                            .desired_width(f32::INFINITY),
-                    );
+                    let search_id = egui::Id::new("shortcuts_sheet_search");
+                    let focused = ui.ctx().memory(|m| m.has_focus(search_id));
+                    let mut clear_clicked = false;
+                    let search = egui::Frame::new()
+                        .fill(c_bg_input())
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            if focused {
+                                c_composer_focus_border()
+                            } else {
+                                c_border_subtle()
+                            },
+                        ))
+                        .corner_radius(RADIUS_BUTTON)
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(crate::ui::chrome::icon_glyph_rich(
+                                    ICON_SEARCH,
+                                    FS_TINY,
+                                    c_text_faint(),
+                                ));
+                                let has_text = !query.is_empty();
+                                let field_w = (ui.available_width()
+                                    - if has_text { 20.0 } else { 0.0 })
+                                .max(60.0);
+                                let resp = ui.add(
+                                    TextEdit::singleline(query)
+                                        .id(search_id)
+                                        .frame(egui::Frame::NONE)
+                                        .margin(egui::Margin::symmetric(1, 0))
+                                        .font(egui::FontId::proportional(FS_SMALL))
+                                        .hint_text("Search shortcuts…")
+                                        .desired_width(field_w),
+                                );
+                                if has_text
+                                    && crate::ui::chrome::icon_button_inline(
+                                        ui,
+                                        ICON_CLOSE,
+                                        FS_TINY,
+                                        c_text_muted(),
+                                    )
+                                    .on_hover_text("Clear search")
+                                    .clicked()
+                                {
+                                    clear_clicked = true;
+                                }
+                                resp
+                            })
+                            .inner
+                        })
+                        .inner;
+                    if clear_clicked {
+                        query.clear();
+                    }
                     if !search.has_focus() {
                         search.request_focus();
                     }
@@ -255,31 +327,53 @@ fn render_rows(ui: &mut Ui, query: &str, max_h: f32, reset_scroll: bool, steer_f
                 for (column, half) in columns.iter_mut().zip([left, right]) {
                     for (section, list) in half {
                         column.label(strong_rich(section, FS_SMALL, c_text_strong()));
-                        column.add_space(2.0);
-                        for (keys, label) in list {
+                        column.add_space(4.0);
+                        for (i, (keys, label)) in list.iter().enumerate() {
+                            if i > 0 {
+                                let y = column.cursor().top();
+                                column.painter().hline(
+                                    column.max_rect().x_range(),
+                                    y,
+                                    egui::Stroke::new(1.0, crate::ui::chrome::card_divider_color()),
+                                );
+                            }
+                            column.add_space(3.0);
                             column.horizontal(|ui| {
-                                egui::Frame::new()
-                                    .fill(c_bg_main())
-                                    .stroke(egui::Stroke::new(
-                                        1.0,
-                                        crate::ui::chrome::card_divider_color(),
-                                    ))
-                                    .corner_radius(egui::CornerRadius::same(5))
-                                    .inner_margin(egui::Margin::symmetric(6, 2))
-                                    .show(ui, |ui| {
-                                        ui.label(crate::ui::chrome::shortcut_job(
-                                            keys,
-                                            FS_TINY,
-                                            c_text(),
-                                        ));
-                                    });
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(label).size(FS_TINY).color(c_text_muted()),
-                                    )
-                                    .wrap(),
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        egui::Frame::new()
+                                            .fill(c_bg_main())
+                                            .stroke(egui::Stroke::new(
+                                                1.0,
+                                                crate::ui::chrome::card_divider_color(),
+                                            ))
+                                            .corner_radius(egui::CornerRadius::same(5))
+                                            .inner_margin(egui::Margin::symmetric(6, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(crate::ui::chrome::shortcut_job(
+                                                    keys,
+                                                    FS_TINY,
+                                                    c_text(),
+                                                ));
+                                            });
+                                        ui.with_layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(label)
+                                                            .size(FS_TINY)
+                                                            .color(c_text_muted()),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            },
+                                        );
+                                    },
                                 );
                             });
+                            column.add_space(3.0);
                         }
                         column.add_space(10.0);
                     }

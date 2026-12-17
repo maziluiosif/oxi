@@ -4,7 +4,8 @@ use eframe::egui::{self, RichText, Ui};
 
 use crate::theme::*;
 use crate::ui::chrome::{
-    setting_row, setting_switch, settings_disclosure, settings_section, settings_section_title,
+    alert_banner, ghost_button_icon, setting_item, setting_row, setting_switch,
+    settings_disclosure, settings_section, settings_section_title, show_toast,
 };
 
 use super::super::OxiApp;
@@ -79,8 +80,9 @@ impl OxiApp {
                 if !self.conv.update.checking
                     && let Some(info) = self.update_available().cloned()
                 {
-                    ui.horizontal(|ui| self.render_update_install(ui, &info));
-                    ui.add_space(8.0);
+                    setting_item(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| self.render_update_install(ui, &info));
+                    });
                 }
                 if let Some(pending) = crate::update::revertible() {
                     let ready = matches!(self.conv.update.install, UpdateInstall::Ready { .. });
@@ -118,11 +120,9 @@ impl OxiApp {
                     });
                 }
                 if let UpdateInstall::Failed { error, .. } = &self.conv.update.install {
-                    ui.label(
-                        RichText::new(format!("Update failed: {error}"))
-                            .size(FS_TINY)
-                            .color(c_error_fg()),
-                    );
+                    setting_item(ui, |ui| {
+                        alert_banner(ui, &format!("Update failed: {error}"), true);
+                    });
                 }
                 if crate::update::can_self_update() {
                     setting_switch(
@@ -135,13 +135,13 @@ impl OxiApp {
                     );
                 }
                 setting_row(ui, "Links", None, |ui| {
-                    if crate::ui::chrome::ghost_button(ui, "Changelog", false).clicked() {
+                    if ghost_button_icon(ui, ICON_EXTERNAL, "Changelog", false).clicked() {
                         let _ = webbrowser::open(&format!(
                             "{}/blob/master/CHANGELOG.md",
                             crate::update::REPO_URL
                         ));
                     }
-                    if crate::ui::chrome::ghost_button(ui, "GitHub", false).clicked() {
+                    if ghost_button_icon(ui, ICON_EXTERNAL, "GitHub", false).clicked() {
                         let _ = webbrowser::open(crate::update::REPO_URL);
                     }
                 });
@@ -170,7 +170,7 @@ impl OxiApp {
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if crate::ui::chrome::ghost_button(ui, "Copy diagnostics", false).clicked() {
+                if ghost_button_icon(ui, ICON_COPY, "Copy diagnostics", false).clicked() {
                     let report = format!(
                         "oxi {}\nOS: {} {}\nConfig: {}\nWorkspace: {}\nProvider: {}\nModel: {}\nGit repository: {}",
                         crate::update::APP_VERSION,
@@ -183,6 +183,7 @@ impl OxiApp {
                         self.conv.git.repo,
                     );
                     ui.ctx().copy_text(report);
+                    show_toast(ui.ctx(), "Diagnostics copied");
                 }
                 if crate::ui::chrome::ghost_button(ui, "Open config folder", false).clicked() {
                     crate::os_open::open_path(&config_dir);

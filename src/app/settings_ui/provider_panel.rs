@@ -507,7 +507,7 @@ impl OxiApp {
             // The list replaces the free-text field once it arrives, so keep a way to use an
             // id the provider doesn't advertise.
             if !fetched.is_empty() {
-                settings_disclosure(ui, "Use a model that isn't listed", &[], |ui| {
+                settings_disclosure(ui, "Use a model that isn't listed", &["Model id"], |ui| {
                     setting_row(ui, "Model id", None, |ui| {
                         settings_text_field_width(
                             ui,
@@ -557,36 +557,43 @@ impl OxiApp {
                 let current = self.conv.settings.provider(kind).effort.clone();
                 let values: &[(&str, &str)] = if is_gpt {
                     &[
-                        ("", "default"),
-                        ("low", "low"),
-                        ("medium", "medium"),
-                        ("high", "high"),
+                        ("", "Default"),
+                        ("low", "Low"),
+                        ("medium", "Medium"),
+                        ("high", "High"),
                     ]
                 } else {
                     &[
-                        ("", "default (high)"),
-                        ("low", "low"),
-                        ("medium", "medium"),
-                        ("high", "high"),
-                        ("xhigh", "xhigh"),
-                        ("max", "max"),
+                        ("", "Default (high)"),
+                        ("low", "Low"),
+                        ("medium", "Medium"),
+                        ("high", "High"),
+                        ("xhigh", "Extra high"),
+                        ("max", "Max"),
                     ]
                 };
-                let selected = values
+                let selected_idx = values
                     .iter()
-                    .find(|(value, _)| *value == current)
-                    .map(|(_, label)| *label)
-                    .unwrap_or("default");
-                if let Some(i) = setting_select(
+                    .position(|(value, _)| *value == current)
+                    .unwrap_or(0);
+                if is_gpt {
+                    let labels: Vec<&str> = values.iter().map(|(_, l)| *l).collect();
+                    if let Some(i) = crate::ui::chrome::setting_segmented(
+                        ui,
+                        ("effort", kind.slug()),
+                        "Reasoning level",
+                        Some("For GPT reasoning models (gpt-5, o-series) and ChatGPT Codex."),
+                        &labels,
+                        selected_idx,
+                    ) {
+                        self.conv.settings.provider_mut(kind).effort = values[i].0.to_string();
+                    }
+                } else if let Some(i) = setting_select(
                     ui,
                     ("effort", kind.slug()),
-                    if is_gpt { "Reasoning level" } else { "Effort" },
-                    Some(if is_gpt {
-                        "For GPT reasoning models (gpt-5, o-series) and ChatGPT Codex."
-                    } else {
-                        "For Claude 4.6+ adaptive-thinking models."
-                    }),
-                    selected,
+                    "Effort",
+                    Some("For Claude 4.6+ adaptive-thinking models."),
+                    values[selected_idx].1,
                     || {
                         values
                             .iter()

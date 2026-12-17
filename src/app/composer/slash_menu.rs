@@ -214,12 +214,13 @@ impl OxiApp {
         let Some(items) = self.slash_menu_items(ui.ctx()) else {
             return;
         };
-        let state = load_state(ui.ctx());
-        let selected = if state.input == self.conv.composer.input {
+        let mut state = load_state(ui.ctx());
+        let mut selected = if state.input == self.conv.composer.input {
             state.selected.min(items.len() - 1)
         } else {
             0
         };
+        let pointer_moved = ui.ctx().input(|i| i.pointer.delta() != egui::Vec2::ZERO);
         let width = ui.max_rect().width() + 2.0 * COMPOSER_FRAME_MARGIN;
         let pos = egui::pos2(
             anchor.left() - COMPOSER_FRAME_MARGIN,
@@ -231,10 +232,7 @@ impl OxiApp {
             .pivot(egui::Align2::LEFT_BOTTOM)
             .fixed_pos(pos)
             .show(ui.ctx(), |ui| {
-                Frame::new()
-                    .fill(c_bg_elevated())
-                    .stroke(Stroke::new(1.0, c_border()))
-                    .corner_radius(crate::theme::RADIUS_PANEL)
+                crate::ui::chrome::popup_frame()
                     .inner_margin(Margin::same(4))
                     .show(ui, |ui| {
                         ui.set_width(width - 8.0);
@@ -254,6 +252,9 @@ impl OxiApp {
                                     if is_selected && state.scroll {
                                         resp.scroll_to_me(None);
                                     }
+                                    if resp.hovered() && pointer_moved {
+                                        selected = i;
+                                    }
                                     if resp.clicked() {
                                         clicked = Some(item.clone());
                                     }
@@ -261,6 +262,12 @@ impl OxiApp {
                             });
                     });
             });
+        if state.selected != selected || state.scroll {
+            state.input = self.conv.composer.input.clone();
+            state.selected = selected;
+            state.scroll = false;
+            store_state(ui.ctx(), state);
+        }
         if let Some(item) = clicked {
             self.accept_slash_command(ui.ctx(), input_id, &item, true);
         }
@@ -273,8 +280,8 @@ fn slash_menu_row(ui: &mut Ui, item: &AcpSlashCommand, selected: bool) -> egui::
         ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let painter = ui.painter();
-    if selected || resp.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(RADIUS_CHIP), c_row_hover());
+    if selected {
+        painter.rect_filled(rect, CornerRadius::same(RADIUS_ROW), c_row_active());
     }
     let one_line = |text: String, size: f32, color: Color32, max_w: f32| {
         let mut job = egui::text::LayoutJob::single_section(

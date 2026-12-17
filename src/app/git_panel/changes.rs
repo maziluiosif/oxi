@@ -103,7 +103,13 @@ impl OxiApp {
                 // The top-right git panel toggle floats over this corner.
                 ui.add_space(crate::ui::window_chrome::RIGHT_CONTROLS_W);
                 let busy = self.conv.git.busy;
-                let refresh = crate::ui::chrome::icon_button_plain(ui, ICON_REFRESH, 22.0, false);
+                let refresh = crate::ui::chrome::icon_button_plain_enabled(
+                    ui,
+                    ICON_REFRESH,
+                    22.0,
+                    false,
+                    !busy,
+                );
                 if busy {
                     refresh.on_hover_text("Git operation in progress…");
                 } else if refresh
@@ -130,12 +136,18 @@ impl OxiApp {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     // Its own glyph: the header's Refresh only rereads the local repo, this
                     // one asks the remote, and two identical arrows read as the same button.
-                    let fetch_resp =
-                        crate::ui::chrome::icon_button_plain(ui, ICON_CLOUD_DOWNLOAD, 20.0, false);
-                    if !busy
-                        && fetch_resp
-                            .on_hover_text("Fetch: check the remote for new commits")
-                            .clicked()
+                    let fetch_resp = crate::ui::chrome::icon_button_plain_enabled(
+                        ui,
+                        ICON_CLOUD_DOWNLOAD,
+                        20.0,
+                        false,
+                        !busy,
+                    );
+                    if busy {
+                        fetch_resp.on_hover_text("Git operation in progress…");
+                    } else if fetch_resp
+                        .on_hover_text("Fetch: check the remote for new commits")
+                        .clicked()
                     {
                         self.request(GitOp::Fetch);
                     }

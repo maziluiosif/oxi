@@ -168,8 +168,132 @@ impl Card {
     }
 }
 
-/// Inline alert banner (`kind` chooses error / warning) — replaces the duplicated hard-coded
-/// red/orange `Frame`s in the transcript and git panel.
+/// The elevated, shadowed frame shared by dropdowns, pickers, and popovers.
+pub fn popup_frame() -> Frame {
+    Frame::new()
+        .fill(c_bg_elevated())
+        .stroke(Stroke::new(1.0, c_border()))
+        .corner_radius(CornerRadius::same(RADIUS_CARD))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: if active_palette().dark_base {
+                Color32::from_black_alpha(115)
+            } else {
+                Color32::from_black_alpha(28)
+            },
+        })
+}
+
+/// Flat full-width action row for popup menus (leading Nerd-Font icon, label, optional trailing
+/// checkmark or muted right-side hint). Shares hover fill, rounding, and focus ring with list rows.
+pub fn menu_item_row(
+    ui: &mut Ui,
+    icon: Option<&str>,
+    label: &str,
+    right_hint: Option<&str>,
+    selected: bool,
+    danger: bool,
+) -> Response {
+    let w = ui.available_width().max(120.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(w, 28.0), Sense::click());
+    response.widget_info(|| {
+        if selected {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), true, label)
+        } else {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+        }
+    });
+    let hovered = ui.is_enabled() && (response.hovered() || response.has_focus());
+    let radius = CornerRadius::same(RADIUS_ROW);
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter().rect_filled(
+            rect,
+            radius,
+            if danger { c_error_bg() } else { c_row_hover() },
+        );
+    } else if selected {
+        ui.painter().rect_filled(rect, radius, c_row_active());
+    }
+    keyboard_focus_ring(ui, &response, radius);
+
+    let mut x = rect.left() + 10.0;
+    let fg = if danger {
+        c_danger()
+    } else if selected || hovered {
+        c_text_strong()
+    } else {
+        c_text()
+    };
+    if let Some(glyph) = icon {
+        let icon_col = if danger {
+            c_danger()
+        } else if selected {
+            c_accent()
+        } else if hovered {
+            c_text_strong()
+        } else {
+            c_text_muted()
+        };
+        ui.painter().text(
+            egui::pos2(x + 6.0, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            glyph,
+            FontId::new(FS_SMALL, icon_font()),
+            icon_col,
+        );
+        x += 22.0;
+    }
+
+    let mut right = rect.right() - 10.0;
+    if selected {
+        ui.painter().text(
+            egui::pos2(right, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            ICON_CHECK,
+            FontId::new(FS_SMALL, icon_font()),
+            c_accent(),
+        );
+        right -= 20.0;
+    }
+    if let Some(hint) = right_hint.filter(|h| !h.is_empty()) {
+        let galley = ui.painter().layout_no_wrap(
+            hint.to_owned(),
+            FontId::proportional(FS_TINY),
+            c_text_faint(),
+        );
+        let hx = right - galley.size().x;
+        ui.painter().galley(
+            egui::pos2(hx, rect.center().y - galley.size().y * 0.5),
+            galley,
+            c_text_faint(),
+        );
+        right = hx - 8.0;
+    }
+
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        label.to_owned(),
+        if selected {
+            FontId::new(FS_SMALL, strong_font())
+        } else {
+            FontId::proportional(FS_SMALL)
+        },
+        fg,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - x).max(0.0));
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(
+        egui::pos2(x, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+    response
+}
+
+/// Inline alert banner (`error` chooses red error / amber warning) — replaces the duplicated
+/// hard-coded red/orange `Frame`s in the transcript and git panel.
 pub fn alert_banner(ui: &mut Ui, text: &str, error: bool) {
     let (bg, stroke, fg) = if error {
         (
@@ -191,7 +315,30 @@ pub fn alert_banner(ui: &mut Ui, text: &str, error: bool) {
         .inner_margin(Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(text).size(FS_TINY).color(fg).monospace());
+            ui.add(Label::new(RichText::new(text).size(FS_TINY).color(fg).monospace()).wrap());
+        });
+}
+
+/// Inline success banner for positive status confirmations (e.g. connected, installed).
+pub fn success_banner(ui: &mut Ui, text: &str) {
+    let fg = c_success();
+    let bg = Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 22);
+    let stroke = Stroke::new(
+        1.0,
+        Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 84),
+    );
+    Frame::new()
+        .fill(bg)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(RADIUS_BUTTON))
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(icon_glyph_rich(ICON_CHECK_CIRCLE, FS_TINY, fg));
+                ui.add(Label::new(RichText::new(text).size(FS_TINY).color(fg)).wrap());
+            });
         });
 }
 
@@ -478,7 +625,7 @@ pub fn render_toast(ctx: &egui::Context) {
                 c_border().gamma_multiply(alpha)
             };
             let icon_col = if toast.is_error {
-                c_warning_fg().gamma_multiply(alpha)
+                c_error_fg().gamma_multiply(alpha)
             } else {
                 c_success().gamma_multiply(alpha)
             };

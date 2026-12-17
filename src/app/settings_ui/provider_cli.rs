@@ -489,7 +489,9 @@ impl OxiApp {
                     .layout(Layout::top_down(Align::Min)),
             );
             left_ui.spacing_mut().item_spacing.y = 3.0;
-            left_ui.label(strong_rich("Coding agents", FS_BODY, c_text_strong()));
+            let flash = left_ui.painter().add(egui::Shape::Noop);
+            let title = left_ui.label(strong_rich("Coding agents", FS_H3, c_text_strong()));
+            crate::ui::chrome::settings_reveal_flash(&left_ui, "Coding agents", title.rect, flash);
             let subtitle = if let Some(host) = remote_host.as_deref() {
                 format!(
                     "oxi drives agent CLIs installed on {}. Click any agent to configure or make it active.",
@@ -624,17 +626,9 @@ impl OxiApp {
                         .color(c_text_muted()),
                     );
                     for kind in signed_out {
+                        let label = format!("Sign in to {}\u{2026}", provider_display_name(kind));
                         if ui
-                            .add_enabled(
-                                !job_running,
-                                egui::Button::new(
-                                    RichText::new(format!(
-                                        "Sign in to {}\u{2026}",
-                                        provider_display_name(kind)
-                                    ))
-                                    .size(FS_TINY),
-                                ),
-                            )
+                            .add_enabled(!job_running, ghost_button_widget(&label, false))
                             .clicked()
                         {
                             sign_in_agent = Some(kind);
@@ -736,13 +730,19 @@ impl OxiApp {
                 }
                 if let Some(command) = install_command {
                     ui.add_space(6.0);
-                    if ghost_button(ui, "Copy install command", false)
-                        .on_hover_text(format!(
-                            "Copy `{command}`, run it in a terminal, then check again"
-                        ))
-                        .clicked()
+                    if crate::ui::chrome::ghost_button_icon(
+                        ui,
+                        ICON_COPY,
+                        "Copy install command",
+                        false,
+                    )
+                    .on_hover_text(format!(
+                        "Copy `{command}`, run it in a terminal, then check again"
+                    ))
+                    .clicked()
                     {
                         ui.ctx().copy_text(command.to_owned());
+                        crate::ui::chrome::show_toast(ui.ctx(), "Install command copied");
                     }
                 }
                 ui.add_space(6.0);

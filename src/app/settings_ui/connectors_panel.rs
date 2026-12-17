@@ -77,6 +77,10 @@ pub(crate) struct ConnectorsState {
 }
 
 impl ConnectorsState {
+    pub(crate) fn has_install_modal(&self) -> bool {
+        self.install.is_some()
+    }
+
     fn is_signed_in(&mut self, now: f64, servers: &[McpServerConfig], name: &str) -> bool {
         if self.signed_in.as_ref().is_none_or(|(at, _)| now - at > 2.0) {
             let names = servers
@@ -721,7 +725,13 @@ impl OxiApp {
             Some("Turn one off to keep its tools away from agents without removing it."),
             |ui| {
                 if let Some((text, error)) = &self.conv.settings_page.connectors.notice {
-                    setting_item(ui, |ui| alert_banner(ui, text, *error));
+                    setting_item(ui, |ui| {
+                        if *error {
+                            alert_banner(ui, text, true);
+                        } else {
+                            crate::ui::chrome::success_banner(ui, text);
+                        }
+                    });
                 }
                 let signing_in = self
                     .conv
@@ -1140,7 +1150,9 @@ impl OxiApp {
                     });
                 });
             });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if form.job.is_none()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
             close = true;
         }
         if close {

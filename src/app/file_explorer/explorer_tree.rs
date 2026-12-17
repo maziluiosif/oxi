@@ -609,6 +609,7 @@ impl OxiApp {
                     active.is_some(),
                 )
                 .on_hover_text("Reveal active file")
+                .on_disabled_hover_text("Open a file in this workspace to reveal it")
                 .clicked()
                     && let Some(path) = active.map(|doc| doc.path.clone())
                 {
@@ -719,16 +720,22 @@ impl OxiApp {
                     Some(Ok(entries)) => entries,
                     Some(Err(error)) => {
                         ui.label(
-                            RichText::new(format!("Cannot read folder: {error}")).size(FS_TINY),
+                            RichText::new(format!("Cannot read folder: {error}"))
+                                .size(FS_TINY)
+                                .color(c_error_fg()),
                         );
                         return;
                     }
                     None => {
-                        ui.label(
-                            RichText::new("Loading folder…")
-                                .size(FS_TINY)
-                                .color(c_text_muted()),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            crate::theme::small_spinner(ui);
+                            ui.label(
+                                RichText::new("Loading folder…")
+                                    .size(FS_TINY)
+                                    .color(c_text_muted()),
+                            );
+                        });
                         return;
                     }
                 };
@@ -993,6 +1000,7 @@ impl OxiApp {
         }
         if ui.button("Copy path").clicked() {
             ui.ctx().copy_text(root.display().to_string());
+            chrome::show_toast(ui.ctx(), "Path copied");
             ui.close();
         }
         ui.separator();
@@ -1001,9 +1009,7 @@ impl OxiApp {
             ui.close();
         }
         if ui.button("Find in folder…").clicked() {
-            self.conv.editor.find_open = true;
-            self.conv.editor.find_replace_open = false;
-            self.conv.editor.focus_find_next_frame = true;
+            self.show_project_search_in(root);
             ui.close();
         }
         if ui.button("Open global scratchpad").clicked() {
@@ -1029,6 +1035,7 @@ impl OxiApp {
             }
             if ui.button("Copy path").clicked() {
                 ui.ctx().copy_text(path.display().to_string());
+                chrome::show_toast(ui.ctx(), "Path copied");
                 ui.close();
             }
             ui.separator();
@@ -1036,22 +1043,21 @@ impl OxiApp {
                 self.start_file_operation(FileOperation::NewFolder(path.to_path_buf()));
                 ui.close();
             }
-            if ui.button("Delete folder").clicked() {
-                self.start_file_operation(FileOperation::DeleteFolder(path.to_path_buf()));
+            if ui.button("Find in folder…").clicked() {
+                self.show_project_search_in(path);
                 ui.close();
             }
-            if ui.button("Find in folder…").clicked() {
-                self.conv.editor.find_open = true;
-                self.conv.editor.find_replace_open = false;
+            ui.separator();
+            if ui
+                .button(RichText::new("Delete folder…").color(c_danger()))
+                .clicked()
+            {
+                self.start_file_operation(FileOperation::DeleteFolder(path.to_path_buf()));
                 ui.close();
             }
         } else {
             if ui.button("Rename…").clicked() {
                 self.start_file_operation(FileOperation::Rename(path.to_path_buf()));
-                ui.close();
-            }
-            if ui.button("Delete file").clicked() {
-                self.start_file_operation(FileOperation::Delete(path.to_path_buf()));
                 ui.close();
             }
             if ui.button(crate::os_open::reveal_label()).clicked() {
@@ -1060,6 +1066,15 @@ impl OxiApp {
             }
             if ui.button("Copy path").clicked() {
                 ui.ctx().copy_text(path.display().to_string());
+                chrome::show_toast(ui.ctx(), "Path copied");
+                ui.close();
+            }
+            ui.separator();
+            if ui
+                .button(RichText::new("Delete file…").color(c_danger()))
+                .clicked()
+            {
+                self.start_file_operation(FileOperation::Delete(path.to_path_buf()));
                 ui.close();
             }
         }

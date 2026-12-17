@@ -257,7 +257,7 @@ impl ConnectDialog {
                         });
                 });
             });
-        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if close || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             Some(Action::Close)
         } else {
             action

@@ -248,7 +248,7 @@ impl OxiApp {
         let eligible = self.conv.settings.dictation.enabled
             && !self.conv.settings_page.open
             && self.conv.shortcuts_query.is_none()
-            && !self.confirm_prompt_open()
+            && !self.any_modal_open(ctx)
             && !self.conv.voice_ui.transcribing
             && (!self.conv.voice_ui.recording || self.conv.voice_ui.hold_space_active)
             && composer_has_focus;
@@ -349,7 +349,7 @@ impl OxiApp {
                 .retain(|action| matches!(action, AppAction::KeyboardShortcuts | AppAction::Quit));
         }
         self.run_pending_app_actions(ctx);
-        if sheet_was_open || !self.confirm_prompt_open() {
+        if sheet_was_open || !self.any_modal_open(ctx) {
             self.handle_shortcuts_sheet_key(ctx);
         }
         // The sheet owns the whole key press, including the frame that dismisses it.
@@ -370,7 +370,7 @@ impl OxiApp {
     /// definition under the caret, Cmd/Ctrl+R lists the file's symbols, Cmd/Ctrl+Shift+R the
     /// project's, Ctrl+G (macOS) goes to a line, Cmd/Ctrl+. stops a run.
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.confirm_prompt_open() {
+        if self.any_modal_open(ctx) {
             return;
         }
         let cmd = Modifiers::COMMAND;
@@ -600,11 +600,11 @@ impl OxiApp {
         }
         if self.conv.settings_page.open {
             if save_file {
-                self.with_settings_scope(|app| {
-                    if app.settings_dirty() {
-                        app.save_settings_page();
-                    }
-                });
+                let saved = self
+                    .with_settings_scope(|app| app.settings_dirty() && app.save_settings_page());
+                if saved {
+                    self.conv.settings_page.saved_at = Some(ctx.input(|i| i.time));
+                }
             }
             if find_file {
                 self.conv.settings_page.focus_search = true;
@@ -716,7 +716,7 @@ impl OxiApp {
         } else if escape && self.conv.transcript.find.is_some() && !self.conv.settings_page.open {
             self.close_chat_find();
             take_escape();
-        } else if escape && self.conv.settings_page.open {
+        } else if escape && self.conv.settings_page.open && !egui::Popup::is_any_open(ctx) {
             if !self.conv.settings_page.search.is_empty() {
                 // First Escape clears a settings search; the next one leaves.
                 self.conv.settings_page.search.clear();
@@ -725,11 +725,12 @@ impl OxiApp {
             {
                 // First Escape returns from a provider detail page to the Providers list.
                 self.conv.settings_page.provider_detail_open = false;
-            } else if self.settings_dirty() {
+            } else if self.with_settings_scope(|app| app.settings_dirty()) {
                 self.request_settings_exit(super::state::SettingsExitAction::BackToChat);
             } else {
                 self.close_settings_page();
             }
+            take_escape();
         } else if escape
             && !self.conv.terminal_panel.open
             && !self.confirm_prompt_open()
@@ -843,5 +844,28 @@ mod tests {
         assert_eq!(app.conv.settings_page.search, "models");
         press(&mut app, Modifiers::COMMAND, Key::F);
         assert!(app.conv.settings_page.focus_search);
+    }
+
+    #[test]
+    fn modal_blocks_global_escape_from_closing_settings_underneath() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.open_settings_page();
+        app.conv.sidebar.renaming_server = Some(("devbox".into(), "Dev Box".into()));
+        let ctx = egui::Context::default();
+        ctx.input_mut(|input| {
+            input.events = vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: Some(Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }];
+        });
+        app.handle_app_keys(&ctx);
+        assert!(
+            app.conv.settings_page.open,
+            "Escape should be left to the modal instead of closing Settings underneath"
+        );
     }
 }

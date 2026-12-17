@@ -183,18 +183,24 @@ impl OxiApp {
     pub(super) fn render_self_hosted_connection(&mut self, ui: &mut Ui, kind: LlmProviderKind) {
         let mode = self.connection_mode(kind);
         let labels = ConnectionMode::ALL.map(ConnectionMode::label);
-        let picked = segmented_control(
+        let picked = crate::ui::chrome::setting_block(
             ui,
-            ("connection_mode", kind.slug()),
-            &labels,
-            ConnectionMode::ALL
-                .iter()
-                .position(|m| *m == mode)
-                .unwrap_or(0),
-            None,
-        )
-        .map(|i| ConnectionMode::ALL[i]);
-        ui.add_space(8.0);
+            "Connection mode",
+            Some("Run locally, connect over Tailscale / LAN, or forward a port over SSH."),
+            |ui| {
+                segmented_control(
+                    ui,
+                    ("connection_mode", kind.slug()),
+                    &labels,
+                    ConnectionMode::ALL
+                        .iter()
+                        .position(|m| *m == mode)
+                        .unwrap_or(0),
+                    None,
+                )
+                .map(|i| ConnectionMode::ALL[i])
+            },
+        );
         if let Some(m) = picked {
             self.set_connection_mode(kind, m);
         }
@@ -436,7 +442,7 @@ impl OxiApp {
             crate::ui::chrome::show_toast(
                 ui.ctx(),
                 format!(
-                    "Image generation will use {} \u{2014} try /image in a chat after saving.",
+                    "Image generation will use {} \u{2014} try /image in a chat.",
                     probe.base_url
                 ),
             );
