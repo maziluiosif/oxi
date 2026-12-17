@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.58.0] - 2026-12-17
+
+### Added
+- Polish Settings, menus, pickers, modals, and panel chrome
+
+### Changed
+- Settings & layout:
+- - Keep Settings search focused across empty/non-empty transitions and add Up/Down/Enter keyboard navigation, Cmd/Ctrl+F hint, and clear button
+- - Replace the scope switcher menu with the shared elevated popup menu and live connection indicators, and route Settings search hits accurately across provider types and collapsible disclosures
+- - Polish Settings panels (Appearance, Editor, Terminal, Prompts, Permissions, GitHub, Dictation, Storage, About, Agent, Connectors, Server, Router, Orchestrator, Local models, Providers, and Image generation) with responsive rows, focus-preserving numeric inputs, consistent sliders, banners, toasts, and searchable dictation language selection
+- - Fix titlebar scope badge overlap with the Saved indicator, dirty-state tracking across remote scopes, and proportional icon rendering
+- Popups, pickers, and menus:
+- - Share elevated popup framing and menu rows across SelectMenu, ModelPicker, FilePicker, slash/mention menus, ServerPicker, Pull Requests, Stash, and editor status popups
+- - Fix dual-highlight bugs in ModelPicker and composer menus, improve search focus and keyboard wrapping, and refine ServerPicker actions and active styling
+- Modals, dialogs, and shortcuts:
+- - Isolate Esc, Enter, global shortcuts, and hold-space dictation whenever a modal or popup is open so pressing Esc closes only the topmost layer
+- - Auto-focus primary inputs in Worktree Setup, Pull Requests, and Server Picker dialogs; standardize Text Attachment modal footer actions and shortcuts
+- - Polish the Shortcuts overlay layout, search bar, macOS modifier ordering, and menu bar Tab/Find/Transpose shortcuts
+- Status bar, sidebar, and workspace panels:
+- - Fix status bar shortcut hints, branch truncation, and editor status info popups
+- - Fix Find in folder from the file explorer tree to scope Project Search to the selected directory
+- - Improve hover, active states, tooltips, and visual consistency across the sidebar, Git panel, terminal panel, and editor tabs
+
+
 ## [1.57.2] - 2026-12-17
 
 ### Fixed
@@ -1933,7 +1957,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.57.2...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.58.0...HEAD
+[1.58.0]: https://github.com/maziluiosif/oxi/compare/v1.57.2...v1.58.0
 [1.57.2]: https://github.com/maziluiosif/oxi/compare/v1.57.1...v1.57.2
 [1.57.1]: https://github.com/maziluiosif/oxi/compare/v1.57.0...v1.57.1
 [1.57.0]: https://github.com/maziluiosif/oxi/compare/v1.56.1...v1.57.0
