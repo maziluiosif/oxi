@@ -8,6 +8,14 @@ use super::compaction::QueuedSend;
 use super::{OxiApp, SessionKey};
 use crate::theme::{FS_SMALL, FS_TINY, ICON_SEND, c_accent, c_text, c_text_muted, icon_font};
 
+impl super::state::SessionRunState {
+    /// Only plain text can go to the running agent. Remote chats and agents without
+    /// mid-turn support have no steering inbox.
+    pub(super) fn accepts_follow_up(&self, has_attachments: bool) -> bool {
+        self.waiting_response && self.steer.is_some() && !has_attachments
+    }
+}
+
 impl OxiApp {
     /// Move the composer's text and attachments out, leaving it empty.
     pub(crate) fn take_composer_payload(&mut self) -> QueuedSend {
@@ -81,16 +89,12 @@ impl OxiApp {
         self.send_queued(key, next, false);
     }
 
-    /// Whether queued message `index` can be handed to `key`'s running turn: oxi's own agent is
-    /// answering, and the message is plain text.
+    /// Whether queued message `index` can be handed to `key`'s running turn.
     pub(crate) fn can_steer(&self, key: SessionKey, index: usize) -> bool {
         self.run_state(key).is_some_and(|run| {
-            run.waiting_response
-                && run.steer.is_some()
-                && run
-                    .queued
-                    .get(index)
-                    .is_some_and(|q| q.images.is_empty() && q.texts.is_empty())
+            run.queued
+                .get(index)
+                .is_some_and(|q| run.accepts_follow_up(!q.images.is_empty() || !q.texts.is_empty()))
         })
     }
 
@@ -314,15 +318,16 @@ impl OxiApp {
                         action = Some(QueueAction::Send(i));
                     }
                 } else if *steerable {
-                    let hint = if i == 0 {
-                        "  (Cmd/Ctrl+Shift+Enter)"
-                    } else {
+                    let hint = if i != 0 {
                         ""
+                    } else if cfg!(target_os = "macos") {
+                        " (Cmd+Shift+Enter)"
+                    } else {
+                        " (Ctrl+Shift+Enter)"
                     };
                     if crate::ui::chrome::mini_button_accent(ui, "Steer")
                         .on_hover_text(format!(
-                            "Add this to the response in progress: the agent reads it at its \
-                                 next step, without stopping{hint}"
+                            "Add to the current response{hint}\nThe agent reads it at its next step."
                         ))
                         .clicked()
                     {

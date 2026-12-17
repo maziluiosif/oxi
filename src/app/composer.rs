@@ -161,6 +161,18 @@ fn composer_text_fits(ui: &Ui, text: &str, extra_gap: f32) -> bool {
     galley.size().x + ui.spacing().item_spacing.x + extra_gap <= ui.available_width()
 }
 
+/// Keep the button, its accessible name and its keyboard hint in sync.
+struct SendControl {
+    stop: bool,
+    enabled: bool,
+    label: &'static str,
+    hover: &'static str,
+    /// Full hint first, then a short version for narrow chat panes.
+    hints: &'static [&'static str],
+}
+
+const SEND_HINTS: &[&str] = &["Enter to send · Shift+Enter for newline", "Enter sends"];
+
 /// Cached size of the fixed request overhead (system prompt + tool definitions).
 pub(crate) struct ContextOverhead {
     /// Hash of the workspace root and the settings that shape the overhead.
@@ -213,6 +225,12 @@ fn composer_text_edit(
                             ui.visuals_mut().selection.stroke.color = c_text();
                             TextEdit::multiline(input)
                                 .id(input_id)
+                                // Plain Enter submits. Letting TextEdit insert a newline first
+                                // would split a word at the caret or erase the selected text.
+                                .return_key(egui::KeyboardShortcut::new(
+                                    egui::Modifiers::SHIFT,
+                                    egui::Key::Enter,
+                                ))
                                 .lock_focus(lock_focus)
                                 .desired_width(f32::INFINITY)
                                 .desired_rows(1)
@@ -696,26 +714,18 @@ impl OxiApp {
                             && enter_pressed
                             && !shift_held
                             && !self.confirm_prompt_open()
+                            && self.composer_has_message()
                         {
-                            while self.conv.composer.input.ends_with('\n') {
-                                self.conv.composer.input.pop();
-                            }
-                            let can_send_now = !self.conv.composer.input.trim().is_empty()
-                                || !self.conv.composer.pending_images.is_empty()
-                                || !self.conv.composer.pending_texts.is_empty()
-                                || self.has_review_comments();
-                            if can_send_now {
-                                let (command, alt) =
-                                    ui.input(|i| (i.modifiers.command, i.modifiers.alt));
-                                // Cmd/Ctrl+Alt+Enter: send, then start another chat right away.
-                                self.conv.composer.alternate_send = command && !alt;
-                                self.send_message();
-                                if command && alt && self.conv.composer.input.is_empty() {
-                                    self.new_chat();
-                                    self.notify_composer(
-                                        "Sent. The previous chat keeps working in the sidebar.",
-                                    );
-                                }
+                            let (command, alt) =
+                                ui.input(|i| (i.modifiers.command, i.modifiers.alt));
+                            // Cmd/Ctrl+Alt+Enter: send, then start another chat right away.
+                            self.conv.composer.alternate_send = command && !alt;
+                            self.send_message();
+                            if command && alt && self.conv.composer.input.is_empty() {
+                                self.new_chat();
+                                self.notify_composer(
+                                    "Sent. The previous chat keeps working in the sidebar.",
+                                );
                             }
                         }
                         if te_output.response.has_focus() {
@@ -726,13 +736,11 @@ impl OxiApp {
 
                         // Selectors and actions share a centered baseline, independent of the
                         // text editor's height and the selected provider's label length.
-                        let can_send = !self.conv.composer.input.trim().is_empty()
-                            || !self.conv.composer.pending_images.is_empty()
-                            || !self.conv.composer.pending_texts.is_empty()
-                            || self.has_review_comments();
+                        // The open completion menu owns Enter.
+                        let show_hint = composer_focused && !slash_menu_open && !mention_menu_open;
                         controls_rect = ui.scope(|ui| {
                             ui.spacing_mut().interact_size.y = CONTROL_HEIGHT;
-                            self.render_controls_row(ui, can_send, composer_focused);
+                            self.render_controls_row(ui, show_hint);
                         }).response.rect;
                     });
 
@@ -773,13 +781,13 @@ impl OxiApp {
     }
 
     /// A fixed-height row whose controls disappear by priority as the column narrows.
-    fn render_controls_row(&mut self, ui: &mut Ui, can_send: bool, composer_focused: bool) {
+    fn render_controls_row(&mut self, ui: &mut Ui, show_hint: bool) {
         ui.spacing_mut().item_spacing.x = 6.0;
         let width = ui.available_width();
         ui.allocate_ui_with_layout(
             egui::vec2(width, SEND_DIAM),
             egui::Layout::left_to_right(egui::Align::Center),
-            |ui| self.render_action_controls(ui, can_send, composer_focused, width),
+            |ui| self.render_action_controls(ui, show_hint, width),
         );
     }
 
@@ -838,13 +846,130 @@ impl OxiApp {
         }
     }
 
-    fn render_action_controls(
-        &mut self,
-        ui: &mut Ui,
-        can_send: bool,
-        composer_focused: bool,
-        width: f32,
-    ) {
+    fn composer_has_attachments(&self) -> bool {
+        !self.conv.composer.pending_images.is_empty()
+            || !self.conv.composer.pending_texts.is_empty()
+            // send_message turns these into a text attachment just before sending.
+            || self.has_review_comments()
+    }
+
+    fn composer_has_message(&self) -> bool {
+        !self.conv.composer.input.trim().is_empty() || self.composer_has_attachments()
+    }
+
+    fn composer_send_control(&self) -> SendControl {
+        use super::compaction::{SlashCommand, parse_slash_command};
+
+        let key = self.active_session_key();
+        let offline = self.remote_offline(key);
+        let waiting = self.active_waiting_response();
+        let setup = self.setup_holding_agent(key.workspace_idx).is_some();
+        let can_send = self.composer_has_message();
+        let stop = waiting && !can_send;
+        let mac = cfg!(target_os = "macos");
+        let mut hints: &'static [&'static str] = &[];
+        let (label, hover) = if offline {
+            (
+                if stop {
+                    "Stop generation"
+                } else {
+                    "Send message"
+                },
+                "Reconnect to the server first",
+            )
+        } else if stop {
+            (
+                "Stop generation",
+                if mac {
+                    "Stop generation (Cmd+.)"
+                } else {
+                    "Stop generation (Ctrl+.)"
+                },
+            )
+        } else if can_send && (waiting || setup) {
+            let attached = self.composer_has_attachments();
+            let steerable = self
+                .active_run_state()
+                .is_some_and(|run| run.accepts_follow_up(attached));
+            match parse_slash_command(&self.conv.composer.input) {
+                // Both commands bypass the queue in send_message_for.
+                Some(SlashCommand::Evidence(None)) if !attached => {
+                    ("Toggle evidence mode", "Toggle evidence mode (Enter)")
+                }
+                Some(SlashCommand::Image(_)) => (
+                    "Generate image",
+                    if waiting {
+                        "Wait for the current response to finish before generating an image"
+                    } else {
+                        "Generate image (Enter)"
+                    },
+                ),
+                _ if setup => {
+                    hints = &["Enter queues"];
+                    (
+                        "Queue message",
+                        "Queue until work tree setup finishes (Enter)",
+                    )
+                }
+                _ if steerable && self.conv.settings.steer_follow_ups => {
+                    hints = if mac {
+                        &["Enter sends now · Cmd+Enter queues", "Enter sends now"]
+                    } else {
+                        &["Enter sends now · Ctrl+Enter queues", "Enter sends now"]
+                    };
+                    let hover = if mac {
+                        "Add to the current response (Enter)\nCmd+Enter queues it for later"
+                    } else {
+                        "Add to the current response (Enter)\nCtrl+Enter queues it for later"
+                    };
+                    ("Steer current response", hover)
+                }
+                _ if steerable => {
+                    hints = if mac {
+                        &["Enter queues · Cmd+Enter sends now", "Enter queues"]
+                    } else {
+                        &["Enter queues · Ctrl+Enter sends now", "Enter queues"]
+                    };
+                    let hover = if mac {
+                        "Queue for later (Enter)\nCmd+Enter adds it to the current response"
+                    } else {
+                        "Queue for later (Enter)\nCtrl+Enter adds it to the current response"
+                    };
+                    ("Queue message", hover)
+                }
+                _ => {
+                    hints = &["Enter queues"];
+                    (
+                        "Queue message",
+                        "Queue until the current response finishes (Enter)",
+                    )
+                }
+            }
+        } else if self.conv.composer.editing_last_prompt.is_some() {
+            ("Restore changes and send", "Restore changes and send")
+        } else {
+            if self.active_session().messages.is_empty() {
+                hints = SEND_HINTS;
+            }
+            (
+                "Send message",
+                if can_send {
+                    "Send message (Enter)"
+                } else {
+                    "Type a message or attach a file"
+                },
+            )
+        };
+        SendControl {
+            stop,
+            enabled: !offline && (stop || can_send),
+            label,
+            hover,
+            hints,
+        }
+    }
+
+    fn render_action_controls(&mut self, ui: &mut Ui, show_hint: bool, width: f32) {
         // Context, usage limits and output speed live in the status bar. Selectors can shed
         // secondary options and truncate the provider in the rest.
         // The narrow selector still has both a model badge and an overflow menu.
@@ -874,70 +999,16 @@ impl OxiApp {
         let show_evidence = budget >= evidence_w + 6.0;
         // ── Right: round send / stop button ────────────────────────────────
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let active_session_streaming = self.active_waiting_response();
-            // While streaming, a typed message is queued instead of replacing Stop.
-            let queue_instead = active_session_streaming && can_send;
-            let steers = self.conv.settings.steer_follow_ups
-                && self
-                    .run_state(self.active_session_key())
-                    .is_some_and(|run| run.steer.is_some());
-            let offline = self.remote_offline(self.active_session_key());
-            let (fill, fg, enabled, icon, hover) = if offline {
-                (
-                    c_bg_elevated_2(),
-                    c_text_faint(),
-                    false,
-                    if active_session_streaming && !queue_instead {
-                        ICON_STOP
-                    } else {
-                        ICON_SEND
-                    },
-                    "Reconnect to the server first",
-                )
-            } else if queue_instead {
-                (
-                    crate::theme::c_send_bg(),
-                    crate::theme::c_send_fg(),
-                    true,
-                    ICON_SEND,
-                    if steers {
-                        "Send into the response in progress (Cmd/Ctrl+Enter: queue it instead)"
-                    } else {
-                        "Queue message — sent when the current response finishes"
-                    },
-                )
-            } else if active_session_streaming {
-                (
-                    crate::theme::c_send_bg(),
-                    crate::theme::c_send_fg(),
-                    true,
-                    ICON_STOP,
-                    "Stop generation (Cmd/Ctrl+.)",
-                )
-            } else if can_send {
-                (
-                    crate::theme::c_send_bg(),
-                    crate::theme::c_send_fg(),
-                    true,
-                    ICON_SEND,
-                    if self.conv.composer.editing_last_prompt.is_some() {
-                        "Restore changes and send"
-                    } else {
-                        "Send message"
-                    },
-                )
+            let control = self.composer_send_control();
+            let icon = if control.stop { ICON_STOP } else { ICON_SEND };
+            let (fill, fg) = if control.enabled {
+                (c_send_bg(), c_send_fg())
             } else {
-                (
-                    c_bg_elevated_2(),
-                    c_text_faint(),
-                    false,
-                    ICON_SEND,
-                    "Type a message or attach an image",
-                )
+                (c_bg_elevated_2(), c_text_faint())
             };
             let send = ui
                 .add_enabled(
-                    enabled,
+                    control.enabled,
                     Button::new(crate::ui::chrome::icon_glyph_rich(icon, 15.0, fg))
                         .min_size(egui::vec2(SEND_DIAM, SEND_DIAM))
                         .fill(fill)
@@ -945,27 +1016,19 @@ impl OxiApp {
                         .corner_radius(SEND_DIAM * 0.5),
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(hover)
-                .on_disabled_hover_text(hover);
+                .on_hover_text(control.hover)
+                .on_disabled_hover_text(control.hover);
             send.widget_info(|| {
                 egui::WidgetInfo::labeled(
                     egui::WidgetType::Button,
-                    enabled && ui.is_enabled(),
-                    if queue_instead {
-                        "Queue message"
-                    } else if active_session_streaming {
-                        "Stop generation"
-                    } else {
-                        "Send message"
-                    },
+                    control.enabled && ui.is_enabled(),
+                    control.label,
                 )
             });
             if send.clicked() {
-                if queue_instead {
-                    self.send_message();
-                } else if active_session_streaming {
+                if control.stop {
                     self.send_abort();
-                } else if can_send {
+                } else {
                     self.send_message();
                 }
             }
@@ -986,12 +1049,11 @@ impl OxiApp {
                     self.render_evidence_toggle(ui);
                 }
                 self.render_model_selector(ui);
-                let show_hint = composer_focused && self.active_session().messages.is_empty();
                 if show_hint {
-                    for hint in ["Enter to send · Shift+Enter for newline", "Enter sends"] {
+                    for &hint in control.hints {
                         if composer_text_fits(ui, hint, 8.0) {
                             ui.add_space(8.0);
-                            ui.label(RichText::new(hint).size(FS_TINY).color(c_text_faint()));
+                            ui.label(RichText::new(hint).size(FS_TINY).color(c_text_muted()));
                             break;
                         }
                     }
@@ -1085,6 +1147,131 @@ impl OxiApp {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    #[test]
+    fn follow_up_controls_only_offer_actions_the_agent_can_take() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.active_workspace_mut().root_path = "project".into();
+        app.conv.composer = Default::default();
+        app.conv.review_comments.clear();
+        let key = app.active_session_key();
+        app.run_state_mut(key).begin_waiting_response();
+        assert!(app.composer_send_control().stop);
+
+        app.conv.settings.steer_follow_ups = true;
+        app.conv.composer.input = "Include tests".into();
+        let queue_only = |app: &OxiApp| {
+            let control = app.composer_send_control();
+            assert!(control.enabled && !control.stop);
+            assert_eq!(control.label, "Queue message");
+            assert_eq!(control.hints, &["Enter queues"]);
+            assert!(!control.hover.contains("+Enter"));
+        };
+        queue_only(&app);
+        app.run_state_mut(key).steer = Some(Default::default());
+        let alternate = if cfg!(target_os = "macos") {
+            "Cmd+Enter"
+        } else {
+            "Ctrl+Enter"
+        };
+        let steer = app.composer_send_control();
+        assert_eq!(steer.label, "Steer current response");
+        assert!(steer.hover.contains(alternate));
+        assert_eq!(
+            steer.hints[0],
+            format!("Enter sends now · {alternate} queues")
+        );
+        app.conv.settings.steer_follow_ups = false;
+        let queue = app.composer_send_control();
+        assert_eq!(queue.label, "Queue message");
+        assert!(queue.hover.contains(alternate));
+        assert_eq!(
+            queue.hints[0],
+            format!("Enter queues · {alternate} sends now")
+        );
+
+        app.conv.settings.steer_follow_ups = true;
+        app.conv
+            .composer
+            .pending_images
+            .push(("image/png".into(), vec![1]));
+        queue_only(&app);
+        app.conv.composer.pending_images.clear();
+        app.conv
+            .composer
+            .pending_texts
+            .push(crate::model::UserAttachment::Text {
+                name: "test.rs".into(),
+                text: "fn test() {}".into(),
+            });
+        queue_only(&app);
+        app.conv.composer.pending_texts.clear();
+        app.conv.composer.input.clear();
+        app.conv
+            .review_comments
+            .push(crate::app::review_comments::lines_target(
+                "project",
+                "test.rs",
+                "HEAD",
+                "fn test() {}",
+                (0, 0),
+                &[],
+            ));
+        queue_only(&app);
+
+        app.conv.review_comments.clear();
+        app.conv.composer.input = "/evidence".into();
+        assert_eq!(app.composer_send_control().label, "Toggle evidence mode");
+        app.conv.composer.input = "/img a duck".into();
+        assert_eq!(app.composer_send_control().label, "Generate image");
+        app.conv.composer.input = "Add tests".into();
+        app.active_workspace_mut().root_path = "ssh://example/repo".into();
+        let offline = app.composer_send_control();
+        assert!(!offline.enabled && offline.hints.is_empty());
+        assert!(offline.hover.contains("Reconnect"));
+    }
+
+    #[test]
+    fn enter_preserves_mid_draft_text_and_selection_until_send() {
+        for (modifiers, end, expected) in [
+            (egui::Modifiers::NONE, 2, "a nice prompt"),
+            (egui::Modifiers::NONE, 6, "a nice prompt"),
+            (egui::Modifiers::COMMAND, 6, "a nice prompt"),
+            (egui::Modifiers::SHIFT, 2, "a \nnice prompt"),
+            (egui::Modifiers::SHIFT, 6, "a \n prompt"),
+        ] {
+            let ctx = egui::Context::default();
+            let id = Id::new("composer_input");
+            let mut input = String::from("a nice prompt");
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    modifiers,
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    ..Default::default()
+                },
+                |ui| {
+                    ctx.memory_mut(|m| m.request_focus(id));
+                    let mut state = TextEdit::load_state(&ctx, id).unwrap_or_default();
+                    state.cursor.set_char_range(Some(CCursorRange::two(
+                        CCursor::new(2),
+                        CCursor::new(end),
+                    )));
+                    state.store(&ctx, id);
+                    let output = composer_text_edit(ui, &mut input, id, false, false);
+                    assert!(output.response.has_focus());
+                    assert!(ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                },
+            );
+            assert_eq!(input, expected, "{modifiers:?}, selection 2..{end}");
+        }
+    }
 
     #[test]
     fn typing_does_not_paint_scroll_fades_over_the_editor() {
@@ -1593,9 +1780,7 @@ mod layout_tests {
                                         egui::vec2(30.0, 30.0),
                                         Sense::hover(),
                                     );
-                                    for hint in
-                                        ["Enter to send · Shift+Enter for newline", "Enter sends"]
-                                    {
+                                    for &hint in SEND_HINTS {
                                         if composer_text_fits(ui, hint, 8.0) {
                                             ui.add_space(8.0);
                                             let response =
