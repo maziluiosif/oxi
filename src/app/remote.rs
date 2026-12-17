@@ -1535,9 +1535,6 @@ impl OxiApp {
         }
         let config: Option<crate::model::SessionConfig> =
             serde_json::from_value(snapshot["config"].clone()).ok();
-        if let Some(file) = self.session_by_key(key).session_file.clone() {
-            self.show_remote_agent_options(&file, &snapshot["agent_options"]);
-        }
         let context = snapshot["context"].as_object().map(|c| {
             (
                 c["used"].as_u64().unwrap_or(0),
@@ -1564,6 +1561,10 @@ impl OxiApp {
             session.config = config;
         }
         session.wire_cache = None;
+        // The options are keyed by the chat's provider, which the snapshot just restored.
+        if let Some(file) = session.session_file.clone() {
+            self.show_remote_agent_options(&file, &snapshot["agent_options"]);
+        }
         self.conv
             .transcript
             .heights
@@ -2074,6 +2075,40 @@ pub(crate) fn placeholder_sessions() -> Vec<Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_registers_options_under_the_restored_provider() {
+        use crate::agent::acp::config_options;
+        use crate::model::SessionConfig;
+        use crate::settings::LlmProviderKind::{ClaudeCodeAcp, CodexAcp};
+
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        let file = "ssh://example/restored-agent";
+        app.active_workspace_mut().root_path = "ssh://example/repo".into();
+        app.active_session_mut().session_file = Some(file.into());
+        let claude = SessionConfig::from_provider(app.conv.settings.provider(ClaudeCodeAcp));
+        let codex = SessionConfig::from_provider(app.conv.settings.provider(CodexAcp));
+        app.active_session_mut().config = Some(codex);
+        let options = config_options::parse(&json!([{
+            "id": "model", "name": "Model", "type": "select", "currentValue": "opus",
+            "options": [{"value": "opus", "name": "Opus"}]
+        }]));
+        app.apply_remote_snapshot(
+            app.active_session_key(),
+            &json!({
+                "config": claude, "messages": [], "agent_options": options
+            }),
+        );
+        let registered = |kind| {
+            config_options::options(
+                file,
+                &app.conv.settings.provider(kind).effective_acp_command(),
+            )
+        };
+        assert_eq!(registered(ClaudeCodeAcp).as_deref(), Some(&options));
+        assert!(registered(CodexAcp).is_none());
+    }
 
     #[test]
     fn offline_remote_keeps_the_draft_and_restores_approvals_on_resync() {
