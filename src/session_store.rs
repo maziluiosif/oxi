@@ -259,12 +259,17 @@ fn parse_session_file(path: &Path) -> Option<LoadedSession> {
     let summary = io::scan_session_summary(path)?;
     let config = summary.config;
     let modified = fs::metadata(path).ok()?.modified().ok()?;
+    // Older versions could save an agent's first prompt line (e.g. <project_rules>)
+    // as the name. Recover on read, without rewriting files or changing their order.
     let title = summary
         .name
+        .filter(|name| !crate::agent::acp::is_preamble_title(name))
         .or_else(|| {
-            summary
-                .first_user_message
-                .map(|text| make_session_title(&text))
+            let text = summary.first_user_message.as_deref()?;
+            let request = crate::agent::acp::without_oxi_preamble(text);
+            Some(make_session_title(
+                crate::app::mentions::strip_mention_context(request),
+            ))
         })
         .unwrap_or_else(|| "New chat".to_string());
 
@@ -371,6 +376,46 @@ mod tests {
         )
         .unwrap();
         path
+    }
+
+    #[test]
+    fn recovers_old_prompt_titles_without_rewriting_chats() {
+        let root = temp_root("prompt-title");
+        let path = root.join("chat.jsonl");
+        let file = path.to_str().unwrap();
+        let prompt = "Verifică  @src/main.rs\n\n---\nAttached context from @mentions:\nprivate";
+        for (name, text, expected) in [
+            ("<project_rules>", prompt, "Verifică @src/main.rs"),
+            (r"\<project_rules>", prompt, "Verifică @src/main.rs"),
+            (
+                "<project_rules> Rules the user set for this project",
+                "<project_rules>\r\nRules the user set for this project after earlier corrections.\r\n- Rule\r\n</project_rules>\r\n\r\nFix login",
+                "Fix login",
+            ),
+            ("Explain <project_rules>", prompt, "Explain <project_rules>"),
+            (
+                "<project_rules> parser bug",
+                prompt,
+                "<project_rules> parser bug",
+            ),
+        ] {
+            let content = [
+                json!({"type": "session", "id": "test"}),
+                json!({"type": "session_info", "name": name}),
+                json!({"type": "message", "message": {"role":"user", "summary":true, "content":"Earlier summary"}}),
+                json!({"type": "message", "message": {"role":"user", "content":"[Delegated task] report"}}),
+                json!({"type": "message", "message": {"role":"user", "content":[{"type":"text", "text":text}]}}),
+            ].map(|line| line.to_string()).join("\r\n");
+            fs::write(&path, &content).unwrap();
+            let summary = load_session_summary(file).unwrap();
+            assert!(!summary.messages_loaded);
+            assert_eq!(summary.title, expected);
+            let loaded = load_session(file).unwrap();
+            assert_eq!(loaded.title, expected);
+            assert_eq!(loaded.messages.last().unwrap().text, text);
+            assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::learned_rules::RULES_INTRO;
 use super::update_events::{UpdateState, content_block_text};
 use super::{AgentEvent, ConnHandles, LaunchSpec, PromptCtx, request, sessions, spawn_conn};
 use crate::model::ChatMessage;
@@ -90,8 +91,7 @@ fn parse_sessions(page: &Value, known: &HashSet<String>) -> Vec<ExternalSession>
             }
             let title = s["title"]
                 .as_str()
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
+                .and_then(import_title)
                 .unwrap_or("Untitled session")
                 .to_owned();
             Some(ExternalSession {
@@ -241,26 +241,75 @@ fn transcript(updates: &[Value]) -> Vec<ChatMessage> {
     for message in &mut messages {
         if message.role == crate::model::MsgRole::Assistant {
             message.finish_streaming();
+        } else {
+            message.text = without_oxi_preamble(&message.text).trim().to_owned();
         }
-        message.text = without_oxi_preamble(&message.text).trim().to_owned();
     }
     messages
 }
 
-/// What the user typed, without what oxi put in front of it when it sent the message (a
-/// session that started in oxi and was deleted there).
-pub(super) fn without_oxi_preamble(text: &str) -> &str {
+// Outermost first, as sent by ACP and both native clients.
+const PREAMBLES: [(&str, &str, &str); 3] = [
+    ("<project_rules>", "</project_rules>", RULES_INTRO),
+    (
+        "<conversation_history>",
+        "</conversation_history>",
+        "This conversation started earlier",
+    ),
+    (
+        "<conversation_update>",
+        "</conversation_update>",
+        "While you were away",
+    ),
+];
+
+/// What the user typed. Only strip complete blocks, never a partial message.
+pub(crate) fn without_oxi_preamble(text: &str) -> &str {
     let mut text = text.trim_start();
-    for tag in ["conversation_history", "conversation_update"] {
-        if text.starts_with(&format!("<{tag}>"))
-            && let Some(end) = text.find(&format!("</{tag}>"))
+    for (open, close, _) in PREAMBLES {
+        if let Some(rest) = text.strip_prefix(open)
+            && (open != "<project_rules>" || rest.trim_start().starts_with(RULES_INTRO))
+            && let Some((_, request)) = rest.split_once(close)
         {
-            text = text[end + tag.len() + 3..].trim_start();
+            text = request.trim_start();
         }
     }
     text.strip_prefix(super::ACP_PLAN_MODE_PREFIX)
+        .or_else(|| text.strip_prefix(crate::evidence::PROMPT_PREFIX))
         .unwrap_or(text)
         .trim_start()
+}
+
+/// Agents sometimes echo the first line (or a clipped preview) of the prompt as a
+/// title. Match only leading markers so a discussion of a tag keeps its own name.
+pub(crate) fn is_preamble_title(title: &str) -> bool {
+    let title = title
+        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '#' | '*'))
+        .trim_start_matches("Title:")
+        .trim_start_matches("title:")
+        .trim_start()
+        .trim_start_matches(['"', '\'', '`', '*', '“', '\\']);
+    PREAMBLES.iter().any(|(open, _, intro)| {
+        let Some(rest) = title.strip_prefix(open) else {
+            return false;
+        };
+        // Either the bare marker or a preview cut anywhere in oxi's introduction.
+        // A manual name like "<project_rules> parser bug" should survive a reload.
+        let rest = rest
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .trim_end_matches(['"', '\'', '`', '*', '”', '.', '…']);
+        intro.starts_with(rest) || rest.starts_with(intro)
+    }) || title.starts_with("[Plan mode] Do not modify files")
+        || title.starts_with("[Evidence mode] Verify changes")
+}
+
+/// An external session list may offer only a preview, with no transcript to fall back to.
+pub(super) fn import_title(text: &str) -> Option<&str> {
+    let text = without_oxi_preamble(text).trim_end();
+    (!text.is_empty() && !is_preamble_title(text)).then_some(text)
 }
 
 #[cfg(test)]
@@ -317,6 +366,33 @@ mod tests {
             without_oxi_preamble("plain <conversation_update>"),
             "plain <conversation_update>"
         );
+    }
+
+    #[test]
+    fn import_removes_rules_before_history_and_mode_instructions() {
+        let rules =
+            format!("<project_rules>\r\n{RULES_INTRO}\r\n- Run tests\r\n</project_rules>\r\n\r\n");
+        let text = format!(
+            "{rules}{}",
+            super::super::with_missed(
+                "earlier turn",
+                &format!("{}\n\nRepair the sidebar", crate::evidence::PROMPT_PREFIX)
+            )
+        );
+        let messages = transcript(&[chunk("user_message_chunk", &text)]);
+        assert_eq!(messages[0].text, "Repair the sidebar");
+        assert_eq!(import_title(&text), Some("Repair the sidebar"));
+        assert_eq!(import_title("<project_rules>"), None);
+        let incomplete = &format!("<project_rules>\n{RULES_INTRO}\nexample");
+        assert_eq!(without_oxi_preamble(incomplete), incomplete);
+        for literal in [
+            "Explain <project_rules> and </project_rules>",
+            "<project_rules>example</project_rules>",
+            "<project_rules> parser bug",
+        ] {
+            assert_eq!(without_oxi_preamble(literal), literal);
+            assert_eq!(import_title(literal), Some(literal));
+        }
     }
 
     #[test]

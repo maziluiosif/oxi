@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::acp::import::import_title;
 
 // ── External session listing & import from `~/.claude/projects/<slug>/*.jsonl` ──
 
@@ -70,8 +71,7 @@ pub(super) fn extract_jsonl_title(path: &Path) -> Option<String> {
             continue;
         };
         if v["type"].as_str() == Some("custom-title")
-            && let Some(t) = v["customTitle"].as_str().map(str::trim)
-            && !t.is_empty()
+            && let Some(t) = v["customTitle"].as_str().and_then(import_title)
         {
             custom_title = Some(t.to_owned());
         }
