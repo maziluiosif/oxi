@@ -747,6 +747,16 @@ async fn acp_failover_replays_progress_preserves_permissions_and_stops_safely() 
         events.last(),
         Some(AgentEvent::Finished(AgentOutcome::Success { .. }))
     ));
+    // Leave the process-wide quota board clean for other tests.
+    for provider in [
+        LlmProviderKind::OpenAi,
+        LlmProviderKind::ClaudeCodeAcp,
+        LlmProviderKind::CodexAcp,
+        LlmProviderKind::AntigravityAcp,
+    ] {
+        crate::router::quota::clear_cooldown(provider);
+        crate::router::quota::clear_snapshot_for_tests(provider);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
