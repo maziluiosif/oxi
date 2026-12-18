@@ -582,6 +582,7 @@ impl OxiApp {
             ui.vertical(|ui| {
                 let composer_w = chat_column_max.min(column_center_w);
                 ui.set_width(composer_w);
+                self.render_composer_status(ui);
                 let mut controls_rect = egui::Rect::NOTHING;
                 let composer_card = Frame::new()
                     .fill(c_bg_elevated())

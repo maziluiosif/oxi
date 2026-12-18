@@ -94,9 +94,10 @@ pub(super) fn close_hover_subscription_card(ctx: &egui::Context) {
 }
 
 impl OxiApp {
-    /// Whether subscription usage polling is enabled in settings for `kind`.
+    /// Whether subscription usage polling is enabled in settings for `kind` on the active
+    /// machine (remote SSH server when viewing one, otherwise this computer).
     pub(super) fn is_subscription_usage_enabled(&self, kind: LlmProviderKind) -> bool {
-        let router = &self.conv.settings.router;
+        let router = &self.effective_provider_settings().router;
         match kind {
             LlmProviderKind::ClaudeCodeAcp => router.read_claude_code_usage,
             LlmProviderKind::CodexAcp => router.read_codex_cli_usage,
@@ -106,14 +107,131 @@ impl OxiApp {
         }
     }
 
-    /// Connected subscription providers to show in the local status bar.
-    ///
-    /// Returns an empty list while viewing a remote SSH host (local quota probes reflect
-    /// this machine's logins, not the remote host's).
+    /// Latest quota snapshot for `kind` on the active machine (remote SSH host when viewing
+    /// one, otherwise this computer).
+    pub(crate) fn active_quota_snapshot(&self, kind: LlmProviderKind) -> Option<QuotaSnapshot> {
+        if let Some(host) = self.active_remote_host() {
+            return self
+                .remote
+                .quotas
+                .get(host)
+                .and_then(|cache| cache.snapshots.get(&kind))
+                .cloned()
+                .map(|snap| quota::normalize_snapshot(kind, snap));
+        }
+        quota::snapshot(kind)
+    }
+
+    /// Remaining cooldown seconds for `kind` / `model` on the active machine.
+    pub(crate) fn active_quota_cooldown_for(
+        &self,
+        kind: LlmProviderKind,
+        model: &str,
+    ) -> Option<u64> {
+        if let Some(host) = self.active_remote_host() {
+            let now = quota::now_secs();
+            return self
+                .remote
+                .quotas
+                .get(host)
+                .and_then(|cache| cache.cooldowns.get(&kind))
+                .and_then(|list| {
+                    list.iter()
+                        .filter(|(scope, until)| {
+                            *until > now
+                                && scope
+                                    .as_deref()
+                                    .is_none_or(|s| quota::scope_matches(s, model))
+                        })
+                        .map(|(_, until)| until - now)
+                        .max()
+                });
+        }
+        quota::cooldown_for(kind, model)
+    }
+
+    /// Whether `kind` / `model` is currently exhausted or cooling down on the active machine.
+    pub(crate) fn active_quota_is_exhausted(&self, kind: LlmProviderKind, model: &str) -> bool {
+        self.active_quota_cooldown_for(kind, model).is_some()
+            || self
+                .active_quota_snapshot(kind)
+                .is_some_and(|s| s.is_exhausted_for(model, quota::now_secs()))
+    }
+
+    /// Whether a quota refresh is currently in flight for the active machine.
+    pub(crate) fn active_quota_is_refreshing(&self) -> bool {
+        if let Some(host) = self.active_remote_host() {
+            return self
+                .remote
+                .quotas
+                .get(host)
+                .is_some_and(|cache| cache.refreshing);
+        }
+        quota::is_refreshing()
+    }
+
+    /// Clear a provider's cooldown on the active machine.
+    pub(crate) fn active_quota_clear_cooldown(&mut self, kind: LlmProviderKind) {
+        if let Some(host) = self.active_remote_host().map(str::to_string) {
+            self.remote_clear_quota_cooldown(&host, kind);
+        } else {
+            quota::clear_cooldown(kind);
+        }
+    }
+
+    /// Refresh usage limits on the active machine (remote SSH server or local).
+    pub(crate) fn refresh_active_quotas(&mut self, ctx: &egui::Context, force: bool, toast: bool) {
+        if let Some(host) = self.active_remote_host().map(str::to_string) {
+            self.remote_refresh_quota(&host, force);
+            if toast {
+                crate::ui::chrome::show_toast(ctx, "Refreshing usage limits…");
+            }
+            return;
+        }
+        let settings = self.conv.settings.clone();
+        let repaint = ctx.clone();
+        if let Ok(rt) = crate::runtime::runtime() {
+            rt.spawn(async move {
+                quota::refresh(&settings, force).await;
+                repaint.request_repaint();
+            });
+            if toast {
+                crate::ui::chrome::show_toast(ctx, "Refreshing usage limits…");
+            }
+        }
+    }
+
+    /// Open Settings → Providers → `kind` in the scope of the active machine (remote server's
+    /// Server Settings when viewing a remote host, otherwise local).
+    pub(super) fn open_subscription_settings(
+        &mut self,
+        ctx: &egui::Context,
+        kind: LlmProviderKind,
+        reveal: &'static str,
+    ) {
+        let scope = if let Some(host) = self.active_remote_host() {
+            super::servers::SettingsScope::Server(super::servers::ServerScope::remote(host))
+        } else if self.conv.servers.has_remote() {
+            super::servers::SettingsScope::Server(super::servers::ServerScope::Local)
+        } else {
+            super::servers::SettingsScope::App
+        };
+        self.open_settings_for(scope);
+        self.conv.settings_page.tab = super::state::SettingsTab::Providers;
+        self.conv.settings_page.provider_tab = kind;
+        self.conv.settings_page.provider_detail_open = true;
+        crate::ui::chrome::request_settings_reveal(ctx, reveal);
+    }
+
+    /// Connected subscription providers to show in the status bar for the active machine
+    /// (local computer or connected remote SSH server).
     fn subscription_badge_entries(&self, ctx: &egui::Context) -> Vec<SubBadgeEntry> {
-        if self.active_remote_host().is_some() {
+        if self.active_remote_host().is_some() && self.active_remote_settings_cache().is_none() {
+            // Wait until the remote server's settings & installed provider list have loaded
+            // so we never show local machine providers for a remote server.
             return Vec::new();
         }
+        let settings = self.effective_provider_settings();
         let configured = self.cached_configured_providers(ctx);
         let active_config = self.effective_active_config();
         let active = active_config.provider;
@@ -121,11 +239,11 @@ impl OxiApp {
         let mut entries = Vec::new();
 
         for kind in SUBSCRIPTION_PROVIDERS {
-            if !self.conv.settings.is_provider_enabled(kind) {
+            if !settings.is_provider_enabled(kind) {
                 continue;
             }
             let usage_enabled = self.is_subscription_usage_enabled(kind);
-            let snapshot = quota::snapshot(kind);
+            let snapshot = self.active_quota_snapshot(kind);
             let is_active = kind == active;
             let is_configured = configured.contains(&kind);
 
@@ -147,9 +265,9 @@ impl OxiApp {
             let model = if is_active {
                 &active_config.model_id
             } else {
-                &self.conv.settings.provider(kind).model_id
+                &settings.provider(kind).model_id
             };
-            let cooldown_left = quota::cooldown_for(kind, model);
+            let cooldown_left = self.active_quota_cooldown_for(kind, model);
             let rings = if usage_enabled {
                 snapshot
                     .as_ref()
@@ -339,6 +457,7 @@ impl OxiApp {
         let mut open_provider_settings: Option<LlmProviderKind> = None;
         let mut clear_cooldown: Option<LlmProviderKind> = None;
 
+        let is_refreshing = self.active_quota_is_refreshing();
         if let Some(kind) = target_kind
             && let Some(entry) = entries.iter().find(|e| e.kind == kind)
             && let Some((_, anchor)) = badge_rects.iter().find(|(k, _)| *k == kind)
@@ -360,6 +479,7 @@ impl OxiApp {
                     ui,
                     entry,
                     account_hint.as_deref(),
+                    is_refreshing,
                     &mut do_refresh,
                     &mut open_usage_settings,
                     &mut open_provider_settings,
@@ -380,39 +500,18 @@ impl OxiApp {
         ctx.data_mut(|d| d.insert_temp(state_id, st));
 
         if let Some(kind) = clear_cooldown {
-            quota::clear_cooldown(kind);
+            self.active_quota_clear_cooldown(kind);
         }
         if do_refresh {
-            self.refresh_subscription_quotas(&ctx);
+            self.refresh_active_quotas(&ctx, true, true);
         }
         if let Some(kind) = open_provider_settings {
-            self.open_settings_page();
-            self.conv.settings_page.tab = super::state::SettingsTab::Providers;
-            self.conv.settings_page.provider_tab = kind;
-            self.conv.settings_page.provider_detail_open = true;
-            crate::ui::chrome::request_settings_reveal(&ctx, "Read subscription usage");
+            self.open_subscription_settings(&ctx, kind, "Read subscription usage");
         } else if open_usage_settings {
-            self.open_settings_page();
-            self.conv.settings_page.tab = super::state::SettingsTab::Providers;
-            self.conv.settings_page.provider_tab = LlmProviderKind::Router;
-            self.conv.settings_page.provider_detail_open = true;
-            crate::ui::chrome::request_settings_reveal(&ctx, "Usage & quota");
+            self.open_subscription_settings(&ctx, LlmProviderKind::Router, "Usage & quota");
         }
 
         true
-    }
-
-    /// Force a background refresh of all subscription usage probes.
-    fn refresh_subscription_quotas(&self, ctx: &egui::Context) {
-        let settings = self.conv.settings.clone();
-        let repaint = ctx.clone();
-        if let Ok(rt) = crate::runtime::runtime() {
-            rt.spawn(async move {
-                quota::refresh(&settings, true).await;
-                repaint.request_repaint();
-            });
-            crate::ui::chrome::show_toast(ctx, "Refreshing usage limits…");
-        }
     }
 
     /// Account email or plan badge to display next to the provider name in the hover card.
@@ -421,7 +520,15 @@ impl OxiApp {
         kind: LlmProviderKind,
         snapshot: Option<&QuotaSnapshot>,
     ) -> Option<String> {
-        if let Some(info) = self.conv.settings_page.cli_agents.probes.get(&kind)
+        let probe = if let Some(host) = self.active_remote_host() {
+            self.remote
+                .settings
+                .get(host)
+                .and_then(|cache| cache.cli_probes.get(&kind))
+        } else {
+            self.conv.settings_page.cli_agents.probes.get(&kind)
+        };
+        if let Some(info) = probe
             && let CliAuthState::SignedIn { detail, short } = &info.auth
         {
             let primary = detail
@@ -559,10 +666,12 @@ fn paint_subscription_badge(
 }
 
 /// Render the subscription usage popover card for `entry`.
+#[allow(clippy::too_many_arguments)]
 fn render_subscription_card(
     ui: &mut egui::Ui,
     entry: &SubBadgeEntry,
     account_hint: Option<&str>,
+    is_refreshing: bool,
     do_refresh: &mut bool,
     open_usage_settings: &mut bool,
     open_provider_settings: &mut Option<LlmProviderKind>,
@@ -609,7 +718,7 @@ fn render_subscription_card(
                     }
                 }
                 if entry.usage_enabled {
-                    if quota::is_refreshing() {
+                    if is_refreshing {
                         ui.add_space(2.0);
                         crate::theme::small_spinner(ui);
                     } else if crate::ui::chrome::icon_button_inline(
@@ -1135,6 +1244,142 @@ mod tests {
         assert!(is_not_signed_in_snapshot(&snap));
         snap.windows.push(window("5h", 10.0, None, None));
         assert!(!is_not_signed_in_snapshot(&snap));
+    }
+
+    #[test]
+    fn remote_subscription_badges_only_show_providers_installed_on_remote_host() {
+        use super::super::remote::{RemoteQuotaCache, RemoteSettingsCache, RemoteSettingsStatus};
+        use super::super::servers::ServerScope;
+        use serde_json::json;
+
+        let _guard = crate::router::quota::TEST_LOCK.blocking_lock();
+        let now = quota::now_secs();
+
+        // Populate local quota snapshots for all three subscription CLIs to ensure none leak
+        // into the remote host's status bar.
+        quota::set_snapshot_for_tests(
+            LlmProviderKind::ClaudeCodeAcp,
+            QuotaSnapshot {
+                windows: vec![window("5h", 90.0, Some(now + 3_600), None)],
+                updated_at: now,
+                ..Default::default()
+            },
+        );
+        quota::set_snapshot_for_tests(
+            LlmProviderKind::AntigravityAcp,
+            QuotaSnapshot {
+                windows: vec![window("Gemini 5h", 50.0, Some(now + 3_600), Some("gemini"))],
+                updated_at: now,
+                ..Default::default()
+            },
+        );
+
+        let ctx = egui::Context::default();
+        let mut app = OxiApp::new();
+        app.conn.no_session = true;
+        app.conv.no_workspace = true;
+        app.conv.settings = crate::settings::AppSettings::default();
+        app.conv.settings.active_provider = LlmProviderKind::ClaudeCodeAcp;
+        app.conv.servers.active = ServerScope::remote("devbox");
+
+        // Before remote settings arrive, nothing is shown (local providers must not flash).
+        assert!(app.subscription_badge_entries(&ctx).is_empty());
+
+        // Remote server has ONLY Claude Code and Codex installed (not Antigravity or GPT Codex).
+        let remote_settings = crate::settings::AppSettings::default();
+        app.remote.settings.insert(
+            "devbox".into(),
+            RemoteSettingsCache {
+                status: RemoteSettingsStatus::Ready,
+                current: remote_settings.clone(),
+                original: remote_settings,
+                meta: json!({
+                    "providers": [
+                        { "id": "claudecodeacp", "configured": true },
+                        { "id": "codexacp", "configured": true },
+                        { "id": "antigravityacp", "configured": false },
+                        { "id": "gptcodex", "configured": false },
+                    ]
+                }),
+                stale: false,
+                saving: false,
+                fetching: false,
+                cli_probes: std::collections::HashMap::new(),
+                cli_probing: false,
+                cli_checked_at: None,
+                cli_unsupported: false,
+            },
+        );
+
+        let mut remote_quota = RemoteQuotaCache::default();
+        remote_quota.snapshots.insert(
+            LlmProviderKind::ClaudeCodeAcp,
+            QuotaSnapshot {
+                windows: vec![window("5h", 25.0, Some(now + 3_600), None)],
+                plan: Some("max".into()),
+                updated_at: now,
+                ..Default::default()
+            },
+        );
+        remote_quota.snapshots.insert(
+            LlmProviderKind::CodexAcp,
+            QuotaSnapshot {
+                windows: vec![window("5h", 40.0, Some(now + 3_600), None)],
+                plan: Some("pro".into()),
+                updated_at: now,
+                ..Default::default()
+            },
+        );
+        remote_quota
+            .cooldowns
+            .insert(LlmProviderKind::CodexAcp, vec![(None, now + 180)]);
+        app.remote.quotas.insert("devbox".into(), remote_quota);
+
+        let entries = app.subscription_badge_entries(&ctx);
+        let kinds: Vec<_> = entries.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![LlmProviderKind::ClaudeCodeAcp, LlmProviderKind::CodexAcp]
+        );
+        // Uses remote snapshot (25% used -> 75% remaining), NOT local (90% used).
+        let claude_outer = entries[0].rings.outer.expect("claude ring");
+        assert!((claude_outer.remaining_frac - 0.75).abs() < 0.01);
+        // Picks up remote cooldown on Codex.
+        assert!(entries[1].cooldown_left.is_some());
+        assert!(entries[1].alert_dot);
+
+        // If Codex on the remote server is installed but not signed in (and not active), hide it.
+        app.remote
+            .quotas
+            .get_mut("devbox")
+            .unwrap()
+            .snapshots
+            .insert(
+                LlmProviderKind::CodexAcp,
+                QuotaSnapshot {
+                    error: Some("Codex CLI is not signed in".into()),
+                    ..Default::default()
+                },
+            );
+        let entries = app.subscription_badge_entries(&ctx);
+        let kinds: Vec<_> = entries.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, vec![LlmProviderKind::ClaudeCodeAcp]);
+
+        // Disabling usage reading on the remote server hides non-active providers even if local
+        // has usage reading on.
+        app.conv.settings.active_provider = LlmProviderKind::OpenAi;
+        app.remote
+            .settings
+            .get_mut("devbox")
+            .unwrap()
+            .current
+            .router
+            .read_claude_code_usage = false;
+        assert!(app.subscription_badge_entries(&ctx).is_empty());
+
+        for kind in SUBSCRIPTION_PROVIDERS {
+            quota::clear_snapshot_for_tests(kind);
+        }
     }
 
     #[test]

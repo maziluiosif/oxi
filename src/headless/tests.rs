@@ -342,6 +342,95 @@ fn quota_windows_past_their_reset_read_empty() {
     let off = quota_json(LlmProviderKind::ClaudeCodeAcp, Some(false), None);
     assert_eq!(off["enabled"], false);
     assert_eq!(off["supported"], true);
+    assert_eq!(off["has_snapshot"], false);
+}
+
+#[test]
+fn quota_json_round_trips_snapshot_cooldowns_and_legacy_payloads() {
+    use crate::router::quota::{QuotaSnapshot, TEST_LOCK, UsageWindow, now_secs};
+    let _guard = TEST_LOCK.blocking_lock();
+    let kind = LlmProviderKind::ClaudeCodeAcp;
+    crate::router::quota::clear_cooldown(kind);
+    crate::router::quota::start_cooldown(
+        kind,
+        "sonnet",
+        "429",
+        std::time::Duration::from_secs(120),
+    );
+    let now = now_secs();
+    let snap = QuotaSnapshot {
+        windows: vec![
+            UsageWindow {
+                label: "5h".into(),
+                used_pct: 35.0,
+                resets_at: Some(now + 1_800),
+                model_scope: None,
+            },
+            UsageWindow {
+                label: "7d Opus".into(),
+                used_pct: 60.0,
+                resets_at: Some(now + 86_400),
+                model_scope: Some("opus".into()),
+            },
+        ],
+        credits_left: Some(12.5),
+        plan: Some("max".into()),
+        limit_reached: false,
+        source: "Claude usage".into(),
+        updated_at: now.saturating_sub(45),
+        error: None,
+    };
+    let wire = quota_json(kind, Some(true), Some(snap));
+    crate::router::quota::clear_cooldown(kind);
+
+    let parsed = quota_from_json(&wire).expect("parsed");
+    assert_eq!(parsed.kind, kind);
+    let parsed_snap = parsed.snapshot.expect("snapshot present");
+    assert_eq!(parsed_snap.windows.len(), 2);
+    assert_eq!(parsed_snap.windows[0].label, "5h");
+    assert!((parsed_snap.windows[0].used_pct - 35.0).abs() < 0.01);
+    assert_eq!(parsed_snap.windows[1].model_scope.as_deref(), Some("opus"));
+    assert_eq!(parsed_snap.plan.as_deref(), Some("max"));
+    assert_eq!(parsed_snap.credits_left, Some(12.5));
+    assert_eq!(parsed_snap.source, "Claude usage");
+    assert!(parsed_snap.updated_at > 0);
+    assert_eq!(parsed.cooldowns.len(), 1);
+    assert!(parsed.cooldowns[0].1 > now);
+
+    // Explicit `has_snapshot: false` yields `None`.
+    let empty_wire = quota_json(kind, Some(true), None);
+    let empty = quota_from_json(&empty_wire).expect("parsed empty");
+    assert!(empty.snapshot.is_none());
+    assert!(empty.cooldowns.is_empty());
+
+    // Legacy server response without `has_snapshot`, `updated_ago`, `source`, or `cooldowns`.
+    let legacy = json!({
+        "provider": "codexacp",
+        "supported": true,
+        "enabled": true,
+        "windows": [{ "label": "5h", "used_pct": 22.0, "resets_in": 900, "scope": null }],
+        "plan": "pro",
+        "credits_left": null,
+        "limit_reached": false,
+        "error": null
+    });
+    let legacy = quota_from_json(&legacy).expect("legacy");
+    assert_eq!(legacy.kind, LlmProviderKind::CodexAcp);
+    let legacy_snap = legacy.snapshot.expect("legacy snap");
+    assert_eq!(legacy_snap.windows.len(), 1);
+    assert_eq!(legacy_snap.plan.as_deref(), Some("pro"));
+    assert!(legacy_snap.updated_at > 0);
+    assert!(legacy.cooldowns.is_empty());
+
+    // Legacy empty payload (no windows, no error, no plan) yields `None`.
+    let legacy_empty = json!({
+        "provider": "codexacp",
+        "supported": true,
+        "enabled": true,
+        "windows": []
+    });
+    let legacy_none = quota_from_json(&legacy_empty).expect("legacy empty");
+    assert!(legacy_none.snapshot.is_none());
 }
 
 #[test]

@@ -125,29 +125,17 @@ impl OxiApp {
     fn quota_action(&mut self, ctx: &egui::Context, usage_disabled: bool) {
         if usage_disabled {
             let provider = self.effective_active_config().provider;
-            self.open_settings_page();
-            self.conv.settings_page.tab = super::state::SettingsTab::Providers;
-            self.conv.settings_page.provider_tab = provider;
-            self.conv.settings_page.provider_detail_open = true;
-            crate::ui::chrome::request_settings_reveal(ctx, "Read subscription usage");
+            self.open_subscription_settings(ctx, provider, "Read subscription usage");
             return;
         }
-        let settings = self.conv.settings.clone();
-        let repaint = ctx.clone();
-        if let Ok(rt) = crate::runtime::runtime() {
-            rt.spawn(async move {
-                crate::router::quota::refresh(&settings, true).await;
-                repaint.request_repaint();
-            });
-            crate::ui::chrome::show_toast(ctx, "Refreshing usage limits…");
-        }
+        self.refresh_active_quotas(ctx, true, true);
     }
 
     /// Active provider config, resolving the Orchestrator pseudo-provider to its lead agent so
     /// context window, live ACP context/cost readings, and subscription quota follow the lead.
     pub(super) fn effective_active_config(&self) -> crate::settings::ProviderConfig {
         if self.conv.settings.active_provider == LlmProviderKind::Orchestrator {
-            crate::orchestrator::lead_config(&self.conv.settings)
+            crate::orchestrator::lead_config(self.effective_provider_settings())
         } else {
             self.conv.settings.active_config().clone()
         }
@@ -545,7 +533,7 @@ impl OxiApp {
     /// Runs for providers with their own usage probe and for `Orchestrator` / `Router` chats
     /// whenever any team usage probe is enabled (even if the lead itself has no usage probe).
     fn should_poll_quota(&self) -> bool {
-        let router = &self.conv.settings.router;
+        let router = &self.effective_provider_settings().router;
         let any_probe = router.read_claude_code_usage
             || router.read_codex_cli_usage
             || router.read_antigravity_usage;
@@ -566,8 +554,12 @@ impl OxiApp {
     }
 
     /// Asks for fresh subscription usage every [`QUOTA_POLL_SECS`] while frames run;
-    /// [`crate::router::quota::refresh`] throttles the probes itself.
-    pub(super) fn maybe_refresh_quota_in_background(&self, ctx: &egui::Context) {
+    /// [`crate::router::quota::refresh`] (or the remote server) throttles the probes itself.
+    pub(super) fn maybe_refresh_quota_in_background(&mut self, ctx: &egui::Context) {
+        if let Some(host) = self.active_remote_host().map(str::to_string) {
+            self.remote_refresh_quota(&host, false);
+            return;
+        }
         use crate::router::quota;
         let id = egui::Id::new("status_bar_quota_refresh");
         let t = ctx.input(|i| i.time);
@@ -590,13 +582,16 @@ impl OxiApp {
     /// [`QUOTA_POLL_SECS`] while frames run; [`quota::refresh`] throttles the probes itself.
     ///
     /// [`quota::refresh`]: crate::router::quota::refresh
-    fn subscription_status(&self, ctx: &egui::Context) -> Option<QuotaStatus> {
+    fn subscription_status(&mut self, ctx: &egui::Context) -> Option<QuotaStatus> {
         use crate::router::quota;
+        if self.active_remote_host().is_some() && self.active_remote_settings_cache().is_none() {
+            return None;
+        }
         if self.should_poll_quota() {
             self.maybe_refresh_quota_in_background(ctx);
         }
         let kind = self.effective_active_config().provider;
-        let router = &self.conv.settings.router;
+        let router = &self.effective_provider_settings().router;
         let enabled = match kind {
             LlmProviderKind::ClaudeCodeAcp => router.read_claude_code_usage,
             LlmProviderKind::CodexAcp => router.read_codex_cli_usage,
@@ -618,7 +613,7 @@ impl OxiApp {
                 )],
             });
         }
-        let Some(snap) = quota::snapshot(kind) else {
+        let Some(snap) = self.active_quota_snapshot(kind) else {
             return Some(QuotaStatus {
                 text: "usage…".into(),
                 color: c_text_faint(),

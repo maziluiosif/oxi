@@ -1,10 +1,11 @@
-//! Paint-only feedback for the visible turn. No extra widgets or hit targets.
+//! Live turn feedback anchored to the composer: the border light trail and the single
+//! micro-status eyebrow above the card.
 use std::time::{Duration, Instant};
 
 use super::OxiApp;
-use crate::model::AssistantBlock;
+use crate::model::{AssistantBlock, ToolMetadata, ToolStatus};
 use crate::theme::*;
-use eframe::egui::{self, Color32, Id, Rect, Stroke, StrokeKind, Ui, epaint};
+use eframe::egui::{self, Color32, FontId, Id, Label, Rect, RichText, Stroke, StrokeKind, Ui, epaint};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Activity {
@@ -16,7 +17,160 @@ enum Activity {
     Tool(usize),
 }
 
+#[derive(Clone, PartialEq, Debug)]
+struct TurnStatus {
+    label: String,
+    detail: Option<String>,
+}
+
+fn tool_is_running(is_error: Option<bool>, metadata: Option<&ToolMetadata>) -> bool {
+    metadata.map_or(is_error.is_none(), |m| {
+        matches!(m.status, ToolStatus::Pending | ToolStatus::InProgress)
+    })
+}
+
 impl OxiApp {
+    fn composer_turn_status(&self) -> Option<TurnStatus> {
+        let run = self.active_run_state()?;
+        if !run.waiting_response {
+            return None;
+        }
+        let key = self.active_session_key();
+        if self.remote_offline(key)
+            || run.stream_retrying.is_some()
+            || self.stall_for(key).is_some()
+            || run.pending_approval.is_some()
+        {
+            return None;
+        }
+        let Some(reply) = self
+            .active_session()
+            .messages
+            .last()
+            .filter(|m| m.streaming)
+        else {
+            return Some(TurnStatus {
+                label: "Working".into(),
+                detail: None,
+            });
+        };
+
+        let mut running_count = 0usize;
+        let mut latest_running: Option<(&str, Option<&String>)> = None;
+        for block in &reply.blocks {
+            if let AssistantBlock::Tool {
+                name,
+                args_summary,
+                is_error,
+                metadata,
+                ..
+            } = block
+                && tool_is_running(*is_error, metadata.as_deref())
+            {
+                running_count += 1;
+                latest_running = Some((name.as_str(), args_summary.as_ref()));
+            }
+        }
+        if let Some((name, args)) = latest_running {
+            let (action, target) = crate::ui::messages::running_tool_caption(name, args);
+            let detail = match (target, running_count) {
+                (Some(t), n) if n > 1 => Some(format!("{t} (+{})", n - 1)),
+                (Some(t), _) => Some(t),
+                (None, n) if n > 1 => Some(format!("{n} tools")),
+                (None, _) => None,
+            };
+            return Some(TurnStatus {
+                label: action,
+                detail,
+            });
+        }
+
+        let last_meaningful = reply.blocks.iter().rev().find(|b| match b {
+            AssistantBlock::Thinking(t) | AssistantBlock::Answer(t) => !t.trim().is_empty(),
+            AssistantBlock::Tool { .. } => true,
+        });
+        let label = match last_meaningful {
+            Some(AssistantBlock::Thinking(_)) => "Thinking",
+            Some(AssistantBlock::Tool { .. }) => "Planning next steps",
+            _ => "Working",
+        };
+        Some(TurnStatus {
+            label: label.into(),
+            detail: None,
+        })
+    }
+
+    /// Single quiet micro-status eyebrow anchored directly above the glowing composer card.
+    /// Keeps all live turn telemetry ("Thinking", active tool, "Planning next steps", "Working",
+    /// and elapsed time) in one calm, fixed-height spot so the transcript never jumps.
+    pub(super) fn render_composer_status(&self, ui: &mut Ui) {
+        let Some(status) = self.composer_turn_status() else {
+            return;
+        };
+        let now = ui.input(|i| i.time);
+        let started_at = self.active_run_state().and_then(|r| r.stream_started_at);
+        let elapsed = started_at.map(|t| t.elapsed());
+        let alpha = elapsed.map_or(1.0, |d| (d.as_secs_f32() / 0.18).clamp(0.0, 1.0));
+
+        const STATUS_H: f32 = 18.0;
+        let width = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, STATUS_H), egui::Sense::hover());
+        let inner = rect.shrink2(egui::vec2(14.0, 0.0));
+        let accent = c_accent();
+        let breath = 0.55 + 0.45 * (now as f32 * 2.6).sin();
+
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if let Some(d) = elapsed.filter(|d| d.as_secs() >= 1) {
+                    ui.add(
+                        Label::new(
+                            RichText::new(format_stream_elapsed(d))
+                                .size(FS_TINY)
+                                .color(c_text_faint().gamma_multiply(alpha)),
+                        )
+                        .selectable(false),
+                    );
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (dot_rect, _) = ui
+                        .allocate_exact_size(egui::vec2(10.0, STATUS_H), egui::Sense::hover());
+                    let center = dot_rect.center();
+                    ui.painter().circle_filled(
+                        center,
+                        5.2,
+                        accent.gamma_multiply(0.20 * breath * alpha),
+                    );
+                    ui.painter().circle_filled(
+                        center,
+                        2.4,
+                        accent.gamma_multiply((0.68 + 0.32 * breath) * alpha),
+                    );
+                    ui.add(
+                        Label::new(animated_status_job_alpha(&status.label, FS_TINY, now, alpha))
+                            .selectable(false),
+                    );
+                    if let Some(detail) = status.detail.as_deref()
+                        && ui.available_width() > 36.0
+                    {
+                        ui.add(
+                            Label::new(
+                                RichText::new(detail)
+                                    .font(FontId::monospace(FS_TINY))
+                                    .color(c_text_faint().gamma_multiply(alpha)),
+                            )
+                            .truncate()
+                            .selectable(false),
+                        );
+                    }
+                });
+            });
+        });
+        // Leave breathing room above the composer card so its outer glow halo stays crisp.
+        ui.add_space(2.0);
+    }
+
     fn composer_activity(&self) -> Activity {
         let Some(run) = self.active_run_state() else {
             return Activity::Idle;
@@ -327,6 +481,98 @@ mod tests {
     }
 
     #[test]
+    fn composer_turn_status_tracks_every_live_phase() {
+        let mut app = app();
+        let key = app.active_session_key();
+        assert_eq!(app.composer_turn_status(), None);
+
+        app.run_state_mut(key).begin_waiting_response();
+        assert_eq!(
+            app.composer_turn_status(),
+            Some(TurnStatus {
+                label: "Working".into(),
+                detail: None,
+            })
+        );
+
+        let mut reply = ChatMessage::streaming_assistant(None);
+        reply.append_thinking("Checking retry backoff");
+        app.active_session_mut().messages.push(reply);
+        assert_eq!(
+            app.composer_turn_status(),
+            Some(TurnStatus {
+                label: "Thinking".into(),
+                detail: None,
+            })
+        );
+
+        app.active_session_mut().messages[0].start_tool(
+            "read",
+            Some("1"),
+            Some(&serde_json::json!({"path": "src/main.rs"})),
+        );
+        assert_eq!(
+            app.composer_turn_status(),
+            Some(TurnStatus {
+                label: "Reading".into(),
+                detail: Some("src/main.rs".into()),
+            })
+        );
+
+        app.active_session_mut().messages[0].start_tool(
+            "bash",
+            Some("2"),
+            Some(&serde_json::json!({"command": "cargo test"})),
+        );
+        assert_eq!(
+            app.composer_turn_status(),
+            Some(TurnStatus {
+                label: "Running".into(),
+                detail: Some("cargo test (+1)".into()),
+            })
+        );
+
+        // Once every tool completes, the model is deciding its next move.
+        for block in &mut app.active_session_mut().messages[0].blocks {
+            if let AssistantBlock::Tool { is_error, .. } = block {
+                *is_error = Some(false);
+            }
+        }
+        assert_eq!(
+            app.composer_turn_status(),
+            Some(TurnStatus {
+                label: "Planning next steps".into(),
+                detail: None,
+            })
+        );
+
+        app.active_session_mut().messages[0].append_answer("Done reading.");
+        assert_eq!(
+            app.composer_turn_status(),
+            Some(TurnStatus {
+                label: "Working".into(),
+                detail: None,
+            })
+        );
+
+        app.run_state_mut(key).pending_approval =
+            Some(PendingApproval::for_elicitation(&serde_json::json!({})));
+        assert_eq!(app.composer_turn_status(), None);
+        app.run_state_mut(key).pending_approval = None;
+
+        app.run_state_mut(key).last_event_at = Some(Instant::now() - Duration::from_secs(310));
+        assert_eq!(app.composer_turn_status(), None);
+        app.run_state_mut(key).last_event_at = Some(Instant::now());
+
+        app.run_state_mut(key).stream_retrying = Some("retry".into());
+        assert_eq!(app.composer_turn_status(), None);
+        app.run_state_mut(key).stream_retrying = None;
+
+        app.run_state_mut(key).end_waiting_response();
+        assert_eq!(app.composer_turn_status(), None);
+    }
+
+    #[test]
     #[ignore = "renders the actual composer with simulated turn events"]
     fn render_activity_preview() {
         use egui_kittest::kittest::Queryable;
@@ -334,7 +580,7 @@ mod tests {
         for (theme, width) in [("dark", 720.0), ("light", 320.0), ("dark", 200.0)] {
             let mut initialized = false;
             let mut harness = egui_kittest::Harness::builder()
-                .with_size(egui::vec2(width + 48.0, 130.0))
+                .with_size(egui::vec2(width + 48.0, 156.0))
                 .with_step_dt(1.0 / 30.0)
                 .wgpu()
                 .build_ui_state(
@@ -348,12 +594,15 @@ mod tests {
                         ui.painter()
                             .with_clip_rect(screen)
                             .rect_filled(screen, 0, c_bg_main());
-                        ui.scope_builder(
-                            egui::UiBuilder::new().max_rect(screen.shrink(24.0)),
-                            |ui| {
-                                app.render_composer(ui, width);
-                            },
+                        let area = screen.shrink(24.0);
+                        let composer_h = app.conv.composer.measured_full_h.max(80.0);
+                        let composer_rect = Rect::from_min_max(
+                            egui::pos2(area.left(), area.bottom() - composer_h),
+                            area.right_bottom(),
                         );
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(composer_rect), |ui| {
+                            app.render_composer(ui, width);
+                        });
                     },
                     app(),
                 );

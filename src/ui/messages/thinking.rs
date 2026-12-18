@@ -198,11 +198,56 @@ fn render_thinking_body(ui: &mut Ui, scroll_id: Id, text: &str, live: bool) {
             );
         });
     let r = frame.response.rect;
+    let rail_x = r.left() + 1.0;
+    let top = r.top() + 2.0;
+    let bottom = (r.bottom() - 2.0).max(top);
     ui.painter().vline(
-        r.left() + 1.0,
-        (r.top() + 2.0)..=(r.bottom() - 2.0),
-        Stroke::new(2.0, c_thinking_rail()),
+        rail_x,
+        top..=bottom,
+        Stroke::new(1.5, c_thinking_rail()),
     );
+    if live && bottom - top > 4.0 {
+        paint_live_thinking_rail(ui, rail_x, top, bottom);
+    }
+}
+
+/// Soft copper light beam gliding down the thinking rail while reasoning streams, echoing the
+/// composer's ambient activity trail.
+fn paint_live_thinking_rail(ui: &Ui, x: f32, top: f32, bottom: f32) {
+    let now = ui.input(|i| i.time);
+    let accent = c_accent();
+    // Travel downward from just above top to just below bottom with a gentle rest between passes.
+    let phase = (now * 0.55).rem_euclid(1.35) as f32 - 0.15;
+    const STEPS: usize = 16;
+    const PROFILE: [(f32, f32); 4] = [(-2.6, 0.0), (-0.75, 0.85), (0.75, 0.85), (2.6, 0.0)];
+    let mut mesh = egui::Mesh::default();
+    mesh.reserve_vertices((STEPS + 1) * PROFILE.len());
+    mesh.reserve_triangles(STEPS * (PROFILE.len() - 1) * 2);
+    for i in 0..=STEPS {
+        let t = i as f32 / STEPS as f32;
+        let y = egui::lerp(top..=bottom, t);
+        let behind = phase - t;
+        let span = if behind < 0.0 { 0.14 } else { 0.42 };
+        let light = (1.0 - (behind / span).powi(2)).max(0.0).powi(3);
+        let edge_fade = (t * 6.0).min(1.0) * ((1.0 - t) * 6.0).min(1.0);
+        let strength = (0.12 + 0.88 * light) * edge_fade;
+        let base = mesh.vertices.len() as u32;
+        for (dx, opacity) in PROFILE {
+            mesh.colored_vertex(
+                egui::pos2(x + dx, y),
+                accent.gamma_multiply(strength * opacity),
+            );
+        }
+        if base > 0 {
+            let stride = PROFILE.len() as u32;
+            for j in base..base + stride - 1 {
+                let prev = j - stride;
+                mesh.add_triangle(prev, prev + 1, j);
+                mesh.add_triangle(j, prev + 1, j + 1);
+            }
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
 }
 
 /// One thinking group inside the activity list:

@@ -72,7 +72,7 @@ impl UsageWindow {
     }
 }
 
-fn scope_matches(scope: &str, model: &str) -> bool {
+pub(crate) fn scope_matches(scope: &str, model: &str) -> bool {
     let m = model.trim().to_ascii_lowercase();
     let is_default = m.is_empty() || m == "default";
     scope.split('|').any(|token| {
@@ -213,32 +213,35 @@ pub fn clear_snapshot_for_tests(kind: LlmProviderKind) {
 }
 
 pub fn snapshot(kind: LlmProviderKind) -> Option<QuotaSnapshot> {
-    with_board(|b| b.snapshots.get(&kind).cloned()).map(|mut snap| {
-        // A failed probe must not permanently pin an undated limit. Preserve known resets.
-        let now = now_secs();
-        if snap.updated_at > now.saturating_add(AUTO_REFRESH_SECS)
-            || (snap.updated_at != 0 && now.saturating_sub(snap.updated_at) > 3 * AUTO_REFRESH_SECS)
-        {
-            snap.windows
-                .retain(|w| w.resets_at.is_some_and(|t| t > now));
-            snap.limit_reached = false;
-            snap.credits_left = None;
-            snap.error
-                .get_or_insert_with(|| "Usage data is stale. Refresh to check again.".into());
-        }
-        // Keep the summary flag used by headless and compact status views in sync
-        // with live windows, even between probes. A standalone denial is independent.
-        if !snap.unexplained_limit() {
-            snap.limit_reached = snap.credits_left.is_some_and(|c| c <= 0.0)
-                || snap
-                    .windows
-                    .iter()
-                    .any(|w| w.model_scope.is_none() && w.exhausted(now))
-                || (kind == LlmProviderKind::AntigravityAcp
-                    && antigravity_limit_reached(&snap.windows, now));
-        }
-        snap
-    })
+    with_board(|b| b.snapshots.get(&kind).cloned()).map(|snap| normalize_snapshot(kind, snap))
+}
+
+/// Apply staleness/expiry rules and keep `limit_reached` aligned with live windows.
+pub(crate) fn normalize_snapshot(kind: LlmProviderKind, mut snap: QuotaSnapshot) -> QuotaSnapshot {
+    // A failed probe must not permanently pin an undated limit. Preserve known resets.
+    let now = now_secs();
+    if snap.updated_at > now.saturating_add(AUTO_REFRESH_SECS)
+        || (snap.updated_at != 0 && now.saturating_sub(snap.updated_at) > 3 * AUTO_REFRESH_SECS)
+    {
+        snap.windows
+            .retain(|w| w.resets_at.is_some_and(|t| t > now));
+        snap.limit_reached = false;
+        snap.credits_left = None;
+        snap.error
+            .get_or_insert_with(|| "Usage data is stale. Refresh to check again.".into());
+    }
+    // Keep the summary flag used by headless and compact status views in sync
+    // with live windows, even between probes. A standalone denial is independent.
+    if !snap.unexplained_limit() {
+        snap.limit_reached = snap.credits_left.is_some_and(|c| c <= 0.0)
+            || snap
+                .windows
+                .iter()
+                .any(|w| w.model_scope.is_none() && w.exhausted(now))
+            || (kind == LlmProviderKind::AntigravityAcp
+                && antigravity_limit_reached(&snap.windows, now));
+    }
+    snap
 }
 
 /// Is `kind` (with `model`) known to be out of quota/credit right now (cooling down after a
@@ -259,6 +262,18 @@ pub fn cooldown_left(kind: LlmProviderKind) -> Option<u64> {
 
 pub fn cooldown_for(kind: LlmProviderKind, model: &str) -> Option<u64> {
     remaining_cooldown(kind, Some(model))
+}
+
+/// Active cooldowns for `kind` as `(model_scope, seconds_remaining)`.
+pub fn cooldowns_for(kind: LlmProviderKind) -> Vec<(Option<String>, u64)> {
+    let now = now_secs();
+    with_board(|b| {
+        b.cooldowns
+            .iter()
+            .filter(|((k, _), until)| *k == kind && **until > now)
+            .map(|((_, scope), until)| (scope.clone(), until - now))
+            .collect()
+    })
 }
 
 fn remaining_cooldown(kind: LlmProviderKind, model: Option<&str>) -> Option<u64> {
@@ -605,9 +620,15 @@ impl Drop for RefreshGuard {
     }
 }
 
+fn refresh_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 /// Refresh every probe that applies to the configured providers. `force` ignores the
 /// auto-refresh interval (routing decisions and the Settings "Refresh" button).
 pub async fn refresh(settings: &AppSettings, force: bool) {
+    let _serial = refresh_lock().lock().await;
     let now = now_secs();
     let due = with_board(|b| {
         if force || now < b.last_refresh || now.saturating_sub(b.last_refresh) >= AUTO_REFRESH_SECS

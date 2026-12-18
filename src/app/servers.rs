@@ -373,6 +373,8 @@ impl OxiApp {
                 });
             if needs_settings {
                 self.remote_fetch_settings(&host);
+            } else {
+                self.remote_refresh_quota(&host, false);
             }
             for wi in 0..self.conv.workspaces.len() {
                 if crate::remote::host_of(&self.conv.workspaces[wi].root_path) == Some(&host) {
@@ -422,6 +424,7 @@ impl OxiApp {
         self.conv.servers.remove(host);
         self.conv.servers.save();
         self.remote.settings.remove(host);
+        self.remote.quotas.remove(host);
         if self.conv.settings_page.scope.remote_host() == Some(host) {
             self.switch_settings_scope(SettingsScope::App);
         }

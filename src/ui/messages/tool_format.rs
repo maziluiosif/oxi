@@ -180,6 +180,12 @@ fn other_tool_label(name: &str) -> String {
     }
 }
 
+/// Present-progressive verb and optional short target for a running tool call, shared between
+/// tool pills and the composer micro-status strip.
+pub fn running_tool_caption(name: &str, args_summary: Option<&String>) -> (String, Option<String>) {
+    (tool_running_label(name), tool_target(name, args_summary))
+}
+
 /// Present-progressive verb shown while a tool call is still in flight.
 fn tool_running_label(name: &str) -> String {
     match name {

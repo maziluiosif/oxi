@@ -1,6 +1,6 @@
-//! A turn that stops producing events still shows the sidebar spinner and "Working", so the chat
-//! looks busy forever. After a quiet spell the transcript tail says so and offers a way out.
-//! It replaces the "Working" line (see [`crate::ui::messages::set_turn_stalled`]).
+//! A turn that stops producing events still shows the sidebar spinner and composer status, so the
+//! chat looks busy forever. After a quiet spell the transcript tail says so and offers a way out,
+//! while the composer micro-status and glow pause (`stall_for`).
 
 use std::time::{Duration, Instant};
 
