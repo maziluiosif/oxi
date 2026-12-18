@@ -1819,6 +1819,10 @@ mod tests {
                 .join("\n");
             for arrow in ["Settings → ", "Settings \\u{2192} "] {
                 for (at, _) in text.match_indices(arrow) {
+                    // OS-level paths like macOS "System Settings → Privacy & Security" are not oxi pages.
+                    if text[..at].ends_with("System ") {
+                        continue;
+                    }
                     let rest = text[at + arrow.len()..]
                         .trim_start_matches(|c: char| c.is_whitespace() || c == '\\');
                     if !titles.iter().any(|t| rest.starts_with(t)) {
