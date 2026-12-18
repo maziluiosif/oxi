@@ -49,6 +49,15 @@ pub(super) fn server_spec(
             dir.to_string_lossy().into_owned(),
         ));
     }
+    if let Some(ep) = crate::browser::ipc::resolved_endpoint() {
+        env.push((crate::browser::ipc::BRIDGE_URL_ENV.to_string(), ep.url));
+        env.push((crate::browser::ipc::BRIDGE_TOKEN_ENV.to_string(), ep.token));
+    } else {
+        env.push((
+            crate::browser::ipc::LOCAL_MODE_ENV.to_string(),
+            "1".to_string(),
+        ));
+    }
     Some(ServerSpec {
         command: exe.to_string_lossy().into_owned(),
         args: vec![SUBCOMMAND.to_string()],
@@ -107,6 +116,7 @@ pub(super) fn oxi_tool_name(s: &str) -> Option<&'static str> {
         .chain(crate::evidence::tools::NAMES)
         .chain(crate::delegation::NAMES)
         .chain(crate::orchestrator::NAMES)
+        .chain(crate::browser::tools::NAMES)
         .find(|tool| {
             s.strip_suffix(tool)
                 .and_then(|rest| rest.strip_suffix(['_', '.', '/', ':']))
@@ -198,11 +208,57 @@ fn offers_orchestration() -> bool {
     orchestrator_role() == Some(crate::orchestrator::Role::Lead)
 }
 
+fn read_settings_json() -> Option<Value> {
+    std::fs::read(crate::settings::AppSettings::config_path())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+}
+
+fn tool_enabled_in_json(settings: Option<&Value>, tool_name: &str) -> bool {
+    let index = crate::settings::ALL_TOOL_NAMES
+        .iter()
+        .position(|name| *name == tool_name);
+    match (index, settings) {
+        (Some(index), Some(settings)) => settings["tools_enabled"][index].as_bool().unwrap_or(true),
+        _ => true,
+    }
+}
+
+fn tool_enabled_in_settings(tool_name: &str) -> bool {
+    tool_enabled_in_json(read_settings_json().as_ref(), tool_name)
+}
+
+/// Older daemons launch the current MCP binary without OXI_BROWSER_* variables.
+/// Discover the same GUI endpoint here that the call dispatcher uses, so agents can
+/// find the tools before their first call.
+fn browser_tools() -> Vec<&'static str> {
+    if std::env::var_os(crate::browser::ipc::BRIDGE_URL_ENV).is_none()
+        && std::env::var_os(crate::browser::ipc::LOCAL_MODE_ENV).is_none()
+        && crate::browser::ipc::read_persisted_endpoint().is_none()
+    {
+        return Vec::new();
+    }
+    enabled_browser_tools()
+}
+
+/// A chat connection always provides either the GUI bridge or local mode to its MCP child.
+pub(super) fn enabled_browser_tools() -> Vec<&'static str> {
+    let settings = read_settings_json();
+    crate::browser::tools::NAMES
+        .into_iter()
+        .filter(|name| tool_enabled_in_json(settings.as_ref(), name))
+        .collect()
+}
+
 fn instructions() -> String {
     let mut text = String::from(
         "oxi shows the todo_write checklist live above the user's composer. \
         Use it for any task with 3+ steps or when you lay out a plan.",
     );
+    if let Some(guide) = crate::browser::tools::guidance(&browser_tools()) {
+        text.push(' ');
+        text.push_str(&guide);
+    }
     if scratchpad_enabled() {
         text.push_str(" scratchpad_read and scratchpad reach the user's global notes in oxi.");
     }
@@ -312,6 +368,14 @@ fn handle(msg: &Value) -> Option<Value> {
             if offers_orchestration() {
                 tools.extend(crate::orchestrator::tool_definitions().iter().map(as_mcp));
             }
+            let browser = browser_tools();
+            if !browser.is_empty() {
+                tools.extend(
+                    crate::browser::tools::mcp_tool_definitions()
+                        .into_iter()
+                        .filter(|def| def["name"].as_str().is_some_and(|n| browser.contains(&n))),
+                );
+            }
             json!({ "tools": tools })
         }
         "tools/call"
@@ -328,6 +392,25 @@ fn handle(msg: &Value) -> Option<Value> {
             ) {
                 Ok(text) => (text, false),
                 Err(e) => (e, true),
+            };
+            json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
+        }
+        "tools/call"
+            if msg["params"]["name"]
+                .as_str()
+                .is_some_and(|name| crate::browser::tools::NAMES.contains(&name)) =>
+        {
+            let name = msg["params"]["name"].as_str().unwrap_or_default();
+            let (text, is_error) = if !tool_enabled_in_settings(name) {
+                (
+                    format!("The `{name}` tool is turned off in oxi's Settings → Tools & MCP."),
+                    true,
+                )
+            } else {
+                match crate::browser::tools::call(name, &msg["params"]["arguments"]) {
+                    Ok(text) => (text, false),
+                    Err(e) => (e, true),
+                }
             };
             json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
         }
@@ -446,6 +529,15 @@ mod tests {
         );
         assert_eq!(oxi_tool_name("mcp_oxi_task_status"), Some("task_status"));
         assert_eq!(oxi_tool_name("mcp_oxi_task_cancel"), Some("task_cancel"));
+        assert_eq!(
+            oxi_tool_name("mcp__oxi__browser_navigate"),
+            Some("browser_navigate")
+        );
+        assert_eq!(oxi_tool_name("oxi.browser_click"), Some("browser_click"));
+        assert_eq!(
+            oxi_tool_name("mcp_oxi_browser_console"),
+            Some("browser_console")
+        );
         assert_eq!(
             oxi_tool(
                 &json!({"title": "Scratchpad", "_meta": {"claudeCode": {"toolName": "mcp__oxi__scratchpad"}}})

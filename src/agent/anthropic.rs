@@ -348,7 +348,8 @@ pub async fn run_anthropic_loop(
             match send_with_retry(client.post(&url).headers(headers).json(&body), cancel).await {
                 Ok(res) => res,
                 Err(err) => {
-                    if crate::agent::history::is_context_overflow_error(&err)
+                    if !crate::router::quota::is_quota_error(&err)
+                        && crate::agent::history::is_context_overflow_error(&err)
                         && let Some(smaller) = crate::agent::history::shrink_budget_after_overflow(
                             context_char_budget,
                             &mut overflow_retries,
@@ -434,6 +435,12 @@ pub async fn run_anthropic_loop(
         // The stream died (dropped connection or in-band error event) before the round
         // completed. No tool has been executed yet, so re-sending the round is safe.
         if let Some(err) = stream_error {
+            if crate::router::quota::is_quota_error(&err) {
+                if !round_usage.is_zero() {
+                    let _ = tx.send(AgentEvent::Usage(round_usage));
+                }
+                return Err(err);
+            }
             if cancel.load(Ordering::SeqCst) {
                 break;
             }
@@ -772,11 +779,10 @@ fn parse_anthropic_event(
         }
         // In-band errors (e.g. `overloaded_error`): surface for the round-retry logic.
         "error" => {
-            let msg = v
-                .pointer("/error/message")
-                .and_then(|x| x.as_str())
-                .unwrap_or("Anthropic stream error");
-            *stream_error = Some(msg.to_string());
+            *stream_error = Some(crate::router::quota::provider_error(
+                &v["error"],
+                "Anthropic stream error",
+            ));
         }
         _ => {}
     }

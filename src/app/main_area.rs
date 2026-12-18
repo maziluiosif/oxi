@@ -96,7 +96,16 @@ impl OxiApp {
             } else {
                 0.0
             };
-            let chat_w = (ui.available_width() - git_w).max(60.0);
+            let browser_open = self.conv.browser_ui.open;
+            let browser_w = if browser_open {
+                self.conv.browser_ui.width.clamp(
+                    crate::app::browser_panel::BROWSER_W_MIN,
+                    crate::app::browser_panel::BROWSER_W_MAX,
+                )
+            } else {
+                0.0
+            };
+            let chat_w = (ui.available_width() - git_w - browser_w).max(60.0);
             // `allocate_ui_with_layout` grows its parent allocation when a child reports a wider
             // `min_rect`. That is normally useful, but here it lets a narrow transcript (notably
             // while its scrollbar appears and text re-wraps) push the fixed-width git panel to
@@ -230,6 +239,23 @@ impl OxiApp {
             drop(chat_ui);
             ui.advance_cursor_after_rect(chat_rect);
 
+            // Right browser panel (sits next to chat so user can watch agents browse live).
+            if browser_open {
+                self.render_browser_resize_sep(ui, full_h, git_w);
+                let browser_rect =
+                    egui::Rect::from_min_size(ui.cursor().min, egui::vec2(browser_w, full_h));
+                let mut browser_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("fixed_browser_column")
+                        .max_rect(browser_rect)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                browser_ui.shrink_clip_rect(browser_rect);
+                self.render_browser_panel(&mut browser_ui);
+                drop(browser_ui);
+                ui.advance_cursor_after_rect(browser_rect);
+            }
+
             // Right git panel
             if git_open {
                 self.render_git_resize_sep(ui, full_h);
@@ -274,7 +300,10 @@ impl OxiApp {
         } else {
             crate::ui::window_chrome::WINDOW_CONTROLS_W + 8.0
         };
-        let right_inset = if self.conv.git_ui.open || self.conv.editor.split_rendered {
+        let right_inset = if self.conv.git_ui.open
+            || self.conv.browser_ui.open
+            || self.conv.editor.split_rendered
+        {
             10.0
         } else {
             crate::ui::window_chrome::RIGHT_CONTROLS_W + 4.0
@@ -634,6 +663,41 @@ impl OxiApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(composer_rect), |ui| {
             self.render_composer(ui, column_center_w);
         });
+    }
+
+    pub(super) fn render_browser_resize_sep(&mut self, ui: &mut Ui, full_h: f32, git_w: f32) {
+        const SEP_W: f32 = 6.0;
+        let boundary_x = ui.cursor().min.x;
+        let sep_rect = egui::Rect::from_min_max(
+            egui::pos2(boundary_x - SEP_W * 0.5, ui.min_rect().top()),
+            egui::pos2(boundary_x + SEP_W * 0.5, ui.min_rect().top() + full_h),
+        );
+        let sep = ui.interact(sep_rect, ui.id().with("browser_sep"), Sense::drag());
+        if sep.hovered() || sep.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if sep.dragged()
+            && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+        {
+            self.conv.browser_ui.width = (ui.max_rect().right() - git_w - pos.x).clamp(
+                crate::app::browser_panel::BROWSER_W_MIN,
+                crate::app::browser_panel::BROWSER_W_MAX,
+            );
+            self.conv.settings.browser_panel_width = self.conv.browser_ui.width;
+        }
+        if sep.drag_stopped() {
+            self.save_settings_quietly();
+        }
+        let col = if sep.hovered() || sep.dragged() {
+            c_accent()
+        } else {
+            c_border_subtle()
+        };
+        ui.painter().vline(
+            sep_rect.center().x,
+            sep_rect.y_range(),
+            Stroke::new(1.0, col),
+        );
     }
 
     pub(super) fn render_git_resize_sep(&mut self, ui: &mut Ui, full_h: f32) {

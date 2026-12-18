@@ -20,6 +20,15 @@ pub fn tool_definitions_json(enabled: &[bool], bash_timeout_cap_secs: u32) -> Ve
                     None => continue,
                 }
             }
+            n if crate::browser::tools::NAMES.contains(&n) => {
+                match crate::browser::tools::openai_tool_definitions()
+                    .into_iter()
+                    .find(|d| d["function"]["name"] == *name)
+                {
+                    Some(def) => def,
+                    None => continue,
+                }
+            }
             "read" => serde_json::json!({
                 "type": "function",
                 "function": {

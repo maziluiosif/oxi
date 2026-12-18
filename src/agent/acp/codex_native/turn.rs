@@ -256,13 +256,17 @@ impl CodexTurnCtx {
                 if params["willRetry"].as_bool() != Some(true)
                     && let Some(msg) = format_turn_error(&params["error"])
                 {
-                    self.last_error = Some(msg);
+                    self.last_error =
+                        crate::router::quota::turn_error(self.last_error.take(), Some(msg));
                 }
             }
             "turn/completed" => {
                 let turn = &params["turn"];
                 let status = turn["status"].as_str().unwrap_or("completed").to_owned();
-                let error = format_turn_error(&turn["error"]).or_else(|| self.last_error.take());
+                let error = crate::router::quota::turn_error(
+                    self.last_error.take(),
+                    format_turn_error(&turn["error"]),
+                );
                 if let Some(done) = self.done_tx.take() {
                     let _ = done.send(TurnCompletion { status, error });
                 }

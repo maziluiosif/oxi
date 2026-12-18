@@ -117,9 +117,6 @@ impl OxiApp {
         struct Row {
             source: RowRef,
             is_worker: bool,
-            in_use: bool,
-            preparing: bool,
-            cleaning_up: bool,
             label: String,
             state: TaskState,
             chat: Option<String>,
@@ -128,6 +125,9 @@ impl OxiApp {
             rerouted_from: Option<String>,
             needs_approval: bool,
             discardable: bool,
+            /// Dismiss acts only once its report went out; until then the button is hidden
+            /// rather than silently ignored.
+            dismissable: bool,
         }
         let build_label_and_detail = |status: &crate::delegation::Status, is_worker: bool| {
             let who = crate::delegation::parse_provider(&status.provider)
@@ -172,9 +172,6 @@ impl OxiApp {
                 Row {
                     source: RowRef::Local(i),
                     is_worker,
-                    in_use: t.worker_in_use(),
-                    preparing: t.prep_rx.is_some(),
-                    cleaning_up: t.cleanup.is_some(),
                     label,
                     state: t.status.state,
                     chat: t.status.chat.clone(),
@@ -185,6 +182,7 @@ impl OxiApp {
                     discardable: w.is_some_and(|w| !w.released && w.cwd != w.root)
                         && !t.discard_pending
                         && t.cleanup.is_none(),
+                    dismissable: t.dismissable(),
                 }
             })
             .collect();
@@ -208,9 +206,6 @@ impl OxiApp {
                             delivered: t.delivered,
                         },
                         is_worker,
-                        in_use: t.in_use,
-                        preparing: t.preparing,
-                        cleaning_up: t.cleaning_up,
                         label,
                         state: t.status.state,
                         chat: t.chat_location(),
@@ -219,6 +214,11 @@ impl OxiApp {
                         rerouted_from,
                         needs_approval,
                         discardable: t.discardable,
+                        dismissable: t.status.state.ended()
+                            && t.delivered
+                            && !t.in_use
+                            && !t.preparing
+                            && !t.cleaning_up,
                     }
                 })
                 .collect();
@@ -307,10 +307,7 @@ impl OxiApp {
                     state_label.on_hover_text(note);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if row.state.ended()
-                        && !row.in_use
-                        && !row.preparing
-                        && !row.cleaning_up
+                    if row.dismissable
                         && crate::ui::chrome::dismiss_button(ui)
                             .on_hover_text("Dismiss")
                             .clicked()
@@ -417,7 +414,7 @@ impl OxiApp {
             }
         } else if let Some(ri) = dismiss {
             match &rows[ri].source {
-                RowRef::Local(index) if self.conv.delegations[*index].delivered => {
+                RowRef::Local(index) if self.conv.delegations[*index].dismissable() => {
                     let t = self.conv.delegations.remove(*index);
                     let _ = std::fs::remove_file(crate::delegation::status_path(
                         &crate::delegation::worker_records(&t.parent),

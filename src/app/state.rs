@@ -75,6 +75,7 @@ pub enum SettingsExitAction {
     ToggleTerminal,
     ToggleGitPanel,
     ToggleGitBranches,
+    ToggleBrowserPanel,
 }
 
 /// A destructive action waiting on the shared confirmation modal (see `app::confirm`).
@@ -662,7 +663,7 @@ pub struct LocalRuntimeState {
 /// UI state for the Settings → Voice panel and the composer's mic button. The whisper model
 /// itself lives in the background [`crate::voice_engine::VoiceManager`] thread, not here;
 /// this only tracks what the UI shows.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct VoiceUiState {
     pub downloaded: Vec<crate::voice_models::DownloadedVoiceModel>,
     /// Catalog id currently downloading, if any.
@@ -681,6 +682,17 @@ pub struct VoiceUiState {
     pub hold_space_draft: Option<String>,
     /// The current Space hold has started the microphone and must stop it on release.
     pub hold_space_active: bool,
+    /// Replaced for each recording or manual edit that starts a fresh segment.
+    pub results: Option<Receiver<crate::voice_engine::VoiceMsg>>,
+    pub owner: Option<SessionKey>,
+    pub meter: Option<crate::voice_engine::InputMeter>,
+    pub levels: [f32; 7],
+    pub last_level_at: f64,
+    /// Send was pressed while dictating: send once the final transcript lands.
+    pub send_when_done: bool,
+    /// Draft before the current segment and the last text we wrote to the editor.
+    pub live_base: Option<String>,
+    pub last_input: String,
     pub error: Option<String>,
 }
 
@@ -777,6 +789,8 @@ pub struct ComposerState {
     pub measured_text_h: f32,
     /// Full height of the composer row (from the previous frame) for splitting transcript vs input.
     pub measured_full_h: f32,
+    /// Last drawn bounding box of the composer card, used for drag-and-drop hit testing.
+    pub last_card_rect: Option<eframe::egui::Rect>,
 }
 
 /// Left sidebar: visibility, width, mode, chat search and inline rename.
@@ -1125,6 +1139,7 @@ pub struct ConversationState {
     /// Background filesystem chores (see [`super::chores`]).
     pub chores: Vec<super::chores::Chore>,
     pub git_ui: GitUiState,
+    pub browser_ui: super::browser_panel::BrowserPanelState,
     pub git: crate::git::GitState,
     /// Destructive action awaiting confirmation in the shared modal (delete chat /
     /// workspace / model, git discard). At most one at a time, app-wide.
@@ -1177,10 +1192,6 @@ pub struct ConversationState {
     /// Per-download-operation channel for the voice model catalog (drained each frame),
     /// using the same take/put-back pattern as the local-model receivers.
     pub voice_model_rx: Option<std::sync::mpsc::Receiver<crate::voice_models::VoiceModelMsg>>,
-    /// Long-lived channel from the background [`crate::voice_engine::VoiceManager`] thread
-    /// (created once at startup, never disconnects — `OxiApp::voice` keeps a sender alive
-    /// for the app's lifetime).
-    pub voice_rx: std::sync::mpsc::Receiver<crate::voice_engine::VoiceMsg>,
 }
 
 /// A button on the sidebar notice that opens a file. It belongs to one notice text, so a

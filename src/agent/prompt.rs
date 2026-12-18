@@ -45,6 +45,10 @@ fn tool_guidance(enabled: &[&str]) -> String {
     if enabled.contains(&"task") {
         out.push_str("\n- Delegation: use `task` to hand a self-contained, read-only investigation to a sub-agent with fresh context (e.g. mapping how a feature is wired across many files). Launch several at once for independent questions. Sub-agents cannot edit files and do not see this conversation, so give complete instructions, then verify key claims yourself before editing.");
     }
+    if let Some(guide) = crate::browser::tools::guidance(enabled) {
+        out.push_str("\n- ");
+        out.push_str(&guide);
+    }
     if enabled.contains(&"delegate_task") {
         out.push_str("\n- Other agents: `delegate_task` hands a task to another provider or model (e.g. a second opinion or an independent review of your change) as a separate chat with the same approval rules. It returns at once; the report comes back to this chat as a message, or read it with `task_status`. Give it the complete task, and use `worktree` when it would change files.");
     }
@@ -206,12 +210,23 @@ mod tests {
         assert!(prompt.contains("run `diagnostics`"));
         assert!(prompt.contains("use `task`"));
         assert!(prompt.contains("use `scratchpad`"));
+        assert!(prompt.contains("integrated Browser panel"));
+        assert!(prompt.contains("browser_navigate to open a site"));
+        assert!(prompt.contains("unless the user explicitly requests"));
+        assert!(prompt.contains("ask before switching"));
+        let tabs = tool_guidance(&["browser_tabs"]);
+        assert!(tabs.contains("browser_tabs with action=open"));
+        assert!(!tabs.contains("browser_navigate"));
+        let partial = tool_guidance(&["browser_snapshot"]);
+        assert!(partial.contains("browser_snapshot"));
+        assert!(!partial.contains("browser_navigate"));
+        assert!(!partial.contains("browser_console"));
 
         for (on, name) in settings.tools_enabled.iter_mut().zip(ALL_TOOL_NAMES) {
             *on = !matches!(
                 name,
                 "todo_write" | "diagnostics" | "task" | "scratchpad" | "delegate_task"
-            );
+            ) && !crate::browser::tools::NAMES.contains(&name);
         }
         let prompt =
             build_system_prompt_with_project_instructions(&settings, "/tmp/workspace", None, None);

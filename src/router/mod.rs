@@ -79,7 +79,7 @@ pub async fn resolve(
         .rposition(|m| m.role == MsgRole::User)
         .unwrap_or(chat.len())];
     let previous = previous_route(earlier);
-    let signals = gather_signals(&configured);
+    let signals = gather_signals(settings, &configured);
     decide::decide(&decide::DecideInput {
         settings,
         strategy,
@@ -120,7 +120,7 @@ pub fn helper_config(
         has_images: false,
         signals: vec!["helper task".into()],
     };
-    let signals = gather_signals(&configured);
+    let signals = gather_signals(settings, &configured);
     let picked = decide::decide(&decide::DecideInput {
         settings,
         strategy: RouterStrategy::from_id(&cfg.model_id),
@@ -153,7 +153,7 @@ pub fn apply(settings: &mut AppSettings, note: &RouteNote) {
     cfg.effort = note.effort.clone();
 }
 
-pub fn gather_signals(configured: &[LlmProviderKind]) -> decide::Signals {
+pub fn gather_signals(settings: &AppSettings, configured: &[LlmProviderKind]) -> decide::Signals {
     let mut signals = decide::Signals {
         month_spend: ledger::spend_this_month(),
         ..Default::default()
@@ -164,6 +164,12 @@ pub fn gather_signals(configured: &[LlmProviderKind]) -> decide::Signals {
         }
         if let Some(left) = quota::cooldown_left(kind) {
             signals.cooldown.insert(kind, left);
+        } else {
+            for model in decide::provider_models(settings, kind) {
+                if let Some(left) = quota::cooldown_for(kind, &model) {
+                    signals.model_cooldown.insert((kind, model), left);
+                }
+            }
         }
     }
     signals

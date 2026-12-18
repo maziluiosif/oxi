@@ -1241,10 +1241,8 @@ impl Server {
                 "Worker {id} is active, being cleaned up, or already released."
             ));
         }
-        if w.cwd == w.root {
-            let msg = format!(
-                "Worker {id} worked in the workspace itself. Its changes are already there."
-            );
+        if let Some(answer) = crate::orchestrator::merge_without_tree(id, &t.status) {
+            let msg = answer?;
             if let Some(reply) = reply {
                 crate::orchestrator::reply(dir, reply, &Ok(msg));
             } else {
@@ -1294,12 +1292,7 @@ impl Server {
                 let t = &mut self.delegations[i];
                 t.cleanup = None;
                 t.discard_pending = false;
-                if let Some(w) = t.status.worker.as_mut() {
-                    w.released = result.is_ok();
-                }
-                if let Err(e) = &result {
-                    t.status.error = Some(e.clone());
-                }
+                crate::orchestrator::record_cleanup(&mut t.status, &result);
                 t.save();
                 if let Some(reply) = reply {
                     crate::orchestrator::reply(&t.dir, reply, &result);

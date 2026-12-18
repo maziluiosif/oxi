@@ -254,11 +254,7 @@ pub(super) async fn dispatch(
         let waiter = pending.lock().await.remove(&id);
         if let Some(w) = waiter {
             if let Some(err) = v.get("error") {
-                let msg = err
-                    .get("message")
-                    .and_then(|m| m.as_str())
-                    .unwrap_or("ACP error")
-                    .to_string();
+                let msg = crate::router::quota::provider_error(err, "ACP error");
                 let _ = w.send(Err(msg));
             } else {
                 let _ = w.send(Ok(v.get("result").cloned().unwrap_or(Value::Null)));

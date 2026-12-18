@@ -25,6 +25,12 @@ pub(super) async fn classify(
     if !settings.router.use_jev {
         return classify::classify(input);
     }
+    if !settings.is_provider_enabled(LlmProviderKind::OpenRouter) {
+        return fallback(input, "OpenRouter disabled");
+    }
+    if super::quota::is_exhausted(LlmProviderKind::OpenRouter, MODEL) {
+        return fallback(input, "OpenRouter quota unavailable");
+    }
     let cfg = settings.provider(LlmProviderKind::OpenRouter);
     let Ok(key) = crate::agent::configured_openrouter_key(cfg) else {
         return fallback(input, "no OpenRouter API key");
@@ -212,8 +218,7 @@ fn decision(response: &Value) -> Result<(Tier, f64), &'static str> {
 }
 
 fn profile(input: &ClassifyInput<'_>, tier: Tier, mut signals: Vec<String>) -> TaskProfile {
-    let cpt = input.chars_per_token.max(1.0);
-    let est_input_tokens = ((input.history_chars + input.text.len()) as f32 / cpt) as u64 + 4_000;
+    let est_input_tokens = classify::estimate_input(input);
     let mut tier = tier;
     if input.plan_mode
         || input.has_images

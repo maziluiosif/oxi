@@ -11,6 +11,7 @@ use crate::settings::AppSettings;
 mod activity_window;
 mod agent_handlers;
 mod attachments;
+pub(crate) mod browser_panel;
 pub(crate) mod chat_search;
 mod chat_status;
 mod chat_sync;
@@ -41,6 +42,8 @@ mod import_sessions;
 mod input_history;
 mod key_guard;
 mod links;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_dnd;
 mod main_area;
 pub(crate) mod mentions;
 #[cfg(target_os = "macos")]
@@ -118,6 +121,9 @@ pub struct OxiApp {
     /// The native menu bar, installed once the window exists (see [`OxiApp::install_menu_bar`]).
     #[cfg(target_os = "macos")]
     menu_bar: Option<menu_bar::MenuBar>,
+    /// Main-thread host for embedded native WebView tabs (`WKWebView` / `WebView2`), attached once
+    /// the real GUI window exists (see [`OxiApp::attach_native_webview`]).
+    pub(crate) native_webview: Option<crate::browser::webview::NativeWebViewHost>,
     /// Menu items and palette commands waiting to be replayed as input (see
     /// [`OxiApp::queue_action`]).
     queued_actions: Vec<commands::QueuedAction>,
@@ -185,6 +191,13 @@ impl OxiApp {
         crate::agent::activity_log::set_enabled(settings.activity_log_enabled);
         let git_open = settings.git_open;
         let git_width = settings.git_width;
+        let browser_panel_open = settings.browser_panel_open;
+        let browser_panel_width = settings.browser_panel_width;
+        let browser_binary_path = settings.browser_binary_path.clone();
+        let browser_mgr = crate::browser::BrowserManager::shared();
+        browser_mgr.set_backend(settings.browser_backend);
+        browser_mgr.set_custom_binary_path(&browser_binary_path);
+        let _ = crate::browser::ipc::ensure_started();
         let last_active_workspace_root_path = settings.last_active_workspace_root_path.clone();
         let last_active_session_file = settings.last_active_session_file.clone();
         // Restore persisted workspaces. Launching from a project folder opens it too (first),
@@ -253,7 +266,7 @@ impl OxiApp {
                 servers.active = active_scope;
             }
         }
-        let (voice, voice_rx) = crate::voice_engine::VoiceManager::spawn();
+        let voice = crate::voice_engine::VoiceManager::spawn();
         let mut app = Self {
             conn: ConnectionState {
                 connect_error: None,
@@ -318,6 +331,11 @@ impl OxiApp {
                     width: git_width,
                     ..Default::default()
                 },
+                browser_ui: browser_panel::BrowserPanelState {
+                    open: browser_panel_open,
+                    width: browser_panel_width,
+                    ..Default::default()
+                },
                 git: crate::git::GitState::default(),
                 confirm_prompt: None,
                 worktree_risk: None,
@@ -361,7 +379,6 @@ impl OxiApp {
                     ..Default::default()
                 },
                 voice_model_rx: None,
-                voice_rx,
             },
             terminals: Vec::new(),
             active_terminal: 0,
@@ -377,6 +394,7 @@ impl OxiApp {
             clipboard_image_paste_key_down: false,
             #[cfg(target_os = "macos")]
             menu_bar: None,
+            native_webview: None,
             queued_actions: Vec::new(),
             pending_app_actions: Vec::new(),
             chat_watch: Default::default(),
@@ -592,6 +610,7 @@ impl OxiApp {
 
     /// Save the current composer input/images to the active session, load from the target.
     fn swap_session_input(&mut self, new_workspace: usize, new_session: usize) {
+        self.cancel_dictation();
         // Edit & retry is intentionally scoped to the active transcript. Leaving it is equivalent
         // to Cancel, so the original per-session draft is not accidentally replaced.
         self.cancel_edit_last_prompt();

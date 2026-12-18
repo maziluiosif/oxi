@@ -167,16 +167,36 @@ pub(crate) fn orchestrator_team(
                 model
             };
             let snap = crate::router::quota::snapshot(kind);
-            let cooldown = crate::router::quota::cooldown_left(kind);
+            let cooldown = crate::router::quota::cooldown_for(kind, &effective_model);
             let snap_exhausted = snap
                 .as_ref()
                 .is_some_and(|s| s.is_exhausted_for(&effective_model, now));
             let exhausted = cooldown.is_some() || snap_exhausted;
             let used_pct = snap.as_ref().and_then(|s| s.used_pct_for(&effective_model));
             let quota = snap.and_then(|snap| {
-                let mut parts: Vec<String> = snap.windows.iter().map(|w| w.summary(now)).collect();
+                let applicable: Vec<_> = snap
+                    .windows
+                    .iter()
+                    .filter(|w| w.applies_to(&effective_model))
+                    .collect();
+                let windows: Vec<_> = if applicable.is_empty() {
+                    snap.windows.iter().collect()
+                } else {
+                    applicable
+                };
+                let mut parts: Vec<String> = windows.into_iter().map(|w| w.summary(now)).collect();
+                if snap.credits_left.is_some_and(|c| c <= 0.0) {
+                    parts.push("$0.00 credit left".into());
+                }
                 if snap_exhausted {
-                    parts.insert(0, "limit reached".into());
+                    let exhausted_label = match snap.reset_in(&effective_model, now) {
+                        Some(secs) => format!(
+                            "limit reached (resets in {})",
+                            crate::router::decide::short_duration(secs)
+                        ),
+                        None => "limit reached".into(),
+                    };
+                    parts.insert(0, exhausted_label);
                 }
                 (!parts.is_empty()).then(|| parts.join(", "))
             });

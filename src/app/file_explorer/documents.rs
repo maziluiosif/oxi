@@ -120,6 +120,70 @@ impl OxiApp {
         self.open_editor_file_impl(path, false);
     }
 
+    /// Open a local file directly in an Oxi tab even when it lives outside the active workspace
+    /// (for example a PDF, Word doc, spreadsheet, GIF, or readable document linked from chat or
+    /// dropped onto the editor pane). Files inside the workspace delegate to the standard path.
+    pub(crate) fn open_external_preview_file(&mut self, path: PathBuf, line: Option<usize>) {
+        let root = PathBuf::from(&self.active_workspace().root_path);
+        let safe_root = crate::vfs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        let Ok(safe_path) = crate::vfs::canonicalize(&path) else {
+            self.notify_composer(format!(
+                "Could not open {}: file does not exist.",
+                path.display()
+            ));
+            return;
+        };
+        if safe_path.starts_with(&safe_root) {
+            let _ = self.open_file_at_line(safe_path, line);
+            return;
+        }
+        self.conv.editor.hidden_active = None;
+        if let Some(index) = self
+            .conv
+            .editor
+            .documents
+            .iter()
+            .position(|document| document.path == safe_path)
+        {
+            self.conv.editor.active = Some(index);
+            self.conv.editor.diff_tab_active = false;
+            self.conv.editor.markdown_preview_active = false;
+            if let Some(line) = line {
+                let doc = &self.conv.editor.documents[index];
+                if doc.media.is_none() {
+                    let byte = super::navigation_diff::line_start_byte_pub(
+                        &doc.content,
+                        line.saturating_sub(1),
+                    );
+                    self.conv.editor.navigation_target = Some((safe_path, byte..byte));
+                }
+            }
+            return;
+        }
+        match load_document(&safe_path) {
+            Ok(loaded) => {
+                let is_text = loaded.1.is_none();
+                let content_for_line = if is_text && line.is_some() {
+                    Some(loaded.0.clone())
+                } else {
+                    None
+                };
+                self.push_loaded_document(safe_path.clone(), loaded, false);
+                if let (Some(line), Some(content)) = (line, content_for_line) {
+                    let byte = super::navigation_diff::line_start_byte_pub(
+                        &content,
+                        line.saturating_sub(1),
+                    );
+                    self.conv.editor.navigation_target = Some((safe_path, byte..byte));
+                }
+            }
+            Err(error) => {
+                self.conv.editor.error = Some(error.clone());
+                self.notify_composer(error);
+            }
+        }
+    }
+
     pub(super) fn open_editor_file_impl(&mut self, path: PathBuf, reveal_in_explorer: bool) {
         let root = PathBuf::from(&self.active_workspace().root_path);
         let safe_root = crate::vfs::canonicalize(&root).unwrap_or_else(|_| root.clone());
@@ -336,12 +400,14 @@ impl OxiApp {
 
     /// Tell ACP agents what the editor shows (see [`crate::open_buffers`]).
     fn publish_open_buffers(&self) {
+        let root = PathBuf::from(&self.active_workspace().root_path);
+        let safe_root = crate::vfs::canonicalize(&root).unwrap_or(root);
         crate::open_buffers::publish(
             self.conv
                 .editor
                 .documents
                 .iter()
-                .filter(|d| d.media.is_none() && !d.is_scratchpad)
+                .filter(|d| d.media.is_none() && !d.is_scratchpad && d.path.starts_with(&safe_root))
                 .map(|d| crate::open_buffers::OpenTab {
                     path: &d.path,
                     revision: d.content_revision,

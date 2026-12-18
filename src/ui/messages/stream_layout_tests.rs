@@ -141,7 +141,7 @@ fn long_thinking_stays_bounded_while_live_and_folds_cleanly_when_tools_start() {
 }
 
 #[test]
-fn streaming_commentary_keeps_activity_visible_below_the_answer_until_finished() {
+fn streaming_transcript_omits_redundant_status_labels_and_keeps_answer_steady() {
     for activity in [
         vec![],
         vec![AssistantBlock::Thinking("Checking the code.".into())],
@@ -163,15 +163,18 @@ fn streaming_commentary_keeps_activity_visible_below_the_answer_until_finished()
 
         let answer_y = text_ys(&ctx, &mut frame, &msg, "I will check the next file.")[0];
         for _ in 0..3 {
-            let status_ys = text_ys(&ctx, &mut frame, &msg, "Working");
             assert!(
-                status_ys.iter().any(|&y| y > answer_y),
-                "a running turn must keep an activity indicator at its visible tail"
+                text_ys(&ctx, &mut frame, &msg, "Working").is_empty(),
+                "live turn status belongs in the composer micro-status strip, not the transcript"
+            );
+            assert!(
+                text_ys(&ctx, &mut frame, &msg, "Planning next steps").is_empty(),
+                "planning status belongs in the composer micro-status strip, not the transcript"
             );
             assert_eq!(
                 text_ys(&ctx, &mut frame, &msg, "I will check the next file.")[0],
                 answer_y,
-                "the idle activity indicator must not move the answer"
+                "streaming answer must not drift across frames"
             );
         }
 

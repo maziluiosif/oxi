@@ -24,7 +24,7 @@ pub fn parse(text: &str) -> Option<Preference> {
     let mut in_code = false;
     let mut result = None;
     for line in text.lines() {
-        if line.trim_start().starts_with("```") {
+        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
             in_code = !in_code;
             continue;
         }
@@ -179,11 +179,11 @@ pub fn wants_image_generation(text: &str) -> bool {
     let text = normalized(text);
     let mut in_code = false;
     for line in text.lines() {
-        if line.trim_start().starts_with("```") {
+        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
             in_code = !in_code;
             continue;
         }
-        if in_code || line.trim_start().starts_with('>') {
+        if in_code || line.trim_start().starts_with(['>', '"', '\'']) {
             continue;
         }
         let words: Vec<&str> = line
@@ -191,7 +191,14 @@ pub fn wants_image_generation(text: &str) -> bool {
             .filter(|w| !w.is_empty())
             .collect();
         for (i, word) in words.iter().enumerate() {
-            if VERBS.contains(word) && words[i + 1..].iter().take(5).any(|w| NOUNS.contains(w)) {
+            let negated = words[i.saturating_sub(2)..i]
+                .iter()
+                .any(|w| matches!(*w, "not" | "never" | "nu" | "fara" | "without" | "dont"))
+                || words[..i].ends_with(&["don", "t"]);
+            if !negated
+                && VERBS.contains(word)
+                && words[i + 1..].iter().take(5).any(|w| NOUNS.contains(w))
+            {
                 return true;
             }
         }
@@ -287,6 +294,7 @@ mod tests {
         assert!(parse("Nu folosi Codex").is_none());
         assert!(parse("Cum pot folosi Codex?").is_none());
         assert!(parse("> use codex\n```\nuse claude\n```").is_none());
+        assert!(parse("~~~\nuse codex\n~~~").is_none());
         assert!(parse("Use Codex or Claude").is_none());
         assert!(parse("use codexwhatever").is_none());
         for text in [
@@ -388,6 +396,15 @@ mod tests {
         }
         for text in [
             "fix the logo alignment in the header",
+            "~~~\ndraw a picture\n~~~",
+            "Do not generate an image",
+            "Don't draw a picture",
+            "Nu genera o imagine",
+            "Nu desena un logo",
+            "Nu crea imagini",
+            "Nu îmi genera o imagine",
+            "Nu fă un logo",
+            "\"generate an image\" is a prompt",
             "ce vezi în imaginea atașată?",
             "make the tests pass",
             "fă logo-ul mai mare",

@@ -27,6 +27,35 @@ fn is_retryable_status(status: reqwest::StatusCode) -> bool {
 /// Turn an HTTP status + body into a short, actionable error for the chat UI.
 pub(super) fn format_http_error(status: reqwest::StatusCode, body: &str) -> String {
     let code = status.as_u16();
+    // Quota codes and reset hints can be past the snippet boundary. Extract them
+    // before truncating a long server response or adding a misleading auth hint.
+    let parsed = serde_json::from_str::<serde_json::Value>(body).ok();
+    let quota_message = parsed
+        .as_ref()
+        .map(|value| {
+            let detail = value
+                .get("error")
+                .filter(|e| e.is_object())
+                .unwrap_or(value);
+            let fallback = if matches!(code, 402 | 429) {
+                "Usage limit reached"
+            } else {
+                ""
+            };
+            crate::router::quota::provider_error(detail, fallback)
+        })
+        .filter(|s| crate::router::quota::is_quota_error(s));
+    if let Some(message) = quota_message {
+        let short = if message.len() > 280 {
+            format!(
+                "Usage limit reached. …{}",
+                &message[message.ceil_char_boundary(message.len() - 230)..]
+            )
+        } else {
+            message
+        };
+        return format!("HTTP {code}: {short}");
+    }
     let snippet = body.trim();
     let snippet = if snippet.len() > 280 {
         let cut = snippet
@@ -61,17 +90,19 @@ pub(super) fn format_http_error(status: reqwest::StatusCode, body: &str) -> Stri
     }
 }
 
-/// `Retry-After` in seconds if the server sent one (capped at 60s).
+/// Preserve the full delay for the router, including HTTP dates.
 fn retry_after(res: &reqwest::Response) -> Option<Duration> {
-    let secs = res
+    let raw = res
         .headers()
         .get(reqwest::header::RETRY_AFTER)?
         .to_str()
         .ok()?
-        .trim()
-        .parse::<u64>()
-        .ok()?;
-    Some(Duration::from_secs(secs.min(60)))
+        .trim();
+    let secs = raw.parse::<u64>().ok().or_else(|| {
+        let until = chrono::DateTime::parse_from_rfc2822(raw).ok()?.timestamp();
+        u64::try_from(until - chrono::Utc::now().timestamp()).ok()
+    })?;
+    Some(Duration::from_secs(secs))
 }
 
 /// Exponential backoff with jitter: ~1s, 2s, 4s, 8s (attempt is 1-based).
@@ -128,7 +159,19 @@ pub(super) async fn send_with_retry(
                 let status = res.status();
                 let wait = retry_after(&res);
                 let body = res.text().await.unwrap_or_default();
-                (format_http_error(status, &body), wait)
+                let mut error = format_http_error(status, &body);
+                if status.as_u16() == 429 {
+                    if let Some(delay) = wait {
+                        error.push_str(&format!(" Retry-After: {}", delay.as_secs()));
+                    }
+                    // Do not repeatedly submit a rejected turn before the next window.
+                    if wait.is_some_and(|d| d.as_secs() > 5)
+                        || crate::router::quota::is_quota_error(&body)
+                    {
+                        return Err(error);
+                    }
+                }
+                (error, wait.map(|w| w.min(Duration::from_secs(60))))
             }
             Ok(res) => {
                 let status = res.status();
@@ -190,6 +233,27 @@ fn log_request(builder: &reqwest::RequestBuilder) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn quota_rejection_preserves_full_retry_after_without_reposting() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(429).insert_header("Retry-After", "7200"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            send_with_retry(reqwest::Client::new().post(server.uri()), &cancel),
+        )
+        .await
+        .unwrap();
+        let error = result.unwrap_err();
+        assert!(
+            crate::router::quota::is_quota_error(&error) && error.contains("Retry-After: 7200")
+        );
+    }
+
     #[test]
     fn retryable_statuses() {
         for code in [408u16, 429, 500, 502, 503, 504, 529] {
@@ -215,6 +279,15 @@ mod tests {
         assert!(backoff_delay(3) >= Duration::from_millis(4000));
         // Attempts beyond the cap keep the max base (16s) instead of overflowing.
         assert!(backoff_delay(30) < Duration::from_secs(17));
+    }
+
+    #[test]
+    fn structured_quota_is_detected_before_http_truncation() {
+        let body = serde_json::json!({"error":{"message":"x".repeat(500),"code":"insufficient_quota","retry_after":300}});
+        let error = format_http_error(reqwest::StatusCode::FORBIDDEN, &body.to_string());
+        assert!(crate::router::quota::is_quota_error(&error) && error.contains("reset at"));
+        assert!(!error.contains("sign-in"));
+        assert!(error.len() < 310);
     }
 
     #[test]

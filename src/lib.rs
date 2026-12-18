@@ -12,7 +12,10 @@
 mod agent;
 mod app;
 mod app_dirs;
+mod askpass;
+mod browser;
 mod child_env;
+mod claude_code_auth;
 mod code_nav;
 mod compute;
 mod computer_use;
@@ -53,6 +56,7 @@ mod update;
 mod vfs;
 mod voice_engine;
 mod voice_models;
+mod voice_stream;
 
 use app::OxiApp;
 use eframe::egui::IconData;
@@ -84,6 +88,7 @@ pub fn run() -> eframe::Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("update") => std::process::exit(update::run_cli_update(args.next())),
+        Some(askpass::SUBCOMMAND) => std::process::exit(askpass::run_cli(args)),
         Some(agent::acp::oxi_mcp::SUBCOMMAND) => {
             std::process::exit(agent::acp::oxi_mcp::run_stdio())
         }
@@ -124,6 +129,7 @@ pub fn run() -> eframe::Result<()> {
         Box::new(|cc| {
             let mut app = OxiApp::new();
             app.install_menu_bar(&cc.egui_ctx);
+            app.attach_native_webview();
             // Register the persisted font choice so the theme's font install picks it up.
             theme::set_active_fonts(theme::FontSelection {
                 ui: app.conv.settings.ui_font.clone(),

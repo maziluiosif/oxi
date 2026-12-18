@@ -32,12 +32,18 @@ pub(super) fn quota_json(
     snapshot: Option<crate::router::quota::QuotaSnapshot>,
 ) -> Value {
     let now = crate::router::quota::now_secs();
+    let cooldowns: Vec<Value> = crate::router::quota::cooldowns_for(kind)
+        .into_iter()
+        .map(|(scope, left_secs)| json!({ "scope": scope, "left_secs": left_secs }))
+        .collect();
     let Some(snap) = snapshot else {
         return json!({
             "provider": kind.slug(),
             "supported": enabled.is_some(),
             "enabled": enabled.unwrap_or(false),
+            "has_snapshot": false,
             "windows": [],
+            "cooldowns": cooldowns,
         });
     };
     let windows: Vec<Value> = snap
@@ -58,15 +64,106 @@ pub(super) fn quota_json(
             })
         })
         .collect();
+    let updated_ago = (snap.updated_at > 0).then(|| now.saturating_sub(snap.updated_at));
     json!({
         "provider": kind.slug(),
         "supported": true,
         "enabled": true,
+        "has_snapshot": true,
         "windows": windows,
         "plan": snap.plan,
         "credits_left": snap.credits_left,
         "limit_reached": snap.limit_reached,
+        "source": (!snap.source.is_empty()).then_some(snap.source),
+        "updated_ago": updated_ago,
         "error": snap.error,
+        "cooldowns": cooldowns,
+    })
+}
+
+/// Decoded remote quota payload: provider kind, optional snapshot, and active cooldown
+/// deadlines `(model_scope, local_unix_until)`.
+pub(crate) struct ParsedQuota {
+    pub kind: LlmProviderKind,
+    pub snapshot: Option<crate::router::quota::QuotaSnapshot>,
+    pub cooldowns: Vec<(Option<String>, u64)>,
+}
+
+/// Reconstruct a remote host's quota snapshot and active cooldown deadlines (in local unix
+/// seconds, converted from relative `resets_in` / `updated_ago` / `left_secs` so client/server
+/// clock skew does not affect countdowns). Also accepts older `quota.get` payloads that predate
+/// `has_snapshot`, `updated_ago`, `source`, and `cooldowns`.
+pub(crate) fn quota_from_json(v: &Value) -> Option<ParsedQuota> {
+    use crate::router::quota::{QuotaSnapshot, UsageWindow, now_secs};
+    let slug = v["provider"].as_str()?;
+    let kind = LlmProviderKind::ALL
+        .into_iter()
+        .find(|k| k.slug() == slug)?;
+    let now = now_secs();
+    let cooldowns: Vec<(Option<String>, u64)> = v["cooldowns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let left = c["left_secs"].as_u64()?;
+            if left == 0 {
+                return None;
+            }
+            let scope = c["scope"].as_str().map(str::to_string);
+            Some((scope, now.saturating_add(left)))
+        })
+        .collect();
+
+    let windows: Vec<UsageWindow> = v["windows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| {
+            let label = w["label"].as_str()?.to_string();
+            let used_pct = w["used_pct"].as_f64().unwrap_or(0.0);
+            let resets_at = w["resets_in"].as_u64().map(|secs| now.saturating_add(secs));
+            let model_scope = w["scope"].as_str().map(str::to_string);
+            Some(UsageWindow {
+                label,
+                used_pct,
+                resets_at,
+                model_scope,
+            })
+        })
+        .collect();
+    let plan = v["plan"].as_str().map(str::to_string);
+    let credits_left = v["credits_left"].as_f64();
+    let limit_reached = v["limit_reached"].as_bool().unwrap_or(false);
+    let source = v["source"].as_str().unwrap_or_default().to_string();
+    let error = v["error"].as_str().map(str::to_string);
+
+    let has_snapshot = v["has_snapshot"].as_bool().unwrap_or_else(|| {
+        !windows.is_empty()
+            || plan.is_some()
+            || credits_left.is_some()
+            || limit_reached
+            || error.is_some()
+    });
+    let snapshot = has_snapshot.then(|| {
+        let updated_at = match v["updated_ago"].as_u64() {
+            Some(ago) => now.saturating_sub(ago),
+            None if !windows.is_empty() || plan.is_some() || credits_left.is_some() => now,
+            None => 0,
+        };
+        QuotaSnapshot {
+            windows,
+            credits_left,
+            plan,
+            limit_reached,
+            source,
+            updated_at,
+            error,
+        }
+    });
+    Some(ParsedQuota {
+        kind,
+        snapshot,
+        cooldowns,
     })
 }
 

@@ -2066,7 +2066,7 @@ async fn run_prompt(
         with_missed(&missed, &text)
     };
     let text = if send_rules {
-        learned_rules::with_rules(&cwd, &text)
+        with_session_rules(&cwd, &text)
     } else {
         text
     };
@@ -2445,6 +2445,16 @@ fn is_advertised_command(text: &str, command_line: &str, cwd: &std::path::Path) 
         && commands::available(command_line, cwd)
             .iter()
             .any(|c| c.name == name)
+}
+
+/// Some clients only expose MCP instructions after the agent has already chosen a tool.
+/// Send the browser rule on the first regular turn of each connection, including resumes.
+fn with_session_rules(cwd: &std::path::Path, text: &str) -> String {
+    let text = learned_rules::with_rules(cwd, text);
+    match crate::browser::tools::browser_rule(&oxi_mcp::enabled_browser_tools()) {
+        Some(rule) => format!("<oxi_browser>\n{rule}\n</oxi_browser>\n\n{text}"),
+        None => text,
+    }
 }
 
 /// How the agent gets back what a handoff transcript trimmed.

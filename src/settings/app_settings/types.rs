@@ -190,13 +190,27 @@ impl Default for LocalHfSettings {
     }
 }
 
-/// Settings for local speech-to-text dictation. The whisper model itself is loaded lazily
+/// Which engine turns dictated speech into text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DictationBackend {
+    /// Whisper on this machine (`crate::voice_engine`).
+    #[default]
+    Local,
+    /// Claude's speech-to-text with Claude Code's sign-in (`crate::voice_stream`): live text,
+    /// no model download. Not a public API, so it stays opt-in.
+    Claude,
+}
+
+/// Settings for speech-to-text dictation. The whisper model itself is loaded lazily
 /// by `crate::voice_engine::VoiceManager`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DictationSettings {
     /// Master on/off switch.
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default)]
+    pub backend: DictationBackend,
     /// Catalog id of the selected downloaded model.
     #[serde(default)]
     pub model_id: Option<String>,
@@ -216,6 +230,7 @@ impl Default for DictationSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            backend: DictationBackend::Local,
             model_id: None,
             keep_loaded: false,
             language: default_dictation_language(),

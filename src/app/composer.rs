@@ -1,3 +1,5 @@
+#[path = "composer/activity.rs"]
+mod activity;
 #[path = "composer/mention_menu.rs"]
 mod mention_menu;
 #[path = "composer/plan_tasks.rs"]
@@ -580,6 +582,7 @@ impl OxiApp {
             ui.vertical(|ui| {
                 let composer_w = chat_column_max.min(column_center_w);
                 ui.set_width(composer_w);
+                self.render_composer_status(ui);
                 let mut controls_rect = egui::Rect::NOTHING;
                 let composer_card = Frame::new()
                     .fill(c_bg_elevated())
@@ -714,7 +717,7 @@ impl OxiApp {
                             && enter_pressed
                             && !shift_held
                             && !self.any_modal_open(ui.ctx())
-                            && self.composer_has_message()
+                            && (self.composer_has_message() || self.dictation_active_here())
                         {
                             let (command, alt) =
                                 ui.input(|i| (i.modifiers.command, i.modifiers.alt));
@@ -738,11 +741,15 @@ impl OxiApp {
                         // text editor's height and the selected provider's label length.
                         // The open completion menu owns Enter.
                         let show_hint = composer_focused && !slash_menu_open && !mention_menu_open;
-                        controls_rect = ui.scope(|ui| {
+                        let controls = ui.scope(|ui| {
                             ui.spacing_mut().interact_size.y = CONTROL_HEIGHT;
-                            self.render_controls_row(ui, show_hint);
-                        }).response.rect;
+                            self.render_controls_row(ui, show_hint)
+                        });
+                        controls_rect = controls.response.rect;
+                        controls.inner
                     });
+                self.conv.composer.last_card_rect = Some(composer_card.response.rect);
+                self.paint_composer_activity(ui, composer_card.response.rect, composer_card.inner);
 
                 // The padding is part of the input target. Controls keep their own focus so
                 // clicking a picker can be followed by keyboard navigation or Tab.
@@ -781,14 +788,15 @@ impl OxiApp {
     }
 
     /// A fixed-height row whose controls disappear by priority as the column narrows.
-    fn render_controls_row(&mut self, ui: &mut Ui, show_hint: bool) {
+    fn render_controls_row(&mut self, ui: &mut Ui, show_hint: bool) -> egui::Rect {
         ui.spacing_mut().item_spacing.x = 6.0;
         let width = ui.available_width();
         ui.allocate_ui_with_layout(
             egui::vec2(width, SEND_DIAM),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| self.render_action_controls(ui, show_hint, width),
-        );
+        )
+        .inner
     }
 
     /// Round `+` button that opens the image picker.
@@ -846,7 +854,7 @@ impl OxiApp {
         }
     }
 
-    fn composer_has_attachments(&self) -> bool {
+    pub(super) fn composer_has_attachments(&self) -> bool {
         !self.conv.composer.pending_images.is_empty()
             || !self.conv.composer.pending_texts.is_empty()
             // send_message turns these into a text attachment just before sending.
@@ -858,17 +866,21 @@ impl OxiApp {
     }
 
     fn composer_send_control(&self) -> SendControl {
-        use super::compaction::{SlashCommand, parse_slash_command};
+        use super::compaction::{SlashCommand, composer_browser_command};
 
         let key = self.active_session_key();
         let offline = self.remote_offline(key);
         let waiting = self.active_waiting_response();
         let setup = self.setup_holding_agent(key.workspace_idx).is_some();
-        let can_send = self.composer_has_message();
-        let stop = waiting && !can_send;
+        let dictating = self.dictation_active_here();
+        let send_pending = self.conv.voice_ui.send_when_done && dictating;
+        let can_send = (self.composer_has_message() || dictating) && !send_pending;
+        let stop = waiting && !can_send && !send_pending;
         let mac = cfg!(target_os = "macos");
         let mut hints: &'static [&'static str] = &[];
-        let (label, hover) = if offline {
+        let (label, hover) = if send_pending {
+            ("Send message", "Sends when the transcript is ready")
+        } else if offline {
             (
                 if stop {
                     "Stop generation"
@@ -886,13 +898,23 @@ impl OxiApp {
                     "Stop generation (Ctrl+.)"
                 },
             )
+        } else if can_send
+            && self.conv.composer.editing_last_prompt.is_none()
+            && matches!(
+                composer_browser_command(
+                    &self.conv.composer.input,
+                    self.composer_has_attachments()
+                ),
+                Some(SlashCommand::Browser(_))
+            )
+        {
+            ("Open browser", "Open or toggle built-in browser (Enter)")
         } else if can_send && (waiting || setup) {
             let attached = self.composer_has_attachments();
             let steerable = self
                 .active_run_state()
                 .is_some_and(|run| run.accepts_follow_up(attached));
-            match parse_slash_command(&self.conv.composer.input) {
-                // Both commands bypass the queue in send_message_for.
+            match super::compaction::parse_slash_command(&self.conv.composer.input) {
                 Some(SlashCommand::Evidence(None)) if !attached => {
                     ("Toggle evidence mode", "Toggle evidence mode (Enter)")
                 }
@@ -969,14 +991,18 @@ impl OxiApp {
         }
     }
 
-    fn render_action_controls(&mut self, ui: &mut Ui, show_hint: bool, width: f32) {
+    fn render_action_controls(&mut self, ui: &mut Ui, show_hint: bool, width: f32) -> egui::Rect {
         // Context, usage limits and output speed live in the status bar. Selectors can shed
         // secondary options and truncate the provider in the rest.
         // The narrow selector still has both a model badge and an overflow menu.
         let mut budget = width - SEND_DIAM - 6.0 - selectors::MIN_SELECTOR_WIDTH;
-        let show_mic = self.conv.settings.dictation.enabled && budget >= MIC_DIAM + 6.0;
+        // Keep Stop available even if a recording was started with Space in a narrow pane.
+        let recording = self.conv.voice_ui.recording;
+        let show_mic =
+            recording || (self.conv.settings.dictation.enabled && budget >= MIC_DIAM + 6.0);
+        let mic_width = voice_context::mic_width(recording, width, budget);
         if show_mic {
-            budget -= MIC_DIAM + 6.0;
+            budget -= mic_width + 6.0;
         }
         let show_attach = budget >= ATTACH_DIAM + 6.0;
         if show_attach {
@@ -1035,7 +1061,7 @@ impl OxiApp {
 
             // ── Mic (dictation) button, only when configured in Settings ──
             if show_mic {
-                self.render_mic_button(ui);
+                self.render_mic_button(ui, mic_width);
             }
 
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -1059,7 +1085,9 @@ impl OxiApp {
                     }
                 }
             });
-        });
+            send.rect
+        })
+        .inner
     }
 
     /// Image attachment thumbnails shown at the top of the composer, each with a

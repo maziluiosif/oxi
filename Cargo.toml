@@ -71,6 +71,10 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 flate2 = "1"
 tar = "0.4"
 cpal = "0.18"
+# Claude dictation: streams mic audio to the voice endpoint Claude Code uses.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "__rustls-tls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
 pdf-extract = "0.12.1"
 roxmltree = "0.21"
 
@@ -81,10 +85,18 @@ libc = "0.2"
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
 whisper-rs = { version = "0.16", features = ["metal"] }
 mac-notification-sys = "0.6"
+block2 = "0.6"
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSObject", "NSString", "NSURL", "block2"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSBitmapImageRep", "NSDragging", "NSImage", "NSPasteboard", "NSResponder", "NSView", "NSWindow"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKSnapshotConfiguration", "WKWebView", "block2"] }
 
-# Native menu bar (macOS global menu, Windows window menu). Linux would need a GTK window.
+# Native menu bar (macOS global menu, Windows window menu) and native WebView
+# (WKWebView on macOS, WebView2 on Windows). Linux uses the Chromium CDP backend.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 muda = { version = "0.22", default-features = false }
+wry = { version = "0.58", default-features = false, features = ["os-webview", "devtools"] }
+raw-window-handle = "0.6"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 whisper-rs = "0.16"

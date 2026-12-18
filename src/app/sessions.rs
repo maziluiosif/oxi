@@ -65,6 +65,7 @@ impl OxiApp {
         // Replaced by the first prompt once the user sends it.
         let title = "New chat".to_string();
 
+        self.cancel_dictation();
         // The composer is app-level UI state while drafts belong to sessions. Stash the
         // current draft before changing the active index; otherwise the new blank chat shows
         // the previous chat's text/images until the user switches away and back.
@@ -394,6 +395,9 @@ impl OxiApp {
             return false;
         }
 
+        if delete_key == active_key {
+            self.cancel_dictation();
+        }
         let session_file = self.active_workspace().sessions[idx].session_file.clone();
         let deleting_current_backend_session =
             session_file.as_deref() == self.flow.current_backend_session_file.as_deref();
@@ -516,6 +520,7 @@ impl OxiApp {
 
         let deleting_active = wi == self.conv.active_workspace;
         if deleting_active {
+            self.cancel_dictation();
             let active = self.active_workspace().active;
             let session_file = self.active_workspace().sessions[active]
                 .session_file

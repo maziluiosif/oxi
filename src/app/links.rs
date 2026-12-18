@@ -1,22 +1,41 @@
-//! Where a clicked link goes. Web links (`http`, `https`, `mailto`) open in the browser as
-//! before. A link to a file in the workspace, as agents like to write them (`src/main.rs`,
-//! `src/main.rs#L42`, `src/main.rs:42:7`, `file:///…/src/main.rs`), opens in the editor at that
-//! line. Anything else (custom URL schemes, files outside the workspace) is dropped instead of
-//! being handed to the operating system: chat text can come from a prompt-injected web page.
+//! Where a clicked link goes.
+//!
+//! - Standard web links (`http`, `https`, `mailto`) go to the browser, except direct `.pdf` web
+//!   URLs which open right inside Oxi's integrated Browser panel.
+//! - Links to files in the active workspace (`src/main.rs`, `src/main.rs#L42`, `src/main.rs:42:7`,
+//!   `file:///…/src/main.rs`) open in an Oxi editor or preview tab at that line.
+//! - Explicit local file links outside the workspace (`file:///…`, `~/…`, or absolute paths)
+//!   pointing at safe in-app viewable documents, PDFs, images/GIFs, or readable notes open directly
+//!   inside Oxi in a read-only viewer tab rather than being handed to the OS.
+//! - Anything else (custom URL schemes, relative `../` escapes, missing files, executables,
+//!   system files like `/etc/passwd`) is dropped to protect against prompt-injected links.
 
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
 use super::OxiApp;
+use super::file_explorer::MediaKind;
+
+/// Plain-text document extensions safe to preview in-app even when referenced outside the
+/// workspace (never executables, shell scripts, or arbitrary system files).
+const SAFE_EXTERNAL_TEXT_EXTENSIONS: &[&str] = &[
+    "md", "markdown", "mdown", "txt", "csv", "tsv", "json", "yaml", "yml", "toml", "xml", "html",
+    "htm", "log",
+];
 
 impl OxiApp {
     /// Take this frame's link clicks away from eframe's default browser handling where they
     /// should go elsewhere. Call after everything that can emit a link has been drawn.
     pub(crate) fn route_opened_links(&mut self, ctx: &egui::Context) {
         let mut files = Vec::new();
+        let mut in_app_web_docs = Vec::new();
         ctx.output_mut(|output| {
             output.commands.retain(|command| match command {
+                egui::OutputCommand::OpenUrl(open) if is_in_app_web_pdf_link(&open.url) => {
+                    in_app_web_docs.push(open.url.clone());
+                    false
+                }
                 egui::OutputCommand::OpenUrl(open) if !is_web_link(&open.url) => {
                     files.push(open.url.clone());
                     false
@@ -24,16 +43,22 @@ impl OxiApp {
                 _ => true,
             });
         });
+
+        for url in in_app_web_docs {
+            self.open_browser_url(&url);
+        }
+
         let root = PathBuf::from(&self.active_workspace().root_path);
         for link in files {
-            match workspace_file_link(&link, &root) {
-                Some((path, line)) => {
-                    self.open_file_at_line(path, line);
-                }
-                None => self.notify_composer(format!(
-                    "Not opened: {} is not a web link or a file in this project",
+            if let Some((path, line)) = workspace_file_link(&link, &root) {
+                self.open_file_at_line(path, line);
+            } else if let Some((path, line)) = external_preview_file_link(&link) {
+                self.open_external_preview_file(path, line);
+            } else {
+                self.notify_composer(format!(
+                    "Not opened: {} is not a web link or a viewable file",
                     crate::logging::excerpt(&link)
-                )),
+                ));
             }
         }
     }
@@ -84,8 +109,22 @@ fn is_web_link(link: &str) -> bool {
         .any(|scheme| lower.starts_with(scheme))
 }
 
-/// The workspace file `link` points at, with its 1-based line when the link names one.
-fn workspace_file_link(link: &str, root: &Path) -> Option<(PathBuf, Option<usize>)> {
+/// Direct web PDF links (`https://.../paper.pdf`) open in Oxi's built-in Browser panel so the
+/// user can read them directly inside Oxi without leaving the app.
+fn is_in_app_web_pdf_link(link: &str) -> bool {
+    let trimmed = link.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    parsed.path().to_ascii_lowercase().ends_with(".pdf")
+}
+
+/// Split optional `#L42` fragment and `:line[:col]` suffix off a link body.
+fn split_location(link: &str) -> (&str, Option<usize>) {
     let link = link.trim();
     let (body, fragment) = match link.split_once('#') {
         Some((body, fragment)) => (body, Some(fragment)),
@@ -99,11 +138,27 @@ fn workspace_file_link(link: &str, root: &Path) -> Option<(PathBuf, Option<usize
         }
         (body, None) => body,
     };
+    (body, line)
+}
+
+fn expand_tilde(body: &str) -> Option<PathBuf> {
+    let rest = body
+        .strip_prefix("~/")
+        .or_else(|| body.strip_prefix("~\\"))?;
+    let home = dirs::home_dir()?;
+    Some(home.join(rest))
+}
+
+/// The workspace file `link` points at, with its 1-based line when the link names one.
+fn workspace_file_link(link: &str, root: &Path) -> Option<(PathBuf, Option<usize>)> {
+    let (body, line) = split_location(link);
     if body.is_empty() {
         return None;
     }
     let path = if body.to_ascii_lowercase().starts_with("file://") {
         url::Url::parse(body).ok()?.to_file_path().ok()?
+    } else if let Some(expanded) = expand_tilde(body) {
+        expanded
     } else if is_windows_drive_path(body) {
         PathBuf::from(body)
     } else if has_url_scheme(body) {
@@ -116,6 +171,72 @@ fn workspace_file_link(link: &str, root: &Path) -> Option<(PathBuf, Option<usize
     let root = std::fs::canonicalize(root).ok()?;
     let path = std::fs::canonicalize(path).ok()?;
     (path.starts_with(&root) && path.is_file()).then_some((path, line))
+}
+
+/// An explicit local file outside the workspace (`file://`, `~/`, or absolute path) that is a
+/// safe in-app previewable document, PDF, image/GIF, media, or readable note.
+fn external_preview_file_link(link: &str) -> Option<(PathBuf, Option<usize>)> {
+    let (body, line) = split_location(link);
+    if body.is_empty() {
+        return None;
+    }
+    let path = if body.to_ascii_lowercase().starts_with("file://") {
+        url::Url::parse(body).ok()?.to_file_path().ok()?
+    } else if let Some(expanded) = expand_tilde(body) {
+        expanded
+    } else if is_windows_drive_path(body) || body.starts_with('/') {
+        // Decode percent-encoded spaces (`%20`) in bare absolute paths when present.
+        let decoded = percent_decode_path(body);
+        PathBuf::from(decoded)
+    } else {
+        // Never allow relative traversal (`../...`) or unknown URL schemes outside workspace.
+        return None;
+    };
+    let canonical = std::fs::canonicalize(path).ok()?;
+    if !canonical.is_file() || !is_safe_external_preview(&canonical) {
+        return None;
+    }
+    Some((canonical, line))
+}
+
+fn is_safe_external_preview(path: &Path) -> bool {
+    if MediaKind::from_path(path).is_some_and(MediaKind::is_previewable) {
+        return true;
+    }
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| SAFE_EXTERNAL_TEXT_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+fn percent_decode_path(input: &str) -> String {
+    if !input.contains('%') {
+        return input.to_string();
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// `L42` / `L42-L50` (GitHub style) or a bare `42`.
@@ -207,6 +328,19 @@ mod tests {
     }
 
     #[test]
+    fn web_pdf_links_detected_for_in_app_viewer() {
+        assert!(is_in_app_web_pdf_link(
+            "https://arxiv.org/pdf/2301.00001.pdf"
+        ));
+        assert!(is_in_app_web_pdf_link(
+            "https://example.com/Report.PDF?download=1#page=2"
+        ));
+        assert!(!is_in_app_web_pdf_link("https://example.com/docs"));
+        assert!(!is_in_app_web_pdf_link("mailto:a@b.c"));
+        assert!(!is_in_app_web_pdf_link("/tmp/local.pdf"));
+    }
+
+    #[test]
     fn workspace_links_resolve_with_lines() {
         let root = workspace();
         let main = Some(("src/main.rs".to_string(), None));
@@ -235,6 +369,44 @@ mod tests {
         let absolute = url::Url::from_file_path(root.join("src/main.rs")).unwrap();
         assert_eq!(resolve(absolute.as_str(), &root), main);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn external_preview_links_allow_safe_docs_and_reject_unsafe_paths() {
+        let dir = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-ext-links", "d");
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf = dir.join("My Report.pdf");
+        let docx = dir.join("spec.docx");
+        let gif = dir.join("demo.gif");
+        let script = dir.join("run.sh");
+        let noext = dir.join("passwd");
+        std::fs::write(&pdf, b"%PDF-1.4").unwrap();
+        std::fs::write(&docx, b"PK").unwrap();
+        std::fs::write(&gif, b"GIF89a").unwrap();
+        std::fs::write(&script, b"#!/bin/sh").unwrap();
+        std::fs::write(&noext, b"root:x:0:0").unwrap();
+
+        let pdf_url = url::Url::from_file_path(&pdf).unwrap();
+        assert_eq!(
+            external_preview_file_link(pdf_url.as_str()).map(|(p, _)| p),
+            Some(std::fs::canonicalize(&pdf).unwrap())
+        );
+        assert_eq!(
+            external_preview_file_link(&docx.to_string_lossy()).map(|(p, _)| p),
+            Some(std::fs::canonicalize(&docx).unwrap())
+        );
+        assert_eq!(
+            external_preview_file_link(&gif.to_string_lossy()).map(|(p, _)| p),
+            Some(std::fs::canonicalize(&gif).unwrap())
+        );
+        // Scripts, extensionless system files, relative escapes and custom schemes stay refused.
+        assert!(external_preview_file_link(&script.to_string_lossy()).is_none());
+        assert!(external_preview_file_link(&noext.to_string_lossy()).is_none());
+        assert!(external_preview_file_link("../outside.pdf").is_none());
+        assert!(external_preview_file_link("javascript:alert(1)").is_none());
+        assert!(external_preview_file_link("vscode://file/tmp/a.pdf").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

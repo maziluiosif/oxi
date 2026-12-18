@@ -8,6 +8,11 @@ use super::OxiApp;
 impl eframe::App for OxiApp {
     fn on_exit(&mut self) {
         self.flush_drafts_now();
+        if let Some(mut host) = self.native_webview.take() {
+            host.shutdown();
+        }
+        crate::browser::BrowserManager::shared().shutdown();
+        crate::browser::ipc::cleanup_endpoint_file();
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
@@ -55,8 +60,13 @@ impl eframe::App for OxiApp {
         }
     }
 
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        super::macos_dnd::install_for_frame(ctx, frame);
+        #[cfg(not(target_os = "macos"))]
+        let _ = frame;
         self.bind_git_ctx(ctx);
+        self.poll_browser_panel(ctx);
         self.guard_editor_exit(ctx);
         self.poll_windows_clipboard_image_paste(ctx);
         self.handle_hold_space_dictation(ctx);
@@ -145,6 +155,7 @@ impl eframe::App for OxiApp {
             || crate::agent::acp::any_background_tools()
             || any_daemon_bg_tools
             || self.conv.voice_ui.transcribing
+            || self.conv.voice_ui.recording
         {
             // Agent events repaint on arrival; this only drives the "working" animations.
             let interval = if ctx.input(|i| i.focused) {
@@ -157,6 +168,8 @@ impl eframe::App for OxiApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.conv.browser_ui.native_viewport_rect = None;
+        self.conv.composer.last_card_rect = None;
         // Panel/child sizing caches may still describe the previous viewport on the
         // first resize pass. Resolve them before presenting the newly sized window.
         let viewport_size = ui.ctx().content_rect().size();
@@ -237,8 +250,12 @@ impl eframe::App for OxiApp {
         );
         self.render_activity_window(ui.ctx());
         self.render_session_import(ui.ctx());
+        // Above every other dialog: a command is blocked until the person answers.
+        crate::askpass::show(ui.ctx());
         self.route_opened_links(ui.ctx());
+        self.render_drag_drop_overlay(ui.ctx());
         crate::ui::chrome::render_toast(ui.ctx());
+        self.sync_native_webview(ui.ctx(), frame);
         // Last, so the check marks see every toggle made this frame (keys, menu, buttons).
         #[cfg(target_os = "macos")]
         self.sync_menu_bar(ui.ctx());
@@ -262,7 +279,17 @@ impl OxiApp {
             && composer_has_focus;
         let (pressed, down, modifiers) = ctx.input(|i| {
             (
-                i.key_pressed(Key::Space),
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            key: Key::Space,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                }),
                 i.key_down(Key::Space),
                 i.modifiers,
             )
@@ -298,10 +325,13 @@ impl OxiApp {
             self.toggle_dictation();
             self.conv.voice_ui.hold_space_active = self.conv.voice_ui.recording;
         }
-        if self.conv.voice_ui.hold_space_active
-            && let Some(draft) = self.conv.voice_ui.hold_space_draft.as_ref()
-        {
-            self.conv.composer.input.clone_from(draft);
+        if self.conv.voice_ui.hold_space_active {
+            // Suppress auto-repeat at the source. Restoring a saved draft each frame
+            // would undo edits and could resurrect a message after Send.
+            ctx.input_mut(|i| {
+                i.events
+                    .retain(|event| !matches!(event, egui::Event::Text(text) if text == " "))
+            });
         }
         if !down {
             if self.conv.voice_ui.hold_space_active && self.conv.voice_ui.recording {
@@ -395,6 +425,7 @@ impl OxiApp {
             toggle_sidebar,
             toggle_explorer,
             toggle_git,
+            toggle_browser,
             open_file,
             command_palette,
             open_settings,
@@ -424,6 +455,7 @@ impl OxiApp {
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::B),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::E),
                 i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::B),
+                i.modifiers.matches_exact(cmd.plus(Modifiers::ALT)) && i.key_pressed(Key::B),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::P),
                 i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::P),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::Comma),
@@ -596,6 +628,9 @@ impl OxiApp {
         }
         if toggle_git {
             self.request_settings_exit(super::state::SettingsExitAction::ToggleGitPanel);
+        }
+        if toggle_browser {
+            self.request_settings_exit(super::state::SettingsExitAction::ToggleBrowserPanel);
         }
         if open_file && !self.conv.settings_page.open && !self.conv.editor.file_picker_open {
             self.open_file_picker();

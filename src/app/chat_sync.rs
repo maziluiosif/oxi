@@ -394,6 +394,15 @@ impl OxiApp {
 
     /// Re-key per-chat state of workspace `wi` after its rows moved; `None` drops it.
     pub(super) fn shift_session_rows(&mut self, wi: usize, map: impl Fn(usize) -> Option<usize>) {
+        if let Some(owner) = self.conv.voice_ui.owner
+            && owner.workspace_idx == wi
+        {
+            if let Some(si) = map(owner.session_idx) {
+                self.conv.voice_ui.owner = Some(self.session_key(wi, si));
+            } else {
+                self.cancel_dictation();
+            }
+        }
         self.flow.sessions = std::mem::take(&mut self.flow.sessions)
             .into_iter()
             .filter_map(|(mut key, state)| {

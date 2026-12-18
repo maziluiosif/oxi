@@ -1,10 +1,26 @@
-//! Text out of the documents people attach to a prompt (PDF, Word, Excel, PowerPoint,
-//! OpenDocument), so any model can read them, not only agents with a tool that opens them.
+//! Text and structured previews out of documents (PDF, Word, Excel, PowerPoint, OpenDocument,
+//! RTF, EPUB), used both for prompt attachments and for Oxi's built-in document viewer tabs.
 
 use std::io::{Cursor, Read};
 
 /// A document part bigger than this is not read: a zip bomb, or not worth putting in a prompt.
 const MAX_PART: u64 = 64 * 1024 * 1024;
+
+/// One worksheet of a spreadsheet (`.xlsx`, `.ods`, `.csv`, `.tsv`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SheetData {
+    pub name: String,
+    pub rows: Vec<Vec<String>>,
+}
+
+/// One slide of a presentation (`.pptx`, `.odp`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlideData {
+    pub number: usize,
+    pub title: String,
+    pub body: Vec<String>,
+    pub notes: Option<String>,
+}
 
 /// The document's text, or `None` when the format is not one read here or it has no text
 /// (a scanned PDF). `name` decides the format by its extension.
@@ -13,14 +29,64 @@ pub fn extract_text(name: &str, bytes: &[u8]) -> Option<String> {
     let text = match ext.as_str() {
         "pdf" => pdf(bytes),
         "docx" | "docm" | "dotx" => docx(bytes),
+        "doc" => legacy_doc_text(bytes, "doc"),
         "pptx" | "pptm" => pptx(bytes),
         "xlsx" | "xlsm" => xlsx(bytes),
         "odt" | "odp" => odf_text(bytes),
         "ods" => ods(bytes),
+        "rtf" => rtf_text(bytes).or_else(|| legacy_doc_text(bytes, "rtf")),
+        "epub" => epub_markdown(bytes),
         _ => None,
     }?;
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_string())
+}
+
+/// Rich Markdown representation for in-app document reading (preserves headings, lists, and
+/// tables where the underlying format carries them).
+pub fn extract_rich_markdown(name: &str, bytes: &[u8]) -> Option<String> {
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    let md = match ext.as_str() {
+        "docx" | "docm" | "dotx" => docx_markdown(bytes).or_else(|| docx(bytes)),
+        "odt" => odt_markdown(bytes).or_else(|| odf_text(bytes)),
+        "rtf" => rtf_text(bytes).or_else(|| legacy_doc_text(bytes, "rtf")),
+        "doc" => legacy_doc_text(bytes, "doc"),
+        "epub" => epub_markdown(bytes),
+        "pdf" => pdf(bytes),
+        _ => extract_text(name, bytes),
+    }?;
+    let md = md.trim();
+    (!md.is_empty()).then(|| md.to_string())
+}
+
+/// Structured worksheets for in-app spreadsheet viewing.
+pub fn extract_spreadsheet(name: &str, bytes: &[u8]) -> Option<Vec<SheetData>> {
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    let sheets = match ext.as_str() {
+        "xlsx" | "xlsm" => xlsx_sheets(bytes)?,
+        "ods" => ods_sheets(bytes)?,
+        "csv" => vec![SheetData {
+            name: name.to_string(),
+            rows: parse_delimited(std::str::from_utf8(bytes).ok()?, b','),
+        }],
+        "tsv" => vec![SheetData {
+            name: name.to_string(),
+            rows: parse_delimited(std::str::from_utf8(bytes).ok()?, b'\t'),
+        }],
+        _ => return None,
+    };
+    (!sheets.is_empty()).then_some(sheets)
+}
+
+/// Structured slides for in-app presentation viewing.
+pub fn extract_slides(name: &str, bytes: &[u8]) -> Option<Vec<SlideData>> {
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    let slides = match ext.as_str() {
+        "pptx" | "pptm" => pptx_slides(bytes)?,
+        "odp" => odp_slides(bytes)?,
+        _ => return None,
+    };
+    (!slides.is_empty()).then_some(slides)
 }
 
 fn pdf(bytes: &[u8]) -> Option<String> {
@@ -371,6 +437,853 @@ fn ods(bytes: &[u8]) -> Option<String> {
     (!out.is_empty()).then(|| out.join("\n\n"))
 }
 
+fn docx_markdown(bytes: &[u8]) -> Option<String> {
+    let mut zip = open_zip(bytes)?;
+    let xml = part(&mut zip, "word/document.xml")?;
+    let doc = xml_doc(&xml)?;
+    let body = doc
+        .descendants()
+        .find(|n| n.tag_name().name() == "body")
+        .unwrap_or_else(|| doc.root_element());
+
+    let mut blocks = Vec::new();
+    for child in body.children() {
+        match child.tag_name().name() {
+            "p" => {
+                let text = word_paragraph_text(child);
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Some(level) = word_heading_level(child) {
+                    blocks.push(format!("{} {}", "#".repeat(level), trimmed));
+                } else if word_is_list_item(child) {
+                    blocks.push(format!("- {trimmed}"));
+                } else {
+                    blocks.push(trimmed.to_string());
+                }
+            }
+            "tbl" => {
+                if let Some(md_table) = word_table_markdown(child) {
+                    blocks.push(md_table);
+                }
+            }
+            _ => {}
+        }
+    }
+    for (extra, label) in [
+        ("word/footnotes.xml", "Footnotes"),
+        ("word/endnotes.xml", "Endnotes"),
+    ] {
+        if let Some(extra_xml) = part(&mut zip, extra) {
+            let extra_text = join_paragraphs(paragraphs(&extra_xml));
+            if !extra_text.is_empty() {
+                blocks.push(format!("---\n\n### {label}\n\n{extra_text}"));
+            }
+        }
+    }
+    (!blocks.is_empty()).then(|| blocks.join("\n\n"))
+}
+
+fn word_paragraph_text(p: roxmltree::Node<'_, '_>) -> String {
+    let mut out = String::new();
+    for n in p.descendants() {
+        match n.tag_name().name() {
+            "t" => out.extend(n.children().filter_map(|c| c.text())),
+            "tab" => out.push('\t'),
+            "br" => out.push('\n'),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn word_heading_level(p: roxmltree::Node<'_, '_>) -> Option<usize> {
+    let p_style = p
+        .children()
+        .find(|n| n.tag_name().name() == "pPr")?
+        .children()
+        .find(|n| n.tag_name().name() == "pStyle")?
+        .attributes()
+        .find(|a| a.name() == "val")?
+        .value();
+    let lower = p_style.to_ascii_lowercase();
+    if lower == "title" {
+        return Some(1);
+    }
+    if lower == "subtitle" {
+        return Some(2);
+    }
+    if let Some(rest) = lower.strip_prefix("heading") {
+        let level: usize = rest.trim().parse().ok()?;
+        return Some(level.clamp(1, 6));
+    }
+    None
+}
+
+fn word_is_list_item(p: roxmltree::Node<'_, '_>) -> bool {
+    p.children()
+        .find(|n| n.tag_name().name() == "pPr")
+        .is_some_and(|pr| pr.children().any(|n| n.tag_name().name() == "numPr"))
+}
+
+fn word_table_markdown(tbl: roxmltree::Node<'_, '_>) -> Option<String> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for tr in tbl.children().filter(|n| n.tag_name().name() == "tr") {
+        let row: Vec<String> = tr
+            .children()
+            .filter(|n| n.tag_name().name() == "tc")
+            .map(|tc| {
+                tc.descendants()
+                    .filter(|n| n.tag_name().name() == "p")
+                    .map(|p| word_paragraph_text(p).trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .replace('|', "\\|")
+                    .replace('\n', " ")
+            })
+            .collect();
+        if !row.is_empty() {
+            rows.push(row);
+        }
+    }
+    rows_to_markdown_table(&rows)
+}
+
+fn rows_to_markdown_table(rows: &[Vec<String>]) -> Option<String> {
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if rows.is_empty() || cols == 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(rows.len() + 1);
+    for (i, row) in rows.iter().enumerate() {
+        let mut line = String::from("|");
+        for c in 0..cols {
+            let cell = row.get(c).map(String::as_str).unwrap_or("");
+            line.push(' ');
+            line.push_str(cell);
+            line.push_str(" |");
+        }
+        out.push(line);
+        if i == 0 {
+            let sep = format!("|{}", " --- |".repeat(cols));
+            out.push(sep);
+        }
+    }
+    Some(out.join("\n"))
+}
+
+fn odt_markdown(bytes: &[u8]) -> Option<String> {
+    let mut zip = open_zip(bytes)?;
+    let xml = part(&mut zip, "content.xml")?;
+    let doc = xml_doc(&xml)?;
+    let text_root = doc
+        .descendants()
+        .find(|n| n.tag_name().name() == "text")
+        .unwrap_or_else(|| doc.root_element());
+    let mut blocks = Vec::new();
+    for child in text_root.children() {
+        match child.tag_name().name() {
+            "h" => {
+                let text = odf_paragraph(child);
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    let level = child
+                        .attributes()
+                        .find(|a| a.name() == "outline-level")
+                        .and_then(|a| a.value().parse::<usize>().ok())
+                        .unwrap_or(1)
+                        .clamp(1, 6);
+                    blocks.push(format!("{} {trimmed}", "#".repeat(level)));
+                }
+            }
+            "p" => {
+                let text = odf_paragraph(child);
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    blocks.push(trimmed.to_string());
+                }
+            }
+            "list" => {
+                for item in child
+                    .descendants()
+                    .filter(|n| n.tag_name().name() == "list-item")
+                {
+                    let text: String = item
+                        .children()
+                        .filter(|n| matches!(n.tag_name().name(), "p" | "h"))
+                        .map(odf_paragraph)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        blocks.push(format!("- {trimmed}"));
+                    }
+                }
+            }
+            "table" => {
+                let rows: Vec<Vec<String>> = child
+                    .descendants()
+                    .filter(|n| n.tag_name().name() == "table-row")
+                    .map(|row| {
+                        row.children()
+                            .filter(|n| n.tag_name().name() == "table-cell")
+                            .map(|cell| {
+                                cell.children()
+                                    .filter(|n| n.tag_name().name() == "p")
+                                    .map(odf_paragraph)
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                                    .replace('|', "\\|")
+                            })
+                            .collect()
+                    })
+                    .filter(|r: &Vec<String>| r.iter().any(|c| !c.trim().is_empty()))
+                    .collect();
+                if let Some(md) = rows_to_markdown_table(&rows) {
+                    blocks.push(md);
+                }
+            }
+            _ => {}
+        }
+    }
+    (!blocks.is_empty()).then(|| blocks.join("\n\n"))
+}
+
+fn xlsx_sheets(bytes: &[u8]) -> Option<Vec<SheetData>> {
+    let mut zip = open_zip(bytes)?;
+    let shared: Vec<String> = part(&mut zip, "xl/sharedStrings.xml")
+        .and_then(|xml| {
+            let doc = xml_doc(&xml)?;
+            Some(
+                doc.root_element()
+                    .children()
+                    .filter(|n| n.tag_name().name() == "si")
+                    .map(runs)
+                    .collect(),
+            )
+        })
+        .unwrap_or_default();
+    let names: Vec<String> = part(&mut zip, "xl/workbook.xml")
+        .and_then(|xml| {
+            let doc = xml_doc(&xml)?;
+            Some(
+                doc.descendants()
+                    .filter(|n| n.tag_name().name() == "sheet")
+                    .filter_map(|n| n.attribute("name").map(str::to_string))
+                    .collect(),
+            )
+        })
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for (i, sheet) in numbered_parts(&zip, "xl/worksheets/sheet")
+        .iter()
+        .enumerate()
+    {
+        let Some(xml) = part(&mut zip, sheet) else {
+            continue;
+        };
+        let Some(doc) = xml_doc(&xml) else {
+            continue;
+        };
+        let rows: Vec<Vec<String>> = doc
+            .descendants()
+            .filter(|n| n.tag_name().name() == "row")
+            .map(|row| {
+                let mut cells: Vec<String> = Vec::new();
+                for c in row.children().filter(|n| n.tag_name().name() == "c") {
+                    if let Some(col) = c.attribute("r").and_then(column_index) {
+                        let col = col.min(256);
+                        while cells.len() < col {
+                            cells.push(String::new());
+                        }
+                    }
+                    let value = c
+                        .children()
+                        .find(|n| n.tag_name().name() == "v")
+                        .and_then(|v| v.text())
+                        .unwrap_or_default();
+                    cells.push(match c.attribute("t") {
+                        Some("s") => value
+                            .trim()
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|idx| shared.get(idx))
+                            .cloned()
+                            .unwrap_or_default(),
+                        Some("inlineStr") => c
+                            .children()
+                            .find(|n| n.tag_name().name() == "is")
+                            .map(runs)
+                            .unwrap_or_default(),
+                        Some("b") => if value == "1" { "TRUE" } else { "FALSE" }.to_string(),
+                        _ => value.to_string(),
+                    });
+                }
+                while cells.last().is_some_and(|c| c.is_empty()) {
+                    cells.pop();
+                }
+                cells
+            })
+            .filter(|r| !r.is_empty())
+            .collect();
+        let name = names
+            .get(i)
+            .cloned()
+            .unwrap_or_else(|| format!("Sheet {}", i + 1));
+        out.push(SheetData { name, rows });
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn ods_sheets(bytes: &[u8]) -> Option<Vec<SheetData>> {
+    let mut zip = open_zip(bytes)?;
+    let xml = part(&mut zip, "content.xml")?;
+    let doc = xml_doc(&xml)?;
+    let mut out = Vec::new();
+    for (i, table) in doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "table")
+        .enumerate()
+    {
+        let name = table
+            .attributes()
+            .find(|a| a.name() == "name")
+            .map(|a| a.value().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("Sheet {}", i + 1));
+        let rows: Vec<Vec<String>> = table
+            .descendants()
+            .filter(|n| n.tag_name().name() == "table-row")
+            .map(|row| {
+                let mut cells = Vec::new();
+                for cell in row
+                    .children()
+                    .filter(|n| n.tag_name().name() == "table-cell")
+                {
+                    let text = cell
+                        .children()
+                        .filter(|n| n.tag_name().name() == "p")
+                        .map(odf_paragraph)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let repeat = cell
+                        .attributes()
+                        .find(|a| a.name() == "number-columns-repeated")
+                        .and_then(|a| a.value().parse::<usize>().ok())
+                        .unwrap_or(1);
+                    let repeat = if text.is_empty() {
+                        repeat.min(1)
+                    } else {
+                        repeat.min(100)
+                    };
+                    cells.extend(std::iter::repeat_n(text, repeat));
+                }
+                while cells.last().is_some_and(|c| c.is_empty()) {
+                    cells.pop();
+                }
+                cells
+            })
+            .filter(|r| !r.is_empty())
+            .collect();
+        if !rows.is_empty() {
+            out.push(SheetData { name, rows });
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn parse_delimited(text: &str, sep: u8) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_quotes {
+            if b == b'"' {
+                if bytes.get(i + 1) == Some(&b'"') {
+                    field.push('"');
+                    i += 2;
+                    continue;
+                }
+                in_quotes = false;
+                i += 1;
+            } else {
+                let ch = text[i..].chars().next().unwrap();
+                field.push(ch);
+                i += ch.len_utf8();
+            }
+        } else if b == b'"' && field.is_empty() {
+            in_quotes = true;
+            i += 1;
+        } else if b == sep {
+            row.push(std::mem::take(&mut field));
+            i += 1;
+        } else if b == b'\r' || b == b'\n' {
+            row.push(std::mem::take(&mut field));
+            if row.iter().any(|c| !c.is_empty()) {
+                rows.push(std::mem::take(&mut row));
+            } else {
+                row.clear();
+            }
+            if b == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                i += 2;
+            } else {
+                i += 1;
+            }
+        } else {
+            let ch = text[i..].chars().next().unwrap();
+            field.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        if row.iter().any(|c| !c.is_empty()) {
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+fn pptx_slides(bytes: &[u8]) -> Option<Vec<SlideData>> {
+    let mut zip = open_zip(bytes)?;
+    let slides = numbered_parts(&zip, "ppt/slides/slide");
+    let mut out = Vec::new();
+    for (i, name) in slides.iter().enumerate() {
+        let Some(xml) = part(&mut zip, name) else {
+            continue;
+        };
+        let mut lines: Vec<String> = paragraphs(&xml)
+            .into_iter()
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        let title = if lines.is_empty() {
+            format!("Slide {}", i + 1)
+        } else {
+            lines.remove(0)
+        };
+        let notes_path = name.replace("slides/slide", "notesSlides/notesSlide");
+        let notes = part(&mut zip, &notes_path)
+            .map(|xml| join_paragraphs(paragraphs(&xml)))
+            .filter(|n| !n.is_empty());
+        out.push(SlideData {
+            number: i + 1,
+            title,
+            body: lines,
+            notes,
+        });
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn odp_slides(bytes: &[u8]) -> Option<Vec<SlideData>> {
+    let mut zip = open_zip(bytes)?;
+    let xml = part(&mut zip, "content.xml")?;
+    let doc = xml_doc(&xml)?;
+    let mut out = Vec::new();
+    for (i, page) in doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "page")
+        .enumerate()
+    {
+        let mut lines = Vec::new();
+        let mut notes = Vec::new();
+        for node in page.descendants() {
+            if matches!(node.tag_name().name(), "p" | "h")
+                && !node
+                    .ancestors()
+                    .skip(1)
+                    .any(|a| matches!(a.tag_name().name(), "p" | "h"))
+            {
+                let text = odf_paragraph(node);
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let in_notes = node.ancestors().any(|a| a.tag_name().name() == "notes");
+                if in_notes {
+                    notes.push(trimmed.to_string());
+                } else {
+                    lines.push(trimmed.to_string());
+                }
+            }
+        }
+        let title = if lines.is_empty() {
+            format!("Slide {}", i + 1)
+        } else {
+            lines.remove(0)
+        };
+        let notes_text = (!notes.is_empty()).then(|| notes.join("\n"));
+        out.push(SlideData {
+            number: i + 1,
+            title,
+            body: lines,
+            notes: notes_text,
+        });
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Pure-Rust RTF text extractor: strips control words, skips metadata groups (`fonttbl`,
+/// `colortbl`, `stylesheet`, `pict`, etc.), and decodes `\'hh` and `\uN` escapes.
+fn rtf_text(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes)
+        .ok()
+        .map(std::borrow::Cow::Borrowed)
+        .unwrap_or_else(|| String::from_utf8_lossy(bytes));
+    if !text.trim_start().starts_with("{\\rtf") {
+        return None;
+    }
+    const SKIP_DESTS: &[&str] = &[
+        "fonttbl",
+        "colortbl",
+        "stylesheet",
+        "info",
+        "pict",
+        "object",
+        "header",
+        "footer",
+        "headerl",
+        "headerr",
+        "headerf",
+        "footerl",
+        "footerr",
+        "footerf",
+        "listtable",
+        "listoverridetable",
+        "revtbl",
+        "rsidtbl",
+        "mmathPr",
+        "themedata",
+        "colorschememapping",
+        "datastore",
+    ];
+    let raw = text.as_bytes();
+    let mut out = String::new();
+    let mut skip_depth: Vec<bool> = Vec::new();
+    let mut uc_skip: usize = 1;
+    let mut i = 0;
+    while i < raw.len() {
+        let skipping = skip_depth.last().copied().unwrap_or(false);
+        match raw[i] {
+            b'{' => {
+                skip_depth.push(skipping);
+                i += 1;
+            }
+            b'}' => {
+                skip_depth.pop();
+                i += 1;
+            }
+            b'\r' | b'\n' => {
+                i += 1;
+            }
+            b'\\' => {
+                i += 1;
+                if i >= raw.len() {
+                    break;
+                }
+                match raw[i] {
+                    b'\\' | b'{' | b'}' => {
+                        if !skipping {
+                            out.push(raw[i] as char);
+                        }
+                        i += 1;
+                    }
+                    b'~' => {
+                        if !skipping {
+                            out.push(' ');
+                        }
+                        i += 1;
+                    }
+                    b'-' | b'_' => {
+                        if !skipping {
+                            out.push('-');
+                        }
+                        i += 1;
+                    }
+                    b'*' => {
+                        if let Some(last) = skip_depth.last_mut() {
+                            *last = true;
+                        }
+                        i += 1;
+                    }
+                    b'\'' => {
+                        if i + 2 < raw.len() {
+                            if !skipping
+                                && let Ok(hex) = std::str::from_utf8(&raw[i + 1..i + 3])
+                                && let Ok(byte) = u8::from_str_radix(hex, 16)
+                            {
+                                out.push(byte as char);
+                            }
+                            i += 3;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    c if c.is_ascii_alphabetic() => {
+                        let start = i;
+                        while i < raw.len() && raw[i].is_ascii_alphabetic() {
+                            i += 1;
+                        }
+                        let word = &text[start..i];
+                        let param_start = i;
+                        if i < raw.len() && raw[i] == b'-' {
+                            i += 1;
+                        }
+                        while i < raw.len() && raw[i].is_ascii_digit() {
+                            i += 1;
+                        }
+                        let param: Option<i32> = text[param_start..i].parse().ok();
+                        if i < raw.len() && raw[i] == b' ' {
+                            i += 1;
+                        }
+                        if SKIP_DESTS.contains(&word) {
+                            if let Some(last) = skip_depth.last_mut() {
+                                *last = true;
+                            }
+                        } else if word == "uc" {
+                            if let Some(n) = param
+                                && n >= 0
+                            {
+                                uc_skip = n as usize;
+                            }
+                        } else if !skipping {
+                            match word {
+                                "par" | "line" => out.push('\n'),
+                                "tab" => out.push('\t'),
+                                "emdash" => out.push('—'),
+                                "endash" => out.push('–'),
+                                "lquote" => out.push('‘'),
+                                "rquote" => out.push('’'),
+                                "ldblquote" => out.push('“'),
+                                "rdblquote" => out.push('”'),
+                                "bullet" => out.push_str("• "),
+                                "u" => {
+                                    if let Some(code) = param {
+                                        let u = if code < 0 {
+                                            (code + 65536) as u32
+                                        } else {
+                                            code as u32
+                                        };
+                                        if let Some(ch) = char::from_u32(u) {
+                                            out.push(ch);
+                                        }
+                                        // Skip fallback replacement characters after `\uN`.
+                                        for _ in 0..uc_skip {
+                                            if i >= raw.len() {
+                                                break;
+                                            }
+                                            if raw[i] == b'\\' && raw.get(i + 1) == Some(&b'\'') {
+                                                i = (i + 4).min(raw.len());
+                                            } else if raw[i] != b'{' && raw[i] != b'}' {
+                                                i += 1;
+                                            } else {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {
+                        i += 1;
+                    }
+                }
+            }
+            _ => {
+                let ch = text[i..].chars().next().unwrap();
+                if !skipping {
+                    out.push(ch);
+                }
+                i += ch.len_utf8();
+            }
+        }
+    }
+    let cleaned = tidy_lines(&out);
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+/// Extract readable Markdown from an EPUB archive by walking its spine XHTML documents.
+fn epub_markdown(bytes: &[u8]) -> Option<String> {
+    let mut zip = open_zip(bytes)?;
+    let mut chapter_paths: Vec<String> = Vec::new();
+    if let Some(container_xml) = part(&mut zip, "META-INF/container.xml")
+        && let Some(container_doc) = xml_doc(&container_xml)
+        && let Some(opf_path) = container_doc
+            .descendants()
+            .find(|n| n.tag_name().name() == "rootfile")
+            .and_then(|n| n.attribute("full-path"))
+            .map(str::to_string)
+        && let Some(opf_xml) = part(&mut zip, &opf_path)
+        && let Some(opf_doc) = xml_doc(&opf_xml)
+    {
+        let base_dir = opf_path
+            .rsplit_once('/')
+            .map(|(dir, _)| format!("{dir}/"))
+            .unwrap_or_default();
+        let mut manifest = std::collections::HashMap::new();
+        for item in opf_doc
+            .descendants()
+            .filter(|n| n.tag_name().name() == "item")
+        {
+            if let (Some(id), Some(href)) = (item.attribute("id"), item.attribute("href")) {
+                manifest.insert(id.to_string(), format!("{base_dir}{href}"));
+            }
+        }
+        for itemref in opf_doc
+            .descendants()
+            .filter(|n| n.tag_name().name() == "itemref")
+        {
+            if let Some(idref) = itemref.attribute("idref")
+                && let Some(href) = manifest.get(idref)
+            {
+                chapter_paths.push(href.clone());
+            }
+        }
+    }
+    if chapter_paths.is_empty() {
+        let mut fallback: Vec<String> = zip
+            .file_names()
+            .filter_map(|name| {
+                let name = name.ok()?;
+                let lower = name.to_ascii_lowercase();
+                (lower.ends_with(".xhtml") || lower.ends_with(".html") || lower.ends_with(".htm"))
+                    .then(|| name.to_string())
+            })
+            .collect();
+        fallback.sort();
+        chapter_paths = fallback;
+    }
+
+    let mut sections = Vec::new();
+    for path in chapter_paths {
+        let Some(html) = part(&mut zip, &path) else {
+            continue;
+        };
+        let md = html_to_markdown(&html);
+        if !md.is_empty() {
+            sections.push(md);
+        }
+    }
+    (!sections.is_empty()).then(|| sections.join("\n\n---\n\n"))
+}
+
+fn html_to_markdown(html: &str) -> String {
+    if let Some(doc) = xml_doc(html) {
+        let body = doc
+            .descendants()
+            .find(|n| n.tag_name().name().eq_ignore_ascii_case("body"))
+            .unwrap_or_else(|| doc.root_element());
+        let mut blocks = Vec::new();
+        collect_html_blocks(body, &mut blocks);
+        if !blocks.is_empty() {
+            return blocks.join("\n\n");
+        }
+    }
+    // Fallback strip-tags for non-XML HTML.
+    let mut out = String::new();
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    tidy_lines(&out)
+}
+
+fn collect_html_blocks(node: roxmltree::Node<'_, '_>, blocks: &mut Vec<String>) {
+    for child in node.children() {
+        let tag = child.tag_name().name().to_ascii_lowercase();
+        match tag.as_str() {
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                let level = tag[1..].parse::<usize>().unwrap_or(1);
+                let text = collapse_ws(&node_inline_text(child));
+                if !text.is_empty() {
+                    blocks.push(format!("{} {text}", "#".repeat(level)));
+                }
+            }
+            "p" | "blockquote" | "pre" => {
+                let text = collapse_ws(&node_inline_text(child));
+                if !text.is_empty() {
+                    if tag == "blockquote" {
+                        blocks.push(format!("> {text}"));
+                    } else {
+                        blocks.push(text);
+                    }
+                }
+            }
+            "li" => {
+                let text = collapse_ws(&node_inline_text(child));
+                if !text.is_empty() {
+                    blocks.push(format!("- {text}"));
+                }
+            }
+            "script" | "style" | "head" => {}
+            _ => collect_html_blocks(child, blocks),
+        }
+    }
+}
+
+fn node_inline_text(node: roxmltree::Node<'_, '_>) -> String {
+    let mut out = String::new();
+    for d in node.descendants() {
+        if d.is_text()
+            && let Some(t) = d.text()
+        {
+            out.push_str(t);
+        } else if d.tag_name().name().eq_ignore_ascii_case("br") {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn collapse_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// On macOS, `textutil` ships with the OS and converts legacy binary `.doc` (and complex `.rtf`)
+/// to plain UTF-8 text without external dependencies.
+#[cfg(target_os = "macos")]
+fn legacy_doc_text(bytes: &[u8], ext: &str) -> Option<String> {
+    let tmp = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-doc", ext);
+    crate::fsutil::write_atomic(&tmp, bytes).ok()?;
+    let output = std::process::Command::new("textutil")
+        .args(["-convert", "txt", "-stdout"])
+        .arg(&tmp)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok();
+    let _ = std::fs::remove_file(&tmp);
+    let output = output?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let cleaned = tidy_lines(&text);
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn legacy_doc_text(_bytes: &[u8], _ext: &str) -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,5 +1438,60 @@ mod tests {
         assert_eq!(column_index("D4"), Some(3));
         assert_eq!(column_index("AA10"), Some(26));
         assert_eq!(column_index("12"), None);
+    }
+
+    #[test]
+    fn docx_rich_markdown_preserves_headings_lists_and_tables() {
+        let doc = format!(
+            r#"<w:document {W}><w:body>
+                <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Overview</w:t></w:r></w:p>
+                <w:p><w:pPr><w:numPr/></w:pPr><w:r><w:t>First item</w:t></w:r></w:p>
+                <w:tbl>
+                    <w:tr><w:tc><w:p><w:r><w:t>Col A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Col B</w:t></w:r></w:p></w:tc></w:tr>
+                    <w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>2</w:t></w:r></w:p></w:tc></w:tr>
+                </w:tbl>
+            </w:body></w:document>"#
+        );
+        let bytes = zip_of(&[("word/document.xml", &doc)]);
+        let md = extract_rich_markdown("spec.docx", &bytes).unwrap();
+        assert!(md.contains("# Overview"));
+        assert!(md.contains("- First item"));
+        assert!(md.contains("| Col A | Col B |"));
+        assert!(md.contains("| 1 | 2 |"));
+    }
+
+    #[test]
+    fn rtf_and_epub_and_structured_sheets_and_slides() {
+        let rtf = br"{\rtf1\ansi{\fonttbl{\f0 Helvetica;}}Hello {\b world}\par Second line}";
+        assert_eq!(
+            extract_text("note.rtf", rtf).unwrap(),
+            "Hello world\nSecond line"
+        );
+
+        let epub = zip_of(&[(
+            "OEBPS/ch1.xhtml",
+            r#"<html><body><h1>Chapter 1</h1><p>Once upon a time.</p></body></html>"#,
+        )]);
+        let md = extract_rich_markdown("book.epub", &epub).unwrap();
+        assert!(md.contains("# Chapter 1"));
+        assert!(md.contains("Once upon a time."));
+
+        let sheets = extract_spreadsheet("table.csv", b"Name,Score\n\"Ana, M\",99\n").unwrap();
+        assert_eq!(sheets.len(), 1);
+        assert_eq!(sheets[0].rows[0], vec!["Name", "Score"]);
+        assert_eq!(sheets[0].rows[1], vec!["Ana, M", "99"]);
+
+        let a = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;
+        let slide_xml = format!(
+            r#"<p:sld xmlns:p="p" {a}><a:p><a:r><a:t>Intro</a:t></a:r></a:p><a:p><a:r><a:t>Bullet 1</a:t></a:r></a:p></p:sld>"#
+        );
+        let slides = extract_slides(
+            "deck.pptx",
+            &zip_of(&[("ppt/slides/slide1.xml", &slide_xml)]),
+        )
+        .unwrap();
+        assert_eq!(slides.len(), 1);
+        assert_eq!(slides[0].title, "Intro");
+        assert_eq!(slides[0].body, vec!["Bullet 1"]);
     }
 }

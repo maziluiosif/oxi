@@ -565,6 +565,10 @@ for line in sys.stdin:
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(starts.len(), 3);
+    let first = starts[0]["input"][0]["text"].as_str().unwrap();
+    assert!(first.contains("browser_navigate to open a site"));
+    assert_eq!(super::without_oxi_preamble(first), "plan the change");
+    assert_eq!(starts[1]["input"][0]["text"], "plan the change");
     assert_eq!(starts[0]["collaborationMode"]["mode"], "plan");
     assert_eq!(
         starts[0]["collaborationMode"]["settings"]["model"],

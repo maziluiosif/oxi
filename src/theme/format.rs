@@ -5,7 +5,7 @@ use std::time::Duration;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{Color32, FontId, Label, Painter, Pos2, Sense, Stroke, Ui};
 
-use super::palette::{active_palette, c_accent, c_bg_main, c_text_muted};
+use super::palette::{active_palette, c_bg_main, c_text, c_text_muted};
 
 /// Human-readable byte size (B / MB / GB).
 pub fn fmt_bytes(n: u64) -> String {
@@ -540,23 +540,28 @@ fn section_background_shapes(
 }
 
 pub fn animated_status_job(label: &str, size: f32, time: f64) -> LayoutJob {
+    animated_status_job_alpha(label, size, time, 1.0)
+}
+
+pub fn animated_status_job_alpha(label: &str, size: f32, time: f64, alpha: f32) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
     let chars: Vec<char> = label.chars().collect();
     let len = chars.len().max(1) as f64;
-    let highlight = (time * 7.0) % (len + 3.0);
+    // Soft luminance sheen across muted text with a brief breathing pause between sweeps.
+    let span = len + 14.0;
+    let highlight = (time * 11.0).rem_euclid(span) - 4.0;
+    let base = c_text_muted();
+    let peak = c_text();
     for (idx, ch) in chars.iter().enumerate() {
-        let dist = (idx as f64 - highlight).abs();
-        let mix = if dist < 0.6 {
-            1.0
-        } else if dist < 1.4 {
-            0.55
-        } else if dist < 2.2 {
-            0.22
+        let d = ((idx as f64 - highlight) / 3.8).abs();
+        let mix = if d < 1.0 {
+            let wave = 0.5 * (1.0 + (std::f64::consts::PI * d).cos());
+            (wave * wave) as f32 * 0.85
         } else {
             0.0
         };
-        let color = blend_color(c_text_muted(), c_accent(), mix as f32);
+        let color = blend_color(base, peak, mix).gamma_multiply(alpha);
         job.append(
             &ch.to_string(),
             0.0,

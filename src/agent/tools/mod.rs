@@ -276,6 +276,9 @@ fn run_tool_inner(
                 "delegate_task" | "task_status" | "task_cancel" => {
                     crate::delegation::call(env.delegation.as_deref(), name, args)
                 }
+                n if crate::browser::tools::NAMES.contains(&n) => {
+                    crate::browser::tools::call(n, args)
+                }
                 "generate_image" => image_gen::tool_generate_image(cwd, args, env),
                 _ => Err(paths::err("unknown tool")),
             };

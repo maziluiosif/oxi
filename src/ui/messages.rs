@@ -13,7 +13,7 @@ mod stream_layout_tests;
 
 mod thinking;
 mod tool_format;
-pub use tool_format::set_display_root;
+pub use tool_format::{running_tool_caption, set_display_root};
 mod tool_pill;
 
 use std::collections::hash_map::DefaultHasher;
@@ -624,7 +624,6 @@ pub fn render_assistant_message_run(
     let col_w = content_wrap_width(ui);
     let mut blocks = Vec::new();
     let mut streaming = false;
-    let mut started_at = None;
     let mut worked_duration = None;
     let mut route = None;
     for msg in messages {
@@ -633,7 +632,6 @@ pub fn render_assistant_message_run(
         }
         route = route.or(msg.route.as_deref());
         streaming |= msg.streaming;
-        started_at = started_at.or(msg.started_at);
         worked_duration = worked_duration.or(msg.worked_duration);
         blocks.extend(msg.blocks.iter().cloned());
     }
@@ -660,7 +658,6 @@ pub fn render_assistant_message_run(
             msg_idx + messages.len(),
             &blocks,
             streaming,
-            started_at,
             worked_duration,
         );
     });
@@ -787,20 +784,6 @@ fn trailing_answer_start(blocks: &[AssistantBlock]) -> usize {
     idx
 }
 
-fn has_activity_after_last_tool(blocks: &[AssistantBlock]) -> bool {
-    let Some(last_tool_idx) = blocks
-        .iter()
-        .rposition(|block| matches!(block, AssistantBlock::Tool { .. }))
-    else {
-        return false;
-    };
-
-    blocks[last_tool_idx + 1..].iter().any(|block| match block {
-        AssistantBlock::Thinking(text) | AssistantBlock::Answer(text) => !text.trim().is_empty(),
-        AssistantBlock::Tool { .. } => false,
-    })
-}
-
 fn render_activity_range(
     ui: &mut Ui,
     msg_idx: usize,
@@ -891,86 +874,72 @@ fn format_worked_duration(d: std::time::Duration) -> String {
     }
 }
 
-/// Single collapsed-by-default summary row ("Worked for Xm Ys ›") standing in for a turn's
-/// thinking + tool-call activity, Cursor-style. Expanded live while streaming so progress
-/// stays visible; collapses automatically once the turn finishes. A manual click overrides
-/// the default expand state for that message.
+/// Single collapsed-by-default summary row ("Worked for Xm Ys ›") standing in for a completed
+/// turn's thinking + tool-call activity. While streaming, the live blocks render directly with
+/// no redundant header row — the composer's micro-status strip carries the live turn status and
+/// timer instead.
 fn render_activity_summary(
     ui: &mut Ui,
     msg_idx: usize,
     blocks: &[AssistantBlock],
     worked_end: usize,
     streaming: bool,
-    started_at: Option<std::time::Instant>,
     worked_duration: Option<std::time::Duration>,
 ) {
-    // `started_at`/`worked_duration` are `None` for turns hydrated from a saved session
-    // (never tracked at save time) — fall back to a plain "Worked" with no duration rather
-    // than a misleading "Worked for 0s".
-    let label = if streaming {
-        match started_at {
-            Some(t) => format!("Working for {}", format_worked_duration(t.elapsed())),
-            None => "Working".to_string(),
-        }
+    if streaming {
+        render_activity_range(ui, msg_idx, blocks, 0, worked_end, true);
+        return;
+    }
+
+    // `worked_duration` is `None` for turns hydrated from a saved session (never tracked at
+    // save time) — fall back to a plain "Worked" with no duration rather than "Worked for 0s".
+    // Sub-second turns drop the duration the same way.
+    let base = match worked_duration {
+        Some(d) if d.as_secs() > 0 => format!("Worked for {}", format_worked_duration(d)),
+        _ => "Worked".to_string(),
+    };
+    let tool_n = blocks[..worked_end]
+        .iter()
+        .filter(|b| matches!(b, AssistantBlock::Tool { .. }))
+        .count();
+    let bg_n = blocks[..worked_end]
+        .iter()
+        .filter(|b| {
+            matches!(
+                b,
+                AssistantBlock::Tool {
+                    tool_call_id,
+                    metadata: Some(meta),
+                    ..
+                } if !tool_call_id.is_empty()
+                    && matches!(
+                        meta.status,
+                        crate::model::ToolStatus::Pending
+                            | crate::model::ToolStatus::InProgress
+                    )
+                    && is_background_tool(ui.ctx(), tool_call_id)
+            )
+        })
+        .count();
+    let summary = if tool_n == 0 {
+        base
+    } else if tool_n == 1 {
+        format!("{base} · 1 tool")
     } else {
-        // Sub-second turns read as "Worked for 0s"; drop the duration like an untracked one.
-        let base = match worked_duration {
-            Some(d) if d.as_secs() > 0 => format!("Worked for {}", format_worked_duration(d)),
-            _ => "Worked".to_string(),
-        };
-        let tool_n = blocks[..worked_end]
-            .iter()
-            .filter(|b| matches!(b, AssistantBlock::Tool { .. }))
-            .count();
-        let bg_n = blocks[..worked_end]
-            .iter()
-            .filter(|b| {
-                matches!(
-                    b,
-                    AssistantBlock::Tool {
-                        tool_call_id,
-                        metadata: Some(meta),
-                        ..
-                    } if !tool_call_id.is_empty()
-                        && matches!(
-                            meta.status,
-                            crate::model::ToolStatus::Pending
-                                | crate::model::ToolStatus::InProgress
-                        )
-                        && is_background_tool(ui.ctx(), tool_call_id)
-                )
-            })
-            .count();
-        let summary = if tool_n == 0 {
-            base
-        } else if tool_n == 1 {
-            format!("{base} · 1 tool")
-        } else {
-            format!("{base} · {tool_n} tools")
-        };
-        if bg_n > 0 {
-            format!("{summary} · {bg_n} running")
-        } else {
-            summary
-        }
+        format!("{base} · {tool_n} tools")
+    };
+    let label = if bg_n > 0 {
+        format!("{summary} · {bg_n} running")
+    } else {
+        summary
     };
 
-    // While the turn is still streaming it always stays unfolded (live progress shouldn't
-    // be foldable mid-flight); only once it's done does a manual click's collapsed/expanded
-    // choice take effect, defaulting to collapsed.
     let persist_id = expand_persist_id(Id::new(("activity_summary", msg_idx)));
-    let expanded = if streaming {
-        true
-    } else {
-        ui.ctx()
-            .data_mut(|d| d.get_persisted::<bool>(persist_id))
-            .unwrap_or(false)
-    };
+    let expanded = ui
+        .ctx()
+        .data_mut(|d| d.get_persisted::<bool>(persist_id))
+        .unwrap_or(false);
 
-    // Allocate the row rect up front so we can read hover state *before* painting, then
-    // tint the chevron with the accent (copper) color on hover — matching the Thinking
-    // block behavior. The "Worked..." text stays in its quiet muted tone so the row
-    // doesn't shout.
     let row_height = ui.spacing().interact_size.y;
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), row_height),
@@ -981,8 +950,7 @@ fn render_activity_summary(
         persist_id.with("activity_summary_click"),
         egui::Sense::click(),
     );
-    // A live turn can't be folded, so it gets no hover affordance either.
-    let hovered = !streaming && click.hovered();
+    let hovered = click.hovered();
     let label_col = if hovered { c_text() } else { c_text_muted() };
     let chevron_col = if hovered {
         c_text_muted()
@@ -1010,13 +978,13 @@ fn render_activity_summary(
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if !streaming && click.clicked() {
+    if click.clicked() {
         crate::ui::preview_expand::toggle_expanded(ui, persist_id);
     }
 
     if expanded {
         ui.add_space(3.0);
-        render_activity_range(ui, msg_idx, blocks, 0, worked_end, streaming);
+        render_activity_range(ui, msg_idx, blocks, 0, worked_end, false);
     }
 }
 
@@ -1026,62 +994,17 @@ pub fn render_assistant_blocks(
     run_end: usize,
     blocks: &[AssistantBlock],
     streaming: bool,
-    started_at: Option<std::time::Instant>,
     worked_duration: Option<std::time::Duration>,
 ) {
     let block_top = ui.cursor().top();
     if assistant_is_effectively_empty(blocks, streaming) {
-        if streaming {
-            ui.horizontal(|ui| {
-                animated_status_label(ui, "Planning next steps", FS_SMALL);
-            });
-        }
         return;
     }
 
-    // If we have tool calls but all are finished and no new thinking/answer text arrived
-    // after the latest tool, the model is deciding what to do next. Hide this as soon as
-    // reasoning or final text starts streaming so it does not overlap with "Thinking".
-    let planning_overlay = streaming
-        && blocks
-            .iter()
-            .any(|b| matches!(b, AssistantBlock::Tool { .. }))
-        && blocks
-            .iter()
-            .filter(|b| matches!(b, AssistantBlock::Tool { .. }))
-            .all(|b| {
-                matches!(
-                    b,
-                    AssistantBlock::Tool {
-                        is_error: Some(_),
-                        ..
-                    }
-                )
-            })
-        && !has_activity_after_last_tool(blocks);
-
     let worked_end = trailing_answer_start(blocks);
     if worked_end > 0 {
-        render_activity_summary(
-            ui,
-            msg_idx,
-            blocks,
-            worked_end,
-            streaming,
-            started_at,
-            worked_duration,
-        );
+        render_activity_summary(ui, msg_idx, blocks, worked_end, streaming, worked_duration);
         ui.add_space(SPACE_SM);
-    }
-
-    // "Planning next steps" overlay: shown while streaming, after tool calls all completed,
-    // but before any answer text has arrived (the model is deciding what to do next).
-    if planning_overlay {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            animated_status_label(ui, "Planning next steps", FS_SMALL);
-        });
-        ui.add_space(2.0);
     }
 
     for (i, block) in blocks[worked_end..].iter().enumerate() {
@@ -1195,35 +1118,6 @@ pub fn render_assistant_blocks(
             }
         });
     }
-
-    // Text can be interim commentary, especially with ACP: only Finished ends the turn.
-    // Keep activity at the visible tail even when no tool or reasoning update follows it;
-    // the activity summary above the answer may already be outside the viewport.
-    if streaming
-        && !turn_stalled(ui.ctx())
-        && blocks[worked_end..]
-            .iter()
-            .any(|block| matches!(block, AssistantBlock::Answer(text) if !text.trim().is_empty()))
-    {
-        ui.add_space(SPACE_SM);
-        ui.horizontal(|ui| {
-            animated_status_label(ui, "Working", FS_SMALL);
-        });
-    }
-}
-
-fn turn_stalled_id() -> Id {
-    Id::new("oxi_turn_stalled")
-}
-
-/// The chat says the running turn went quiet (and offers Stop/Continue) below the transcript,
-/// so the "Working" line is dropped for that frame instead of claiming progress.
-pub fn set_turn_stalled(ctx: &egui::Context, stalled: bool) {
-    ctx.data_mut(|d| d.insert_temp(turn_stalled_id(), stalled));
-}
-
-fn turn_stalled(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp(turn_stalled_id())).unwrap_or(false)
 }
 
 /// Run failures are appended to the answer as a `[Error] …` line. Split that tail off so it

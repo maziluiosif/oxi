@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use super::provider::{LlmProviderKind, ProviderConfig, ToolDetail, UiDensity, WebSearchBackend};
 
-pub const ALL_TOOL_NAMES: [&str; 23] = [
+pub const ALL_TOOL_NAMES: [&str; 34] = [
     "read",
     "write",
     "edit",
@@ -31,7 +31,46 @@ pub const ALL_TOOL_NAMES: [&str; 23] = [
     "task_status",
     "task_cancel",
     "generate_image",
+    "browser_navigate",
+    "browser_snapshot",
+    "browser_click",
+    "browser_type",
+    "browser_press",
+    "browser_scroll",
+    "browser_eval",
+    "browser_screenshot",
+    "browser_tabs",
+    "browser_console",
+    "browser_wait",
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserBackend {
+    /// Embedded native OS WebView (`WKWebView` on macOS, `WebView2` on Windows) with direct OS
+    /// input for the user and a JS+IPC bridge for agent tools. Automatically falls back to
+    /// [`Self::ChromiumCdp`] on headless/SSH servers or platforms without native WebView support.
+    #[default]
+    NativeWebView,
+    /// Managed headless Chromium controlled over Chrome DevTools Protocol (CDP) and streamed
+    /// into the Browser panel.
+    ChromiumCdp,
+}
+
+impl BrowserBackend {
+    pub const ALL: [Self; 2] = [Self::NativeWebView, Self::ChromiumCdp];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NativeWebView => "Native WebView",
+            Self::ChromiumCdp => "Chromium (CDP)",
+        }
+    }
+
+    pub fn native_supported() -> bool {
+        cfg!(any(target_os = "macos", target_os = "windows"))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcpWorkspacePreference {
@@ -144,6 +183,21 @@ pub struct AppSettings {
     /// Persisted width of the right git panel.
     #[serde(default = "default_git_width")]
     pub git_width: f32,
+    /// Whether the right in-app browser panel is shown.
+    #[serde(default)]
+    pub browser_panel_open: bool,
+    /// Persisted width of the right browser panel.
+    #[serde(default = "default_browser_panel_width")]
+    pub browser_panel_width: f32,
+    /// Preferred engine backend for the built-in Browser panel.
+    #[serde(default)]
+    pub browser_backend: BrowserBackend,
+    /// Optional custom path to a Chromium-based browser binary for the built-in browser.
+    #[serde(default)]
+    pub browser_binary_path: String,
+    /// Automatically reveal the browser panel when an agent uses a browser tool.
+    #[serde(default = "default_browser_auto_open")]
+    pub browser_auto_open: bool,
     /// Max width of the chat message/composer column. Wider than the sidebar/git panel
     /// split above, this lets the transcript use more of a large screen (or the space
     /// freed by hiding side panels) instead of staying pinned to a fixed column.
@@ -344,6 +398,14 @@ fn default_git_width() -> f32 {
     360.0
 }
 
+fn default_browser_panel_width() -> f32 {
+    520.0
+}
+
+fn default_browser_auto_open() -> bool {
+    true
+}
+
 fn default_chat_column_max_width() -> f32 {
     crate::theme::CHAT_COLUMN_MAX_DEFAULT
 }
@@ -416,6 +478,11 @@ impl Default for AppSettings {
             windows_terminal: WindowsTerminal::default(),
             git_open: false,
             git_width: default_git_width(),
+            browser_panel_open: false,
+            browser_panel_width: default_browser_panel_width(),
+            browser_backend: BrowserBackend::default(),
+            browser_binary_path: String::new(),
+            browser_auto_open: default_browser_auto_open(),
             chat_column_max_width: default_chat_column_max_width(),
             theme_id: default_theme_id(),
             ui_density: UiDensity::Normal,
@@ -464,7 +531,7 @@ mod query;
 mod types;
 
 pub use types::{
-    CHECKOUT_FOLD, DEFAULT_MCP_TIMEOUT_SECS, DictationSettings, DrawWhiteSpace,
+    CHECKOUT_FOLD, DEFAULT_MCP_TIMEOUT_SECS, DictationBackend, DictationSettings, DrawWhiteSpace,
     EDITOR_FONT_SIZE_DEFAULT, EDITOR_FONT_SIZE_MAX, EDITOR_FONT_SIZE_MIN, EditorSettings,
     LocalHfSettings, McpServerConfig, McpTransport, SidebarSort, WindowsTerminal, WorkspaceEntry,
 };

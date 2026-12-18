@@ -325,3 +325,24 @@ fn recaps_skip_guardian_reviews_and_chat_read_output() {
             .all(|(_, t)| !t.contains("earlier turn text"))
     );
 }
+
+#[test]
+fn oversized_file_header_cannot_displace_the_latest_turn() {
+    let args = serde_json::json!({"path":"📂".repeat(ACP_HISTORY_MAX_CHARS)}).to_string();
+    let chat = vec![
+        chat_msg(MsgRole::User, "task", vec![]),
+        chat_msg(
+            MsgRole::Assistant,
+            "",
+            vec![tool("write", &args, "", false)],
+        ),
+        answer_by(LlmProviderKind::CodexAcp, "Tests passed."),
+    ];
+    let transcript = acp_history_transcript(&chat);
+    assert!(transcript.len() <= ACP_HISTORY_MAX_CHARS);
+    assert!(transcript.ends_with("Tests passed."));
+    for n in 0..15 {
+        assert!(head(&args, n).len() <= n);
+        assert!(tail(&args, n).len() <= n);
+    }
+}

@@ -287,7 +287,7 @@ impl OxiApp {
                                         ui.id().with(("editor_tab", &document.path)),
                                         &label,
                                         active,
-                                        document.is_dirty(),
+                                        !document.is_scratchpad && document.is_dirty(),
                                         EditorTabKind::Document {
                                             pinned: document.pinned,
                                         },
@@ -655,7 +655,10 @@ impl OxiApp {
         }
         for index in (0..self.conv.editor.documents.len()).rev() {
             let document = &self.conv.editor.documents[index];
-            if action.includes(index) && !document.pinned && !document.is_dirty() {
+            if action.includes(index)
+                && !document.pinned
+                && (document.is_scratchpad || !document.is_dirty())
+            {
                 self.request_close_editor_tab(index);
             }
         }

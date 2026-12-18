@@ -93,17 +93,17 @@ impl OxiApp {
                     &mut router.failover,
                     "Continue with another provider when quota is reached",
                     Some(
-                        "Keeps progress and approval rules. An agent picked in the composer only moves to other ACP agents set up here.",
+                        "Router can switch to enabled local or paid models within your budget. A manually selected ACP agent switches only to another enabled ACP agent without an API key. Pending approvals or running tools stop the switch.",
                     ),
                 );
-                setting_switch(
-                    ui,
-                    &mut router.wait_for_quota,
-                    "Wait for quota to reset when every provider is out",
-                    Some(
-                        "The turn pauses until the first provider resets (up to 24 hours), then continues.",
-                    ),
-                );
+                ui.add_enabled_ui(router.failover, |ui| {
+                    setting_switch(
+                        ui,
+                        &mut router.wait_for_quota,
+                        "Wait for quota to reset when every provider is out",
+                        Some("Wait for the earliest known reset, up to 24 hours in total. Stop cancels the wait."),
+                    );
+                });
                 settings_disclosure(
                     ui,
                     "Task classification",
@@ -132,7 +132,7 @@ impl OxiApp {
                 let title = ui.label(strong_rich("Usage & quota", FS_H3, c_text_strong()));
                 crate::ui::chrome::settings_reveal_flash(ui, "Usage & quota", title.rect, flash);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if quota::is_refreshing() {
+                    if self.active_quota_is_refreshing() {
                         crate::theme::small_spinner(ui);
                     } else if ghost_button_icon(ui, ICON_REFRESH, "Refresh", false).clicked() {
                         self.spawn_quota_refresh(ui.ctx(), true);
@@ -175,15 +175,19 @@ impl OxiApp {
                 );
                 ui.add_space(8.0);
                 let billing = self.conv.settings.router.billing(kind);
+                let model = self.conv.settings.provider(kind).model_id.clone();
+                let cooldown = self.active_quota_cooldown_for(kind, &model);
+                let dot = if self.active_quota_is_exhausted(kind, &model) {
+                    ProviderDot::Warning
+                } else {
+                    ProviderDot::Ready
+                };
+                let snap = self.active_quota_snapshot(kind);
+                let mut clear_cd = false;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let (badge_rect, _) =
                         ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
-                    let dot = if quota::cooldown_left(kind).is_some() {
-                        ProviderDot::Warning
-                    } else {
-                        ProviderDot::Ready
-                    };
                     paint_provider_badge(ui, badge_rect, kind, true, dot, c_bg_elevated());
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
@@ -199,7 +203,7 @@ impl OxiApp {
                                     .size(FS_TINY)
                                     .color(c_text_faint()),
                             );
-                            if let Some(left) = quota::cooldown_left(kind) {
+                            if let Some(left) = cooldown {
                                 ui.label(
                                     RichText::new(format!(
                                         "cooling down {}",
@@ -210,13 +214,16 @@ impl OxiApp {
                                 )
                                 .on_hover_text("Skipped after a rate-limit or quota error");
                                 if crate::ui::chrome::mini_button(ui, "Clear").clicked() {
-                                    quota::clear_cooldown(kind);
+                                    clear_cd = true;
                                 }
                             }
                         });
-                        if let Some(snap) = quota::snapshot(kind) {
+                        if let Some(snap) = &snap {
                             let mut parts: Vec<String> =
                                 snap.windows.iter().map(|w| w.summary(now)).collect();
+                            if snap.unexplained_limit() {
+                                parts.push("Usage limit reached".into());
+                            }
                             if let Some(c) = snap.credits_left {
                                 parts.push(format!("${c:.2} credit left"));
                             }
@@ -254,20 +261,25 @@ impl OxiApp {
                                 );
                             }
                         }
-                        let week = ledger::totals(Some(kind), week_ago);
-                        if week.requests > 0 {
-                            let mut line = format!(
-                                "Last 7 days in oxi: {} requests, {} tokens",
-                                week.requests,
-                                compact_tokens(week.tokens)
-                            );
-                            if billing == Billing::PayPerUse {
-                                line.push_str(&format!(", ~${:.2}", week.cost));
+                        if self.active_remote_host().is_none() {
+                            let week = ledger::totals(Some(kind), week_ago);
+                            if week.requests > 0 {
+                                let mut line = format!(
+                                    "Last 7 days in oxi: {} requests, {} tokens",
+                                    week.requests,
+                                    compact_tokens(week.tokens)
+                                );
+                                if billing == Billing::PayPerUse {
+                                    line.push_str(&format!(", ~${:.2}", week.cost));
+                                }
+                                ui.label(RichText::new(line).size(FS_TINY).color(c_text_faint()));
                             }
-                            ui.label(RichText::new(line).size(FS_TINY).color(c_text_faint()));
                         }
                     });
                 });
+                if clear_cd {
+                    self.active_quota_clear_cooldown(kind);
+                }
                 ui.add_space(8.0);
             }
         });
@@ -436,8 +448,9 @@ impl OxiApp {
         });
     }
 
-    fn maybe_auto_refresh_quota(&self, ctx: &egui::Context) {
-        let id = egui::Id::new("router_quota_auto_refresh");
+    fn maybe_auto_refresh_quota(&mut self, ctx: &egui::Context) {
+        let id = egui::Id::new("router_quota_auto_refresh")
+            .with(self.active_remote_host().unwrap_or(""));
         let now = ctx.input(|i| i.time);
         let last = ctx.data(|d| d.get_temp::<f64>(id));
         if last.is_none_or(|t| now - t >= PAGE_REFRESH_SECS) {
@@ -446,15 +459,8 @@ impl OxiApp {
         }
     }
 
-    fn spawn_quota_refresh(&self, ctx: &egui::Context, force: bool) {
-        let settings = self.conv.settings.clone();
-        let ctx = ctx.clone();
-        if let Ok(rt) = crate::runtime::runtime() {
-            rt.spawn(async move {
-                quota::refresh(&settings, force).await;
-                ctx.request_repaint();
-            });
-        }
+    fn spawn_quota_refresh(&mut self, ctx: &egui::Context, force: bool) {
+        self.refresh_active_quotas(ctx, force, false);
     }
 }
 

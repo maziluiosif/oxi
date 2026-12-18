@@ -682,6 +682,11 @@ impl Server {
                 Ok(()) => return true,
                 Err(e) => Err(e),
             },
+            "quota.list" => match self.quota_list(&params, to) {
+                Ok(()) => return true,
+                Err(e) => Err(e),
+            },
+            "quota.clear_cooldown" => self.quota_clear_cooldown(&params),
             // The editor is leaving; the daemon carries on for the others and the turns running.
             "shutdown" => {
                 self.reply(to, Ok(Value::Null));
@@ -2260,14 +2265,8 @@ impl Server {
         use crate::router::quota;
         self.refresh_settings();
         let kind = provider_from_slug(&str_param(params, "provider")?)?;
-        let router = &self.settings.router;
-        let enabled = match kind {
-            LlmProviderKind::ClaudeCodeAcp => Some(router.read_claude_code_usage),
-            LlmProviderKind::CodexAcp => Some(router.read_codex_cli_usage),
-            LlmProviderKind::AntigravityAcp => Some(router.read_antigravity_usage),
-            LlmProviderKind::GptCodex => Some(true),
-            _ => None,
-        };
+        let force = params["force"].as_bool() == Some(true);
+        let enabled = quota_usage_enabled(&self.settings, kind);
         if enabled == Some(false) {
             self.reply(to, Ok(quota_json(kind, enabled, None)));
             return Ok(());
@@ -2275,14 +2274,59 @@ impl Server {
         let settings = self.settings.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            // Throttled inside: a call soon after the last one only reads the board.
+            // Throttled inside unless `force` is true: a call soon after the last one only reads
+            // the board.
             if let Ok(rt) = crate::runtime::runtime() {
-                rt.block_on(quota::refresh(&settings, false));
+                rt.block_on(quota::refresh(&settings, force));
             }
             let result = Ok(quota_json(kind, enabled, quota::snapshot(kind)));
             let _ = tx.send(Input::Reply { to, result });
         });
         Ok(())
+    }
+
+    /// Snapshot every subscription/credit provider's usage windows and cooldowns on this server
+    /// in a single round-trip.
+    fn quota_list(&mut self, params: &Value, to: ReplyTo) -> Result<(), String> {
+        use crate::router::quota;
+        self.refresh_settings();
+        let force = params["force"].as_bool() == Some(true);
+        let settings = self.settings.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = crate::runtime::runtime() {
+                rt.block_on(quota::refresh(&settings, force));
+            }
+            let quotas: Vec<Value> = [
+                LlmProviderKind::ClaudeCodeAcp,
+                LlmProviderKind::CodexAcp,
+                LlmProviderKind::GptCodex,
+                LlmProviderKind::AntigravityAcp,
+                LlmProviderKind::OpenRouter,
+            ]
+            .into_iter()
+            .map(|kind| {
+                let enabled = quota_usage_enabled(&settings, kind);
+                let snap = if enabled == Some(false) {
+                    None
+                } else {
+                    quota::snapshot(kind)
+                };
+                quota_json(kind, enabled, snap)
+            })
+            .collect();
+            let _ = tx.send(Input::Reply {
+                to,
+                result: Ok(json!({ "quotas": quotas })),
+            });
+        });
+        Ok(())
+    }
+
+    fn quota_clear_cooldown(&mut self, params: &Value) -> Result<Value, String> {
+        let kind = provider_from_slug(&str_param(params, "provider")?)?;
+        crate::router::quota::clear_cooldown(kind);
+        Ok(json!({ "ok": true }))
     }
 
     fn send_message_snapshot(&self, id: &str, index: usize) {
@@ -2376,10 +2420,22 @@ impl Server {
     }
 }
 
+fn quota_usage_enabled(settings: &AppSettings, kind: LlmProviderKind) -> Option<bool> {
+    let router = &settings.router;
+    match kind {
+        LlmProviderKind::ClaudeCodeAcp => Some(router.read_claude_code_usage),
+        LlmProviderKind::CodexAcp => Some(router.read_codex_cli_usage),
+        LlmProviderKind::AntigravityAcp => Some(router.read_antigravity_usage),
+        LlmProviderKind::GptCodex | LlmProviderKind::OpenRouter => Some(true),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests;
 
 mod json;
 mod params;
+pub(crate) use json::quota_from_json;
 use json::*;
 use params::*;

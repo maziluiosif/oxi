@@ -290,6 +290,94 @@ fn spawn_workers_reroutes_exhausted_subscription_to_other_enabled_team_member() 
 }
 
 #[test]
+fn orchestrator_team_uses_scoped_cooldown_and_latest_overlapping_reset() {
+    use crate::router::quota::{QuotaSnapshot, UsageWindow};
+    use crate::settings::{AppSettings, LlmProviderKind, WorkerSlot};
+
+    let _quota_guard = crate::router::quota::TEST_LOCK.blocking_lock();
+    let agy = LlmProviderKind::AntigravityAcp;
+    let claude = LlmProviderKind::ClaudeCodeAcp;
+    let now = crate::router::quota::now_secs();
+    crate::router::quota::clear_cooldown(agy);
+    crate::router::quota::clear_snapshot_for_tests(agy);
+    crate::router::quota::clear_cooldown(claude);
+    crate::router::quota::clear_snapshot_for_tests(claude);
+
+    crate::router::quota::start_cooldown(
+        agy,
+        "claude-opus-4-6",
+        "rate limit",
+        std::time::Duration::from_secs(600),
+    );
+    crate::router::quota::set_snapshot_for_tests(
+        claude,
+        QuotaSnapshot {
+            windows: vec![
+                UsageWindow {
+                    label: "5h".into(),
+                    used_pct: 100.0,
+                    resets_at: Some(now + 3_600),
+                    model_scope: None,
+                },
+                UsageWindow {
+                    label: "7d".into(),
+                    used_pct: 100.0,
+                    resets_at: Some(now + 2 * 86_400),
+                    model_scope: None,
+                },
+            ],
+            updated_at: now,
+            ..Default::default()
+        },
+    );
+
+    let mut settings = AppSettings::default();
+    settings.orchestrator.workers = vec![
+        WorkerSlot {
+            provider: agy,
+            model: "claude-opus-4-6".into(),
+            note: String::new(),
+            enabled: true,
+        },
+        WorkerSlot {
+            provider: agy,
+            model: "gemini-2.5-pro".into(),
+            note: String::new(),
+            enabled: true,
+        },
+        WorkerSlot {
+            provider: claude,
+            model: "claude-sonnet-4-6".into(),
+            note: String::new(),
+            enabled: true,
+        },
+    ];
+
+    let team = orchestrator_team(&settings, &[agy, claude], false);
+    assert_eq!(team.members.len(), 3);
+    assert!(
+        team.members[0].exhausted,
+        "scoped cooldown must mark agy claude slot exhausted"
+    );
+    assert!(
+        !team.members[1].exhausted,
+        "agy gemini slot must stay available during claude|gpt cooldown"
+    );
+    assert!(team.members[2].exhausted);
+    assert!(
+        team.members[2]
+            .quota
+            .as_deref()
+            .is_some_and(|q| q.contains("limit reached (resets in 2d")),
+        "expected latest overlapping reset, got: {:?}",
+        team.members[2].quota
+    );
+
+    crate::router::quota::clear_cooldown(agy);
+    crate::router::quota::clear_snapshot_for_tests(claude);
+}
+
+#[test]
 fn preparation_failures_wake_the_lead_with_one_literal_report() {
     let root = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-prep-report", "d");
     let (mut app, lead, dir) = test_lead(&root);
@@ -422,10 +510,13 @@ fn restart_restores_handoff_and_a_failed_merge_preserves_its_tree() {
     );
     crate::fsutil::write_atomic(&wt.join("image.bin"), &[0, 3, 4]).unwrap();
     crate::fsutil::write_atomic(&root.join("image.bin"), &[0, 5, 6]).unwrap();
+    let i = app.task_index(&dir, "isolated").unwrap();
+    // The fixture provider has no key, so the worker failed; pretend it finished its work.
+    app.conv.delegations[i].status.state = TaskState::Completed;
+    app.conv.delegations[i].status.error = None;
     app.begin_merge(&dir, "isolated", None).unwrap();
     assert!(app.message_worker(&dir, "isolated", "run".into()).is_err());
     assert!(app.begin_merge(&dir, "isolated", None).is_err());
-    let i = app.task_index(&dir, "isolated").unwrap();
     wait_for(&mut app, |a| a.conv.delegations[i].cleanup.is_none());
     let status = crate::delegation::read_status(&dir, "isolated").unwrap();
     assert!(!status.worker.unwrap().released);
@@ -452,6 +543,20 @@ fn restart_restores_handoff_and_a_failed_merge_preserves_its_tree() {
             .unwrap()
             .released
     );
+    // The failed merge's reason no longer shows once the discard succeeded.
+    assert_eq!(app.conv.delegations[i].status.error, None);
+    assert_eq!(
+        crate::delegation::read_status(&dir, "isolated")
+            .unwrap()
+            .error,
+        None
+    );
+    // Released, delivered and idle: its row can be dismissed now.
+    app.conv.delegations[i].delivered = true;
+    assert!(app.conv.delegations[i].dismissable());
+    // A merge request for it says it was released instead of claiming its changes are there.
+    let err = app.begin_merge(&dir, "isolated", None).unwrap_err();
+    assert!(err.contains("released"), "{err}");
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -838,4 +943,50 @@ fn worker_ending_without_answer_is_marked_failed() {
 
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn dismiss_is_offered_only_when_it_acts() {
+    let task = |state: TaskState, delivered: bool, cwd: &str, released: bool| DelegatedTask {
+        dir: PathBuf::from("/tmp/oxi-dismiss-lead"),
+        parent: "mem:0:0".into(),
+        status: Status {
+            task: "wdismiss".into(),
+            state,
+            provider: "openai".into(),
+            model: String::new(),
+            title: "t".into(),
+            chat: Some("w.jsonl".into()),
+            worktree: None,
+            result: None,
+            error: None,
+            worker: Some(WorkerInfo {
+                batch: "b".into(),
+                access: Access::Edit,
+                root: "/repo".into(),
+                cwd: cwd.into(),
+                released,
+                ..Default::default()
+            }),
+        },
+        prompt: String::new(),
+        plan_mode: false,
+        prep_rx: None,
+        ended_at: None,
+        delivered,
+        discard_pending: false,
+        cleanup: None,
+        checkout_lease: None,
+        parent_deleted: false,
+    };
+    assert!(task(TaskState::Completed, true, "/repo", false).dismissable());
+    // Still running, or its batch report not sent yet: Dismiss would do nothing.
+    assert!(!task(TaskState::Running, true, "/repo", false).dismissable());
+    assert!(!task(TaskState::Completed, false, "/repo", false).dismissable());
+    // Unmerged work tree: Merge or Discard first.
+    assert!(!task(TaskState::Completed, true, "/wt", false).dismissable());
+    assert!(task(TaskState::Completed, true, "/wt", true).dismissable());
+    let mut pending = task(TaskState::Cancelled, true, "/wt", false);
+    pending.discard_pending = true;
+    assert!(!pending.dismissable());
 }

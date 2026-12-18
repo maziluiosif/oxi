@@ -315,7 +315,7 @@ fn settings_json(settings: &AppSettings) -> Result<Value, String> {
         "settings": serde_json::to_value(settings).map_err(|e| e.to_string())?,
         "providers": providers,
         "codex_oauth_signed_in": oauth.openai_codex.is_some(),
-        "tools": ALL_TOOL_NAMES,
+        "tools": ALL_TOOL_NAMES.as_slice(),
         "has_github_token": !settings.github_token.trim().is_empty(),
         "has_image_gen_key": !settings.image_gen.api_key.trim().is_empty(),
         "mcp_secrets": Value::Object(mcp_secrets),

@@ -66,6 +66,19 @@ enum Asked {
     CliStatus {
         host: String,
     },
+    /// `quota.list` snapshot of all subscription/credit providers on `host`.
+    QuotaList {
+        host: String,
+        force: bool,
+    },
+    /// Fallback `quota.get` for one provider when an older server lacks `quota.list`.
+    QuotaGet {
+        host: String,
+    },
+    /// `quota.clear_cooldown` for one provider on `host`.
+    QuotaClearCooldown {
+        host: String,
+    },
     /// `delegations.list` snapshot of delegated tasks & Orchestrator workers on `host`.
     DelegationsList {
         host: String,
@@ -198,6 +211,24 @@ impl RemoteSettingsCache {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RemoteQuotaCache {
+    /// Latest quota snapshots reported by the remote server.
+    pub snapshots: HashMap<crate::settings::LlmProviderKind, crate::router::quota::QuotaSnapshot>,
+    /// Active cooldowns reported by the remote server: `(model_scope, local_unix_until)`.
+    pub cooldowns: HashMap<crate::settings::LlmProviderKind, Vec<(Option<String>, u64)>>,
+    /// True while a quota RPC (`quota.list` or fallback `quota.get` chain) is in flight.
+    pub refreshing: bool,
+    /// Monotonic timestamp of the last refresh start (throttles background polling).
+    pub last_requested: Option<std::time::Instant>,
+    /// True when the remote daemon predates `quota.list`; use sequential `quota.get` instead.
+    pub list_unsupported: bool,
+    /// Remaining providers queued in the sequential `quota.get` fallback chain.
+    pub pending_fallback: Vec<crate::settings::LlmProviderKind>,
+    /// Whether the current fallback chain was triggered with `force = true`.
+    pub fallback_force: bool,
+}
+
 pub(crate) struct RemoteState {
     clients: HashMap<String, Client>,
     notes_tx: Sender<Note>,
@@ -218,6 +249,8 @@ pub(crate) struct RemoteState {
     pub(crate) computer_use: Arc<Mutex<BTreeMap<String, Result<Value, String>>>>,
     /// Per-host cached remote settings for Server Settings and active remote sessions.
     pub(crate) settings: HashMap<String, RemoteSettingsCache>,
+    /// Per-host cached subscription/credit quota snapshots and cooldowns.
+    pub(crate) quotas: HashMap<String, RemoteQuotaCache>,
     /// Remote workspace roots the user explicitly removed this session, so a background
     /// `settings.get` sync does not immediately re-add them.
     pub(crate) dismissed_roots: HashSet<String>,
@@ -273,6 +306,7 @@ impl Default for RemoteState {
             dialog: None,
             computer_use: Arc::default(),
             settings: HashMap::new(),
+            quotas: HashMap::new(),
             dismissed_roots: HashSet::new(),
             admin: Default::default(),
             delegations: Vec::new(),
@@ -530,6 +564,195 @@ impl OxiApp {
             .push((Asked::CliStatus { host: host_owned }, pending));
     }
 
+    /// Fetch subscription/credit usage snapshots and cooldowns from `host`.
+    /// Throttled to 30 s unless `force` is true (manual Refresh); the server itself throttles
+    /// upstream probes unless `force` is true.
+    pub(crate) fn remote_refresh_quota(&mut self, host: &str, force: bool) {
+        const REMOTE_QUOTA_POLL: Duration = Duration::from_secs(30);
+        let host_owned = host.to_string();
+        let (already_refreshing, too_soon, list_unsupported) = self
+            .remote
+            .quotas
+            .get(&host_owned)
+            .map(|c| {
+                (
+                    c.refreshing,
+                    !force
+                        && c.last_requested
+                            .is_some_and(|t| t.elapsed() < REMOTE_QUOTA_POLL),
+                    c.list_unsupported,
+                )
+            })
+            .unwrap_or((false, false, false));
+        if already_refreshing || too_soon {
+            return;
+        }
+        if list_unsupported {
+            self.start_remote_quota_fallback(&host_owned, force);
+            return;
+        }
+        let Some(client) = self.remote.connected(&host_owned) else {
+            return;
+        };
+        let pending = client.request("quota.list", json!({ "force": force }));
+        let entry = self.remote.quotas.entry(host_owned.clone()).or_default();
+        entry.refreshing = true;
+        entry.last_requested = Some(std::time::Instant::now());
+        self.remote.asked.push((
+            Asked::QuotaList {
+                host: host_owned,
+                force,
+            },
+            pending,
+        ));
+    }
+
+    fn remote_quota_fallback_providers(&self, host: &str) -> Vec<crate::settings::LlmProviderKind> {
+        use crate::settings::LlmProviderKind;
+        let all = [
+            LlmProviderKind::ClaudeCodeAcp,
+            LlmProviderKind::CodexAcp,
+            LlmProviderKind::GptCodex,
+            LlmProviderKind::AntigravityAcp,
+            LlmProviderKind::OpenRouter,
+        ];
+        let Some(cache) = self
+            .remote
+            .settings
+            .get(host)
+            .filter(|c| c.status == RemoteSettingsStatus::Ready)
+        else {
+            return vec![
+                LlmProviderKind::ClaudeCodeAcp,
+                LlmProviderKind::CodexAcp,
+                LlmProviderKind::GptCodex,
+                LlmProviderKind::AntigravityAcp,
+            ];
+        };
+        let Some(arr) = cache.meta["providers"].as_array() else {
+            return all.to_vec();
+        };
+        let router = &cache.current.router;
+        all.into_iter()
+            .filter(|&kind| {
+                if !cache.current.is_provider_enabled(kind) {
+                    return false;
+                }
+                let usage_on = match kind {
+                    LlmProviderKind::ClaudeCodeAcp => router.read_claude_code_usage,
+                    LlmProviderKind::CodexAcp => router.read_codex_cli_usage,
+                    LlmProviderKind::AntigravityAcp => router.read_antigravity_usage,
+                    LlmProviderKind::GptCodex | LlmProviderKind::OpenRouter => true,
+                    _ => false,
+                };
+                if !usage_on {
+                    return false;
+                }
+                arr.iter().any(|item| {
+                    item["id"].as_str() == Some(kind.slug())
+                        && item["configured"].as_bool() == Some(true)
+                })
+            })
+            .collect()
+    }
+
+    fn start_remote_quota_fallback(&mut self, host: &str, force: bool) {
+        if self.remote.connected(host).is_none() {
+            if let Some(entry) = self.remote.quotas.get_mut(host) {
+                entry.refreshing = false;
+                entry.pending_fallback.clear();
+            }
+            return;
+        }
+        let mut queue = self.remote_quota_fallback_providers(host);
+        // Reverse so `pop()` visits providers in display order; the first call triggers
+        // `quota::refresh` on the server and populates the board for all subsequent calls.
+        queue.reverse();
+        let entry = self.remote.quotas.entry(host.to_string()).or_default();
+        entry.last_requested = Some(std::time::Instant::now());
+        if queue.is_empty() {
+            entry.refreshing = false;
+            entry.pending_fallback.clear();
+            return;
+        }
+        entry.pending_fallback = queue;
+        entry.fallback_force = force;
+        entry.refreshing = true;
+        self.advance_remote_quota_fallback(host);
+    }
+
+    fn advance_remote_quota_fallback(&mut self, host: &str) {
+        let next = self
+            .remote
+            .quotas
+            .get_mut(host)
+            .and_then(|c| c.pending_fallback.pop().map(|k| (k, c.fallback_force)));
+        let Some((kind, force)) = next else {
+            if let Some(entry) = self.remote.quotas.get_mut(host) {
+                entry.refreshing = false;
+            }
+            return;
+        };
+        let Some(client) = self.remote.connected(host) else {
+            if let Some(entry) = self.remote.quotas.get_mut(host) {
+                entry.refreshing = false;
+                entry.pending_fallback.clear();
+            }
+            return;
+        };
+        let pending = client.request(
+            "quota.get",
+            json!({ "provider": kind.slug(), "force": force }),
+        );
+        self.remote.asked.push((
+            Asked::QuotaGet {
+                host: host.to_string(),
+            },
+            pending,
+        ));
+    }
+
+    fn apply_remote_quota_item(&mut self, host: &str, item: &Value) {
+        let Some(parsed) = crate::headless::quota_from_json(item) else {
+            return;
+        };
+        let entry = self.remote.quotas.entry(host.to_string()).or_default();
+        match parsed.snapshot {
+            Some(snap) => {
+                entry.snapshots.insert(parsed.kind, snap);
+            }
+            None => {
+                entry.snapshots.remove(&parsed.kind);
+            }
+        }
+        if parsed.cooldowns.is_empty() {
+            entry.cooldowns.remove(&parsed.kind);
+        } else {
+            entry.cooldowns.insert(parsed.kind, parsed.cooldowns);
+        }
+    }
+
+    /// Clear a provider's rate-limit/quota cooldown on `host`.
+    pub(crate) fn remote_clear_quota_cooldown(
+        &mut self,
+        host: &str,
+        kind: crate::settings::LlmProviderKind,
+    ) {
+        if let Some(entry) = self.remote.quotas.get_mut(host) {
+            entry.cooldowns.remove(&kind);
+        }
+        if let Some(client) = self.remote.connected(host) {
+            let pending =
+                client.request("quota.clear_cooldown", json!({ "provider": kind.slug() }));
+            self.remote.asked.push((
+                Asked::QuotaClearCooldown {
+                    host: host.to_string(),
+                },
+                pending,
+            ));
+        }
+    }
+
     /// Import workspaces saved in local `oxi` on `host` into this desktop's workspace list
     /// (prefixed with `ssh://<host>/...`) so connecting to a server immediately shows its
     /// projects, pins, and chats without adding every folder by hand.
@@ -779,7 +1002,15 @@ impl OxiApp {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     self.remote.asked.push((what, pending))
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => match what {
+                    Asked::QuotaList { host, .. } | Asked::QuotaGet { host } => {
+                        if let Some(cache) = self.remote.quotas.get_mut(&host) {
+                            cache.refreshing = false;
+                            cache.pending_fallback.clear();
+                        }
+                    }
+                    _ => {}
+                },
             }
         }
         self.drain_remote_admin(ctx);
@@ -809,6 +1040,12 @@ impl OxiApp {
             // Server Settings and remote chat/workspace views mirror the server's local oxi config.
             match &state {
                 ConnState::Connected => {
+                    if let Some(q) = self.remote.quotas.get_mut(host) {
+                        q.list_unsupported = false;
+                        q.refreshing = false;
+                        q.pending_fallback.clear();
+                        q.last_requested = None;
+                    }
                     let is_dirty = self
                         .remote
                         .settings
@@ -819,6 +1056,10 @@ impl OxiApp {
                     }
                 }
                 ConnState::Failed(err) => {
+                    if let Some(q) = self.remote.quotas.get_mut(host) {
+                        q.refreshing = false;
+                        q.pending_fallback.clear();
+                    }
                     if let Some(cache) = self.remote.settings.get_mut(host) {
                         cache.fetching = false;
                         if cache.status != RemoteSettingsStatus::Ready {
@@ -896,6 +1137,13 @@ impl OxiApp {
             }
             // Another client changed or runs the chat: read it again, following its turn.
             "chat_reloaded" | "turn" | "agent_event" => {
+                if method == "turn"
+                    && host != LOCAL_MACHINE
+                    && params["running"].as_bool() == Some(false)
+                    && let Some(q) = self.remote.quotas.get_mut(host)
+                {
+                    q.last_requested = None;
+                }
                 let running = method != "chat_reloaded"
                     && (method == "agent_event" || params["running"].as_bool() == Some(true));
                 if let Some(key) = self.key_for_file(&file)
@@ -1046,6 +1294,9 @@ impl OxiApp {
                         self.session_mut_by_key(key).config = None;
                         self.restore_active_session_config();
                     }
+                    if self.active_remote_host() == Some(host.as_str()) {
+                        self.remote_refresh_quota(&host, false);
+                    }
                 }
                 if should_probe_cli {
                     self.remote_probe_cli_agents(&host);
@@ -1083,6 +1334,9 @@ impl OxiApp {
                     match result {
                         Ok(snapshot) => {
                             cache.update_meta_from_snapshot(&snapshot);
+                            if let Some(q) = self.remote.quotas.get_mut(&host) {
+                                q.last_requested = None;
+                            }
                             if self.conv.settings_page.scope.remote_host() == Some(host.as_str()) {
                                 self.conv.settings_page.save_error = None;
                             }
@@ -1106,6 +1360,9 @@ impl OxiApp {
                 Ok(snapshot) => {
                     if let Some(cache) = self.remote.settings.get_mut(&host) {
                         cache.update_meta_from_snapshot(&snapshot);
+                    }
+                    if let Some(q) = self.remote.quotas.get_mut(&host) {
+                        q.last_requested = None;
                     }
                     if self.conv.settings_page.scope.remote_host() == Some(host.as_str()) {
                         self.conv.settings_page.save_error = None;
@@ -1133,6 +1390,39 @@ impl OxiApp {
                     }
                 }
             },
+            Asked::QuotaList { host, force } => match result {
+                Ok(val) => {
+                    if let Some(cache) = self.remote.quotas.get_mut(&host) {
+                        cache.refreshing = false;
+                        cache.list_unsupported = false;
+                    }
+                    if let Some(arr) = val["quotas"].as_array() {
+                        for item in arr {
+                            self.apply_remote_quota_item(&host, item);
+                        }
+                    }
+                }
+                Err(e) if e.contains("unknown method") => {
+                    self.remote
+                        .quotas
+                        .entry(host.clone())
+                        .or_default()
+                        .list_unsupported = true;
+                    self.start_remote_quota_fallback(&host, force);
+                }
+                Err(_) => {
+                    if let Some(cache) = self.remote.quotas.get_mut(&host) {
+                        cache.refreshing = false;
+                    }
+                }
+            },
+            Asked::QuotaGet { host } => {
+                if let Ok(val) = result {
+                    self.apply_remote_quota_item(&host, &val);
+                }
+                self.advance_remote_quota_fallback(&host);
+            }
+            Asked::QuotaClearCooldown { .. } => {}
             Asked::List { root } => {
                 self.remote.listing.remove(&root);
                 match result {
@@ -1312,6 +1602,9 @@ impl OxiApp {
                 | Asked::SettingsSet { host, .. }
                 | Asked::SettingsSecret { host, .. }
                 | Asked::CliStatus { host }
+                | Asked::QuotaList { host, .. }
+                | Asked::QuotaGet { host }
+                | Asked::QuotaClearCooldown { host }
                 | Asked::ComputerUse { host }
                 | Asked::DelegationsList { host }
                 | Asked::Turn { host, .. } => {

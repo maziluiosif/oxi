@@ -271,6 +271,10 @@ fn revert_edit(
 }
 
 /// Byte offset where 0-based `line` starts (end of text past the last line).
+pub(super) fn line_start_byte_pub(content: &str, line: usize) -> usize {
+    line_start_byte(content, line)
+}
+
 fn line_start_byte(content: &str, line: usize) -> usize {
     content.split_inclusive('\n').take(line).map(str::len).sum()
 }

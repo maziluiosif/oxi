@@ -1,6 +1,8 @@
-//! Local voice dictation: microphone capture (`cpal`) + local Whisper transcription
+//! Voice dictation: microphone capture (`cpal`) + transcription, either local Whisper
 //! (`whisper-rs`, in-process bindings over whisper.cpp — see [`crate::voice_models`] for why
-//! this isn't a downloaded subprocess like [`crate::local_models`]).
+//! this isn't a downloaded subprocess like [`crate::local_models`]) or Claude, streamed live
+//! while recording ([`crate::voice_stream`]). With Claude, a selected Whisper model is the
+//! fallback when the stream fails.
 //!
 //! [`VoiceManager`] is cheap to clone; every clone talks to the same dedicated background
 //! thread (mirrors [`crate::compute::TunnelManager`]). The thread is plain `std::thread`, not
@@ -13,27 +15,82 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
 const TARGET_SAMPLE_RATE: u32 = 16_000;
 
+/// A downloaded Whisper model to transcribe with.
+#[derive(Debug, Clone)]
+pub struct LocalModel {
+    pub path: PathBuf,
+    pub keep_loaded: bool,
+}
+
 pub enum VoiceCmd {
-    StartRecording,
+    /// `claude_language`: stream to Claude while recording (with this language hint).
+    StartRecording {
+        claude_language: Option<String>,
+        result_tx: mpsc::Sender<VoiceMsg>,
+    },
+    /// `local`: the Whisper model to use (the fallback when the recording streams to Claude).
     StopAndTranscribe {
-        model_path: PathBuf,
-        keep_loaded: bool,
+        local: Option<LocalModel>,
         language: String,
     },
+    /// Drop the recording without transcribing.
+    Cancel,
     Unload,
+}
+
+/// Read only the most recent audio window. The UI never waits on the capture callback
+/// or keeps the recording alive after the mic is closed.
+#[derive(Debug, Clone, Default)]
+pub struct InputMeter {
+    samples: Weak<Mutex<Vec<f32>>>,
+    window: usize,
+    last_end: usize,
+}
+
+impl InputMeter {
+    #[cfg(test)]
+    pub(crate) fn simulated(samples: &Arc<Mutex<Vec<f32>>>) -> Self {
+        Self {
+            samples: Arc::downgrade(samples),
+            window: 800,
+            last_end: 0,
+        }
+    }
+
+    pub fn level(&mut self) -> f32 {
+        let Some(samples) = self.samples.upgrade() else {
+            return 0.0;
+        };
+        let Ok(buf) = samples.try_lock() else {
+            return 0.0;
+        };
+        let start = self.last_end.max(buf.len().saturating_sub(self.window));
+        self.last_end = buf.len();
+        let data = &buf[start..];
+        if data.is_empty() {
+            return 0.0;
+        }
+        let rms = (data.iter().map(|x| x * x).sum::<f32>() / data.len() as f32).sqrt();
+        // Map quiet speech through loud speech onto the available bar height.
+        ((rms.max(0.001).log10() + 3.0) / 2.2).clamp(0.0, 1.0)
+    }
 }
 
 #[derive(Debug, Clone)]
 pub enum VoiceMsg {
-    RecordingStarted(Result<(), String>),
+    RecordingStarted(Result<InputMeter, String>),
     ModelLoading,
+    /// Claude's live transcript of the recording so far (whole text, replaces the last one).
+    LiveTranscript(String),
+    /// The Claude stream failed while recording; the recording itself keeps going.
+    StreamFailed(String),
     TranscriptionDone(Result<String, String>),
 }
 
@@ -44,25 +101,38 @@ pub struct VoiceManager {
 }
 
 impl VoiceManager {
-    /// Spawn the dedicated background thread. Call once at app startup; the returned handle
-    /// and receiver are safe to share/move to the UI thread.
-    pub fn spawn() -> (Self, mpsc::Receiver<VoiceMsg>) {
-        let (tx, rx) = mpsc::channel::<VoiceCmd>();
-        let (result_tx, result_rx) = mpsc::channel::<VoiceMsg>();
-        std::thread::spawn(move || run(rx, result_tx));
-        (Self { tx }, result_rx)
+    #[cfg(test)]
+    pub(crate) fn for_test() -> (Self, mpsc::Receiver<VoiceCmd>) {
+        let (tx, rx) = mpsc::channel();
+        (Self { tx }, rx)
     }
 
-    pub fn start_recording(&self) {
-        let _ = self.tx.send(VoiceCmd::StartRecording);
+    /// Spawn the dedicated background thread once at app startup.
+    pub fn spawn() -> Self {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || run(rx));
+        Self { tx }
     }
 
-    pub fn stop_and_transcribe(&self, model_path: PathBuf, keep_loaded: bool, language: String) {
-        let _ = self.tx.send(VoiceCmd::StopAndTranscribe {
-            model_path,
-            keep_loaded,
-            language,
+    /// Each segment owns its results. Dropping its receiver discards even in-flight
+    /// transcripts and errors without racing a subsequent recording.
+    pub fn start_recording(&self, claude_language: Option<String>) -> mpsc::Receiver<VoiceMsg> {
+        let (result_tx, rx) = mpsc::channel();
+        let _ = self.tx.send(VoiceCmd::StartRecording {
+            claude_language,
+            result_tx,
         });
+        rx
+    }
+
+    pub fn stop_and_transcribe(&self, local: Option<LocalModel>, language: String) {
+        let _ = self
+            .tx
+            .send(VoiceCmd::StopAndTranscribe { local, language });
+    }
+
+    pub fn cancel(&self) {
+        let _ = self.tx.send(VoiceCmd::Cancel);
     }
 
     pub fn unload(&self) {
@@ -75,40 +145,97 @@ struct ActiveRecording {
     samples: Arc<Mutex<Vec<f32>>>,
     channels: usize,
     sample_rate: u32,
+    claude: Option<crate::voice_stream::ClaudeStream>,
+    segment_start: usize,
 }
 
-fn run(rx: mpsc::Receiver<VoiceCmd>, result_tx: mpsc::Sender<VoiceMsg>) {
-    let mut recording: Option<ActiveRecording> = None;
+fn run(rx: mpsc::Receiver<VoiceCmd>) {
+    let mut recording: Option<(ActiveRecording, mpsc::Sender<VoiceMsg>)> = None;
     let mut loaded: Option<(PathBuf, WhisperContext)> = None;
 
     while let Ok(cmd) = rx.recv() {
         match cmd {
-            VoiceCmd::StartRecording => {
-                let result = start_recording();
+            VoiceCmd::StartRecording {
+                claude_language,
+                result_tx,
+            } => {
+                // A manual edit starts a new transcript without reopening the audio device.
+                // Neither the new stream nor its local fallback may replay pre-edit audio.
+                let result = if let Some((mut active, _)) = recording.take() {
+                    active.claude = None;
+                    active.segment_start = active
+                        .samples
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .len();
+                    Ok(active)
+                } else {
+                    start_recording()
+                };
                 match result {
-                    Ok(active) => {
-                        recording = Some(active);
-                        let _ = result_tx.send(VoiceMsg::RecordingStarted(Ok(())));
+                    Ok(mut active) => {
+                        let meter = InputMeter {
+                            samples: Arc::downgrade(&active.samples),
+                            window: active.sample_rate as usize * active.channels / 20,
+                            last_end: active.segment_start,
+                        };
+                        let _ = result_tx.send(VoiceMsg::RecordingStarted(Ok(meter)));
+                        if let Some(language) = claude_language {
+                            let live_tx = result_tx.clone();
+                            let failed_tx = result_tx.clone();
+                            active.claude = Some(crate::voice_stream::ClaudeStream::start(
+                                active.samples.clone(),
+                                active.segment_start,
+                                active.channels,
+                                active.sample_rate,
+                                language,
+                                move |text| {
+                                    let _ = live_tx.send(VoiceMsg::LiveTranscript(text));
+                                },
+                                move |e| {
+                                    let _ = failed_tx.send(VoiceMsg::StreamFailed(e));
+                                },
+                            ));
+                        }
+                        recording = Some((active, result_tx));
                     }
                     Err(e) => {
                         let _ = result_tx.send(VoiceMsg::RecordingStarted(Err(e)));
                     }
                 }
             }
-            VoiceCmd::StopAndTranscribe {
-                model_path,
-                keep_loaded,
-                language,
-            } => {
-                let Some(active) = recording.take() else {
-                    let _ = result_tx.send(VoiceMsg::TranscriptionDone(Err(
-                        "not recording".to_string()
-                    )));
+            VoiceCmd::StopAndTranscribe { local, language } => {
+                let Some((mut active, result_tx)) = recording.take() else {
+                    // Start already reported the device error to this receiver.
                     continue;
                 };
+                // Stop the microphone first so the Claude stream sees the complete capture.
                 drop(active.stream);
+                let mut claude_error = None;
+                if let Some(claude) = active.claude.take() {
+                    match claude.finish() {
+                        Ok(text) => {
+                            let _ = result_tx.send(VoiceMsg::TranscriptionDone(Ok(text)));
+                            continue;
+                        }
+                        Err(e) => {
+                            log::warn!("Claude dictation failed: {e}");
+                            claude_error = Some(e);
+                        }
+                    }
+                }
+                let Some(LocalModel {
+                    path: model_path,
+                    keep_loaded,
+                }) = local
+                else {
+                    let e = claude_error.unwrap_or_else(|| "No Whisper model selected".into());
+                    let _ = result_tx.send(VoiceMsg::TranscriptionDone(Err(e)));
+                    continue;
+                };
                 let samples = resample_mono_16k(
-                    &active.samples.lock().unwrap_or_else(|e| e.into_inner()),
+                    &active.samples.lock().unwrap_or_else(|e| e.into_inner())
+                        [active.segment_start..],
                     active.channels,
                     active.sample_rate,
                 );
@@ -139,6 +266,9 @@ fn run(rx: mpsc::Receiver<VoiceCmd>, result_tx: mpsc::Sender<VoiceMsg>) {
                 if !keep_loaded {
                     loaded = None;
                 }
+            }
+            VoiceCmd::Cancel => {
+                recording = None;
             }
             VoiceCmd::Unload => {
                 loaded = None;
@@ -209,6 +339,8 @@ fn start_recording() -> Result<ActiveRecording, String> {
         samples,
         channels,
         sample_rate,
+        claude: None,
+        segment_start: 0,
     })
 }
 
@@ -261,4 +393,32 @@ fn resample_mono_16k(samples: &[f32], channels: usize, sample_rate: u32) -> Vec<
         out.push(a + (b - a) * frac);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_meter_tracks_only_new_audio_without_blocking() {
+        let samples = Arc::new(Mutex::new(vec![0.9; 100]));
+        let mut meter = InputMeter {
+            samples: Arc::downgrade(&samples),
+            window: 10,
+            last_end: 100,
+        };
+        assert_eq!(meter.level(), 0.0);
+        samples.lock().unwrap().extend([0.0; 10]);
+        assert_eq!(meter.level(), 0.0);
+        let mut guard = samples.lock().unwrap();
+        guard.extend([0.01; 10]);
+        assert_eq!(meter.level(), 0.0);
+        drop(guard);
+        let quiet = meter.level();
+        samples.lock().unwrap().extend([0.4; 10]);
+        assert!(quiet > 0.0 && meter.level() > quiet);
+        assert_eq!(meter.level(), 0.0);
+        drop(samples);
+        assert_eq!(meter.level(), 0.0);
+    }
 }

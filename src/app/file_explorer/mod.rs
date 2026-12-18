@@ -7,6 +7,7 @@ use eframe::egui::{self, RichText, Ui};
 mod code_navigation;
 mod completion;
 mod diff_editor;
+mod document_view;
 mod documents;
 mod editor_body;
 mod editor_commands;

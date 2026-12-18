@@ -853,7 +853,6 @@ impl OxiApp {
         let bg_tools = self.session_acp_background_tools(active_key);
         let bg_tool_ids: std::collections::HashSet<String> =
             bg_tools.iter().map(|t| t.tool_call_id.clone()).collect();
-        crate::ui::messages::set_turn_stalled(ui.ctx(), stall.is_some());
         crate::ui::messages::set_turn_busy(ui.ctx(), self.active_waiting_response());
         crate::ui::messages::set_background_tools(ui.ctx(), bg_tool_ids);
         let mut painted_scroll_offset = 0.0;

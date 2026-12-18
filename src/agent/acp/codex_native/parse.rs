@@ -408,7 +408,7 @@ pub(super) fn format_turn_error(err: &Value) -> Option<String> {
     }
     let msg = err["message"].as_str().unwrap_or("").trim();
     let extra = err["additionalDetails"].as_str().unwrap_or("").trim();
-    let info = err["codexErrorInfo"].as_str().unwrap_or("");
+
     let base = if !msg.is_empty() && !extra.is_empty() && !msg.contains(extra) {
         format!("{msg} ({extra})")
     } else if !msg.is_empty() {
@@ -416,13 +416,14 @@ pub(super) fn format_turn_error(err: &Value) -> Option<String> {
     } else if !extra.is_empty() {
         extra.to_owned()
     } else {
-        return None;
+        String::new()
     };
-    if info == "usageLimitExceeded" && !crate::router::quota::is_quota_error(&base) {
-        Some(format!("Usage limit exceeded: {base}"))
-    } else {
-        Some(base)
+    let mut details = err.clone();
+    if details.is_object() {
+        details["message"] = Value::String(base);
     }
+    let text = crate::router::quota::provider_error(&details, "");
+    (!text.trim().is_empty()).then_some(text)
 }
 
 pub(super) fn with_stderr_tail(base: String, stderr_tail: &Mutex<VecDeque<String>>) -> String {
@@ -432,4 +433,15 @@ pub(super) fn with_stderr_tail(base: String, stderr_tail: &Mutex<VecDeque<String
     }
     let lines: Vec<&str> = tail.iter().map(String::as_str).collect();
     format!("{base}\n{}", lines.join("\n"))
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use super::*;
+    #[test]
+    fn retains_code_only_usage_limit_without_reporting_empty_errors() {
+        assert!(format_turn_error(&json!({})).is_none());
+        let error = format_turn_error(&json!({"codexErrorInfo":"usageLimitExceeded"})).unwrap();
+        assert!(crate::router::quota::is_quota_error(&error));
+    }
 }

@@ -303,7 +303,12 @@ impl ClaudeTurnCtx {
                 }
             }
             Some("assistant") if !is_subagent => {
-                if let Some(err) = msg["error"].as_str() {
+                if let Some(err) = msg["error"].as_str()
+                    && !self
+                        .last_error
+                        .as_deref()
+                        .is_some_and(crate::router::quota::is_quota_error)
+                {
                     self.last_error = Some(claude_assistant_error_text(err).to_owned());
                 }
                 let message = &msg["message"];
@@ -424,7 +429,10 @@ impl ClaudeTurnCtx {
             Some("rate_limit_event") => {
                 let info = &msg["rate_limit_info"];
                 if info["status"].as_str() == Some("rejected") {
-                    self.last_error = Some("Claude Code usage rate limit reached.".into());
+                    self.last_error = Some(crate::router::quota::provider_error(
+                        info,
+                        "Claude Code usage rate limit reached.",
+                    ));
                 }
             }
             Some("result") => {
@@ -478,7 +486,10 @@ impl ClaudeTurnCtx {
                 let error = if ok {
                     None
                 } else {
-                    extract_result_error(msg).or_else(|| self.last_error.take())
+                    crate::router::quota::turn_error(
+                        self.last_error.take(),
+                        extract_result_error(msg),
+                    )
                 };
                 if let Some(done) = self.done_tx.take() {
                     let _ = done.send(ClaudeTurnResult {

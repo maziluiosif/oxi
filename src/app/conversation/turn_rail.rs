@@ -14,20 +14,20 @@ use super::{PromptMark, find};
 pub(super) const RAIL_MIN_PROMPTS: usize = 4;
 
 /// Idle and hover geometry of the tick rail.
-const TICK_W_IDLE: f32 = 6.0;
-const TICK_W_ACTIVE: f32 = 10.0;
-const TICK_W_HOVER_0: f32 = 24.0;
-const TICK_W_HOVER_1: f32 = 14.0;
-const TICK_W_HOVER_2: f32 = 9.0;
+const TICK_W_IDLE: f32 = 8.0;
+const TICK_W_ACTIVE: f32 = 13.0;
+const TICK_W_HOVER_0: f32 = 26.0;
+const TICK_W_HOVER_1: f32 = 16.0;
+const TICK_W_HOVER_2: f32 = 11.0;
 
-const TICK_H_IDLE: f32 = 1.6;
-const TICK_H_ACTIVE: f32 = 2.0;
-const TICK_H_HOVER: f32 = 2.2;
+const TICK_H_IDLE: f32 = 2.0;
+const TICK_H_ACTIVE: f32 = 2.5;
+const TICK_H_HOVER: f32 = 2.5;
 
 const TICK_STEP_DEFAULT: f32 = 12.0;
 const TICK_STEP_MIN: f32 = 8.0;
-const RAIL_HIT_W: f32 = 34.0;
-const RAIL_LEFT_INSET: f32 = 8.0;
+const RAIL_HIT_W: f32 = 36.0;
+const RAIL_LEFT_INSET: f32 = 12.0;
 const CARD_GAP: f32 = 12.0;
 const CARD_MAX_W: f32 = 280.0;
 
@@ -57,8 +57,8 @@ fn tick_target(index: usize, active: usize, hovered: Option<usize>) -> (f32, f32
         let dist = index.abs_diff(h);
         match dist {
             0 => (TICK_W_HOVER_0, TICK_H_HOVER, 1.0),
-            1 => (TICK_W_HOVER_1, 1.8, if is_active { 1.0 } else { 0.55 }),
-            2 => (TICK_W_HOVER_2, 1.6, if is_active { 1.0 } else { 0.30 }),
+            1 => (TICK_W_HOVER_1, 2.2, if is_active { 1.0 } else { 0.60 }),
+            2 => (TICK_W_HOVER_2, 2.0, if is_active { 1.0 } else { 0.35 }),
             _ if is_active => (TICK_W_ACTIVE, TICK_H_ACTIVE, 1.0),
             _ => (TICK_W_IDLE, TICK_H_IDLE, 0.0),
         }
@@ -233,14 +233,13 @@ pub(super) fn render_turn_rail(
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
 
-            // Quiet at rest; fuller when hovered so a dense column of ticks doesn't compete
-            // with prose while reading.
+            // Calm at rest yet clearly legible; fuller on hover for quick scanning.
             let rail_vis =
                 ui.ctx()
                     .animate_bool_with_time(area_id.with("vis"), hovered_local.is_some(), 0.15);
-            let idle_alpha = egui::lerp(0.28..=0.65, rail_vis);
-            let active_alpha = egui::lerp(0.55..=1.0, rail_vis);
-            let idle_col = c_text_faint().linear_multiply(idle_alpha);
+            let idle_alpha = egui::lerp(0.55..=0.85, rail_vis);
+            let active_alpha = egui::lerp(0.85..=1.0, rail_vis);
+            let idle_col = c_text_muted().linear_multiply(idle_alpha);
             let active_col = c_text_strong().linear_multiply(active_alpha);
             let first_y = rect.top() + 8.0;
             let painter = ui.painter();
