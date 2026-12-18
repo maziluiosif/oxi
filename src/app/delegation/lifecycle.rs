@@ -226,6 +226,17 @@ impl OxiApp {
             }
         }
         task.status.chat = self.session_by_key(key).session_file.clone();
+        if task.status.chat.is_none() && !self.is_daemon_key(key) {
+            let reason = self
+                .run_state(key)
+                .and_then(|r| r.stream_error.clone())
+                .unwrap_or_else(|| "Could not save the worker chat.".into());
+            task.status.state = TaskState::Failed;
+            task.status.error = Some(reason);
+            task.ended_at = Some(Instant::now());
+            task.save();
+            return;
+        }
         task.status.state = TaskState::Running;
         if let Some(w) = task.status.worker.as_mut() {
             w.turns = 1;
