@@ -681,6 +681,11 @@ pub struct VoiceUiState {
     pub hold_space_draft: Option<String>,
     /// The current Space hold has started the microphone and must stop it on release.
     pub hold_space_active: bool,
+    /// Claude dictation: the composer text from before the recording. The live transcript is
+    /// shown after it, and the final one replaces the live one.
+    pub live_base: Option<String>,
+    /// Claude dictation: the live transcript so far.
+    pub live_text: String,
     pub error: Option<String>,
 }
 

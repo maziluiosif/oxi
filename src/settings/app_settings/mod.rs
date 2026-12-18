@@ -464,7 +464,7 @@ mod query;
 mod types;
 
 pub use types::{
-    CHECKOUT_FOLD, DEFAULT_MCP_TIMEOUT_SECS, DictationSettings, DrawWhiteSpace,
+    CHECKOUT_FOLD, DEFAULT_MCP_TIMEOUT_SECS, DictationBackend, DictationSettings, DrawWhiteSpace,
     EDITOR_FONT_SIZE_DEFAULT, EDITOR_FONT_SIZE_MAX, EDITOR_FONT_SIZE_MIN, EditorSettings,
     LocalHfSettings, McpServerConfig, McpTransport, SidebarSort, WindowsTerminal, WorkspaceEntry,
 };

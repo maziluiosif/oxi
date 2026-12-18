@@ -13,6 +13,7 @@ mod agent;
 mod app;
 mod app_dirs;
 mod child_env;
+mod claude_code_auth;
 mod code_nav;
 mod compute;
 mod computer_use;
@@ -53,6 +54,7 @@ mod update;
 mod vfs;
 mod voice_engine;
 mod voice_models;
+mod voice_stream;
 
 use app::OxiApp;
 use eframe::egui::IconData;

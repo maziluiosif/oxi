@@ -1,6 +1,8 @@
-//! Local voice dictation: microphone capture (`cpal`) + local Whisper transcription
+//! Voice dictation: microphone capture (`cpal`) + transcription, either local Whisper
 //! (`whisper-rs`, in-process bindings over whisper.cpp — see [`crate::voice_models`] for why
-//! this isn't a downloaded subprocess like [`crate::local_models`]).
+//! this isn't a downloaded subprocess like [`crate::local_models`]) or Claude, streamed live
+//! while recording ([`crate::voice_stream`]). With Claude, a selected Whisper model is the
+//! fallback when the stream fails.
 //!
 //! [`VoiceManager`] is cheap to clone; every clone talks to the same dedicated background
 //! thread (mirrors [`crate::compute::TunnelManager`]). The thread is plain `std::thread`, not
@@ -20,13 +22,25 @@ use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextPar
 
 const TARGET_SAMPLE_RATE: u32 = 16_000;
 
+/// A downloaded Whisper model to transcribe with.
+#[derive(Debug, Clone)]
+pub struct LocalModel {
+    pub path: PathBuf,
+    pub keep_loaded: bool,
+}
+
 pub enum VoiceCmd {
-    StartRecording,
+    /// `claude_language`: stream to Claude while recording (with this language hint).
+    StartRecording {
+        claude_language: Option<String>,
+    },
+    /// `local`: the Whisper model to use (the fallback when the recording streams to Claude).
     StopAndTranscribe {
-        model_path: PathBuf,
-        keep_loaded: bool,
+        local: Option<LocalModel>,
         language: String,
     },
+    /// Drop the recording without transcribing.
+    Cancel,
     Unload,
 }
 
@@ -34,6 +48,10 @@ pub enum VoiceCmd {
 pub enum VoiceMsg {
     RecordingStarted(Result<(), String>),
     ModelLoading,
+    /// Claude's live transcript of the recording so far (whole text, replaces the last one).
+    LiveTranscript(String),
+    /// The Claude stream failed while recording; the recording itself keeps going.
+    StreamFailed(String),
     TranscriptionDone(Result<String, String>),
 }
 
@@ -53,16 +71,18 @@ impl VoiceManager {
         (Self { tx }, result_rx)
     }
 
-    pub fn start_recording(&self) {
-        let _ = self.tx.send(VoiceCmd::StartRecording);
+    pub fn start_recording(&self, claude_language: Option<String>) {
+        let _ = self.tx.send(VoiceCmd::StartRecording { claude_language });
     }
 
-    pub fn stop_and_transcribe(&self, model_path: PathBuf, keep_loaded: bool, language: String) {
-        let _ = self.tx.send(VoiceCmd::StopAndTranscribe {
-            model_path,
-            keep_loaded,
-            language,
-        });
+    pub fn stop_and_transcribe(&self, local: Option<LocalModel>, language: String) {
+        let _ = self
+            .tx
+            .send(VoiceCmd::StopAndTranscribe { local, language });
+    }
+
+    pub fn cancel(&self) {
+        let _ = self.tx.send(VoiceCmd::Cancel);
     }
 
     pub fn unload(&self) {
@@ -75,6 +95,7 @@ struct ActiveRecording {
     samples: Arc<Mutex<Vec<f32>>>,
     channels: usize,
     sample_rate: u32,
+    claude: Option<crate::voice_stream::ClaudeStream>,
 }
 
 fn run(rx: mpsc::Receiver<VoiceCmd>, result_tx: mpsc::Sender<VoiceMsg>) {
@@ -83,10 +104,28 @@ fn run(rx: mpsc::Receiver<VoiceCmd>, result_tx: mpsc::Sender<VoiceMsg>) {
 
     while let Ok(cmd) = rx.recv() {
         match cmd {
-            VoiceCmd::StartRecording => {
+            VoiceCmd::StartRecording { claude_language } => {
+                // A new recording replaces one that was never stopped.
+                recording = None;
                 let result = start_recording();
                 match result {
-                    Ok(active) => {
+                    Ok(mut active) => {
+                        if let Some(language) = claude_language {
+                            let live_tx = result_tx.clone();
+                            let failed_tx = result_tx.clone();
+                            active.claude = Some(crate::voice_stream::ClaudeStream::start(
+                                active.samples.clone(),
+                                active.channels,
+                                active.sample_rate,
+                                language,
+                                move |text| {
+                                    let _ = live_tx.send(VoiceMsg::LiveTranscript(text));
+                                },
+                                move |e| {
+                                    let _ = failed_tx.send(VoiceMsg::StreamFailed(e));
+                                },
+                            ));
+                        }
                         recording = Some(active);
                         let _ = result_tx.send(VoiceMsg::RecordingStarted(Ok(())));
                     }
@@ -95,18 +134,37 @@ fn run(rx: mpsc::Receiver<VoiceCmd>, result_tx: mpsc::Sender<VoiceMsg>) {
                     }
                 }
             }
-            VoiceCmd::StopAndTranscribe {
-                model_path,
-                keep_loaded,
-                language,
-            } => {
-                let Some(active) = recording.take() else {
+            VoiceCmd::StopAndTranscribe { local, language } => {
+                let Some(mut active) = recording.take() else {
                     let _ = result_tx.send(VoiceMsg::TranscriptionDone(Err(
                         "not recording".to_string()
                     )));
                     continue;
                 };
+                // Stop the microphone first so the Claude stream sees the complete capture.
                 drop(active.stream);
+                let mut claude_error = None;
+                if let Some(claude) = active.claude.take() {
+                    match claude.finish() {
+                        Ok(text) => {
+                            let _ = result_tx.send(VoiceMsg::TranscriptionDone(Ok(text)));
+                            continue;
+                        }
+                        Err(e) => {
+                            log::warn!("Claude dictation failed: {e}");
+                            claude_error = Some(e);
+                        }
+                    }
+                }
+                let Some(LocalModel {
+                    path: model_path,
+                    keep_loaded,
+                }) = local
+                else {
+                    let e = claude_error.unwrap_or_else(|| "No Whisper model selected".into());
+                    let _ = result_tx.send(VoiceMsg::TranscriptionDone(Err(e)));
+                    continue;
+                };
                 let samples = resample_mono_16k(
                     &active.samples.lock().unwrap_or_else(|e| e.into_inner()),
                     active.channels,
@@ -139,6 +197,9 @@ fn run(rx: mpsc::Receiver<VoiceCmd>, result_tx: mpsc::Sender<VoiceMsg>) {
                 if !keep_loaded {
                     loaded = None;
                 }
+            }
+            VoiceCmd::Cancel => {
+                recording = None;
             }
             VoiceCmd::Unload => {
                 loaded = None;
@@ -209,6 +270,7 @@ fn start_recording() -> Result<ActiveRecording, String> {
         samples,
         channels,
         sample_rate,
+        claude: None,
     })
 }
 

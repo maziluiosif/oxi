@@ -1,10 +1,12 @@
-//! Settings → Voice: local speech-to-text dictation (see [`crate::voice_engine`],
-//! [`crate::voice_models`]). Unlike the local-LLM HF panel there's a small fixed model
-//! catalog instead of a HuggingFace search UI, since there's one canonical upstream repo.
+//! Settings → Voice: speech-to-text dictation (see [`crate::voice_engine`],
+//! [`crate::voice_models`], [`crate::voice_stream`]). Local Whisper (the default) or Claude.
+//! Unlike the local-LLM HF panel there's a small fixed Whisper model catalog instead of a
+//! HuggingFace search UI, since there's one canonical upstream repo.
 
 use eframe::egui::{self, RichText, Ui};
 
 use crate::app::task_runner::spawn_async_task;
+use crate::settings::DictationBackend;
 use crate::theme::*;
 use crate::ui::chrome::{
     alert_banner, ghost_button, ghost_button_icon, ghost_button_icon_enabled, setting_row,
@@ -38,18 +40,50 @@ impl OxiApp {
         settings_section_title(
             ui,
             "Voice",
-            Some("Dictate into the composer. Speech is transcribed on this machine with Whisper."),
+            Some("Dictate into the composer, with Whisper on this machine or with Claude."),
         );
 
         settings_section(ui, "Dictation", None, |ui| {
+            let enable_help = if self.conv.settings.dictation.backend == DictationBackend::Claude {
+                "Shows the mic button in the composer. Hold Space in the composer to talk."
+            } else {
+                "Shows the mic button in the composer. No model is loaded until you dictate."
+            };
             setting_switch(
                 ui,
                 &mut self.conv.settings.dictation.enabled,
                 "Enable dictation",
-                Some("Shows the mic button in the composer. No model is loaded until you dictate."),
+                Some(enable_help),
             );
             if !self.conv.settings.dictation.enabled {
                 return;
+            }
+            let claude = self.conv.settings.dictation.backend == DictationBackend::Claude;
+            let engine_label = if claude { "Claude" } else { "Whisper (local)" };
+            if let Some(i) = setting_select(
+                ui,
+                "dictation_backend",
+                "Engine",
+                Some(if claude {
+                    "Live text as you speak, no model download. Uses Claude Code's Claude subscription sign-in on this machine and sends the audio to Anthropic."
+                } else {
+                    "Private and offline: speech never leaves this machine."
+                }),
+                engine_label,
+                || {
+                    vec![
+                        SelectOption::new("Whisper (local)", !claude)
+                            .detail("Offline, on this machine"),
+                        SelectOption::new("Claude", claude)
+                            .detail("Live text, with Claude Code's sign-in"),
+                    ]
+                },
+            ) {
+                self.conv.settings.dictation.backend = if i == 1 {
+                    DictationBackend::Claude
+                } else {
+                    DictationBackend::Local
+                };
             }
             let cur_lang = self.conv.settings.dictation.language.trim().to_lowercase();
             let cur_code = if cur_lang.is_empty() {
@@ -85,6 +119,9 @@ impl OxiApp {
             {
                 self.conv.settings.dictation.language = (*code).to_owned();
             }
+            if claude {
+                return;
+            }
             setting_row(
                 ui,
                 "Keep model loaded after use",
@@ -112,87 +149,85 @@ impl OxiApp {
         if !self.conv.settings.dictation.enabled {
             return;
         }
-        settings_section(
-            ui,
-            "Whisper model",
-            Some("Larger models are more accurate and slower."),
-            |ui| {
-                for entry in VOICE_MODEL_CATALOG.iter() {
-                    let downloaded = self
-                        .conv
-                        .voice_ui
-                        .downloaded
-                        .iter()
-                        .find(|m| m.id == entry.id)
-                        .cloned();
-                    let is_active =
-                        self.conv.settings.dictation.model_id.as_deref() == Some(entry.id);
-                    let downloading =
-                        self.conv.voice_ui.downloading_id.as_deref() == Some(entry.id);
-                    let size = format!("~{} MB", entry.approx_mb);
+        let whisper_help = if self.conv.settings.dictation.backend == DictationBackend::Claude {
+            "Optional: used when Claude can't be reached. Larger models are more accurate and slower."
+        } else {
+            "Larger models are more accurate and slower."
+        };
+        settings_section(ui, "Whisper model", Some(whisper_help), |ui| {
+            for entry in VOICE_MODEL_CATALOG.iter() {
+                let downloaded = self
+                    .conv
+                    .voice_ui
+                    .downloaded
+                    .iter()
+                    .find(|m| m.id == entry.id)
+                    .cloned();
+                let is_active = self.conv.settings.dictation.model_id.as_deref() == Some(entry.id);
+                let downloading = self.conv.voice_ui.downloading_id.as_deref() == Some(entry.id);
+                let size = format!("~{} MB", entry.approx_mb);
 
-                    setting_row(ui, entry.label, Some(&size), |ui| {
-                        if let Some(m) = &downloaded {
-                            if ghost_button_icon(ui, ICON_TRASH, "Delete", true).clicked() {
-                                self.request_confirm(
-                                    crate::app::state::ConfirmAction::DeleteVoiceModel {
-                                        id: m.id.clone(),
-                                    },
-                                );
-                            }
-                            if is_active {
-                                active_pill(ui, "Active");
-                            } else if ghost_button(ui, "Make active", false).clicked() {
-                                self.conv.settings.dictation.model_id = Some(m.id.clone());
-                            }
-                        } else if downloading {
-                            let (frac, text) = match self.conv.voice_ui.download_progress {
-                                Some((done, Some(total))) if total > 0 => (
-                                    Some((done as f32 / total as f32).clamp(0.0, 1.0)),
-                                    format!(
-                                        "{:.0}% ({}/{})",
-                                        done as f64 * 100.0 / total as f64,
-                                        fmt_bytes(done),
-                                        fmt_bytes(total)
-                                    ),
-                                ),
-                                Some((done, _)) => (None, fmt_bytes(done)),
-                                None => (None, "Starting\u{2026}".to_string()),
-                            };
-                            ui.label(RichText::new(text).size(FS_TINY).color(c_text_muted()));
-                            if let Some(frac) = frac {
-                                ui.add(
-                                    egui::ProgressBar::new(frac)
-                                        .desired_width(90.0)
-                                        .desired_height(6.0),
-                                );
-                            } else {
-                                small_spinner(ui);
-                            }
-                        } else if ghost_button_icon_enabled(
-                            ui,
-                            ICON_DOWNLOAD,
-                            "Download",
-                            false,
-                            self.conv.voice_ui.downloading_id.is_none(),
-                        )
-                        .clicked()
-                        {
-                            self.spawn_voice_download(ui.ctx(), entry);
+                setting_row(ui, entry.label, Some(&size), |ui| {
+                    if let Some(m) = &downloaded {
+                        if ghost_button_icon(ui, ICON_TRASH, "Delete", true).clicked() {
+                            self.request_confirm(
+                                crate::app::state::ConfirmAction::DeleteVoiceModel {
+                                    id: m.id.clone(),
+                                },
+                            );
                         }
-                    });
-                }
+                        if is_active {
+                            active_pill(ui, "Active");
+                        } else if ghost_button(ui, "Make active", false).clicked() {
+                            self.conv.settings.dictation.model_id = Some(m.id.clone());
+                        }
+                    } else if downloading {
+                        let (frac, text) = match self.conv.voice_ui.download_progress {
+                            Some((done, Some(total))) if total > 0 => (
+                                Some((done as f32 / total as f32).clamp(0.0, 1.0)),
+                                format!(
+                                    "{:.0}% ({}/{})",
+                                    done as f64 * 100.0 / total as f64,
+                                    fmt_bytes(done),
+                                    fmt_bytes(total)
+                                ),
+                            ),
+                            Some((done, _)) => (None, fmt_bytes(done)),
+                            None => (None, "Starting\u{2026}".to_string()),
+                        };
+                        ui.label(RichText::new(text).size(FS_TINY).color(c_text_muted()));
+                        if let Some(frac) = frac {
+                            ui.add(
+                                egui::ProgressBar::new(frac)
+                                    .desired_width(90.0)
+                                    .desired_height(6.0),
+                            );
+                        } else {
+                            small_spinner(ui);
+                        }
+                    } else if ghost_button_icon_enabled(
+                        ui,
+                        ICON_DOWNLOAD,
+                        "Download",
+                        false,
+                        self.conv.voice_ui.downloading_id.is_none(),
+                    )
+                    .clicked()
+                    {
+                        self.spawn_voice_download(ui.ctx(), entry);
+                    }
+                });
+            }
 
-                if let Some(e) = self.conv.voice_ui.download_error.clone() {
-                    ui.add_space(6.0);
-                    alert_banner(ui, &e, true);
-                }
-                if let Some(e) = self.conv.voice_ui.error.clone() {
-                    ui.add_space(8.0);
-                    alert_banner(ui, &format!("Dictation error: {e}"), true);
-                }
-            },
-        );
+            if let Some(e) = self.conv.voice_ui.download_error.clone() {
+                ui.add_space(6.0);
+                alert_banner(ui, &e, true);
+            }
+            if let Some(e) = self.conv.voice_ui.error.clone() {
+                ui.add_space(8.0);
+                alert_banner(ui, &format!("Dictation error: {e}"), true);
+            }
+        });
     }
 
     fn spawn_voice_download(
