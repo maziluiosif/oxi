@@ -240,6 +240,8 @@ impl eframe::App for OxiApp {
         );
         self.render_activity_window(ui.ctx());
         self.render_session_import(ui.ctx());
+        // Above every other dialog: a command is blocked until the person answers.
+        crate::askpass::show(ui.ctx());
         self.route_opened_links(ui.ctx());
         crate::ui::chrome::render_toast(ui.ctx());
         // Last, so the check marks see every toggle made this frame (keys, menu, buttons).

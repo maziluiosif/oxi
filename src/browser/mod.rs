@@ -101,6 +101,9 @@ pub struct BrowserManager {
     ui: Mutex<BrowserUiSnapshot>,
     custom_binary_path: Mutex<String>,
     frame_seq: AtomicU64,
+    /// Bumped whenever the tab session changes, so a frame pump left over from an older
+    /// session can never paint over the current tab.
+    stream_gen: AtomicU64,
     refresh_in_flight: AtomicBool,
     auto_open_pending: AtomicBool,
     repaint_ctx: Mutex<Option<eframe::egui::Context>>,
@@ -122,6 +125,7 @@ impl BrowserManager {
                 }),
                 custom_binary_path: Mutex::new(String::new()),
                 frame_seq: AtomicU64::new(0),
+                stream_gen: AtomicU64::new(0),
                 refresh_in_flight: AtomicBool::new(false),
                 auto_open_pending: AtomicBool::new(false),
                 repaint_ctx: Mutex::new(None),
@@ -404,9 +408,66 @@ impl BrowserManager {
                 }),
             )
             .await;
+        let gen_id = self.stream_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        Self::spawn_frame_pump(session.frames(), gen_id);
+        if let Err(e) = session
+            .start_screencast(eng.viewport_w, eng.viewport_h)
+            .await
+        {
+            // Not fatal: the periodic refresh falls back to screenshots.
+            log::warn!("browser: screencast unavailable, using screenshots: {e}");
+        }
         eng.active_tab_id = Some(tab_id.to_string());
         eng.session = Some(session);
         Ok(())
+    }
+
+    /// Decode screencast frames off the async workers and publish the newest one to the panel.
+    fn spawn_frame_pump(mut rx: cdp::FrameRx, gen_id: u64) {
+        let mgr = Self::shared();
+        tokio::spawn(async move {
+            while rx.changed().await.is_ok() {
+                if mgr.stream_gen.load(Ordering::Acquire) != gen_id {
+                    break;
+                }
+                let Some(bytes) = rx.borrow_and_update().clone() else {
+                    continue;
+                };
+                let decoded = tokio::task::spawn_blocking(move || decode_frame(&bytes))
+                    .await
+                    .ok()
+                    .flatten();
+                if let Some(frame) = decoded
+                    && mgr.stream_gen.load(Ordering::Acquire) == gen_id
+                {
+                    let mut ui = mgr.ui.lock().unwrap_or_else(|e| e.into_inner());
+                    ui.frame = Some(Arc::new(frame));
+                    ui.frame_seq = mgr.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                    drop(ui);
+                    mgr.request_repaint();
+                }
+            }
+        });
+    }
+
+    /// After forwarding user input: with a live screencast the picture updates by itself, so
+    /// only refresh the URL/title/tabs in the background and return at once. Without one, wait
+    /// briefly and capture a frame as before.
+    async fn after_user_input(
+        &self,
+        mut guard: tokio::sync::MutexGuard<'_, Option<ManagedEngine>>,
+        settle: Duration,
+    ) -> Result<(), String> {
+        let Some(eng) = guard.as_mut() else {
+            return Ok(());
+        };
+        if eng.session.as_ref().is_some_and(|s| s.streaming()) {
+            drop(guard);
+            self.request_frame_refresh();
+            return Ok(());
+        }
+        tokio::time::sleep(settle).await;
+        self.sync_ui_from_engine(eng, true).await
     }
 
     async fn sync_ui_from_engine(
@@ -454,6 +515,7 @@ impl BrowserManager {
             let (c, n) = sess.console_and_network(false);
             let ec = sess.error_count();
             if capture_frame
+                && !sess.streaming()
                 && let Ok(shot) = sess
                     .send_with_timeout(
                         "Page.captureScreenshot",
@@ -518,6 +580,9 @@ impl BrowserManager {
             .as_ref()
             .ok_or_else(|| "no active browser tab".to_string())?;
 
+        // Errors belong to the page that raised them; without this the new page's snapshot
+        // reports every error from earlier pages too.
+        let _ = sess.console_and_network(true);
         let nav = sess
             .send_with_timeout(
                 "Page.navigate",
@@ -1019,6 +1084,7 @@ impl BrowserManager {
                         }),
                     )
                     .await;
+                let _ = sess.start_screencast(w, h).await;
             }
             let _ = self.sync_ui_from_engine(eng, true).await;
         }
@@ -1033,21 +1099,21 @@ impl BrowserManager {
         button: &str,
         clicks: u32,
     ) -> Result<(), String> {
-        let mut guard = self.engine.lock().await;
-        let Some(eng) = guard.as_mut() else {
+        let guard = self.engine.lock().await;
+        let Some(eng) = guard.as_ref() else {
             return Ok(());
         };
         if let Some(sess) = eng.session.as_ref() {
             dispatch_mouse_click(sess, x, y, button, clicks).await?;
-            tokio::time::sleep(Duration::from_millis(120)).await;
         }
-        self.sync_ui_from_engine(eng, true).await
+        self.after_user_input(guard, Duration::from_millis(120))
+            .await
     }
 
     /// Forward a direct user mouse wheel event from Oxi's Browser panel viewport.
     pub async fn user_wheel(&self, x: f64, y: f64, dx: f64, dy: f64) -> Result<(), String> {
-        let mut guard = self.engine.lock().await;
-        let Some(eng) = guard.as_mut() else {
+        let guard = self.engine.lock().await;
+        let Some(eng) = guard.as_ref() else {
             return Ok(());
         };
         if let Some(sess) = eng.session.as_ref() {
@@ -1063,36 +1129,46 @@ impl BrowserManager {
                     }),
                 )
                 .await;
-            tokio::time::sleep(Duration::from_millis(80)).await;
         }
-        self.sync_ui_from_engine(eng, true).await
+        self.after_user_input(guard, Duration::from_millis(80))
+            .await
     }
 
     /// Forward direct text typing from Oxi's Browser panel viewport.
     pub async fn user_insert_text(&self, text: &str) -> Result<(), String> {
-        let mut guard = self.engine.lock().await;
-        let Some(eng) = guard.as_mut() else {
+        let guard = self.engine.lock().await;
+        let Some(eng) = guard.as_ref() else {
             return Ok(());
         };
         if let Some(sess) = eng.session.as_ref() {
             let _ = sess.send("Input.insertText", json!({"text": text})).await;
-            tokio::time::sleep(Duration::from_millis(60)).await;
         }
-        self.sync_ui_from_engine(eng, true).await
+        self.after_user_input(guard, Duration::from_millis(60))
+            .await
     }
 
     /// Forward a direct special key from Oxi's Browser panel viewport.
     pub async fn user_press_key(&self, key: &str) -> Result<(), String> {
-        let mut guard = self.engine.lock().await;
-        let Some(eng) = guard.as_mut() else {
+        let guard = self.engine.lock().await;
+        let Some(eng) = guard.as_ref() else {
             return Ok(());
         };
         if let Some(sess) = eng.session.as_ref() {
             let _ = dispatch_named_key(sess, key).await;
-            tokio::time::sleep(Duration::from_millis(80)).await;
         }
-        self.sync_ui_from_engine(eng, true).await
+        self.after_user_input(guard, Duration::from_millis(80))
+            .await
     }
+}
+
+fn decode_frame(bytes: &[u8]) -> Option<FrameImage> {
+    let rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    Some(FrameImage {
+        width: w as usize,
+        height: h as usize,
+        rgba: rgba.into_raw(),
+    })
 }
 
 #[derive(Debug, Clone)]

@@ -198,6 +198,11 @@ pub(crate) fn launch_headless(
     std::fs::create_dir_all(profile_dir)
         .map_err(|e| format!("failed to create browser profile directory: {e}"))?;
 
+    // A browser left over from an oxi that was killed (crash, SIGTERM, force quit) still holds
+    // the profile lock, and a new one would exit at once with "profile in use".
+    #[cfg(unix)]
+    stop_stale_profile_owner(profile_dir);
+
     // Remove stale DevToolsActivePort so we never read a port from a previous run.
     let active_port_file = profile_dir.join("DevToolsActivePort");
     let _ = std::fs::remove_file(&active_port_file);
@@ -299,6 +304,59 @@ pub(crate) fn sanitize_url(raw: &str) -> Result<String, String> {
     }
 }
 
+/// PID from Chromium's `SingletonLock` symlink (`<host>-<pid>`).
+#[cfg(unix)]
+fn profile_lock_pid(profile_dir: &Path) -> Option<i32> {
+    let target = std::fs::read_link(profile_dir.join("SingletonLock")).ok()?;
+    let target = target.to_string_lossy();
+    target
+        .rsplit('-')
+        .next()?
+        .parse::<i32>()
+        .ok()
+        .filter(|p| *p > 1)
+}
+
+/// Stop the process holding this profile's lock, but only if it is a headless browser started
+/// on exactly this profile (so the person's own browser is never touched).
+#[cfg(unix)]
+fn stop_stale_profile_owner(profile_dir: &Path) {
+    let Some(pid) = profile_lock_pid(profile_dir) else {
+        return;
+    };
+    let Ok(out) = Command::new("ps")
+        .args(["-o", "args=", "-p", &pid.to_string()])
+        .output()
+    else {
+        return;
+    };
+    let args = String::from_utf8_lossy(&out.stdout);
+    let profile_arg = format!("--user-data-dir={}", profile_dir.display());
+    if !is_stale_owner_cmdline(&args, &profile_arg) {
+        return;
+    }
+    log::info!("browser: stopping leftover headless browser {pid} that holds oxi's profile");
+    // SAFETY: plain signal delivery to a PID we just verified.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    // SAFETY: signal 0 only checks that the process exists.
+    while Instant::now() < deadline && unsafe { libc::kill(pid, 0) } == 0 {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        // SAFETY: as above.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[cfg(unix)]
+fn is_stale_owner_cmdline(args: &str, profile_arg: &str) -> bool {
+    args.contains("--headless")
+        && args.contains("--remote-debugging-port")
+        && args.contains(profile_arg)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,5 +385,35 @@ mod tests {
         assert!(sanitize_url("javascript:alert(1)").is_err());
         assert!(sanitize_url("chrome://settings").is_err());
         assert!(sanitize_url("   ").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_headless_browser_on_our_profile_counts_as_stale() {
+        let ours = "--user-data-dir=/x/oxi/browser-profile";
+        assert!(is_stale_owner_cmdline(
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser --headless=new \
+             --remote-debugging-port=0 --user-data-dir=/x/oxi/browser-profile about:blank",
+            ours
+        ));
+        assert!(!is_stale_owner_cmdline(
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            ours
+        ));
+        assert!(!is_stale_owner_cmdline(
+            "Brave --headless=new --remote-debugging-port=0 --user-data-dir=/other",
+            ours
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_pid_from_singleton_lock() {
+        let dir = std::env::temp_dir().join(format!("oxi-lock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink("my-host.local-4242", dir.join("SingletonLock")).unwrap();
+        assert_eq!(profile_lock_pid(&dir), Some(4242));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

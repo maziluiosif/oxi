@@ -12,6 +12,7 @@
 mod agent;
 mod app;
 mod app_dirs;
+mod askpass;
 mod browser;
 mod child_env;
 mod code_nav;
@@ -85,6 +86,7 @@ pub fn run() -> eframe::Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("update") => std::process::exit(update::run_cli_update(args.next())),
+        Some(askpass::SUBCOMMAND) => std::process::exit(askpass::run_cli(args)),
         Some(agent::acp::oxi_mcp::SUBCOMMAND) => {
             std::process::exit(agent::acp::oxi_mcp::run_stdio())
         }

@@ -5,9 +5,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::Engine as _;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex as AsyncMutex, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 
 use super::ws::{WsIncoming, WsWriter};
 
@@ -44,12 +46,17 @@ struct EventStore {
 
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
 
+/// Latest encoded screencast frame (JPEG bytes). A `watch` keeps only the newest one, so a slow
+/// consumer skips stale frames instead of building a backlog.
+pub(crate) type FrameRx = watch::Receiver<Option<Arc<Vec<u8>>>>;
+
 pub(crate) struct CdpSession {
     writer: Arc<AsyncMutex<WsWriter>>,
     pending: PendingMap,
     events: Arc<Mutex<EventStore>>,
-    next_id: AtomicU64,
+    next_id: Arc<AtomicU64>,
     reader_task: tokio::task::JoinHandle<()>,
+    frames: FrameRx,
 }
 
 impl CdpSession {
@@ -65,6 +72,9 @@ impl CdpSession {
         let writer_for_reader = Arc::clone(&writer);
         let pending_for_reader = Arc::clone(&pending);
         let events_for_reader = Arc::clone(&events);
+        let next_id = Arc::new(AtomicU64::new(1));
+        let next_id_for_reader = Arc::clone(&next_id);
+        let (frame_tx, frames) = watch::channel(None);
 
         let reader_task = tokio::spawn(async move {
             loop {
@@ -90,7 +100,32 @@ impl CdpSession {
                                 }
                             } else if let Some(method) = val.get("method").and_then(Value::as_str) {
                                 let params = val.get("params").unwrap_or(&Value::Null);
-                                record_event(&events_for_reader, method, params);
+                                if method == "Page.screencastFrame" {
+                                    // Chromium sends the next frame only after this ack, so send
+                                    // it right away; the decoder works off the latest frame.
+                                    if let Some(sid) = params.get("sessionId") {
+                                        let id = next_id_for_reader.fetch_add(1, Ordering::Relaxed);
+                                        let ack = json!({
+                                            "id": id,
+                                            "method": "Page.screencastFrameAck",
+                                            "params": {"sessionId": sid},
+                                        })
+                                        .to_string();
+                                        let mut w = writer_for_reader.lock().await;
+                                        let _ = w.send_text(&ack).await;
+                                    }
+                                    if let Some(bytes) =
+                                        params.get("data").and_then(Value::as_str).and_then(|b64| {
+                                            base64::engine::general_purpose::STANDARD
+                                                .decode(b64)
+                                                .ok()
+                                        })
+                                    {
+                                        let _ = frame_tx.send(Some(Arc::new(bytes)));
+                                    }
+                                } else {
+                                    record_event(&events_for_reader, method, params);
+                                }
                             }
                         }
                     }
@@ -121,8 +156,9 @@ impl CdpSession {
             writer,
             pending,
             events,
-            next_id: AtomicU64::new(1),
+            next_id,
             reader_task,
+            frames,
         };
 
         // Enable core domains so console logs, page events, and network failures stream in.
@@ -130,6 +166,34 @@ impl CdpSession {
         let _ = session.send("Runtime.enable", json!({})).await;
         let _ = session.send("Network.enable", json!({})).await;
         Ok(session)
+    }
+
+    /// Stream frames as the page changes (`Page.startScreencast`). Calling it again restarts
+    /// the stream with the new size.
+    pub(crate) async fn start_screencast(&self, max_w: u32, max_h: u32) -> Result<(), String> {
+        let _ = self.send("Page.stopScreencast", json!({})).await;
+        self.send(
+            "Page.startScreencast",
+            json!({
+                "format": "jpeg",
+                "quality": 75,
+                "maxWidth": max_w,
+                "maxHeight": max_h,
+                "everyNthFrame": 1,
+            }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Receiver for screencast frames; ends when the session is dropped.
+    pub(crate) fn frames(&self) -> FrameRx {
+        self.frames.clone()
+    }
+
+    /// Whether the screencast has delivered at least one frame on this session.
+    pub(crate) fn streaming(&self) -> bool {
+        self.frames.borrow().is_some()
     }
 
     pub(crate) fn is_alive(&self) -> bool {

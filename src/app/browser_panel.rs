@@ -7,8 +7,8 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align, Color32, ColorImage, CornerRadius, Frame, Key, Layout, Margin, RichText, Sense,
-    Stroke, TextureHandle, TextureOptions, Ui, Vec2,
+    self, Align, Color32, ColorImage, CornerRadius, FontId, Frame, Key, Layout, Margin, RichText,
+    Sense, Stroke, TextureHandle, TextureOptions, Ui, Vec2,
 };
 
 use crate::browser::BrowserManager;
@@ -178,7 +178,7 @@ impl OxiApp {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.label(
                             RichText::new(ICON_GLOBE)
-                                .size(FS_SMALL)
+                                .font(FontId::new(FS_SMALL, icon_font()))
                                 .color(if snap.running {
                                     c_accent()
                                 } else {
@@ -251,26 +251,28 @@ impl OxiApp {
                                 self.conv.browser_ui.status_toast =
                                     Some(("Screenshot saved".to_string(), Instant::now()));
                             }
-                            let console_label = if snap.error_count > 0 {
-                                format!("{} {}", ICON_WARNING, snap.error_count)
+                            let console_color = if snap.error_count > 0 {
+                                c_error_fg()
+                            } else if self.conv.browser_ui.console_open {
+                                c_accent()
                             } else {
-                                ICON_TERMINAL.to_string()
+                                c_text_muted()
+                            };
+                            let console_label = if snap.error_count > 0 {
+                                crate::ui::chrome::icon_label_job(
+                                    ICON_WARNING,
+                                    &snap.error_count.to_string(),
+                                    FS_TINY,
+                                    console_color,
+                                )
+                            } else {
+                                RichText::new(ICON_TERMINAL)
+                                    .font(FontId::new(FS_TINY, icon_font()))
+                                    .color(console_color)
+                                    .into()
                             };
                             let console_btn = ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(console_label).size(FS_TINY).color(
-                                            if snap.error_count > 0 {
-                                                c_error_fg()
-                                            } else if self.conv.browser_ui.console_open {
-                                                c_accent()
-                                            } else {
-                                                c_text_muted()
-                                            },
-                                        ),
-                                    )
-                                    .frame(false),
-                                )
+                                .add(egui::Button::new(console_label).frame(false))
                                 .on_hover_text("Toggle console & network errors");
                             if console_btn.clicked() {
                                 self.conv.browser_ui.console_open =
@@ -340,7 +342,7 @@ impl OxiApp {
                                                     let x_resp = ui.add(
                                                         egui::Label::new(
                                                             RichText::new(ICON_CLOSE)
-                                                                .size(9.0)
+                                                                .font(FontId::new(9.0, icon_font()))
                                                                 .color(c_text_muted()),
                                                         )
                                                         .sense(Sense::click()),
@@ -702,7 +704,11 @@ impl OxiApp {
         let mgr = BrowserManager::shared();
         ui.vertical_centered(|ui| {
             ui.add_space(48.0);
-            ui.label(RichText::new(ICON_GLOBE).size(28.0).color(c_text_muted()));
+            ui.label(
+                RichText::new(ICON_GLOBE)
+                    .font(FontId::new(28.0, icon_font()))
+                    .color(c_text_muted()),
+            );
             ui.add_space(10.0);
             ui.label(
                 RichText::new("Built-in Agent Browser")
@@ -721,11 +727,12 @@ impl OxiApp {
             ui.add_space(14.0);
 
             if let Some(bin) = &snap.detected_binary {
-                ui.label(
-                    RichText::new(format!("{} Engine detected: {bin}", ICON_CHECK_CIRCLE))
-                        .size(FS_TINY)
-                        .color(c_accent()),
-                );
+                ui.label(crate::ui::chrome::icon_label_job(
+                    ICON_CHECK_CIRCLE,
+                    &format!("Engine detected: {bin}"),
+                    FS_TINY,
+                    c_accent(),
+                ));
                 ui.add_space(12.0);
                 if ui.button("Start Browser").clicked() {
                     mgr.spawn_ui_action(|m| async move { m.start().await.map(|_| ()) });
@@ -750,14 +757,12 @@ impl OxiApp {
                     }
                 });
             } else {
-                ui.label(
-                    RichText::new(format!(
-                        "{} No Chromium browser found (Chrome, Brave, Edge, Chromium, or Arc).",
-                        ICON_WARNING
-                    ))
-                    .size(FS_SMALL)
-                    .color(c_error_fg()),
-                );
+                ui.label(crate::ui::chrome::icon_label_job(
+                    ICON_WARNING,
+                    "No Chromium browser found (Chrome, Brave, Edge, Chromium, or Arc).",
+                    FS_SMALL,
+                    c_error_fg(),
+                ));
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(

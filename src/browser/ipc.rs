@@ -155,6 +155,15 @@ pub(crate) fn ensure_started() -> Option<BridgeEndpoint> {
     Some(endpoint)
 }
 
+/// URL of the password-request path on the same bridge (see `crate::askpass`).
+pub(crate) fn askpass_url(ep: &BridgeEndpoint) -> Option<String> {
+    if !is_loopback_url(&ep.url) {
+        return None;
+    }
+    let base = ep.url.strip_suffix("/tool").unwrap_or(&ep.url);
+    Some(format!("{base}{}", crate::askpass::BRIDGE_PATH))
+}
+
 /// Active bridge endpoint if this process started it.
 pub(crate) fn active_endpoint() -> Option<BridgeEndpoint> {
     ENDPOINT.get().cloned()
@@ -327,6 +336,12 @@ async fn handle_connection(
     };
 
     let headers_str = String::from_utf8_lossy(&buf[..header_end]);
+    let path = headers_str
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or_default()
+        .to_string();
     let mut authorized = false;
     let mut content_len: usize = 0;
     for line in headers_str.lines().skip(1) {
@@ -384,6 +399,12 @@ async fn handle_connection(
             return Ok(());
         }
     };
+
+    if path == crate::askpass::BRIDGE_PATH {
+        let reply = crate::askpass::handle_bridge_request(&parsed).await;
+        write_http_json(stream, 200, &reply).await;
+        return Ok(());
+    }
 
     let name = parsed["name"].as_str().unwrap_or_default().to_string();
     let args = parsed

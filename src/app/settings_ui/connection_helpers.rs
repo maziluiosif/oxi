@@ -502,11 +502,12 @@ impl OxiApp {
             Some(Ok(probe)) => {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!("{} {}", ICON_CHECK, probe.summary()))
-                            .size(FS_TINY)
-                            .color(c_success()),
-                    );
+                    ui.label(crate::ui::chrome::icon_label_job(
+                        ICON_CHECK,
+                        &probe.summary(),
+                        FS_TINY,
+                        c_success(),
+                    ));
                 });
                 if probe.has_images() || probe.auto_swap {
                     ui.add_space(4.0);
