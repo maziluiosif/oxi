@@ -21,15 +21,19 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::sync::{Notify, oneshot};
 
+use super::TabInfo;
 use super::cdp::{ConsoleEntry, NetworkError};
-use super::{BrowserManager, TabInfo, discovery};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use super::{BrowserManager, discovery};
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::path::PathBuf;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::sync::mpsc;
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const MAX_CONSOLE_ENTRIES: usize = 200;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const MAX_NETWORK_ERRORS: usize = 100;
 
 /// Main-frame initialization script injected at `document_start` to capture console messages,
@@ -1599,6 +1603,7 @@ impl NativeWebViewHost {
     ) {
     }
 
+    #[allow(dead_code)]
     pub(crate) fn focus_parent(&self) {}
 
     pub(crate) fn shutdown(&mut self) {}
