@@ -281,6 +281,17 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
             }
+            if tab == SettingsTab::Voice {
+                rec.app().conv.settings.dictation.enabled = true;
+                rec.harness.run_steps(3);
+                rec.still(name);
+                rec.app().conv.settings.dictation.backend =
+                    crate::settings::DictationBackend::Claude;
+                rec.harness.run_steps(3);
+                rec.still("settings-voice-claude");
+                rec.app().conv.settings.dictation = Default::default();
+                continue;
+            }
             rec.still(name);
             if matches!(
                 tab,

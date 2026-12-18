@@ -75,25 +75,41 @@ impl OxiApp {
             .map(|m| std::path::PathBuf::from(&m.path))
     }
 
+    fn active_local_voice_model(&self) -> Option<crate::voice_engine::LocalModel> {
+        Some(crate::voice_engine::LocalModel {
+            path: self.active_voice_model_path()?,
+            keep_loaded: self.conv.settings.dictation.keep_loaded,
+        })
+    }
+
     pub(crate) fn toggle_dictation(&mut self) {
-        let Some(model_path) = self.active_voice_model_path() else {
+        use crate::settings::DictationBackend;
+        let claude = self.conv.settings.dictation.backend == DictationBackend::Claude;
+        let local = self.active_local_voice_model();
+        if !claude && local.is_none() && !self.conv.voice_ui.recording {
             self.open_settings_page();
             self.conv.settings_page.tab = crate::app::state::SettingsTab::Voice;
             return;
-        };
+        }
+        let language = self.conv.settings.dictation.language.clone();
         if self.conv.voice_ui.recording {
             self.conv.voice_ui.recording = false;
             self.conv.voice_ui.transcribing = true;
-            self.conv.voice_ui.error = None;
-            let keep_loaded = self.conv.settings.dictation.keep_loaded;
-            let language = self.conv.settings.dictation.language.clone();
-            self.voice
-                .stop_and_transcribe(model_path, keep_loaded, language);
+            self.voice.stop_and_transcribe(local, language);
         } else {
             self.conv.voice_ui.error = None;
             self.conv.voice_ui.recording = true;
-            self.voice.start_recording();
+            self.conv.voice_ui.live_text.clear();
+            self.conv.voice_ui.live_base = claude.then(|| self.conv.composer.input.clone());
+            self.voice.start_recording(claude.then_some(language));
         }
+    }
+
+    /// The composer text with Claude's live transcript after the pre-recording draft, while a
+    /// Claude dictation is in progress.
+    pub(crate) fn live_dictation_text(&self) -> Option<String> {
+        let base = self.conv.voice_ui.live_base.as_ref()?;
+        Some(join_dictation(base, &self.conv.voice_ui.live_text))
     }
 
     /// Drain results from the background voice engine (see [`crate::voice_engine`]),
@@ -107,28 +123,64 @@ impl OxiApp {
                 }
                 Ok(VoiceMsg::RecordingStarted(Err(e))) => {
                     self.conv.voice_ui.recording = false;
+                    self.conv.voice_ui.live_base = None;
                     self.conv.voice_ui.error = Some(e);
                     ctx.request_repaint();
                 }
                 Ok(VoiceMsg::ModelLoading) => {
                     ctx.request_repaint();
                 }
+                Ok(VoiceMsg::LiveTranscript(text)) => {
+                    self.conv.voice_ui.live_text = text;
+                    if let Some(live) = self.live_dictation_text() {
+                        self.conv.composer.input = live;
+                        self.conv.composer.focus_next_frame = true;
+                    }
+                    ctx.request_repaint();
+                }
+                Ok(VoiceMsg::StreamFailed(e)) => {
+                    if self.conv.voice_ui.recording {
+                        if self.active_voice_model_path().is_some() {
+                            // Keep recording: the engine transcribes with Whisper on stop.
+                            self.conv.voice_ui.error =
+                                Some(format!("{e} Using the local Whisper model instead."));
+                        } else {
+                            self.conv.voice_ui.recording = false;
+                            self.conv.voice_ui.hold_space_active = false;
+                            self.conv.voice_ui.live_base = None;
+                            self.conv.voice_ui.error = Some(e.clone());
+                            self.voice.cancel();
+                            crate::ui::chrome::show_toast(ctx, format!("Dictation: {e}"));
+                        }
+                    }
+                    ctx.request_repaint();
+                }
                 Ok(VoiceMsg::TranscriptionDone(result)) => {
                     self.conv.voice_ui.transcribing = false;
+                    self.conv.voice_ui.recording = false;
+                    let live_base = self.conv.voice_ui.live_base.take();
+                    self.conv.voice_ui.live_text.clear();
                     match result {
                         Ok(text) if !text.trim().is_empty() => {
                             let text = text.trim();
-                            if !self.conv.composer.input.is_empty()
-                                && !self.conv.composer.input.ends_with(' ')
-                                && !self.conv.composer.input.ends_with('\n')
-                            {
-                                self.conv.composer.input.push(' ');
-                            }
-                            self.conv.composer.input.push_str(text);
+                            // Claude: the final transcript replaces the live one after the
+                            // draft; Whisper: append to whatever the composer holds now.
+                            let base =
+                                live_base.unwrap_or_else(|| self.conv.composer.input.clone());
+                            self.conv.composer.input = join_dictation(&base, text);
                             self.conv.composer.focus_next_frame = true;
+                            self.conv.voice_ui.error = None;
                         }
-                        Ok(_) => {}
-                        Err(e) => self.conv.voice_ui.error = Some(e),
+                        Ok(_) => {
+                            if let Some(base) = live_base {
+                                self.conv.composer.input = base;
+                            }
+                        }
+                        // On a failure keep whatever live text was shown.
+                        Err(e) => {
+                            crate::ui::chrome::show_toast(ctx, format!("Dictation: {e}"));
+                            self.conv.voice_ui.error = Some(e);
+                        }
                     }
                     ctx.request_repaint();
                 }
@@ -221,5 +273,31 @@ impl OxiApp {
     pub(crate) fn estimated_session_context_tokens(&self, key: SessionKey) -> usize {
         let cpt = self.calibrated_chars_per_token(key).max(0.1);
         ((self.estimated_session_context_chars(key) as f32) / cpt).ceil() as usize
+    }
+}
+
+/// `base` followed by dictated `text`, separated by a space unless `base` already ends in
+/// whitespace.
+fn join_dictation(base: &str, text: &str) -> String {
+    if text.is_empty() {
+        return base.to_string();
+    }
+    if base.is_empty() || base.ends_with(char::is_whitespace) {
+        format!("{base}{text}")
+    } else {
+        format!("{base} {text}")
+    }
+}
+
+#[cfg(test)]
+mod dictation_tests {
+    use super::join_dictation;
+
+    #[test]
+    fn joins_with_one_space() {
+        assert_eq!(join_dictation("", "hi"), "hi");
+        assert_eq!(join_dictation("a", "hi"), "a hi");
+        assert_eq!(join_dictation("a\n", "hi"), "a\nhi");
+        assert_eq!(join_dictation("a", ""), "a");
     }
 }

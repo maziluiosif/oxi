@@ -148,6 +148,7 @@ impl eframe::App for OxiApp {
             || crate::agent::acp::any_background_tools()
             || any_daemon_bg_tools
             || self.conv.voice_ui.transcribing
+            || self.conv.voice_ui.recording
         {
             // Agent events repaint on arrival; this only drives the "working" animations.
             let interval = if ctx.input(|i| i.focused) {
@@ -306,7 +307,11 @@ impl OxiApp {
         if self.conv.voice_ui.hold_space_active
             && let Some(draft) = self.conv.voice_ui.hold_space_draft.as_ref()
         {
-            self.conv.composer.input.clone_from(draft);
+            // Swallow key-repeat spaces, but keep Claude's live transcript on screen.
+            match self.live_dictation_text() {
+                Some(live) => self.conv.composer.input = live,
+                None => self.conv.composer.input.clone_from(draft),
+            }
         }
         if !down {
             if self.conv.voice_ui.hold_space_active && self.conv.voice_ui.recording {

@@ -71,6 +71,10 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 flate2 = "1"
 tar = "0.4"
 cpal = "0.18"
+# Claude dictation: streams mic audio to the voice endpoint Claude Code uses.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "__rustls-tls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
 pdf-extract = "0.12.1"
 roxmltree = "0.21"
 
