@@ -1,3 +1,5 @@
+#[path = "composer/activity.rs"]
+mod activity;
 #[path = "composer/mention_menu.rs"]
 mod mention_menu;
 #[path = "composer/plan_tasks.rs"]
@@ -714,7 +716,7 @@ impl OxiApp {
                             && enter_pressed
                             && !shift_held
                             && !self.any_modal_open(ui.ctx())
-                            && self.composer_has_message()
+                            && (self.composer_has_message() || self.dictation_active_here())
                         {
                             let (command, alt) =
                                 ui.input(|i| (i.modifiers.command, i.modifiers.alt));
@@ -738,11 +740,14 @@ impl OxiApp {
                         // text editor's height and the selected provider's label length.
                         // The open completion menu owns Enter.
                         let show_hint = composer_focused && !slash_menu_open && !mention_menu_open;
-                        controls_rect = ui.scope(|ui| {
+                        let controls = ui.scope(|ui| {
                             ui.spacing_mut().interact_size.y = CONTROL_HEIGHT;
-                            self.render_controls_row(ui, show_hint);
-                        }).response.rect;
+                            self.render_controls_row(ui, show_hint)
+                        });
+                        controls_rect = controls.response.rect;
+                        controls.inner
                     });
+                self.paint_composer_activity(ui, composer_card.response.rect, composer_card.inner);
 
                 // The padding is part of the input target. Controls keep their own focus so
                 // clicking a picker can be followed by keyboard navigation or Tab.
@@ -781,14 +786,15 @@ impl OxiApp {
     }
 
     /// A fixed-height row whose controls disappear by priority as the column narrows.
-    fn render_controls_row(&mut self, ui: &mut Ui, show_hint: bool) {
+    fn render_controls_row(&mut self, ui: &mut Ui, show_hint: bool) -> egui::Rect {
         ui.spacing_mut().item_spacing.x = 6.0;
         let width = ui.available_width();
         ui.allocate_ui_with_layout(
             egui::vec2(width, SEND_DIAM),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| self.render_action_controls(ui, show_hint, width),
-        );
+        )
+        .inner
     }
 
     /// Round `+` button that opens the image picker.
@@ -864,11 +870,15 @@ impl OxiApp {
         let offline = self.remote_offline(key);
         let waiting = self.active_waiting_response();
         let setup = self.setup_holding_agent(key.workspace_idx).is_some();
-        let can_send = self.composer_has_message();
-        let stop = waiting && !can_send;
+        let dictating = self.dictation_active_here();
+        let send_pending = self.conv.voice_ui.send_when_done && dictating;
+        let can_send = (self.composer_has_message() || dictating) && !send_pending;
+        let stop = waiting && !can_send && !send_pending;
         let mac = cfg!(target_os = "macos");
         let mut hints: &'static [&'static str] = &[];
-        let (label, hover) = if offline {
+        let (label, hover) = if send_pending {
+            ("Send message", "Sends when the transcript is ready")
+        } else if offline {
             (
                 if stop {
                     "Stop generation"
@@ -979,7 +989,7 @@ impl OxiApp {
         }
     }
 
-    fn render_action_controls(&mut self, ui: &mut Ui, show_hint: bool, width: f32) {
+    fn render_action_controls(&mut self, ui: &mut Ui, show_hint: bool, width: f32) -> egui::Rect {
         // Context, usage limits and output speed live in the status bar. Selectors can shed
         // secondary options and truncate the provider in the rest.
         // The narrow selector still has both a model badge and an overflow menu.
@@ -1073,7 +1083,9 @@ impl OxiApp {
                     }
                 }
             });
-        });
+            send.rect
+        })
+        .inner
     }
 
     /// Image attachment thumbnails shown at the top of the composer, each with a

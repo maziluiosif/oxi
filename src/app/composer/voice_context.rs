@@ -193,6 +193,26 @@ impl OxiApp {
         self.start_voice_segment(claude);
     }
 
+    /// Dictation for this chat is still listening or finalizing.
+    pub(crate) fn dictation_active_here(&self) -> bool {
+        let voice = &self.conv.voice_ui;
+        (voice.recording || voice.transcribing) && voice.owner == Some(self.active_session_key())
+    }
+
+    /// Send pressed while dictating: stop the mic like the Stop button does, so the final
+    /// pass can correct the live text, then send from [`Self::drain_voice`]. Typing before
+    /// it lands cancels the dictation and with it the pending send.
+    pub(crate) fn defer_send_for_dictation(&mut self) -> bool {
+        if !self.dictation_active_here() {
+            return false;
+        }
+        if self.conv.voice_ui.recording {
+            self.toggle_dictation();
+        }
+        self.conv.voice_ui.send_when_done = true;
+        true
+    }
+
     fn start_voice_segment(&mut self, claude: bool) {
         let voice = &mut self.conv.voice_ui;
         voice.error = None;
@@ -209,6 +229,9 @@ impl OxiApp {
         voice.results = None;
         if voice.recording {
             self.voice.cancel();
+        }
+        if std::mem::take(&mut voice.send_when_done) {
+            self.conv.composer.alternate_send = false;
         }
         voice.owner = None;
         voice.recording = false;
@@ -289,6 +312,8 @@ impl OxiApp {
                 }
                 Ok(VoiceMsg::TranscriptionDone(result)) => {
                     let base = self.conv.voice_ui.live_base.take();
+                    let requested = std::mem::take(&mut self.conv.voice_ui.send_when_done);
+                    let mut send = requested;
                     self.cancel_dictation();
                     match result {
                         Ok(text) => {
@@ -299,9 +324,17 @@ impl OxiApp {
                             self.conv.voice_ui.error = None;
                         }
                         Err(e) => {
+                            // The live text is still visible, so a failed final pass can send
+                            // it. Without live text the dictation is lost; leave the draft.
+                            send &= base.is_some();
                             crate::ui::chrome::show_toast(ctx, format!("Dictation: {e}"));
                             self.conv.voice_ui.error = Some(e);
                         }
+                    }
+                    if send && self.composer_has_message() {
+                        self.send_message();
+                    } else if requested {
+                        self.conv.composer.alternate_send = false;
                     }
                 }
                 Err(TryRecvError::Empty) => break,
@@ -511,7 +544,7 @@ mod dictation_tests {
     }
 
     #[test]
-    fn send_while_listening_consumes_visible_text_once() {
+    fn send_while_listening_sends_the_final_transcript_once() {
         let (mut app, commands) = test_app();
         let key = app.active_session_key();
         app.run_state_mut(key).begin_waiting_response();
@@ -520,25 +553,58 @@ mod dictation_tests {
         live(&mut app, &first, "trimite");
         app.conv.voice_ui.hold_space_active = true;
         app.conv.voice_ui.hold_space_draft = Some("old".into());
-        first
-            .send(VoiceMsg::LiveTranscript("trimite și asta".into()))
-            .unwrap();
         app.send_message();
-        assert_eq!(app.run_state(key).unwrap().queued[0].text, "trimite");
-        assert!(matches!(commands.try_recv(), Ok(VoiceCmd::Cancel)));
-        assert!(!app.conv.voice_ui.recording);
-        assert!(!app.conv.voice_ui.hold_space_active);
+        // Stopped like the Stop button, nothing sent yet.
+        assert!(matches!(commands.try_recv(), Ok(VoiceCmd::StopAndTranscribe { .. })));
+        assert!(app.conv.voice_ui.transcribing);
+        assert!(app.run_state(key).unwrap().queued.is_empty());
+        // A second Send while finalizing still sends only once.
+        app.send_message();
+        first
+            .send(VoiceMsg::TranscriptionDone(Ok("Trimite și asta.".into())))
+            .unwrap();
         app.drain_voice(&egui::Context::default());
+        let queued = &app.run_state(key).unwrap().queued;
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].text, "Trimite și asta.");
         assert!(app.conv.composer.input.is_empty());
+        assert!(!app.conv.voice_ui.transcribing);
+        assert!(!app.conv.voice_ui.send_when_done);
+        assert!(!app.conv.voice_ui.hold_space_active);
         app.toggle_dictation();
         let second = segment(&commands);
-        assert!(
-            first
-                .send(VoiceMsg::TranscriptionDone(Ok("trimite".into())))
-                .is_err()
-        );
         live(&mut app, &second, "altceva");
         assert_eq!(app.conv.composer.input, "altceva");
+    }
+
+    #[test]
+    fn failed_final_pass_sends_live_text_and_edits_cancel_the_send() {
+        let (mut app, commands) = test_app();
+        let key = app.active_session_key();
+        app.run_state_mut(key).begin_waiting_response();
+        app.toggle_dictation();
+        let tx = segment(&commands);
+        live(&mut app, &tx, "text live");
+        app.send_message();
+        tx.send(VoiceMsg::TranscriptionDone(Err("offline".into())))
+            .unwrap();
+        app.drain_voice(&egui::Context::default());
+        assert_eq!(app.run_state(key).unwrap().queued[0].text, "text live");
+
+        app.toggle_dictation();
+        let _ = commands.try_recv();
+        let tx = segment(&commands);
+        live(&mut app, &tx, "ciornă");
+        app.send_message();
+        app.conv.composer.input.push_str(" corectată");
+        app.drain_voice(&egui::Context::default());
+        assert!(!app.conv.voice_ui.send_when_done);
+        assert!(
+            tx.send(VoiceMsg::TranscriptionDone(Ok("ciornă".into())))
+                .is_err()
+        );
+        assert_eq!(app.run_state(key).unwrap().queued.len(), 1);
+        assert_eq!(app.conv.composer.input, "ciornă corectată");
     }
 
     #[test]

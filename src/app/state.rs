@@ -688,6 +688,8 @@ pub struct VoiceUiState {
     pub meter: Option<crate::voice_engine::InputMeter>,
     pub levels: [f32; 7],
     pub last_level_at: f64,
+    /// Send was pressed while dictating: send once the final transcript lands.
+    pub send_when_done: bool,
     /// Draft before the current segment and the last text we wrote to the editor.
     pub live_base: Option<String>,
     pub last_input: String,

@@ -49,6 +49,11 @@ impl OxiApp {
 
 /// Fire-and-forget: a missing notifier must never block or break the UI thread.
 fn show_desktop_notification(title: String, body: String) {
+    // Unit tests drive whole chats with a test context that reports the window as unfocused;
+    // without this every `cargo test` run posted real "Response failed" notifications.
+    if cfg!(test) {
+        return;
+    }
     let _ = std::thread::Builder::new()
         .name("oxi-notify".into())
         .spawn(move || {
