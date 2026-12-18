@@ -8,6 +8,9 @@ use super::OxiApp;
 impl eframe::App for OxiApp {
     fn on_exit(&mut self) {
         self.flush_drafts_now();
+        if let Some(mut host) = self.native_webview.take() {
+            host.shutdown();
+        }
         crate::browser::BrowserManager::shared().shutdown();
         crate::browser::ipc::cleanup_endpoint_file();
     }
@@ -57,7 +60,11 @@ impl eframe::App for OxiApp {
         }
     }
 
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        super::macos_dnd::install_for_frame(ctx, frame);
+        #[cfg(not(target_os = "macos"))]
+        let _ = frame;
         self.bind_git_ctx(ctx);
         self.poll_browser_panel(ctx);
         self.guard_editor_exit(ctx);
@@ -161,6 +168,8 @@ impl eframe::App for OxiApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.conv.browser_ui.native_viewport_rect = None;
+        self.conv.composer.last_card_rect = None;
         // Panel/child sizing caches may still describe the previous viewport on the
         // first resize pass. Resolve them before presenting the newly sized window.
         let viewport_size = ui.ctx().content_rect().size();
@@ -244,7 +253,9 @@ impl eframe::App for OxiApp {
         // Above every other dialog: a command is blocked until the person answers.
         crate::askpass::show(ui.ctx());
         self.route_opened_links(ui.ctx());
+        self.render_drag_drop_overlay(ui.ctx());
         crate::ui::chrome::render_toast(ui.ctx());
+        self.sync_native_webview(ui.ctx(), frame);
         // Last, so the check marks see every toggle made this frame (keys, menu, buttons).
         #[cfg(target_os = "macos")]
         self.sync_menu_bar(ui.ctx());

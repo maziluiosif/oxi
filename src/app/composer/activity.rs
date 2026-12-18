@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 use super::OxiApp;
 use crate::model::{AssistantBlock, ToolMetadata, ToolStatus};
 use crate::theme::*;
-use eframe::egui::{self, Color32, FontId, Id, Label, Rect, RichText, Stroke, StrokeKind, Ui, epaint};
+use eframe::egui::{
+    self, Color32, FontId, Id, Label, Rect, RichText, Stroke, StrokeKind, Ui, epaint,
+};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Activity {
@@ -134,8 +136,8 @@ impl OxiApp {
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    let (dot_rect, _) = ui
-                        .allocate_exact_size(egui::vec2(10.0, STATUS_H), egui::Sense::hover());
+                    let (dot_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(10.0, STATUS_H), egui::Sense::hover());
                     let center = dot_rect.center();
                     ui.painter().circle_filled(
                         center,
@@ -148,8 +150,13 @@ impl OxiApp {
                         accent.gamma_multiply((0.68 + 0.32 * breath) * alpha),
                     );
                     ui.add(
-                        Label::new(animated_status_job_alpha(&status.label, FS_TINY, now, alpha))
-                            .selectable(false),
+                        Label::new(animated_status_job_alpha(
+                            &status.label,
+                            FS_TINY,
+                            now,
+                            alpha,
+                        ))
+                        .selectable(false),
                     );
                     if let Some(detail) = status.detail.as_deref()
                         && ui.available_width() > 36.0

@@ -12,6 +12,7 @@ pub(crate) mod cdp;
 pub(crate) mod discovery;
 pub(crate) mod ipc;
 pub(crate) mod tools;
+pub(crate) mod webview;
 pub(crate) mod ws;
 
 use std::path::PathBuf;
@@ -25,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 
+use crate::settings::BrowserBackend;
 pub use cdp::{ConsoleEntry, NetworkError};
 
 const DEFAULT_VIEWPORT_W: u32 = 1280;
@@ -58,6 +60,7 @@ pub struct AgentBrowserActivity {
 pub struct BrowserUiSnapshot {
     pub running: bool,
     pub starting: bool,
+    pub using_native_webview: bool,
     pub binary_name: Option<String>,
     pub detected_binary: Option<String>,
     pub url: String,
@@ -98,8 +101,10 @@ impl Drop for ManagedEngine {
 
 pub struct BrowserManager {
     engine: AsyncMutex<Option<ManagedEngine>>,
-    ui: Mutex<BrowserUiSnapshot>,
+    pub(crate) ui: Mutex<BrowserUiSnapshot>,
+    backend: Mutex<BrowserBackend>,
     custom_binary_path: Mutex<String>,
+    pub(crate) webview: webview::WebViewBridge,
     frame_seq: AtomicU64,
     /// Bumped whenever the tab session changes, so a frame pump left over from an older
     /// session can never paint over the current tab.
@@ -123,7 +128,9 @@ impl BrowserManager {
                     viewport_h: DEFAULT_VIEWPORT_H,
                     ..Default::default()
                 }),
+                backend: Mutex::new(BrowserBackend::default()),
                 custom_binary_path: Mutex::new(String::new()),
+                webview: webview::WebViewBridge::new(),
                 frame_seq: AtomicU64::new(0),
                 stream_gen: AtomicU64::new(0),
                 refresh_in_flight: AtomicBool::new(false),
@@ -137,7 +144,7 @@ impl BrowserManager {
         *self.repaint_ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
     }
 
-    fn request_repaint(&self) {
+    pub(crate) fn request_repaint(&self) {
         if let Some(ctx) = self
             .repaint_ctx
             .lock()
@@ -145,6 +152,42 @@ impl BrowserManager {
             .as_ref()
         {
             ctx.request_repaint();
+        }
+    }
+
+    /// True when the native OS WebView backend is both selected and attached to a live GUI window.
+    /// Headless processes (`oxi server`, CLI/MCP fallbacks, tests) automatically use Chromium CDP.
+    pub fn use_native_webview(&self) -> bool {
+        BrowserBackend::native_supported()
+            && self.webview.is_attached()
+            && *self.backend.lock().unwrap_or_else(|e| e.into_inner())
+                == BrowserBackend::NativeWebView
+    }
+
+    /// Switch the preferred browser backend. Tears down the previously active backend when the
+    /// effective mode changes so only one engine owns the Browser panel at a time.
+    pub fn set_backend(&self, backend: BrowserBackend) {
+        let was_native = self.use_native_webview();
+        let changed = {
+            let mut guard = self.backend.lock().unwrap_or_else(|e| e.into_inner());
+            if *guard != backend {
+                *guard = backend;
+                true
+            } else {
+                false
+            }
+        };
+        let now_native = self.use_native_webview();
+        if changed && was_native != now_native {
+            self.shutdown();
+        }
+        let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
+        ui.using_native_webview = now_native;
+    }
+
+    pub fn open_devtools(&self) {
+        if self.use_native_webview() {
+            self.webview.open_devtools();
         }
     }
 
@@ -163,6 +206,7 @@ impl BrowserManager {
 
     pub fn ui_snapshot(&self) -> BrowserUiSnapshot {
         let mut snap = self.ui.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        snap.using_native_webview = self.use_native_webview();
         if let Some(act) = &snap.agent_activity
             && act.updated_at.elapsed() > Duration::from_secs(8)
         {
@@ -192,12 +236,17 @@ impl BrowserManager {
         crate::app_dirs::data_dir().join("browser-profile")
     }
 
+    pub fn webview_profile_dir() -> PathBuf {
+        crate::app_dirs::data_dir().join("webview-profile")
+    }
+
     pub fn screenshots_dir() -> PathBuf {
         crate::app_dirs::data_dir().join("browser-screenshots")
     }
 
-    /// Cleanly stop the managed browser process (called on app exit or user reset).
+    /// Cleanly stop the managed browser process and/or native WebViews (called on exit or reset).
     pub fn shutdown(&self) {
+        self.webview.send_shutdown();
         if let Ok(rt) = crate::runtime::runtime() {
             rt.block_on(async {
                 let mut guard = self.engine.lock().await;
@@ -215,21 +264,34 @@ impl BrowserManager {
         let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
         ui.running = false;
         ui.starting = false;
+        ui.binary_name = None;
         ui.tabs.clear();
         ui.active_tab_id = None;
         ui.frame = None;
         ui.url.clear();
         ui.title.clear();
+        ui.can_go_back = false;
+        ui.can_go_forward = false;
+        ui.console_logs.clear();
+        ui.network_errors.clear();
+        ui.error_count = 0;
         self.request_repaint();
     }
 
     /// Stop the browser and wipe its isolated profile directory (cookies, storage, cache).
     pub fn reset_profile(&self) -> Result<(), String> {
+        self.webview.send_reset_profile();
         self.shutdown();
         let dir = Self::profile_dir();
         if dir.exists() {
             std::fs::remove_dir_all(&dir)
                 .map_err(|e| format!("failed to remove browser profile: {e}"))?;
+        }
+        if !self.webview.is_attached() {
+            let wv_dir = Self::webview_profile_dir();
+            if wv_dir.exists() {
+                let _ = std::fs::remove_dir_all(&wv_dir);
+            }
         }
         Ok(())
     }
@@ -254,6 +316,9 @@ impl BrowserManager {
 
     /// Request an asynchronous live-frame refresh (coalesced so at most one is in flight).
     pub fn request_frame_refresh(&self) {
+        if self.use_native_webview() {
+            return;
+        }
         if self
             .refresh_in_flight
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -564,6 +629,10 @@ impl BrowserManager {
     }
 
     pub async fn start(&self) -> Result<String, String> {
+        if self.use_native_webview() {
+            let name = self.webview.ensure_started().await?;
+            return Ok(format!("Browser ready ({name})"));
+        }
         let mut guard = self.engine.lock().await;
         let eng = self.ensure_engine(&mut guard).await?;
         let name = eng.binary_name.clone();
@@ -573,6 +642,10 @@ impl BrowserManager {
 
     pub async fn navigate(&self, raw_url: &str) -> Result<String, String> {
         let url = discovery::sanitize_url(raw_url)?;
+        if self.use_native_webview() {
+            self.webview.navigate(&url).await?;
+            return self.native_snapshot().await;
+        }
         let mut guard = self.engine.lock().await;
         let eng = self.ensure_engine(&mut guard).await?;
         let sess = eng
@@ -603,6 +676,10 @@ impl BrowserManager {
     }
 
     pub async fn history_step(&self, delta: i64) -> Result<String, String> {
+        if self.use_native_webview() {
+            self.webview.history_step(delta).await?;
+            return self.native_snapshot().await;
+        }
         let mut guard = self.engine.lock().await;
         let eng = self.ensure_engine(&mut guard).await?;
         let sess = eng
@@ -634,6 +711,10 @@ impl BrowserManager {
     }
 
     pub async fn reload(&self) -> Result<String, String> {
+        if self.use_native_webview() {
+            self.webview.reload().await?;
+            return self.native_snapshot().await;
+        }
         let mut guard = self.engine.lock().await;
         let eng = self.ensure_engine(&mut guard).await?;
         let sess = eng
@@ -648,6 +729,9 @@ impl BrowserManager {
     }
 
     pub async fn snapshot(&self) -> Result<String, String> {
+        if self.use_native_webview() {
+            return self.native_snapshot().await;
+        }
         let mut guard = self.engine.lock().await;
         let eng = self.ensure_engine(&mut guard).await?;
         let sess = eng
@@ -667,6 +751,24 @@ impl BrowserManager {
         button: &str,
         double_click: bool,
     ) -> Result<String, String> {
+        if self.use_native_webview() {
+            let css = if coords.is_some() && element_ref.is_none() && selector.is_none() {
+                None
+            } else {
+                Some(resolve_target_selector(element_ref, selector)?)
+            };
+            let js = webview::build_click_js(css.as_deref(), coords, button, double_click)?;
+            let val = self.webview.eval_raw(&js, Duration::from_secs(12)).await?;
+            if let Some(err) = val.get("error").and_then(Value::as_str) {
+                return Err(err.to_string());
+            }
+            let x = val["x"].as_f64().unwrap_or(0.0);
+            let y = val["y"].as_f64().unwrap_or(0.0);
+            let label = val["label"].as_str().unwrap_or("element").to_string();
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let snap = self.native_snapshot().await?;
+            return Ok(format!("Clicked {label} at ({x:.0}, {y:.0})\n\n{snap}"));
+        }
         let mut guard = self.engine.lock().await;
         let eng = self.ensure_engine(&mut guard).await?;
         let sess = eng
@@ -703,6 +805,25 @@ impl BrowserManager {
         clear: bool,
         submit: bool,
     ) -> Result<String, String> {
+        if self.use_native_webview() {
+            let css = if element_ref.is_some() || selector.is_some() {
+                Some(resolve_target_selector(element_ref, selector)?)
+            } else {
+                None
+            };
+            let js = webview::build_type_js(css.as_deref(), text, clear, submit)?;
+            let val = self.webview.eval_raw(&js, Duration::from_secs(12)).await?;
+            if let Some(err) = val.get("error").and_then(Value::as_str) {
+                return Err(err.to_string());
+            }
+            tokio::time::sleep(Duration::from_millis(if submit { 350 } else { 140 })).await;
+            let snap = self.native_snapshot().await?;
+            return Ok(format!(
+                "Typed {} chars{}\n\n{snap}",
+                text.chars().count(),
+                if submit { " and pressed Enter" } else { "" }
+            ));
+        }
         let mut guard = self.engine.lock().await;
         let eng = self.ensure_engine(&mut guard).await?;
         let sess = eng
@@ -741,6 +862,13 @@ impl BrowserManager {
     }
 
     pub async fn press_key(&self, key: &str) -> Result<String, String> {
+        if self.use_native_webview() {
+            let js = webview::build_press_key_js(key)?;
+            let _ = self.webview.eval_raw(&js, Duration::from_secs(10)).await?;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let snap = self.native_snapshot().await?;
+            return Ok(format!("Pressed `{key}`\n\n{snap}"));
+        }
         let mut guard = self.engine.lock().await;
         let eng = self.ensure_engine(&mut guard).await?;
         let sess = eng
@@ -755,6 +883,12 @@ impl BrowserManager {
     }
 
     pub async fn scroll(&self, direction: &str, amount: f64) -> Result<String, String> {
+        if self.use_native_webview() {
+            let js = webview::build_scroll_js(direction, amount);
+            let _ = self.webview.eval_raw(&js, Duration::from_secs(10)).await?;
+            tokio::time::sleep(Duration::from_millis(180)).await;
+            return self.native_snapshot().await;
+        }
         let mut guard = self.engine.lock().await;
         let eng = self.ensure_engine(&mut guard).await?;
         let sess = eng
@@ -802,6 +936,16 @@ impl BrowserManager {
     }
 
     pub async fn eval_js(&self, expression: &str) -> Result<String, String> {
+        if self.use_native_webview() {
+            let val = self
+                .webview
+                .eval_raw(expression, Duration::from_secs(15))
+                .await?;
+            return match val {
+                Value::String(s) => Ok(s),
+                other => serde_json::to_string_pretty(&other).map_err(|e| e.to_string()),
+            };
+        }
         let mut guard = self.engine.lock().await;
         let eng = self.ensure_engine(&mut guard).await?;
         let sess = eng
@@ -817,6 +961,14 @@ impl BrowserManager {
     }
 
     pub async fn screenshot(&self, full_page: bool) -> Result<String, String> {
+        if self.use_native_webview() {
+            let bytes = self.webview.screenshot_png().await?;
+            let (vp_w, vp_h) = {
+                let ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
+                (ui.viewport_w, ui.viewport_h)
+            };
+            return save_screenshot_png(&bytes, false, vp_w, vp_h);
+        }
         let mut guard = self.engine.lock().await;
         let eng = self.ensure_engine(&mut guard).await?;
         let sess = eng
@@ -841,27 +993,9 @@ impl BrowserManager {
             .decode(b64)
             .map_err(|e| format!("invalid base64 screenshot: {e}"))?;
 
-        let (w, h) = image::load_from_memory(&bytes)
-            .map(|img| (img.width(), img.height()))
-            .unwrap_or((eng.viewport_w, eng.viewport_h));
-
-        let dir = Self::screenshots_dir();
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("failed creating screenshot directory: {e}"))?;
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let path = dir.join(format!("browser-{ts}.png"));
-        crate::fsutil::write_atomic(&path, &bytes)
-            .map_err(|e| format!("failed saving screenshot: {e}"))?;
-
+        let out = save_screenshot_png(&bytes, full_page, eng.viewport_w, eng.viewport_h)?;
         self.sync_ui_from_engine(eng, true).await?;
-        Ok(format!(
-            "Saved {} screenshot ({w}x{h}) to: {}",
-            if full_page { "full-page" } else { "viewport" },
-            path.display()
-        ))
+        Ok(out)
     }
 
     pub async fn tabs_action(
@@ -870,6 +1004,43 @@ impl BrowserManager {
         url: Option<&str>,
         tab_id: Option<&str>,
     ) -> Result<String, String> {
+        if self.use_native_webview() {
+            return match self.webview.tabs_action(action, url, tab_id).await? {
+                webview::TabsCommandResult::Opened { id, url } => {
+                    Ok(format!("Opened tab {id} ({url})"))
+                }
+                webview::TabsCommandResult::Switched { id } => {
+                    let snap = self.native_snapshot().await.unwrap_or_default();
+                    if snap.is_empty() {
+                        Ok(format!("Switched to tab {id}"))
+                    } else {
+                        Ok(format!("Switched to tab {id}\n\n{snap}"))
+                    }
+                }
+                webview::TabsCommandResult::Closed { id, .. } => Ok(format!("Closed tab {id}")),
+                webview::TabsCommandResult::Listed(tabs) => {
+                    if tabs.is_empty() {
+                        return Ok("No open tabs.".to_string());
+                    }
+                    let mut out = String::new();
+                    for (i, t) in tabs.iter().enumerate() {
+                        let marker = if t.active { "*" } else { " " };
+                        out.push_str(&format!(
+                            "{marker} [{}] {} — {} (id: {})\n",
+                            i + 1,
+                            if t.title.is_empty() {
+                                "(untitled)"
+                            } else {
+                                &t.title
+                            },
+                            t.url,
+                            t.id
+                        ));
+                    }
+                    Ok(out.trim_end().to_string())
+                }
+            };
+        }
         let mut guard = self.engine.lock().await;
         let eng = self.ensure_engine(&mut guard).await?;
 
@@ -961,6 +1132,18 @@ impl BrowserManager {
     }
 
     pub async fn console_logs(&self, clear: bool) -> Result<String, String> {
+        if self.use_native_webview() {
+            let (logs, net_errs) = self.webview.console_and_network(clear);
+            if clear {
+                let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
+                ui.console_logs.clear();
+                ui.network_errors.clear();
+                ui.error_count = 0;
+                drop(ui);
+                self.request_repaint();
+            }
+            return Ok(format_console_logs(&logs, &net_errs));
+        }
         let mut guard = self.engine.lock().await;
         let eng = self.ensure_engine(&mut guard).await?;
         let sess = eng
@@ -969,36 +1152,14 @@ impl BrowserManager {
             .ok_or_else(|| "no active browser tab".to_string())?;
         let (logs, net_errs) = sess.console_and_network(clear);
         self.sync_ui_from_engine(eng, false).await?;
+        Ok(format_console_logs(&logs, &net_errs))
+    }
 
-        if logs.is_empty() && net_errs.is_empty() {
-            return Ok("No console messages or network errors recorded.".to_string());
-        }
-        let mut out = String::new();
-        if !logs.is_empty() {
-            out.push_str("## Console\n");
-            for entry in &logs {
-                let loc = match (&entry.url, entry.line) {
-                    (Some(u), Some(l)) => format!(" ({u}:{l})"),
-                    (Some(u), None) => format!(" ({u})"),
-                    _ => String::new(),
-                };
-                out.push_str(&format!("[{}] {}{loc}\n", entry.level, entry.text));
-            }
-        }
-        if !net_errs.is_empty() {
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str("## Network errors\n");
-            for err in &net_errs {
-                let status = err.status.map(|s| format!("{s} ")).unwrap_or_default();
-                out.push_str(&format!(
-                    "{} {} -> {}{}\n",
-                    err.method, err.url, status, err.reason
-                ));
-            }
-        }
-        Ok(out.trim_end().to_string())
+    async fn native_snapshot(&self) -> Result<String, String> {
+        let js = build_snapshot_js();
+        let val = self.webview.eval_raw(&js, Duration::from_secs(12)).await?;
+        let err_count = self.webview.error_count();
+        Ok(format_page_snapshot(&val, err_count))
     }
 
     pub async fn wait_for(
@@ -1008,6 +1169,52 @@ impl BrowserManager {
         timeout_ms: u64,
     ) -> Result<String, String> {
         let timeout = Duration::from_millis(timeout_ms.clamp(100, 30_000));
+        if self.use_native_webview() {
+            if selector.is_none() && text.is_none() {
+                tokio::time::sleep(timeout.min(Duration::from_secs(10))).await;
+                return self.native_snapshot().await;
+            }
+            let deadline = Instant::now() + timeout;
+            while Instant::now() < deadline {
+                let matched = if let Some(sel) = selector {
+                    let js = format!(
+                        "Boolean(document.querySelector({}))",
+                        serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string())
+                    );
+                    self.webview
+                        .eval_raw(&js, Duration::from_secs(3))
+                        .await
+                        .ok()
+                        .and_then(|v| v.as_bool())
+                        == Some(true)
+                } else if let Some(needle) = text {
+                    let js = format!(
+                        "(document.body && document.body.innerText || '').includes({})",
+                        serde_json::to_string(needle).unwrap_or_else(|_| "\"\"".to_string())
+                    );
+                    self.webview
+                        .eval_raw(&js, Duration::from_secs(3))
+                        .await
+                        .ok()
+                        .and_then(|v| v.as_bool())
+                        == Some(true)
+                } else {
+                    true
+                };
+                if matched {
+                    return self.native_snapshot().await;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            return Err(format!(
+                "timed out after {}ms waiting for {}",
+                timeout.as_millis(),
+                selector
+                    .map(|s| format!("selector `{s}`"))
+                    .or_else(|| text.map(|t| format!("text `{t}`")))
+                    .unwrap_or_else(|| "condition".to_string())
+            ));
+        }
         let mut guard = self.engine.lock().await;
         let eng = self.ensure_engine(&mut guard).await?;
         let sess = eng
@@ -1478,8 +1685,68 @@ async fn dispatch_named_key(sess: &cdp::CdpSession, raw_key: &str) -> Result<(),
     Ok(())
 }
 
-async fn build_page_snapshot(sess: &cdp::CdpSession) -> Result<String, String> {
-    let js = format!(
+fn save_screenshot_png(
+    bytes: &[u8],
+    full_page: bool,
+    fallback_w: u32,
+    fallback_h: u32,
+) -> Result<String, String> {
+    let (w, h) = image::load_from_memory(bytes)
+        .map(|img| (img.width(), img.height()))
+        .unwrap_or((fallback_w, fallback_h));
+
+    let dir = BrowserManager::screenshots_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("failed creating screenshot directory: {e}"))?;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = dir.join(format!("browser-{ts}.png"));
+    crate::fsutil::write_atomic(&path, bytes)
+        .map_err(|e| format!("failed saving screenshot: {e}"))?;
+
+    Ok(format!(
+        "Saved {} screenshot ({w}x{h}) to: {}",
+        if full_page { "full-page" } else { "viewport" },
+        path.display()
+    ))
+}
+
+fn format_console_logs(logs: &[ConsoleEntry], net_errs: &[NetworkError]) -> String {
+    if logs.is_empty() && net_errs.is_empty() {
+        return "No console messages or network errors recorded.".to_string();
+    }
+    let mut out = String::new();
+    if !logs.is_empty() {
+        out.push_str("## Console\n");
+        for entry in logs {
+            let loc = match (&entry.url, entry.line) {
+                (Some(u), Some(l)) => format!(" ({u}:{l})"),
+                (Some(u), None) => format!(" ({u})"),
+                _ => String::new(),
+            };
+            out.push_str(&format!("[{}] {}{loc}\n", entry.level, entry.text));
+        }
+    }
+    if !net_errs.is_empty() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str("## Network errors\n");
+        for err in net_errs {
+            let status = err.status.map(|s| format!("{s} ")).unwrap_or_default();
+            out.push_str(&format!(
+                "{} {} -> {}{}\n",
+                err.method, err.url, status, err.reason
+            ));
+        }
+    }
+    out.trim_end().to_string()
+}
+
+fn build_snapshot_js() -> String {
+    format!(
         r#"(() => {{
             const MAX_EL = {SNAPSHOT_MAX_ELEMENTS};
             const MAX_TEXT = {SNAPSHOT_MAX_TEXT_CHARS};
@@ -1551,15 +1818,15 @@ async fn build_page_snapshot(sess: &cdp::CdpSession) -> Result<String, String> {
                 text: bodyText,
             }};
         }})()"#
-    );
+    )
+}
 
-    let val = eval_raw(sess, &js).await?;
+fn format_page_snapshot(val: &Value, err_count: usize) -> String {
     let url = val["url"].as_str().unwrap_or("");
     let title = val["title"].as_str().unwrap_or("");
     let scroll_y = val["scrollY"].as_i64().unwrap_or(0);
     let scroll_h = val["scrollHeight"].as_i64().unwrap_or(0);
     let vp_h = val["viewportHeight"].as_i64().unwrap_or(0);
-    let err_count = sess.error_count();
 
     let mut out =
         format!("URL: {url}\nTitle: {title}\nScroll: {scroll_y}/{scroll_h}px (viewport {vp_h}px)");
@@ -1588,7 +1855,13 @@ async fn build_page_snapshot(sess: &cdp::CdpSession) -> Result<String, String> {
         out.push_str(text);
     }
 
-    Ok(out)
+    out
+}
+
+async fn build_page_snapshot(sess: &cdp::CdpSession) -> Result<String, String> {
+    let js = build_snapshot_js();
+    let val = eval_raw(sess, &js).await?;
+    Ok(format_page_snapshot(&val, sess.error_count()))
 }
 
 #[cfg(test)]

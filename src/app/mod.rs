@@ -42,6 +42,8 @@ mod import_sessions;
 mod input_history;
 mod key_guard;
 mod links;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_dnd;
 mod main_area;
 pub(crate) mod mentions;
 #[cfg(target_os = "macos")]
@@ -119,6 +121,9 @@ pub struct OxiApp {
     /// The native menu bar, installed once the window exists (see [`OxiApp::install_menu_bar`]).
     #[cfg(target_os = "macos")]
     menu_bar: Option<menu_bar::MenuBar>,
+    /// Main-thread host for embedded native WebView tabs (`WKWebView` / `WebView2`), attached once
+    /// the real GUI window exists (see [`OxiApp::attach_native_webview`]).
+    pub(crate) native_webview: Option<crate::browser::webview::NativeWebViewHost>,
     /// Menu items and palette commands waiting to be replayed as input (see
     /// [`OxiApp::queue_action`]).
     queued_actions: Vec<commands::QueuedAction>,
@@ -189,7 +194,9 @@ impl OxiApp {
         let browser_panel_open = settings.browser_panel_open;
         let browser_panel_width = settings.browser_panel_width;
         let browser_binary_path = settings.browser_binary_path.clone();
-        crate::browser::BrowserManager::shared().set_custom_binary_path(&browser_binary_path);
+        let browser_mgr = crate::browser::BrowserManager::shared();
+        browser_mgr.set_backend(settings.browser_backend);
+        browser_mgr.set_custom_binary_path(&browser_binary_path);
         let _ = crate::browser::ipc::ensure_started();
         let last_active_workspace_root_path = settings.last_active_workspace_root_path.clone();
         let last_active_session_file = settings.last_active_session_file.clone();
@@ -387,6 +394,7 @@ impl OxiApp {
             clipboard_image_paste_key_down: false,
             #[cfg(target_os = "macos")]
             menu_bar: None,
+            native_webview: None,
             queued_actions: Vec::new(),
             pending_app_actions: Vec::new(),
             chat_watch: Default::default(),

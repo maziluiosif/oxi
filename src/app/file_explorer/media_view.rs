@@ -22,6 +22,10 @@ use crate::ui::chrome::mini_button_icon_enabled;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MediaKind {
     Image,
+    Pdf,
+    Document,
+    Spreadsheet,
+    Presentation,
     Video,
     Audio,
     /// Not valid UTF-8 or over the editor's size limit; shown as a card only.
@@ -32,20 +36,42 @@ impl MediaKind {
     pub(crate) fn from_path(path: &Path) -> Option<Self> {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         Some(match ext.as_str() {
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff" | "svg" => {
-                Self::Image
-            }
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff" | "svg"
+            | "heic" | "heif" | "avif" => Self::Image,
+            "pdf" => Self::Pdf,
+            "docx" | "docm" | "dotx" | "doc" | "odt" | "rtf" | "epub" | "pages" => Self::Document,
+            "xlsx" | "xlsm" | "xls" | "ods" | "numbers" => Self::Spreadsheet,
+            "pptx" | "pptm" | "ppt" | "odp" | "key" => Self::Presentation,
             "mp4" | "m4v" | "mov" | "webm" | "mkv" | "avi" | "mpg" | "mpeg" => Self::Video,
             "mp3" | "wav" | "flac" | "ogg" | "oga" | "m4a" | "aac" | "opus" | "aiff" => Self::Audio,
-            "pdf" | "zip" | "gz" | "tar" | "7z" | "dmg" | "exe" | "dll" | "so" | "dylib"
-            | "wasm" | "ttf" | "otf" | "woff" | "woff2" => Self::Binary,
+            "zip" | "gz" | "tar" | "7z" | "dmg" | "exe" | "dll" | "so" | "dylib" | "wasm"
+            | "ttf" | "otf" | "woff" | "woff2" => Self::Binary,
             _ => return None,
         })
+    }
+
+    /// True for formats Oxi renders directly inside a preview tab (safe to open read-only even
+    /// when a chat link points outside the active workspace).
+    pub(crate) fn is_previewable(self) -> bool {
+        matches!(
+            self,
+            Self::Image
+                | Self::Pdf
+                | Self::Document
+                | Self::Spreadsheet
+                | Self::Presentation
+                | Self::Video
+                | Self::Audio
+        )
     }
 
     fn label(self) -> &'static str {
         match self {
             Self::Image => "Image",
+            Self::Pdf => "PDF document",
+            Self::Document => "Document",
+            Self::Spreadsheet => "Spreadsheet",
+            Self::Presentation => "Presentation",
             Self::Video => "Video",
             Self::Audio => "Audio",
             Self::Binary => "Binary file",
@@ -65,20 +91,44 @@ struct ImageViewState {
     pan: Vec2,
 }
 
-fn file_uri(path: &Path) -> String {
-    format!("file://{}", path.display())
+pub(super) fn file_uri(path: &Path) -> String {
+    #[cfg(windows)]
+    let raw = format!("file:///{}", path.display().to_string().replace('\\', "/"));
+    #[cfg(not(windows))]
+    let raw = format!("file://{}", path.display());
+    raw.replace('#', "%23")
 }
 
-/// The image's URI for egui's loaders. A remote file is fetched once and handed to egui as
-/// bytes under its own URI.
+fn needs_macos_image_transcode(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "heic" | "heif" | "tif" | "tiff"
+        )
+    })
+}
+
+/// The image's URI for egui's loaders. Remote files and macOS-only formats (HEIC/HEIF/TIFF)
+/// are loaded/transcoded once and handed to egui as bytes under their own URI.
 pub(super) fn image_uri(ctx: &egui::Context, path: &Path) -> String {
-    if !crate::vfs::is_remote(path) {
+    let transcode = cfg!(target_os = "macos") && needs_macos_image_transcode(path);
+    if !crate::vfs::is_remote(path) && !transcode {
         return file_uri(path);
     }
-    let uri = format!("bytes://{}", path.display());
+    let uri = if transcode {
+        format!("bytes://{}.png", path.display())
+    } else {
+        format!("bytes://{}", path.display())
+    };
     let loaded_id = egui::Id::new(("oxi_remote_image", path));
     if !ctx.data(|d| d.get_temp::<bool>(loaded_id).unwrap_or(false)) {
         if let Ok(bytes) = crate::vfs::read(path) {
+            #[cfg(target_os = "macos")]
+            let bytes = if transcode {
+                crate::app::macos_dnd::decode_image_to_png(&bytes).unwrap_or(bytes)
+            } else {
+                bytes
+            };
             ctx.include_bytes(uri.clone(), bytes);
         }
         ctx.data_mut(|d| d.insert_temp(loaded_id, true));
@@ -100,6 +150,10 @@ impl OxiApp {
         let modified = document.disk_modified;
         match kind {
             MediaKind::Image => image_view(ui, &path),
+            MediaKind::Pdf => super::document_view::pdf_view(ui, &path, modified),
+            MediaKind::Document => super::document_view::document_view(ui, &path, modified),
+            MediaKind::Spreadsheet => super::document_view::spreadsheet_view(ui, &path, modified),
+            MediaKind::Presentation => super::document_view::presentation_view(ui, &path, modified),
             _ => media_card(ui, &path, kind, modified),
         }
     }
@@ -115,6 +169,8 @@ pub(super) fn reload_if_changed(
     }
     ctx.forget_image(&file_uri(&document.path));
     ctx.forget_image(&format!("bytes://{}", document.path.display()));
+    ctx.forget_image(&format!("bytes://{}.png", document.path.display()));
+    super::document_view::forget_document_cache(&document.path);
     let loaded_id = egui::Id::new(("oxi_remote_image", document.path.as_path()));
     ctx.data_mut(|d| d.remove::<bool>(loaded_id));
     document.disk_modified = crate::vfs::modified(&document.path);
@@ -145,7 +201,7 @@ pub(super) fn human_size(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
-fn external_actions(ui: &mut Ui, path: &Path) {
+pub(super) fn external_actions(ui: &mut Ui, path: &Path) {
     if mini_button_icon_enabled(ui, ICON_FOLDER, crate::os_open::reveal_label(), true).clicked() {
         crate::os_open::reveal_path(path);
     }
@@ -534,6 +590,53 @@ fn generate_poster(video: &Path, out: &Path) -> bool {
     })
 }
 
+/// Generate a cached Quick Look PNG thumbnail on macOS (for Apple iWork docs or binary formats
+/// without a text extractor). Runs synchronously; call from a background worker thread.
+pub(super) fn ql_preview_for(
+    path: &Path,
+    modified: Option<std::time::SystemTime>,
+) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        if crate::vfs::is_remote(path) || !path.is_file() {
+            return None;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        path.hash(&mut hasher);
+        modified.hash(&mut hasher);
+        let out = std::env::temp_dir()
+            .join("oxi-ql-previews")
+            .join(format!("{:016x}.png", hasher.finish()));
+        if out.is_file() {
+            return Some(out);
+        }
+        let dir = out.parent()?;
+        std::fs::create_dir_all(dir).ok()?;
+        let scratch = dir.join(format!(
+            "{}.ql",
+            out.file_stem().and_then(|s| s.to_str()).unwrap_or("doc")
+        ));
+        let _ = std::fs::create_dir_all(&scratch);
+        let ok = quiet(
+            std::process::Command::new("qlmanage")
+                .args(["-t", "-s", "1600", "-o"])
+                .arg(&scratch)
+                .arg(path),
+        );
+        let produced = path
+            .file_name()
+            .map(|name| scratch.join(format!("{}.png", name.to_string_lossy())));
+        let moved = ok && produced.is_some_and(|p| std::fs::rename(p, &out).is_ok());
+        let _ = std::fs::remove_dir_all(&scratch);
+        moved.then_some(out)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (path, modified);
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -542,6 +645,14 @@ mod tests {
     fn classifies_media_by_extension() {
         assert_eq!(
             MediaKind::from_path(Path::new("a/B.PNG")),
+            Some(MediaKind::Image)
+        );
+        assert_eq!(
+            MediaKind::from_path(Path::new("anim.gif")),
+            Some(MediaKind::Image)
+        );
+        assert_eq!(
+            MediaKind::from_path(Path::new("photo.heic")),
             Some(MediaKind::Image)
         );
         assert_eq!(
@@ -554,6 +665,26 @@ mod tests {
         );
         assert_eq!(
             MediaKind::from_path(Path::new("doc.pdf")),
+            Some(MediaKind::Pdf)
+        );
+        assert_eq!(
+            MediaKind::from_path(Path::new("report.docx")),
+            Some(MediaKind::Document)
+        );
+        assert_eq!(
+            MediaKind::from_path(Path::new("notes.rtf")),
+            Some(MediaKind::Document)
+        );
+        assert_eq!(
+            MediaKind::from_path(Path::new("budget.xlsx")),
+            Some(MediaKind::Spreadsheet)
+        );
+        assert_eq!(
+            MediaKind::from_path(Path::new("deck.pptx")),
+            Some(MediaKind::Presentation)
+        );
+        assert_eq!(
+            MediaKind::from_path(Path::new("archive.zip")),
             Some(MediaKind::Binary)
         );
         assert_eq!(MediaKind::from_path(Path::new("main.rs")), None);

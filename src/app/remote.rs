@@ -742,7 +742,8 @@ impl OxiApp {
             entry.cooldowns.remove(&kind);
         }
         if let Some(client) = self.remote.connected(host) {
-            let pending = client.request("quota.clear_cooldown", json!({ "provider": kind.slug() }));
+            let pending =
+                client.request("quota.clear_cooldown", json!({ "provider": kind.slug() }));
             self.remote.asked.push((
                 Asked::QuotaClearCooldown {
                     host: host.to_string(),

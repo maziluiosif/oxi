@@ -201,11 +201,8 @@ fn render_thinking_body(ui: &mut Ui, scroll_id: Id, text: &str, live: bool) {
     let rail_x = r.left() + 1.0;
     let top = r.top() + 2.0;
     let bottom = (r.bottom() - 2.0).max(top);
-    ui.painter().vline(
-        rail_x,
-        top..=bottom,
-        Stroke::new(1.5, c_thinking_rail()),
-    );
+    ui.painter()
+        .vline(rail_x, top..=bottom, Stroke::new(1.5, c_thinking_rail()));
     if live && bottom - top > 4.0 {
         paint_live_thinking_rail(ui, rail_x, top, bottom);
     }

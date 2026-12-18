@@ -32,6 +32,8 @@ pub struct BrowserPanelState {
     pub last_refresh: Option<Instant>,
     pub last_resize: Option<(u32, u32, Instant)>,
     pub status_toast: Option<(String, Instant)>,
+    /// Logical `egui` rect claimed by the embedded native WebView viewport this frame.
+    pub native_viewport_rect: Option<egui::Rect>,
 }
 
 impl Default for BrowserPanelState {
@@ -48,11 +50,66 @@ impl Default for BrowserPanelState {
             last_refresh: None,
             last_resize: None,
             status_toast: None,
+            native_viewport_rect: None,
         }
     }
 }
 
 impl OxiApp {
+    /// Attach the main-thread native WebView host once the real desktop GUI window exists.
+    /// Left unattached in headless/server/test runs so [`BrowserManager`] uses Chromium CDP there.
+    pub(crate) fn attach_native_webview(&mut self) {
+        if crate::settings::BrowserBackend::native_supported() && self.native_webview.is_none() {
+            self.native_webview = Some(crate::browser::webview::NativeWebViewHost::new());
+            BrowserManager::shared().set_backend(self.conv.settings.browser_backend);
+        }
+    }
+
+    /// Synchronize the embedded native OS WebView (`WKWebView` / `WebView2`) with this frame's
+    /// `egui` viewport rectangle, z-order visibility, and parent focus hand-off.
+    pub(crate) fn sync_native_webview(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if self.native_webview.is_none() {
+            return;
+        }
+        let mgr = BrowserManager::shared();
+        mgr.set_repaint_ctx(ctx.clone());
+        mgr.set_backend(self.conv.settings.browser_backend);
+
+        let obstructed = !self.conv.browser_ui.open
+            || self.conv.settings_page.open
+            || self.conv.shortcuts_query.is_some()
+            || self.conv.editor.file_picker_open
+            || self.any_modal_open(ctx)
+            || super::activity_window::activity_window_open(ctx)
+            || egui::Popup::is_any_open(ctx);
+
+        let viewport_rect = self.conv.browser_ui.native_viewport_rect;
+        let ppp = ctx.pixels_per_point();
+        let bounds_px = viewport_rect.map(|r| {
+            let x = (r.min.x * ppp).round() as i32;
+            let y = (r.min.y * ppp).round() as i32;
+            let w = (r.width() * ppp).round().max(0.0) as u32;
+            let h = (r.height() * ppp).round().max(0.0) as u32;
+            (x, y, w, h)
+        });
+
+        let clicked_outside_webview = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && match (i.pointer.interact_pos(), viewport_rect) {
+                    (Some(pos), Some(rect)) => !rect.contains(pos),
+                    _ => true,
+                }
+        });
+
+        let Some(host) = self.native_webview.as_mut() else {
+            return;
+        };
+        let reclaim_focus =
+            host.is_running() && (clicked_outside_webview || ctx.egui_wants_keyboard_input());
+
+        let visible = !obstructed && mgr.use_native_webview() && bounds_px.is_some();
+        host.sync(frame, bounds_px, visible, reclaim_focus);
+    }
     pub(crate) fn toggle_browser_panel(&mut self) {
         self.conv.browser_ui.open = !self.conv.browser_ui.open;
         self.conv.settings.browser_panel_open = self.conv.browser_ui.open;
@@ -67,15 +124,17 @@ impl OxiApp {
         if !trimmed.is_empty() {
             self.conv.browser_ui.url_draft = trimmed.clone();
             let mgr = BrowserManager::shared();
+            mgr.set_backend(self.conv.settings.browser_backend);
             mgr.set_custom_binary_path(&self.conv.settings.browser_binary_path);
             mgr.spawn_ui_action(move |m| async move { m.navigate(&trimmed).await.map(|_| ()) });
         }
     }
 
-    /// Sync browser panel auto-open requests from agents and keep custom binary path in sync.
+    /// Sync browser panel auto-open requests from agents and keep backend/binary settings in sync.
     pub(crate) fn poll_browser_panel(&mut self, ctx: &egui::Context) {
         let mgr = BrowserManager::shared();
         mgr.set_repaint_ctx(ctx.clone());
+        mgr.set_backend(self.conv.settings.browser_backend);
         mgr.set_custom_binary_path(&self.conv.settings.browser_binary_path);
         if self.conv.settings.browser_auto_open
             && !self.conv.settings_page.open
@@ -91,6 +150,7 @@ impl OxiApp {
     pub(crate) fn render_browser_panel(&mut self, ui: &mut Ui) {
         let mgr = BrowserManager::shared();
         mgr.set_repaint_ctx(ui.ctx().clone());
+        mgr.set_backend(self.conv.settings.browser_backend);
         mgr.set_custom_binary_path(&self.conv.settings.browser_binary_path);
         let snap = mgr.ui_snapshot();
 
@@ -120,8 +180,9 @@ impl OxiApp {
             self.conv.browser_ui.uploaded_frame_seq = snap.frame_seq;
         }
 
-        // Periodic gentle frame refresh while the panel is open and the browser is running.
-        if snap.running {
+        // Periodic gentle frame refresh while the panel is open and the CDP browser is running.
+        // Native WebViews render directly through the OS compositor and need no frame polling.
+        if snap.running && !snap.using_native_webview {
             let interval = if ui.ctx().input(|i| i.focused) {
                 Duration::from_millis(750)
             } else {
@@ -191,11 +252,16 @@ impl OxiApp {
                                 .strong()
                                 .color(c_text()),
                         );
-                        if let Some(bin) = snap
-                            .binary_name
-                            .as_deref()
-                            .or(snap.detected_binary.as_deref())
-                        {
+                        let engine_badge = if snap.using_native_webview {
+                            snap.binary_name.as_deref().or(Some(
+                                crate::browser::webview::WebViewBridge::engine_display_name(),
+                            ))
+                        } else {
+                            snap.binary_name
+                                .as_deref()
+                                .or(snap.detected_binary.as_deref())
+                        };
+                        if let Some(bin) = engine_badge {
                             ui.label(RichText::new(bin).size(FS_TINY).color(c_text_muted()));
                         }
 
@@ -494,8 +560,8 @@ impl OxiApp {
                 let vp_h = (ui.available_height() - console_h).max(120.0);
                 let vp_w = ui.available_width().max(120.0);
 
-                // Keep Chromium viewport synced with the panel dimensions (debounced).
-                if snap.running {
+                // Keep Chromium CDP viewport synced with the panel dimensions (debounced).
+                if snap.running && !snap.using_native_webview {
                     let target_w = (vp_w.round() as u32).clamp(400, 2000);
                     let target_h = (vp_h.round() as u32).clamp(300, 1400);
                     let diff_w = target_w.abs_diff(snap.viewport_w);
@@ -528,6 +594,11 @@ impl OxiApp {
                                 );
                             });
                         });
+                    } else if snap.running && snap.using_native_webview {
+                        let (area_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(vp_w, vp_h), Sense::hover());
+                        ui.painter().rect_filled(area_rect, 0.0, c_bg_main());
+                        self.conv.browser_ui.native_viewport_rect = Some(area_rect);
                     } else if snap.running {
                         self.render_live_viewport(ui, &snap, vp_w, vp_h);
                     } else {
@@ -726,10 +797,16 @@ impl OxiApp {
             );
             ui.add_space(14.0);
 
-            if let Some(bin) = &snap.detected_binary {
+            let ready_engine = if snap.using_native_webview {
+                Some(crate::browser::webview::WebViewBridge::engine_display_name())
+            } else {
+                snap.detected_binary.as_deref()
+            };
+
+            if let Some(bin) = ready_engine {
                 ui.label(crate::ui::chrome::icon_label_job(
                     ICON_CHECK_CIRCLE,
-                    &format!("Engine detected: {bin}"),
+                    &format!("Engine ready: {bin}"),
                     FS_TINY,
                     c_accent(),
                 ));
@@ -809,6 +886,12 @@ impl OxiApp {
                             mgr.spawn_ui_action(|m| async move {
                                 m.console_logs(true).await.map(|_| ())
                             });
+                        }
+                        if snap.using_native_webview
+                            && snap.running
+                            && ui.small_button("DevTools").clicked()
+                        {
+                            mgr.open_devtools();
                         }
                     });
                 });

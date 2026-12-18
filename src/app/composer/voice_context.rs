@@ -555,7 +555,10 @@ mod dictation_tests {
         app.conv.voice_ui.hold_space_draft = Some("old".into());
         app.send_message();
         // Stopped like the Stop button, nothing sent yet.
-        assert!(matches!(commands.try_recv(), Ok(VoiceCmd::StopAndTranscribe { .. })));
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(VoiceCmd::StopAndTranscribe { .. })
+        ));
         assert!(app.conv.voice_ui.transcribing);
         assert!(app.run_state(key).unwrap().queued.is_empty());
         // A second Send while finalizing still sends only once.

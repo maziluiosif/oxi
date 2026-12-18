@@ -1,21 +1,28 @@
 //! Files the user attaches to a prompt, from the composer's attach button or dropped on the
 //! window.
 //!
-//! - Images go along as images (the model sees them when it supports vision).
-//! - Documents (PDF, Word, Excel, PowerPoint, OpenDocument) go along as their extracted text.
+//! - Images go along as images (the model sees them when it supports vision). Non-web formats
+//!   like BMP, TIFF, ICO, or HEIC/HEIF (on macOS) are converted to PNG automatically.
+//! - Documents (PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB) go along as their
+//!   extracted text.
 //! - Other text files inside the workspace become an `@path` mention, which the agent resolves
 //!   itself; outside it (or in an SSH workspace, where local paths mean nothing) their text is
 //!   attached.
-//! - Dropped on an open editor, a workspace text file opens in the editor instead.
+//! - Dropped directly onto an open editor pane (and not the composer), workspace files and
+//!   previewable documents/media open in a tab instead.
 //!
 //! Sizes are checked before anything is read, so a stray video never stalls the UI thread.
 
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use eframe::egui;
+use eframe::egui::{self, CornerRadius};
 
 use crate::model::UserAttachment;
-use crate::theme::{MAX_IMAGE_ATTACHMENT_BYTES, MAX_PENDING_IMAGES};
+use crate::theme::{
+    FS_SMALL, MAX_IMAGE_ATTACHMENT_BYTES, MAX_PENDING_IMAGES, RADIUS_PANEL, c_accent,
+    c_bg_elevated, c_text_strong,
+};
 
 use super::OxiApp;
 
@@ -27,7 +34,8 @@ const MAX_DOCUMENT_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_DOCUMENT_CHARS: usize = 200_000;
 
 const DOCUMENT_EXTENSIONS: &[&str] = &[
-    "pdf", "docx", "docm", "dotx", "pptx", "pptm", "xlsx", "xlsm", "odt", "odp", "ods",
+    "pdf", "docx", "docm", "dotx", "doc", "pptx", "pptm", "xlsx", "xlsm", "odt", "odp", "ods",
+    "rtf", "epub",
 ];
 
 fn image_mime(path: &Path) -> Option<&'static str> {
@@ -37,6 +45,10 @@ fn image_mime(path: &Path) -> Option<&'static str> {
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "tif" | "tiff" => "image/tiff",
+        "heic" | "heif" => "image/heic",
         _ => return None,
     })
 }
@@ -73,29 +85,187 @@ impl OxiApp {
         self.attach_paths(paths, false);
     }
 
-    /// Files dropped on the window this frame.
+    /// Files dropped on the window this frame (from the macOS native DnD bridge or `egui`'s
+    /// cross-platform `dropped_files`).
     pub(crate) fn consume_dropped_files(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "macos")]
+        let handled_native = {
+            let native_drops = super::macos_dnd::take_drops();
+            if native_drops.is_empty() {
+                false
+            } else {
+                let zoom = ctx.zoom_factor().max(0.1);
+                for drop in native_drops {
+                    let drop_pos = egui::pos2(drop.window_pos.x / zoom, drop.window_pos.y / zoom);
+                    let into_editor = self.drop_targets_editor(ctx, Some(drop_pos));
+                    let mut raw_attached = false;
+                    let mut refused = Vec::new();
+                    for (name, bytes) in drop.raw_images {
+                        match self.attach_image_bytes(&name, bytes) {
+                            Outcome::Attached => raw_attached = true,
+                            Outcome::Refused(why) => refused.push(why),
+                            _ => {}
+                        }
+                    }
+                    if raw_attached {
+                        self.conv.composer.focus_next_frame = true;
+                        if refused.is_empty() {
+                            self.conv.composer.notice = None;
+                        }
+                    }
+                    if !refused.is_empty() {
+                        self.notify_composer(refused.join(" "));
+                    }
+                    if !drop.paths.is_empty() {
+                        self.attach_paths(drop.paths, into_editor);
+                    }
+                }
+                true
+            }
+        };
+        #[cfg(not(target_os = "macos"))]
+        let handled_native = false;
+
         let dropped: Vec<egui::DroppedFile> = ctx.input(|i| i.raw.dropped_files.clone());
-        if dropped.is_empty() {
+        if dropped.is_empty() || handled_native {
             return;
         }
         let mut paths = Vec::new();
+        let mut raw_attached = false;
         for file in dropped {
             match (file.path, file.bytes) {
                 (Some(path), _) => paths.push(path),
                 // Web drops carry bytes only: attach them if they are an image.
-                (None, Some(bytes)) => {
-                    let outcome = self.attach_image_bytes(&file.name, bytes.to_vec());
-                    if let Outcome::Refused(why) = outcome {
-                        self.notify_composer(why);
-                    }
-                }
+                (None, Some(bytes)) => match self.attach_image_bytes(&file.name, bytes.to_vec()) {
+                    Outcome::Attached => raw_attached = true,
+                    Outcome::Refused(why) => self.notify_composer(why),
+                    _ => {}
+                },
                 (None, None) => {}
             }
         }
-        // Dropped on an open document: open text files there rather than in the prompt.
-        let into_editor = self.conv.editor.active.is_some();
-        self.attach_paths(paths, into_editor);
+        if raw_attached {
+            self.conv.composer.focus_next_frame = true;
+            self.conv.composer.notice = None;
+        }
+        if !paths.is_empty() {
+            let pointer_pos = ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos()));
+            let into_editor = self.drop_targets_editor(ctx, pointer_pos);
+            self.attach_paths(paths, into_editor);
+        }
+    }
+
+    /// Paint a clear drop-target highlight over the composer (or editor pane) while dragging files
+    /// over Oxi's window.
+    pub(crate) fn render_drag_drop_overlay(&self, ctx: &egui::Context) {
+        if self.conv.settings_page.open {
+            return;
+        }
+        let hover = self.active_drag_hover(ctx);
+        let Some((pos, count)) = hover else {
+            return;
+        };
+        let into_editor = self.drop_targets_editor(ctx, pos);
+        let target_rect = if into_editor {
+            self.current_editor_rect(ctx)
+        } else {
+            self.conv.composer.last_card_rect
+        };
+        let Some(rect) = target_rect else {
+            return;
+        };
+
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("oxi_drag_drop_overlay"),
+        ));
+        let accent = c_accent();
+        let tint = egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 26);
+        let radius = if into_editor {
+            CornerRadius::same(6)
+        } else {
+            CornerRadius::same(RADIUS_PANEL)
+        };
+        painter.rect_filled(rect, radius, tint);
+        painter.rect_stroke(
+            rect,
+            radius,
+            egui::Stroke::new(2.0, accent),
+            egui::StrokeKind::Inside,
+        );
+
+        let label = if into_editor {
+            if count > 1 {
+                format!("Drop {count} files to open in Oxi")
+            } else {
+                "Drop to open in Oxi".to_string()
+            }
+        } else if count > 1 {
+            format!("Drop {count} files to attach")
+        } else {
+            "Drop to attach to message".to_string()
+        };
+        let galley =
+            painter.layout_no_wrap(label, egui::FontId::proportional(FS_SMALL), c_text_strong());
+        let pill_size = galley.size() + egui::vec2(24.0, 12.0);
+        let pill_rect = egui::Rect::from_center_size(rect.center(), pill_size);
+        painter.rect_filled(pill_rect, CornerRadius::same(14), c_bg_elevated());
+        painter.rect_stroke(
+            pill_rect,
+            CornerRadius::same(14),
+            egui::Stroke::new(1.2, accent),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(
+            pill_rect.center() - galley.size() * 0.5,
+            galley,
+            c_text_strong(),
+        );
+    }
+
+    fn active_drag_hover(&self, ctx: &egui::Context) -> Option<(Option<egui::Pos2>, usize)> {
+        #[cfg(target_os = "macos")]
+        if let Some(hover) = super::macos_dnd::current_hover() {
+            let zoom = ctx.zoom_factor().max(0.1);
+            let pos = egui::pos2(hover.window_pos.x / zoom, hover.window_pos.y / zoom);
+            return Some((Some(pos), hover.item_count.max(1)));
+        }
+        let count = ctx.input(|i| i.raw.hovered_files.len());
+        if count > 0 {
+            let pos = ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos()));
+            return Some((pos, count));
+        }
+        None
+    }
+
+    fn current_editor_rect(&self, ctx: &egui::Context) -> Option<egui::Rect> {
+        let frame_nr = ctx.cumulative_frame_nr();
+        self.conv
+            .editor
+            .editor_area
+            .filter(|(nr, _)| frame_nr.saturating_sub(*nr) <= 1)
+            .map(|(_, rect)| rect)
+    }
+
+    /// True only when the drop explicitly lands on a visible editor pane (and not the composer).
+    fn drop_targets_editor(&self, ctx: &egui::Context, drop_pos: Option<egui::Pos2>) -> bool {
+        if self.conv.editor.active.is_none() {
+            return false;
+        }
+        let composer_rect = self.conv.composer.last_card_rect;
+        let editor_rect = self.current_editor_rect(ctx);
+        match drop_pos {
+            Some(pos) => {
+                // Dropping over the composer ALWAYS attaches to the prompt, even in split view.
+                if composer_rect.is_some_and(|r| r.expand(12.0).contains(pos)) {
+                    return false;
+                }
+                editor_rect.is_some_and(|r| r.contains(pos))
+            }
+            // Without coordinates (some Windows/Linux drags), only open in the editor when the
+            // composer is not visible on screen (fullscreen editor, not split with chat).
+            None => composer_rect.is_none(),
+        }
     }
 
     fn attach_paths(&mut self, paths: Vec<PathBuf>, into_editor: bool) {
@@ -152,6 +322,20 @@ impl OxiApp {
             };
         }
 
+        // Dropping onto an open editor pane opens viewable files directly in an Oxi tab.
+        if into_editor {
+            if inside {
+                self.open_editor_file(path.to_path_buf());
+                return Outcome::Opened;
+            }
+            if super::file_explorer::MediaKind::from_path(path).is_some()
+                || (meta.len() <= MAX_TEXT_BYTES * 4 && looks_like_text(path))
+            {
+                self.open_external_preview_file(path.to_path_buf(), None);
+                return Outcome::Opened;
+            }
+        }
+
         if image_mime(path).is_some() {
             if meta.len() > MAX_IMAGE_ATTACHMENT_BYTES as u64 {
                 return Outcome::Refused(format!(
@@ -195,10 +379,6 @@ impl OxiApp {
         // Anything else must be text to be of use.
         if inside {
             let rel = relative().unwrap_or_default();
-            if into_editor && meta.len() <= MAX_TEXT_BYTES * 4 {
-                self.open_editor_file(path.to_path_buf());
-                return Outcome::Opened;
-            }
             if !rel.is_empty() && !rel.contains(' ') && looks_like_text(path) {
                 self.insert_mention(&rel);
                 return Outcome::Mentioned;
@@ -236,26 +416,51 @@ impl OxiApp {
                 MAX_IMAGE_ATTACHMENT_BYTES / (1024 * 1024)
             ));
         }
-        let Ok(format) = image::guess_format(&bytes) else {
-            return Outcome::Refused(format!(
-                "{name}: only PNG, JPEG, GIF or WebP images can be attached."
-            ));
-        };
-        let mime = match format {
-            image::ImageFormat::Png => "image/png",
-            image::ImageFormat::Jpeg => "image/jpeg",
-            image::ImageFormat::Gif => "image/gif",
-            image::ImageFormat::WebP => "image/webp",
-            _ => {
-                return Outcome::Refused(format!(
-                    "{name}: only PNG, JPEG, GIF or WebP images can be attached."
-                ));
+        let (mime, final_bytes) = match image::guess_format(&bytes) {
+            Ok(image::ImageFormat::Png) => ("image/png", bytes),
+            Ok(image::ImageFormat::Jpeg) => ("image/jpeg", bytes),
+            Ok(image::ImageFormat::Gif) => ("image/gif", bytes),
+            Ok(image::ImageFormat::WebP) => ("image/webp", bytes),
+            Ok(_) => {
+                // Convert BMP/ICO/etc. into PNG so every vision-capable model accepts it.
+                let Some(png) = transcode_to_png(&bytes) else {
+                    return Outcome::Refused(format!(
+                        "{name}: only PNG, JPEG, GIF or WebP images can be attached."
+                    ));
+                };
+                if png.len() > MAX_IMAGE_ATTACHMENT_BYTES {
+                    return Outcome::Refused(format!(
+                        "{name} is too large (images up to {} MB).",
+                        MAX_IMAGE_ATTACHMENT_BYTES / (1024 * 1024)
+                    ));
+                }
+                ("image/png", png)
+            }
+            Err(_) => {
+                // On macOS, decode HEIC/HEIF/TIFF via AppKit NSImage -> PNG.
+                #[cfg(target_os = "macos")]
+                let converted = super::macos_dnd::decode_image_to_png(&bytes);
+                #[cfg(not(target_os = "macos"))]
+                let converted: Option<Vec<u8>> = None;
+
+                let Some(png) = converted else {
+                    return Outcome::Refused(format!(
+                        "{name}: only PNG, JPEG, GIF or WebP images can be attached."
+                    ));
+                };
+                if png.len() > MAX_IMAGE_ATTACHMENT_BYTES {
+                    return Outcome::Refused(format!(
+                        "{name} is too large (images up to {} MB).",
+                        MAX_IMAGE_ATTACHMENT_BYTES / (1024 * 1024)
+                    ));
+                }
+                ("image/png", png)
             }
         };
         self.conv
             .composer
             .pending_images
-            .push((mime.to_string(), bytes));
+            .push((mime.to_string(), final_bytes));
         Outcome::Attached
     }
 
@@ -272,6 +477,13 @@ impl OxiApp {
         input.push_str(&mention);
         input.push(' ');
     }
+}
+
+fn transcode_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let mut out = Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
 }
 
 /// A quick sniff: the first few KB hold no NUL byte and are valid UTF-8 (allowing a char cut
@@ -302,8 +514,12 @@ mod tests {
     fn documents_and_images_are_told_apart_by_extension() {
         assert!(is_document(Path::new("a/Report.PDF")));
         assert!(is_document(Path::new("sheet.xlsx")));
+        assert!(is_document(Path::new("notes.rtf")));
+        assert!(is_document(Path::new("book.epub")));
+        assert!(is_document(Path::new("legacy.doc")));
         assert!(!is_document(Path::new("main.rs")));
         assert_eq!(image_mime(Path::new("x.JPG")), Some("image/jpeg"));
+        assert_eq!(image_mime(Path::new("x.HEIC")), Some("image/heic"));
         assert_eq!(image_mime(Path::new("x.svg")), None);
     }
 
@@ -317,6 +533,46 @@ mod tests {
         std::fs::write(&binary, [0u8, 1, 2, 3]).unwrap();
         assert!(looks_like_text(&text));
         assert!(!looks_like_text(&binary));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transcode_bmp_to_png_produces_valid_png() {
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));
+        let mut bmp = Cursor::new(Vec::new());
+        img.write_to(&mut bmp, image::ImageFormat::Bmp).unwrap();
+        let png = transcode_to_png(&bmp.into_inner()).unwrap();
+        assert_eq!(image::guess_format(&png).unwrap(), image::ImageFormat::Png);
+    }
+
+    #[test]
+    fn drop_routing_prefers_composer_over_split_editor() {
+        let ctx = egui::Context::default();
+        let mut app = OxiApp::new();
+        let dir = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-dnd-route", "d");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws_file = dir.join("hello.txt");
+        std::fs::write(&ws_file, "hello").unwrap();
+        app.conv.workspaces[0].root_path = dir.to_string_lossy().into_owned();
+        app.open_editor_file_only(ws_file);
+
+        let composer_rect =
+            egui::Rect::from_min_max(egui::pos2(20.0, 400.0), egui::pos2(420.0, 520.0));
+        let editor_rect =
+            egui::Rect::from_min_max(egui::pos2(440.0, 0.0), egui::pos2(900.0, 600.0));
+        app.conv.composer.last_card_rect = Some(composer_rect);
+        app.conv.editor.editor_area = Some((ctx.cumulative_frame_nr(), editor_rect));
+
+        // Dropping onto the Composer attaches rather than opening in the editor.
+        assert!(!app.drop_targets_editor(&ctx, Some(composer_rect.center())));
+        // Dropping onto the Editor pane opens in the editor.
+        assert!(app.drop_targets_editor(&ctx, Some(editor_rect.center())));
+        // Without coordinates, when the composer is visible (split view), default to attaching.
+        assert!(!app.drop_targets_editor(&ctx, None));
+        // When the composer is hidden (fullscreen editor), default to opening in the editor.
+        app.conv.composer.last_card_rect = None;
+        assert!(app.drop_targets_editor(&ctx, None));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

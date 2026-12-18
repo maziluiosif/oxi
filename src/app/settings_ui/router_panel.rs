@@ -449,8 +449,8 @@ impl OxiApp {
     }
 
     fn maybe_auto_refresh_quota(&mut self, ctx: &egui::Context) {
-        let id =
-            egui::Id::new("router_quota_auto_refresh").with(self.active_remote_host().unwrap_or(""));
+        let id = egui::Id::new("router_quota_auto_refresh")
+            .with(self.active_remote_host().unwrap_or(""));
         let now = ctx.input(|i| i.time);
         let last = ctx.data(|d| d.get_temp::<f64>(id));
         if last.is_none_or(|t| now - t >= PAGE_REFRESH_SECS) {

@@ -789,6 +789,8 @@ pub struct ComposerState {
     pub measured_text_h: f32,
     /// Full height of the composer row (from the previous frame) for splitting transcript vs input.
     pub measured_full_h: f32,
+    /// Last drawn bounding box of the composer card, used for drag-and-drop hit testing.
+    pub last_card_rect: Option<eframe::egui::Rect>,
 }
 
 /// Left sidebar: visibility, width, mode, chat search and inline rename.

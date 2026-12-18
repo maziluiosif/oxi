@@ -258,13 +258,19 @@ pub(crate) fn file_icon(path: &Path) -> (&'static str, egui::Color32) {
         .as_str()
     {
         "rs" | "js" | "jsx" => crate::theme::blend_color(c_text_muted(), c_warning_fg(), 0.72),
-        "ts" | "tsx" | "md" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => {
+        "ts" | "tsx" | "md" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "heic" | "heif"
+        | "docx" | "docm" | "dotx" | "doc" | "odt" | "rtf" | "epub" | "pages" => {
             crate::theme::blend_color(c_text_muted(), c_accent(), 0.72)
         }
-        "json" | "toml" | "yaml" | "yml" => {
+        "xlsx" | "xlsm" | "xls" | "ods" | "numbers" | "csv" | "tsv" => {
+            crate::theme::blend_color(c_text_muted(), c_success(), 0.72)
+        }
+        "json" | "toml" | "yaml" | "yml" | "pptx" | "pptm" | "ppt" | "odp" | "key" => {
             crate::theme::blend_color(c_text_muted(), c_warning_fg(), 0.72)
         }
-        "html" | "css" | "scss" => crate::theme::blend_color(c_text_muted(), c_danger(), 0.68),
+        "pdf" | "html" | "css" | "scss" => {
+            crate::theme::blend_color(c_text_muted(), c_danger(), 0.68)
+        }
         _ => c_text_muted(),
     };
     (ICON_FILE, color)

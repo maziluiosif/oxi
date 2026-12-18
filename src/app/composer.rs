@@ -748,6 +748,7 @@ impl OxiApp {
                         controls_rect = controls.response.rect;
                         controls.inner
                     });
+                self.conv.composer.last_card_rect = Some(composer_card.response.rect);
                 self.paint_composer_activity(ui, composer_card.response.rect, composer_card.inner);
 
                 // The padding is part of the input target. Controls keep their own focus so

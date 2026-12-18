@@ -423,33 +423,65 @@ impl OxiApp {
             ui,
             "Built-in browser",
             Some(
-                "Controllable Chromium browser rendered inside oxi's Browser panel and exposed to both built-in and external (Claude, Codex, ACP) agents.",
+                "Controllable browser rendered inside oxi's Browser panel and exposed to both built-in and external (Claude, Codex, ACP) agents.",
             ),
             |ui| {
                 let mgr = crate::browser::BrowserManager::shared();
+                mgr.set_backend(self.conv.settings.browser_backend);
                 mgr.set_custom_binary_path(&self.conv.settings.browser_binary_path);
                 let snap = mgr.ui_snapshot();
-                setting_row(
-                    ui,
-                    "Browser engine",
-                    Some(
-                        snap.binary_name
-                            .as_deref()
-                            .or(snap.detected_binary.as_deref())
-                            .unwrap_or(
-                                "No Chromium browser detected (install Chrome, Brave, Edge, or set a custom path below)",
-                            ),
-                    ),
-                    |ui| {
-                        if snap.running {
-                            success_pill(ui, "Running");
-                        } else if snap.detected_binary.is_some() {
-                            active_pill(ui, "Ready");
-                        } else {
-                            warning_pill(ui, "Not found");
+
+                if crate::settings::BrowserBackend::native_supported() {
+                    let current = self.conv.settings.browser_backend;
+                    let help = match current {
+                        crate::settings::BrowserBackend::NativeWebView => {
+                            "Embedded native OS WebView (real OS input, persistent session, JS+IPC bridge for agents). Headless/SSH mode falls back to Chromium CDP."
                         }
-                    },
-                );
+                        crate::settings::BrowserBackend::ChromiumCdp => {
+                            "Managed headless Chromium streamed into the Browser panel over Chrome DevTools Protocol (CDP)."
+                        }
+                    };
+                    let labels: Vec<&str> = crate::settings::BrowserBackend::ALL
+                        .iter()
+                        .map(|b| b.label())
+                        .collect();
+                    let selected = crate::settings::BrowserBackend::ALL
+                        .iter()
+                        .position(|b| *b == current)
+                        .unwrap_or(0);
+                    if let Some(i) = setting_segmented(
+                        ui,
+                        "browser_backend",
+                        "Browser backend",
+                        Some(help),
+                        &labels,
+                        selected,
+                    ) && let Some(backend) = crate::settings::BrowserBackend::ALL.get(i)
+                    {
+                        self.conv.settings.browser_backend = *backend;
+                        mgr.set_backend(*backend);
+                    }
+                }
+
+                let engine_desc = if snap.using_native_webview {
+                    crate::browser::webview::WebViewBridge::engine_display_name()
+                } else {
+                    snap.binary_name
+                        .as_deref()
+                        .or(snap.detected_binary.as_deref())
+                        .unwrap_or(
+                            "No Chromium browser detected (install Chrome, Brave, Edge, or set a custom path below)",
+                        )
+                };
+                setting_row(ui, "Active engine", Some(engine_desc), |ui| {
+                    if snap.running {
+                        success_pill(ui, "Running");
+                    } else if snap.using_native_webview || snap.detected_binary.is_some() {
+                        active_pill(ui, "Ready");
+                    } else {
+                        warning_pill(ui, "Not found");
+                    }
+                });
                 setting_switch(
                     ui,
                     &mut self.conv.settings.browser_auto_open,
@@ -460,8 +492,10 @@ impl OxiApp {
                 );
                 setting_block(
                     ui,
-                    "Custom browser executable (optional)",
-                    Some("Leave blank to auto-detect Chrome, Brave, Edge, Chromium, or Arc."),
+                    "Custom Chromium executable (optional)",
+                    Some(
+                        "Used when Chromium (CDP) is selected or as the headless/SSH fallback. Leave blank to auto-detect Chrome, Brave, Edge, Chromium, or Arc.",
+                    ),
                     |ui| {
                         settings_text_field(
                             ui,

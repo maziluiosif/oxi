@@ -44,6 +44,34 @@ pub const ALL_TOOL_NAMES: [&str; 34] = [
     "browser_wait",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserBackend {
+    /// Embedded native OS WebView (`WKWebView` on macOS, `WebView2` on Windows) with direct OS
+    /// input for the user and a JS+IPC bridge for agent tools. Automatically falls back to
+    /// [`Self::ChromiumCdp`] on headless/SSH servers or platforms without native WebView support.
+    #[default]
+    NativeWebView,
+    /// Managed headless Chromium controlled over Chrome DevTools Protocol (CDP) and streamed
+    /// into the Browser panel.
+    ChromiumCdp,
+}
+
+impl BrowserBackend {
+    pub const ALL: [Self; 2] = [Self::NativeWebView, Self::ChromiumCdp];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NativeWebView => "Native WebView",
+            Self::ChromiumCdp => "Chromium (CDP)",
+        }
+    }
+
+    pub fn native_supported() -> bool {
+        cfg!(any(target_os = "macos", target_os = "windows"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcpWorkspacePreference {
     pub config: crate::model::SessionConfig,
@@ -161,6 +189,9 @@ pub struct AppSettings {
     /// Persisted width of the right browser panel.
     #[serde(default = "default_browser_panel_width")]
     pub browser_panel_width: f32,
+    /// Preferred engine backend for the built-in Browser panel.
+    #[serde(default)]
+    pub browser_backend: BrowserBackend,
     /// Optional custom path to a Chromium-based browser binary for the built-in browser.
     #[serde(default)]
     pub browser_binary_path: String,
@@ -449,6 +480,7 @@ impl Default for AppSettings {
             git_width: default_git_width(),
             browser_panel_open: false,
             browser_panel_width: default_browser_panel_width(),
+            browser_backend: BrowserBackend::default(),
             browser_binary_path: String::new(),
             browser_auto_open: default_browser_auto_open(),
             chat_column_max_width: default_chat_column_max_width(),

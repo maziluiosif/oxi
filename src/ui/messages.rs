@@ -1003,14 +1003,7 @@ pub fn render_assistant_blocks(
 
     let worked_end = trailing_answer_start(blocks);
     if worked_end > 0 {
-        render_activity_summary(
-            ui,
-            msg_idx,
-            blocks,
-            worked_end,
-            streaming,
-            worked_duration,
-        );
+        render_activity_summary(ui, msg_idx, blocks, worked_end, streaming, worked_duration);
         ui.add_space(SPACE_SM);
     }
 

@@ -129,6 +129,7 @@ pub fn run() -> eframe::Result<()> {
         Box::new(|cc| {
             let mut app = OxiApp::new();
             app.install_menu_bar(&cc.egui_ctx);
+            app.attach_native_webview();
             // Register the persisted font choice so the theme's font install picks it up.
             theme::set_active_fonts(theme::FontSelection {
                 ui: app.conv.settings.ui_font.clone(),

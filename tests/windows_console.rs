@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 const NOT_ON_WINDOWS: &[&str] = &[
     "src/askpass.rs",          // ps to identify the requester, Unix only
     "src/claude_code_auth.rs", // security to read Keychain, macOS only
+    "src/documents.rs",        // textutil for legacy .doc/.rtf, macOS only
     "src/app/notify.rs",       // notify-send, Linux only
     "src/keep_awake.rs",       // systemd-inhibit, Linux only
     "src/shell_env.rs",        // login shell, not on Windows
