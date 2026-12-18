@@ -259,7 +259,7 @@ impl OxiApp {
                 servers.active = active_scope;
             }
         }
-        let (voice, voice_rx) = crate::voice_engine::VoiceManager::spawn();
+        let voice = crate::voice_engine::VoiceManager::spawn();
         let mut app = Self {
             conn: ConnectionState {
                 connect_error: None,
@@ -372,7 +372,6 @@ impl OxiApp {
                     ..Default::default()
                 },
                 voice_model_rx: None,
-                voice_rx,
             },
             terminals: Vec::new(),
             active_terminal: 0,
@@ -603,6 +602,7 @@ impl OxiApp {
 
     /// Save the current composer input/images to the active session, load from the target.
     fn swap_session_input(&mut self, new_workspace: usize, new_session: usize) {
+        self.cancel_dictation();
         // Edit & retry is intentionally scoped to the active transcript. Leaving it is equivalent
         // to Cancel, so the original per-session draft is not accidentally replaced.
         self.cancel_edit_last_prompt();

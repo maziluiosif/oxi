@@ -663,7 +663,7 @@ pub struct LocalRuntimeState {
 /// UI state for the Settings → Voice panel and the composer's mic button. The whisper model
 /// itself lives in the background [`crate::voice_engine::VoiceManager`] thread, not here;
 /// this only tracks what the UI shows.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct VoiceUiState {
     pub downloaded: Vec<crate::voice_models::DownloadedVoiceModel>,
     /// Catalog id currently downloading, if any.
@@ -682,11 +682,15 @@ pub struct VoiceUiState {
     pub hold_space_draft: Option<String>,
     /// The current Space hold has started the microphone and must stop it on release.
     pub hold_space_active: bool,
-    /// Claude dictation: the composer text from before the recording. The live transcript is
-    /// shown after it, and the final one replaces the live one.
+    /// Replaced for each recording or manual edit that starts a fresh segment.
+    pub results: Option<Receiver<crate::voice_engine::VoiceMsg>>,
+    pub owner: Option<SessionKey>,
+    pub meter: Option<crate::voice_engine::InputMeter>,
+    pub levels: [f32; 7],
+    pub last_level_at: f64,
+    /// Draft before the current segment and the last text we wrote to the editor.
     pub live_base: Option<String>,
-    /// Claude dictation: the live transcript so far.
-    pub live_text: String,
+    pub last_input: String,
     pub error: Option<String>,
 }
 
@@ -1184,10 +1188,6 @@ pub struct ConversationState {
     /// Per-download-operation channel for the voice model catalog (drained each frame),
     /// using the same take/put-back pattern as the local-model receivers.
     pub voice_model_rx: Option<std::sync::mpsc::Receiver<crate::voice_models::VoiceModelMsg>>,
-    /// Long-lived channel from the background [`crate::voice_engine::VoiceManager`] thread
-    /// (created once at startup, never disconnects — `OxiApp::voice` keeps a sender alive
-    /// for the app's lifetime).
-    pub voice_rx: std::sync::mpsc::Receiver<crate::voice_engine::VoiceMsg>,
 }
 
 /// A button on the sidebar notice that opens a file. It belongs to one notice text, so a

@@ -8,11 +8,13 @@ use std::path::{Path, PathBuf};
 
 /// Files whose processes start only on macOS or Linux, or are GUI programs on Windows.
 const NOT_ON_WINDOWS: &[&str] = &[
-    "src/app/notify.rs",     // notify-send, Linux only
-    "src/keep_awake.rs",     // systemd-inhibit, Linux only
-    "src/shell_env.rs",      // login shell, not on Windows
-    "src/os_open.rs",        // explorer.exe is a GUI program
-    "src/git/checkpoint.rs", // git gc in a test only
+    "src/askpass.rs",          // ps to identify the requester, Unix only
+    "src/claude_code_auth.rs", // security to read Keychain, macOS only
+    "src/app/notify.rs",       // notify-send, Linux only
+    "src/keep_awake.rs",       // systemd-inhibit, Linux only
+    "src/shell_env.rs",        // login shell, not on Windows
+    "src/os_open.rs",          // explorer.exe is a GUI program
+    "src/git/checkpoint.rs",   // git gc in a test only
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

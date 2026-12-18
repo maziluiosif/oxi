@@ -42,6 +42,9 @@ impl OxiApp {
     }
 
     pub(crate) fn send_message(&mut self) {
+        // Send the visible draft once. Never finalize the mic into the next draft.
+        // Background queue delivery bypasses this entry point.
+        self.cancel_dictation();
         // A pasted API key is saved to its provider (or held with a warning), not sent.
         if self.guard_keys_in_composer() {
             return;

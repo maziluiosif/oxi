@@ -268,7 +268,17 @@ impl OxiApp {
             && composer_has_focus;
         let (pressed, down, modifiers) = ctx.input(|i| {
             (
-                i.key_pressed(Key::Space),
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            key: Key::Space,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                }),
                 i.key_down(Key::Space),
                 i.modifiers,
             )
@@ -304,14 +314,13 @@ impl OxiApp {
             self.toggle_dictation();
             self.conv.voice_ui.hold_space_active = self.conv.voice_ui.recording;
         }
-        if self.conv.voice_ui.hold_space_active
-            && let Some(draft) = self.conv.voice_ui.hold_space_draft.as_ref()
-        {
-            // Swallow key-repeat spaces, but keep Claude's live transcript on screen.
-            match self.live_dictation_text() {
-                Some(live) => self.conv.composer.input = live,
-                None => self.conv.composer.input.clone_from(draft),
-            }
+        if self.conv.voice_ui.hold_space_active {
+            // Suppress auto-repeat at the source. Restoring a saved draft each frame
+            // would undo edits and could resurrect a message after Send.
+            ctx.input_mut(|i| {
+                i.events
+                    .retain(|event| !matches!(event, egui::Event::Text(text) if text == " "))
+            });
         }
         if !down {
             if self.conv.voice_ui.hold_space_active && self.conv.voice_ui.recording {

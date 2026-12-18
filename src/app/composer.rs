@@ -984,9 +984,13 @@ impl OxiApp {
         // secondary options and truncate the provider in the rest.
         // The narrow selector still has both a model badge and an overflow menu.
         let mut budget = width - SEND_DIAM - 6.0 - selectors::MIN_SELECTOR_WIDTH;
-        let show_mic = self.conv.settings.dictation.enabled && budget >= MIC_DIAM + 6.0;
+        // Keep Stop available even if a recording was started with Space in a narrow pane.
+        let recording = self.conv.voice_ui.recording;
+        let show_mic =
+            recording || (self.conv.settings.dictation.enabled && budget >= MIC_DIAM + 6.0);
+        let mic_width = voice_context::mic_width(recording, width, budget);
         if show_mic {
-            budget -= MIC_DIAM + 6.0;
+            budget -= mic_width + 6.0;
         }
         let show_attach = budget >= ATTACH_DIAM + 6.0;
         if show_attach {
@@ -1045,7 +1049,7 @@ impl OxiApp {
 
             // ── Mic (dictation) button, only when configured in Settings ──
             if show_mic {
-                self.render_mic_button(ui);
+                self.render_mic_button(ui, mic_width);
             }
 
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {

@@ -44,6 +44,7 @@ impl ClaudeStream {
     /// `on_failed` gets the error if the stream fails before [`Self::finish`] is called.
     pub fn start(
         samples: Arc<Mutex<Vec<f32>>>,
+        segment_start: usize,
         channels: usize,
         sample_rate: u32,
         language: String,
@@ -65,7 +66,7 @@ impl ClaudeStream {
                     return;
                 }
             };
-            let encoder = PcmEncoder::new(channels, sample_rate);
+            let encoder = PcmEncoder::new(channels, sample_rate, segment_start);
             let session = Session {
                 samples,
                 encoder,
@@ -357,11 +358,11 @@ struct PcmEncoder {
 }
 
 impl PcmEncoder {
-    fn new(channels: usize, sample_rate: u32) -> Self {
+    fn new(channels: usize, sample_rate: u32, segment_start: usize) -> Self {
         Self {
             channels: channels.max(1),
             ratio: sample_rate.max(1) as f64 / TARGET_SAMPLE_RATE as f64,
-            raw_consumed: 0,
+            raw_consumed: segment_start,
             mono: Vec::new(),
             mono_base: 0,
             next_out: 0,
@@ -426,6 +427,7 @@ mod tests {
         let samples = Arc::new(Mutex::new(Vec::new()));
         let stream = ClaudeStream::start(
             samples.clone(),
+            0,
             1,
             16_000,
             std::env::var("OXI_VOICE_LANG").unwrap_or_else(|_| "auto".into()),
@@ -468,6 +470,16 @@ mod tests {
     }
 
     #[test]
+    fn fresh_segment_skips_audio_before_manual_edit() {
+        let mut raw = vec![0.9; 2400];
+        let mut next = PcmEncoder::new(2, 48_000, raw.len());
+        assert!(next.encode(&raw, false).is_empty());
+        raw.extend([-0.5; 960]);
+        let mut expected = PcmEncoder::new(2, 48_000, 0);
+        assert_eq!(next.encode(&raw, true), expected.encode(&raw[2400..], true));
+    }
+
+    #[test]
     fn encoder_resamples_incrementally_like_one_shot() {
         let rate = 48_000;
         let raw: Vec<f32> = (0..rate)
@@ -476,9 +488,9 @@ mod tests {
                 [s, s]
             })
             .collect();
-        let mut whole = PcmEncoder::new(2, rate);
+        let mut whole = PcmEncoder::new(2, rate, 0);
         let one_shot = whole.encode(&raw, true);
-        let mut inc = PcmEncoder::new(2, rate);
+        let mut inc = PcmEncoder::new(2, rate, 0);
         let mut chunked = Vec::new();
         let mut filled = 0;
         for step in [1001usize, 7, 4800, 30_000, 10_000] {
