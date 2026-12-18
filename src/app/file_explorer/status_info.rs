@@ -113,7 +113,11 @@ impl OxiApp {
             self.conv.editor.editor_selection_chars,
             1 + document.view.extra.len(),
         );
-        let dirty = if document.is_dirty() { " \u{2022}" } else { "" };
+        let dirty = if !document.is_scratchpad && document.is_dirty() {
+            " \u{2022}"
+        } else {
+            ""
+        };
         let goto_tip = if cfg!(target_os = "macos") {
             "Go to line (⌃G)"
         } else {
@@ -358,8 +362,12 @@ impl OxiApp {
                 if converted != document.content {
                     let old = std::mem::replace(&mut document.content, converted);
                     let new = document.content.clone();
+                    let is_scratchpad = document.is_scratchpad;
                     super::editor_body::mark_document_edited(document);
                     self.record_replacement_undo(ui.ctx(), index, old, new);
+                    if is_scratchpad {
+                        self.autosave_scratchpad(index);
+                    }
                 }
             }
         }

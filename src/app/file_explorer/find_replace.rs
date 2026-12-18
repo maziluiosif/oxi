@@ -543,6 +543,17 @@ impl OxiApp {
         if close {
             editor.close_find();
         }
+        if (replace_all || replace_one)
+            && let Some(index) = self.conv.editor.active
+            && self
+                .conv
+                .editor
+                .documents
+                .get(index)
+                .is_some_and(|document| document.is_scratchpad)
+        {
+            self.autosave_scratchpad(index);
+        }
     }
 }
 
