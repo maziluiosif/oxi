@@ -52,9 +52,19 @@ impl OxiApp {
         if self.guard_keys_in_composer() {
             return;
         }
-        if self.remote_offline(self.active_session_key()) {
+        let active_key = self.active_session_key();
+        if self.remote_offline(active_key) {
             self.conv.composer.alternate_send = false;
-            self.notify_composer("Message not sent. Reconnect to the server and try again.");
+            if self.daemon_host_of_workspace(active_key.workspace_idx)
+                == Some(super::remote::LOCAL_MACHINE)
+            {
+                self.retry_remote_host(super::remote::LOCAL_MACHINE);
+                self.notify_composer(
+                    "Message not sent. Reconnecting to the local oxi daemon — try again in a moment.",
+                );
+            } else {
+                self.notify_composer("Message not sent. Reconnect to the server and try again.");
+            }
             return;
         }
         // Diff comments go out with the next message the user sends.

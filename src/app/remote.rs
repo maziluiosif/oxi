@@ -2353,8 +2353,7 @@ impl OxiApp {
     }
 
     pub(crate) fn retry_remote(&mut self, wi: usize) {
-        if let Some(host) = crate::remote::host_of(&self.conv.workspaces[wi].root_path) {
-            let host = host.to_string();
+        if let Some(host) = self.daemon_host_of_workspace(wi).map(str::to_string) {
             self.remote.client(&host).retry_now();
         }
     }

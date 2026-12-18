@@ -190,7 +190,10 @@ pub(super) fn listen(tx: Sender<Input>) -> io::Result<Option<DaemonGuard>> {
             .spawn(move || {
                 for stream in listener.incoming() {
                     match stream {
-                        Ok(stream) => accept(stream, Some(token.clone()), &tx, &next_client),
+                        Ok(stream) => {
+                            let _ = stream.set_nodelay(true);
+                            accept(stream, Some(token.clone()), &tx, &next_client);
+                        }
                         Err(e) => log::warn!("headless: accept: {e}"),
                     }
                 }
@@ -381,20 +384,23 @@ fn connect() -> io::Result<(Stream, Option<String>)> {
         &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
         Duration::from_secs(2),
     )?;
+    let _ = stream.set_nodelay(true);
     Ok((stream, token))
 }
 
-fn handshake((stream, token): (Stream, Option<String>)) -> io::Result<Connection> {
+fn handshake((mut stream, token): (Stream, Option<String>)) -> io::Result<Connection> {
     let hello = json!({
         "id": HELLO_ID,
         "method": "daemon.hello",
         "params": {"token": token, "exe": exe_identity()},
     });
-    let mut writer = stream.try_clone()?;
-    writer.write_all(format!("{hello}\n").as_bytes())?;
-    writer.flush()?;
-    stream.set_read_timeout(Some(START_TIMEOUT))?;
+    stream.write_all(format!("{hello}\n").as_bytes())?;
+    stream.flush()?;
+    // Set and clear the handshake timeout on the reader's own handle. On Windows
+    // `TcpStream::try_clone` duplicates `SO_RCVTIMEO` into a separate Winsock socket handle, so
+    // clearing the timeout on `stream` after cloning left `reader` timing out every 10s when idle.
     let mut reader = BufReader::new(stream.try_clone()?);
+    reader.get_ref().set_read_timeout(Some(START_TIMEOUT))?;
     let mut early = Vec::new();
     loop {
         let mut line = String::new();
@@ -406,7 +412,7 @@ fn handshake((stream, token): (Stream, Option<String>)) -> io::Result<Connection
         }
         let message: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
         if message["id"] == HELLO_ID {
-            stream.set_read_timeout(None)?;
+            reader.get_ref().set_read_timeout(None)?;
             if let Some(error) = message["error"].as_str() {
                 return Err(io::Error::other(error.to_string()));
             }
@@ -473,8 +479,8 @@ pub(super) fn spawn_daemon(keep: bool) -> io::Result<()> {
 fn wait_for_daemon() -> io::Result<Connection> {
     let started = Instant::now();
     loop {
-        match connect() {
-            Ok(connection) => return handshake(connection),
+        match connect().and_then(handshake) {
+            Ok(connection) => return Ok(connection),
             Err(e) if started.elapsed() > START_TIMEOUT => return Err(e),
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
@@ -527,8 +533,8 @@ pub(crate) fn connect_local() -> io::Result<LocalConnection> {
 fn daemon_connection() -> io::Result<Connection> {
     let mut restarted = false;
     loop {
-        let connection = match connect() {
-            Ok(connection) => handshake(connection)?,
+        let connection = match connect().and_then(handshake) {
+            Ok(connection) => connection,
             Err(_) => {
                 private_dir(&run_dir())?;
                 // Under `oxi server` launchd owns the daemon: one started from here (an SSH
@@ -684,8 +690,15 @@ mod tests {
             let connection = connect().and_then(handshake).expect("daemon answers");
             assert_eq!(connection.hello["daemon"], true);
             assert_eq!(connection.hello["stale"], false);
+            assert_eq!(
+                connection.reader.get_ref().read_timeout().unwrap(),
+                None,
+                "handshake must clear the read timeout on the reader handle itself"
+            );
+            assert_eq!(connection.stream.read_timeout().unwrap(), None);
             let _ = connection
-                .stream
+                .reader
+                .get_ref()
                 .set_read_timeout(Some(Duration::from_secs(10)));
             Self {
                 stream: connection.stream,
