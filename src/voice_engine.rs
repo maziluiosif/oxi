@@ -200,6 +200,7 @@ fn run(rx: mpsc::Receiver<VoiceCmd>) {
                         recording = Some((active, result_tx));
                     }
                     Err(e) => {
+                        log::warn!("microphone start failed: {e}");
                         let _ = result_tx.send(VoiceMsg::RecordingStarted(Err(e)));
                     }
                 }
@@ -278,6 +279,9 @@ fn run(rx: mpsc::Receiver<VoiceCmd>) {
 }
 
 fn start_recording() -> Result<ActiveRecording, String> {
+    #[cfg(target_os = "macos")]
+    macos_mic::ensure_permission()?;
+
     let host = cpal::default_host();
     let device = host
         .default_input_device()
@@ -395,6 +399,121 @@ fn resample_mono_16k(samples: &[f32], channels: usize, sample_rate: u32) -> Vec<
     out
 }
 
+#[cfg(target_os = "macos")]
+mod macos_mic {
+    use std::sync::{Arc, Mutex, mpsc};
+
+    use block2::RcBlock;
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, Bool};
+    use objc2_foundation::{NSBundle, NSString, ns_string};
+
+    #[link(name = "AVFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static AVMediaTypeAudio: *const NSString;
+    }
+
+    pub(super) const STATUS_NOT_DETERMINED: isize = 0;
+    pub(super) const STATUS_RESTRICTED: isize = 1;
+    pub(super) const STATUS_DENIED: isize = 2;
+    pub(super) const STATUS_AUTHORIZED: isize = 3;
+
+    const DENIED_MSG: &str = "Microphone access is denied. Enable oxi in System Settings → Privacy & Security → Microphone, then try again.";
+    const RESTRICTED_MSG: &str = "Microphone access is restricted by macOS privacy settings.";
+    const MISSING_PLIST_MSG: &str = "This oxi.app bundle is missing NSMicrophoneUsageDescription in Info.plist, so macOS blocks microphone access. Update or rebuild oxi.app.";
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Decision {
+        Allow,
+        Request,
+        Deny(String),
+    }
+
+    pub(super) fn decide(status: isize, missing_usage_description: bool) -> Decision {
+        match status {
+            STATUS_AUTHORIZED => Decision::Allow,
+            STATUS_RESTRICTED => Decision::Deny(RESTRICTED_MSG.into()),
+            STATUS_DENIED => Decision::Deny(DENIED_MSG.into()),
+            STATUS_NOT_DETERMINED if missing_usage_description => {
+                Decision::Deny(MISSING_PLIST_MSG.into())
+            }
+            STATUS_NOT_DETERMINED => Decision::Request,
+            _ => Decision::Allow,
+        }
+    }
+
+    /// Check macOS microphone privacy permission before opening CoreAudio.
+    ///
+    /// CoreAudio (`cpal`) still opens a stream when TCC denies access and silently delivers
+    /// all-zero samples, so dictation would look active while hearing nothing. Checking
+    /// `AVCaptureDevice` first lets us prompt explicitly on first use and surface a clear
+    /// error when access is denied or the `.app` bundle lacks `NSMicrophoneUsageDescription`.
+    pub(super) fn ensure_permission() -> Result<(), String> {
+        // SAFETY: `AVMediaTypeAudio` is a constant Foundation string exported by AVFoundation.
+        let media_type = unsafe { AVMediaTypeAudio };
+        if media_type.is_null() {
+            return Ok(());
+        }
+        let Some(cls) = AnyClass::get(c"AVCaptureDevice") else {
+            return Ok(());
+        };
+        // SAFETY: `authorizationStatusForMediaType:` takes a non-null `AVMediaType` (`NSString *`)
+        // and returns `AVAuthorizationStatus` (`NSInteger`).
+        let status: isize = unsafe { msg_send![cls, authorizationStatusForMediaType: media_type] };
+        match decide(status, bundle_missing_usage_description()) {
+            Decision::Allow => Ok(()),
+            Decision::Deny(msg) => Err(msg),
+            Decision::Request => request_access(cls, media_type),
+        }
+    }
+
+    /// True when running from a `.app` bundle whose `Info.plist` lacks a non-empty
+    /// `NSMicrophoneUsageDescription`. Calling `requestAccessForMediaType:` in that state
+    /// triggers a TCC `SIGABRT`. Bare binaries launched from a terminal have no bundle ID and
+    /// inherit the terminal's plist instead.
+    fn bundle_missing_usage_description() -> bool {
+        let bundle = NSBundle::mainBundle();
+        if bundle.bundleIdentifier().is_none() {
+            return false;
+        }
+        bundle
+            .objectForInfoDictionaryKey(ns_string!("NSMicrophoneUsageDescription"))
+            .and_then(|obj| obj.downcast::<NSString>().ok())
+            .is_none_or(|s| s.to_string().trim().is_empty())
+    }
+
+    fn request_access(cls: &AnyClass, media_type: *const NSString) -> Result<(), String> {
+        let (tx, rx) = mpsc::channel();
+        let tx = Arc::new(Mutex::new(Some(tx)));
+        let block = RcBlock::new(move |granted: Bool| {
+            if let Some(tx) = tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = tx.send(granted.as_bool());
+            }
+        });
+        // SAFETY: `requestAccessForMediaType:completionHandler:` takes a valid `AVMediaType`
+        // and a `void (^)(BOOL)` block, and may be called from a background thread.
+        unsafe {
+            let _: () = msg_send![
+                cls,
+                requestAccessForMediaType: media_type,
+                completionHandler: &*block
+            ];
+        }
+        match rx.recv() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(DENIED_MSG.into()),
+            Err(_) => Err("Could not request microphone permission from macOS.".into()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn audio_media_type_string() -> Option<String> {
+        // SAFETY: `AVMediaTypeAudio` is a static `NSString *` exported by AVFoundation.
+        let ptr = unsafe { AVMediaTypeAudio };
+        (!ptr.is_null()).then(|| unsafe { (&*ptr).to_string() })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,5 +539,28 @@ mod tests {
         assert_eq!(meter.level(), 0.0);
         drop(samples);
         assert_eq!(meter.level(), 0.0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_mic_permission_decisions_and_framework_linkage() {
+        use macos_mic::*;
+        assert_eq!(decide(STATUS_AUTHORIZED, false), Decision::Allow);
+        assert_eq!(decide(STATUS_AUTHORIZED, true), Decision::Allow);
+        assert_eq!(decide(STATUS_NOT_DETERMINED, false), Decision::Request);
+        assert!(matches!(
+            decide(STATUS_NOT_DETERMINED, true),
+            Decision::Deny(msg) if msg.contains("NSMicrophoneUsageDescription")
+        ));
+        assert!(matches!(
+            decide(STATUS_DENIED, false),
+            Decision::Deny(msg) if msg.contains("System Settings")
+        ));
+        assert!(matches!(
+            decide(STATUS_RESTRICTED, false),
+            Decision::Deny(msg) if msg.contains("restricted")
+        ));
+        assert_eq!(audio_media_type_string().as_deref(), Some("soun"));
+        assert!(objc2::runtime::AnyClass::get(c"AVCaptureDevice").is_some());
     }
 }

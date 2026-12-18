@@ -76,6 +76,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <string>10.15</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>oxi uses the microphone for voice dictation.</string>
 </dict>
 </plist>
 PLIST
