@@ -977,7 +977,7 @@ pub(super) async fn run_prompt(
         with_missed(&missed, &text)
     };
     let text = if send_rules {
-        learned_rules::with_rules(&cwd, &text)
+        super::with_session_rules(&cwd, &text)
     } else {
         text
     };

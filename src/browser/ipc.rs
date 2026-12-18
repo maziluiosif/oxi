@@ -90,7 +90,7 @@ fn cleanup_endpoint_file_at(path: &Path, pid: u32) {
     }
 }
 
-fn read_persisted_endpoint() -> Option<BridgeEndpoint> {
+pub(crate) fn read_persisted_endpoint() -> Option<BridgeEndpoint> {
     #[cfg(test)]
     {
         None

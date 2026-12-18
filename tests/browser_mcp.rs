@@ -1,0 +1,94 @@
+//! Exercise the real chat MCP subprocess with an isolated config and a stand-in GUI.
+//! Unix lets the child redirect its config directory via HOME / XDG_CONFIG_HOME.
+#![cfg(unix)]
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use oxi::fsutil::{unique_temp_path, write_atomic};
+use serde_json::{Value, json};
+use wiremock::matchers::{body_json, header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+#[tokio::test]
+async fn legacy_chat_discovers_gui_and_only_offers_enabled_browser_tools() {
+    let home = unique_temp_path(&std::env::temp_dir(), "oxi-mcp-browser", "d");
+    let config = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        home.join(".config")
+    };
+    let dir = config.join("oxi");
+    std::fs::create_dir_all(dir.join("run")).unwrap();
+    let gui = MockServer::start().await;
+    let params = json!({"name":"browser_snapshot","arguments":{}});
+    Mock::given(method("POST"))
+        .and(path("/tool"))
+        .and(header("authorization", "Bearer test-token"))
+        .and(body_json(&params))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"ok":true,"output":"live tab"})),
+        )
+        .expect(1)
+        .mount(&gui)
+        .await;
+    let ep = json!({"url":format!("{}/tool",gui.uri()),"token":"test-token"});
+    write_atomic(&dir.join("run/browser.endpoint"), ep.to_string().as_bytes()).unwrap();
+    let flags = oxi::settings::ALL_TOOL_NAMES.map(|name| name == "browser_snapshot");
+    write_atomic(
+        &dir.join("settings.json"),
+        json!({"tools_enabled":flags.as_slice()})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oxi"))
+        .arg("acp-todo-mcp")
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &config)
+        .env("OXI_EVIDENCE_DIR", &home)
+        .env_remove("OXI_BROWSER_BRIDGE_URL")
+        .env_remove("OXI_BROWSER_BRIDGE_TOKEN")
+        .env_remove("OXI_BROWSER_LOCAL")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for (id, method, args) in [
+        (1, "initialize", json!({})),
+        (2, "tools/list", json!({})),
+        (3, "tools/call", params),
+    ] {
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":args})
+        )
+        .unwrap();
+    }
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    std::fs::remove_dir_all(&home).unwrap();
+    assert!(output.status.success());
+    let replies: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let guide = replies[0]["result"]["instructions"].as_str().unwrap();
+    assert!(guide.contains("Whenever a browser is needed"));
+    assert!(guide.contains("Do not use Computer Use"));
+    assert!(guide.contains("browser_snapshot"));
+    assert!(!guide.contains("browser_navigate"));
+    let names: Vec<_> = replies[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .filter(|name| name.starts_with("browser_"))
+        .collect();
+    assert_eq!(names, ["browser_snapshot"]);
+    assert_eq!(replies[2]["result"]["content"][0]["text"], "live tab");
+}

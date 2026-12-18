@@ -228,16 +228,26 @@ fn tool_enabled_in_settings(tool_name: &str) -> bool {
     tool_enabled_in_json(read_settings_json().as_ref(), tool_name)
 }
 
-fn offers_browser() -> bool {
+/// Older daemons launch the current MCP binary without OXI_BROWSER_* variables.
+/// Discover the same GUI endpoint here that the call dispatcher uses, so agents can
+/// find the tools before their first call.
+fn browser_tools() -> Vec<&'static str> {
     if std::env::var_os(crate::browser::ipc::BRIDGE_URL_ENV).is_none()
         && std::env::var_os(crate::browser::ipc::LOCAL_MODE_ENV).is_none()
+        && crate::browser::ipc::read_persisted_endpoint().is_none()
     {
-        return false;
+        return Vec::new();
     }
+    enabled_browser_tools()
+}
+
+/// A chat connection always provides either the GUI bridge or local mode to its MCP child.
+pub(super) fn enabled_browser_tools() -> Vec<&'static str> {
     let settings = read_settings_json();
     crate::browser::tools::NAMES
-        .iter()
-        .any(|name| tool_enabled_in_json(settings.as_ref(), name))
+        .into_iter()
+        .filter(|name| tool_enabled_in_json(settings.as_ref(), name))
+        .collect()
 }
 
 fn instructions() -> String {
@@ -245,6 +255,10 @@ fn instructions() -> String {
         "oxi shows the todo_write checklist live above the user's composer. \
         Use it for any task with 3+ steps or when you lay out a plan.",
     );
+    if let Some(guide) = crate::browser::tools::guidance(&browser_tools()) {
+        text.push(' ');
+        text.push_str(&guide);
+    }
     if scratchpad_enabled() {
         text.push_str(" scratchpad_read and scratchpad reach the user's global notes in oxi.");
     }
@@ -265,13 +279,6 @@ fn instructions() -> String {
     if offers_orchestration() {
         text.push(' ');
         text.push_str(crate::orchestrator::INSTRUCTIONS);
-    }
-    if offers_browser() {
-        text.push_str(
-            " browser_navigate, browser_snapshot, browser_click, browser_type, browser_press, \
-             browser_scroll, browser_eval, browser_screenshot, browser_tabs, browser_console, \
-             and browser_wait control oxi's built-in browser live in the user's app.",
-        );
     }
     text
 }
@@ -361,16 +368,12 @@ fn handle(msg: &Value) -> Option<Value> {
             if offers_orchestration() {
                 tools.extend(crate::orchestrator::tool_definitions().iter().map(as_mcp));
             }
-            if offers_browser() {
-                let settings = read_settings_json();
+            let browser = browser_tools();
+            if !browser.is_empty() {
                 tools.extend(
                     crate::browser::tools::mcp_tool_definitions()
                         .into_iter()
-                        .filter(|def| {
-                            def["name"]
-                                .as_str()
-                                .is_none_or(|n| tool_enabled_in_json(settings.as_ref(), n))
-                        }),
+                        .filter(|def| def["name"].as_str().is_some_and(|n| browser.contains(&n))),
                 );
             }
             json!({ "tools": tools })

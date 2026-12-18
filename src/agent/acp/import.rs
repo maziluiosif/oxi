@@ -249,7 +249,12 @@ fn transcript(updates: &[Value]) -> Vec<ChatMessage> {
 }
 
 // Outermost first, as sent by ACP and both native clients.
-const PREAMBLES: [(&str, &str, &str); 3] = [
+const PREAMBLES: [(&str, &str, &str); 4] = [
+    (
+        "<oxi_browser>",
+        "</oxi_browser>",
+        crate::browser::tools::BROWSER_INTRO,
+    ),
     ("<project_rules>", "</project_rules>", RULES_INTRO),
     (
         "<conversation_history>",
@@ -266,9 +271,10 @@ const PREAMBLES: [(&str, &str, &str); 3] = [
 /// What the user typed. Only strip complete blocks, never a partial message.
 pub(crate) fn without_oxi_preamble(text: &str) -> &str {
     let mut text = text.trim_start();
-    for (open, close, _) in PREAMBLES {
+    for (open, close, intro) in PREAMBLES {
         if let Some(rest) = text.strip_prefix(open)
-            && (open != "<project_rules>" || rest.trim_start().starts_with(RULES_INTRO))
+            && (!matches!(open, "<project_rules>" | "<oxi_browser>")
+                || rest.trim_start().starts_with(intro))
             && let Some((_, request)) = rest.split_once(close)
         {
             text = request.trim_start();
@@ -379,6 +385,9 @@ mod tests {
                 &format!("{}\n\nRepair the sidebar", crate::evidence::PROMPT_PREFIX)
             )
         );
+        let rule = crate::browser::tools::browser_rule(&["browser_navigate"]).unwrap();
+        let text = format!("<oxi_browser>\n{rule}\n</oxi_browser>\n\n{text}");
+        assert_eq!(import_title("<oxi_browser>"), None);
         let messages = transcript(&[chunk("user_message_chunk", &text)]);
         assert_eq!(messages[0].text, "Repair the sidebar");
         assert_eq!(import_title(&text), Some("Repair the sidebar"));
@@ -388,6 +397,7 @@ mod tests {
         for literal in [
             "Explain <project_rules> and </project_rules>",
             "<project_rules>example</project_rules>",
+            "<oxi_browser>example</oxi_browser>",
             "<project_rules> parser bug",
         ] {
             assert_eq!(without_oxi_preamble(literal), literal);

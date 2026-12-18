@@ -846,7 +846,7 @@ impl OxiApp {
         }
     }
 
-    fn composer_has_attachments(&self) -> bool {
+    pub(super) fn composer_has_attachments(&self) -> bool {
         !self.conv.composer.pending_images.is_empty()
             || !self.conv.composer.pending_texts.is_empty()
             // send_message turns these into a text attachment just before sending.
@@ -858,7 +858,7 @@ impl OxiApp {
     }
 
     fn composer_send_control(&self) -> SendControl {
-        use super::compaction::{SlashCommand, parse_slash_command};
+        use super::compaction::{SlashCommand, composer_browser_command};
 
         let key = self.active_session_key();
         let offline = self.remote_offline(key);
@@ -886,18 +886,25 @@ impl OxiApp {
                     "Stop generation (Ctrl+.)"
                 },
             )
+        } else if can_send
+            && self.conv.composer.editing_last_prompt.is_none()
+            && matches!(
+                composer_browser_command(
+                    &self.conv.composer.input,
+                    self.composer_has_attachments()
+                ),
+                Some(SlashCommand::Browser(_))
+            )
+        {
+            ("Open browser", "Open or toggle built-in browser (Enter)")
         } else if can_send && (waiting || setup) {
             let attached = self.composer_has_attachments();
             let steerable = self
                 .active_run_state()
                 .is_some_and(|run| run.accepts_follow_up(attached));
-            match parse_slash_command(&self.conv.composer.input) {
-                // Both commands bypass the queue in send_message_for.
+            match super::compaction::parse_slash_command(&self.conv.composer.input) {
                 Some(SlashCommand::Evidence(None)) if !attached => {
                     ("Toggle evidence mode", "Toggle evidence mode (Enter)")
-                }
-                Some(SlashCommand::Browser(_)) if !attached => {
-                    ("Open browser", "Open or toggle built-in browser (Enter)")
                 }
                 Some(SlashCommand::Image(_)) => (
                     "Generate image",

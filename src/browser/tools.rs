@@ -18,12 +18,49 @@ pub const NAMES: [&str; 11] = [
     NAVIGATE, SNAPSHOT, CLICK, TYPE, PRESS, SCROLL, EVAL, SCREENSHOT, TABS, CONSOLE, WAIT,
 ];
 
+pub(crate) const BROWSER_INTRO: &str =
+    "Whenever a browser is needed, use oxi's integrated Browser panel";
+
+/// Keep the default visible even to agents that defer discovery of MCP tools.
+pub(crate) fn browser_rule(enabled: &[&str]) -> Option<String> {
+    let open = if enabled.contains(&NAVIGATE) {
+        " Use browser_navigate to open a site or URL, even when the user just says \"open\"."
+    } else if enabled.contains(&TABS) {
+        " Use browser_tabs with action=open to open a site or URL."
+    } else if NAMES.iter().any(|name| enabled.contains(name)) {
+        ""
+    } else {
+        return None;
+    };
+    Some(format!(
+        "{BROWSER_INTRO} via oxi's browser_* tools, including for localhost and web UI testing.{open} \
+         Do not use Computer Use, desktop automation, shell open commands or an external browser \
+         for browsing unless the user explicitly requests it. If blocked, explain why and ask before switching."
+    ))
+}
+
+/// Both MCP clients and the built-in agent can also have desktop automation enabled.
+pub(crate) fn guidance(enabled: &[&str]) -> Option<String> {
+    let mut guide = browser_rule(enabled)?;
+    let names: Vec<_> = NAMES.into_iter().filter(|n| enabled.contains(n)).collect();
+    guide.push_str(&format!(" Available tools: {}.", names.join(", ")));
+    if names.contains(&SNAPSHOT) {
+        guide.push_str(
+            " Use browser_snapshot to inspect the current page and get element refs like [e1].",
+        );
+    }
+    if names.contains(&CONSOLE) {
+        guide.push_str(" Use browser_console for JS errors and failed requests.");
+    }
+    Some(guide)
+}
+
 /// Tool schemas in MCP format (`{ name, description, inputSchema }`).
 pub fn mcp_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": NAVIGATE,
-            "description": "Navigate Oxi's built-in browser to a URL (http://, https://, or about:blank), or perform back/forward/reload. Returns the page title, URL, numbered interactive elements ([e1], [e2], ...), and visible text.",
+            "description": "Open a website in Oxi's integrated Browser panel by default. Navigate to a URL (http://, https://, or about:blank), or perform back/forward/reload. Returns the page title, URL, numbered interactive elements ([e1], [e2], ...), and visible text.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

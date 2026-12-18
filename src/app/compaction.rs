@@ -61,6 +61,38 @@ pub(crate) enum SlashCommand {
     Browser(Option<String>),
 }
 
+/// A standalone request to open an unambiguous web address works like /browser.
+/// Leave ambiguous filenames or domains, extra instructions and attachments to the agent.
+pub(super) fn composer_browser_command(text: &str, attached: bool) -> Option<SlashCommand> {
+    if attached {
+        return None;
+    }
+    if text.trim_start().starts_with("/browser") {
+        return parse_slash_command(text);
+    }
+    let mut words = text.split_whitespace();
+    let verb = words.next()?;
+    if !verb.eq_ignore_ascii_case("open") && !verb.eq_ignore_ascii_case("deschide") {
+        return None;
+    }
+    let target = words.next()?;
+    if words.next().is_some() {
+        return None;
+    }
+    let local = ["localhost", "127.0.0.1", "[::1]", "0.0.0.0"]
+        .iter()
+        .any(|host| {
+            target
+                .strip_prefix(host)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/', '?', '#']))
+        });
+    if !local && !target.starts_with("www.") && !target.contains("://") {
+        return None;
+    }
+    let addr = crate::browser::discovery::sanitize_url(target).ok()?;
+    Some(SlashCommand::Browser(Some(addr)))
+}
+
 /// Recognize an exact, argument-free `/new` or `/compact`, or `/plan` with an optional task.
 /// Anything else (including `/newfoo`) is `None` and is sent as a normal message.
 pub(crate) fn parse_slash_command(text: &str) -> Option<SlashCommand> {
@@ -477,6 +509,38 @@ mod tests {
         );
         assert_eq!(parse_slash_command("/imagine"), None);
         assert_eq!(parse_slash_command("/imgs"), None);
+    }
+
+    #[test]
+    fn direct_browser_requests_require_an_unambiguous_web_target() {
+        for (request, url) in [
+            (
+                "Open https://example.com/a?b=1",
+                "https://example.com/a?b=1",
+            ),
+            ("deschide localhost:3000", "http://localhost:3000/"),
+            ("open www.example.com", "https://www.example.com/"),
+        ] {
+            assert_eq!(
+                composer_browser_command(request, false),
+                Some(SlashCommand::Browser(Some(url.into())))
+            );
+            assert_eq!(composer_browser_command(request, true), None);
+        }
+        for request in [
+            "open src/main.rs",
+            "open main.rs",
+            "open localhost.rs",
+            "open /localhost",
+            "open README.md",
+            "open file:///tmp/a",
+            "open javascript:alert(1)",
+            "open https://example.com in Safari",
+            "deschide localhost:3000 și verifică loginul",
+            "open Chrome",
+        ] {
+            assert_eq!(composer_browser_command(request, false), None, "{request}");
+        }
     }
 
     #[test]
