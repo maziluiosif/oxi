@@ -179,10 +179,10 @@ impl OxiApp {
         }
     }
 
-    /// Show the git panel's Compare tab: the branch's changes against its base.
+    /// Show Source Control's Compare tab: the branch's changes against its base.
     fn review_branch_changes(&mut self) {
-        self.conv.git_ui.open = true;
         self.conv.git_ui.tab = super::git_panel::GitTab::Compare;
+        self.show_right_sidebar_tab(crate::settings::RightSidebarTab::SourceControl);
     }
 
     /// Put `text` in the composer (ahead of a draft) and focus it.

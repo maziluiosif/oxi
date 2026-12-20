@@ -73,7 +73,11 @@ pub enum SettingsExitAction {
         toggle: bool,
     },
     ToggleTerminal,
-    ToggleGitPanel,
+    /// Show or hide the right sidebar (⌥⌘B, the top-right corner).
+    ToggleRightSidebar,
+    /// Open the right sidebar on Source Control (⌘⇧B).
+    ShowSourceControl,
+    /// The status bar's branch: Source Control's Branches tab, or hide it.
     ToggleGitBranches,
     ToggleBrowserPanel,
 }
@@ -1043,9 +1047,7 @@ impl Default for TranscriptState {
 /// Source-control panel and the git worker plumbing (the repository data is `git`).
 #[derive(Default)]
 pub struct GitUiState {
-    /// Source-control (git) panel visibility and width (persisted in settings).
-    pub open: bool,
-    pub width: f32,
+    /// Source Control's sub-tab. The right sidebar holds whether Source Control shows.
     pub tab: crate::app::git_panel::GitTab,
     pub commit_message: String,
     pub new_branch: String,
@@ -1155,6 +1157,7 @@ pub struct ConversationState {
     pub pending_split: Option<super::split_view::ChatRef>,
     /// Background filesystem chores (see [`super::chores`]).
     pub chores: Vec<super::chores::Chore>,
+    pub right_sidebar: super::right_sidebar::RightSidebarState,
     pub git_ui: GitUiState,
     pub browser_ui: super::browser_panel::BrowserPanelState,
     pub git: crate::git::GitState,

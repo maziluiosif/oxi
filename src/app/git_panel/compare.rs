@@ -129,7 +129,7 @@ impl OxiApp {
     /// Line markers for the editor gutter: changes since the compare base while the Compare
     /// tab is showing, otherwise the uncommitted changes.
     pub(crate) fn git_gutter_line_changes(&self, relative: &str) -> Option<&Vec<GitLineChange>> {
-        if self.conv.git_ui.open
+        if self.source_control_shown()
             && self.conv.git_ui.tab == GitTab::Compare
             && let Some(data) = &self.conv.git_ui.compare.data
             && data.error.is_none()

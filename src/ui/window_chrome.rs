@@ -1,5 +1,5 @@
 //! Top window chrome: unified transparent title bar on macOS (traffic lights + drag strip),
-//! and consistent top-corner sidebar / git panel toggles on every platform.
+//! and consistent top-corner toggles for the left and right sidebars on every platform.
 
 use eframe::egui::{self, Id, Rect, Sense, Ui, ViewportBuilder, ViewportCommand};
 
@@ -79,9 +79,9 @@ pub fn sidebar_toggle(ui: &mut Ui, open: bool) -> bool {
         "Ctrl+B"
     };
     let label = if open {
-        format!("Hide sidebar ({key})")
+        format!("Hide left sidebar ({key})")
     } else {
-        format!("Show sidebar ({key})")
+        format!("Show left sidebar ({key})")
     };
     panel_toggle(
         ui,
@@ -93,8 +93,8 @@ pub fn sidebar_toggle(ui: &mut Ui, open: bool) -> bool {
     )
 }
 
-/// Mirror of [`sidebar_toggle`] in the window's top-right corner, for the git panel.
-pub fn git_panel_toggle(ui: &mut Ui, open: bool) -> bool {
+/// Mirror of [`sidebar_toggle`] in the window's top-right corner, for the right sidebar.
+pub fn right_sidebar_toggle(ui: &mut Ui, open: bool) -> bool {
     let content = ui.ctx().content_rect();
     let rect = Rect::from_min_size(
         egui::pos2(
@@ -104,19 +104,19 @@ pub fn git_panel_toggle(ui: &mut Ui, open: bool) -> bool {
         egui::vec2(TOGGLE_SIZE, TOGGLE_SIZE),
     );
     let key = if cfg!(target_os = "macos") {
-        "⇧⌘B"
+        "⌥⌘B"
     } else {
-        "Ctrl+Shift+B"
+        "Ctrl+Alt+B"
     };
     let label = if open {
-        format!("Hide git panel ({key})")
+        format!("Hide right sidebar ({key})")
     } else {
-        format!("Show git panel ({key})")
+        format!("Show right sidebar ({key})")
     };
     panel_toggle(
         ui,
         rect,
-        "titlebar_git_panel_toggle",
+        "titlebar_right_sidebar_toggle",
         &label,
         open,
         PanelSide::Right,
@@ -212,7 +212,7 @@ fn panel_toggle(
 /// reaches the window's left edge.
 pub const WINDOW_CONTROLS_W: f32 = window_controls_width(cfg!(target_os = "macos"));
 
-/// Room the top-right git panel toggle needs when a strip reaches the window's right edge.
+/// Room the top-right sidebar toggle needs when a strip reaches the window's right edge.
 pub const RIGHT_CONTROLS_W: f32 = RIGHT_TOGGLE_MARGIN + TOGGLE_SIZE + 2.0;
 
 #[cfg(test)]
@@ -237,7 +237,7 @@ mod tests {
         assert_eq!(window_controls_width(false), 42.0);
         assert!(window_controls_width(false) > sidebar_toggle_x(false) + TOGGLE_SIZE);
 
-        // Right-side git panel toggle inset matches across every platform.
+        // The right sidebar toggle's inset matches across every platform.
         assert_eq!(RIGHT_CONTROLS_W, 38.0);
     }
 }

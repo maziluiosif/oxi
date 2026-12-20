@@ -82,7 +82,7 @@ impl OxiApp {
                     ui,
                     "commit_message_provider",
                     "Provider",
-                    Some("Also drafts commit messages from the staged diff in the git panel."),
+                    Some("Also drafts commit messages from the staged diff in Source Control."),
                     current_label,
                     || {
                         let mut options =
