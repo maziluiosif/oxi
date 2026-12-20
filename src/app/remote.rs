@@ -1863,8 +1863,7 @@ impl OxiApp {
         if let Some(file) = session.session_file.clone() {
             self.show_remote_agent_options(&file, &snapshot["agent_options"]);
         }
-        self.conv
-            .transcript
+        self.transcript_mut(key)
             .heights
             .retain(|&(w, s, _), _| (w, s) != (wi, si));
         self.conv.sidebar.search_cache.remove(&(wi, si));

@@ -10,8 +10,10 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 
+use eframe::egui;
+
 use super::OxiApp;
-use super::state::TranscriptState;
+use super::state::{SessionKey, TranscriptState};
 use crate::model::ChatId;
 
 pub struct ChatTranscripts {
@@ -60,6 +62,13 @@ impl ChatTranscripts {
     }
 }
 
+/// The id `chat`'s transcript is drawn under. It is the same in every pane, so the chat keeps
+/// its scroll position (and the blocks unfolded in it) wherever it is shown. A chat is drawn in
+/// at most one pane per frame.
+pub(crate) fn transcript_ui_id(chat: ChatId) -> egui::Id {
+    egui::Id::new("chat_transcript").with(chat)
+}
+
 impl Deref for ChatTranscripts {
     type Target = TranscriptState;
 
@@ -77,6 +86,12 @@ impl DerefMut for ChatTranscripts {
 }
 
 impl OxiApp {
+    /// The transcript state of `key`'s chat, which need not be the one on screen.
+    pub(crate) fn transcript_mut(&mut self, key: SessionKey) -> &mut TranscriptState {
+        let chat = self.session_by_key(key).chat_id;
+        self.conv.transcript.chat_mut(chat)
+    }
+
     /// Drop the transcript state of chats that are no longer listed (deleted, or their project
     /// removed). Call after removing rows.
     pub(crate) fn forget_gone_chat_transcripts(&mut self) {
@@ -103,7 +118,7 @@ impl OxiApp {
 #[cfg(test)]
 mod tests {
     use crate::app::OxiApp;
-    use crate::app::state::Workspace;
+    use crate::app::state::{SessionKey, Workspace};
     use crate::model::Session;
 
     fn chat(name: &str) -> Session {
@@ -147,6 +162,64 @@ mod tests {
 
     fn find_query(app: &OxiApp) -> Option<&str> {
         app.conv.transcript.find.as_ref().map(|f| f.query.as_str())
+    }
+
+    /// The chat on screen was drawn: its one-time jump to the newest message is spent.
+    fn drawn(app: &mut OxiApp) {
+        app.conv.transcript.scroll_to_bottom_once = false;
+    }
+
+    /// Whether `key`'s chat jumps to its newest message the next time it is drawn.
+    fn jumps_to_newest(app: &OxiApp, key: SessionKey) -> bool {
+        let chat = app.session_by_key(key).chat_id;
+        let state = app.conv.transcript.get(chat);
+        state.is_none_or(|state| state.scroll_to_bottom_once)
+    }
+
+    #[test]
+    fn a_turn_streaming_into_another_chat_scrolls_that_chat_not_the_one_on_screen() {
+        let mut app = app();
+        let (a0, a1) = (app.session_key(0, 0), app.session_key(0, 1));
+        app.select_session_in_workspace(0, 1);
+        drawn(&mut app);
+        app.select_session_in_workspace(0, 0);
+        drawn(&mut app);
+
+        // A1's running turn reads a message the user sent into it.
+        app.show_steered_message(a1, "and update the docs");
+
+        assert!(!jumps_to_newest(&app, a0), "A0 stays where it was");
+        assert!(jumps_to_newest(&app, a1), "A1 opens at its newest message");
+    }
+
+    #[test]
+    fn switching_back_to_a_chat_shows_it_where_it_was_left() {
+        let mut app = app();
+        let (a0, a1, b0) = (
+            app.session_key(0, 0),
+            app.session_key(0, 1),
+            app.session_key(1, 0),
+        );
+        drawn(&mut app);
+
+        app.select_session_in_workspace(0, 1);
+        assert!(
+            jumps_to_newest(&app, a1),
+            "a chat opens at its newest message"
+        );
+        drawn(&mut app);
+        app.select_session_in_workspace(0, 0);
+        assert!(!jumps_to_newest(&app, a0));
+
+        app.select_workspace(1);
+        assert!(jumps_to_newest(&app, b0));
+        drawn(&mut app);
+        app.select_workspace(0);
+        assert!(!jumps_to_newest(&app, a0));
+        app.select_session_in_workspace(0, 1);
+        assert!(!jumps_to_newest(&app, a1));
+        app.select_session_in_workspace(1, 0);
+        assert!(!jumps_to_newest(&app, b0));
     }
 
     #[test]

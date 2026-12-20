@@ -101,28 +101,29 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 ## Per-chat transcript (tickets 05–08)
 
 - `conv.transcript` is `ConversationState.transcript: ChatTranscripts` (`state.rs`, store in `src/app/transcripts.rs`, ticket 05). It holds one `TranscriptState` (type at `state.rs:961`) per chat, keyed by `ChatId` (`model.rs`, `Session.chat_id`), and dereferences to the current chat's. Per-chat state is view state, not messages: scroll flags and a per-chat scroll id, the unit height cache, the `rendered` set, the find bar, the message menu and held selection, and the turn-changes and evidence card caches. Messages stay in `Session.messages`.
-- The current entry follows the active chat: `OxiApp::follow_active_chat` runs in the chat switches (`select_session_in_workspace`, `select_workspace`, `new_chat`, `delete_session`, `delete_workspace`, `shift_session_rows`, `remote.rs` non-persist pick), in `with_partner_active`, and at the top of `logic`. Other chats' entries are reached with `conv.transcript.chat_mut(chat_id)`.
+- The current entry follows the active chat: `OxiApp::follow_active_chat` runs in the chat switches (`select_session_in_workspace`, `select_workspace`, `new_chat`, `delete_session`, `delete_workspace`, `shift_session_rows`, `remote.rs` non-persist pick), in `with_partner_active`, and at the top of `logic`. Other chats' entries are reached with `conv.transcript.chat_mut(chat_id)`, or `OxiApp::transcript_mut(key)` by row (ticket 06).
+- Switches don't reset scrolling (06). A fresh entry has `scroll_to_bottom_once` set, so a chat opens at its newest message the first time and where it was left after that. A transcript is drawn under `transcripts::transcript_ui_id(chat)` (explicit `UiBuilder::id` in `render_chat_column` and the split partner's body), so its egui scroll state is the same in every pane.
 - `SplitView.transcript` was removed in 05: the partner's state is its own store entry.
 - `heights` and `rendered` are still keyed by `(workspace_idx, session_idx, unit)` inside each chat's entry. `shift_session_rows` drops the workspace's heights from every entry and forgets entries of chats no longer listed (`forget_gone_chat_transcripts`).
 - `drain_turn_changes` drains every chat's card jobs, not just the current one's.
 - Agent handlers, compaction and export never touch it. Streaming and the queue only set `scroll_to_bottom_once`; that flag accounts for 27 of the 67 writes.
 - 102 uses in 19 files (chains split across lines included): 67 writes and 35 reads.
 
-Writers (67):
-- send and stream: `streaming.rs:581, 1069` (2), `queue.rs:176` (1), `image_gen_chat.rs:190, 447` (2), `import_sessions.rs:191` (1), `rewind.rs:347` (1). All are scroll requests.
-- chat and workspace switch: `mod.rs:677, 734` (2), `sessions.rs:128, 463, 578` (3), `chat_sync.rs:344, 355, 430` (3; 430 already loops over every chat), `remote.rs:1863` (1), `split_view.rs:148, 151, 157, 174, 181, 288` (6; the `mem::swap`s are gone, 148 and 174 already use `chat_mut`)
+Writers (67 at 05; the send, switch and card groups were migrated in 06):
+- send and stream (06: all `transcript_mut(key)`, no active-chat guard): `streaming.rs` `send_message_for` and `start_autonomous_turn`, `queue.rs` `show_steered_message`, `image_gen_chat.rs` `start_image_command` and `finish_image_job`, `import_sessions.rs`, `rewind.rs` `apply_rewind`. All are scroll requests.
+- chat and workspace switch (06): the resets in `mod.rs` `select_workspace`/`select_session_in_workspace`, `sessions.rs` `new_chat`/`delete_session`/`delete_workspace` and the focus-swap save/restore in `split_view.rs` were removed. Still writing, by chat: `chat_sync.rs` `reload_session_from_disk` (heights + scroll), `chat_sync.rs` `shift_session_rows` (every chat), `remote.rs` snapshot (heights), `split_view.rs` `open_split`, `close_split`, `send_to_split_partner`.
 - rendering caches: `conversation.rs:944, 988, 1137, 1139, 1216, 1294, 1491, 1499, 1502, 1506` (10; heights, rendered, viewport, scroll flags)
 - message menu and selection: `fork.rs:45, 65, 107, 148, 214, 216, 219, 290` (8)
 - find: `conversation/find.rs:106, 117, 124, 133, 177, 294` (6), `terminal_panel.rs:571, 572` (2)
-- cards: `turn_changes.rs:249, 254, 521, 566, 580` (5; the drain at 593 already covers every chat), `evidence_card.rs:124, 304, 336` (3)
+- cards (06): `render_chat_changes`, `revert_chat_changes`, `render_evidence` and `rerun_evidence_checks` take the rendered `ChatId` and use `chat_mut`; the drain covers every chat
 - demos: `demo_recording.rs:707, 743, 783, 1324, 2076, 2993, 4555` (7; all scroll)
 
 Readers (35):
 - rendering: `conversation.rs:83, 517, 518, 766, 813, 832, 836, 840, 862, 921, 927, 993, 1006, 1310, 1498, 1503, 1505` (17)
 - message menu: `fork.rs:34, 141, 159` (3), `chat_sync.rs:368` (1)
 - find and Escape: `eframe_app.rs:759` (1), `main_area.rs:322` (1), `terminal_panel.rs:635` (1)
-- split: none left (the focus swap reads the partner's entry with `chat_mut`)
-- cards: `turn_changes.rs:243, 264` (2), plus tests at `turn_changes.rs:802, 809, 913` (3)
+- split: none left (06 removed the focus swap's save and restore of the scroll flag)
+- cards: migrated with their writers in 06; tests in `turn_changes.rs` still read the current chat (3)
 - demos: `demo_recording.rs:3340, 3341, 4570, 4582, 4591` (5; asserts)
 
 ## Proposed module layout

@@ -578,7 +578,7 @@ impl OxiApp {
             .collect();
         user_attachments.append(&mut self.conv.composer.pending_texts);
         self.conv.composer.input.clear();
-        self.conv.transcript.scroll_to_bottom_once = true;
+        self.transcript_mut(key).scroll_to_bottom_once = true;
 
         // Expand @path mentions into attached file/folder context for the agent.
         let cwd = PathBuf::from(&self.conv.workspaces[key.workspace_idx].root_path);
@@ -1065,9 +1065,7 @@ impl OxiApp {
         session
             .messages
             .push(ChatMessage::streaming_assistant(route));
-        if key == self.active_session_key() {
-            self.conv.transcript.scroll_to_bottom_once = true;
-        }
+        self.transcript_mut(key).scroll_to_bottom_once = true;
 
         let cwd = PathBuf::from(self.conv.workspaces[key.workspace_idx].root_path.trim());
         let mut settings = self.conv.settings.clone();

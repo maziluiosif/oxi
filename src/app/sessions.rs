@@ -121,7 +121,6 @@ impl OxiApp {
         // the transcript is in front.
         self.reveal_chat_view();
 
-        self.conv.transcript.scroll_to_bottom_once = true;
         self.conv.composer.focus_next_frame = true;
         self.persist_active_session_selection();
         if let Some(state) = self.flow.sessions.get_mut(&self.active_session_key()) {
@@ -456,7 +455,6 @@ impl OxiApp {
             self.conv.composer.history_index = None;
             self.conv.composer.history_draft.clear();
             self.follow_active_chat();
-            self.conv.transcript.scroll_to_bottom_once = true;
         } else {
             if idx < self.active_workspace().active {
                 self.active_workspace_mut().active -= 1;
@@ -573,7 +571,6 @@ impl OxiApp {
             self.conv.composer.history_index = None;
             self.conv.composer.history_draft.clear();
             self.follow_active_chat();
-            self.conv.transcript.scroll_to_bottom_once = true;
             let new_root = self.active_workspace().root_path.clone();
             self.conv
                 .editor

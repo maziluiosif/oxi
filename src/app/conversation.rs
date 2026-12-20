@@ -1076,8 +1076,10 @@ impl OxiApp {
                                     ui.scope_builder(
                                         egui::UiBuilder::new().id(unit_id.with("evidence")),
                                         |ui| {
+                                            let chat =
+                                                self.conv.workspaces[wi].sessions[si].chat_id;
                                             for report in &evidence {
-                                                self.render_evidence(ui, report);
+                                                self.render_evidence(ui, chat, report);
                                             }
                                         },
                                     );
@@ -1226,7 +1228,10 @@ impl OxiApp {
                             ) {
                                 ui.scope_builder(
                                     egui::UiBuilder::new().id(ui.id().with("chat_changes")),
-                                    |ui| self.render_chat_changes(ui, &chat_changes),
+                                    |ui| {
+                                        let chat = self.conv.workspaces[wi].sessions[si].chat_id;
+                                        self.render_chat_changes(ui, chat, &chat_changes)
+                                    },
                                 );
                             }
                         }

@@ -612,17 +612,20 @@ impl OxiApp {
                 .hover_pos()
                 .is_some_and(|p| composer_card_rect.contains(p))
         });
+        let transcript_id = super::transcripts::transcript_ui_id(self.active_session().chat_id);
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), conversation_h),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                self.render_conversation(
-                    ui,
-                    column_center_w,
-                    conversation_h,
-                    composer_overlay_h,
-                    !pointer_over_composer,
-                );
+                ui.scope_builder(egui::UiBuilder::new().id(transcript_id), |ui| {
+                    self.render_conversation(
+                        ui,
+                        column_center_w,
+                        conversation_h,
+                        composer_overlay_h,
+                        !pointer_over_composer,
+                    );
+                });
             },
         );
 
