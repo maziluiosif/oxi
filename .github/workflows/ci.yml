@@ -81,7 +81,7 @@ jobs:
         if: env.RUST == 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev
+          sudo apt-get install -y libasound2-dev poppler-utils
 
       # Cached CMake build dirs keep absolute compiler paths, and a new runner image moves
       # them (windows-check died on "CMAKE_ASM_COMPILER ... is not a full path to an existing
@@ -125,6 +125,14 @@ jobs:
       - name: cargo test
         if: env.RUST == 'true'
         run: cargo test --locked
+
+      - name: Render a PDF beyond page 60 with Poppler
+        if: env.RUST == 'true'
+        run: cargo test --locked --lib portable_renderer_opens_page_61 -- --ignored
+
+      - name: Measure large spreadsheet scrolling
+        if: env.RUST == 'true'
+        run: cargo test --locked --lib spreadsheet_scroll_sample -- --ignored --nocapture
 
   audit:
     needs: changes

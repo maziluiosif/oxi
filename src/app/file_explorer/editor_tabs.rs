@@ -1318,6 +1318,7 @@ mod tab_tests {
         EditorState {
             documents: ["a", "b", "c", "d"]
                 .map(|path| EditorDocument {
+                    preview: None,
                     pinned: false,
                     markdown_preview_open: false,
                     path: path.into(),

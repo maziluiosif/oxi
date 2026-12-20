@@ -150,10 +150,12 @@ impl OxiApp {
         let modified = document.disk_modified;
         match kind {
             MediaKind::Image => image_view(ui, &path),
-            MediaKind::Pdf => super::document_view::pdf_view(ui, &path, modified),
-            MediaKind::Document => super::document_view::document_view(ui, &path, modified),
-            MediaKind::Spreadsheet => super::document_view::spreadsheet_view(ui, &path, modified),
-            MediaKind::Presentation => super::document_view::presentation_view(ui, &path, modified),
+            MediaKind::Pdf
+            | MediaKind::Document
+            | MediaKind::Spreadsheet
+            | MediaKind::Presentation => {
+                super::document_view::show(ui, document, kind);
+            }
             _ => media_card(ui, &path, kind, modified),
         }
     }
@@ -170,7 +172,7 @@ pub(super) fn reload_if_changed(
     ctx.forget_image(&file_uri(&document.path));
     ctx.forget_image(&format!("bytes://{}", document.path.display()));
     ctx.forget_image(&format!("bytes://{}.png", document.path.display()));
-    super::document_view::forget_document_cache(&document.path);
+    document.preview = None;
     let loaded_id = egui::Id::new(("oxi_remote_image", document.path.as_path()));
     ctx.data_mut(|d| d.remove::<bool>(loaded_id));
     document.disk_modified = crate::vfs::modified(&document.path);

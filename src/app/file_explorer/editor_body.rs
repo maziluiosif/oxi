@@ -2177,6 +2177,7 @@ mod tests {
         let mut app = OxiApp::new();
         let content = "fn demo() {\n    let value = 42;\n}\n".to_string();
         let doc = EditorDocument {
+            preview: None,
             pinned: false,
             markdown_preview_open: false,
             path: PathBuf::from("example.rs"),
@@ -2289,6 +2290,7 @@ mod tests {
         let mut app = OxiApp::new();
         let content = "Just a plain note.\n".to_string();
         let doc = EditorDocument {
+            preview: None,
             pinned: false,
             markdown_preview_open: false,
             path: PathBuf::from("notes.md"),

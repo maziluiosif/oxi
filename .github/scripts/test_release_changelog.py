@@ -34,6 +34,23 @@ class ReleaseChangelogTests(unittest.TestCase):
             },
         )
 
+    def test_wrapped_body_is_not_a_commit(self) -> None:
+        log = (
+            "feat: final dictation transcript\0- Send while dictating waits until it\n"
+            "  lands; typing cancels the send.\n- remove: old label\nRelease-As: 2.3.4\n\0\n"
+            "fix: preserve drafts\0\0\nfix: preserve drafts\0\0"
+        )
+        with mock.patch.object(release, "run", side_effect=[log, "src/app.rs"]):
+            commits, _ = release.collect_commits("v1.0.0")
+        self.assertIn("typing cancels the send", commits)
+        with mock.patch.dict(os.environ, {"RELEASE_VERSION": ""}):
+            self.assertEqual(release.requested_version("1.0.0", commits), "2.3.4")
+        result = release.fallback_notes(commits)
+        self.assertEqual(result["bump"], "minor")
+        self.assertEqual(result["sections"], {
+            "Added": ["Final dictation transcript"], "Fixed": ["Preserve drafts"]
+        })
+
     def test_fallback_detects_breaking_change(self) -> None:
         result = release.fallback_notes("- feat(api)!: replace provider format")
         self.assertEqual(result["bump"], "major")
