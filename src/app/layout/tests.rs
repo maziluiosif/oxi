@@ -1,0 +1,1596 @@
+//! Seam 1: build a layout through commands, then assert on the layout and the effects.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use super::*;
+
+const ROOT: &str = "/w/proj";
+
+/// What the app knows, set up per test.
+#[derive(Default)]
+struct World {
+    chats: HashMap<ChatRef, ChatFacts>,
+    unsaved: HashSet<DocRef>,
+    busy_terminals: HashSet<TabId>,
+}
+
+impl Facts for World {
+    fn chat(&self, chat: &ChatRef) -> ChatFacts {
+        self.chats.get(chat).cloned().unwrap_or_default()
+    }
+
+    fn unsaved(&self, doc: &DocRef) -> bool {
+        self.unsaved.contains(doc)
+    }
+
+    fn terminal_busy(&self, tab: TabId) -> bool {
+        self.busy_terminals.contains(&tab)
+    }
+}
+
+impl World {
+    fn chat_mut(&mut self, chat: &ChatRef) -> &mut ChatFacts {
+        self.chats.entry(chat.clone()).or_default()
+    }
+}
+
+/// A store with one empty worktree layout, active, and an empty world.
+struct Fixture {
+    store: LayoutStore,
+    world: World,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let mut store = LayoutStore::default();
+        store.insert(root(), Layout::new());
+        store.set_active_worktree(root());
+        Self {
+            store,
+            world: World::default(),
+        }
+    }
+
+    fn apply(&mut self, command: Command) -> Vec<Effect> {
+        let effects = self.store.apply(&root(), command, &self.world);
+        assert_invariants(self.layout());
+        effects
+    }
+
+    fn layout(&self) -> &Layout {
+        self.store
+            .layout(&root())
+            .expect("the worktree has a layout")
+    }
+
+    /// Opens `key` permanently at the end of the active group and returns its tab.
+    fn open(&mut self, key: TabKey) -> TabId {
+        self.apply(Command::Open {
+            key: key.clone(),
+            place: Place::Active,
+        });
+        self.layout().find(&key).expect("opened")
+    }
+
+    fn preview(&mut self, key: TabKey) -> TabId {
+        self.apply(Command::Preview {
+            key: key.clone(),
+            place: Place::Active,
+        });
+        self.layout().find(&key).expect("opened")
+    }
+
+    /// The keys of each group's tabs, left to right.
+    fn strips(&self) -> Vec<Vec<TabKey>> {
+        let layout = self.layout();
+        layout
+            .groups()
+            .into_iter()
+            .map(|g| {
+                layout
+                    .group(g)
+                    .expect("listed group")
+                    .tabs()
+                    .iter()
+                    .map(|t| layout.tab(*t).expect("listed tab").key().clone())
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn active_key(&self) -> Option<TabKey> {
+        let layout = self.layout();
+        Some(layout.tab(layout.active_tab()?)?.key().clone())
+    }
+}
+
+fn root() -> PathBuf {
+    PathBuf::from(ROOT)
+}
+
+fn file(name: &str) -> TabKey {
+    TabKey::File(Path::new(ROOT).join(name))
+}
+
+fn chat(n: u32) -> ChatRef {
+    ChatRef::SessionFile(PathBuf::from(format!("/sessions/s{n}.jsonl")))
+}
+
+fn chat_key(n: u32) -> TabKey {
+    TabKey::Chat(chat(n))
+}
+
+/// Checks every layout invariant through the public accessors.
+fn assert_invariants(layout: &Layout) {
+    let groups = layout.groups();
+    assert!(!groups.is_empty(), "at least one group");
+    assert!(groups.len() <= 2, "at most two groups in v1");
+    assert!(
+        groups.contains(&layout.active_group()),
+        "the active group exists"
+    );
+    let mut seen_tabs = HashSet::new();
+    let mut seen_keys = HashSet::new();
+    for g in &groups {
+        let group = layout.group(*g).expect("listed group exists");
+        if groups.len() > 1 {
+            assert!(!group.tabs().is_empty(), "only the only group may be empty");
+        }
+        match group.active() {
+            Some(active) => assert!(group.tabs().contains(&active), "active tab is in its group"),
+            None => assert!(
+                group.tabs().is_empty(),
+                "a group with tabs has an active tab"
+            ),
+        }
+        let mut previews = 0;
+        let mut unpinned_seen = false;
+        for id in group.tabs() {
+            assert!(seen_tabs.insert(*id), "a tab is in one group once");
+            let tab = layout.tab(*id).expect("listed tab exists");
+            if tab.key().is_unique() {
+                assert!(
+                    seen_keys.insert(tab.key().clone()),
+                    "duplicate key {:?}",
+                    tab.key()
+                );
+            }
+            if tab.preview() {
+                previews += 1;
+                assert!(tab.key().chat().is_none(), "chats are never previews");
+            }
+            if tab.pinned() {
+                assert!(!unpinned_seen, "pinned tabs sit first");
+            } else {
+                unpinned_seen = true;
+            }
+        }
+        assert!(previews <= 1, "at most one preview per group");
+    }
+}
+
+// Opening
+
+#[test]
+fn opening_the_same_key_twice_focuses_the_existing_tab() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    f.open(file("b.rs"));
+
+    let effects = f.apply(Command::Open {
+        key: file("a.rs"),
+        place: Place::Active,
+    });
+
+    assert_eq!(effects, vec![]);
+    assert_eq!(f.strips(), vec![vec![file("a.rs"), file("b.rs")]]);
+    assert_eq!(f.layout().active_tab(), Some(a));
+}
+
+// Preview tabs
+
+#[test]
+fn the_next_preview_replaces_the_preview_tab_in_place() {
+    let mut f = Fixture::new();
+    f.open(file("a.rs"));
+    let old = f.preview(file("b.rs"));
+    f.open(file("c.rs"));
+
+    f.apply(Command::Preview {
+        key: file("d.rs"),
+        place: Place::Active,
+    });
+
+    assert_eq!(
+        f.strips(),
+        vec![vec![file("a.rs"), file("d.rs"), file("c.rs")]]
+    );
+    assert_eq!(f.layout().tab(old), None);
+    assert!(
+        f.layout()
+            .tab(f.layout().find(&file("d.rs")).unwrap())
+            .unwrap()
+            .preview()
+    );
+    assert_eq!(f.active_key(), Some(file("d.rs")));
+}
+
+#[test]
+fn a_permanent_open_leaves_the_preview_tab_alone() {
+    let mut f = Fixture::new();
+    let preview = f.preview(file("a.rs"));
+
+    f.open(file("b.rs"));
+
+    assert_eq!(f.strips(), vec![vec![file("a.rs"), file("b.rs")]]);
+    assert!(f.layout().tab(preview).unwrap().preview());
+}
+
+#[test]
+fn chats_never_open_as_previews() {
+    let mut f = Fixture::new();
+
+    let tab = f.preview(chat_key(1));
+    f.preview(file("a.rs"));
+
+    assert!(!f.layout().tab(tab).unwrap().preview());
+    assert_eq!(f.strips(), vec![vec![chat_key(1), file("a.rs")]]);
+}
+
+#[test]
+fn opening_a_preview_permanently_promotes_it() {
+    let mut f = Fixture::new();
+    let tab = f.preview(file("a.rs"));
+
+    f.open(file("a.rs"));
+
+    assert!(!f.layout().tab(tab).unwrap().preview());
+}
+
+#[test]
+fn previewing_an_open_tab_focuses_it_without_making_it_a_preview() {
+    let mut f = Fixture::new();
+    let tab = f.open(file("a.rs"));
+    f.open(file("b.rs"));
+
+    f.preview(file("a.rs"));
+
+    assert!(!f.layout().tab(tab).unwrap().preview());
+    assert_eq!(f.layout().active_tab(), Some(tab));
+}
+
+#[test]
+fn double_clicking_or_editing_a_preview_promotes_it() {
+    let mut f = Fixture::new();
+    let tab = f.preview(file("a.rs"));
+
+    let effects = f.apply(Command::Promote(tab));
+    f.preview(file("b.rs"));
+
+    assert_eq!(effects, vec![]);
+    assert!(!f.layout().tab(tab).unwrap().preview());
+    assert_eq!(f.strips(), vec![vec![file("a.rs"), file("b.rs")]]);
+}
+
+// Pinning
+
+#[test]
+fn pinning_moves_a_tab_to_the_end_of_the_pinned_tabs() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    f.open(file("b.rs"));
+    let c = f.open(file("c.rs"));
+
+    f.apply(Command::Pin(a));
+    f.apply(Command::Pin(c));
+
+    assert_eq!(
+        f.strips(),
+        vec![vec![file("a.rs"), file("c.rs"), file("b.rs")]]
+    );
+    assert!(f.layout().tab(c).unwrap().pinned());
+}
+
+#[test]
+fn unpinning_moves_a_tab_just_after_the_pinned_tabs() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    let b = f.open(file("b.rs"));
+    f.open(file("c.rs"));
+    f.apply(Command::Pin(a));
+    f.apply(Command::Pin(b));
+
+    f.apply(Command::Unpin(a));
+
+    assert_eq!(
+        f.strips(),
+        vec![vec![file("b.rs"), file("a.rs"), file("c.rs")]]
+    );
+    assert!(!f.layout().tab(a).unwrap().pinned());
+}
+
+#[test]
+fn new_tabs_never_open_among_pinned_tabs() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    f.apply(Command::Pin(a));
+
+    f.apply(Command::Open {
+        key: chat_key(1),
+        place: Place::After(a),
+    });
+
+    assert_eq!(f.strips(), vec![vec![file("a.rs"), chat_key(1)]]);
+}
+
+#[test]
+fn pinning_a_preview_promotes_it() {
+    let mut f = Fixture::new();
+    let tab = f.preview(file("a.rs"));
+
+    f.apply(Command::Pin(tab));
+
+    let tab = f.layout().tab(tab).unwrap();
+    assert!(tab.pinned());
+    assert!(!tab.preview());
+}
+
+// Splits, moves and merges
+
+/// Opens `a.rs`, `b.rs` and `c.rs`, then splits `c.rs` into a second group.
+fn split_fixture() -> (Fixture, [TabId; 3]) {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    let b = f.open(file("b.rs"));
+    let c = f.open(file("c.rs"));
+    f.apply(Command::Split(c));
+    (f, [a, b, c])
+}
+
+#[test]
+fn split_right_moves_a_tab_into_a_new_group_on_the_right() {
+    let (f, [_, b, c]) = split_fixture();
+
+    assert_eq!(
+        f.strips(),
+        vec![vec![file("a.rs"), file("b.rs")], vec![file("c.rs")]]
+    );
+    let [left, right] = f.layout().groups()[..] else {
+        panic!("two groups")
+    };
+    assert_eq!(f.layout().active_group(), right);
+    assert_eq!(f.layout().active_tab(), Some(c));
+    assert_eq!(f.layout().group(left).unwrap().active(), Some(b));
+    assert_eq!(f.layout().split_ratio(), Some(0.5));
+}
+
+#[test]
+fn splitting_the_only_tab_of_the_only_group_changes_nothing() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    let before = f.layout().clone();
+
+    let effects = f.apply(Command::Split(a));
+
+    assert_eq!(effects, vec![]);
+    assert_eq!(f.layout(), &before);
+}
+
+#[test]
+fn split_right_while_split_moves_the_tab_to_the_other_group() {
+    let (mut f, [a, ..]) = split_fixture();
+
+    f.apply(Command::Split(a));
+
+    assert_eq!(
+        f.strips(),
+        vec![vec![file("b.rs")], vec![file("c.rs"), file("a.rs")]]
+    );
+}
+
+#[test]
+fn moving_the_last_tab_of_a_group_collapses_the_split() {
+    let (mut f, [_, _, c]) = split_fixture();
+    let left = f.layout().groups()[0];
+
+    f.apply(Command::Move {
+        tab: c,
+        group: left,
+        index: 0,
+    });
+
+    assert_eq!(
+        f.strips(),
+        vec![vec![file("c.rs"), file("a.rs"), file("b.rs")]]
+    );
+    assert!(!f.layout().is_split());
+    assert_eq!(f.layout().split_ratio(), None);
+    assert_eq!(f.layout().active_tab(), Some(c));
+}
+
+#[test]
+fn moving_a_tab_to_the_other_group_puts_it_at_the_drop_index_and_focuses_it() {
+    let (mut f, [a, ..]) = split_fixture();
+    let right = f.layout().groups()[1];
+    f.apply(Command::Focus(a));
+
+    f.apply(Command::Move {
+        tab: a,
+        group: right,
+        index: 0,
+    });
+
+    assert_eq!(
+        f.strips(),
+        vec![vec![file("b.rs")], vec![file("a.rs"), file("c.rs")]]
+    );
+    assert_eq!(f.layout().active_group(), right);
+    assert_eq!(f.layout().active_tab(), Some(a));
+}
+
+#[test]
+fn dragging_a_preview_promotes_it() {
+    let mut f = Fixture::new();
+    f.open(file("a.rs"));
+    let preview = f.preview(file("b.rs"));
+
+    f.apply(Command::Reorder {
+        tab: preview,
+        index: 0,
+    });
+
+    assert_eq!(f.strips(), vec![vec![file("b.rs"), file("a.rs")]]);
+    assert!(!f.layout().tab(preview).unwrap().preview());
+}
+
+#[test]
+fn reordering_keeps_pinned_tabs_first() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    let b = f.open(file("b.rs"));
+    f.apply(Command::Pin(a));
+
+    f.apply(Command::Reorder { tab: b, index: 0 });
+    f.apply(Command::Reorder { tab: a, index: 5 });
+
+    assert_eq!(f.strips(), vec![vec![file("a.rs"), file("b.rs")]]);
+}
+
+#[test]
+fn merge_moves_the_second_groups_tabs_to_the_end_of_the_first() {
+    let (mut f, _) = split_fixture();
+    let right = f.layout().groups()[1];
+    let d = f.open(file("d.rs"));
+    f.apply(Command::Pin(d));
+
+    let effects = f.apply(Command::Merge);
+
+    assert_eq!(effects, vec![]);
+    assert_eq!(
+        f.strips(),
+        vec![vec![file("d.rs"), file("a.rs"), file("b.rs"), file("c.rs")]]
+    );
+    assert!(f.layout().group(right).is_none());
+    assert_eq!(f.layout().active_tab(), Some(d));
+}
+
+#[test]
+fn merging_keeps_one_preview() {
+    let (mut f, _) = split_fixture();
+    let right_preview = f.preview(file("r.rs"));
+    let left = f.layout().groups()[0];
+    f.apply(Command::Focus(f.layout().group(left).unwrap().tabs()[0]));
+    let left_preview = f.preview(file("l.rs"));
+
+    f.apply(Command::Merge);
+
+    assert!(f.layout().tab(left_preview).unwrap().preview());
+    assert!(!f.layout().tab(right_preview).unwrap().preview());
+}
+
+// Routing
+
+#[test]
+fn new_chats_terminals_and_files_go_to_the_end_of_the_active_group() {
+    let (mut f, [a, ..]) = split_fixture();
+    f.apply(Command::Focus(a));
+
+    for key in [chat_key(1), TabKey::Terminal, TabKey::Untitled(1)] {
+        f.apply(Command::Open {
+            key,
+            place: Place::Active,
+        });
+    }
+
+    assert_eq!(
+        f.strips(),
+        vec![
+            vec![
+                file("a.rs"),
+                file("b.rs"),
+                chat_key(1),
+                TabKey::Terminal,
+                TabKey::Untitled(1)
+            ],
+            vec![file("c.rs")]
+        ]
+    );
+    assert_eq!(f.active_key(), Some(TabKey::Untitled(1)));
+}
+
+#[test]
+fn every_terminal_gets_its_own_tab() {
+    let mut f = Fixture::new();
+
+    for _ in 0..2 {
+        f.apply(Command::Open {
+            key: TabKey::Terminal,
+            place: Place::Active,
+        });
+    }
+
+    assert_eq!(f.strips(), vec![vec![TabKey::Terminal, TabKey::Terminal]]);
+}
+
+#[test]
+fn an_owned_chat_opens_as_a_view_only_tab_at_the_end_of_the_active_group() {
+    let mut f = Fixture::new();
+    f.open(chat_key(1));
+    f.open(file("a.rs"));
+    f.world.chat_mut(&chat(2)).owner = Some(chat(1));
+
+    let worker = f.open(chat_key(2));
+
+    assert!(f.layout().tab(worker).unwrap().view_only());
+    assert_eq!(
+        f.strips(),
+        vec![vec![chat_key(1), file("a.rs"), chat_key(2)]]
+    );
+}
+
+#[test]
+fn a_fork_opens_right_after_its_source() {
+    let mut f = Fixture::new();
+    let source = f.open(chat_key(1));
+    f.open(file("a.rs"));
+
+    f.apply(Command::Open {
+        key: chat_key(2),
+        place: Place::After(source),
+    });
+
+    assert_eq!(
+        f.strips(),
+        vec![vec![chat_key(1), chat_key(2), file("a.rs")]]
+    );
+    assert_eq!(f.active_key(), Some(chat_key(2)));
+}
+
+#[test]
+fn opening_an_archived_chat_unarchives_it_at_the_end_of_the_active_group() {
+    let mut f = Fixture::new();
+    f.open(file("a.rs"));
+    f.world.chat_mut(&chat(1)).archived = true;
+
+    let effects = f.apply(Command::Open {
+        key: chat_key(1),
+        place: Place::Active,
+    });
+
+    assert_eq!(effects, vec![Effect::UnarchiveChat(chat(1))]);
+    assert_eq!(f.strips(), vec![vec![file("a.rs"), chat_key(1)]]);
+}
+
+#[test]
+fn opening_in_the_other_group_splits_the_view() {
+    let mut f = Fixture::new();
+    f.open(file("a.rs"));
+
+    f.apply(Command::Preview {
+        key: file("b.rs"),
+        place: Place::Other,
+    });
+
+    assert_eq!(f.strips(), vec![vec![file("a.rs")], vec![file("b.rs")]]);
+    assert_eq!(f.layout().active_group(), f.layout().groups()[1]);
+}
+
+#[test]
+fn opening_in_the_other_group_of_an_empty_layout_uses_the_only_group() {
+    let mut f = Fixture::new();
+
+    f.apply(Command::Open {
+        key: file("a.rs"),
+        place: Place::Other,
+    });
+
+    assert_eq!(f.strips(), vec![vec![file("a.rs")]]);
+}
+
+#[test]
+fn a_link_from_a_chat_opens_in_the_active_group_when_not_split() {
+    let mut f = Fixture::new();
+    let chat_tab = f.open(chat_key(1));
+
+    let effects = f.apply(Command::Route {
+        key: file("a.rs"),
+        from: chat_tab,
+    });
+
+    assert_eq!(effects, vec![]);
+    assert_eq!(f.strips(), vec![vec![chat_key(1), file("a.rs")]]);
+    assert!(
+        !f.layout()
+            .tab(f.layout().find(&file("a.rs")).unwrap())
+            .unwrap()
+            .preview()
+    );
+}
+
+/// A chat on the left with `a.rs` beside it, and `c.rs` alone on the right.
+fn chat_split_fixture() -> (Fixture, TabId) {
+    let mut f = Fixture::new();
+    let chat_tab = f.open(chat_key(1));
+    f.open(file("a.rs"));
+    let c = f.open(file("c.rs"));
+    f.apply(Command::Split(c));
+    f.apply(Command::Focus(chat_tab));
+    (f, chat_tab)
+}
+
+#[test]
+fn a_link_from_a_chat_opens_in_the_other_group_when_split() {
+    let (mut f, chat_tab) = chat_split_fixture();
+
+    f.apply(Command::Route {
+        key: file("new.rs"),
+        from: chat_tab,
+    });
+
+    assert_eq!(
+        f.strips(),
+        vec![
+            vec![chat_key(1), file("a.rs")],
+            vec![file("c.rs"), file("new.rs")]
+        ]
+    );
+    assert_eq!(f.active_key(), Some(file("new.rs")));
+    let left = f.layout().groups()[0];
+    assert_eq!(f.layout().group(left).unwrap().active(), Some(chat_tab));
+}
+
+#[test]
+fn a_link_from_a_chat_moves_a_tab_open_beside_the_chat_to_the_other_group() {
+    let (mut f, chat_tab) = chat_split_fixture();
+
+    f.apply(Command::Route {
+        key: file("a.rs"),
+        from: chat_tab,
+    });
+
+    assert_eq!(
+        f.strips(),
+        vec![vec![chat_key(1)], vec![file("c.rs"), file("a.rs")]]
+    );
+    assert_eq!(f.active_key(), Some(file("a.rs")));
+}
+
+#[test]
+fn a_link_from_a_chat_focuses_a_tab_already_in_the_other_group() {
+    let (mut f, chat_tab) = chat_split_fixture();
+    f.open(file("d.rs"));
+    f.apply(Command::Focus(chat_tab));
+    let right = f.layout().groups()[1];
+    f.apply(Command::Move {
+        tab: f.layout().find(&file("d.rs")).unwrap(),
+        group: right,
+        index: 0,
+    });
+    f.apply(Command::Focus(chat_tab));
+
+    f.apply(Command::Route {
+        key: file("c.rs"),
+        from: chat_tab,
+    });
+
+    assert_eq!(
+        f.strips(),
+        vec![
+            vec![chat_key(1), file("a.rs")],
+            vec![file("d.rs"), file("c.rs")]
+        ]
+    );
+    assert_eq!(f.active_key(), Some(file("c.rs")));
+}
+
+// Closing
+
+/// Applies the command a confirm effect offers, as the app does when the user agrees.
+fn agree(effects: Vec<Effect>) -> Command {
+    match &effects[..] {
+        [Effect::Confirm(confirm)] => confirm.then.clone(),
+        other => panic!("expected one confirm, got {other:?}"),
+    }
+}
+
+fn confirm_items(effects: &[Effect]) -> Vec<ConfirmItem> {
+    match effects {
+        [Effect::Confirm(confirm)] => confirm.items.clone(),
+        other => panic!("expected one confirm, got {other:?}"),
+    }
+}
+
+#[test]
+fn closing_the_active_tab_shows_its_right_neighbour_or_else_its_left() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    let b = f.open(file("b.rs"));
+    let c = f.open(file("c.rs"));
+
+    f.apply(Command::Focus(b));
+    f.apply(Command::close(b));
+    assert_eq!(f.layout().active_tab(), Some(c));
+
+    f.apply(Command::close(c));
+    assert_eq!(f.layout().active_tab(), Some(a));
+}
+
+#[test]
+fn closing_the_last_tab_of_a_group_collapses_the_split() {
+    let (mut f, [_, _, c]) = split_fixture();
+
+    let effects = f.apply(Command::close(c));
+
+    assert_eq!(effects, vec![]);
+    assert_eq!(f.strips(), vec![vec![file("a.rs"), file("b.rs")]]);
+    assert!(!f.layout().is_split());
+}
+
+#[test]
+fn closing_the_last_tab_of_the_only_group_leaves_it_empty() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+
+    f.apply(Command::close(a));
+
+    assert_eq!(f.strips(), vec![Vec::<TabKey>::new()]);
+    assert_eq!(f.layout().active_tab(), None);
+}
+
+#[test]
+fn cmd_w_on_a_pinned_tab_changes_nothing_and_has_no_effects() {
+    let mut f = Fixture::new();
+    let a = f.open(chat_key(1));
+    f.apply(Command::Pin(a));
+    let before = f.layout().clone();
+
+    let effects = f.apply(Command::close(a));
+
+    assert_eq!(effects, vec![]);
+    assert_eq!(f.layout(), &before);
+}
+
+#[test]
+fn closing_an_idle_chat_archives_it() {
+    let mut f = Fixture::new();
+    let tab = f.open(chat_key(1));
+
+    let effects = f.apply(Command::close(tab));
+
+    assert_eq!(effects, vec![Effect::ArchiveChat(chat(1))]);
+    assert_eq!(f.strips(), vec![Vec::<TabKey>::new()]);
+}
+
+#[test]
+fn closing_a_working_monitoring_or_needs_you_chat_asks_first() {
+    for busy in [Busy::Working, Busy::Monitoring, Busy::NeedsYou] {
+        let mut f = Fixture::new();
+        let tab = f.open(chat_key(1));
+        f.world.chat_mut(&chat(1)).busy = Some(busy);
+        let before = f.layout().clone();
+
+        let effects = f.apply(Command::close(tab));
+
+        assert_eq!(
+            effects,
+            vec![Effect::Confirm(Confirm {
+                items: vec![ConfirmItem::BusyChat {
+                    chat: chat(1),
+                    busy
+                }],
+                archives: vec![chat(1)],
+                then: Command::Close {
+                    tab,
+                    confirmed: vec![ConfirmItem::BusyChat {
+                        chat: chat(1),
+                        busy
+                    }],
+                },
+            })]
+        );
+        assert_eq!(f.layout(), &before);
+    }
+}
+
+#[test]
+fn a_confirmed_close_stops_a_working_chat_before_archiving_it() {
+    let mut f = Fixture::new();
+    let tab = f.open(chat_key(1));
+    f.world.chat_mut(&chat(1)).busy = Some(Busy::Working);
+
+    let effects = f.apply(Command::close(tab));
+    let effects = f.apply(agree(effects));
+
+    assert_eq!(
+        effects,
+        vec![Effect::StopAgent(chat(1)), Effect::ArchiveChat(chat(1))]
+    );
+    assert_eq!(f.layout().find(&chat_key(1)), None);
+}
+
+#[test]
+fn a_confirmed_close_kills_a_monitoring_chats_background_tools() {
+    let mut f = Fixture::new();
+    let tab = f.open(chat_key(1));
+    f.world.chat_mut(&chat(1)).busy = Some(Busy::Monitoring);
+
+    let effects = f.apply(Command::close(tab));
+    let effects = f.apply(agree(effects));
+
+    assert_eq!(
+        effects,
+        vec![
+            Effect::KillBackgroundTools(chat(1)),
+            Effect::ArchiveChat(chat(1))
+        ]
+    );
+}
+
+#[test]
+fn closing_a_lead_stops_its_running_owned_chats_and_closes_their_view_only_tabs() {
+    let mut f = Fixture::new();
+    let lead = f.open(chat_key(1));
+    for worker in [2, 3] {
+        f.world.chat_mut(&chat(worker)).owner = Some(chat(1));
+        f.open(chat_key(worker));
+    }
+    f.open(file("a.rs"));
+    f.world.chat_mut(&chat(1)).running_owned = vec![chat(2)];
+
+    let effects = f.apply(Command::close(lead));
+    assert_eq!(
+        confirm_items(&effects),
+        vec![ConfirmItem::OwnedChat {
+            lead: chat(1),
+            chat: chat(2)
+        }]
+    );
+    let effects = f.apply(agree(effects));
+
+    assert_eq!(
+        effects,
+        vec![Effect::StopAgent(chat(2)), Effect::ArchiveChat(chat(1))]
+    );
+    assert_eq!(f.strips(), vec![vec![file("a.rs")]]);
+}
+
+#[test]
+fn closing_a_view_only_tab_closes_only_the_view() {
+    let mut f = Fixture::new();
+    f.world.chat_mut(&chat(2)).owner = Some(chat(1));
+    f.world.chat_mut(&chat(2)).busy = Some(Busy::Working);
+    let worker = f.open(chat_key(2));
+
+    let effects = f.apply(Command::close(worker));
+
+    assert_eq!(effects, vec![]);
+    assert_eq!(f.layout().find(&chat_key(2)), None);
+}
+
+#[test]
+fn closing_a_never_sent_chat_stashes_its_text_and_skips_the_reopen_stack() {
+    let mut f = Fixture::new();
+    let new_chat = ChatRef::InMemory(7);
+    let tab = f.open(TabKey::Chat(new_chat.clone()));
+    f.world.chat_mut(&new_chat).composer_text = true;
+
+    let effects = f.apply(Command::close(tab));
+    let reopened = f.apply(Command::Reopen);
+
+    assert_eq!(
+        effects,
+        vec![
+            Effect::StashComposer(new_chat.clone()),
+            Effect::DropNewChat(new_chat)
+        ]
+    );
+    assert_eq!(reopened, vec![]);
+    assert_eq!(f.strips(), vec![Vec::<TabKey>::new()]);
+}
+
+#[test]
+fn closing_an_empty_never_sent_chat_discards_it() {
+    let mut f = Fixture::new();
+    let new_chat = ChatRef::InMemory(7);
+    let tab = f.open(TabKey::Chat(new_chat.clone()));
+
+    let effects = f.apply(Command::close(tab));
+
+    assert_eq!(effects, vec![Effect::DropNewChat(new_chat)]);
+}
+
+#[test]
+fn closing_an_unsaved_file_asks_first() {
+    let mut f = Fixture::new();
+    let tab = f.open(file("a.rs"));
+    let doc = DocRef::Path(Path::new(ROOT).join("a.rs"));
+    f.world.unsaved.insert(doc.clone());
+
+    let effects = f.apply(Command::close(tab));
+
+    assert_eq!(
+        confirm_items(&effects),
+        vec![ConfirmItem::UnsavedDocument(doc)]
+    );
+    assert_eq!(f.strips(), vec![vec![file("a.rs")]]);
+}
+
+#[test]
+fn dont_save_closes_the_file_and_deletes_its_draft() {
+    let mut f = Fixture::new();
+    let tab = f.open(file("a.rs"));
+    f.world
+        .unsaved
+        .insert(DocRef::Path(Path::new(ROOT).join("a.rs")));
+
+    let effects = f.apply(Command::close(tab));
+    let effects = f.apply(agree(effects));
+
+    assert_eq!(effects, vec![Effect::DeleteDraft(tab)]);
+    assert_eq!(f.strips(), vec![Vec::<TabKey>::new()]);
+}
+
+#[test]
+fn closing_an_unsaved_file_does_not_ask_while_its_working_tree_diff_stays_open() {
+    let mut f = Fixture::new();
+    let tab = f.open(file("a.rs"));
+    f.open(TabKey::Diff {
+        path: Path::new(ROOT).join("a.rs"),
+        source: DiffSource::WorkTree,
+    });
+    f.world
+        .unsaved
+        .insert(DocRef::Path(Path::new(ROOT).join("a.rs")));
+
+    let effects = f.apply(Command::close(tab));
+
+    assert_eq!(effects, vec![]);
+    assert_eq!(f.layout().find(&file("a.rs")), None);
+}
+
+#[test]
+fn closing_a_terminal_kills_its_shell_and_deletes_its_scrollback() {
+    let mut f = Fixture::new();
+    f.apply(Command::Open {
+        key: TabKey::Terminal,
+        place: Place::Active,
+    });
+    let tab = f.layout().active_tab().unwrap();
+
+    let effects = f.apply(Command::close(tab));
+
+    assert_eq!(
+        effects,
+        vec![Effect::KillTerminal(tab), Effect::DeleteScrollback(tab)]
+    );
+}
+
+#[test]
+fn closing_a_terminal_running_a_program_asks_first() {
+    let mut f = Fixture::new();
+    f.apply(Command::Open {
+        key: TabKey::Terminal,
+        place: Place::Active,
+    });
+    let tab = f.layout().active_tab().unwrap();
+    f.world.busy_terminals.insert(tab);
+
+    let effects = f.apply(Command::close(tab));
+
+    assert_eq!(
+        confirm_items(&effects),
+        vec![ConfirmItem::RunningTerminal(tab)]
+    );
+}
+
+// Bulk closes
+
+/// One group: pinned chat 1, busy chat 2, unsaved `a.rs`, chat 3 (the target), idle chat 4.
+fn bulk_fixture() -> (Fixture, TabId) {
+    let mut f = Fixture::new();
+    let pinned = f.open(chat_key(1));
+    f.apply(Command::Pin(pinned));
+    f.open(chat_key(2));
+    f.open(file("a.rs"));
+    let target = f.open(chat_key(3));
+    f.open(chat_key(4));
+    f.world.chat_mut(&chat(2)).busy = Some(Busy::Working);
+    f.world
+        .unsaved
+        .insert(DocRef::Path(Path::new(ROOT).join("a.rs")));
+    (f, target)
+}
+
+#[test]
+fn close_others_skips_pinned_tabs_reports_the_chats_it_archives_and_asks_once() {
+    let (mut f, target) = bulk_fixture();
+    let a = f.layout().find(&file("a.rs")).unwrap();
+
+    let effects = f.apply(Command::close_others(target));
+    let [Effect::Confirm(confirm)] = &effects[..] else {
+        panic!("expected one confirm, got {effects:?}")
+    };
+    assert_eq!(
+        confirm.items,
+        vec![
+            ConfirmItem::BusyChat {
+                chat: chat(2),
+                busy: Busy::Working
+            },
+            ConfirmItem::UnsavedDocument(DocRef::Path(Path::new(ROOT).join("a.rs"))),
+        ]
+    );
+    assert_eq!(confirm.archives, vec![chat(2), chat(4)]);
+    let effects = f.apply(agree(effects));
+
+    assert_eq!(
+        effects,
+        vec![
+            Effect::StopAgent(chat(2)),
+            Effect::ArchiveChat(chat(2)),
+            Effect::DeleteDraft(a),
+            Effect::ArchiveChat(chat(4)),
+        ]
+    );
+    assert_eq!(f.strips(), vec![vec![chat_key(1), chat_key(3)]]);
+    assert_eq!(f.layout().active_tab(), Some(target));
+}
+
+#[test]
+fn close_others_with_nothing_to_lose_archives_without_asking() {
+    let mut f = Fixture::new();
+    f.open(chat_key(1));
+    let target = f.open(file("a.rs"));
+
+    let effects = f.apply(Command::close_others(target));
+
+    assert_eq!(effects, vec![Effect::ArchiveChat(chat(1))]);
+    assert_eq!(f.strips(), vec![vec![file("a.rs")]]);
+}
+
+#[test]
+fn close_to_the_right_closes_only_unpinned_tabs_right_of_the_target() {
+    let (mut f, _) = bulk_fixture();
+    let one = f.layout().find(&chat_key(1)).unwrap();
+    let two = f.layout().find(&chat_key(2)).unwrap();
+    let a = f.layout().find(&file("a.rs")).unwrap();
+    f.apply(Command::Pin(two));
+
+    let effects = f.apply(Command::close_to_right(one));
+    assert_eq!(
+        confirm_items(&effects),
+        vec![ConfirmItem::UnsavedDocument(DocRef::Path(
+            Path::new(ROOT).join("a.rs")
+        ))]
+    );
+    let effects = f.apply(agree(effects));
+
+    assert_eq!(
+        effects,
+        vec![
+            Effect::DeleteDraft(a),
+            Effect::ArchiveChat(chat(3)),
+            Effect::ArchiveChat(chat(4)),
+        ]
+    );
+    assert_eq!(f.strips(), vec![vec![chat_key(1), chat_key(2)]]);
+}
+
+// Two-step confirmation (Q52)
+
+#[test]
+fn a_confirmed_close_asks_again_only_about_items_that_became_busy_or_unsaved() {
+    let (mut f, target) = bulk_fixture();
+    let a = f.layout().find(&file("a.rs")).unwrap();
+    let first = f.apply(Command::close_others(target));
+
+    // While the prompt is open, chat 4 starts needing you and chat 2 moves on to monitoring.
+    f.world.chat_mut(&chat(4)).busy = Some(Busy::NeedsYou);
+    f.world.chat_mut(&chat(2)).busy = Some(Busy::Monitoring);
+    let second = f.apply(agree(first));
+
+    assert_eq!(
+        confirm_items(&second),
+        vec![ConfirmItem::BusyChat {
+            chat: chat(4),
+            busy: Busy::NeedsYou
+        }]
+    );
+    assert_eq!(
+        f.strips()[0].len(),
+        5,
+        "nothing closes before the second answer"
+    );
+    let effects = f.apply(agree(second));
+    assert_eq!(
+        effects,
+        vec![
+            Effect::KillBackgroundTools(chat(2)),
+            Effect::ArchiveChat(chat(2)),
+            Effect::DeleteDraft(a),
+            Effect::StopAgent(chat(4)),
+            Effect::ArchiveChat(chat(4)),
+        ]
+    );
+}
+
+#[test]
+fn a_confirmed_close_goes_ahead_for_items_that_no_longer_need_confirmation() {
+    let (mut f, target) = bulk_fixture();
+    let first = f.apply(Command::close_others(target));
+
+    // While the prompt is open, chat 2 finishes and the user saves `a.rs` from the dialog.
+    f.world.chat_mut(&chat(2)).busy = None;
+    f.world.unsaved.clear();
+    let effects = f.apply(agree(first));
+
+    assert_eq!(
+        effects,
+        vec![Effect::ArchiveChat(chat(2)), Effect::ArchiveChat(chat(4))]
+    );
+    assert_eq!(f.strips(), vec![vec![chat_key(1), chat_key(3)]]);
+}
+
+// Reopen (⌘⇧T)
+
+#[test]
+fn reopen_unarchives_a_chat_at_its_previous_index_and_group() {
+    let (mut f, [a, ..]) = split_fixture();
+    f.apply(Command::Focus(a));
+    f.apply(Command::Open {
+        key: chat_key(1),
+        place: Place::After(a),
+    });
+    let tab = f.layout().find(&chat_key(1)).unwrap();
+    f.apply(Command::close(tab));
+    let right_tab = f.layout().group(f.layout().groups()[1]).unwrap().tabs()[0];
+    f.apply(Command::Focus(right_tab));
+
+    let effects = f.apply(Command::Reopen);
+
+    assert_eq!(effects, vec![Effect::UnarchiveChat(chat(1))]);
+    assert_eq!(
+        f.strips(),
+        vec![
+            vec![file("a.rs"), chat_key(1), file("b.rs")],
+            vec![file("c.rs")]
+        ]
+    );
+    assert_eq!(f.active_key(), Some(chat_key(1)));
+}
+
+#[test]
+fn reopen_falls_back_to_the_end_of_the_active_group_when_the_group_is_gone() {
+    let (mut f, [_, _, c]) = split_fixture();
+    let chat_tab = f.open(chat_key(1));
+    f.apply(Command::Reorder {
+        tab: chat_tab,
+        index: 0,
+    });
+    f.apply(Command::close(chat_tab));
+    f.apply(Command::close(c));
+
+    f.apply(Command::Reopen);
+    f.apply(Command::Reopen);
+
+    assert_eq!(
+        f.strips(),
+        vec![vec![file("a.rs"), file("b.rs"), file("c.rs"), chat_key(1)]]
+    );
+}
+
+#[test]
+fn reopen_skips_deleted_chats() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    let chat_tab = f.open(chat_key(1));
+    f.apply(Command::close(a));
+    f.apply(Command::close(chat_tab));
+    f.world.chat_mut(&chat(1)).deleted = true;
+
+    let effects = f.apply(Command::Reopen);
+
+    assert_eq!(effects, vec![]);
+    assert_eq!(f.strips(), vec![vec![file("a.rs")]]);
+}
+
+#[test]
+fn reopen_never_brings_back_a_terminal() {
+    let mut f = Fixture::new();
+    let diff = TabKey::Diff {
+        path: Path::new(ROOT).join("a.rs"),
+        source: DiffSource::Staged,
+    };
+    let diff_tab = f.open(diff.clone());
+    f.apply(Command::Open {
+        key: TabKey::Terminal,
+        place: Place::Active,
+    });
+    let terminal = f.layout().active_tab().unwrap();
+    f.apply(Command::close(diff_tab));
+    f.apply(Command::close(terminal));
+
+    f.apply(Command::Reopen);
+    let again = f.apply(Command::Reopen);
+
+    assert_eq!(f.strips(), vec![vec![diff]]);
+    assert_eq!(again, vec![]);
+}
+
+#[test]
+fn reopen_remembers_the_last_ten_closed_tabs() {
+    let mut f = Fixture::new();
+    for n in 0..12 {
+        let tab = f.open(file(&format!("{n}.rs")));
+        f.apply(Command::close(tab));
+    }
+
+    for _ in 0..12 {
+        f.apply(Command::Reopen);
+    }
+
+    let reopened: Vec<TabKey> = (2..12).rev().map(|n| file(&format!("{n}.rs"))).collect();
+    assert_eq!(
+        f.strips(),
+        vec![reopened.into_iter().rev().collect::<Vec<_>>()]
+    );
+}
+
+#[test]
+fn reopening_a_tab_that_is_open_again_focuses_it() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    f.open(file("b.rs"));
+    f.apply(Command::close(a));
+    f.open(file("a.rs"));
+    f.open(file("c.rs"));
+
+    f.apply(Command::Reopen);
+
+    assert_eq!(
+        f.strips(),
+        vec![vec![file("b.rs"), file("a.rs"), file("c.rs")]]
+    );
+    assert_eq!(f.active_key(), Some(file("a.rs")));
+}
+
+// Deleting a chat (Q64)
+
+#[test]
+fn deleting_a_chat_stops_it_and_closes_its_tab_even_if_pinned_without_a_reopen_entry() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    let tab = f.open(chat_key(1));
+    f.apply(Command::Pin(tab));
+    f.apply(Command::close(a));
+    f.world.chat_mut(&chat(1)).busy = Some(Busy::Working);
+
+    let effects = f.apply(Command::DeleteChat(chat(1)));
+
+    assert_eq!(
+        effects,
+        vec![Effect::StopAgent(chat(1)), Effect::DeleteChatDraft(chat(1))]
+    );
+    assert_eq!(f.strips(), vec![Vec::<TabKey>::new()]);
+    f.apply(Command::Reopen);
+    assert_eq!(f.apply(Command::Reopen), vec![]);
+    assert_eq!(f.strips(), vec![vec![file("a.rs")]]);
+}
+
+#[test]
+fn deleting_a_chat_without_a_tab_drops_it_from_the_reopen_stack() {
+    let mut f = Fixture::new();
+    let tab = f.open(chat_key(1));
+    f.apply(Command::close(tab));
+
+    let effects = f.apply(Command::DeleteChat(chat(1)));
+
+    assert_eq!(effects, vec![Effect::DeleteChatDraft(chat(1))]);
+    assert_eq!(f.apply(Command::Reopen), vec![]);
+    assert_eq!(f.strips(), vec![Vec::<TabKey>::new()]);
+}
+
+// The chat key
+
+#[test]
+fn the_chat_key_upgrades_in_place_once_the_session_file_exists() {
+    let mut f = Fixture::new();
+    f.open(file("a.rs"));
+    let tab = f.open(TabKey::Chat(ChatRef::InMemory(7)));
+    f.open(file("b.rs"));
+
+    let upgraded = f.store.upgrade_chat(7, PathBuf::from("/sessions/s1.jsonl"));
+
+    assert!(upgraded);
+    assert_eq!(f.layout().find(&chat_key(1)), Some(tab));
+    assert_eq!(
+        f.strips(),
+        vec![vec![file("a.rs"), chat_key(1), file("b.rs")]]
+    );
+    assert_eq!(
+        f.apply(Command::close(tab)),
+        vec![Effect::ArchiveChat(chat(1))]
+    );
+}
+
+#[test]
+fn upgrading_an_unknown_new_chat_changes_nothing() {
+    let mut f = Fixture::new();
+    f.open(chat_key(1));
+    let before = f.layout().clone();
+
+    assert!(!f.store.upgrade_chat(7, PathBuf::from("/sessions/s2.jsonl")));
+    assert_eq!(f.layout(), &before);
+}
+
+// Worktrees
+
+#[test]
+fn showing_a_tab_of_another_worktree_switches_to_it() {
+    let mut f = Fixture::new();
+    let other = PathBuf::from("/w/other");
+    f.store.insert(other.clone(), Layout::new());
+    f.store.apply(
+        &other,
+        Command::Open {
+            key: chat_key(9),
+            place: Place::Active,
+        },
+        &f.world,
+    );
+    f.store.set_active_worktree(root());
+    let tab = f.store.layout(&other).unwrap().find(&chat_key(9)).unwrap();
+
+    let effects = f.store.apply(&other, Command::Focus(tab), &f.world);
+
+    assert_eq!(effects, vec![Effect::SwitchWorktree(other.clone())]);
+    assert_eq!(f.store.active_worktree(), Some(other.as_path()));
+}
+
+#[test]
+fn closing_a_tab_of_another_worktree_does_not_switch_to_it() {
+    let mut f = Fixture::new();
+    let other = PathBuf::from("/w/other");
+    f.store.insert(other.clone(), Layout::new());
+    f.store.apply(
+        &other,
+        Command::Open {
+            key: chat_key(9),
+            place: Place::Active,
+        },
+        &f.world,
+    );
+    f.store.set_active_worktree(root());
+    let tab = f.store.layout(&other).unwrap().find(&chat_key(9)).unwrap();
+
+    let effects = f.store.apply(&other, Command::close(tab), &f.world);
+
+    assert_eq!(effects, vec![Effect::ArchiveChat(chat(9))]);
+    assert_eq!(f.store.active_worktree(), Some(root().as_path()));
+}
+
+#[test]
+fn a_worktree_without_a_layout_is_left_alone() {
+    let mut f = Fixture::new();
+    let unknown = PathBuf::from("/w/unmigrated");
+
+    let effects = f.store.apply(
+        &unknown,
+        Command::Open {
+            key: chat_key(1),
+            place: Place::Active,
+        },
+        &f.world,
+    );
+
+    assert_eq!(effects, vec![]);
+    assert!(f.store.layout(&unknown).is_none());
+}
+
+// The current chat (Q62)
+
+#[test]
+fn the_current_chat_is_the_focused_groups_active_chat() {
+    let mut f = Fixture::new();
+    f.open(chat_key(1));
+    f.open(chat_key(2));
+
+    assert_eq!(f.store.current_chat(&root()), Some(&chat(2)));
+}
+
+#[test]
+fn the_current_chat_falls_back_to_the_most_recently_focused_chat_tab() {
+    let mut f = Fixture::new();
+    let one = f.open(chat_key(1));
+    f.open(chat_key(2));
+    f.apply(Command::Focus(one));
+    f.open(file("a.rs"));
+    assert_eq!(f.store.current_chat(&root()), Some(&chat(1)));
+
+    f.apply(Command::close(one));
+    f.apply(Command::Focus(f.layout().find(&file("a.rs")).unwrap()));
+    assert_eq!(f.store.current_chat(&root()), Some(&chat(2)));
+}
+
+#[test]
+fn there_is_no_current_chat_without_chat_tabs() {
+    let mut f = Fixture::new();
+    let tab = f.open(chat_key(1));
+    f.open(file("a.rs"));
+    f.apply(Command::close(tab));
+
+    assert_eq!(f.store.current_chat(&root()), None);
+}
+
+// Other tab kinds
+
+#[test]
+fn closing_a_commit_diff_or_the_scratchpad_just_closes_it_and_reopen_brings_it_back() {
+    let mut f = Fixture::new();
+    let commit = f.open(TabKey::Commit("a1b2c3d".into()));
+    let scratchpad = f.open(TabKey::Scratchpad);
+
+    let effects = [
+        f.apply(Command::close(commit)),
+        f.apply(Command::close(scratchpad)),
+    ];
+    f.apply(Command::Reopen);
+    f.apply(Command::Reopen);
+
+    assert_eq!(effects, [vec![], vec![]]);
+    assert_eq!(
+        f.strips(),
+        vec![vec![TabKey::Commit("a1b2c3d".into()), TabKey::Scratchpad]]
+    );
+}
+
+#[test]
+fn an_unsaved_untitled_buffer_asks_first_and_does_not_come_back() {
+    let mut f = Fixture::new();
+    let tab = f.open(TabKey::Untitled(1));
+    f.world.unsaved.insert(DocRef::Untitled(1));
+
+    let effects = f.apply(Command::close(tab));
+    assert_eq!(
+        confirm_items(&effects),
+        vec![ConfirmItem::UnsavedDocument(DocRef::Untitled(1))]
+    );
+    let effects = f.apply(agree(effects));
+
+    assert_eq!(effects, vec![Effect::DeleteDraft(tab)]);
+    assert_eq!(f.apply(Command::Reopen), vec![]);
+    assert_eq!(f.strips(), vec![Vec::<TabKey>::new()]);
+}
+
+// Invariants
+
+/// A small deterministic generator, so a failure replays.
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((self.0 >> 33) as usize) % n.max(1)
+    }
+}
+
+#[test]
+fn invariants_hold_after_any_sequence_of_commands() {
+    let keys = [
+        chat_key(1),
+        chat_key(2),
+        TabKey::Chat(ChatRef::InMemory(3)),
+        file("a.rs"),
+        file("b.rs"),
+        TabKey::Diff {
+            path: Path::new(ROOT).join("a.rs"),
+            source: DiffSource::WorkTree,
+        },
+        TabKey::Commit("c0ffee".into()),
+        TabKey::Untitled(1),
+        TabKey::Terminal,
+        TabKey::Scratchpad,
+    ];
+    for seed in 0..200 {
+        let mut rng = Lcg(seed);
+        let mut f = Fixture::new();
+        for _ in 0..60 {
+            let layout = f.layout();
+            let all: Vec<TabId> = layout
+                .groups()
+                .iter()
+                .flat_map(|g| layout.group(*g).unwrap().tabs().to_vec())
+                .collect();
+            let tab = all.get(rng.below(all.len())).copied().unwrap_or(TabId(999));
+            let groups = layout.groups();
+            let group = groups[rng.below(groups.len())];
+            let key = keys[rng.below(keys.len())].clone();
+            let place = [Place::Active, Place::Other, Place::After(tab)][rng.below(3)].clone();
+            let command = match rng.below(17) {
+                0 => Command::Open { key, place },
+                1 => Command::Preview { key, place },
+                2 => Command::Route { key, from: tab },
+                3 => Command::Focus(tab),
+                4 => Command::close(tab),
+                5 => Command::close_others(tab),
+                6 => Command::close_to_right(tab),
+                7 => Command::Promote(tab),
+                8 => Command::Pin(tab),
+                9 => Command::Unpin(tab),
+                10 => Command::Move {
+                    tab,
+                    group,
+                    index: rng.below(6),
+                },
+                11 => Command::Split(tab),
+                12 => Command::Merge,
+                13 => Command::Reorder {
+                    tab,
+                    index: rng.below(6),
+                },
+                14 => Command::Reopen,
+                15 => Command::DeleteChat(chat(1)),
+                _ => Command::Open {
+                    key,
+                    place: Place::Active,
+                },
+            };
+            // `Fixture::apply` checks the invariants after every command.
+            let effects = f.apply(command);
+            if let [Effect::Confirm(confirm)] = &effects[..] {
+                f.apply(confirm.then.clone());
+            }
+        }
+    }
+}
+
+// Purity
+
+#[test]
+fn the_layout_module_has_no_ui_dependency_and_does_no_io() {
+    let sources = [
+        ("mod.rs", include_str!("mod.rs")),
+        ("model.rs", include_str!("model.rs")),
+        ("ops.rs", include_str!("ops.rs")),
+    ];
+    for (name, source) in sources {
+        for banned in [
+            "egui",
+            "eframe",
+            "std::fs",
+            "std::io",
+            "std::net",
+            "std::process",
+            "std::thread",
+            "SystemTime",
+            "Instant",
+            "crate::",
+        ] {
+            assert!(!source.contains(banned), "{name} mentions {banned}");
+        }
+    }
+}

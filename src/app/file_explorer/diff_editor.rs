@@ -40,22 +40,9 @@ pub(super) const RULER_W: f32 = 12.0;
 /// Below this width two panes are too cramped to read; fall back to the inline layout.
 const MIN_SPLIT_WIDTH: f32 = 640.0;
 
-/// What a document's diff mode compares the document with.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum DiffSource {
-    /// Unstaged changes: the index against the editable buffer. Stage / Discard per change.
-    WorkTree,
-    /// Staged changes: `HEAD` against the index, read-only. Unstage per change.
-    Staged,
-    /// Changes since a branch's merge base or an agent turn (`turn:<tree>`), against the
-    /// editable buffer. Discard per change.
-    Compare {
-        base: String,
-        old_path: Option<String>,
-    },
-    /// Unsaved edits: the saved file against the buffer. Discard per change.
-    Unsaved,
-}
+// The type lives in the layout module, where it is part of a diff tab's key; its behaviour
+// in the diff editor stays here.
+pub(crate) use crate::app::layout::DiffSource;
 
 impl DiffSource {
     /// Shown after the file name in the tab: `stats.py (Working Tree)`.

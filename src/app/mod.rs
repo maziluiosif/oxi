@@ -41,6 +41,9 @@ mod image_gen_chat;
 mod import_sessions;
 mod input_history;
 mod key_guard;
+// Only `DiffSource` is used outside its tests until the UI moves onto the layout (ticket 09).
+#[cfg_attr(not(test), allow(dead_code))]
+mod layout;
 mod links;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_dnd;

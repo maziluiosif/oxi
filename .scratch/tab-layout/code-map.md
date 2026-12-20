@@ -19,10 +19,10 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 
 - **Editor tabs exist only for files.** They are `EditorState.documents` (`src/app/state.rs:164`), drawn in `src/app/file_explorer/editor_tabs.rs`, and the strip starts with a "Chat" pill (`editor_tabs.rs:1113`).
   - `EditorDocument` (`state.rs:293`) already has `pinned`.
-  - The existing `TabKey` is at `editor_tabs.rs:1030`. The new tab key replaces it, either by reuse or by renaming.
+  - The tab identity key is `layout::TabKey` (`src/app/layout/model.rs`, ticket 01). The keyboard enum in `editor_tabs.rs` that was also called `TabKey` is now `TabShortcut`.
   - On macOS, ⌘1–9, ⌘⇧[/] and ⌥⌘←/→ step editor tabs (`tab_key`, `editor_tabs.rs:1040-1093`).
   - PDF/doc/sheet/slide previews are owned by the tab: `EditorDocument.preview: Option<Box<DocumentPreview>>` (`state.rs:325`, type at `file_explorer/document_view.rs:21`). Closing the tab drops parse results and cancels renders; a reload clears it (`media_view.rs:175`). A file tab carries its preview with it, so nothing global needs re-keying.
-- **File diffs** switch the document itself into diff mode (`EditorDocument.diff`). `DiffSource` already exists (`file_explorer/diff_editor.rs:45`) with the variants `WorkTree`, `Staged`, `Compare{base, old_path}` and `Unsaved`.
+- **File diffs** switch the document itself into diff mode (`EditorDocument.diff`). `DiffSource` (variants `WorkTree`, `Staged`, `Compare{base, old_path}` and `Unsaved`) is defined in `src/app/layout/model.rs` as part of a diff tab's key; `file_explorer/diff_editor.rs` re-exports it and keeps its `impl DiffSource` (labels, git base, block actions).
 - **The git-diff pseudo-tab** is `diff_view.open` together with `editor.diff_tab_active`.
   - It shows the single slot `conv.git.diff: Option<(title, text)>` (`git.rs:101`).
   - Its kind is worked out by parsing the title (`file_explorer/navigation_diff.rs:65-73`).
@@ -126,16 +126,17 @@ Readers (35):
 
 ```
 src/app/layout/
-  mod.rs        // public API for the UI: LayoutStore, commands, effects
-  model.rs      // Layout, Group, SplitNode, Tab, TabKind, tab key, ChatRef (serde)
-  ops.rs        // open/close/preview/pin/move/split/merge/reorder/reopen/route
+  mod.rs        // exists: LayoutStore, Command, Place, Effect, Confirm, ConfirmItem, Busy, ChatFacts, Facts
+  model.rs      // exists: Layout, Group, SplitNode, Tab, TabKey, ChatRef, DocRef, DiffSource, TabId, GroupId (no serde yet)
+  ops.rs        // exists: Worktree (one layout + reopen stack + recent chats) and every command
+  tests.rs      // exists: seam 1 tests, invariant fuzz, purity scan
   status.rs     // ChatSignals → ChatStatus, unseen rules, roll-ups, Smart sort key
   reconcile.rs
   migrate.rs
   persist.rs    // layout.json load/save, debounce, side-file paths
 ```
 
-`model`, `ops`, `status`, `reconcile` and `migrate` must not depend on egui. The UI side is `main_area.rs`, a new `tab_strip.rs`, the left sidebar and the right sidebar.
+`model`, `ops`, `status`, `reconcile` and `migrate` must not depend on egui. The UI side is `main_area.rs`, a new `tab_strip.rs`, the left sidebar and the right sidebar. `mod layout` in `src/app/mod.rs` allows dead code outside tests until the UI uses it (ticket 09).
 
 ## State being replaced (reference counts at `dfee2f3`)
 
