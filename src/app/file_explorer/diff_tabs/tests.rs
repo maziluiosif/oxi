@@ -338,3 +338,32 @@ fn going_back_to_a_closed_file_or_diff_brings_it_back_as_a_preview() {
     assert_eq!(shown(&app), "a.rs");
     assert_eq!(previews(&app), ["a.rs"]);
 }
+
+#[test]
+fn a_patch_tab_asks_git_again_only_when_another_view_took_its_place() {
+    let folder = Folder::new(&["a.rs"]);
+    let mut app = app(&[&folder]);
+    app.restore_layouts();
+    app.open_commit_tab("a1b2c3d4", false);
+    frame(&mut app);
+    let asked_at = |app: &crate::app::OxiApp| {
+        let key = app.patch_in_front().unwrap();
+        let slot = (app.layout_root(0), key);
+        app.conv.editor.file_tabs.diffs.patches[&slot].asked_at
+    };
+    assert_eq!(asked_at(&app), Some(0));
+
+    // Git failed: no patch, a newer view. The failure shows; Git is not asked again.
+    app.conv.git.view_generation = 1;
+    app.conv.git.error = Some("bad revision".into());
+    frame(&mut app);
+    assert_eq!(asked_at(&app), Some(0));
+
+    // Another view's answer came in after the ask: ask once more.
+    app.conv.git.view_generation = 2;
+    app.conv.git.diff = Some(("Staged: a.rs".into(), "patch".into()));
+    frame(&mut app);
+    assert_eq!(asked_at(&app), Some(2));
+    frame(&mut app);
+    assert_eq!(asked_at(&app), Some(2));
+}

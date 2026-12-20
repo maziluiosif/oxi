@@ -215,8 +215,9 @@ impl OxiApp {
     }
 
     /// A tab showing Git's patch is in front: the editor steps aside, and Git is asked for the
-    /// patch when the tab comes to the front, or again once its answer was lost. Git's answer
-    /// is kept when it is this tab's.
+    /// patch when the tab comes to the front, or again when another view took Git's place
+    /// before this tab got its answer. Git's answer is kept when it is this tab's (and Git's
+    /// refreshes keep it current); a failure is shown, not asked again.
     fn show_patch_tab(&mut self, slot: (PathBuf, TabKey), newly_shown: bool) {
         if let Some(index) = self.conv.editor.active.take() {
             self.conv.editor.hidden_active = Some(index);
@@ -244,7 +245,8 @@ impl OxiApp {
         {
             patch.text = Some(text.clone());
         }
-        let ask = newly_shown || (answer.is_none() && patch.asked_at != Some(generation));
+        let replaced = answer.is_none() && self.conv.git.diff.is_some();
+        let ask = newly_shown || (replaced && patch.asked_at != Some(generation));
         if !ask {
             return;
         }
@@ -320,11 +322,17 @@ impl OxiApp {
         diffs
             .parked
             .retain(|(r, key), _| r != root || open.contains(key));
+        let patches = diffs.patches.len();
         diffs
             .patches
             .retain(|(r, key), _| r != root || open.contains(key));
+        let closed_patch = diffs.patches.len() < patches;
         if *root != self.layout_root(self.conv.active_workspace) {
             return;
+        }
+        if closed_patch {
+            // Git stops refreshing the patch it showed.
+            self.request(GitOp::ClearDiff);
         }
         for document in &mut self.conv.editor.documents {
             let closed = document.diff.as_ref().is_some_and(|diff| {
