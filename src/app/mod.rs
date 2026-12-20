@@ -660,7 +660,6 @@ impl OxiApp {
         self.swap_session_input(workspace_idx, target_si);
         self.conv.active_workspace = workspace_idx;
         self.follow_active_chat();
-        self.conv.transcript.scroll_to_bottom_once = true;
         self.focus_active_view_next_frame();
         self.ensure_active_session_loaded();
         self.restore_active_session_config();
@@ -703,7 +702,6 @@ impl OxiApp {
         self.conv.active_workspace = workspace_idx;
         self.conv.workspaces[workspace_idx].active = session_idx;
         self.follow_active_chat();
-        self.conv.transcript.scroll_to_bottom_once = true;
         self.reveal_chat_view();
         self.focus_active_view_next_frame();
         self.ensure_active_session_loaded();
