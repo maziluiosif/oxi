@@ -14,6 +14,7 @@ mod agent_status;
 mod attachments;
 pub(crate) mod browser_panel;
 mod chat_close;
+mod chat_history;
 pub(crate) mod chat_search;
 mod chat_status;
 mod chat_sync;
@@ -324,10 +325,11 @@ impl OxiApp {
                     // A settings file that could not be read, or a crash last time, is said up
                     // front, not just logged.
                     notice: startup_notice.as_ref().map(|(text, _)| text.clone()),
-                    notice_file: startup_notice.and_then(|(_, file)| file),
+                    notice_action: startup_notice.and_then(|(_, action)| action),
                     ..Default::default()
                 },
                 explorer: state::ExplorerState::default(),
+                history: Default::default(),
                 project_search: Default::default(),
                 editor: state::EditorState::default(),
                 terminal_panel: state::TerminalPanelState {
@@ -1172,24 +1174,22 @@ impl OxiApp {
 
 /// The notice to show at startup, with the file it can open: a settings file that could not
 /// be read (its kept copy), else a crash last time (the crash log).
-fn startup_notice() -> Option<(String, Option<state::NoticeFile>)> {
+fn startup_notice() -> Option<(String, Option<state::NoticeAction>)> {
     if let Some((text, kept_copy)) = AppSettings::take_load_problem() {
-        let file = kept_copy.map(|path| state::NoticeFile {
+        let action = kept_copy.map(|path| state::NoticeAction {
             for_text: text.clone(),
             label: crate::os_open::reveal_label(),
-            path,
-            reveal: true,
+            does: state::NoticeDoes::Reveal(path),
         });
-        return Some((text, file));
+        return Some((text, action));
     }
     let text = crate::logging::take_crash_notice()?;
-    let file = state::NoticeFile {
+    let action = state::NoticeAction {
         for_text: text.clone(),
         label: "Open crash log",
-        path: crate::logging::crash_log_path(),
-        reveal: false,
+        does: state::NoticeDoes::Open(crate::logging::crash_log_path()),
     };
-    Some((text, Some(file)))
+    Some((text, Some(action)))
 }
 
 #[cfg(test)]

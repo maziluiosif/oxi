@@ -488,8 +488,13 @@ impl OxiApp {
         }
         if !self.layouts.meta.migrated_v1 {
             if moved > 0 {
-                self.conv.sidebar.notice = Some(moved_to_history_notice(moved));
-                self.conv.sidebar.notice_file = None;
+                let notice = moved_to_history_notice(moved);
+                self.conv.sidebar.notice_action = Some(super::state::NoticeAction {
+                    for_text: notice.clone(),
+                    label: "Open History",
+                    does: super::state::NoticeDoes::ShowHistory,
+                });
+                self.conv.sidebar.notice = Some(notice);
             }
             self.layouts.meta.migrated_v1 = true;
             self.layouts.changed();

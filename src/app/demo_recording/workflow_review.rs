@@ -48,7 +48,8 @@ fn stash_search_archive(rec: &mut Recorder<'_>) {
     }
     rec.harness.run_steps(4);
     rec.still("sidebar-archived");
-    rec.app().conv.sidebar.search = "batched".into();
+    rec.app().search_history();
+    rec.app().conv.history.query = "batched".into();
     wait_until(rec, |app| {
         app.content_search
             .hits
@@ -56,7 +57,8 @@ fn stash_search_archive(rec: &mut Recorder<'_>) {
             .any(|h| h.contains("batched"))
     });
     rec.still("sidebar-search");
-    rec.app().conv.sidebar.search.clear();
+    rec.app().conv.history.query.clear();
+    rec.app().toggle_right_sidebar();
     rec.harness.run_steps(3);
 }
 

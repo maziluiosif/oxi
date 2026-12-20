@@ -155,6 +155,8 @@ pub const ICON_REFRESH: &str = "\u{f021}";
 pub const ICON_CLOUD_DOWNLOAD: &str = "\u{f0ed}";
 /// Font Awesome `undo`.
 pub const ICON_UNDO: &str = "\u{f0e2}";
+/// Chat History in the right sidebar (`nf-fa-clock_rotate_left`).
+pub const ICON_HISTORY: &str = "\u{f1da}";
 /// Arrow pointing up — send message button (`nf-fa-arrow-up`).
 pub const ICON_SEND: &str = "\u{f062}";
 /// Arrow pointing up — previous match (`nf-fa-arrow-up`, same glyph as [`ICON_SEND`]).
