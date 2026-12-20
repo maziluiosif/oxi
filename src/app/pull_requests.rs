@@ -179,9 +179,10 @@ impl OxiApp {
         }
     }
 
-    /// Show the git panel's Compare tab: the branch's changes against its base.
+    /// Show the right sidebar's Git Compare tab: the branch's changes against its base.
     fn review_branch_changes(&mut self) {
         self.conv.git_ui.open = true;
+        self.conv.git_ui.mode = super::state::RightSidebarMode::Git;
         self.conv.git_ui.tab = super::git_panel::GitTab::Compare;
     }
 

@@ -139,7 +139,7 @@ fn is_plan_switch(option: &AcpConfigOption) -> bool {
         option.category.as_str()
     };
     matches!(kind, "mode" | "collaboration_mode")
-        && matches!(&option.kind, AcpConfigKind::Select { values, .. } if values.iter().any(|v| v.value == "plan"))
+        && matches!(&option.kind, AcpConfigKind::Select { values, .. } if values.iter().any(|v| config_options::is_plan_value(&v.value)))
 }
 
 fn agent_option_width(option: &AcpConfigOption, model_w: f32) -> f32 {
@@ -923,10 +923,10 @@ impl OxiApp {
                 return None;
             };
             // In plan mode the agent's mode is "plan"; the level shown is the one it returns to.
-            let current = if current == "plan" {
+            let current = if config_options::is_plan_value(current) {
                 values
                     .iter()
-                    .find(|v| v.value != "plan")
+                    .find(|v| !config_options::is_plan_value(&v.value))
                     .map(|v| v.value.as_str())
                     .unwrap_or("default")
             } else {
@@ -944,8 +944,9 @@ impl OxiApp {
         if kind.is_pseudo() || self.conv.settings.active_config().is_acp() {
             return None;
         }
-        let files = self.conv.settings.require_write_edit_approval;
-        let shell = self.conv.settings.require_bash_approval;
+        let settings = self.effective_provider_settings();
+        let files = settings.require_write_edit_approval;
+        let shell = settings.require_bash_approval;
         match OXI_PERMISSION_LEVELS
             .iter()
             .find(|(_, f, s)| *f == files && *s == shell)
@@ -988,7 +989,10 @@ impl OxiApp {
                             values: list,
                         } = &option.kind
                         {
-                            for v in list.iter().filter(|v| v.value != "plan") {
+                            for v in list
+                                .iter()
+                                .filter(|v| !config_options::is_plan_value(&v.value))
+                            {
                                 let (name, icon, description) =
                                     permission_look(&v.value, &v.name, &v.description);
                                 rows.push(
@@ -1001,8 +1005,9 @@ impl OxiApp {
                         }
                     }
                     None => {
-                        let files = self.conv.settings.require_write_edit_approval;
-                        let shell = self.conv.settings.require_bash_approval;
+                        let settings = self.effective_provider_settings();
+                        let files = settings.require_write_edit_approval;
+                        let shell = settings.require_bash_approval;
                         for (value, f, s) in OXI_PERMISSION_LEVELS {
                             let (name, icon, description) = permission_look(value, "", "");
                             rows.push(
@@ -1025,9 +1030,31 @@ impl OxiApp {
                 if let Some((_, files, shell)) =
                     OXI_PERMISSION_LEVELS.iter().find(|(v, _, _)| *v == value)
                 {
-                    self.conv.settings.require_write_edit_approval = *files;
-                    self.conv.settings.require_bash_approval = *shell;
-                    self.save_settings_quietly();
+                    let remote_host = self.active_remote_host().map(str::to_string);
+                    let remote_before = remote_host.as_deref().and_then(|host| {
+                        let cache = self.remote.settings.get_mut(host)?;
+                        if cache.status != crate::app::remote::RemoteSettingsStatus::Ready {
+                            return None;
+                        }
+                        let before = cache.current.clone();
+                        cache.current.require_write_edit_approval = *files;
+                        cache.current.require_bash_approval = *shell;
+                        Some(before)
+                    });
+                    if let (Some(host), Some(before)) = (remote_host, remote_before) {
+                        self.remote_save_settings_patch(
+                            &host,
+                            json!({
+                                "require_write_edit_approval": *files,
+                                "require_bash_approval": *shell,
+                            }),
+                            before,
+                        );
+                    } else {
+                        self.conv.settings.require_write_edit_approval = *files;
+                        self.conv.settings.require_bash_approval = *shell;
+                        self.save_settings_quietly();
+                    }
                 }
             }
         }
@@ -1114,7 +1141,7 @@ impl OxiApp {
         if is_plan_switch(option) {
             // Plan goes through oxi's plan mode (the agent switches at the next turn, and the
             // plan gets its "Implement" bar); any other mode ends it.
-            let plan = value.as_str() == Some("plan");
+            let plan = value.as_str().is_some_and(config_options::is_plan_value);
             if plan || self.plan_mode_on() {
                 self.run_state_mut(key).plan_mode = plan;
                 self.save_settings_quietly();

@@ -23,7 +23,7 @@ use super::backend::{resolve_cli_binary, split_shell_words};
 use super::commands::AcpSlashCommand;
 use super::config_options::{self, AcpConfigKind, AcpConfigOption};
 use super::import::{AcpImport, ExternalSession, without_oxi_preamble};
-use super::permissions::wait_decision;
+use super::permissions::{effective_policy_for_mode, wait_decision};
 use super::rpc::{drain_stderr, write_line};
 use super::{
     ACP_PLAN_MODE_PREFIX, AcpPrompt, AcpSetOption, CANCEL_WAIT_LIMIT, LaunchSpec, Pending,
@@ -799,7 +799,7 @@ pub(super) async fn run_prompt(
     let _ = event_tx.send(AgentEvent::AgentStart);
     let _ = event_tx.send(AgentEvent::SteerAvailable);
 
-    let mut auto_approve = !effective_plan_mode && mode == MODE_FULL_ACCESS;
+    let mut auto_approve = false;
     let mut followups = 0;
 
     let final_result: Result<(), String> = loop {
@@ -900,6 +900,12 @@ pub(super) async fn run_prompt(
                 }
                 maybe_req = req_rx.recv() => {
                     if let Some(sreq) = maybe_req {
+                        let current_mode = handles
+                            .state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .mode
+                            .clone();
                         handle_server_request(
                             &handles.stdin,
                             &event_tx,
@@ -908,6 +914,7 @@ pub(super) async fn run_prompt(
                             &mut bash_allowlist,
                             &mut allowed_tools,
                             effective_plan_mode,
+                            Some(current_mode.as_str()),
                             &cancel,
                             &mut auto_approve,
                             sreq,
@@ -1106,10 +1113,12 @@ fn turn_policies(
             json!({ "type": "readOnly", "networkAccess": false }),
         );
     }
-    if mode == MODE_FULL_ACCESS {
+    let (effective_policy, bypass_external) =
+        effective_policy_for_mode(approval_policy, Some(mode));
+    if bypass_external || mode == MODE_FULL_ACCESS {
         return ("never", json!({ "type": "dangerFullAccess" }));
     }
-    let ask = if approval_policy.bash || approval_policy.write_edit {
+    let ask = if effective_policy.bash || effective_policy.write_edit {
         "untrusted"
     } else {
         "never"
@@ -1187,10 +1196,13 @@ async fn handle_server_request(
     bash_allowlist: &mut Vec<String>,
     allowed_tools: &mut Vec<String>,
     plan_mode: bool,
+    current_mode: Option<&str>,
     cancel: &Arc<AtomicBool>,
     auto_approve: &mut bool,
     req: CodexServerReq,
 ) {
+    let (effective_policy, bypass_external) =
+        effective_policy_for_mode(approval_policy, current_mode);
     match req.method.as_str() {
         "item/commandExecution/requestApproval" | "execCommandApproval" => {
             let command = req.params["command"]
@@ -1216,7 +1228,8 @@ async fn handle_server_request(
                 } else if plan_mode {
                     Some(ApprovalDecision::Deny)
                 } else if *auto_approve
-                    || !approval_policy.requires_approval("bash")
+                    || bypass_external
+                    || !effective_policy.requires_approval("bash")
                     || crate::agent::approval::tool_allowed("bash", allowed_tools)
                     || crate::agent::approval::bash_command_allowlisted(&command, bash_allowlist)
                 {
@@ -1249,7 +1262,8 @@ async fn handle_server_request(
             let decision = if plan_mode {
                 Some(ApprovalDecision::Deny)
             } else if *auto_approve
-                || !approval_policy.requires_approval("edit")
+                || bypass_external
+                || !effective_policy.requires_approval("edit")
                 || crate::agent::approval::tool_allowed("edit", allowed_tools)
             {
                 Some(ApprovalDecision::Approve)
@@ -1276,7 +1290,10 @@ async fn handle_server_request(
         "item/permissions/requestApproval" => {
             let decision = if plan_mode {
                 Some(ApprovalDecision::Deny)
-            } else if *auto_approve || (!approval_policy.bash && !approval_policy.write_edit) {
+            } else if *auto_approve
+                || bypass_external
+                || (!effective_policy.bash && !effective_policy.write_edit)
+            {
                 Some(ApprovalDecision::Approve)
             } else {
                 let _ = event_tx.send(AgentEvent::ApprovalRequest {
@@ -1769,4 +1786,28 @@ fn find_file_named(dir: &Path, name: &str, depth: usize) -> Option<std::path::Pa
     subdirs
         .into_iter()
         .find_map(|d| find_file_named(&d, name, depth - 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turn_policies_respect_composer_mode_over_disabled_settings() {
+        let cwd = Path::new("/tmp/ws");
+        let (policy, sandbox) =
+            turn_policies(false, MODE_DEFAULT, cwd, ApprovalPolicy::new(false, false));
+        assert_eq!(policy, "untrusted");
+        assert_eq!(sandbox["type"], "workspaceWrite");
+
+        let (policy, sandbox) =
+            turn_policies(false, MODE_FULL_ACCESS, cwd, ApprovalPolicy::new(true, true));
+        assert_eq!(policy, "never");
+        assert_eq!(sandbox["type"], "dangerFullAccess");
+
+        let (policy, sandbox) =
+            turn_policies(true, MODE_FULL_ACCESS, cwd, ApprovalPolicy::new(false, false));
+        assert_eq!(policy, "untrusted");
+        assert_eq!(sandbox["type"], "readOnly");
+    }
 }

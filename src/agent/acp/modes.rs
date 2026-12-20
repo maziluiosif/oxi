@@ -108,8 +108,27 @@ impl ModeState {
 
     fn publish(&self) {
         if let Some((key, command_line)) = &self.owner {
-            super::config_options::publish(key, command_line, &self.config_options);
+            let options = with_legacy_mode_option(&self.config_options, &self.modes);
+            super::config_options::publish(key, command_line, &options);
         }
+    }
+
+    /// Active permission mode reported by the agent (from `configOptions`, or legacy `modes`
+    /// when no permission `configOption` exists). While in `plan`, returns the mode saved to
+    /// restore if any.
+    pub(super) fn current_permission_mode(&self) -> Option<String> {
+        if let Some(option) = config_permission_mode_option(&self.config_options) {
+            let current = option["currentValue"].as_str().unwrap_or("");
+            if !is_plan(current) {
+                return (!current.is_empty()).then(|| current.to_owned());
+            }
+            return self.restore.clone().filter(|m| !is_plan(m));
+        }
+        let current = self.modes["currentModeId"].as_str().unwrap_or("");
+        if !is_plan(current) {
+            return (!current.is_empty()).then(|| current.to_owned());
+        }
+        self.restore.clone().filter(|m| !is_plan(m))
     }
 
     fn set_options(&mut self, options: Value) {
@@ -129,6 +148,7 @@ impl ModeState {
                     (update["currentModeId"].as_str(), self.modes.as_object_mut())
                 {
                     modes.insert("currentModeId".into(), json!(id));
+                    self.publish();
                 }
             }
             _ => return,
@@ -197,6 +217,113 @@ impl ModeState {
     }
 }
 
+fn config_permission_mode_option(config_options: &Value) -> Option<&Value> {
+    config_options.as_array()?.iter().find(|o| {
+        let kind = o["category"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| o["id"].as_str())
+            .unwrap_or("");
+        super::config_options::is_permission_mode_kind(kind) && o["options"].is_array()
+    })
+}
+
+pub(super) fn has_config_permission_mode(config_options: &Value) -> bool {
+    config_permission_mode_option(config_options).is_some()
+}
+
+fn legacy_mode_ids(modes: &Value) -> Vec<String> {
+    modes["availableModes"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|m| m["id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Expose legacy ACP `modes` (`availableModes` / `currentModeId`) as a synthetic `mode` config
+/// option when the agent does not already advertise a permission mode in `configOptions`.
+pub(super) fn with_legacy_mode_option(config_options: &Value, modes: &Value) -> Value {
+    if has_config_permission_mode(config_options) {
+        return config_options.clone();
+    }
+    let Some(available) = modes["availableModes"].as_array().filter(|a| !a.is_empty()) else {
+        return config_options.clone();
+    };
+    let current = modes["currentModeId"].as_str().unwrap_or_default();
+    let options: Vec<Value> = available
+        .iter()
+        .filter_map(|m| {
+            let id = m["id"].as_str().filter(|s| !s.is_empty())?;
+            let name = m["name"].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
+            let description = m["description"].as_str().unwrap_or_default();
+            Some(json!({ "value": id, "name": name, "description": description }))
+        })
+        .collect();
+    if options.is_empty() {
+        return config_options.clone();
+    }
+    let mut merged = config_options.as_array().cloned().unwrap_or_default();
+    merged.push(json!({
+        "id": "mode",
+        "name": "Mode",
+        "description": "Session permission mode",
+        "category": "mode",
+        "type": "select",
+        "currentValue": current,
+        "options": options,
+    }));
+    Value::Array(merged)
+}
+
+/// Restore a remembered permission mode on a legacy ACP adapter using `session/set_mode`.
+pub(super) async fn restore_legacy_mode(
+    stdin: &Arc<AsyncMutex<ChildStdin>>,
+    next_id: &Arc<std::sync::atomic::AtomicI64>,
+    pending: &Pending,
+    session_id: &str,
+    config_options: &Value,
+    modes: &mut Value,
+    previous: &[super::config_options::AcpConfigOption],
+) {
+    if has_config_permission_mode(config_options) {
+        return;
+    }
+    let ids = legacy_mode_ids(modes);
+    let current = modes["currentModeId"].as_str().unwrap_or("");
+    let target = previous.iter().find_map(|opt| {
+        if opt.id != "mode" {
+            return None;
+        }
+        let super::config_options::AcpConfigKind::Select { current: was, .. } = &opt.kind else {
+            return None;
+        };
+        (!was.is_empty() && !is_plan(was) && was != current && ids.contains(was))
+            .then(|| was.clone())
+    });
+    let Some(mode_id) = target else {
+        return;
+    };
+    match request(
+        stdin,
+        next_id,
+        pending,
+        "session/set_mode",
+        json!({ "sessionId": session_id, "modeId": mode_id }),
+    )
+    .await
+    {
+        Ok(_) => {
+            if let Some(obj) = modes.as_object_mut() {
+                obj.insert("currentModeId".into(), json!(mode_id));
+            }
+        }
+        Err(e) => log::warn!("could not restore legacy ACP mode {mode_id}: {e}"),
+    }
+}
+
 fn option_values(option: &Value) -> Vec<String> {
     option["options"]
         .as_array()
@@ -253,9 +380,11 @@ pub(super) async fn sync_plan_mode(
         )
         .await
         .map(|_| {
-            if let Some(modes) = lock().modes.as_object_mut() {
+            let mut state = lock();
+            if let Some(modes) = state.modes.as_object_mut() {
                 modes.insert("currentModeId".into(), json!(value));
             }
+            state.publish();
         }),
     };
     match result {
@@ -282,6 +411,47 @@ pub(super) async fn set_user_option(
     id: &str,
     value: Value,
 ) -> Result<(), String> {
+    let use_legacy_mode = {
+        let state = modes.lock().unwrap_or_else(|e| e.into_inner());
+        id == "mode"
+            && !has_config_permission_mode(&state.config_options)
+            && !legacy_mode_ids(&state.modes).is_empty()
+    };
+    if use_legacy_mode {
+        let mode_id = value
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Legacy mode value must be a non-empty string".to_string())?;
+        let res = request(
+            stdin,
+            next_id,
+            pending,
+            "session/set_mode",
+            json!({ "sessionId": session_id, "modeId": mode_id }),
+        )
+        .await;
+        let mut state = modes.lock().unwrap_or_else(|e| e.into_inner());
+        match res {
+            Ok(_) => {
+                if let Some(obj) = state.modes.as_object_mut() {
+                    obj.insert("currentModeId".into(), json!(mode_id));
+                }
+                if state
+                    .plan_switch()
+                    .is_some_and(|s| matches!(s, PlanSwitch::Legacy { .. }))
+                {
+                    state.restore = None;
+                    state.user_plan = is_plan(mode_id);
+                }
+                state.publish();
+                return Ok(());
+            }
+            Err(e) => {
+                state.publish();
+                return Err(e);
+            }
+        }
+    }
     let res = request(
         stdin,
         next_id,
@@ -461,5 +631,40 @@ mod tests {
         // Leaving plan mode (here: the agent approved its own plan) forgets the restore value.
         assert_eq!(state.plan_switch().unwrap().current(), "acceptEdits");
         assert!(state.restore.is_none());
+    }
+
+    #[test]
+    fn legacy_modes_are_exposed_and_tracked_as_permission_mode() {
+        let legacy = json!({
+            "currentModeId": "ask",
+            "availableModes": [
+                {"id": "ask", "name": "Ask", "description": "Prompt before changes"},
+                {"id": "auto_edit", "name": "Auto edit"},
+                {"id": "plan", "name": "Plan"}
+            ]
+        });
+        let merged = with_legacy_mode_option(&Value::Null, &legacy);
+        let arr = merged.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["id"], "mode");
+        assert_eq!(arr[0]["category"], "mode");
+        assert_eq!(arr[0]["currentValue"], "ask");
+        assert_eq!(arr[0]["options"].as_array().unwrap().len(), 3);
+
+        // Existing configOptions permission mode wins over legacy `modes`.
+        let native = claude_options("acceptEdits");
+        assert_eq!(with_legacy_mode_option(&native, &legacy), native);
+
+        let mut state = ModeState::new(Value::Null, legacy);
+        assert_eq!(state.current_permission_mode().as_deref(), Some("ask"));
+        state.restore = Some("ask".into());
+        state.apply_notification(
+            &json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}),
+        );
+        assert_eq!(state.current_permission_mode().as_deref(), Some("ask"));
+        state.apply_notification(
+            &json!({"sessionUpdate": "current_mode_update", "currentModeId": "auto_edit"}),
+        );
+        assert_eq!(state.current_permission_mode().as_deref(), Some("auto_edit"));
     }
 }

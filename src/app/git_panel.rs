@@ -54,10 +54,8 @@ impl OxiApp {
         ctx.request_repaint();
     }
 
-    /// Render the right-side git column (allocated after the chat area).
-    pub(crate) fn render_git_panel(&mut self, ui: &mut Ui, full_h: f32) {
-        let _ = full_h;
-
+    /// Render the body of the right-side Git panel below the shared right sidebar header.
+    pub(crate) fn render_git_panel_body(&mut self, ui: &mut Ui) {
         // The panel can come up open straight from settings (git_open persisted), so
         // make sure the worker exists and we don't sit on a stale "Not a git repository"
         // default state.
@@ -80,10 +78,8 @@ impl OxiApp {
                 ui.set_min_width(ui.max_rect().width());
                 ui.set_min_height(ui.max_rect().height());
 
-                self.render_git_header(ui);
-
                 if !self.conv.git.repo && !self.conv.git.busy {
-                    ui.add_space(16.0);
+                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.label(crate::ui::chrome::icon_glyph_rich(
@@ -112,6 +108,7 @@ impl OxiApp {
                     return;
                 }
 
+                self.render_git_branch_bar(ui);
                 ui.add_space(8.0);
                 self.render_git_tabs(ui);
                 ui.add_space(6.0);

@@ -24,33 +24,25 @@ const FULL_REFRESH_COST_FACTOR: u32 = 8;
 const BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 
 impl OxiApp {
-    /// Toggles the git panel. `None` toggles it on whatever tab it shows; `Some(tab)` switches
-    /// an open panel to `tab` and only hides it when `tab` is already showing.
+    /// Toggles the right sidebar's Git mode. `None` toggles it on whatever git tab it shows;
+    /// `Some(tab)` switches an open Git panel to `tab` and only hides the right sidebar when
+    /// Git mode and `tab` are already showing.
     pub(crate) fn toggle_git_panel_tab(&mut self, tab: Option<super::GitTab>) {
         self.close_settings_page();
 
-        if self.conv.git_ui.open && tab.is_none_or(|tab| self.conv.git_ui.tab == tab) {
+        if self.right_sidebar_git_shown() && tab.is_none_or(|tab| self.conv.git_ui.tab == tab) {
             self.conv.git_ui.open = false;
-            self.conv.settings.git_open = false;
+            self.persist_right_sidebar_state();
             self.focus_active_view_next_frame();
-            if let Err(e) = self.conv.settings.save() {
-                self.run_state_mut(self.active_session_key()).stream_error =
-                    Some(format!("Save settings: {e}"));
-            }
             return;
         }
 
         if let Some(tab) = tab {
             self.conv.git_ui.tab = tab;
         }
-        if !self.conv.git_ui.open {
-            self.conv.git_ui.open = true;
-            self.conv.settings.git_open = true;
-            if let Err(e) = self.conv.settings.save() {
-                self.run_state_mut(self.active_session_key()).stream_error =
-                    Some(format!("Save settings: {e}"));
-            }
-        }
+        self.conv.git_ui.open = true;
+        self.conv.git_ui.mode = super::super::state::RightSidebarMode::Git;
+        self.persist_right_sidebar_state();
         self.ensure_git_channels();
         let _ = self.conv.git_ui.tx.as_ref().map(|t| t.send(GitOp::Refresh));
         self.focus_active_view_next_frame();
@@ -67,7 +59,7 @@ impl OxiApp {
 
     fn needs_full_git_snapshot(&self) -> bool {
         !self.conv.settings_page.open
-            && (self.conv.git_ui.open
+            && (self.right_sidebar_git_shown()
                 || (self.conv.sidebar.open && self.conv.sidebar.mode == SidebarMode::Explorer)
                 || self.conv.diff_view.open
                 || self

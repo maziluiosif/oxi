@@ -77,14 +77,14 @@ impl AcpConfigOption {
     }
 }
 
-fn is_permission_mode_kind(kind: &str) -> bool {
+pub(super) fn is_permission_mode_kind(kind: &str) -> bool {
     matches!(
         kind,
         "mode" | "collaboration_mode" | "permission_mode" | "approval_mode"
     )
 }
 
-fn is_plan_value(value: &str) -> bool {
+pub(crate) fn is_plan_value(value: &str) -> bool {
     value == "plan"
         || value
             .rsplit_once('#')

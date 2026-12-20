@@ -93,7 +93,7 @@ pub fn sidebar_toggle(ui: &mut Ui, open: bool) -> bool {
     )
 }
 
-/// Mirror of [`sidebar_toggle`] in the window's top-right corner, for the git panel.
+/// Mirror of [`sidebar_toggle`] in the window's top-right corner, for the right sidebar.
 pub fn git_panel_toggle(ui: &mut Ui, open: bool) -> bool {
     let content = ui.ctx().content_rect();
     let rect = Rect::from_min_size(
@@ -103,21 +103,16 @@ pub fn git_panel_toggle(ui: &mut Ui, open: bool) -> bool {
         ),
         egui::vec2(TOGGLE_SIZE, TOGGLE_SIZE),
     );
-    let key = if cfg!(target_os = "macos") {
-        "⇧⌘B"
-    } else {
-        "Ctrl+Shift+B"
-    };
     let label = if open {
-        format!("Hide git panel ({key})")
+        "Hide right sidebar"
     } else {
-        format!("Show git panel ({key})")
+        "Show right sidebar"
     };
     panel_toggle(
         ui,
         rect,
         "titlebar_git_panel_toggle",
-        &label,
+        label,
         open,
         PanelSide::Right,
     )

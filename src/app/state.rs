@@ -76,6 +76,7 @@ pub enum SettingsExitAction {
     ToggleGitPanel,
     ToggleGitBranches,
     ToggleBrowserPanel,
+    ToggleRightSidebar,
 }
 
 /// A destructive action waiting on the shared confirmation modal (see `app::confirm`).
@@ -139,6 +140,13 @@ pub enum SidebarMode {
     Explorer,
     /// Find in Files and Find References results.
     Search,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RightSidebarMode {
+    #[default]
+    Git,
+    Browser,
 }
 
 #[derive(Clone)]
@@ -1031,8 +1039,10 @@ impl Default for TranscriptState {
 /// Source-control panel and the git worker plumbing (the repository data is `git`).
 #[derive(Default)]
 pub struct GitUiState {
-    /// Source-control (git) panel visibility and width (persisted in settings).
+    /// Right sidebar visibility (shared by Git and Browser), active mode, and Git panel width
+    /// (Browser keeps its own width in `browser_ui.width`).
     pub open: bool,
+    pub mode: RightSidebarMode,
     pub width: f32,
     pub tab: crate::app::git_panel::GitTab,
     pub commit_message: String,

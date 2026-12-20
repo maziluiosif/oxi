@@ -21,7 +21,6 @@ pub const BROWSER_W_MAX: f32 = 1100.0;
 pub const BROWSER_W_DEFAULT: f32 = 520.0;
 
 pub struct BrowserPanelState {
-    pub open: bool,
     pub width: f32,
     pub url_draft: String,
     pub last_synced_url: String,
@@ -39,7 +38,6 @@ pub struct BrowserPanelState {
 impl Default for BrowserPanelState {
     fn default() -> Self {
         Self {
-            open: false,
             width: BROWSER_W_DEFAULT,
             url_draft: String::new(),
             last_synced_url: String::new(),
@@ -75,7 +73,7 @@ impl OxiApp {
         mgr.set_repaint_ctx(ctx.clone());
         mgr.set_backend(self.conv.settings.browser_backend);
 
-        let obstructed = !self.conv.browser_ui.open
+        let obstructed = !self.right_sidebar_browser_shown()
             || self.conv.settings_page.open
             || self.conv.shortcuts_query.is_some()
             || self.conv.editor.file_picker_open
@@ -111,15 +109,16 @@ impl OxiApp {
         host.sync(frame, bounds_px, visible, reclaim_focus);
     }
     pub(crate) fn toggle_browser_panel(&mut self) {
-        self.conv.browser_ui.open = !self.conv.browser_ui.open;
-        self.conv.settings.browser_panel_open = self.conv.browser_ui.open;
-        self.save_settings_quietly();
+        if self.right_sidebar_browser_shown() {
+            self.conv.git_ui.open = false;
+            self.persist_right_sidebar_state();
+        } else {
+            self.set_right_sidebar_mode(super::state::RightSidebarMode::Browser);
+        }
     }
 
     pub(crate) fn open_browser_url(&mut self, url: &str) {
-        self.conv.browser_ui.open = true;
-        self.conv.settings.browser_panel_open = true;
-        self.save_settings_quietly();
+        self.set_right_sidebar_mode(super::state::RightSidebarMode::Browser);
         let trimmed = url.trim().to_string();
         if !trimmed.is_empty() {
             self.conv.browser_ui.url_draft = trimmed.clone();
@@ -139,15 +138,17 @@ impl OxiApp {
         if self.conv.settings.browser_auto_open
             && !self.conv.settings_page.open
             && mgr.take_auto_open_request()
-            && !self.conv.browser_ui.open
+            && !self.right_sidebar_browser_shown()
         {
-            self.conv.browser_ui.open = true;
-            self.conv.settings.browser_panel_open = true;
-            self.save_settings_quietly();
+            self.set_right_sidebar_mode(super::state::RightSidebarMode::Browser);
         }
     }
 
-    pub(crate) fn render_browser_panel(&mut self, ui: &mut Ui) {
+    /// Keep URL bar, live frame texture, and CDP refresh timer synced while Browser mode is shown.
+    pub(super) fn sync_browser_panel_frame(
+        &mut self,
+        ui: &Ui,
+    ) -> crate::browser::BrowserUiSnapshot {
         let mgr = BrowserManager::shared();
         mgr.set_repaint_ctx(ui.ctx().clone());
         mgr.set_backend(self.conv.settings.browser_backend);
@@ -200,7 +201,85 @@ impl OxiApp {
             ui.ctx().request_repaint_after(interval);
         }
 
-        let mut close_panel = false;
+        snap
+    }
+
+    /// Right-aligned actions for the shared right sidebar header while in Browser mode.
+    pub(super) fn render_browser_header_actions(
+        &mut self,
+        ui: &mut Ui,
+        snap: &crate::browser::BrowserUiSnapshot,
+    ) {
+        if snap.running
+            && !snap.url.is_empty()
+            && snap.url != "about:blank"
+            && crate::ui::chrome::icon_button_plain(ui, ICON_EXTERNAL, 22.0, false)
+                .on_hover_text("Open current URL in system browser")
+                .clicked()
+        {
+            let _ = webbrowser::open(&snap.url);
+        }
+        if snap.running
+            && crate::ui::chrome::icon_button_plain(ui, ICON_STOP, 22.0, false)
+                .on_hover_text("Stop browser process")
+                .clicked()
+        {
+            BrowserManager::shared().shutdown();
+            self.conv.browser_ui.texture = None;
+            self.conv.browser_ui.uploaded_frame_seq = 0;
+            self.conv.browser_ui.viewport_focused = false;
+            self.conv.browser_ui.status_toast =
+                Some(("Browser stopped".to_string(), Instant::now()));
+        }
+        if snap.running
+            && crate::ui::chrome::icon_button_plain(ui, ICON_CAMERA, 22.0, false)
+                .on_hover_text("Save viewport screenshot")
+                .clicked()
+        {
+            let mgr_c = BrowserManager::shared();
+            mgr_c.spawn_ui_action(|m| async move {
+                let _ = m.screenshot(false).await?;
+                Ok(())
+            });
+            self.conv.browser_ui.status_toast =
+                Some(("Screenshot saved".to_string(), Instant::now()));
+        }
+        let console_color = if snap.error_count > 0 {
+            c_error_fg()
+        } else if self.conv.browser_ui.console_open {
+            c_accent()
+        } else {
+            c_text_muted()
+        };
+        let console_label = if snap.error_count > 0 {
+            crate::ui::chrome::icon_label_job(
+                ICON_WARNING,
+                &snap.error_count.to_string(),
+                FS_TINY,
+                console_color,
+            )
+        } else {
+            RichText::new(ICON_TERMINAL)
+                .font(FontId::new(FS_TINY, icon_font()))
+                .color(console_color)
+                .into()
+        };
+        let console_btn = ui
+            .add(egui::Button::new(console_label).frame(false))
+            .on_hover_text("Toggle console & network errors");
+        if console_btn.clicked() {
+            self.conv.browser_ui.console_open = !self.conv.browser_ui.console_open;
+        }
+    }
+
+    /// Render the body of the Browser panel below the shared right sidebar header.
+    pub(super) fn render_browser_panel_body(
+        &mut self,
+        ui: &mut Ui,
+        snap: &crate::browser::BrowserUiSnapshot,
+    ) {
+        let mgr = BrowserManager::shared();
+        let url_bar_id = ui.make_persistent_id("oxi_browser_url_bar");
 
         Frame::new()
             .fill(c_bg_main())
@@ -208,145 +287,6 @@ impl OxiApp {
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.set_min_height(ui.available_height());
-
-                // 1. Header bar aligned with the chat header / window title bar.
-                let header_h = crate::ui::window_chrome::CHAT_HEADER_H;
-                let (h_rect, _) = ui
-                    .allocate_exact_size(Vec2::new(ui.available_width(), header_h), Sense::hover());
-                ui.painter().rect_filled(h_rect, 0.0, c_bg_sidebar());
-                ui.painter().hline(
-                    h_rect.x_range(),
-                    h_rect.bottom() - 0.5,
-                    Stroke::new(1.0, c_border_subtle()),
-                );
-                let right_pad = if self.conv.git_ui.open {
-                    10.0
-                } else {
-                    crate::ui::window_chrome::RIGHT_CONTROLS_W + 4.0
-                };
-                let inner_h = egui::Rect::from_min_max(
-                    egui::pos2(h_rect.left() + 10.0, h_rect.top()),
-                    egui::pos2(
-                        (h_rect.right() - right_pad).max(h_rect.left() + 80.0),
-                        h_rect.bottom(),
-                    ),
-                );
-                ui.scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(inner_h)
-                        .layout(Layout::left_to_right(Align::Center)),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(
-                            RichText::new(ICON_GLOBE)
-                                .font(FontId::new(FS_SMALL, icon_font()))
-                                .color(if snap.running {
-                                    c_accent()
-                                } else {
-                                    c_text_muted()
-                                }),
-                        );
-                        ui.label(
-                            RichText::new("Browser")
-                                .size(FS_SMALL)
-                                .strong()
-                                .color(c_text()),
-                        );
-                        let engine_badge = if snap.using_native_webview {
-                            snap.binary_name.as_deref().or(Some(
-                                crate::browser::webview::WebViewBridge::engine_display_name(),
-                            ))
-                        } else {
-                            snap.binary_name
-                                .as_deref()
-                                .or(snap.detected_binary.as_deref())
-                        };
-                        if let Some(bin) = engine_badge {
-                            ui.label(RichText::new(bin).size(FS_TINY).color(c_text_muted()));
-                        }
-
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            if crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, 22.0, false)
-                                .on_hover_text("Close browser panel")
-                                .clicked()
-                            {
-                                close_panel = true;
-                            }
-                            if snap.running
-                                && !snap.url.is_empty()
-                                && snap.url != "about:blank"
-                                && crate::ui::chrome::icon_button_plain(
-                                    ui,
-                                    ICON_EXTERNAL,
-                                    22.0,
-                                    false,
-                                )
-                                .on_hover_text("Open current URL in system browser")
-                                .clicked()
-                            {
-                                let _ = webbrowser::open(&snap.url);
-                            }
-                            if snap.running
-                                && crate::ui::chrome::icon_button_plain(ui, ICON_STOP, 22.0, false)
-                                    .on_hover_text("Stop browser process")
-                                    .clicked()
-                            {
-                                BrowserManager::shared().shutdown();
-                                self.conv.browser_ui.texture = None;
-                                self.conv.browser_ui.uploaded_frame_seq = 0;
-                                self.conv.browser_ui.viewport_focused = false;
-                                self.conv.browser_ui.status_toast =
-                                    Some(("Browser stopped".to_string(), Instant::now()));
-                            }
-                            if snap.running
-                                && crate::ui::chrome::icon_button_plain(
-                                    ui,
-                                    ICON_CAMERA,
-                                    22.0,
-                                    false,
-                                )
-                                .on_hover_text("Save viewport screenshot")
-                                .clicked()
-                            {
-                                let mgr_c = BrowserManager::shared();
-                                mgr_c.spawn_ui_action(|m| async move {
-                                    let _ = m.screenshot(false).await?;
-                                    Ok(())
-                                });
-                                self.conv.browser_ui.status_toast =
-                                    Some(("Screenshot saved".to_string(), Instant::now()));
-                            }
-                            let console_color = if snap.error_count > 0 {
-                                c_error_fg()
-                            } else if self.conv.browser_ui.console_open {
-                                c_accent()
-                            } else {
-                                c_text_muted()
-                            };
-                            let console_label = if snap.error_count > 0 {
-                                crate::ui::chrome::icon_label_job(
-                                    ICON_WARNING,
-                                    &snap.error_count.to_string(),
-                                    FS_TINY,
-                                    console_color,
-                                )
-                            } else {
-                                RichText::new(ICON_TERMINAL)
-                                    .font(FontId::new(FS_TINY, icon_font()))
-                                    .color(console_color)
-                                    .into()
-                            };
-                            let console_btn = ui
-                                .add(egui::Button::new(console_label).frame(false))
-                                .on_hover_text("Toggle console & network errors");
-                            if console_btn.clicked() {
-                                self.conv.browser_ui.console_open =
-                                    !self.conv.browser_ui.console_open;
-                            }
-                        });
-                    },
-                );
 
                 // 2. Tab strip (when running and tabs exist).
                 if snap.running && !snap.tabs.is_empty() {
@@ -600,22 +540,16 @@ impl OxiApp {
                         ui.painter().rect_filled(area_rect, 0.0, c_bg_main());
                         self.conv.browser_ui.native_viewport_rect = Some(area_rect);
                     } else if snap.running {
-                        self.render_live_viewport(ui, &snap, vp_w, vp_h);
+                        self.render_live_viewport(ui, snap, vp_w, vp_h);
                     } else {
-                        self.render_browser_empty_state(ui, &snap);
+                        self.render_browser_empty_state(ui, snap);
                     }
                 });
 
                 if self.conv.browser_ui.console_open {
-                    self.render_browser_console_drawer(ui, &snap, console_h);
+                    self.render_browser_console_drawer(ui, snap, console_h);
                 }
             });
-
-        if close_panel {
-            self.conv.browser_ui.open = false;
-            self.conv.settings.browser_panel_open = false;
-            self.save_settings_quietly();
-        }
     }
 
     fn render_live_viewport(
