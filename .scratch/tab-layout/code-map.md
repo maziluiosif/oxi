@@ -42,9 +42,9 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
   - It calls `align_server_to_workspace` and `swap_session_input`. Keep both calls.
 - **Chat selection:**
   - `Workspace.active` (`state.rs:451`) is a `usize`, used in 45 places across 17 files.
-  - Per-chat state is keyed by `SessionKey{workspace_idx, session_idx}` (`state.rs:466`) and is re-keyed when rows shift (`shift_session_rows`, `chat_sync.rs:396-430`; it also re-keys the dictation owner and drops `transcript.heights` and `sidebar.search_cache` for the workspace).
+  - Per-chat state is keyed by `SessionKey{workspace_idx, session_idx}` (`state.rs:466`) and is re-keyed when rows shift (`shift_session_rows`, `chat_sync.rs:396-436`; it also re-keys the dictation owner, drops the workspace's `heights` from every chat's transcript state and its `sidebar.search_cache`, and forgets transcript state of chats no longer listed). Transcript state itself is keyed by `ChatId` (`Session.chat_id`, `model.rs`), which never changes, so it needs no re-key.
 - **A new chat has no session file until its first message** (`split_view.rs:13-21`).
-- **Two chats side by side** works through `with_partner_active` (`split_view.rs:234-260`). It swaps the active workspace, the chat, `conv.transcript` and the provider settings for one render.
+- **Two chats side by side** works through `with_partner_active` (`split_view.rs:228-253`). It swaps the active workspace, the chat and the provider settings for one render, and points `conv.transcript` at the partner's entry in the per-chat store (ticket 05; the partner's private transcript copy is gone).
 - **Run state** (`RunState.sessions` at `src/app/state.rs:594`, entries are `SessionRunState` at `state.rs:472`) lives in memory only:
   - It holds `completion_unseen` and `pending_approval`. An elicitation is a `pending_approval` with `elicitation: Some(_)`.
   - `stream_error` is also set for send, save, rename and title errors.
@@ -99,26 +99,28 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 
 ## Per-chat transcript (tickets 05–08)
 
-- `conv.transcript` is `ConversationState.transcript: TranscriptState` (`state.rs:1123`, type at `state.rs:961`). It is view state, not messages: scroll flags, the unit height cache, the `rendered` set, the find bar, the message menu and held selection, and the turn-changes and evidence card caches. Messages stay in `Session.messages`.
-- There is one for the focused chat. The split partner's copy is `SplitView.transcript` (`split_view.rs:31`), swapped in by `with_partner_active` and on focus change.
-- `heights` and `rendered` are already keyed by `(workspace_idx, session_idx, unit)`. Everything else belongs to whichever chat is active.
+- `conv.transcript` is `ConversationState.transcript: ChatTranscripts` (`state.rs`, store in `src/app/transcripts.rs`, ticket 05). It holds one `TranscriptState` (type at `state.rs:961`) per chat, keyed by `ChatId` (`model.rs`, `Session.chat_id`), and dereferences to the current chat's. Per-chat state is view state, not messages: scroll flags and a per-chat scroll id, the unit height cache, the `rendered` set, the find bar, the message menu and held selection, and the turn-changes and evidence card caches. Messages stay in `Session.messages`.
+- The current entry follows the active chat: `OxiApp::follow_active_chat` runs in the chat switches (`select_session_in_workspace`, `select_workspace`, `new_chat`, `delete_session`, `delete_workspace`, `shift_session_rows`, `remote.rs` non-persist pick), in `with_partner_active`, and at the top of `logic`. Other chats' entries are reached with `conv.transcript.chat_mut(chat_id)`.
+- `SplitView.transcript` was removed in 05: the partner's state is its own store entry.
+- `heights` and `rendered` are still keyed by `(workspace_idx, session_idx, unit)` inside each chat's entry. `shift_session_rows` drops the workspace's heights from every entry and forgets entries of chats no longer listed (`forget_gone_chat_transcripts`).
+- `drain_turn_changes` drains every chat's card jobs, not just the current one's.
 - Agent handlers, compaction and export never touch it. Streaming and the queue only set `scroll_to_bottom_once`; that flag accounts for 27 of the 67 writes.
 - 102 uses in 19 files (chains split across lines included): 67 writes and 35 reads.
 
 Writers (67):
 - send and stream: `streaming.rs:581, 1069` (2), `queue.rs:176` (1), `image_gen_chat.rs:190, 447` (2), `import_sessions.rs:191` (1), `rewind.rs:347` (1). All are scroll requests.
-- chat and workspace switch: `mod.rs:671, 727` (2), `sessions.rs:127, 461, 573` (3), `chat_sync.rs:343, 355, 428` (3), `remote.rs:1861` (1), `split_view.rs:154, 160, 183, 187, 246, 252, 295` (7; three are `mem::swap` with `SplitView.transcript`)
+- chat and workspace switch: `mod.rs:677, 734` (2), `sessions.rs:128, 463, 578` (3), `chat_sync.rs:344, 355, 430` (3; 430 already loops over every chat), `remote.rs:1863` (1), `split_view.rs:148, 151, 157, 174, 181, 288` (6; the `mem::swap`s are gone, 148 and 174 already use `chat_mut`)
 - rendering caches: `conversation.rs:944, 988, 1137, 1139, 1216, 1294, 1491, 1499, 1502, 1506` (10; heights, rendered, viewport, scroll flags)
 - message menu and selection: `fork.rs:45, 65, 107, 148, 214, 216, 219, 290` (8)
 - find: `conversation/find.rs:106, 117, 124, 133, 177, 294` (6), `terminal_panel.rs:571, 572` (2)
-- cards: `turn_changes.rs:249, 254, 521, 566, 580, 590, 631, 636` (8), `evidence_card.rs:123, 304, 335` (3)
+- cards: `turn_changes.rs:249, 254, 521, 566, 580` (5; the drain at 593 already covers every chat), `evidence_card.rs:124, 304, 336` (3)
 - demos: `demo_recording.rs:707, 743, 783, 1324, 2076, 2993, 4555` (7; all scroll)
 
 Readers (35):
 - rendering: `conversation.rs:83, 517, 518, 766, 813, 832, 836, 840, 862, 921, 927, 993, 1006, 1310, 1498, 1503, 1505` (17)
 - message menu: `fork.rs:34, 141, 159` (3), `chat_sync.rs:368` (1)
 - find and Escape: `eframe_app.rs:759` (1), `main_area.rs:322` (1), `terminal_panel.rs:635` (1)
-- split: `split_view.rs:176` (1)
+- split: none left (the focus swap reads the partner's entry with `chat_mut`)
 - cards: `turn_changes.rs:243, 264` (2), plus tests at `turn_changes.rs:802, 809, 913` (3)
 - demos: `demo_recording.rs:3340, 3341, 4570, 4582, 4591` (5; asserts)
 

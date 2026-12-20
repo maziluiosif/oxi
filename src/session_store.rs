@@ -186,6 +186,7 @@ pub fn load_session_summary(path: &str) -> Option<Session> {
 
 fn unloaded_session(session: LoadedSession) -> Session {
     Session {
+        chat_id: crate::model::ChatId::fresh(),
         delegated: Default::default(),
         title: session.title,
         messages: Vec::new(),
@@ -208,6 +209,7 @@ pub fn load_session(path: &str) -> Option<Session> {
     let summary = parse_session_file(Path::new(path))?;
     let (loaded, wire_cache) = load_session_messages_with_wire(path)?;
     Some(Session {
+        chat_id: crate::model::ChatId::fresh(),
         delegated: loaded.delegated,
         title: summary.title,
         messages: loaded.messages,
@@ -342,6 +344,7 @@ mod tests {
         let legacy = paths::default_session_dir(Path::new(&slashed), &agent);
         fs::create_dir_all(&legacy).unwrap();
         let mut session = Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: "Before the fix".into(),
             messages: vec![ChatMessage::user("hello", &[])],
@@ -543,6 +546,7 @@ mod tests {
     fn save_and_reload_preserves_wire_cache() {
         let root = temp_root("wire-cache-roundtrip");
         let mut session = Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: "Chat".into(),
             messages: vec![],
@@ -585,6 +589,7 @@ mod tests {
             worker_access: crate::orchestrator::Access::ReadOnly,
         };
         let mut session = Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: "Chat".into(),
             messages: vec![],
@@ -612,6 +617,7 @@ mod tests {
     fn save_session_messages_dedupes_duplicate_full_history_before_writing() {
         let root = temp_root("save-dedupe");
         let mut session = Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: "Chat".into(),
             config: None,
@@ -649,6 +655,7 @@ mod tests {
     fn stale_save_keeps_the_newer_copy() {
         let root = temp_root("stale-save");
         let session_with = |turns: &[&str]| Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: "Chat".into(),
             config: None,
@@ -696,6 +703,7 @@ mod tests {
     fn concurrent_saves_of_one_chat_never_mix() {
         let root = temp_root("concurrent-saves");
         let session_for = |text: &str| Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: "Chat".into(),
             config: None,
@@ -755,6 +763,7 @@ mod tests {
     fn save_and_reload_preserves_assistant_block_formatting() {
         let root = temp_root("formatting-roundtrip");
         let mut session = Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: "Chat".into(),
             config: None,
@@ -829,6 +838,7 @@ mod tests {
         // a save/reload round-trip (the live `started_at` Instant cannot be persisted).
         let root = temp_root("worked-duration-roundtrip");
         let mut session = Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: "Chat".into(),
             config: None,

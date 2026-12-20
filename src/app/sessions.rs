@@ -90,6 +90,7 @@ impl OxiApp {
         ));
         self.active_workspace_mut().sessions.insert(0, session);
         self.active_workspace_mut().active = 0;
+        self.follow_active_chat();
 
         self.flow.sessions = old_states
             .into_iter()
@@ -458,6 +459,7 @@ impl OxiApp {
             self.conv.composer.pending_texts.clear();
             self.conv.composer.history_index = None;
             self.conv.composer.history_draft.clear();
+            self.follow_active_chat();
             self.conv.transcript.scroll_to_bottom_once = true;
         } else {
             if idx < self.active_workspace().active {
@@ -495,6 +497,8 @@ impl OxiApp {
                 self.active_workspace_mut().active = new_active;
             }
         }
+        self.follow_active_chat();
+        self.forget_gone_chat_transcripts();
         if deleting_lead && !self.is_daemon_key(delete_key) {
             self.cleanup_deleted_lead(&acp_key);
         }
@@ -570,10 +574,12 @@ impl OxiApp {
                 std::mem::take(&mut self.active_workspace_mut().sessions[new_si].pending_texts);
             self.conv.composer.history_index = None;
             self.conv.composer.history_draft.clear();
+            self.follow_active_chat();
             self.conv.transcript.scroll_to_bottom_once = true;
             self.ensure_active_session_loaded();
             self.refresh_git_cwd();
         }
+        self.forget_gone_chat_transcripts();
 
         self.sync_workspaces_to_settings();
     }
