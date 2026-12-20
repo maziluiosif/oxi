@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.61.1] - 2026-12-20
+
+### Changed
+- Scope document previews to their tab
+
+### Fixed
+- Bound session directory path length for Windows MAX_PATH
+- Clear reader handshake timeout and surface local daemon reconnect
+- Check macOS microphone permission and add usage description
+
+
 ## [1.61.0] - 2026-12-18
 
 ### Added
@@ -2039,7 +2050,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.61.0...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.61.1...HEAD
+[1.61.1]: https://github.com/maziluiosif/oxi/compare/v1.61.0...v1.61.1
 [1.61.0]: https://github.com/maziluiosif/oxi/compare/v1.60.0...v1.61.0
 [1.60.0]: https://github.com/maziluiosif/oxi/compare/v1.59.0...v1.60.0
 [1.59.0]: https://github.com/maziluiosif/oxi/compare/v1.58.0...v1.59.0
