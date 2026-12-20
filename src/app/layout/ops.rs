@@ -152,6 +152,23 @@ impl Worktree {
                     Command::CloseToRight { tab, confirmed }
                 })
             }
+            Command::CloseEditorTabs { confirmed } => {
+                let covered: Vec<TabId> = self
+                    .layout
+                    .groups()
+                    .into_iter()
+                    .filter_map(|group| self.layout.group(group))
+                    .flat_map(|group| group.tabs().iter().copied())
+                    .filter(|id| {
+                        self.layout.tab(*id).is_some_and(|t| {
+                            !t.pinned && !matches!(t.key, TabKey::Chat(_) | TabKey::Terminal)
+                        })
+                    })
+                    .collect();
+                self.close(covered, confirmed, facts, |confirmed| {
+                    Command::CloseEditorTabs { confirmed }
+                })
+            }
             Command::Reopen => self.reopen(facts),
             Command::DeleteChat(chat) => self.delete_chat(chat, facts),
             Command::Merge => {

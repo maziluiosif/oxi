@@ -794,22 +794,18 @@ impl OxiApp {
                                     self.open_split_with(row_key);
                                     ui.close();
                                 }
+                                // Pinning a chat pins its tab (Q7): the only pin there is.
+                                let pinned = self.chat_pinned(wi, si);
+                                if let Some(tab) = self.chat_tab_of(wi, si) {
+                                    let label = if pinned { "Unpin chat" } else { "Pin chat" };
+                                    if ui.button(label).clicked() {
+                                        self.pin_tab(wi, tab, !pinned);
+                                        ui.close();
+                                    }
+                                }
                                 if let Some(file) =
                                     self.conv.workspaces[wi].sessions[si].session_file.clone()
                                 {
-                                    let pinned = self.conv.workspaces[wi].pinned.contains(&file);
-                                    let label = if pinned { "Unpin chat" } else { "Pin chat" };
-                                    if ui.button(label).clicked() {
-                                        let ws = &mut self.conv.workspaces[wi];
-                                        if pinned {
-                                            ws.pinned.retain(|f| f != &file);
-                                        } else {
-                                            ws.archived.retain(|f| f != &file);
-                                            ws.pinned.push(file.clone());
-                                        }
-                                        self.sync_workspaces_to_settings();
-                                        ui.close();
-                                    }
                                     let archived =
                                         self.conv.workspaces[wi].archived.contains(&file);
                                     let label = if archived {
@@ -817,11 +813,13 @@ impl OxiApp {
                                     } else {
                                         "Archive chat"
                                     };
+                                    // Archiving closes the tab, which a pin forbids (Q57).
                                     if ui
-                                        .button(label)
+                                        .add_enabled(archived || !pinned, egui::Button::new(label))
                                         .on_hover_text(
                                             "Archived chats stay in History; sending a message brings one back",
                                         )
+                                        .on_disabled_hover_text("Unpin the chat to archive it")
                                         .clicked()
                                     {
                                         // Archiving is closing: the chat stops and its tab
@@ -866,16 +864,16 @@ impl OxiApp {
                                 }
                             });
                             // Hover-only ✕ that closes the chat, as its tab's ✕ does. A
-                            // pinned chat has none (Q57).
+                            // pinned chat shows its pin there instead (Q57), and in place of
+                            // its age ("328d" is only noise for a chat kept on purpose).
                             // `rect_contains_pointer`, not `response.hovered()`: the
                             // button interacted below overlaps this rect and would
                             // otherwise steal hover from the row response, flickering
                             // show/hide every other frame.
-                            let pinned = self.conv.workspaces[wi].sessions[si]
-                                .session_file
-                                .as_ref()
-                                .is_some_and(|file| self.conv.workspaces[wi].pinned.contains(file));
-                            let show_trash = !pinned && ui.rect_contains_pointer(rect);
+                            let pinned = self.chat_pinned(wi, si);
+                            let row_hovered = ui.rect_contains_pointer(rect);
+                            let show_trash = !pinned && row_hovered;
+                            let show_pin = pinned && (row_hovered || !running);
                             self.render_session_row_inner(
                                 ui,
                                 rect,
@@ -884,17 +882,20 @@ impl OxiApp {
                                 running,
                                 selected,
                                 title,
-                                show_trash,
+                                show_trash || show_pin,
                             );
+                            // Flush against the same right edge the time label sits at,
+                            // so it swaps in instead of crowding it.
+                            const TIME_W: f32 = 34.0;
+                            let trash_rect = egui::Rect::from_min_max(
+                                egui::pos2(rect.right() - 3.0 - TIME_W, rect.top() + 2.0),
+                                egui::pos2(rect.right() - 3.0, rect.bottom() - 2.0),
+                            );
+                            if show_pin {
+                                self.sidebar_row_pin(ui, trash_rect, wi, si, selected, row_hovered);
+                            }
 
                             if show_trash {
-                                // Flush against the same right edge the time label
-                                // sits at, so it swaps in instead of crowding it.
-                                const TIME_W: f32 = 34.0;
-                                let trash_rect = egui::Rect::from_min_max(
-                                    egui::pos2(rect.right() - 3.0 - TIME_W, rect.top() + 2.0),
-                                    egui::pos2(rect.right() - 3.0, rect.bottom() - 2.0),
-                                );
                                 // Backing fill keeps the icon legible over long titles.
                                 ui.painter().rect_filled(
                                     trash_rect,
@@ -987,6 +988,67 @@ impl OxiApp {
         !open && !busy
     }
 
+    /// A pinned chat row's pin, in `slot` where an unpinned row shows ✕ on hover (Q57): a click
+    /// unpins the chat's tab. Before the worktree has tabs, the old pin only shows.
+    fn sidebar_row_pin(
+        &mut self,
+        ui: &mut Ui,
+        slot: egui::Rect,
+        wi: usize,
+        si: usize,
+        selected: bool,
+        row_hovered: bool,
+    ) {
+        let tab = self.chat_tab_of(wi, si);
+        let sense = if tab.is_some() {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let label = if tab.is_some() {
+            "Unpin chat"
+        } else {
+            "Pinned chat"
+        };
+        let pin = ui
+            .interact(slot, ui.id().with("row_pin"), sense)
+            .on_hover_text(label);
+        pin.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+        });
+        if row_hovered {
+            // Backing fill keeps the icon legible over long titles.
+            ui.painter().rect_filled(
+                slot,
+                CornerRadius::same(RADIUS_ROW),
+                if selected {
+                    c_row_active()
+                } else {
+                    c_row_hover()
+                },
+            );
+        }
+        crate::ui::chrome::paint_icon_glyph(
+            ui.painter(),
+            slot.center(),
+            ICON_PIN,
+            FS_TINY,
+            if pin.hovered() {
+                c_text_strong()
+            } else {
+                c_text_faint()
+            },
+        );
+        if let Some(tab) = tab {
+            if pin.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if pin.clicked() {
+                self.pin_tab(wi, tab, false);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_session_row_inner(
         &self,
@@ -1014,13 +1076,7 @@ impl OxiApp {
             // Space is always reserved for the time label so the title never
             // reflows; when hidden the delete button is painted over that
             // same slot instead.
-            let ws = &self.conv.workspaces[wi];
-            // A pinned chat is kept on purpose; its age ("328d") is only noise.
-            let pinned = ws.sessions[si]
-                .session_file
-                .as_ref()
-                .is_some_and(|file| ws.pinned.contains(file));
-            let time_label = if hide_time || (pinned && !running) {
+            let time_label = if hide_time {
                 None
             } else if running {
                 self.stream_started_at_for(wi, si)
@@ -1056,8 +1112,8 @@ impl OxiApp {
 
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = sx;
-                // The chat's status glyph, or the pin of a pinned idle chat. A running chat's
-                // slot is wider, for its spinner.
+                // The chat's status glyph (a pinned chat's pin is at the right). A running
+                // chat's slot is wider, for its spinner.
                 let slot_w = if running { spin_reserve } else { lead_w };
                 ui.allocate_ui_with_layout(
                     egui::vec2(slot_w, ROW_INNER_H),
@@ -1080,13 +1136,6 @@ impl OxiApp {
                             let size = egui::vec2(slot_w, GLYPH);
                             let (_, response) = ui.allocate_exact_size(size, Sense::hover());
                             paint_status_glyph(ui, response, status);
-                        } else if pinned {
-                            ui.label(
-                                RichText::new(ICON_PIN)
-                                    .font(FontId::new(FS_TINY, icon_font()))
-                                    .color(c_text_muted()),
-                            )
-                            .on_hover_text("Pinned chat");
                         }
                     },
                 );

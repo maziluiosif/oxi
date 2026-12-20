@@ -448,6 +448,21 @@ impl OxiApp {
         self.close_tabs(wi, Command::close(tab));
     }
 
+    /// Runs a bulk close on the active worktree's strip: Close Others, Close to the Right, Close
+    /// All Tabs. The scratchpad, which it may cover, saves itself first; pinned tabs stay.
+    pub(crate) fn request_close_tabs(&mut self, command: Command) {
+        if let Some(index) = self
+            .conv
+            .editor
+            .documents
+            .iter()
+            .position(|d| d.is_scratchpad)
+        {
+            self.autosave_scratchpad(index);
+        }
+        self.close_tabs(self.conv.active_workspace, command);
+    }
+
     /// The file, untitled and scratchpad tabs of worktree `wi`'s layout, for
     /// [`OxiApp::close_tabs`] to tell which documents a close left without a tab.
     pub(crate) fn document_tab_keys(&self, wi: usize) -> Vec<TabKey> {
@@ -471,15 +486,16 @@ impl OxiApp {
         keys
     }
 
-    /// A close that needs asking: one unsaved file or untitled buffer alone gets the editor's
-    /// Save / Don't Save / Cancel (which then closes through [`OxiApp::drop_document`]);
-    /// anything else, the generic prompt. `false` when `confirm` is not that single document of
-    /// the shown worktree.
+    /// A close that needs asking: closing one unsaved file or untitled buffer alone gets the
+    /// editor's Save / Don't Save / Cancel (which then closes through
+    /// [`OxiApp::drop_document`]); anything else, bulk closes included, the generic prompt.
+    /// `false` when `confirm` is not that single document of the shown worktree.
     pub(crate) fn ask_to_close_unsaved_file(&mut self, wi: usize, confirm: &Confirm) -> bool {
         let [ConfirmItem::UnsavedDocument(doc)] = confirm.items.as_slice() else {
             return false;
         };
-        if wi != self.conv.active_workspace {
+        // Its answer closes that file only: a bulk close would stop there.
+        if !matches!(confirm.then, Command::Close { .. }) || wi != self.conv.active_workspace {
             return false;
         }
         // The prompt names the document by its `path`, which is an untitled buffer's name.
