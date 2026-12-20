@@ -122,7 +122,7 @@ fn chat_key(n: u32) -> TabKey {
 }
 
 /// Checks every layout invariant through the public accessors.
-fn assert_invariants(layout: &Layout) {
+pub(super) fn assert_invariants(layout: &Layout) {
     let groups = layout.groups();
     assert!(!groups.is_empty(), "at least one group");
     assert!(groups.len() <= 2, "at most two groups in v1");
@@ -1576,6 +1576,8 @@ fn the_layout_module_has_no_ui_dependency_and_does_no_io() {
         ("mod.rs", include_str!("mod.rs")),
         ("model.rs", include_str!("model.rs")),
         ("ops.rs", include_str!("ops.rs")),
+        ("reconcile.rs", include_str!("reconcile.rs")),
+        ("migrate.rs", include_str!("migrate.rs")),
     ];
     for (name, source) in sources {
         for banned in [
