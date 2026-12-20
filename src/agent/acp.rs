@@ -1556,8 +1556,8 @@ async fn spawn_conn(
         )
         .await;
     }
-    *modes.lock().unwrap_or_else(|e| e.into_inner()) = ModeState::new(config_options, legacy_modes)
-        .published_as(session_key, command_line);
+    *modes.lock().unwrap_or_else(|e| e.into_inner()) =
+        ModeState::new(config_options, legacy_modes).published_as(session_key, command_line);
 
     let handles = ConnHandles {
         stdin,

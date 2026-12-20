@@ -699,10 +699,8 @@ impl OxiApp {
         };
 
         let header_h = crate::ui::window_chrome::CHAT_HEADER_H;
-        let (h_rect, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), header_h),
-            Sense::hover(),
-        );
+        let (h_rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), header_h), Sense::hover());
         ui.painter().rect_filled(h_rect, 0.0, c_bg_sidebar());
         ui.painter().hline(
             h_rect.x_range(),

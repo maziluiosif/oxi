@@ -1411,7 +1411,7 @@ impl Server {
                             log::warn!("headless: could not set an agent option: {e}");
                         }
                     }
-                    let _ = crate::agent::spawn_agent_run(&executor, request, worker_tx);
+                    drop(crate::agent::spawn_agent_run(&executor, request, worker_tx));
                 }),
                 Err(e) => {
                     log::warn!("headless: runtime unavailable for agent options: {e}");

@@ -237,7 +237,12 @@ fn legacy_mode_ids(modes: &Value) -> Vec<String> {
         .as_array()
         .map(|list| {
             list.iter()
-                .filter_map(|m| m["id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned))
+                .filter_map(|m| {
+                    m["id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -665,6 +670,9 @@ mod tests {
         state.apply_notification(
             &json!({"sessionUpdate": "current_mode_update", "currentModeId": "auto_edit"}),
         );
-        assert_eq!(state.current_permission_mode().as_deref(), Some("auto_edit"));
+        assert_eq!(
+            state.current_permission_mode().as_deref(),
+            Some("auto_edit")
+        );
     }
 }

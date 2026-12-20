@@ -1800,13 +1800,21 @@ mod tests {
         assert_eq!(policy, "untrusted");
         assert_eq!(sandbox["type"], "workspaceWrite");
 
-        let (policy, sandbox) =
-            turn_policies(false, MODE_FULL_ACCESS, cwd, ApprovalPolicy::new(true, true));
+        let (policy, sandbox) = turn_policies(
+            false,
+            MODE_FULL_ACCESS,
+            cwd,
+            ApprovalPolicy::new(true, true),
+        );
         assert_eq!(policy, "never");
         assert_eq!(sandbox["type"], "dangerFullAccess");
 
-        let (policy, sandbox) =
-            turn_policies(true, MODE_FULL_ACCESS, cwd, ApprovalPolicy::new(false, false));
+        let (policy, sandbox) = turn_policies(
+            true,
+            MODE_FULL_ACCESS,
+            cwd,
+            ApprovalPolicy::new(false, false),
+        );
         assert_eq!(policy, "untrusted");
         assert_eq!(sandbox["type"], "readOnly");
     }

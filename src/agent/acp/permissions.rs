@@ -330,9 +330,11 @@ mod tests {
 
     #[test]
     fn effective_policy_follows_composer_mode_and_keeps_oxi_tools() {
-        let mut settings = crate::settings::AppSettings::default();
-        settings.require_write_edit_approval = false;
-        settings.require_bash_approval = false;
+        let mut settings = crate::settings::AppSettings {
+            require_write_edit_approval: false,
+            require_bash_approval: false,
+            ..Default::default()
+        };
         settings.oxi_tool_confirmation.insert("team".into(), true);
         let base = ApprovalPolicy::from_settings(&settings);
 
