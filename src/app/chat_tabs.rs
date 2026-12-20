@@ -203,7 +203,7 @@ impl OxiApp {
     }
 
     /// The lead of an owned chat (an orchestrator worker): the chat's tab is view-only.
-    fn chat_owner(&self, wi: usize, si: usize) -> Option<ChatRef> {
+    pub(crate) fn chat_owner(&self, wi: usize, si: usize) -> Option<ChatRef> {
         let session = &self.conv.workspaces[wi].sessions[si];
         let lead = session
             .config

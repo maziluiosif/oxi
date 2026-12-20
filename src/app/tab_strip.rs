@@ -1,18 +1,19 @@
 //! The centre's tab strip: the active worktree's tabs, chats and files alike.
 //!
-//! A chat tab shows its chat's provider icon and title; a file tab its file's icon and name
-//! (see [`file_tab`]). The tab in front is highlighted. The strip scrolls sideways when the tabs
-//! overflow, and "⌄" lists every tab. A chat tab's menu renames the chat (one name for both) or
-//! copies its session file's path. Diffs and terminals join the strip in later tickets.
+//! A chat tab shows its chat's provider icon, status glyph and title; a file tab its file's icon
+//! and name (see [`file_tab`]). The tab in front is highlighted. The strip scrolls sideways when
+//! the tabs overflow, and "⌄" lists every tab. A chat tab's menu renames the chat (one name for
+//! both) or copies its session file's path. Diffs and terminals join the strip in later tickets.
 
 mod file_tab;
 
 use eframe::egui::{self, CornerRadius, FontId, Sense, Ui};
 
 use super::OxiApp;
+use super::agent_status::{GLYPH, paint_status_glyph};
 use super::chat_tabs::ChatTab;
 use super::file_explorer::{FileTabAction, StripTab};
-use super::layout::TabId;
+use super::layout::{ChatStatus, TabId};
 use crate::theme::*;
 use crate::ui::provider_icon::{IconTone, paint_provider_icon};
 
@@ -102,7 +103,8 @@ impl OxiApp {
         }
     }
 
-    /// One chat tab: provider icon and title, its menu, and its inline rename field.
+    /// One chat tab: provider icon, status glyph and title, its menu, and its inline rename
+    /// field.
     fn chat_tab(
         &mut self,
         ui: &mut Ui,
@@ -118,15 +120,21 @@ impl OxiApp {
             .config
             .as_ref()
             .map_or(self.conv.settings.active_provider, |c| c.provider);
+        let status = self.chat_status(wi, tab.si);
+        let glyph_w = if status == ChatStatus::Idle {
+            0.0
+        } else {
+            GLYPH + GAP
+        };
         let font = FontId::proportional(FS_SMALL);
         let text_color = if active { c_text() } else { c_text_muted() };
         let galley = ui.painter().layout(
             title.clone(),
             font,
             text_color,
-            TAB_MAX_W - ICON - GAP - TAB_PAD_X * 2.0,
+            TAB_MAX_W - ICON - GAP - glyph_w - TAB_PAD_X * 2.0,
         );
-        let width = TAB_PAD_X * 2.0 + ICON + GAP + galley.size().x.min(TAB_MAX_W);
+        let width = TAB_PAD_X * 2.0 + ICON + GAP + glyph_w + galley.size().x.min(TAB_MAX_W);
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(width, STRIP_H - 4.0), Sense::click());
         response.widget_info(|| {
@@ -163,12 +171,21 @@ impl OxiApp {
             IconTone::Subtle
         };
         paint_provider_icon(ui.ctx(), ui.painter(), icon, provider, tone);
+        if glyph_w > 0.0 {
+            let glyph = egui::Rect::from_center_size(
+                egui::pos2(icon.right() + GAP + GLYPH / 2.0, rect.center().y),
+                egui::vec2(GLYPH, GLYPH),
+            );
+            let response = ui.interact(glyph, ui.id().with(("tab_status", chat)), Sense::hover());
+            paint_status_glyph(ui, response, status);
+        }
+        let text_left = icon.right() + GAP + glyph_w;
 
         if let Some((renaming, draft)) = self.layouts.renaming.as_mut()
             && *renaming == chat
         {
             let field = egui::Rect::from_min_max(
-                egui::pos2(icon.right() + GAP, rect.top() + 3.0),
+                egui::pos2(text_left, rect.top() + 3.0),
                 egui::pos2(rect.right() - 4.0, rect.bottom() - 3.0),
             );
             match super::sidebar::session_rename_field(ui, field, draft) {
@@ -185,7 +202,7 @@ impl OxiApp {
             return None;
         }
         ui.painter().galley(
-            egui::pos2(icon.right() + GAP, rect.center().y - galley.size().y / 2.0),
+            egui::pos2(text_left, rect.center().y - galley.size().y / 2.0),
             galley,
             text_color,
         );
