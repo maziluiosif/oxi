@@ -31,3 +31,5 @@
 - If a full-screen program (vim, less) is on the alternate screen at quit, its screen is what gets saved, because the emulator exposes only the active grid.
 - Windows is untested: ConPTY may repaint the visible screen when the new shell starts, which would overwrite the restored rows still on screen. Rows already in the scrollback are not affected.
 - When the worktree is removed, its side folder is not cleaned up here. That is ticket 25.
+
+**Merge note:** merged `andreeib/tab-layout` at `15b5762` (tickets 10 and 12) with no conflicts. Every close path, including ticket 10's `request_close_tab` and ⌘W on a chat, still reaches `carry_out_layout_effects`, so `DeleteScrollback` is handled.
