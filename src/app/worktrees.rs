@@ -230,6 +230,7 @@ impl OxiApp {
         });
         let wi = self.conv.workspaces.len() - 1;
         self.conv.composer.notice = None;
+        self.new_worktree_layout(wi);
         self.select_workspace(wi);
         self.sync_workspaces_to_settings();
         let root = self.conv.workspaces[wi].root_path.clone();

@@ -298,12 +298,11 @@ impl OxiApp {
     }
 
     /// Where workspace `wi` is listed: the project row above it (itself for a project), and
-    /// whether its chats sit under a checkout row of their own there, beside work trees.
+    /// whether its chats sit under a checkout row of their own there: a project's main checkout
+    /// always has one (Q2).
     pub(super) fn sidebar_row_place(&self, wi: usize) -> (usize, bool) {
         let top = self.sidebar_top_project(wi);
-        let checkout_row = wi == top
-            && self.conv.workspaces[wi].worktree.is_none()
-            && self.sidebar_worktree_rows(wi).next().is_some();
+        let checkout_row = wi == top && self.conv.workspaces[wi].worktree.is_none();
         (top, checkout_row)
     }
 

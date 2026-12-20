@@ -8,8 +8,7 @@
 //! ⌥⌘→ / ⌥⌘← (Ctrl+PgDn / PgUp elsewhere) open the next or previous row the sidebar shows, top
 //! to bottom across projects: each chat, and a project, checkout or work tree row that lists
 //! none (folded, or no chats) as one stop. It wraps around, as browser and editor tabs do.
-//! While a document shows in the editor, the keys switch editor tabs instead
-//! (`handle_editor_tab_keys` takes them first).
+//! A chat row is a chat tab, so stepping onto it focuses that tab, switching worktree if needed.
 //!
 //! ⌥⌘↓ / ⌥⌘↑ (Ctrl+Shift+PgDn / PgUp elsewhere) unfold or fold the open chat's row, one level a
 //! press: ↓ unfolds the project, then its checkout or work tree; ↑ folds them in reverse.
@@ -132,8 +131,11 @@ impl OxiApp {
         }
     }
 
-    /// The chats row `wi` lists, in order: in the daily list the first five, plus any past
-    /// them that are pinned, open, running or need you; in search and History all that match.
+    /// The chats row `wi` lists, in order. In the daily list they are the worktree's chat tabs
+    /// in strip order (Q8), owned chats left out; folded, only the open one. Before its chat
+    /// list has loaded, and in search and History, its chats in sidebar order: in the daily
+    /// list the first five, plus any past them that are pinned, open, running or need you; in
+    /// search and History all that match.
     pub(super) fn sidebar_row_chats(
         &mut self,
         wi: usize,
@@ -142,6 +144,15 @@ impl OxiApp {
         ctx: &egui::Context,
     ) -> Listed {
         let daily = q.is_empty() && !self.conv.sidebar.history;
+        if daily && let Some(tabs) = self.chat_tabs(wi) {
+            let rows = tabs
+                .into_iter()
+                .filter(|tab| !tab.view_only)
+                .filter(|tab| !folded || self.sidebar_session_kept_when_folded(wi, tab.si))
+                .map(|tab| tab.si)
+                .collect();
+            return Listed { rows, more: 0 };
+        }
         let rows: Vec<(usize, bool)> = self
             .sidebar_session_order(wi)
             .into_iter()
@@ -236,7 +247,8 @@ impl OxiApp {
         let folded =
             !searching_all && (self.sidebar_row_own_folded(wi, checkout_row) || parent_folded);
         let is_main = self.conv.workspaces[wi].worktree.is_none();
-        if parent.is_none() && is_main && !worktrees.is_empty() {
+        // The main checkout is always a row of its own under its project (Q2).
+        if parent.is_none() && is_main {
             if !folded || self.sidebar_workspace_has_kept_chats(wi) {
                 self.list_row_chats(ctx, wi, Some(wi), folded, q, &[], out);
             }
@@ -400,9 +412,8 @@ pub(crate) fn take_sidebar_step(input: &mut egui::InputState) -> Option<SidebarS
     step(&input.events.remove(position))
 }
 
-/// The step `key` with `modifiers` stands for: VS Code's and the browsers' tab keys (⌥⌘→ / ⌥⌘←
-/// and ⇧⌘] / ⇧⌘[ on macOS, Ctrl+PgDn / PgUp elsewhere), and the same keys down and up for
-/// more and less (⌥⌘↓ / ⌥⌘↑, Ctrl+Shift+PgDn / PgUp).
+/// The step `key` with `modifiers` stands for: ⌥⌘→ / ⌥⌘← on macOS, Ctrl+PgDn / PgUp elsewhere,
+/// and the same keys down and up for more and less (⌥⌘↓ / ⌥⌘↑, Ctrl+Shift+PgDn / PgUp).
 fn step_key(
     key: egui::Key,
     physical_key: Option<egui::Key>,
@@ -422,14 +433,8 @@ fn step_key(
                 _ => None,
             };
         }
-        if cmd && modifiers.shift && !modifiers.alt {
-            // Shift+] arrives as `}` on a US layout; the physical key is still `]`.
-            return match physical_key.unwrap_or(key) {
-                Key::CloseBracket => Some(Next),
-                Key::OpenBracket => Some(Previous),
-                _ => None,
-            };
-        }
+        // ⇧⌘] / ⇧⌘[ step the tabs instead (`tab_strip::take_tab_bracket`).
+        let _ = physical_key;
         return None;
     }
     if !modifiers.ctrl || modifiers.alt {
@@ -447,7 +452,7 @@ fn step_key(
 /// The entry after (or before) `current` in `order`, wrapping. From outside the list (the
 /// open chat is filtered out by the search, say) forward starts at the top, back at the
 /// bottom. `None` when there is nothing else to go to.
-pub(super) fn stepped<T: Copy + PartialEq>(order: &[T], current: T, back: bool) -> Option<T> {
+pub(crate) fn stepped<T: Copy + PartialEq>(order: &[T], current: T, back: bool) -> Option<T> {
     let n = order.len();
     let next = match order.iter().position(|&item| item == current) {
         Some(_) if n < 2 => return None,
@@ -488,7 +493,8 @@ mod tests {
                 cmd_shift,
                 true
             ),
-            Some(Next)
+            None,
+            "⇧⌘] steps the tabs"
         );
         assert_eq!(
             mac(Key::ArrowRight, Modifiers::MAC_CMD.plus(Modifiers::COMMAND)),
@@ -649,6 +655,46 @@ mod tests {
             app.step_sidebar(&ctx, true);
         }
         assert_eq!(app.active_session_key(), key(1, 1), "Needs you comes first");
+    }
+
+    #[test]
+    fn once_chats_load_the_walk_is_each_worktrees_chat_tabs_and_lands_on_their_tabs() {
+        let mut app = app();
+        app.restore_layouts();
+        let ctx = egui::Context::default();
+        assert_eq!(
+            app.sidebar_stops(&ctx),
+            [
+                chat_stop(1, 1),
+                chat_stop(0, 0),
+                chat_stop(0, 1),
+                SidebarStop::Project(1),
+                chat_stop(2, 0),
+            ],
+            "last week's chat was archived by the migration, so it has no tab and no row"
+        );
+        crate::theme::apply_theme(&ctx, "dark");
+        assert_walk_matches_drawing(&mut app, &ctx, "chat tabs");
+
+        let tab_of = |app: &OxiApp, wi: usize| {
+            let root = std::path::PathBuf::from(&app.conv.workspaces[wi].root_path);
+            app.layouts.store.layout(&root).unwrap().active_tab()
+        };
+        app.step_sidebar(&ctx, false);
+        assert_eq!(app.active_session_key(), key(0, 1));
+        assert_eq!(
+            tab_of(&app, 0),
+            app.chat_tab_of(0, 1),
+            "its tab is in front"
+        );
+        app.step_sidebar(&ctx, true);
+        app.step_sidebar(&ctx, true);
+        assert_eq!(app.active_session_key(), key(1, 1), "into another worktree");
+        assert_eq!(tab_of(&app, 1), app.chat_tab_of(1, 1));
+        assert_eq!(
+            app.layouts.store.active_worktree(),
+            Some(std::path::Path::new("/tmp/oxi-step-b"))
+        );
     }
 
     #[test]
@@ -1002,8 +1048,12 @@ mod tests {
             !app.conv.workspaces[2].sidebar_folded,
             "nothing more to show"
         );
+        // The main checkout is a row of its own (Q2): it folds first, then the project.
         app.sidebar_show_less();
-        assert!(app.conv.workspaces[2].sidebar_folded, "it folds");
+        assert!(app.sidebar_row_own_folded(2, true), "the checkout folds");
+        assert!(!app.conv.workspaces[2].sidebar_folded);
+        app.sidebar_show_less();
+        assert!(app.conv.workspaces[2].sidebar_folded, "then the project");
         app.sidebar_show_less();
         assert!(
             app.conv.workspaces[2].sidebar_folded,
@@ -1350,9 +1400,7 @@ mod tests {
                 .iter()
                 .any(|item| (item.wi, item.si) == (wi, si))
         };
-        // `/c` draws its chats right under it, so its checkout fold means nothing.
         app.conv.workspaces[2].sessions.push(chat("C2", "c2", 5));
-        app.conv.workspaces[2].folded_groups.push("checkout".into());
         app.run_state_mut(key(2, 1)).completion_unseen = true;
         assert!(app.sidebar_row_chats(2, false, "", &ctx).rows.contains(&1));
         assert!(!inbox(&app, 2, 1), "already listed in place");

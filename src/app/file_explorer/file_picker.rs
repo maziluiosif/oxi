@@ -788,6 +788,14 @@ impl OxiApp {
         let mut candidates = Vec::new();
         for (wi, workspace) in self.conv.workspaces.iter().enumerate() {
             for (si, session) in workspace.sessions.iter().enumerate() {
+                // Archived chats are in History, not here (Q36).
+                if session
+                    .session_file
+                    .as_ref()
+                    .is_some_and(|file| workspace.archived.contains(file))
+                {
+                    continue;
+                }
                 keys.push((wi, si));
                 candidates.push(ChatCandidate {
                     title: &session.title,

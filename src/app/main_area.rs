@@ -147,6 +147,7 @@ impl OxiApp {
                             .inner_margin(Margin::same(0))
                             .show(&mut left_ui, |ui| {
                                 self.render_chat_header(ui);
+                                self.render_chat_tab_strip(ui);
                                 Frame::new()
                                     .fill(c_bg_main())
                                     .inner_margin(Margin {
@@ -210,6 +211,7 @@ impl OxiApp {
                         .inner_margin(Margin::same(0))
                         .show(ui, |ui| {
                             self.render_chat_header(ui);
+                            self.render_chat_tab_strip(ui);
                             Frame::new()
                                 .fill(c_bg_main())
                                 .inner_margin(Margin {

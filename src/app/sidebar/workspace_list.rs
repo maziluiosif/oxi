@@ -31,10 +31,17 @@ impl OxiApp {
         let active_si = self.conv.workspaces[wi].active;
         let n_sessions = self.conv.workspaces[wi].sessions.len();
         let split_partner = self.split_partner_peek();
+        // The main checkout reads as its branch with a "main" badge, or as its folder when
+        // it is not a repository (Q2).
+        let checkout_branch = checkout_row
+            .then(|| self.sidebar_branch_label(wi))
+            .filter(|label| label != "Checkout");
         let root_label = match &self.conv.workspaces[wi].worktree {
             Some(_) if parent.is_some() => self.sidebar_branch_label(wi),
             Some(info) => crate::app::worktrees::worktree_label(info),
-            None if checkout_row => self.sidebar_branch_label(wi),
+            None if checkout_row => checkout_branch
+                .clone()
+                .unwrap_or_else(|| self.sidebar_project_label(wi)),
             None => self.sidebar_project_label(wi),
         };
         let kind = if !is_main {
@@ -53,19 +60,7 @@ impl OxiApp {
             project_header && self.sidebar_top_project(self.conv.active_workspace) == wi;
         let active_checkout = !project_header && wi == self.conv.active_workspace;
         let pinned = project_header && self.project_is_pinned(wi);
-        // A repository without work trees shows its branch as a tag on the project row,
-        // instead of a nested checkout row that costs a whole level.
-        let branch_tag = if project_header && is_main && worktrees.is_empty() {
-            self.conv
-                .sidebar
-                .branches
-                .values
-                .get(&root_path)
-                .cloned()
-                .flatten()
-        } else {
-            None
-        };
+        let main_badge = checkout_branch.is_some();
         // A folded row summarizes the chats it hides: (need you, running).
         let (needs_you, running_hidden) = if folded {
             let hidden = &self.conv.sidebar.hidden_activity;
@@ -246,12 +241,8 @@ impl OxiApp {
                         },
                     ));
                 }
-                if let Some(branch) = &branch_tag {
-                    append(
-                        RichText::new(format!("  {branch}"))
-                            .font(FontId::monospace(FS_TINY))
-                            .color(c_text_faint()),
-                    );
+                if main_badge {
+                    append(RichText::new("  main").size(FS_TINY).color(c_text_faint()));
                 }
                 if let Some(host) = host {
                     append(
@@ -607,9 +598,8 @@ impl OxiApp {
         if sidebar_changed {
             return true;
         }
-        // A repository with work trees lists its main checkout and its linked checkouts at one
-        // level; without work trees its chats sit right under the project row.
-        if project_header && is_main && !worktrees.is_empty() {
+        // A project lists its main checkout and its linked checkouts at one level (Q2).
+        if project_header && is_main {
             // Folding keeps only checkouts with the open chat.
             if (q.is_empty() || search.matches.contains_key(&wi))
                 && (!folded || self.sidebar_workspace_has_kept_chats(wi))
@@ -871,6 +861,9 @@ impl OxiApp {
                                             ws.archived.push(file);
                                         }
                                         self.sync_workspaces_to_settings();
+                                        // An archived chat has no tab; an unarchived one gets one.
+                                        self.layout_chats_changed(wi);
+                                        sidebar_changed = true;
                                         ui.close();
                                     }
                                 }
@@ -1290,7 +1283,11 @@ fn sidebar_quiet_link(ui: &mut Ui, label: &str) -> egui::Response {
 
 /// Inline rename field for a sidebar chat row. `Some(true)` commits on Enter,
 /// `Some(false)` cancels on Escape or when focus moves elsewhere.
-fn session_rename_field(ui: &mut Ui, rect: egui::Rect, draft: &mut String) -> Option<bool> {
+pub(in crate::app) fn session_rename_field(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    draft: &mut String,
+) -> Option<bool> {
     let id = ui.id().with("sidebar_session_rename");
     let resp = ui
         .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {

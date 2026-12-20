@@ -697,9 +697,8 @@ impl OxiApp {
         self.select_editor_tab(next);
     }
 
-    /// Sublime's tab keys while a document shows: Cmd+Shift+] / [ and Cmd+Alt+Right / Left for
-    /// the next / previous tab (Ctrl+PageDown / PageUp elsewhere), Cmd+1…9 (Alt+1…9 elsewhere)
-    /// for the nth tab, 9 being the last.
+    /// Sublime's tab keys while a document shows: Cmd+Shift+] / [ for the next / previous tab
+    /// (Ctrl+Tab everywhere), Cmd+1…9 (Alt+1…9 elsewhere) for the nth tab, 9 being the last.
     pub(crate) fn handle_editor_tab_keys(&mut self, ctx: &egui::Context) {
         use egui::Event;
         if self.conv.editor.active.is_none()
@@ -1068,25 +1067,13 @@ fn tab_key(
                 _ => None,
             };
         }
-        if cmd && modifiers.alt && !modifiers.shift {
-            return match key {
-                Key::ArrowRight => Some(TabShortcut::Next),
-                Key::ArrowLeft => Some(TabShortcut::Previous),
-                _ => None,
-            };
-        }
+        // ⌥⌘→ / ← step the sidebar's rows, whatever shows.
         if cmd && !modifiers.alt && !modifiers.shift {
             return digit(physical).map(TabShortcut::Nth);
         }
         return None;
     }
-    if modifiers.ctrl && !modifiers.alt && !modifiers.shift {
-        return match key {
-            Key::PageDown => Some(TabShortcut::Next),
-            Key::PageUp => Some(TabShortcut::Previous),
-            _ => None,
-        };
-    }
+    // Ctrl+PgDn / PgUp step the sidebar's rows, whatever shows.
     if modifiers.alt && !modifiers.ctrl && !modifiers.shift {
         return digit(physical).map(TabShortcut::Nth);
     }
@@ -1245,7 +1232,8 @@ mod tab_key_tests {
         assert_eq!(tab_key(Key::CloseBracket, None, cmd, true), None);
         assert_eq!(
             tab_key(Key::ArrowLeft, None, cmd.plus(Modifiers::ALT), true),
-            Some(TabShortcut::Previous)
+            None,
+            "⌥⌘← steps the sidebar's rows"
         );
         assert_eq!(
             tab_key(
@@ -1254,7 +1242,8 @@ mod tab_key_tests {
                 Modifiers::CTRL.plus(Modifiers::COMMAND),
                 false
             ),
-            Some(TabShortcut::Next)
+            None,
+            "Ctrl+PgDn steps the sidebar's rows"
         );
         assert_eq!(
             tab_key(Key::Num9, None, Modifiers::ALT, false),

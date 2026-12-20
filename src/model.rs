@@ -497,6 +497,11 @@ impl ChatId {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
     }
+
+    /// The id as a number: a new chat's tab names it this way (`layout::ChatRef::InMemory`).
+    pub fn raw(self) -> u64 {
+        self.0
+    }
 }
 
 pub struct Session {

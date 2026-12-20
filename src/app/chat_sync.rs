@@ -276,6 +276,8 @@ impl OxiApp {
                 self.insert_session_row(wi, session);
             }
         }
+        // Chats another client made get tabs (reconcile, step 9).
+        self.layout_chats_changed(wi);
         // A workspace left with only blank placeholders still shows a chat to type into.
         true
     }

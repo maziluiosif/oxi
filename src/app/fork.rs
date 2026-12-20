@@ -280,7 +280,12 @@ impl OxiApp {
         // The copied transcript fixes the context at this point. A native session copied
         // later could already contain further turns from the original chat.
 
-        self.new_chat();
+        // The fork's tab goes right after its source's.
+        let place = match self.chat_tab_of(key.workspace_idx, key.session_idx) {
+            Some(source) => super::layout::Place::After(source),
+            None => super::layout::Place::Active,
+        };
+        self.new_chat_at(place);
         let fork = self.active_session_key();
         {
             let session = self.session_mut_by_key(fork);
