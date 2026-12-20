@@ -573,7 +573,8 @@ impl OxiApp {
 
     /// The active chat's transcript with the composer floating over its bottom edge.
     pub(super) fn render_chat_column(&mut self, ui: &mut Ui) {
-        if self.render_subagent_chat(ui, ui.available_height()) {
+        let key = self.active_session_key();
+        if self.render_subagent_chat(ui, key, ui.available_height()) {
             return;
         }
         let style = (*ui.style()).clone();
@@ -617,7 +618,6 @@ impl OxiApp {
             egui::vec2(ui.available_width(), conversation_h),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                let key = self.active_session_key();
                 ui.scope_builder(egui::UiBuilder::new().id(transcript_id), |ui| {
                     self.render_conversation(
                         ui,

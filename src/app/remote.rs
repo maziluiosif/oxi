@@ -872,7 +872,6 @@ impl OxiApp {
                         .editor
                         .switch_worktree(&old_root, &self.conv.workspaces[wi].root_path);
                     self.conv.active_workspace = wi;
-                    self.follow_active_chat();
                 }
             }
         }

@@ -63,7 +63,8 @@ impl OxiApp {
     }
 
     /// "No updates from the agent for 2m 10s  Stop  Continue", in place of "Working".
-    pub(super) fn render_stall_notice(&mut self, ui: &mut Ui, quiet: Duration) {
+    /// Under the transcript of the chat at `key`.
+    pub(super) fn render_stall_notice(&mut self, ui: &mut Ui, key: SessionKey, quiet: Duration) {
         // The label counts seconds.
         ui.ctx().request_repaint_after(Duration::from_secs(1));
         let mut stop = false;
@@ -89,7 +90,6 @@ impl OxiApp {
                 .clicked();
         });
         ui.add_space(SPACE_SM);
-        let key = self.active_session_key();
         if stop || nudge {
             self.stop_agent_run(key);
         }
@@ -111,6 +111,7 @@ impl OxiApp {
     pub(super) fn render_background_wait_notice(
         &mut self,
         ui: &mut Ui,
+        key: SessionKey,
         tools: &[crate::agent::acp::BackgroundTool],
     ) {
         let Some(first) = tools.first() else {
@@ -156,7 +157,6 @@ impl OxiApp {
         });
         ui.add_space(SPACE_SM);
         if stop {
-            let key = self.active_session_key();
             let acp_key = self.acp_session_key(key);
             self.acp.stop(&acp_key);
         }

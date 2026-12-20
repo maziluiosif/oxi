@@ -117,7 +117,7 @@ impl OxiApp {
         }
         ui.add_space(SPACE_SM);
         if let Some((wi, si)) = open {
-            self.close_subagent(ui.ctx());
+            self.close_subagent(ui.ctx(), self.active_session_key());
             self.select_session_in_workspace(wi, si);
             return true;
         }

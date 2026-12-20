@@ -123,7 +123,7 @@ impl OxiApp {
         }
         let entry = self
             .conv
-            .transcript
+            .transcripts
             .chat_mut(chat)
             .evidence
             .entries
@@ -304,7 +304,7 @@ impl OxiApp {
         match action {
             Some(CardAction::Rerun) => self.rerun_evidence_checks(ui.ctx(), chat, report),
             Some(CardAction::ToggleOutput(id)) => {
-                let cache = &mut self.conv.transcript.chat_mut(chat).evidence;
+                let cache = &mut self.conv.transcripts.chat_mut(chat).evidence;
                 if let Some(entry) = cache.entries.get_mut(&report.turn)
                     && !entry.open_outputs.remove(&id)
                 {
@@ -342,7 +342,7 @@ impl OxiApp {
         }));
         let entry = self
             .conv
-            .transcript
+            .transcripts
             .chat_mut(chat)
             .evidence
             .entries

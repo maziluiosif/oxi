@@ -427,11 +427,10 @@ impl OxiApp {
         }
         // Each chat's state stays with it (it is keyed by chat); only caches keyed by row are
         // dropped, from every chat's state.
-        for transcript in self.conv.transcript.iter_mut() {
+        for transcript in self.conv.transcripts.iter_mut() {
             transcript.heights.retain(|&(w, _, _), _| w != wi);
         }
         self.forget_gone_chat_transcripts();
-        self.follow_active_chat();
         self.conv.sidebar.search_cache.retain(|&(w, _), _| w != wi);
     }
 }

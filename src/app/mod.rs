@@ -270,10 +270,6 @@ impl OxiApp {
                 servers.active = active_scope;
             }
         }
-        let active_chat = {
-            let workspace = &workspaces[active_workspace];
-            workspace.sessions[workspace.active].chat_id
-        };
         let voice = crate::voice_engine::VoiceManager::spawn();
         let mut app = Self {
             conn: ConnectionState {
@@ -323,7 +319,7 @@ impl OxiApp {
                 first_run_pick_pending: first_run,
                 shortcuts_query: None,
                 diff_view: state::DiffViewState::default(),
-                transcript: transcripts::ChatTranscripts::new(active_chat),
+                transcripts: transcripts::ChatTranscripts::default(),
                 worktree_ops: Vec::new(),
                 worktree_setups: Vec::new(),
                 review_comments: review_comments::load_comments(),
@@ -466,19 +462,17 @@ impl OxiApp {
             .any(|state| state.waiting_response)
     }
 
-    pub(crate) fn active_stream_error(&self) -> Option<&str> {
-        self.active_run_state()
-            .and_then(|state| state.stream_error.as_deref())
-    }
-
     pub(crate) fn active_pending_approval(&self) -> Option<PendingApproval> {
         self.active_run_state()
             .and_then(|state| state.pending_approval.clone())
     }
 
-    /// Send an approval decision for the active session's pending tool call and clear it.
-    pub(crate) fn respond_to_approval(&mut self, decision: crate::agent::ApprovalDecision) {
-        let key = self.active_session_key();
+    /// Send an approval decision for the pending tool call of the chat at `key` and clear it.
+    pub(crate) fn respond_to_approval(
+        &mut self,
+        key: SessionKey,
+        decision: crate::agent::ApprovalDecision,
+    ) {
         if self.is_daemon_key(key) && !self.remote_respond_to_approval(key, &decision) {
             return;
         }
@@ -664,7 +658,6 @@ impl OxiApp {
         self.align_server_to_workspace(workspace_idx);
         self.swap_session_input(workspace_idx, target_si);
         self.conv.active_workspace = workspace_idx;
-        self.follow_active_chat();
         self.focus_active_view_next_frame();
         self.ensure_active_session_loaded();
         self.restore_active_session_config();
@@ -706,7 +699,6 @@ impl OxiApp {
         self.swap_session_input(workspace_idx, session_idx);
         self.conv.active_workspace = workspace_idx;
         self.conv.workspaces[workspace_idx].active = session_idx;
-        self.follow_active_chat();
         self.reveal_chat_view();
         self.focus_active_view_next_frame();
         self.ensure_active_session_loaded();
@@ -785,6 +777,31 @@ impl OxiApp {
         } else {
             self.conv.settings.active_provider
         };
+        self.provider_ready(kind)
+    }
+
+    /// The provider the chat at `key` sends with. The active chat's is the live selection
+    /// (its config is captured from it when the chat is left); any other chat's is its own.
+    pub(crate) fn chat_provider(&mut self, key: SessionKey) -> crate::settings::LlmProviderKind {
+        if key == self.active_session_key() {
+            self.conv.settings.active_provider
+        } else {
+            self.ensure_session_config(key).provider
+        }
+    }
+
+    /// [`Self::active_provider_ready`] for the chat at `key`, which need not be the active one.
+    /// Another chat's provider is checked against the active chat's server.
+    pub(crate) fn chat_provider_ready(&mut self, key: SessionKey) -> bool {
+        if key == self.active_session_key() {
+            return self.active_provider_ready();
+        }
+        let kind = self.chat_provider(key);
+        self.provider_ready(kind)
+    }
+
+    /// Whether `kind` can plausibly send (see [`Self::active_provider_ready`]).
+    fn provider_ready(&self, kind: crate::settings::LlmProviderKind) -> bool {
         if !self.provider_needs_key(kind) {
             return true;
         }
