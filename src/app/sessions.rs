@@ -97,7 +97,6 @@ impl OxiApp {
         self.active_workspace_mut().sessions.insert(0, session);
         self.active_workspace_mut().active = 0;
         self.open_chat_tab(active_workspace, 0, place);
-        self.follow_active_chat();
 
         self.flow.sessions = old_states
             .into_iter()
@@ -468,7 +467,6 @@ impl OxiApp {
             self.conv.composer.pending_texts.clear();
             self.conv.composer.history_index = None;
             self.conv.composer.history_draft.clear();
-            self.follow_active_chat();
         } else {
             if idx < self.active_workspace().active {
                 self.active_workspace_mut().active -= 1;
@@ -505,7 +503,6 @@ impl OxiApp {
                 self.active_workspace_mut().active = new_active;
             }
         }
-        self.follow_active_chat();
         self.forget_gone_chat_transcripts();
         if deleting_lead && !self.is_daemon_key(delete_key) {
             self.cleanup_deleted_lead(&acp_key);
@@ -584,7 +581,6 @@ impl OxiApp {
                 std::mem::take(&mut self.active_workspace_mut().sessions[new_si].pending_texts);
             self.conv.composer.history_index = None;
             self.conv.composer.history_draft.clear();
-            self.follow_active_chat();
             let new_root = self.active_workspace().root_path.clone();
             self.conv
                 .editor

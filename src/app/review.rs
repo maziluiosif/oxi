@@ -146,8 +146,13 @@ impl OxiApp {
         self.conv.composer.pending_images = draft_images;
     }
 
-    /// "Apply fixes with X" under a finished review at the end of the chat.
-    pub(crate) fn render_review_followup(&mut self, ui: &mut Ui, followup: ReviewFollowup) {
+    /// "Apply fixes with X" under a finished review at the end of the chat at `key`.
+    pub(crate) fn render_review_followup(
+        &mut self,
+        ui: &mut Ui,
+        key: SessionKey,
+        followup: ReviewFollowup,
+    ) {
         let mut apply = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -164,7 +169,8 @@ impl OxiApp {
             .clicked();
         });
         ui.add_space(12.0);
-        if apply {
+        // The fixes are sent through the composer, which works on the active chat.
+        if apply && self.focus_chat(key) {
             self.apply_review_fixes(followup);
         }
     }

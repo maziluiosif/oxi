@@ -172,8 +172,12 @@ fn subagents_toggle(ui: &mut Ui, open: bool, count: usize, running: usize) -> eg
     response
 }
 impl OxiApp {
-    pub(super) fn selected_subagent(&self, ctx: &egui::Context) -> Option<(String, String)> {
-        let key = self.active_session_key();
+    /// The child conversation open in place of the transcript of the chat at `key`.
+    pub(super) fn selected_subagent(
+        &self,
+        ctx: &egui::Context,
+        key: SessionKey,
+    ) -> Option<(String, String)> {
         ctx.data(|d| d.get_temp(selected_id(self, key)))
     }
     pub(super) fn select_subagent(
@@ -185,13 +189,11 @@ impl OxiApp {
     ) {
         ctx.data_mut(|d| d.insert_temp(selected_id(self, key), (root.to_owned(), id.to_owned())));
     }
-    pub(super) fn close_subagent(&self, ctx: &egui::Context) {
-        ctx.data_mut(|d| {
-            d.remove::<(String, String)>(selected_id(self, self.active_session_key()))
-        });
+    pub(super) fn close_subagent(&self, ctx: &egui::Context, key: SessionKey) {
+        ctx.data_mut(|d| d.remove::<(String, String)>(selected_id(self, key)));
     }
-    pub(super) fn render_subagent_roster(&mut self, ui: &mut Ui) {
-        let key = self.active_session_key();
+    /// The "Agents" menu above the transcript of the chat at `key`.
+    pub(super) fn render_subagent_roster(&mut self, ui: &mut Ui, key: SessionKey) {
         let chats = &self.session_by_key(key).delegated.chats;
         let links: Vec<(String, String, String, Option<String>)> = chats
             .iter()
@@ -291,7 +293,7 @@ impl OxiApp {
         let mut open = ui
             .ctx()
             .data(|d| d.get_temp::<bool>(fold_id))
-            .unwrap_or_else(|| self.selected_subagent(ui.ctx()).is_some());
+            .unwrap_or_else(|| self.selected_subagent(ui.ctx(), key).is_some());
         let mut visited = std::collections::HashSet::new();
         ui.indent(("subagents", key), |ui| {
             if subagents_toggle(ui, open, count, running).clicked() {
@@ -323,7 +325,7 @@ impl OxiApp {
             .filter(|(_, child)| child.root == c.root && child.parent == c.id)
             .map(|(i, _)| i)
             .collect();
-        let selected = self.selected_subagent(ui.ctx());
+        let selected = self.selected_subagent(ui.ctx(), key);
         let selected_here = selected
             .as_ref()
             .is_some_and(|(r, id)| r == &c.root && id == &c.id);
@@ -380,27 +382,30 @@ impl OxiApp {
         }
     }
     /// Reuses ordinary message/tool rendering but offers no independent prompt loop: these
-    /// are conversations owned by the orchestrating provider.
-    pub(super) fn render_subagent_chat(&mut self, ui: &mut Ui, _height: f32) -> bool {
+    /// are conversations owned by the orchestrating provider. Drawn in place of the transcript
+    /// of the chat at `key` while one of its child conversations is open.
+    pub(super) fn render_subagent_chat(
+        &mut self,
+        ui: &mut Ui,
+        key: SessionKey,
+        _height: f32,
+    ) -> bool {
         let request = ui
             .ctx()
             .data(|d| d.get_temp::<(String, String)>(egui::Id::new("open_subagent")));
-        if let Some((root, id)) = request {
-            let key = self.active_session_key();
-            if let Some(c) =
+        if let Some((root, id)) = request
+            && let Some(c) =
                 self.session_by_key(key).delegated.chats.iter().find(|c| {
                     c.root == root && (c.id == id || c.tool_call_id.as_deref() == Some(&id))
                 })
-            {
-                ui.ctx()
-                    .data_mut(|d| d.remove::<(String, String)>(egui::Id::new("open_subagent")));
-                self.select_subagent(ui.ctx(), key, &c.root, &c.id);
-            }
+        {
+            ui.ctx()
+                .data_mut(|d| d.remove::<(String, String)>(egui::Id::new("open_subagent")));
+            self.select_subagent(ui.ctx(), key, &c.root, &c.id);
         }
-        let Some((root, id)) = self.selected_subagent(ui.ctx()) else {
+        let Some((root, id)) = self.selected_subagent(ui.ctx(), key) else {
             return false;
         };
-        let key = self.active_session_key();
         let Some(c) = self
             .session_by_key(key)
             .delegated
@@ -408,7 +413,7 @@ impl OxiApp {
             .iter()
             .find(|c| c.root == root && c.id == id)
         else {
-            self.close_subagent(ui.ctx());
+            self.close_subagent(ui.ctx(), key);
             return false;
         };
         if let Some(error) = ui
@@ -514,7 +519,7 @@ impl OxiApp {
             ui.add_space(4.0);
         });
         let approval_height = if self
-            .active_run_state()
+            .run_state(key)
             .is_some_and(|s| s.pending_approval.is_some())
         {
             140.0
@@ -625,17 +630,14 @@ impl OxiApp {
                 });
             });
         if back {
-            self.close_subagent(ui.ctx());
+            self.close_subagent(ui.ctx(), key);
         }
         if stop {
             self.stop_subagent(ui.ctx(), key, root, id, task);
         }
         // Permission requests still belong to the parent and use the parent's approval channel.
-        if let Some(pa) = self
-            .active_run_state()
-            .and_then(|s| s.pending_approval.clone())
-        {
-            self.render_subagent_approval(ui, pa);
+        if let Some(pa) = self.run_state(key).and_then(|s| s.pending_approval.clone()) {
+            self.render_subagent_approval(ui, key, pa);
         }
         true
     }

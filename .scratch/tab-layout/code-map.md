@@ -45,7 +45,7 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
   - `Workspace.active` (`state.rs:451`) is a `usize`, used in 45 places across 17 files.
   - Per-chat state is keyed by `SessionKey{workspace_idx, session_idx}` (`state.rs:466`) and is re-keyed when rows shift (`shift_session_rows`, `chat_sync.rs:396-436`; it also re-keys the dictation owner, drops the workspace's `heights` from every chat's transcript state and its `sidebar.search_cache`, and forgets transcript state of chats no longer listed). Transcript state itself is keyed by `ChatId` (`Session.chat_id`, `model.rs`), which never changes, so it needs no re-key.
 - **A new chat has no session file until its first message** (`split_view.rs:13-21`).
-- **Two chats side by side** works through `with_partner_active` (`split_view.rs:228-253`). It swaps the active workspace, the chat and the provider settings for one render, and points `conv.transcript` at the partner's entry in the per-chat store (ticket 05; the partner's private transcript copy is gone).
+- **Two chats side by side** (`render_split_chat`, `split_view.rs:283`) draws the focused chat with `render_chat_column` and the other with `render_partner_pane` (`split_view.rs:404`), each by key from its own state; nothing is swapped (ticket 08). The other pane's header names its own agent and model (`pane_label`, from the chat's config, which `render_partner_pane` ensures). Its approval card, error, notices and cards act on that chat. Actions there that go through the composer (Retry, Continue, switch agent, compact, review, Apply fixes, the empty state's agent pick and suggestions) call `focus_chat(key)` first (`split_view.rs:189`), which swaps focus. "Send to both" is `send_to_split_partner` → `send_message_for(partner)`, the composer carrying the payload.
 - **Run state** (`RunState.sessions` at `src/app/state.rs:594`, entries are `SessionRunState` at `state.rs:472`) lives in memory only:
   - It holds `completion_unseen` and `pending_approval`. An elicitation is a `pending_approval` with `elicitation: Some(_)`.
   - `stream_error` is also set for send, save, rename and title errors.
@@ -101,32 +101,13 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 
 ## Per-chat transcript (tickets 05–08)
 
-- `conv.transcript` is `ConversationState.transcript: ChatTranscripts` (`state.rs`, store in `src/app/transcripts.rs`, ticket 05). It holds one `TranscriptState` (type at `state.rs:961`) per chat, keyed by `ChatId` (`model.rs`, `Session.chat_id`), and dereferences to the current chat's. Per-chat state is view state, not messages: scroll flags and a per-chat scroll id, the unit height cache, the `rendered` set, the find bar, the message menu and held selection, and the turn-changes and evidence card caches. Messages stay in `Session.messages`.
-- The current entry follows the active chat: `OxiApp::follow_active_chat` runs in the chat switches (`select_session_in_workspace`, `select_workspace`, `new_chat`, `delete_session`, `delete_workspace`, `shift_session_rows`, `remote.rs` non-persist pick), in `with_partner_active`, and at the top of `logic`. Other chats' entries are reached with `conv.transcript.chat_mut(chat_id)`, or by row with `OxiApp::transcript_mut(key)` (ticket 06) / `transcript(key)` (`transcripts.rs`, ticket 07).
+- `conv.transcripts` is `ConversationState.transcripts: ChatTranscripts` (`state.rs`, store in `src/app/transcripts.rs`). It holds one `TranscriptState` (type at `state.rs:958`) per chat, keyed by `ChatId` (`model.rs`, `Session.chat_id`). There is no current chat in it and no global transcript (ticket 08). Per-chat state is view state, not messages: scroll flags and a per-chat scroll id, the unit height cache, the `rendered` set, the find bar, the message menu and held selection, and the turn-changes and evidence card caches. Messages stay in `Session.messages`.
+- Reach an entry by row with `OxiApp::transcript(key)` / `transcript_mut(key)`, or by chat with `conv.transcripts.chat_mut(chat_id)`. Code for the focused chat passes `self.active_session_key()`. A chat that was never drawn may have no entry yet (`transcript(key)` is `None`); it opens at its newest message.
 - Switches don't reset scrolling (06). A fresh entry has `scroll_to_bottom_once` set, so a chat opens at its newest message the first time and where it was left after that. A transcript is drawn under `transcripts::transcript_ui_id(chat)` (explicit `UiBuilder::id` in `render_chat_column` and the split partner's body), so its egui scroll state is the same in every pane.
-- Ticket 07: `render_conversation(ui, key, ..)` draws any chat by `SessionKey` from that chat's entry; the main column passes the active key, the split's partner pane its partner. Its find bar (`chat_find_matches(key, ..)`, `render_chat_find_bar(ctx, key, ..)`, `close_chat_find(key)`) and message menu (`detect_message_menu(.., key, ..)`, `hold_selection_for_message_menu(ctx, key)`, `render_message_menu(ctx, key)`, `fork_chat(key, ..)`) act on that chat. Commands for the focused chat (Cmd+F `open_chat_find`, `find_in_chat`, Escape, the header's find toggle, `chat_find_open()`, the right-click pre-pass, prompt stepping, `approval_keys_free`, `session_rows_can_shift`) name the active key. Still on the active chat inside the renderer, for 08: the approval card and its "Approval needed" pill, the status banner, the empty state, the subagent roster and sub-chat, the stall and background-wait notices' actions, the review follow-up. The cards take the rendered chat's `ChatId` (06).
-- `SplitView.transcript` was removed in 05: the partner's state is its own store entry.
+- `render_conversation(ui, key, ..)` draws any chat by `SessionKey` from that chat's entry and run state (07, 08): find bar, message menu, approval card and its pill (`respond_to_approval(key, ..)`, `approval_keys_free(ctx, key)`), status banner (`render_status_banner(ui, key)`), empty state (`render_empty_state(ui, key, ..)`, provider from `chat_provider(key)` / `chat_provider_ready(key)` in `mod.rs`), subagent roster and sub-chat (`render_subagent_roster(ui, key)`, `render_subagent_chat(ui, key, ..)`, `selected_subagent(ctx, key)`, `close_subagent(ctx, key)`), stall and background-wait notices, review follow-up and the turn-changes card (`render_chat_changes(ui, key, ..)`). Commands for the focused chat (Cmd+F, Escape, the right-click pre-pass, prompt stepping, `session_rows_can_shift`) name the active key.
 - `heights` and `rendered` are still keyed by `(workspace_idx, session_idx, unit)` inside each chat's entry. `shift_session_rows` drops the workspace's heights from every entry and forgets entries of chats no longer listed (`forget_gone_chat_transcripts`).
-- `drain_turn_changes` drains every chat's card jobs, not just the current one's.
-- Agent handlers, compaction and export never touch it. Streaming and the queue only set `scroll_to_bottom_once`; that flag accounts for 27 of the 67 writes.
-- 102 uses in 19 files (chains split across lines included): 67 writes and 35 reads.
-
-Writers (67 at 05; the send, switch and card groups were migrated in 06, rendering, menu, find and demos in 07):
-- send and stream (06: all `transcript_mut(key)`, no active-chat guard): `streaming.rs` `send_message_for` and `start_autonomous_turn`, `queue.rs` `show_steered_message`, `image_gen_chat.rs` `start_image_command` and `finish_image_job`, `import_sessions.rs`, `rewind.rs` `apply_rewind`. All are scroll requests.
-- chat and workspace switch (06): the resets in `mod.rs` `select_workspace`/`select_session_in_workspace`, `sessions.rs` `new_chat`/`delete_session`/`delete_workspace` and the focus-swap save/restore in `split_view.rs` were removed. Still writing, by chat: `chat_sync.rs` `reload_session_from_disk` (heights + scroll), `chat_sync.rs` `shift_session_rows` (every chat), `remote.rs` snapshot (heights), `split_view.rs` `open_split`, `close_split`, `send_to_split_partner`.
-- rendering caches: `conversation.rs` (10; heights, rendered, viewport, scroll flags). Migrated in 07: `chat_mut(chat)` of the chat drawn.
-- message menu and selection: `fork.rs` (8). Migrated in 07.
-- find: `conversation/find.rs` (6), `terminal_panel.rs` (2). Migrated in 07.
-- cards (06): `render_chat_changes`, `revert_chat_changes`, `render_evidence` and `rerun_evidence_checks` take the rendered `ChatId` and use `chat_mut`; the drain covers every chat
-- demos: `demo_recording.rs` (7; all scroll). Migrated in 07 (`shown_transcript(app)`, the active chat's entry).
-
-Readers (35):
-- rendering: `conversation.rs` (17). Migrated in 07.
-- message menu: `fork.rs` (3), `chat_sync.rs` `session_rows_can_shift` (1). Migrated in 07.
-- find and Escape: `eframe_app.rs` (1), `main_area.rs` (1), `terminal_panel.rs` (1). Migrated in 07.
-- split: none left (06 removed the focus swap's save and restore of the scroll flag)
-- cards: migrated with their writers in 06; tests in `turn_changes.rs` still read the current chat (3)
-- demos: `demo_recording.rs` (5; asserts). Migrated in 07.
+- `drain_turn_changes` drains every chat's card jobs.
+- Agent handlers, compaction and export never touch it. Streaming, the queue, image jobs, import and rewind only set the chat's own `scroll_to_bottom_once`.
 
 ## Proposed module layout
 
@@ -175,7 +156,7 @@ Update these together:
 
 - `sidebar/stepping.rs`: 28 tests
 - `file_explorer/tests.rs`: 29 tests
-- the `split_view.rs` tests (4)
+- the `split_view.rs` tests (6), and the kittest pane tests in `split_view/pane_tests.rs` (5: each pane draws its own chat, approval and error; Enter answers the other pane's approval; agent and model per pane, also for a chat never opened; fork from the other pane's menu)
 - `delegation/tests.rs` (13)
 - the demos `demo_recording.rs` and `workflow_review.rs`
 - Prior art for UI smoke tests: the `egui_kittest` harness tests in `composer.rs` (also `sidebar/workspace_list.rs`, `turn_changes.rs`)

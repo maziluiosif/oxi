@@ -64,8 +64,6 @@ impl eframe::App for OxiApp {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // The current chat follows the active tab.
         self.follow_layout();
-        // The chat switches follow the active chat themselves; this catches any that don't.
-        self.follow_active_chat();
         #[cfg(target_os = "macos")]
         super::macos_dnd::install_for_frame(ctx, frame);
         #[cfg(not(target_os = "macos"))]

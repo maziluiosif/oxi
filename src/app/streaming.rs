@@ -233,9 +233,9 @@ impl OxiApp {
         Ok(files)
     }
 
-    /// Index of the most recent real (non-summary) user message in the active chat.
-    pub(crate) fn last_user_prompt_index(&self) -> Option<usize> {
-        self.active_session()
+    /// Index of the most recent real (non-summary) user message in the chat at `key`.
+    pub(crate) fn last_user_prompt_index(&self, key: SessionKey) -> Option<usize> {
+        self.session_by_key(key)
             .messages
             .iter()
             .rposition(|m| m.role == MsgRole::User && !m.is_summary)
@@ -248,7 +248,7 @@ impl OxiApp {
         if self.active_waiting_response() || self.compaction_active_for(key) {
             return;
         }
-        let Some(user_idx) = self.last_user_prompt_index() else {
+        let Some(user_idx) = self.last_user_prompt_index(key) else {
             return;
         };
         let user = self.active_session().messages[user_idx].clone();
