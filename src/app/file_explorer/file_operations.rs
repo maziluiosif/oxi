@@ -41,8 +41,7 @@ impl OxiApp {
                 self.conv.explorer.expanded.insert(parent.to_path_buf());
                 directory = parent.parent();
             }
-            self.conv.sidebar.mode = super::super::state::SidebarMode::Explorer;
-            self.conv.sidebar.open = true;
+            self.show_explorer(super::super::right_sidebar::ExplorerView::Files);
         }
         self.conv.editor.file_operation = Some(operation);
         self.conv.editor.focus_file_operation_next_frame = true;

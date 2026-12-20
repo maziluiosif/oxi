@@ -219,7 +219,7 @@ impl eframe::App for OxiApp {
             });
 
         if crate::ui::window_chrome::sidebar_toggle(ui, self.conv.sidebar.open) {
-            self.request_settings_exit(super::state::SettingsExitAction::ToggleSidebarVisibility);
+            self.request_settings_exit(super::state::SettingsExitAction::ToggleSidebar);
         }
         let right_shown = self.conv.right_sidebar.open && !self.conv.settings_page.open;
         if crate::ui::window_chrome::right_sidebar_toggle(ui, right_shown) {
@@ -426,7 +426,7 @@ impl OxiApp {
             new_chat,
             toggle_term,
             toggle_sidebar,
-            toggle_explorer,
+            show_explorer,
             show_source_control,
             toggle_right_sidebar,
             toggle_browser,
@@ -628,8 +628,10 @@ impl OxiApp {
         if toggle_sidebar {
             self.request_settings_exit(super::state::SettingsExitAction::ToggleSidebar);
         }
-        if toggle_explorer {
-            self.request_settings_exit(super::state::SettingsExitAction::ToggleExplorer);
+        if show_explorer {
+            self.request_settings_exit(super::state::SettingsExitAction::ShowExplorer {
+                toggle: false,
+            });
         }
         if show_source_control {
             self.request_settings_exit(super::state::SettingsExitAction::ShowSourceControl);
@@ -895,6 +897,75 @@ mod tests {
         assert_eq!(app.conv.settings_page.search, "models");
         press(&mut app, Modifiers::COMMAND, Key::F);
         assert!(app.conv.settings_page.focus_search);
+    }
+
+    /// Feeds one key press to the app's key handling.
+    fn press(ctx: &egui::Context, app: &mut OxiApp, modifiers: Modifiers, key: Key) {
+        ctx.input_mut(|input| {
+            input.modifiers = modifiers;
+            input.events = vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }];
+        });
+        app.handle_app_keys(ctx);
+    }
+
+    #[test]
+    fn cmd_e_focuses_explorer_files_and_cmd_shift_f_focuses_search() {
+        use crate::app::right_sidebar::ExplorerView;
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        if app.conv.right_sidebar.open {
+            app.toggle_right_sidebar();
+        }
+        let ctx = egui::Context::default();
+        let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+
+        press(&ctx, &mut app, Modifiers::COMMAND, Key::E);
+        assert!(app.explorer_shown(ExplorerView::Files));
+        press(&ctx, &mut app, Modifiers::COMMAND, Key::E);
+        assert!(
+            app.explorer_shown(ExplorerView::Files),
+            "a second press keeps Files shown"
+        );
+
+        app.conv.project_search.focus_query = false;
+        press(&ctx, &mut app, cmd_shift, Key::F);
+        assert!(app.explorer_shown(ExplorerView::Search));
+        assert!(app.conv.project_search.focus_query, "the query takes focus");
+        press(&ctx, &mut app, cmd_shift, Key::F);
+        assert!(app.explorer_shown(ExplorerView::Search));
+
+        press(&ctx, &mut app, Modifiers::COMMAND, Key::E);
+        assert!(app.explorer_shown(ExplorerView::Files));
+        assert_eq!(
+            app.conv.settings.right_sidebar_tab,
+            crate::settings::RightSidebarTab::Explorer,
+            "the tab is remembered"
+        );
+        app.toggle_right_sidebar();
+    }
+
+    #[test]
+    fn cmd_b_only_shows_and_hides_the_left_sidebar() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        let ctx = egui::Context::default();
+        let right = app.conv.right_sidebar;
+        let left_open = app.conv.sidebar.open;
+
+        press(&ctx, &mut app, Modifiers::COMMAND, Key::B);
+        assert_eq!(app.conv.sidebar.open, !left_open);
+        press(&ctx, &mut app, Modifiers::COMMAND, Key::B);
+        assert_eq!(app.conv.sidebar.open, left_open);
+        assert_eq!(
+            app.conv.right_sidebar, right,
+            "the right sidebar is left alone"
+        );
     }
 
     #[test]

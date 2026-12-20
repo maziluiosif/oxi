@@ -75,7 +75,7 @@ pub(crate) enum Scope {
 /// Panels whose menu item shows a check mark while they are open.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Panel {
-    Chats,
+    LeftSidebar,
     Explorer,
     Search,
     RightSidebar,
@@ -479,11 +479,11 @@ fn build_menus() -> Vec<MenuSpec> {
                     ..keys("Command Palette…", cmd_shift(), Key::P)
                 }),
                 Separator,
-                c(keys("Chats", cmd(), Key::B)
-                    .palette("View: Toggle Chats")
-                    .panel(Panel::Chats)),
+                c(keys("Left Sidebar", cmd(), Key::B)
+                    .palette("View: Toggle Left Sidebar")
+                    .panel(Panel::LeftSidebar)),
                 c(keys("Explorer", cmd(), Key::E)
-                    .palette("View: Toggle Explorer")
+                    .palette("View: Show Explorer")
                     .panel(Panel::Explorer)),
                 c(keys("Right Sidebar", cmd().plus(Modifiers::ALT), Key::B)
                     .palette("View: Toggle Right Sidebar")
@@ -842,12 +842,11 @@ impl OxiApp {
     /// Whether `panel` is showing, for the menu's check marks.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn panel_shown(&self, ctx: &egui::Context, panel: Panel) -> bool {
-        use super::state::SidebarMode;
-        let sidebar = |mode| self.conv.sidebar.open && self.conv.sidebar.mode == mode;
+        use super::right_sidebar::ExplorerView;
         match panel {
-            Panel::Chats => sidebar(SidebarMode::Chats),
-            Panel::Explorer => sidebar(SidebarMode::Explorer),
-            Panel::Search => sidebar(SidebarMode::Search),
+            Panel::LeftSidebar => self.conv.sidebar.open,
+            Panel::Explorer => self.explorer_shown(ExplorerView::Files),
+            Panel::Search => self.explorer_shown(ExplorerView::Search),
             Panel::RightSidebar => self.conv.right_sidebar.open,
             Panel::SourceControl => self.source_control_shown(),
             Panel::Browser => self.conv.browser_ui.open,

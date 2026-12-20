@@ -882,7 +882,8 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
         rec.still("search-references");
-        rec.app().conv.sidebar.mode = super::state::SidebarMode::Explorer;
+        rec.app()
+            .show_explorer(super::right_sidebar::ExplorerView::Files);
         rec.app().open_file_picker();
         rec.harness.run_steps(4);
         rec.still("file-picker");
@@ -1191,8 +1192,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                     .insert(std::fs::canonicalize(project.join(dir)).unwrap());
             }
             app.conv.explorer.cache.invalidate();
-            app.conv.sidebar.open = true;
-            app.conv.sidebar.mode = crate::app::state::SidebarMode::Explorer;
+            app.show_explorer(crate::app::right_sidebar::ExplorerView::Files);
             app.open_editor_file(deep);
             app.request(crate::git::GitOp::Refresh);
         }
@@ -3682,9 +3682,8 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
     {
         let app = rec.app();
         println!(
-            "SIDEBAR open={} mode_chats={} active={} activity={:?}",
+            "SIDEBAR open={} active={} activity={:?}",
             app.conv.sidebar.open,
-            app.conv.sidebar.mode == super::state::SidebarMode::Chats,
             app.conv.active_workspace,
             app.sidebar_offscreen_activity()
         );
@@ -4274,16 +4273,6 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
         rec.harness.get_by_label("Show sidebar").click();
         rec.harness.run_steps(3);
         assert!(rec.app().conv.sidebar.open);
-        // Hiding Files must preserve that view when it is shown again.
-        rec.app().conv.sidebar.mode = super::state::SidebarMode::Explorer;
-        rec.harness.run_steps(3);
-        rec.harness.get_by_label("Hide sidebar").click();
-        rec.harness.run_steps(3);
-        assert!(!rec.app().conv.sidebar.open);
-        rec.harness.get_by_label("Show sidebar").click();
-        rec.harness.run_steps(3);
-        assert!(rec.app().conv.sidebar.mode == super::state::SidebarMode::Explorer);
-        rec.app().conv.sidebar.mode = super::state::SidebarMode::Chats;
     }
     for scale in [1.0, 1.25, 1.5] {
         rec.harness.set_pixels_per_point(scale);
@@ -5114,10 +5103,8 @@ fn review_remote_panels(rec: &mut Recorder<'_>, root: &str) {
         let app = rec.app();
         app.conv.explorer.expanded.insert(root_path.join("src"));
         app.conv.explorer.cache.invalidate();
-        app.conv.sidebar.open = true;
-        app.conv.sidebar.mode = crate::app::state::SidebarMode::Explorer;
+        app.show_explorer(crate::app::right_sidebar::ExplorerView::Files);
         app.open_editor_file(root_path.join("README.md"));
-        app.conv.right_sidebar.open = true;
         app.request(crate::git::GitOp::Refresh);
     }
     step_for(rec, 3.0);
@@ -5186,7 +5173,8 @@ fn review_remote_panels(rec: &mut Recorder<'_>, root: &str) {
     );
     rec.still("remote-search");
 
-    rec.app().conv.sidebar.mode = crate::app::state::SidebarMode::Explorer;
+    rec.app()
+        .show_explorer(crate::app::right_sidebar::ExplorerView::Files);
     rec.app().conv.terminal_panel.open = true;
     step_for(rec, 4.0);
     assert!(

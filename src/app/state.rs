@@ -64,11 +64,15 @@ pub enum SettingsTab {
 pub enum SettingsExitAction {
     BackToChat,
     NewChat,
+    /// Show or hide the left sidebar (⌘B, the top-left corner).
     ToggleSidebar,
-    /// Hide/show the current sidebar view without switching to Chats.
-    ToggleSidebarVisibility,
-    ToggleExplorer,
-    /// Show the search sidebar (Cmd/Ctrl+Shift+F); `toggle` hides it when it is showing.
+    /// Open the right sidebar on Explorer's Files (⌘E); `toggle` hides it when Files is
+    /// showing (the status bar).
+    ShowExplorer {
+        toggle: bool,
+    },
+    /// Open the right sidebar on Explorer's Search (⌘⇧F); `toggle` hides it when Search is
+    /// showing (the status bar).
     ShowSearch {
         toggle: bool,
     },
@@ -125,7 +129,7 @@ pub enum ConfirmAction {
     DeleteVoiceModel {
         id: String,
     },
-    /// Replace All in the search sidebar.
+    /// Replace All in Explorer's Search.
     ReplaceInFiles {
         matches: usize,
         files: usize,
@@ -134,15 +138,6 @@ pub enum ConfirmAction {
     RemoveServer {
         host: String,
     },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub enum SidebarMode {
-    #[default]
-    Chats,
-    Explorer,
-    /// Find in Files and Find References results.
-    Search,
 }
 
 #[derive(Clone)]
@@ -798,12 +793,11 @@ pub struct ComposerState {
     pub last_card_rect: Option<eframe::egui::Rect>,
 }
 
-/// Left sidebar: visibility, width, mode, chat search and inline rename.
+/// Left sidebar (the navigator): visibility, width, chat search and inline rename.
 #[derive(Default)]
 pub struct SidebarState {
     pub open: bool,
     pub width: f32,
-    pub mode: SidebarMode,
     pub search: String,
     /// The search field stands in for the toolbar row (New chat, search, add project). It
     /// stays up while `search` holds a query.

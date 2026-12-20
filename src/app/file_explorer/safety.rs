@@ -4,7 +4,7 @@ use eframe::egui::{self, Align, Layout, RichText};
 
 use super::super::{
     OxiApp,
-    state::{EditorDocument, EditorPrompt, SidebarMode},
+    state::{EditorDocument, EditorPrompt},
 };
 use crate::theme::*;
 use crate::ui::chrome::{ghost_button, primary_button};
@@ -95,13 +95,10 @@ impl OxiApp {
         if self.conv.editor.active.is_some() {
             self.conv.editor.focus_editor_next_frame = true;
         } else if self.conv.editor.documents.is_empty()
-            // The search results stay up: they are how the user moves to the next file.
-            && self.conv.sidebar.mode != SidebarMode::Search
             && !(self.conv.editor.diff_tab_active
                 && self.conv.diff_view.open
                 && self.conv.git.diff.is_some())
         {
-            self.conv.sidebar.mode = SidebarMode::Chats;
             self.focus_active_view_next_frame();
         }
     }

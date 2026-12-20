@@ -8,7 +8,8 @@ use eframe::egui;
 use crate::git::{BRANCH_REFRESH, GitOp, GitState};
 
 use super::super::OxiApp;
-use super::super::state::{ConfirmAction, SidebarMode};
+use super::super::right_sidebar::ExplorerView;
+use super::super::state::ConfirmAction;
 
 /// Full working-tree refresh cadence while Source Control or a diff tab is open and focused.
 const FULL_REFRESH_INTERVAL: Duration = Duration::from_secs(4);
@@ -36,7 +37,7 @@ impl OxiApp {
     fn needs_full_git_snapshot(&self) -> bool {
         !self.conv.settings_page.open
             && (self.source_control_shown()
-                || (self.conv.sidebar.open && self.conv.sidebar.mode == SidebarMode::Explorer)
+                || self.explorer_shown(ExplorerView::Files)
                 || self.conv.diff_view.open
                 || self
                     .conv
