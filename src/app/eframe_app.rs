@@ -62,8 +62,9 @@ impl eframe::App for OxiApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        // The current chat follows the active tab.
+        // The current chat and the shown document follow the active tab.
         self.follow_layout();
+        self.follow_file_tabs(ctx.input(|i| i.focused));
         #[cfg(target_os = "macos")]
         super::macos_dnd::install_for_frame(ctx, frame);
         #[cfg(not(target_os = "macos"))]
@@ -520,8 +521,8 @@ impl OxiApp {
             Some(i.modifiers.shift)
         });
         let chat_step = chat_step.or_else(|| ctx.input_mut(super::tab_strip::take_tab_bracket));
-        // ⌘1–9 (Alt+1–9 elsewhere) picks a tab; while a document shows, an editor tab
-        // (`handle_editor_tab_keys` has taken the key already).
+        // ⌘1–9 (Alt+1–9 elsewhere) picks a tab of the strip (without one, an open document:
+        // `handle_editor_tab_keys` has taken the key already).
         // A pending Cmd/Ctrl+K chord owns the digit (⌘K ⌘1 folds).
         let tab_digit = if self.conv.settings_page.open
             || self.conv.editor.file_picker_open
@@ -606,17 +607,20 @@ impl OxiApp {
         if let Some(back) = chat_step
             && pickers_free
         {
-            // In the editor it walks the open files, as in Sublime; over the chat, the chats.
-            if self.conv.editor.active_document().is_some() {
-                self.cycle_editor_tab(back);
-            } else if !self.step_chat_tab(back) {
-                self.cycle_chat(back);
+            // The strip's tabs, chats and files alike. A worktree without tabs yet walks the
+            // open files in the editor, as in Sublime, and the chats over the chat.
+            if !self.step_tab(back) {
+                if self.conv.editor.active_document().is_some() {
+                    self.cycle_editor_tab(back);
+                } else {
+                    self.cycle_chat(back);
+                }
             }
         }
         if let Some(n) = tab_digit
             && pickers_free
         {
-            self.select_chat_tab(n);
+            self.select_tab(n);
         }
         if let Some(step) = sidebar_step
             && pickers_free

@@ -20,8 +20,7 @@ impl OxiApp {
             .iter()
             .position(|document| document.is_scratchpad)
         {
-            self.conv.editor.active = Some(index);
-            self.conv.editor.hidden_active = None;
+            self.show_document(index);
             self.conv.editor.diff_tab_active = false;
             self.conv.editor.markdown_preview_active = false;
             self.conv.editor.focus_editor_next_frame = true;
@@ -53,8 +52,7 @@ impl OxiApp {
             media: None,
             diff: None,
         });
-        self.conv.editor.active = Some(self.conv.editor.documents.len() - 1);
-        self.conv.editor.hidden_active = None;
+        self.show_document(self.conv.editor.documents.len() - 1);
         self.conv.editor.diff_tab_active = false;
         self.conv.editor.markdown_preview_active = false;
         self.conv.editor.error = None;
@@ -148,7 +146,7 @@ impl OxiApp {
             .iter()
             .position(|document| document.path == safe_path)
         {
-            self.conv.editor.active = Some(index);
+            self.show_document(index);
             self.conv.editor.diff_tab_active = false;
             self.conv.editor.markdown_preview_active = false;
             if let Some(line) = line {
@@ -205,7 +203,7 @@ impl OxiApp {
             .iter()
             .position(|document| document.path == safe_path)
         {
-            self.conv.editor.active = Some(index);
+            self.show_document(index);
             self.conv.editor.diff_tab_active = false;
             self.conv.editor.markdown_preview_active = false;
             if reveal_in_explorer {
@@ -256,7 +254,7 @@ impl OxiApp {
             media,
             diff: None,
         });
-        self.conv.editor.active = Some(self.conv.editor.documents.len() - 1);
+        self.show_document(self.conv.editor.documents.len() - 1);
         self.conv.editor.error = None;
         // An open git diff stays reachable as an editor tab; just show the file.
         self.conv.editor.diff_tab_active = false;

@@ -84,14 +84,14 @@ impl OxiApp {
             return;
         }
         self.apply_layout(wi, Command::OpenTerminal { cwd: root });
-        self.reveal_chat_view();
+        self.uncover_tab_view();
         self.focus_active_view_next_frame();
     }
 
     /// Brings terminal tab `tab` of the active worktree to the front, its shell taking focus.
     pub(crate) fn show_terminal_tab(&mut self, tab: TabId) {
         self.apply_layout(self.conv.active_workspace, Command::Focus(tab));
-        self.reveal_chat_view();
+        self.uncover_tab_view();
         self.focus_active_view_next_frame();
     }
 
@@ -284,16 +284,14 @@ impl OxiApp {
             TabCommandKey::NewTerminal => {
                 self.request_settings_exit(super::state::SettingsExitAction::NewTerminal)
             }
-            TabCommandKey::Close
-                if self.conv.editor.active.is_some() || self.conv.editor.diff_tab_active =>
-            {
+            TabCommandKey::Close if self.editor_in_front() || self.conv.editor.diff_tab_active => {
                 if self.conv.editor.prompt.is_none() {
                     self.close_active_editor_tab();
                 }
             }
             TabCommandKey::Close | TabCommandKey::CloseTerminal => {
                 if let Some(tab) = self.terminal_tab_in_front() {
-                    self.close_tabs(self.conv.active_workspace, Command::close(tab));
+                    self.request_close_tab(tab);
                 } else if command == TabCommandKey::Close {
                     // The chat in front (ticket 10).
                     self.close_current_chat_tab();

@@ -74,7 +74,7 @@ impl OxiApp {
             return;
         };
         if let Some(tab) = layout.find(&super::layout::TabKey::Chat(chat.clone())) {
-            self.close_tabs(wi, Command::close(tab));
+            self.request_close_tab(tab);
         }
     }
 
@@ -98,7 +98,12 @@ impl OxiApp {
             .layout(&self.layout_root(wi))
             .and_then(|layout| layout.find(&super::layout::TabKey::Chat(chat)));
         if let Some(tab) = tab {
-            self.close_tabs(wi, Command::close(tab));
+            // The strip's close path; another worktree's tab goes to `close_tabs` directly.
+            if wi == self.conv.active_workspace {
+                self.request_close_tab(tab);
+            } else {
+                self.close_tabs(wi, Command::close(tab));
+            }
             return;
         }
         let Some(file) = self.conv.workspaces[wi].sessions[si].session_file.clone() else {

@@ -17,11 +17,18 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 
 ## Editor and diffs
 
-- **Editor tabs exist only for files.** They are `EditorState.documents` (`src/app/state.rs:164`), drawn in `src/app/file_explorer/editor_tabs.rs`, and the strip starts with a "Chat" pill (`editor_tabs.rs:1113`).
+- **File tabs (ticket 12)** are layout tabs (`TabKey::File`, `TabKey::Scratchpad`) in the unified strip; `src/app/file_explorer/file_tabs.rs` joins them to the documents. The layout decides which tab is in front; `EditorState.documents` is the shown worktree's document store (one per path) and `editor.active` a cache.
+  - Every place that shows a document calls `show_document(index)` (opens or focuses its tab); `follow_file_tabs(window_focused)` (after `follow_layout` in `logic`) points `editor.active` at the file tab in front, loads its document lazily (`load_tab_document`), or hides the editor when a chat is in front.
+  - Closing: `request_close_tab(tab)` (strip ✕, ⌘W via `close_active_editor_tab`) runs `Command::Close`; `AppFacts::unsaved` makes it ask (`EditorPrompt::Close`). `drop_document(index)` closes a document and its tab without asking (delete, Don't Save). `forget_closed_document` keeps a document another tab still shows.
+  - Deleted files: `FileTabState.missing`, checked on window focus gain and when a tab comes to the front (`look_for_file`); `failed` holds files that could not load.
+  - Renames: `rename_file_tabs` → `LayoutStore::rename_path` (`layout/ops.rs`) from the explorer's rename.
+  - `editor_in_front()` replaces `editor.active.is_some()` as "the editor is showing" in `main_area.rs`; `editor_title()` names the file in the header.
+  - Worktrees without a loaded layout (the no-workspace stand-in, a remote before its list) keep the old model: `strip_tabs(wi)` is `None`, and the editor header shows a Chat pill and a ⌄ list of open files.
+  - The editor's own header (`render_editor_tabs`, `editor_tabs.rs`) keeps back/forward, the git-diff and Markdown-preview pseudo-tabs (ticket 13), Preview, the side-by-side chat button (ticket 14) and New File.
   - Open files are kept per worktree (ticket 04): `documents` holds the shown worktree's, `EditorState.parked_documents` (a `BTreeMap` keyed by `root_path`) holds the others', and `EditorState::switch_worktree` swaps them (`src/app/file_explorer/worktree_files.rs`). `EditorState::all_documents` iterates every worktree's files.
-  - `EditorDocument` (`state.rs:293`) already has `pinned`.
+  - `EditorDocument` (`state.rs:293`) still has `pinned` (unused by file tabs; ticket 11 pins through the layout).
   - The tab identity key is `layout::TabKey` (`src/app/layout/model.rs`, ticket 01). The keyboard enum in `editor_tabs.rs` that was also called `TabKey` is now `TabShortcut`.
-  - On macOS, ⌘1–9, ⌘⇧[/] and ⌥⌘←/→ step editor tabs (`tab_key`, `editor_tabs.rs:1040-1093`).
+  - ⌘1–9 and ⇧⌘] / [ step and pick strip tabs, chats and files alike (`step_tab`, `select_tab` in `file_tabs.rs`). `handle_editor_tab_keys` only takes Jump Back / Forward where there is a strip.
   - PDF/doc/sheet/slide previews are owned by the tab: `EditorDocument.preview: Option<Box<DocumentPreview>>` (`state.rs:325`, type at `file_explorer/document_view.rs:21`). Closing the tab drops parse results and cancels renders; a reload clears it (`media_view.rs:175`). A file tab carries its preview with it, so nothing global needs re-keying.
 - **File diffs** switch the document itself into diff mode (`EditorDocument.diff`). `DiffSource` (variants `WorkTree`, `Staged`, `Compare{base, old_path}` and `Unsaved`) is defined in `src/app/layout/model.rs` as part of a diff tab's key; `file_explorer/diff_editor.rs` re-exports it and keeps its `impl DiffSource` (labels, git base, block actions).
 - **The git-diff pseudo-tab** is `diff_view.open` together with `editor.diff_tab_active`.
@@ -44,7 +51,7 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
   - `apply_layout(wi, command)` runs a command with the app's `Facts` and carries out `ArchiveChat` / `UnarchiveChat` (settings `archived`; `UnarchiveChat` also drops `archived_at`) and `KillTerminal`; the chat effects go to `carry_out_chat_effect` (`chat_close.rs`). `AppFacts` busy is `chat_status` (ticket 21): NeedsYou, Working, Monitoring ask; `running_owned` is `running_owned_chats(lead)` (`delegation.rs`).
   - The row cache follows the layout: `select_session_in_workspace` opens or focuses the chat's tab first; `new_chat_at(place)` (⌘N: `Place::Active`, fork: `Place::After(source)`); `delete_session` applies `DeleteChat`; `new_worktree_layout` gives a created worktree its entry with one chat tab (Q26). `follow_layout` (top of `logic`) settles pending archive times, upgrades new chats' keys, drops tabs of new chats that are gone, and points `Workspace.active` at each worktree's current chat. A worktree with no chat tab keeps its row cache (ticket 10).
   - Saving: `poll_layout_json` each frame, `flush_layout_json` in `on_exit`.
-- **The tab strip** is `src/app/tab_strip.rs` (`render_chat_tab_strip`, drawn under `render_chat_header` in `main_area.rs`): `strip_tabs(wi)` lists `StripTab::{Chat, Terminal}` in layout order; chat tabs with provider icon, title and ✕ (ticket 10), terminal tabs (ticket 18) with a terminal glyph and ✕; ✕, middle click and the menu's Close send `StripAction::Close(tab)` → `close_tabs`, "+" (`new_tab_menu`: Chat, Terminal), a ⌄ menu of all tabs, and a chat tab menu with Rename… (inline, renames the chat) and Copy Path. The highlight follows the layout's active tab; `Layouts.strip_shown` is `(root, TabId)`. Keys: `take_tab_bracket` (⇧⌘] / [), `take_tab_digit` (⌘1–9 / Alt+1–9) → `step_chat_tab`, `select_chat_tab`.
+- **The tab strip** is `src/app/tab_strip.rs` (`render_tab_strip`, drawn under `render_chat_header` in `main_area.rs` over a chat and over the editor): it draws `strip_tabs(wi)` (`StripTab::{Chat, File, Scratchpad, Terminal}`, `file_tabs.rs`) in layout order. Chat tabs have provider icon, title and ✕ (ticket 10: closing stops and archives) and a menu with Close, Rename… (inline) and Copy Path; file tabs (`tab_strip/file_tab.rs`) have a file icon, a dirty dot, strike-through when deleted, and a menu (Save, Reveal, git changes, Copy Path, Close) handled by `file_tab_action`; terminal tabs (ticket 18) have a terminal glyph and ✕. "+" (`new_tab_menu`: Chat, Terminal) and a ⌄ menu of all tabs. The highlight follows the layout's active tab; `Layouts.strip_shown` is `(root, TabId)`. Every single-tab close (✕, middle click, menus, ⌘W, Ctrl+Shift+W) goes through `request_close_tab` → `close_tabs` (`chat_tabs.rs`). Keys: `take_tab_bracket` (⇧⌘] / [), `take_tab_digit` (⌘1–9 / Alt+1–9) → `step_tab`, `select_tab`.
 - **Workspace switch:**
   - It parks the editor tabs with their worktree and restores the target's (`select_workspace`, `src/app/mod.rs:638`, via `EditorState::switch_worktree`). It is never refused for unsaved files. `delete_workspace` drops a removed worktree's files.
   - It calls `align_server_to_workspace` and `swap_session_input`. Keep both calls.
@@ -61,7 +68,7 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 - **"Working" inputs** for the status model are the same ones today's sidebar uses (`session_row_is_running` and `agent_is_working`, `mod.rs:533-569`). Monitoring comes from `session_has_acp_background_tools` (`mod.rs:522`).
 - **Closing chats (ticket 10)** is `src/app/chat_close.rs` (tests `chat_close/tests.rs`):
   - `current_chat_key() -> Option<SessionKey>`: the layout's current chat (Q62); `None` = the landing view. `active_session_key()` stays the row cache (always a valid row); code acting on "the chat in front" asks `current_chat_key` (chat ⌘F `open_chat_find`, prompt stepping, the chat `AppAction`s in `commands.rs`, `active_chat_is_visible`, the header's find/split/title, the sidebar's selected row).
-  - Close paths: tab ✕ / middle click / menu Close (`tab_strip.rs`), ⌘W (`handle_tab_command_keys` › `close_current_chat_tab`), the sidebar row's ✕ and "Archive chat" (`close_chat_row`, any worktree, falls back to a plain archive before tabs load). All go through `close_tabs` (`chat_tabs.rs`). ⌘⇧T is `reopen_closed_tab` (`handle_global_shortcuts`, `commands.rs` "Reopen Closed Tab").
+  - Close paths: tab ✕ / middle click / menu Close (`tab_strip.rs` › `request_close_tab`), ⌘W (`handle_tab_command_keys` › `close_current_chat_tab` › `request_close_tab`), the sidebar row's ✕ and "Archive chat" (`close_chat_row`: `request_close_tab` in the active worktree, `close_tabs` in another; a plain archive before tabs load). All end in `close_tabs` (`chat_tabs.rs`). ⌘⇧T is `reopen_closed_tab` (`handle_global_shortcuts`, `commands.rs` "Reopen Closed Tab").
   - `carry_out_chat_effect`: `StopAgent` (owned chats via `stop_owned_chat`, else `stop_agent_run`), `KillBackgroundTools` (`acp.stop`), `StashComposer` (`stash_draft`), `DropNewChat` (the only row stays as the landing's blank chat), `DeleteChatDraft`. The confirm texts are `close_confirm_texts` (chat items; `confirm.rs` keeps 18's terminal wording otherwise).
   - Archive time (Q61): `chat_archived` queues the file in `Layouts.closing`; `settle_archive_times` (each frame and after effects) writes `archived_at` once the chat no longer runs, and drops pending title generation at close.
   - Q55: `date_user_messages(wi)` (before reconcile in `layout_chats_changed`) keeps each archived local chat's mtime and last 512 bytes (`LastLook`); a later change whose added lines hold a user message (not a summary or report) sets `SessionInfo.last_user_message` to the file's mtime. `chat_sync.rs` now refreshes the layout when an archived chat's file changed.
@@ -172,7 +179,7 @@ Update these together:
 - `terminal_tabs.rs` (`tab_command_key`, `handle_tab_command_keys`: ⌘T, ⌘W, Ctrl+Shift+W by focus; replaces the old ⌘W `close_tab` flag; ⌘W closes the editor tab, else the terminal tab in front, else the chat in front)
 - `eframe_app.rs` `handle_global_shortcuts`: ⌘⇧T `reopen_closed_tab` (ticket 10)
 - `eframe_app.rs:381-848` (`handle_app_keys` orders sheet, font, editor-tab and global keys; `handle_global_shortcuts` from 410)
-- `editor_tabs.rs:1040-1093` (ticket 09: no longer takes ⌥⌘← / → or Ctrl+PgDn / PgUp)
+- `editor_tabs.rs` `handle_editor_tab_keys` (ticket 09: no longer takes ⌥⌘← / → or Ctrl+PgDn / PgUp; ticket 12: only Jump Back / Forward where there is a strip)
 - `sidebar/stepping.rs:384-446` (ticket 09: ⌥⌘← / → and Ctrl+PgDn / PgUp only; ⇧⌘] / [ moved to the strip)
 - `tab_strip.rs` (`take_tab_bracket`, `take_tab_digit`)
 - `file_explorer/folding.rs`
@@ -182,7 +189,7 @@ Update these together:
 ## Existing tests and demos to update
 
 - `sidebar/stepping.rs`: 28 tests
-- `file_explorer/tests.rs`: 29 tests
+- `file_explorer/tests.rs`: 31 tests (ticket 12 added two that go through file tabs); file-tab tests are in `file_explorer/file_tabs/tests.rs`
 - the `split_view.rs` tests (6), and the kittest pane tests in `split_view/pane_tests.rs` (5: each pane draws its own chat, approval and error; Enter answers the other pane's approval; agent and model per pane, also for a chat never opened; fork from the other pane's menu)
 - `delegation/tests.rs` (13)
 - the demos `demo_recording.rs` and `workflow_review.rs`
