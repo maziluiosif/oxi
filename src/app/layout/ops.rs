@@ -274,7 +274,15 @@ impl Worktree {
             cwd: None,
             last_outcome: None,
         };
-        let replaced = preview.then(|| self.layout.preview_in(group)).flatten();
+        let mut replaced = preview.then(|| self.layout.preview_in(group)).flatten();
+        // A preview with unsaved edits stays, made permanent: replacing it would lose them.
+        if let Some(old) = replaced
+            && let Some(doc) = self.layout.tab(old).and_then(|t| t.key.document())
+            && facts.unsaved(&doc)
+        {
+            self.promote(old);
+            replaced = None;
+        }
         let id = match replaced {
             Some(old) => self.layout.replace(old, tab),
             None => Some(self.layout.insert(group, index, tab)),

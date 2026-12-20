@@ -335,10 +335,10 @@ impl OxiApp {
         match action {
             FileTabAction::Save => self.save_editor_file(ctx),
             FileTabAction::GitChanges => {
-                self.open_document_diff(index, super::DiffSource::WorkTree);
+                self.open_document_diff(index, super::DiffSource::WorkTree, None);
             }
             FileTabAction::CompareWithSaved => {
-                self.open_document_diff(index, super::DiffSource::Unsaved);
+                self.open_document_diff(index, super::DiffSource::Unsaved, None);
             }
             _ => {}
         }
@@ -566,20 +566,26 @@ impl OxiApp {
     /// Tabs of worktree `wi` closed: documents no tab shows any more go, and the shown document
     /// follows the tab now in front.
     pub(crate) fn after_tabs_closed(&mut self, wi: usize, open_before: &[TabKey]) {
-        let root = self.layout_root(wi);
-        if wi != self.conv.active_workspace {
-            self.forget_closed_diff_tabs(&root);
-            return;
+        self.forget_closed_tabs(wi, open_before);
+        if wi == self.conv.active_workspace {
+            let focused = self.conv.editor.file_tabs.window_focused;
+            self.follow_file_tabs(focused);
         }
-        let open_now = self.document_tab_keys(wi);
-        for key in open_before {
-            if !open_now.contains(key) {
-                self.forget_closed_document(key);
+    }
+
+    /// Tabs of worktree `wi` closed (or a preview was replaced): the documents that no tab
+    /// shows any more go, with the closed diff and commit tabs' state. `open_before` is
+    /// [`OxiApp::document_tab_keys`] from before.
+    pub(crate) fn forget_closed_tabs(&mut self, wi: usize, open_before: &[TabKey]) {
+        if wi == self.conv.active_workspace {
+            let open_now = self.document_tab_keys(wi);
+            for key in open_before {
+                if !open_now.contains(key) {
+                    self.forget_closed_document(key);
+                }
             }
         }
-        let focused = self.conv.editor.file_tabs.window_focused;
-        self.follow_file_tabs(focused);
-        self.forget_closed_diff_tabs(&root);
+        self.forget_closed_diff_tabs(&self.layout_root(wi));
     }
 
     /// Removes document `index` of the shown worktree and closes its tab, without asking: the
@@ -757,7 +763,8 @@ impl OxiApp {
         self.promote_edited_preview(tab);
     }
 
-    /// Editing the document of preview tab `tab`, in front, makes the tab permanent.
+    /// Editing the document of preview tab `tab`, in front, makes the tab permanent. A reload
+    /// from disk is no edit: the document stays clean.
     fn promote_edited_preview(&mut self, tab: TabId) {
         let root = self.layout_root(self.conv.active_workspace);
         let preview = self
@@ -770,18 +777,18 @@ impl OxiApp {
             .conv
             .editor
             .active_document()
-            .map(|document| document.content_revision);
+            .map(|document| (document.content_revision, document.is_dirty()));
         let file_tabs = &mut self.conv.editor.file_tabs;
-        let Some(revision) = revision.filter(|_| preview) else {
+        let Some((revision, dirty)) = revision.filter(|_| preview) else {
             file_tabs.preview_revision = None;
             return;
         };
         match file_tabs.preview_revision {
-            Some((shown, before)) if shown == tab && before != revision => {
+            Some((shown, before)) if shown == tab && before != revision && dirty => {
                 file_tabs.preview_revision = None;
                 self.apply_layout(self.conv.active_workspace, Command::Promote(tab));
             }
-            Some((shown, _)) if shown == tab => {}
+            Some((shown, before)) if shown == tab && before == revision => {}
             _ => file_tabs.preview_revision = Some((tab, revision)),
         }
     }
@@ -808,7 +815,14 @@ impl OxiApp {
                     return;
                 }
                 match super::documents::load_document(path) {
-                    Ok(loaded) => self.push_loaded_document(path.clone(), loaded, false),
+                    // Shown by its tab, as it is (a preview stays one).
+                    Ok(loaded) => {
+                        let index = self.insert_loaded_document(path.clone(), loaded);
+                        let editor = &mut self.conv.editor;
+                        editor.active = Some(index);
+                        editor.hidden_active = None;
+                        editor.error = None;
+                    }
                     Err(error) => {
                         self.conv.editor.file_tabs.failed.insert(path.clone());
                         self.look_for_file(path);

@@ -261,6 +261,19 @@ fn previewing_an_open_tab_focuses_it_without_making_it_a_preview() {
 }
 
 #[test]
+fn a_preview_with_unsaved_edits_is_kept_rather_than_replaced() {
+    let mut f = Fixture::new();
+    let tab = f.preview(file("a.rs"));
+    f.world.unsaved.insert(file("a.rs").document().unwrap());
+
+    f.preview(file("b.rs"));
+
+    assert!(!f.layout().tab(tab).unwrap().preview());
+    assert_eq!(f.strips(), vec![vec![file("a.rs"), file("b.rs")]]);
+    assert_eq!(f.active_key(), Some(file("b.rs")));
+}
+
+#[test]
 fn double_clicking_or_editing_a_preview_promotes_it() {
     let mut f = Fixture::new();
     let tab = f.preview(file("a.rs"));

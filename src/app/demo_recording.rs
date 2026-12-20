@@ -1025,7 +1025,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                 // Clicking a gutter marker opens the diff at that change.
                 if let Some(index) = rec.app().conv.editor.active {
                     let source = rec.app().gutter_diff_source();
-                    rec.app().open_document_diff(index, source);
+                    rec.app().open_document_diff(index, source, None);
                 }
                 rec.wait_for_diff_editor();
                 rec.app().conv.editor.diff_inline = true;

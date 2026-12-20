@@ -648,17 +648,22 @@ impl OxiApp {
     }
 
     /// A diff of the open document `index` (tab menu, gutter markers): its diff tab, at the
-    /// caret's change when the document is in front.
-    pub(crate) fn open_document_diff(&mut self, index: usize, source: DiffSource) {
+    /// change on 0-based line `at`, else the caret's when the document is in front.
+    pub(crate) fn open_document_diff(
+        &mut self,
+        index: usize,
+        source: DiffSource,
+        at: Option<usize>,
+    ) {
         let Some(document) = self.conv.editor.documents.get(index) else {
             return;
         };
         let relative = self.repo_relative(&document.path);
-        let line = self
+        let caret = self
             .conv
             .editor
             .active
-            .filter(|active| *active == index)
+            .filter(|active| at.is_none() && *active == index)
             .map(|_| {
                 let document = &self.conv.editor.documents[index];
                 let byte = super::editor_logic::char_index_to_byte(
@@ -667,6 +672,7 @@ impl OxiApp {
                 );
                 document.content[..byte].matches('\n').count()
             });
+        let line = at.or(caret);
         if self
             .layouts
             .is_loaded(&self.layout_root(self.conv.active_workspace))
@@ -1468,10 +1474,7 @@ impl OxiApp {
         let response = response.on_hover_text("Show change");
         if response.clicked() {
             let source = self.gutter_diff_source();
-            self.open_document_diff(index, source);
-            if let Some(diff) = self.conv.editor.documents[index].diff.as_mut() {
-                diff.reveal = Some(Some(line));
-            }
+            self.open_document_diff(index, source, Some(line));
         }
     }
 }
