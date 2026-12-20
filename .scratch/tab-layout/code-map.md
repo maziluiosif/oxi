@@ -44,7 +44,7 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
   - `apply_layout(wi, command)` runs a command with the app's `Facts` and carries out `ArchiveChat` / `UnarchiveChat` (settings `archived` + `archived_at`); the other effects are returned and ignored so far (ticket 10).
   - The row cache follows the layout: `select_session_in_workspace` opens or focuses the chat's tab first; `new_chat_at(place)` (⌘N: `Place::Active`, fork: `Place::After(source)`); `delete_session` applies `DeleteChat`; `new_worktree_layout` gives a created worktree its entry with one chat tab (Q26). `follow_layout` (top of `logic`) upgrades new chats' keys, drops tabs of new chats that are gone, gives the active worktree a chat tab if it has none (no landing view yet), and points `Workspace.active` at each worktree's current chat.
   - Saving: `poll_layout_json` each frame, `flush_layout_json` in `on_exit`.
-- **The tab strip** is `src/app/tab_strip.rs` (`render_chat_tab_strip`, drawn under `render_chat_header` in `main_area.rs`): chat tabs with provider icon and title, a ⌄ menu of all tabs, and a menu with Rename… (inline, renames the chat) and Copy Path. Keys: `take_tab_bracket` (⇧⌘] / [), `take_tab_digit` (⌘1–9 / Alt+1–9) → `step_chat_tab`, `select_chat_tab`.
+- **The tab strip** is `src/app/tab_strip.rs` (`render_chat_tab_strip`, drawn under `render_chat_header` in `main_area.rs`): `strip_tabs(wi)` lists `StripTab::{Chat, Terminal}` in layout order; chat tabs with provider icon and title, terminal tabs (ticket 18) with a terminal glyph and ✕, "+" (`new_tab_menu`: Chat, Terminal), a ⌄ menu of all tabs, and a chat tab menu with Rename… (inline, renames the chat) and Copy Path. The highlight follows the layout's active tab; `Layouts.strip_shown` is `(root, TabId)`. Keys: `take_tab_bracket` (⇧⌘] / [), `take_tab_digit` (⌘1–9 / Alt+1–9) → `step_chat_tab`, `select_chat_tab`.
 - **Workspace switch:**
   - It parks the editor tabs with their worktree and restores the target's (`select_workspace`, `src/app/mod.rs:638`, via `EditorState::switch_worktree`). It is never refused for unsaved files. `delete_workspace` drops a removed worktree's files.
   - It calls `align_server_to_workspace` and `swap_session_input`. Keep both calls.
@@ -107,7 +107,12 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 - The terminal is `portable-pty` 0.9 with `vt100` 0.16. Scrollback is 5000 rows (`terminal.rs:144`).
 - `contents_formatted()` returns only the visible screen. To capture scrollback, walk it with `set_scrollback` and `rows_formatted`.
 - OSC 7 tracking would need a `vt100` `Callbacks::unhandled_osc` handler on `TerminalCallbacks` (`terminal.rs:69-82`), which today only captures window titles.
-- Focus is a single flag, `terminal_ui.had_focus_last_frame` (`terminal_panel.rs:102`).
+- Focus: the bottom panel keeps a single flag, `terminal_ui.had_focus_last_frame` (`terminal_panel.rs:102`). Terminal tabs track focus per terminal (below).
+- **Terminal tabs (ticket 18)** are `src/app/terminal_tabs.rs`: `OxiApp.terminal_tabs: TerminalTabs` maps `(worktree root, TabId)` to a `TabShell` (session, spawn error, `focus_next_frame`, `focused_in` frame). The layout holds the tab and `Tab.cwd`; `Command::OpenTerminal { cwd }` opens one.
+  - `open_terminal_tab` (⌘T, "+" › Terminal, File › New Terminal; opens the bottom panel before the worktree's tabs load), `show_terminal_tab`, `terminal_tab_in_front`, `terminal_tab_title`, `start_terminal_tab_shell` (lazy: first draw), `render_terminal_tab_in_front` (in place of the chat column, both `main_area.rs` sites).
+  - Closing: `close_tabs(wi, command)` (`chat_tabs.rs`) runs any close command and raises `ConfirmAction::CloseTabs { wi, confirm }` for `Effect::Confirm`; OK re-runs `confirm.then`. `AppFacts::terminal_busy` = `TerminalTabs::busy`; `Effect::KillTerminal` = `TerminalTabs::kill`. `forget_removed_layouts` drops removed worktrees' shells.
+  - Keys: `tab_command_key` / `KeyFocus` / `TabCommandKey` and `handle_tab_command_keys` (called from `handle_global_shortcuts`; it removes the key event). `key_focus(ctx)` says whether a terminal tab, the panel or the editor has focus.
+  - Tests: `src/app/terminal_tabs/tests.rs` (app-level, real shells, two kittest smoke tests).
 
 ## Per-chat transcript (tickets 05–08)
 
@@ -133,7 +138,7 @@ src/app/layout/
   persist.rs    // exists: LayoutFile, LayoutJson (load/debounce/write), workspace_state_dir, seam 2 tests
 ```
 
-`Tab` carries `draft: bool` (an unsaved buffer kept in a side file) and `cwd: Option<PathBuf>` (a terminal's directory) for reconcile steps 3 and 4. `persist.rs` does not save them yet: `decode_tab` sets them to `false`/`None`. Terminal tabs (18) and hot exit (23) add them to `TabDto`. `Tab.last_outcome: Option<Outcome>` (21) is saved as the chat kind's `last_outcome` (`KindDto::Chat`).
+`Tab` carries `draft: bool` (an unsaved buffer kept in a side file) and `cwd: Option<PathBuf>` (a terminal's directory, `Tab::cwd()`) for reconcile steps 3 and 4. `persist.rs` saves `cwd` in `KindDto::Terminal` (ticket 18); `draft` is not saved yet (`decode_tab` sets `false`), hot exit (23) adds it. `Tab.last_outcome: Option<Outcome>` (21) is saved as the chat kind's `last_outcome` (`KindDto::Chat`).
 
 `model`, `ops`, `status`, `reconcile` and `migrate` must not depend on egui. The UI side is `main_area.rs`, a new `tab_strip.rs`, the left sidebar and the right sidebar. `mod layout` in `src/app/mod.rs` still allows dead code outside tests: the app uses the chat-tab commands (ticket 09); closing, pinning, splits and the other tab kinds use the rest.
 
@@ -154,7 +159,8 @@ src/app/layout/
 ## Key handling sites
 
 Update these together:
-- `src/app/commands.rs` (definitions and palette)
+- `src/app/commands.rs` (definitions and palette; New Terminal is `keys(⌘T)` on Mac, `run(AppAction::NewTerminal)` elsewhere)
+- `terminal_tabs.rs` (`tab_command_key`, `handle_tab_command_keys`: ⌘T, ⌘W, Ctrl+Shift+W by focus; replaces the old ⌘W `close_tab` flag)
 - `eframe_app.rs:381-848` (`handle_app_keys` orders sheet, font, editor-tab and global keys; `handle_global_shortcuts` from 410)
 - `editor_tabs.rs:1040-1093` (ticket 09: no longer takes ⌥⌘← / → or Ctrl+PgDn / PgUp)
 - `sidebar/stepping.rs:384-446` (ticket 09: ⌥⌘← / → and Ctrl+PgDn / PgUp only; ⇧⌘] / [ moved to the strip)
