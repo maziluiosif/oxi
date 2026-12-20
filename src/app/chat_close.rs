@@ -228,7 +228,10 @@ impl OxiApp {
                     path.strip_prefix(&root).unwrap_or(path).display()
                 ),
                 ConfirmItem::UnsavedDocument(DocRef::Untitled(n)) => {
-                    format!("Untitled-{n} has unsaved changes")
+                    format!(
+                        "{} has unsaved changes",
+                        super::file_explorer::untitled_name(*n)
+                    )
                 }
                 ConfirmItem::RunningTerminal(_) => "A terminal is running a program".to_string(),
             })

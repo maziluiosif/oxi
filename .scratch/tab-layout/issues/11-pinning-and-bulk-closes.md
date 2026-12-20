@@ -26,7 +26,7 @@ What landed (`src/app/tab_pins.rs`, the strip in `src/app/tab_strip.rs` and `tab
 - Pins are saved in `layout.json` (ticket 03). A restart test covers a pinned chat and a pinned file.
 
 Beyond the boxes:
-- Close All Tabs (palette, File menu) is pin-aware with a strip. It asks Save all / Don't save / Cancel about the unpinned tabs' files, then runs the new `Command::CloseEditorTabs`. That command closes every unpinned file, diff and scratchpad tab, including restored tabs whose file never loaded. Chats and terminals stay. Before this, Don't save could drop a pinned file's edits while its tab stayed open.
+- Close All Tabs (palette, File menu) is pin-aware with a strip. It asks Save all / Don't save / Cancel about the unpinned tabs' files, then runs the new `Command::CloseEditorTabs`. That command closes every unpinned file, untitled, diff and scratchpad tab, including restored tabs whose file never loaded. Chats and terminals stay. Before this, Don't save could drop a pinned file's edits while its tab stayed open.
 - Drag-reorder within a group is back (`tab_drop`, `Command::Reorder`). A tab moves only among the pinned tabs or among the others, and the strip scrolls near its ends while dragging. Dragging between groups is still ticket 14's.
 
 Deviations: none from the boxes. `EditorDocument.pinned` stays for worktrees without a strip; nothing sets it in production.

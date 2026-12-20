@@ -571,6 +571,13 @@ mod tests {
         }
     }
 
+    /// Marks chat `key` unseen. The flag is kept on the chat's tab, so its worktree gets its
+    /// tabs first (an owned chat gets none, and stays seen).
+    fn mark_unseen(app: &mut OxiApp, key: SessionKey) {
+        app.layout_chats_changed(key.workspace_idx);
+        app.set_chat_unseen(key, true);
+    }
+
     fn chat_stop(workspace_idx: usize, session_idx: usize) -> SidebarStop {
         SidebarStop::Chat(key(workspace_idx, session_idx))
     }
@@ -604,7 +611,7 @@ mod tests {
         app.conv.settings.sidebar_sort = crate::settings::SidebarSort::DateCreated;
         app.conv.settings.sidebar_focus_active_project = false;
         app.flow.sessions.clear();
-        app.run_state_mut(key(1, 1)).completion_unseen = true;
+        mark_unseen(&mut app, key(1, 1));
         app
     }
 
@@ -661,6 +668,8 @@ mod tests {
     fn once_chats_load_the_walk_is_each_worktrees_chat_tabs_and_lands_on_their_tabs() {
         let mut app = app();
         app.restore_layouts();
+        // The chats' files are not on disk, so reconcile gave B2 a fresh tab.
+        mark_unseen(&mut app, key(1, 1));
         let ctx = egui::Context::default();
         assert_eq!(
             app.sidebar_stops(&ctx),
@@ -779,14 +788,19 @@ mod tests {
     fn a_checkout_lists_five_chats_and_keeps_the_ones_that_need_you() {
         let mut app = app();
         let ctx = egui::Context::default();
-        // `/c`: 25 chats, newest first by index; the oldest is pinned, one finished unseen.
+        // `/c`: 25 chats, newest first by index; the oldest is pinned, one waits on an approval.
         let sessions = (0..25u64)
             .map(|n| chat(&format!("Chat {n}"), &format!("c{n}"), 10 + n))
             .collect();
         app.conv.workspaces[2] = workspace("/tmp/oxi-step-c", sessions);
         let pinned = app.conv.workspaces[2].sessions[24].session_file.clone();
         app.conv.workspaces[2].pinned = pinned.into_iter().collect();
-        app.run_state_mut(key(2, 20)).completion_unseen = true;
+        app.run_state_mut(key(2, 20)).pending_approval = Some(crate::app::PendingApproval {
+            name: "bash".into(),
+            summary: "cargo test".into(),
+            allow_prefix: None,
+            elicitation: None,
+        });
         let row = app.sidebar_row_chats(2, false, "", &ctx);
         assert_eq!(
             row.rows,
@@ -794,7 +808,7 @@ mod tests {
                 .chain(0..3)
                 .chain([20])
                 .collect::<Vec<_>>(),
-            "the pinned chat leads; the unseen one keeps its place past the five"
+            "the pinned chat leads; the one that needs you keeps its place past the five"
         );
         assert_eq!(row.more, 20);
         assert_eq!(more_link_label(row.more, "chat"), "Show 20 more chats…");
@@ -832,7 +846,7 @@ mod tests {
         }
         let tree = |n: usize| 3 + n;
         // The oldest has a reply nobody has seen yet.
-        app.run_state_mut(key(tree(0), 0)).completion_unseen = true;
+        mark_unseen(&mut app, key(tree(0), 0));
         let worktrees = app.sidebar_worktrees(0);
         assert_eq!(
             worktrees,
@@ -916,6 +930,7 @@ mod tests {
         // Held while the pointer is over the sidebar; the sort catches up when it leaves.
         app.hold_sidebar_order(true);
         app.flow.sessions.clear();
+        app.set_chat_unseen(key(1, 1), false);
         app.conv.workspaces[0].sessions[0].modified = ago(2);
         app.conv.workspaces[4].sessions[0].modified = ago(2);
         app.conv.workspaces[2].sessions[0].modified = ago(1);
@@ -1351,7 +1366,7 @@ mod tests {
         let mut app = app_with_a_work_tree();
         app.conv.active_workspace = 2;
         app.conv.workspaces[0].folded_groups.push("checkout".into());
-        app.run_state_mut(key(0, 1)).completion_unseen = true;
+        mark_unseen(&mut app, key(0, 1));
         let mut harness = sidebar_harness(app);
         harness.ctx.global_style_mut(|style| {
             style.interaction.tooltip_delay = 0.0;
@@ -1401,14 +1416,14 @@ mod tests {
                 .any(|item| (item.wi, item.si) == (wi, si))
         };
         app.conv.workspaces[2].sessions.push(chat("C2", "c2", 5));
-        app.run_state_mut(key(2, 1)).completion_unseen = true;
+        mark_unseen(&mut app, key(2, 1));
         assert!(app.sidebar_row_chats(2, false, "", &ctx).rows.contains(&1));
         assert!(!inbox(&app, 2, 1), "already listed in place");
 
         // A chat of one's own in the hidden work tree has no row but this one.
-        app.run_state_mut(key(3, 1)).completion_unseen = true;
+        mark_unseen(&mut app, key(3, 1));
         assert!(inbox(&app, 3, 1));
-        app.run_state_mut(key(3, 0)).completion_unseen = true;
+        mark_unseen(&mut app, key(3, 0));
         assert!(!inbox(&app, 3, 0), "the worker's own shows with its lead");
         crate::theme::apply_theme(&ctx, "dark");
         assert_walk_matches_drawing(&mut app, &ctx, "a waiting chat in a hidden work tree");
@@ -1449,7 +1464,7 @@ mod tests {
         let mut app = app();
         app.conv.settings.sidebar_sort = crate::settings::SidebarSort::LastActivity;
         for wi in 0..3 {
-            app.run_state_mut(key(wi, 0)).completion_unseen = true;
+            mark_unseen(&mut app, key(wi, 0));
         }
         assert_eq!(app.sidebar_projects(), [0, 1, 2]);
     }

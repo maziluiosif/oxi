@@ -864,6 +864,8 @@ fn sidebar_sort_round_trips_and_defaults_to_last_activity() {
         serde_json::to_value(SidebarSort::LastActivity).unwrap(),
         "last_activity"
     );
+    let sort: SidebarSort = serde_json::from_value(serde_json::json!("smart")).unwrap();
+    assert_eq!(sort, SidebarSort::Smart);
 }
 
 #[test]

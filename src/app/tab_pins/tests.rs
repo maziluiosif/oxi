@@ -194,6 +194,7 @@ fn label(app: &OxiApp, wi: usize, tab: &StripTab) -> String {
         StripTab::Chat(chat) => app.conv.workspaces[wi].sessions[chat.si].title.clone(),
         StripTab::File { path, .. } => path.file_name().unwrap().to_string_lossy().into_owned(),
         StripTab::Scratchpad(_) => "Scratchpad".into(),
+        StripTab::Untitled(_, n) => crate::app::file_explorer::untitled_name(*n),
         StripTab::Terminal(..) => "Terminal".into(),
     };
     if app.tab_pinned(wi, tab.tab()) {
@@ -733,4 +734,39 @@ fn close_all_tabs_closes_the_unpinned_files_and_leaves_pinned_tabs_and_chats() {
         std::fs::read_to_string(folder.join("a.rs")).unwrap(),
         "a.rs on disk"
     );
+}
+
+#[test]
+fn close_all_tabs_asks_once_about_an_unsaved_untitled_buffer() {
+    let folder = Folder::new(&[]);
+    let mut app = folder_app(&folder, &["A1"]);
+    app.restore_layouts();
+    app.new_untitled_file();
+    let untitled = app.conv.editor.active_document().unwrap();
+    assert!(untitled.untitled.is_some());
+    let name = untitled.path.clone();
+    let document = app
+        .conv
+        .editor
+        .documents
+        .iter_mut()
+        .find(|d| d.path == name)
+        .unwrap();
+    document.content = "a draft".into();
+    document.dirty = true;
+    frame(&mut app);
+    assert_eq!(strip(&app), ["A1", "Untitled-1"]);
+
+    app.request_close_all_editor_tabs();
+    let mut prompt = harness(app, egui::vec2(800.0, 600.0), |app, ui| {
+        app.render_editor_prompt(ui.ctx())
+    });
+    prompt.get_by_label("Don't save").click();
+    prompt.run_steps(3);
+    let app = prompt.state_mut();
+    frame(app);
+
+    assert!(asked(app).is_none(), "not asked a second time");
+    assert_eq!(strip(app), ["A1"]);
+    assert!(app.conv.editor.documents.is_empty());
 }

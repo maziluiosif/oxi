@@ -27,7 +27,7 @@ pub(crate) use migrate::ChatList;
 pub(crate) use model::{ChatRef, DiffSource, DocRef, GroupId, Layout, TabId, TabKey};
 use ops::Worktree;
 pub(crate) use reconcile::{Presence, SessionInfo, paths_to_probe};
-pub(crate) use status::{ChatSignals, ChatStatus, Outcome};
+pub(crate) use status::{ChatSignals, ChatStatus, Outcome, RollUp, roll_up};
 
 /// Where a new tab goes.
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +57,15 @@ pub(crate) enum Command {
     /// Opens a new terminal tab whose shell starts in `cwd`, at the end of the active group (⌘T).
     OpenTerminal {
         cwd: PathBuf,
+    },
+    /// New File: an untitled buffer at the end of the active group, in front, numbered with the
+    /// lowest number no untitled tab of the worktree has.
+    NewUntitled,
+    /// Untitled buffer `n` was saved as `path`: its tab becomes the file's tab in place, or, if
+    /// the file has a tab already, merges into that tab, which comes to the front.
+    SaveUntitled {
+        n: u32,
+        path: PathBuf,
     },
     /// Opens a link clicked in the chat tab `from`: while split, in the other group, moving the
     /// tab there if it is open beside the chat; otherwise in the active group.

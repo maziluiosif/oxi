@@ -21,6 +21,7 @@ use super::super::OxiApp;
 use super::super::chat_tabs::ChatTab;
 use super::super::layout::{Command, Confirm, ConfirmItem, DocRef, Layout, Place, TabId, TabKey};
 use super::super::state::{EditorDocument, EditorPrompt};
+use super::untitled::untitled_name;
 
 /// A tab of the strip, with what it shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +32,8 @@ pub(crate) enum StripTab {
         path: PathBuf,
     },
     Scratchpad(TabId),
+    /// A New File buffer not saved yet, and its number in the worktree.
+    Untitled(TabId, u32),
     /// A terminal tab, and its place among the strip's terminals (for "Shell n").
     Terminal(TabId, usize),
 }
@@ -39,7 +42,10 @@ impl StripTab {
     pub(crate) fn tab(&self) -> TabId {
         match self {
             Self::Chat(chat) => chat.tab,
-            Self::File { tab, .. } | Self::Scratchpad(tab) | Self::Terminal(tab, _) => *tab,
+            Self::File { tab, .. }
+            | Self::Scratchpad(tab)
+            | Self::Untitled(tab, _)
+            | Self::Terminal(tab, _) => *tab,
         }
     }
 }
@@ -66,6 +72,8 @@ pub(crate) struct FileTabLook {
     /// The file was found gone from disk.
     pub(crate) gone: bool,
     pub(crate) scratchpad: bool,
+    /// A New File buffer: it has no file to reveal, copy or compare with.
+    pub(crate) untitled: bool,
     /// The document is open: the menu offers its actions.
     pub(crate) open: bool,
     pub(crate) diff: bool,
@@ -83,7 +91,7 @@ pub(crate) struct FileTabState {
     /// The tab in front last frame, to notice a tab coming to the front.
     front: Option<(PathBuf, TabId)>,
     /// Whether the window had focus last frame.
-    window_focused: bool,
+    pub(super) window_focused: bool,
     /// The tab in front when the file picker opened, shown again if the picker is cancelled.
     pub(super) before_picker: Option<TabId>,
 }
@@ -99,6 +107,8 @@ impl FileTabState {
 pub(crate) fn document_key(document: &EditorDocument) -> TabKey {
     if document.is_scratchpad {
         TabKey::Scratchpad
+    } else if let Some(n) = document.untitled {
+        TabKey::Untitled(n)
     } else {
         TabKey::File(document.path.clone())
     }
@@ -121,7 +131,10 @@ fn layout_shows(layout: &Layout, doc: &DocRef) -> bool {
 fn shows(key: &TabKey, document: &EditorDocument) -> bool {
     match key {
         TabKey::Scratchpad => document.is_scratchpad,
-        TabKey::File(path) => !document.is_scratchpad && document.path == *path,
+        TabKey::Untitled(n) => document.untitled == Some(*n),
+        TabKey::File(path) => {
+            !document.is_scratchpad && document.untitled.is_none() && document.path == *path
+        }
         _ => false,
     }
 }
@@ -158,6 +171,7 @@ impl OxiApp {
                         path: path.clone(),
                     }),
                     TabKey::Scratchpad => tabs.push(StripTab::Scratchpad(tab)),
+                    TabKey::Untitled(n) => tabs.push(StripTab::Untitled(tab, *n)),
                     TabKey::Terminal => {
                         tabs.push(StripTab::Terminal(tab, terminals));
                         terminals += 1;
@@ -174,10 +188,11 @@ impl OxiApp {
         self.conv.editor.file_tabs.missing.contains(path)
     }
 
-    /// How the strip draws `tab`, a file or the scratchpad.
+    /// How the strip draws `tab`, a file, an untitled buffer or the scratchpad.
     pub(crate) fn file_tab_look(&self, tab: &StripTab) -> FileTabLook {
         let key = match tab {
             StripTab::File { path, .. } => TabKey::File(path.clone()),
+            StripTab::Untitled(_, n) => TabKey::Untitled(*n),
             _ => TabKey::Scratchpad,
         };
         let document = self.conv.editor.documents.iter().find(|d| shows(&key, d));
@@ -185,31 +200,36 @@ impl OxiApp {
             dirty: document.is_some_and(|d| !d.is_scratchpad && d.is_dirty()),
             gone: matches!(tab, StripTab::File { path, .. } if self.file_tab_gone(path)),
             scratchpad: key == TabKey::Scratchpad,
+            untitled: matches!(key, TabKey::Untitled(_)),
             open: document.is_some(),
             diff: document.is_some_and(|d| d.diff.is_some()),
             image: document.is_some_and(|d| d.media == Some(super::MediaKind::Image)),
-            text: document.is_some_and(|d| d.media.is_none() && !d.is_scratchpad),
+            text: document
+                .is_some_and(|d| d.media.is_none() && !d.is_scratchpad && d.untitled.is_none()),
         }
     }
 
-    /// The labels of the file tabs among `tabs` (`None` for chats and terminals): file names, with as much
-    /// of their folders as tells two of the same name apart, and what a diff compares.
+    /// The labels of the file tabs among `tabs` (`None` for chats and terminals): file names,
+    /// with as much of their folders as tells two of the same name apart, and what a diff
+    /// compares. An untitled buffer is `Untitled-n`.
     pub(crate) fn file_tab_labels(&self, tabs: &[StripTab]) -> Vec<Option<String>> {
         let paths: Vec<&Path> = tabs
             .iter()
             .filter_map(|tab| match tab {
                 StripTab::File { path, .. } => Some(path.as_path()),
                 StripTab::Scratchpad(_) => Some(Path::new("Scratchpad")),
-                StripTab::Chat(_) | StripTab::Terminal(..) => None,
+                StripTab::Chat(_) | StripTab::Untitled(..) | StripTab::Terminal(..) => None,
             })
             .collect();
         let mut names = super::editor_tabs::disambiguated_tab_labels(&paths).into_iter();
         tabs.iter()
             .map(|tab| {
                 let StripTab::File { path, .. } = tab else {
-                    return matches!(tab, StripTab::Scratchpad(_))
-                        .then(|| names.next())
-                        .flatten();
+                    return match tab {
+                        StripTab::Scratchpad(_) => names.next(),
+                        StripTab::Untitled(_, n) => Some(untitled_name(*n)),
+                        _ => None,
+                    };
                 };
                 let name = names.next()?;
                 let diff = self
@@ -290,10 +310,14 @@ impl OxiApp {
         Some((tab, layout.tab(tab)?.key()))
     }
 
-    /// Whether a file or the scratchpad is the tab in front.
+    /// Whether a file, an untitled buffer or the scratchpad is the tab in front.
     fn file_tab_in_front(&self) -> bool {
-        self.front_tab()
-            .is_some_and(|(_, key)| matches!(key, TabKey::File(_) | TabKey::Scratchpad))
+        self.front_tab().is_some_and(|(_, key)| {
+            matches!(
+                key,
+                TabKey::File(_) | TabKey::Untitled(_) | TabKey::Scratchpad
+            )
+        })
     }
 
     /// Whether the centre shows the editor rather than the chat: a file tab is in front, or the
@@ -309,10 +333,14 @@ impl OxiApp {
         let root = PathBuf::from(&self.active_workspace().root_path);
         let path = match self.conv.editor.active_document() {
             Some(document) if document.is_scratchpad => return "Scratchpad".into(),
-            Some(document) => document.path.clone(),
+            Some(document) => match document.untitled {
+                Some(n) => return untitled_name(n),
+                None => document.path.clone(),
+            },
             None => match self.front_tab() {
                 Some((_, TabKey::File(path))) => path.clone(),
                 Some((_, TabKey::Scratchpad)) => return "Scratchpad".into(),
+                Some((_, TabKey::Untitled(n))) => return untitled_name(*n),
                 _ => return "Changes".into(),
             },
         };
@@ -384,7 +412,7 @@ impl OxiApp {
                 self.reveal_chat_view();
             }
             StripTab::Terminal(..) => self.show_terminal_tab(tab),
-            StripTab::File { .. } | StripTab::Scratchpad(_) => {
+            StripTab::File { .. } | StripTab::Scratchpad(_) | StripTab::Untitled(..) => {
                 self.apply_layout(wi, Command::Focus(tab));
                 let editor = &mut self.conv.editor;
                 editor.diff_tab_active = false;
@@ -435,8 +463,8 @@ impl OxiApp {
         self.close_tabs(self.conv.active_workspace, command);
     }
 
-    /// The file and scratchpad tabs of worktree `wi`'s layout, for [`OxiApp::close_tabs`] to
-    /// tell which documents a close left without a tab.
+    /// The file, untitled and scratchpad tabs of worktree `wi`'s layout, for
+    /// [`OxiApp::close_tabs`] to tell which documents a close left without a tab.
     pub(crate) fn document_tab_keys(&self, wi: usize) -> Vec<TabKey> {
         let root = self.layout_root(wi);
         let Some(layout) = self.layouts.store.layout(&root) else {
@@ -446,7 +474,10 @@ impl OxiApp {
         for group in layout.groups() {
             for &tab in layout.group(group).map_or(&[][..], |g| g.tabs()) {
                 if let Some(t) = layout.tab(tab)
-                    && matches!(t.key(), TabKey::File(_) | TabKey::Scratchpad)
+                    && matches!(
+                        t.key(),
+                        TabKey::File(_) | TabKey::Untitled(_) | TabKey::Scratchpad
+                    )
                 {
                     keys.push(t.key().clone());
                 }
@@ -455,19 +486,24 @@ impl OxiApp {
         keys
     }
 
-    /// A close that needs asking: closing one unsaved file alone gets the editor's Save /
-    /// Don't Save / Cancel (which then closes through [`OxiApp::drop_document`]); anything
-    /// else, bulk closes included, the generic prompt. `false` when `confirm` is not that
-    /// single file of the shown worktree.
+    /// A close that needs asking: closing one unsaved file or untitled buffer alone gets the
+    /// editor's Save / Don't Save / Cancel (which then closes through
+    /// [`OxiApp::drop_document`]); anything else, bulk closes included, the generic prompt.
+    /// `false` when `confirm` is not that single document of the shown worktree.
     pub(crate) fn ask_to_close_unsaved_file(&mut self, wi: usize, confirm: &Confirm) -> bool {
-        let [ConfirmItem::UnsavedDocument(DocRef::Path(path))] = confirm.items.as_slice() else {
+        let [ConfirmItem::UnsavedDocument(doc)] = confirm.items.as_slice() else {
             return false;
         };
         // Its answer closes that file only: a bulk close would stop there.
         if !matches!(confirm.then, Command::Close { .. }) || wi != self.conv.active_workspace {
             return false;
         }
-        self.conv.editor.prompt = Some(EditorPrompt::Close(path.clone()));
+        // The prompt names the document by its `path`, which is an untitled buffer's name.
+        let path = match doc {
+            DocRef::Path(path) => path.clone(),
+            DocRef::Untitled(n) => PathBuf::from(untitled_name(*n)),
+        };
+        self.conv.editor.prompt = Some(EditorPrompt::Close(path));
         true
     }
 
@@ -618,7 +654,10 @@ impl OxiApp {
         } else if newly_shown && let TabKey::File(path) = &key {
             self.look_for_file(path);
         }
-        if !matches!(key, TabKey::File(_) | TabKey::Scratchpad) {
+        if !matches!(
+            key,
+            TabKey::File(_) | TabKey::Untitled(_) | TabKey::Scratchpad
+        ) {
             self.hide_editor();
             return;
         }
@@ -649,10 +688,12 @@ impl OxiApp {
     }
 
     /// Opens the document of a file tab that has none yet: a restored tab, or the scratchpad
-    /// after another worktree closed its tab.
+    /// after another worktree closed its tab. A restored untitled buffer comes back empty
+    /// (its text is not kept across a restart yet).
     fn load_tab_document(&mut self, key: &TabKey) {
         match key {
             TabKey::Scratchpad => self.open_scratchpad(),
+            TabKey::Untitled(n) => self.push_untitled_document(*n),
             TabKey::File(path) => {
                 if self.conv.editor.file_tabs.failed.contains(path) {
                     return;
