@@ -867,7 +867,12 @@ impl OxiApp {
                 if persist {
                     self.select_workspace(wi);
                 } else {
+                    let old_root = self.active_workspace().root_path.clone();
+                    self.conv
+                        .editor
+                        .switch_worktree(&old_root, &self.conv.workspaces[wi].root_path);
                     self.conv.active_workspace = wi;
+                    self.follow_active_chat();
                 }
             }
         }

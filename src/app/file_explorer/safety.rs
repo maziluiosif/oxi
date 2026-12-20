@@ -63,8 +63,12 @@ impl OxiApp {
         }
     }
 
-    /// Save the dirty documents covered by the prompt, stopping on the first failure.
+    /// Save the dirty documents covered by the prompt, stopping on the first failure. Quitting
+    /// covers those of every worktree.
     fn save_dirty_editor_documents(&mut self, prompt: &EditorPrompt) -> bool {
+        if matches!(prompt, EditorPrompt::Exit) && !self.save_parked_documents() {
+            return false;
+        }
         for index in 0..self.conv.editor.documents.len() {
             if !dirty_document_in_prompt(&self.conv.editor.documents[index], prompt) {
                 continue;
@@ -118,7 +122,7 @@ impl OxiApp {
         }
         if closing
             && !self.conv.editor.allow_exit
-            && (self.conv.editor.documents.iter().any(|d| d.is_dirty()) || self.settings_dirty())
+            && (self.conv.editor.all_documents().any(|d| d.is_dirty()) || self.settings_dirty())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.conv.editor.prompt = Some(EditorPrompt::Exit);
@@ -189,11 +193,15 @@ impl OxiApp {
                         egui::ScrollArea::vertical()
                             .max_height(140.0)
                             .show(ui, |ui| {
-                                for document in self
-                                    .conv
-                                    .editor
-                                    .documents
-                                    .iter()
+                                // Quitting covers every worktree's open files.
+                                let documents: Vec<&EditorDocument> = match prompt {
+                                    EditorPrompt::Exit => {
+                                        self.conv.editor.all_documents().collect()
+                                    }
+                                    _ => self.conv.editor.documents.iter().collect(),
+                                };
+                                for document in documents
+                                    .into_iter()
                                     .filter(|d| dirty_document_in_prompt(d, &prompt))
                                 {
                                     ui.label(

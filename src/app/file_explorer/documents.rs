@@ -379,10 +379,11 @@ impl OxiApp {
             .collect();
         let waker = ctx.clone();
         crate::vfs::refresh_stats(remote, move || waker.request_repaint());
+        let root = super::worktree_files::agent_root(&self.active_workspace().root_path).to_owned();
         for index in 0..self.conv.editor.documents.len() {
             let document = &mut self.conv.editor.documents[index];
             // Its new text arrives through `apply_agent_writes`, as an undoable edit.
-            if crate::open_buffers::has_agent_write(&document.path) {
+            if crate::open_buffers::has_agent_write(&root, &document.path) {
                 continue;
             }
             // The save in flight changes the disk under it; its result updates the tab.
@@ -398,38 +399,70 @@ impl OxiApp {
         }
     }
 
-    /// Tell ACP agents what the editor shows (see [`crate::open_buffers`]).
+    /// Tell ACP agents what the editor has open in every worktree (see [`crate::open_buffers`]).
     fn publish_open_buffers(&self) {
-        let root = PathBuf::from(&self.active_workspace().root_path);
-        let safe_root = crate::vfs::canonicalize(&root).unwrap_or(root);
-        crate::open_buffers::publish(
-            self.conv
-                .editor
-                .documents
+        let editor = &self.conv.editor;
+        let shown = (
+            self.active_workspace().root_path.as_str(),
+            editor.documents.as_slice(),
+        );
+        let parked = editor
+            .parked_documents
+            .iter()
+            .map(|(root, parked)| (root.as_str(), parked.documents.as_slice()));
+        let worktrees: Vec<_> = std::iter::once(shown)
+            .chain(parked)
+            .map(|(root_path, documents)| {
+                let root = super::worktree_files::agent_root(root_path);
+                let safe_root = crate::vfs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+                (root, safe_root, documents)
+            })
+            .collect();
+        crate::open_buffers::publish(worktrees.iter().flat_map(|(root, safe_root, documents)| {
+            documents
                 .iter()
-                .filter(|d| d.media.is_none() && !d.is_scratchpad && d.path.starts_with(&safe_root))
-                .map(|d| crate::open_buffers::OpenTab {
+                .filter(move |d| {
+                    d.media.is_none() && !d.is_scratchpad && d.path.starts_with(safe_root)
+                })
+                .map(move |d| crate::open_buffers::OpenTab {
+                    root,
                     path: &d.path,
                     revision: d.content_revision,
                     unsaved: d.is_dirty().then_some(d.content.as_str()),
-                }),
-        );
+                })
+        }));
     }
 
-    /// Put what agents wrote to open files into their tabs as one undoable edit each. The
-    /// agent wrote the tab's text plus its change, so the tab matches the disk afterwards.
+    /// Put what agents wrote to open files into their tabs as one undoable edit each, in
+    /// whichever worktree the tab is. The agent wrote the tab's text plus its change, so the tab
+    /// matches the disk afterwards.
     fn apply_agent_writes(&mut self, ctx: &egui::Context) {
-        for (path, content) in crate::open_buffers::take_agent_writes() {
-            let Some(index) = self
-                .conv
-                .editor
-                .documents
-                .iter()
-                .position(|d| d.path == path && d.media.is_none())
+        let shown =
+            super::worktree_files::agent_root(&self.active_workspace().root_path).to_owned();
+        for crate::open_buffers::AgentWrite {
+            root,
+            path,
+            content,
+        } in crate::open_buffers::take_agent_writes()
+        {
+            let editor = &mut self.conv.editor;
+            let documents =
+                if root == shown {
+                    &mut editor.documents
+                } else {
+                    match editor.parked_documents.iter_mut().find(|(parked_root, _)| {
+                        super::worktree_files::agent_root(parked_root) == root
+                    }) {
+                        Some((_, parked)) => &mut parked.documents,
+                        None => continue,
+                    }
+                };
+            let Some(document) = documents
+                .iter_mut()
+                .find(|d| d.path == path && d.media.is_none())
             else {
                 continue;
             };
-            let document = &mut self.conv.editor.documents[index];
             document.saved_content.clone_from(&content);
             document.disk_modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
             document.externally_modified = false;
@@ -440,7 +473,7 @@ impl OxiApp {
             let old = std::mem::replace(&mut document.content, content.clone());
             document.syntax_state = None;
             let _ = super::editor_body::mark_document_edited(document);
-            self.record_replacement_undo(ctx, index, old, content);
+            self.record_path_replacement_undo(ctx, &path, old, content);
             ctx.request_repaint();
         }
     }
@@ -453,7 +486,18 @@ impl OxiApp {
         old: String,
         new: String,
     ) {
-        let path = &self.conv.editor.documents[index].path;
+        self.record_path_replacement_undo(ctx, &self.conv.editor.documents[index].path, old, new);
+    }
+
+    /// Make a whole-text replacement of the tab showing `path` one undo step in its editor,
+    /// also while its worktree is in the background.
+    fn record_path_replacement_undo(
+        &self,
+        ctx: &egui::Context,
+        path: &Path,
+        old: String,
+        new: String,
+    ) {
         let Some(id) = self.conv.editor.text_edit_ids.get(path).copied() else {
             return;
         };
