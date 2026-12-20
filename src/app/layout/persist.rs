@@ -579,6 +579,8 @@ fn decode_tab(dto: TabDto) -> Option<Tab> {
         pinned: dto.pinned,
         preview: dto.preview,
         view_only: false,
+        draft: false,
+        cwd: None,
     })
 }
 

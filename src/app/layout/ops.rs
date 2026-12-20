@@ -231,6 +231,8 @@ impl Worktree {
             pinned: false,
             preview,
             view_only,
+            draft: false,
+            cwd: None,
         };
         let replaced = preview.then(|| self.layout.preview_in(group)).flatten();
         let id = match replaced {
@@ -273,6 +275,8 @@ impl Worktree {
                     pinned: false,
                     preview: false,
                     view_only: false,
+                    draft: false,
+                    cwd: None,
                 },
             );
             self.layout.focus(id);

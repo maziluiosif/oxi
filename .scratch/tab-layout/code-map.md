@@ -137,10 +137,12 @@ src/app/layout/
   ops.rs        // exists: Worktree (one layout + reopen stack + recent chats) and every command
   tests.rs      // exists: seam 1 tests, invariant fuzz, purity scan
   status.rs     // ChatSignals → ChatStatus, unseen rules, roll-ups, Smart sort key
-  reconcile.rs
-  migrate.rs
+  reconcile.rs  // exists: SessionInfo, Presence, Probe, paths_to_probe, reconcile (steps 2–10), refresh (live), LayoutStore::{retain_workspaces (step 1), chats_refreshed}; tests in reconcile/tests.rs
+  migrate.rs    // exists: ChatList, Migration, ChatsLoaded, migrate, LayoutStore::chats_loaded (reconcile or migrate, Q49); tests in migrate/tests.rs
   persist.rs    // exists: LayoutFile, LayoutJson (load/debounce/write), workspace_state_dir, seam 2 tests
 ```
+
+`Tab` carries `draft: bool` (an unsaved buffer kept in a side file) and `cwd: Option<PathBuf>` (a terminal's directory) for reconcile steps 3 and 4. `persist.rs` does not save them yet: `decode_tab` sets them to `false`/`None`. Terminal tabs (18) and hot exit (23) add them to `TabDto`.
 
 `model`, `ops`, `status`, `reconcile` and `migrate` must not depend on egui. The UI side is `main_area.rs`, a new `tab_strip.rs`, the left sidebar and the right sidebar. `mod layout` in `src/app/mod.rs` allows dead code outside tests until the UI uses it (ticket 09).
 
