@@ -15,6 +15,7 @@ pub(crate) mod browser_panel;
 pub(crate) mod chat_search;
 mod chat_status;
 mod chat_sync;
+mod chat_tabs;
 mod chores;
 mod commands;
 mod compaction;
@@ -41,7 +42,8 @@ mod image_gen_chat;
 mod import_sessions;
 mod input_history;
 mod key_guard;
-// Only `DiffSource` is used outside its tests until the UI moves onto the layout (ticket 09).
+// The app uses the chat tab commands so far (ticket 09); closing, pinning, splits and the other
+// tab kinds (tickets 10–19) use the rest.
 #[cfg_attr(not(test), allow(dead_code))]
 mod layout;
 mod links;
@@ -72,6 +74,7 @@ mod status_bar;
 mod streaming;
 mod subagents;
 mod subscription_status;
+mod tab_strip;
 mod task_runner;
 mod terminal_panel;
 pub(crate) mod title_gen;
@@ -146,6 +149,8 @@ pub struct OxiApp {
     distraction_free: Option<focus_mode::PanelsBefore>,
     /// Connections to the hosts of remote workspaces (see [`remote`]).
     pub(crate) remote: remote::RemoteState,
+    /// Each worktree's tabs and `layout.json` (see [`chat_tabs`]).
+    pub(crate) layouts: chat_tabs::Layouts,
 }
 
 impl OxiApp {
@@ -406,6 +411,12 @@ impl OxiApp {
             distraction_free: None,
             context_overhead_cache: Default::default(),
             remote: Default::default(),
+            // Tests never read or write the real file; they set layouts up themselves.
+            layouts: if cfg!(test) {
+                Default::default()
+            } else {
+                chat_tabs::Layouts::load()
+            },
         };
         app.connect_remote_workspaces();
         // The constructor doesn't have an egui::Context yet; it's bound on the first
@@ -414,6 +425,9 @@ impl OxiApp {
             app.restore_worker_records();
         }
         app.restore_drafts();
+        if !cfg!(test) {
+            app.restore_layouts();
+        }
         app.ensure_active_session_loaded();
         app.restore_active_session_config();
         // Chats read at start-up: what an earlier process left running (lazily loaded chats
@@ -674,6 +688,8 @@ impl OxiApp {
         if session_idx >= n {
             return;
         }
+        // The chat's tab comes to the front (opening one if it has none).
+        self.open_chat_tab(workspace_idx, session_idx, layout::Place::Active);
         if workspace_idx == self.conv.active_workspace
             && session_idx == self.conv.workspaces[workspace_idx].active
         {

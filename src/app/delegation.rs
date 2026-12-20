@@ -186,6 +186,15 @@ impl OxiApp {
                 .any(|t| t.is_worker() && t.chat_location().as_deref() == Some(file))
     }
 
+    /// The lead chat (its agent session key) of the worker whose chat is `file`.
+    pub(crate) fn worker_lead(&self, file: &str) -> Option<String> {
+        self.conv
+            .delegations
+            .iter()
+            .find(|t| t.is_worker() && t.status.chat.as_deref() == Some(file))
+            .map(|t| t.parent.clone())
+    }
+
     pub(crate) fn hidden_worker_workspace(&self, root: &str) -> bool {
         self.conv
             .delegations

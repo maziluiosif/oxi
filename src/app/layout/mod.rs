@@ -22,8 +22,10 @@ mod tests;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+pub(crate) use migrate::ChatList;
 pub(crate) use model::{ChatRef, DiffSource, DocRef, GroupId, Layout, TabId, TabKey};
 use ops::Worktree;
+pub(crate) use reconcile::{Presence, SessionInfo, paths_to_probe};
 
 /// Where a new tab goes.
 #[derive(Clone, Debug, PartialEq)]

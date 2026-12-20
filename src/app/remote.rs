@@ -1696,6 +1696,7 @@ impl OxiApp {
         };
         if only_placeholder {
             if listed.is_empty() {
+                self.layout_chats_changed(wi);
                 return;
             }
             if !self.session_rows_can_shift(wi) {
@@ -1718,6 +1719,8 @@ impl OxiApp {
                 })
                 .unwrap_or(0);
             self.shift_session_rows(wi, |_| None);
+            // The first list: the worktree's saved tabs are reconciled, or it is migrated.
+            self.layout_chats_changed(wi);
             if wi == self.conv.active_workspace {
                 self.ensure_active_session_loaded();
                 self.restore_active_session_config();
@@ -1761,6 +1764,7 @@ impl OxiApp {
         for (file, chat) in added {
             self.insert_session_row(wi, session_from(file, chat));
         }
+        self.layout_chats_changed(wi);
         // Titles, ages, and background-tool status of the chats both sides know.
         for (file, chat) in &listed {
             if let Some(key) = self.key_for_file(file) {

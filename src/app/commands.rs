@@ -553,9 +553,9 @@ fn build_menus() -> Vec<MenuSpec> {
             entries: vec![
                 c(run("Attach Files…", AttachImage)),
                 Separator,
-                c(keys("Next Chat", Modifiers::CTRL, Key::Tab)),
+                c(keys("Next Tab", Modifiers::CTRL, Key::Tab)),
                 c(keys(
-                    "Previous Chat",
+                    "Previous Tab",
                     Modifiers::CTRL.plus(Modifiers::SHIFT),
                     Key::Tab,
                 )),

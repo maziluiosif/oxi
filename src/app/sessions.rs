@@ -56,7 +56,13 @@ pub(crate) fn delete_session_file_from_disk(path: &Path) -> Result<(), String> {
 }
 
 impl OxiApp {
+    /// ⌘N: a new chat, as a tab at the end of the active group.
     pub(crate) fn new_chat(&mut self) {
+        self.new_chat_at(super::layout::Place::Active);
+    }
+
+    /// A new chat in the active workspace, as a tab at `place`.
+    pub(crate) fn new_chat_at(&mut self, place: super::layout::Place) {
         // With no workspace there's nowhere visible to put the chat; ask for a folder instead.
         if self.conv.no_workspace {
             self.open_workspace_folder();
@@ -90,6 +96,7 @@ impl OxiApp {
         ));
         self.active_workspace_mut().sessions.insert(0, session);
         self.active_workspace_mut().active = 0;
+        self.open_chat_tab(active_workspace, 0, place);
 
         self.flow.sessions = old_states
             .into_iter()
@@ -166,7 +173,12 @@ impl OxiApp {
             added_at: Some(crate::settings::unix_now()),
             worktree,
         });
-        self.select_workspace(self.conv.workspaces.len() - 1);
+        let added = self.conv.workspaces.len() - 1;
+        if !crate::remote::is_remote(&self.conv.workspaces[added].root_path) {
+            // Its chats are listed: a folder that already has chats is migrated (Q49).
+            self.layout_chats_loaded(added);
+        }
+        self.select_workspace(added);
         self.drop_scratch_workspace();
         self.sync_workspaces_to_settings();
         self.connect_remote_workspaces();
@@ -422,6 +434,8 @@ impl OxiApp {
 
         let old_states = std::mem::take(&mut self.flow.sessions);
         let workspace_idx = active_key.workspace_idx;
+        let deleted_chat = self.tab_chat_ref(workspace_idx, idx);
+        self.forget_chat_tab(workspace_idx, deleted_chat);
         self.active_workspace_mut().sessions.remove(idx);
 
         if deleting_last_session {
@@ -576,6 +590,7 @@ impl OxiApp {
             self.refresh_git_cwd();
         }
         self.forget_gone_chat_transcripts();
+        self.forget_removed_layouts();
 
         self.sync_workspaces_to_settings();
     }

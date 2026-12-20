@@ -366,6 +366,8 @@ impl OxiApp {
             if ws.archived.contains(&file) {
                 ws.archived.retain(|f| f != &file);
                 self.sync_workspaces_to_settings();
+                // And to the tabs.
+                self.layout_chats_changed(key.workspace_idx);
             }
         }
         // A turn run from an editor (the headless daemon) a moment ago must not be overwritten.

@@ -16,6 +16,7 @@ use crate::theme::*;
 use super::OxiApp;
 use super::commands::shortcut_label;
 use projects::{ProjectDrag, ProjectSection, ProjectSlot};
+pub(super) use workspace_list::session_rename_field;
 
 /// Compute matches once per frame so project headers, result counts and rows agree.
 struct SidebarSearch<'a> {

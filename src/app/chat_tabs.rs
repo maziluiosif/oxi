@@ -1,0 +1,614 @@
+//! Chat tabs: each worktree's open chats, kept by the layout module ([`super::layout`]).
+//!
+//! The layout says which chats are open as tabs, in what order, and which one is in front.
+//! `conv.active_workspace` and each `Workspace.active` stay as a cache of the current chat
+//! (Q62) for the code that works on "the current chat" (composer, drafts, remote, headless,
+//! find). The chat switches (`select_session_in_workspace`, `new_chat`) open or focus the
+//! chat's tab as they switch, and [`OxiApp::follow_layout`] brings the cache in line with the
+//! layout every frame.
+//!
+//! A worktree gets its layout once its chat list has loaded (Q49): the saved one is reconciled,
+//! or a first one is migrated. Until then it has none, and the sidebar lists its chats as it
+//! always did.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use eframe::egui;
+
+use super::OxiApp;
+use super::layout::persist::{LayoutFile, LayoutJson};
+use super::layout::{
+    Busy, ChatFacts, ChatList, ChatRef, Command, DocRef, Effect, Facts, Layout, LayoutStore, Place,
+    Presence, SessionInfo, TabId, TabKey, paths_to_probe,
+};
+use crate::model::ChatId;
+
+/// The app's side of the layouts: the store, `layout.json` and what the file keeps beside them.
+#[derive(Default)]
+pub(crate) struct Layouts {
+    pub(crate) store: LayoutStore,
+    /// `layout.json`. Tests run without one, so they never read or write the file.
+    json: Option<LayoutJson>,
+    /// The file's other fields: the notice flag, archive times and visit times.
+    meta: LayoutFile,
+    /// Worktrees whose chat list has loaded, and whose layout was reconciled or migrated since.
+    loaded: HashSet<PathBuf>,
+    /// `layout.json` could not be read: every worktree is rebuilt from its chats, not migrated.
+    rebuild: bool,
+    /// The chat tab being renamed in the strip, and its draft title.
+    pub(crate) renaming: Option<(ChatId, String)>,
+    /// The chat the strip last scrolled into view.
+    pub(crate) strip_shown: Option<ChatId>,
+}
+
+impl Layouts {
+    /// Reads `layout.json` from the config directory.
+    pub(crate) fn load() -> Self {
+        Self::load_from(crate::app_dirs::config_dir().join(super::layout::persist::FILE_NAME))
+    }
+
+    /// Reads the layouts kept at `path`.
+    pub(crate) fn load_from(path: PathBuf) -> Self {
+        let (json, loaded) = LayoutJson::load(path, SystemTime::now());
+        let store = LayoutStore::from_file(&loaded.file);
+        let mut meta = loaded.file;
+        meta.worktrees.clear();
+        Self {
+            store,
+            json: Some(json),
+            meta,
+            rebuild: loaded.rebuild,
+            ..Self::default()
+        }
+    }
+
+    /// Notes a change to save.
+    fn changed(&mut self) {
+        if let Some(json) = &mut self.json {
+            json.changed(Instant::now());
+        }
+    }
+
+    /// What `layout.json` would hold now.
+    #[cfg(test)]
+    pub(crate) fn snapshot_for_test(&self) -> LayoutFile {
+        snapshot(&self.store, &self.meta)
+    }
+
+    /// Whether worktree `root`'s chat list has loaded, so its layout is the one to show.
+    pub(crate) fn is_loaded(&self, root: &Path) -> bool {
+        self.loaded.contains(root)
+    }
+}
+
+/// What the file holds now.
+fn snapshot(store: &LayoutStore, meta: &LayoutFile) -> LayoutFile {
+    let mut file = meta.clone();
+    store.save_into(&mut file);
+    file
+}
+
+/// A chat tab of a worktree, with the row of the chat it shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ChatTab {
+    pub(crate) tab: TabId,
+    /// The chat's index in its workspace's `sessions`.
+    pub(crate) si: usize,
+    /// An owned chat shown from its lead: never listed in the sidebar.
+    pub(crate) view_only: bool,
+}
+
+/// Unix seconds.
+fn unix_secs(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// What the layout commands ask the app about worktree `wi`.
+struct AppFacts<'a> {
+    app: &'a OxiApp,
+    wi: usize,
+}
+
+impl Facts for AppFacts<'_> {
+    fn chat(&self, chat: &ChatRef) -> ChatFacts {
+        let app = self.app;
+        let Some(si) = app.session_of_chat(self.wi, chat) else {
+            return ChatFacts {
+                deleted: true,
+                ..ChatFacts::default()
+            };
+        };
+        let ws = &app.conv.workspaces[self.wi];
+        let session = &ws.sessions[si];
+        let key = app.session_key(self.wi, si);
+        let busy = if app
+            .run_state(key)
+            .is_some_and(|run| run.pending_approval.is_some())
+        {
+            Some(Busy::NeedsYou)
+        } else if app.session_row_is_running(self.wi, si) {
+            Some(Busy::Working)
+        } else if app.session_has_acp_background_tools(key) {
+            Some(Busy::Monitoring)
+        } else {
+            None
+        };
+        let composer = if key == app.active_session_key() {
+            &app.conv.composer.input
+        } else {
+            &session.input_text
+        };
+        ChatFacts {
+            busy,
+            archived: session
+                .session_file
+                .as_ref()
+                .is_some_and(|file| ws.archived.contains(file)),
+            deleted: false,
+            owner: app.chat_owner(self.wi, si),
+            running_owned: Vec::new(),
+            composer_text: !composer.trim().is_empty(),
+        }
+    }
+
+    /// Files are not tabs yet (ticket 12).
+    fn unsaved(&self, _doc: &DocRef) -> bool {
+        false
+    }
+
+    /// Terminals are not tabs yet (ticket 18).
+    fn terminal_busy(&self, _tab: TabId) -> bool {
+        false
+    }
+}
+
+impl OxiApp {
+    /// The root a workspace's layout is kept under.
+    pub(crate) fn layout_root(&self, wi: usize) -> PathBuf {
+        PathBuf::from(&self.conv.workspaces[wi].root_path)
+    }
+
+    /// How a tab names chat `si` of workspace `wi`: its session file, or its in-memory id while
+    /// it has none.
+    pub(crate) fn tab_chat_ref(&self, wi: usize, si: usize) -> ChatRef {
+        let session = &self.conv.workspaces[wi].sessions[si];
+        match &session.session_file {
+            Some(file) => ChatRef::SessionFile(PathBuf::from(file)),
+            None => ChatRef::InMemory(session.chat_id.raw()),
+        }
+    }
+
+    /// The row of workspace `wi` that shows `chat`.
+    pub(crate) fn session_of_chat(&self, wi: usize, chat: &ChatRef) -> Option<usize> {
+        let sessions = &self.conv.workspaces[wi].sessions;
+        match chat {
+            // Session files are kept as strings: compare them as such (this runs every frame).
+            ChatRef::SessionFile(file) => {
+                let file = file.to_str()?;
+                sessions
+                    .iter()
+                    .position(|s| s.session_file.as_deref() == Some(file))
+            }
+            ChatRef::InMemory(id) => sessions.iter().position(|s| s.chat_id.raw() == *id),
+        }
+    }
+
+    /// The lead of an owned chat (an orchestrator worker): the chat's tab is view-only.
+    fn chat_owner(&self, wi: usize, si: usize) -> Option<ChatRef> {
+        let session = &self.conv.workspaces[wi].sessions[si];
+        let lead = session
+            .config
+            .as_ref()
+            .and_then(|config| config.lead.clone())
+            .or_else(|| self.worker_lead(session.session_file.as_deref()?))?;
+        Some(ChatRef::SessionFile(PathBuf::from(lead)))
+    }
+
+    /// Worktree `wi`'s chat tabs, left group first, each group in strip order. `None` until its
+    /// chat list has loaded. A tab whose chat is not listed (yet) is left out.
+    pub(crate) fn chat_tabs(&self, wi: usize) -> Option<Vec<ChatTab>> {
+        let root = self.layout_root(wi);
+        if !self.layouts.is_loaded(&root) {
+            return None;
+        }
+        let layout = self.layouts.store.layout(&root)?;
+        let mut tabs = Vec::new();
+        for group in layout.groups() {
+            for &tab in layout.group(group).map_or(&[][..], |g| g.tabs()) {
+                if let Some(t) = layout.tab(tab)
+                    && let Some(chat) = t.key().chat()
+                    && let Some(si) = self.session_of_chat(wi, chat)
+                {
+                    tabs.push(ChatTab {
+                        tab,
+                        si,
+                        view_only: t.view_only(),
+                    });
+                }
+            }
+        }
+        Some(tabs)
+    }
+
+    /// Applies `command` to worktree `wi`'s layout, saves it, and carries out the archive
+    /// effects. The other effects are returned for the caller.
+    pub(crate) fn apply_layout(&mut self, wi: usize, command: Command) -> Vec<Effect> {
+        let root = self.layout_root(wi);
+        let mut store = std::mem::take(&mut self.layouts.store);
+        let before = (
+            store.layout(&root).cloned(),
+            store.active_worktree().map(Path::to_owned),
+        );
+        let effects = store.apply(&root, command, &AppFacts { app: self, wi });
+        let after = (store.layout(&root), store.active_worktree());
+        if after.0 != before.0.as_ref() || after.1 != before.1.as_deref() {
+            self.layouts.changed();
+        }
+        self.layouts.store = store;
+        self.carry_out_layout_effects(wi, &effects);
+        effects
+    }
+
+    /// Opens chat `si` of workspace `wi` as a tab at `place`, or focuses its tab. An archived
+    /// chat is unarchived; an owned one gets a view-only tab. Nothing happens before the
+    /// worktree's chat list has loaded.
+    pub(crate) fn open_chat_tab(&mut self, wi: usize, si: usize, place: Place) {
+        if !self.layouts.is_loaded(&self.layout_root(wi)) {
+            return;
+        }
+        let key = TabKey::Chat(self.tab_chat_ref(wi, si));
+        self.apply_layout(wi, Command::Open { key, place });
+    }
+
+    /// The tab showing chat `si` of workspace `wi`.
+    pub(crate) fn chat_tab_of(&self, wi: usize, si: usize) -> Option<TabId> {
+        let root = self.layout_root(wi);
+        let key = TabKey::Chat(self.tab_chat_ref(wi, si));
+        self.layouts.store.layout(&root)?.find(&key)
+    }
+
+    /// Forgets a deleted chat's tab (and its ⌘⇧T entries). Call before its row goes.
+    pub(crate) fn forget_chat_tab(&mut self, wi: usize, chat: ChatRef) {
+        if self.layouts.store.layout(&self.layout_root(wi)).is_some() {
+            self.apply_layout(wi, Command::DeleteChat(chat));
+        }
+    }
+
+    /// Archives and unarchives what a layout command or migration says to. The rest (stopping
+    /// agents, stashing drafts) belongs to closing tabs, which comes later (ticket 10).
+    fn carry_out_layout_effects(&mut self, wi: usize, effects: &[Effect]) {
+        let mut archive_changed = false;
+        let now = unix_secs(SystemTime::now());
+        for effect in effects {
+            match effect {
+                Effect::ArchiveChat(ChatRef::SessionFile(file)) => {
+                    let file_str = file.to_string_lossy().into_owned();
+                    let ws = &mut self.conv.workspaces[wi];
+                    if !ws.archived.contains(&file_str) {
+                        ws.archived.push(file_str);
+                    }
+                    self.layouts.meta.archived_at.insert(file.clone(), now);
+                    archive_changed = true;
+                }
+                Effect::UnarchiveChat(ChatRef::SessionFile(file)) => {
+                    let file_str = file.to_string_lossy();
+                    self.conv.workspaces[wi]
+                        .archived
+                        .retain(|f| f.as_str() != file_str);
+                    self.layouts.meta.archived_at.remove(file);
+                    archive_changed = true;
+                }
+                _ => {}
+            }
+        }
+        if archive_changed {
+            self.layouts.changed();
+            if !self.conv.no_workspace {
+                self.sync_workspaces_to_settings();
+            }
+        }
+    }
+
+    /// What reconcile and migration know about worktree `wi`'s chats: headers and file
+    /// metadata only.
+    fn session_infos(&self, wi: usize) -> Vec<SessionInfo> {
+        let ws = &self.conv.workspaces[wi];
+        let remote = crate::remote::is_remote(&ws.root_path);
+        ws.sessions
+            .iter()
+            .enumerate()
+            .filter_map(|(si, session)| {
+                let file = session.session_file.as_ref()?;
+                let path = PathBuf::from(file);
+                Some(SessionInfo {
+                    modified: unix_secs(session.modified),
+                    archived: ws.archived.contains(file),
+                    archived_at: self.layouts.meta.archived_at.get(&path).copied(),
+                    last_user_message: None,
+                    owned: self.chat_owner(wi, si).is_some(),
+                    pinned: ws.pinned.contains(file),
+                    crash_journal: !remote
+                        && crate::session_store::run_journal::path_for(file).exists(),
+                    file: path,
+                })
+            })
+            .collect()
+    }
+
+    /// Whether the paths a layout names exist. A remote worktree's are unknown, so its tabs
+    /// stay until it can answer.
+    fn probe_layout(&self, root: &Path) -> HashMap<PathBuf, Presence> {
+        let Some(layout) = self.layouts.store.layout(root) else {
+            return HashMap::new();
+        };
+        if crate::remote::is_remote(&root.to_string_lossy()) {
+            return HashMap::new();
+        }
+        paths_to_probe(layout, root)
+            .into_iter()
+            .map(|path| {
+                let presence = if path.exists() {
+                    Presence::Present
+                } else {
+                    Presence::Missing
+                };
+                (path, presence)
+            })
+            .collect()
+    }
+
+    /// Once worktree `wi`'s chat list has loaded: reconciles its saved layout, or migrates it
+    /// if it has none (Q49). Returns how many chats migration archived.
+    pub(crate) fn layout_chats_loaded(&mut self, wi: usize) -> Option<usize> {
+        let root = self.layout_root(wi);
+        let sessions = self.session_infos(wi);
+        let probe = self.probe_layout(&root);
+        let last_active = self
+            .conv
+            .settings
+            .last_active_session_file
+            .as_deref()
+            .map(PathBuf::from);
+        let list = ChatList {
+            sessions: &sessions,
+            last_active: last_active.as_deref(),
+            now: unix_secs(SystemTime::now()),
+        };
+        let loaded = self.layouts.store.chats_loaded(&root, &list, &probe);
+        self.layouts.loaded.insert(root);
+        self.layouts.changed();
+        self.carry_out_layout_effects(wi, &loaded.effects);
+        loaded.migrated
+    }
+
+    /// Worktree `wi`'s chat list changed: a chat was added or removed by another client, or
+    /// archived or unarchived here. Drops archived chats' tabs and adds tabs for new chats; a
+    /// worktree whose list had not loaded yet is reconciled or migrated now.
+    pub(crate) fn layout_chats_changed(&mut self, wi: usize) {
+        let root = self.layout_root(wi);
+        if !self.layouts.is_loaded(&root) {
+            self.layout_chats_loaded(wi);
+            return;
+        }
+        let sessions = self.session_infos(wi);
+        let effects = self.layouts.store.chats_refreshed(&root, &sessions);
+        self.layouts.changed();
+        self.carry_out_layout_effects(wi, &effects);
+    }
+
+    /// A worktree oxi just created gets its layout at once, with its one chat as a tab (Q26),
+    /// so it is never migrated.
+    pub(crate) fn new_worktree_layout(&mut self, wi: usize) {
+        let root = self.layout_root(wi);
+        self.layouts.store.insert(root.clone(), Layout::new());
+        self.layouts.loaded.insert(root);
+        let si = self.conv.workspaces[wi].active;
+        self.open_chat_tab(wi, si, Place::Active);
+    }
+
+    /// Drops the layouts of workspaces that were removed.
+    pub(crate) fn forget_removed_layouts(&mut self) {
+        let roots: Vec<PathBuf> = (0..self.conv.workspaces.len())
+            .map(|wi| self.layout_root(wi))
+            .collect();
+        self.layouts.store.retain_workspaces(&roots);
+        self.layouts.loaded.retain(|root| roots.contains(root));
+        self.layouts.changed();
+    }
+
+    /// At start: drops the layouts of roots that are no longer workspaces, then reconciles or
+    /// migrates every local worktree (remote ones follow once their server lists their chats).
+    /// On the first launch with tabs, says how many older chats moved to History.
+    pub(crate) fn restore_layouts(&mut self) {
+        let skip = usize::from(self.conv.no_workspace);
+        let roots: Vec<PathBuf> = (skip..self.conv.workspaces.len())
+            .map(|wi| self.layout_root(wi))
+            .collect();
+        self.layouts.store.retain_workspaces(&roots);
+        if std::mem::take(&mut self.layouts.rebuild) {
+            for root in &roots {
+                if self.layouts.store.layout(root).is_none() {
+                    self.layouts.store.insert(root.clone(), Layout::new());
+                }
+            }
+        }
+        let mut moved = 0;
+        for wi in skip..self.conv.workspaces.len() {
+            if !crate::remote::is_remote(&self.conv.workspaces[wi].root_path) {
+                moved += self.layout_chats_loaded(wi).unwrap_or(0);
+            }
+        }
+        if !self.layouts.meta.migrated_v1 {
+            if moved > 0 {
+                self.conv.sidebar.notice = Some(moved_to_history_notice(moved));
+                self.conv.sidebar.notice_file = None;
+            }
+            self.layouts.meta.migrated_v1 = true;
+            self.layouts.changed();
+        }
+        self.follow_layout();
+    }
+
+    /// Every frame: keeps the tabs and the current-chat cache in step.
+    /// - A new chat's tab takes its session file once it has one; a tab whose new chat is gone
+    ///   goes.
+    /// - The active worktree always has a chat tab: with none, the open chat gets one (until
+    ///   closing tabs brings the landing view, ticket 10).
+    /// - Each worktree's current chat (Q62) is the one its row cache points at; the active
+    ///   worktree switches chats the usual way when its tab changed.
+    pub(crate) fn follow_layout(&mut self) {
+        for wi in 0..self.conv.workspaces.len() {
+            let root = self.layout_root(wi);
+            if !self.layouts.is_loaded(&root) {
+                continue;
+            }
+            self.tidy_chat_tabs(wi, &root);
+            if wi == self.conv.active_workspace {
+                self.keep_a_chat_tab(wi);
+            }
+            let current = self.layouts.store.current_chat(&root).cloned();
+            let Some(si) = current.and_then(|chat| self.session_of_chat(wi, &chat)) else {
+                continue;
+            };
+            if si == self.conv.workspaces[wi].active {
+                continue;
+            }
+            if wi == self.conv.active_workspace {
+                self.select_session_in_workspace(wi, si);
+            } else {
+                self.conv.workspaces[wi].active = si;
+            }
+        }
+        let active = self.conv.active_workspace;
+        let root = self.layout_root(active);
+        if self.layouts.is_loaded(&root) && self.layouts.store.active_worktree() != Some(&root) {
+            self.layouts.store.set_active_worktree(root.clone());
+            self.layouts
+                .meta
+                .last_visited
+                .insert(root, unix_secs(SystemTime::now()));
+            self.layouts.changed();
+        }
+    }
+
+    /// Upgrades new chats' tabs whose session file now exists, and drops the tabs of new chats
+    /// that are gone (discarded, or replaced by a remote worktree's list).
+    fn tidy_chat_tabs(&mut self, wi: usize, root: &Path) {
+        let Some(layout) = self.layouts.store.layout(root) else {
+            return;
+        };
+        let in_memory: Vec<u64> = layout
+            .groups()
+            .into_iter()
+            .filter_map(|g| layout.group(g))
+            .flat_map(|g| g.tabs().iter().copied())
+            .filter_map(|tab| match layout.tab(tab)?.key().chat()? {
+                ChatRef::InMemory(id) => Some(*id),
+                ChatRef::SessionFile(_) => None,
+            })
+            .collect();
+        for id in in_memory {
+            let chat = ChatRef::InMemory(id);
+            match self.session_of_chat(wi, &chat) {
+                Some(si) => {
+                    if let Some(file) = self.conv.workspaces[wi].sessions[si].session_file.clone() {
+                        self.layouts.store.upgrade_chat(id, PathBuf::from(file));
+                        self.layouts.changed();
+                    }
+                }
+                None => {
+                    self.apply_layout(wi, Command::DeleteChat(chat));
+                }
+            }
+        }
+    }
+
+    /// Gives the open chat of the active worktree a tab when the worktree has no chat tab at
+    /// all. An archived or owned chat gets none: opening it would unarchive it.
+    fn keep_a_chat_tab(&mut self, wi: usize) {
+        if self.chat_tabs(wi).is_none_or(|tabs| !tabs.is_empty()) {
+            return;
+        }
+        let si = self.conv.workspaces[wi].active;
+        let ws = &self.conv.workspaces[wi];
+        let archived = ws.sessions[si]
+            .session_file
+            .as_ref()
+            .is_some_and(|file| ws.archived.contains(file));
+        if !archived && self.chat_owner(wi, si).is_none() {
+            self.open_chat_tab(wi, si, Place::Active);
+        }
+    }
+
+    /// Writes `layout.json` when a write is due, and asks for a frame when the next one is.
+    pub(crate) fn poll_layout_json(&mut self, ctx: &egui::Context) {
+        let Layouts {
+            store, json, meta, ..
+        } = &mut self.layouts;
+        let Some(json) = json.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        if let Err(e) = json.poll(now, || snapshot(store, meta)) {
+            log::warn!("Could not save the tab layout: {e}");
+        }
+        if let Some(due) = json.due_at() {
+            ctx.request_repaint_after(due.saturating_duration_since(now));
+        }
+    }
+
+    /// At quit: writes `layout.json` now if anything changed.
+    pub(crate) fn flush_layout_json(&mut self) {
+        let file = snapshot(&self.layouts.store, &self.layouts.meta);
+        if let Some(json) = &mut self.layouts.json
+            && let Err(e) = json.flush(&file)
+        {
+            log::warn!("Could not save the tab layout: {e}");
+        }
+    }
+
+    /// Ctrl+Tab / Ctrl+⇧Tab and ⌘⇧] / [: the next or previous chat tab of the active worktree,
+    /// in strip order, wrapping. `false` when the worktree has no tabs yet.
+    pub(crate) fn step_chat_tab(&mut self, back: bool) -> bool {
+        let wi = self.conv.active_workspace;
+        let Some(tabs) = self.chat_tabs(wi) else {
+            return false;
+        };
+        let order: Vec<usize> = tabs.iter().map(|t| t.si).collect();
+        if let Some(next) =
+            super::sidebar::stepping::stepped(&order, self.conv.workspaces[wi].active, back)
+        {
+            self.select_session_in_workspace(wi, next);
+            self.reveal_chat_view();
+        }
+        true
+    }
+
+    /// ⌘1–9 (Alt+1–9 off macOS): the nth chat tab of the active worktree, 9 being the last.
+    pub(crate) fn select_chat_tab(&mut self, n: usize) {
+        let wi = self.conv.active_workspace;
+        let Some(tabs) = self.chat_tabs(wi) else {
+            return;
+        };
+        let index = if n == 9 {
+            tabs.len().checked_sub(1)
+        } else {
+            Some(n - 1)
+        };
+        if let Some(tab) = index.and_then(|i| tabs.get(i)) {
+            self.select_session_in_workspace(wi, tab.si);
+            self.reveal_chat_view();
+        }
+    }
+}
+
+/// The one-time notice after the first launch with tabs.
+pub(crate) fn moved_to_history_notice(moved: usize) -> String {
+    let plural = if moved == 1 { "" } else { "s" };
+    format!("{moved} older chat{plural} moved to History")
+}
+
+#[cfg(test)]
+mod tests;

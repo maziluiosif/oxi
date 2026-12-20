@@ -8,6 +8,7 @@ use super::OxiApp;
 impl eframe::App for OxiApp {
     fn on_exit(&mut self) {
         self.flush_drafts_now();
+        self.flush_layout_json();
         if let Some(mut host) = self.native_webview.take() {
             host.shutdown();
         }
@@ -61,6 +62,8 @@ impl eframe::App for OxiApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // The current chat follows the active tab.
+        self.follow_layout();
         #[cfg(target_os = "macos")]
         super::macos_dnd::install_for_frame(ctx, frame);
         #[cfg(not(target_os = "macos"))]
@@ -121,6 +124,7 @@ impl eframe::App for OxiApp {
         self.keep_awake
             .set(self.conv.settings.keep_awake_while_working && self.agent_is_working());
         self.persist_drafts(ctx);
+        self.poll_layout_json(ctx);
         self.poll_content_search(ctx);
         self.poll_pull_requests(ctx);
 
@@ -494,8 +498,8 @@ impl OxiApp {
         let find_previous = find_previous && !terminal_focused;
         let escape = escape && !terminal_focused;
 
-        // Sublime's Ctrl+Tab cycles tabs; here it walks the chats. The Tab presses are taken out
-        // of the input so a focused composer or editor never sees them.
+        // Ctrl+Tab (and ⌘⇧] / [ on macOS) steps through the tabs, in strip order. The presses are
+        // taken out of the input so a focused composer or editor never sees them.
         let chat_step = ctx.input_mut(|i| {
             let ctrl_tab = i.modifiers.ctrl
                 && !i.modifiers.alt
@@ -508,6 +512,18 @@ impl OxiApp {
                 .retain(|event| !matches!(event, egui::Event::Key { key: Key::Tab, .. }));
             Some(i.modifiers.shift)
         });
+        let chat_step = chat_step.or_else(|| ctx.input_mut(super::tab_strip::take_tab_bracket));
+        // ⌘1–9 (Alt+1–9 elsewhere) picks a tab; while a document shows, an editor tab
+        // (`handle_editor_tab_keys` has taken the key already).
+        // A pending Cmd/Ctrl+K chord owns the digit (⌘K ⌘1 folds).
+        let tab_digit = if self.conv.settings_page.open
+            || self.conv.editor.file_picker_open
+            || super::file_explorer::chord_pending(ctx)
+        {
+            None
+        } else {
+            ctx.input_mut(super::tab_strip::take_tab_digit)
+        };
         // Tab-style switching (⌥⌘← / → through the sidebar's chats and chatless rows, ⌥⌘↓ / ↑
         // to show more or less of the open chat's project). While a document shows,
         // `handle_editor_tab_keys` has already taken ← / → for its tabs.
@@ -586,9 +602,14 @@ impl OxiApp {
             // In the editor it walks the open files, as in Sublime; over the chat, the chats.
             if self.conv.editor.active_document().is_some() {
                 self.cycle_editor_tab(back);
-            } else {
+            } else if !self.step_chat_tab(back) {
                 self.cycle_chat(back);
             }
+        }
+        if let Some(n) = tab_digit
+            && pickers_free
+        {
+            self.select_chat_tab(n);
         }
         if let Some(step) = sidebar_step
             && pickers_free
