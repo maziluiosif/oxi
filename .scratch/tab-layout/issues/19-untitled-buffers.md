@@ -21,3 +21,4 @@
 - Save (⌘S, tab menu) asks for a path via the native dialog; the close prompt's Save & close writes the text there and closes the buffer (cancelling the dialog cancels the close); quit's Save all & quit asks per untitled buffer, in every worktree, and re-keys their tabs so they come back as files. Tests answer the dialog through `untitled::answer_save_dialog`.
 - Deviation: until hot exit (23), `layout.json` still saves untitled tabs (as 03 wrote it), so a restored one comes back as an empty, clean buffer (`load_tab_document`); I left persistence alone rather than drop the tabs, since 23 fills them from drafts at that same seam.
 - The editor header's own "New file" button (explorer inline create) is unchanged.
+- After merging 10: ⌘W (`close_active_editor_tab`) sends an untitled tab in front through `request_close_tab` like files, and the generic close prompt (`close_confirm_texts`) names unsaved documents by file name / `Untitled-n` instead of their debug form.

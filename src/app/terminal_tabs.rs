@@ -7,6 +7,10 @@
 //! fresh shell in its saved directory. Closing the tab kills its shell.
 //!
 //! Focus is tracked per terminal: each knows whether it held focus when it was last drawn.
+//!
+//! At quit each started shell's output is saved to its tab's scrollback file
+//! ([`persist::scrollback_file`]). A restored tab shows it above a dim separator when its fresh
+//! shell starts. Closing the tab deletes the file. The bottom panel keeps no scrollback.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,8 +18,9 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Align2, FontId, Ui};
 
 use super::OxiApp;
+use super::layout::persist;
 use super::layout::{Command, TabId, TabKey};
-use crate::terminal::TerminalSession;
+use crate::terminal::{TerminalSession, scrollback};
 use crate::theme::*;
 
 /// Every terminal tab's shell, by worktree root and tab id.
@@ -57,6 +62,26 @@ impl TerminalTabs {
     /// Kills the tab's shell: dropping the session closes its pty.
     pub(crate) fn kill(&mut self, root: &Path, tab: TabId) {
         self.shells.remove(&(root.to_path_buf(), tab));
+    }
+
+    /// Saves each started shell's output, the newest 512 KB of it, to its tab's scrollback file
+    /// under `data_dir`. A tab whose shell hasn't started keeps the file it has.
+    pub(crate) fn save_scrollback(&self, data_dir: &Path) {
+        for ((root, tab), shell) in &self.shells {
+            let Some(session) = &shell.session else {
+                continue;
+            };
+            let file = persist::scrollback_file(data_dir, root, *tab);
+            let bytes = session.capture_scrollback();
+            let saved = if bytes.is_empty() {
+                remove_scrollback(&file)
+            } else {
+                crate::fsutil::write_atomic_private(&file, &bytes)
+            };
+            if let Err(e) = saved {
+                log::warn!("Could not save a terminal's scrollback: {e}");
+            }
+        }
     }
 
     /// Kills the shells of worktrees that were removed.
@@ -107,29 +132,63 @@ impl OxiApp {
     }
 
     /// Where the shell of terminal tab `tab` of workspace `wi` starts: the tab's directory, or
-    /// the worktree root.
+    /// the worktree root when it has none or it is gone.
     pub(crate) fn terminal_tab_cwd(&self, wi: usize, tab: TabId) -> PathBuf {
         let root = self.layout_root(wi);
         self.layouts
             .store
             .layout(&root)
             .and_then(|layout| layout.tab(tab)?.cwd().map(PathBuf::from))
+            .filter(|cwd| crate::remote::is_remote(&cwd.to_string_lossy()) || cwd.is_dir())
             .unwrap_or(root)
     }
 
-    /// Starts the shell of terminal tab `tab` of workspace `wi` in the tab's directory, unless
-    /// it has one already (or couldn't start one).
-    pub(crate) fn start_terminal_tab_shell(&mut self, ctx: &egui::Context, wi: usize, tab: TabId) {
+    /// Starts the shell of terminal tab `tab` of workspace `wi` in the tab's directory, in a
+    /// terminal of `(rows, cols)`, unless it has one already (or couldn't start one). A restored
+    /// tab's saved scrollback shows first, at the width it is drawn at.
+    pub(crate) fn start_terminal_tab_shell(
+        &mut self,
+        ctx: &egui::Context,
+        wi: usize,
+        tab: TabId,
+        (rows, cols): (u16, u16),
+    ) {
         let root = self.layout_root(wi);
-        let cwd = self.terminal_tab_cwd(wi, tab);
-        let windows_terminal = self.conv.settings.windows_terminal;
-        let shell = self.terminal_tabs.entry(&root, tab);
-        if shell.session.is_some() || shell.error.is_some() {
+        if self
+            .terminal_tabs
+            .get(&root, tab)
+            .is_some_and(|shell| shell.session.is_some() || shell.error.is_some())
+        {
             return;
         }
-        match TerminalSession::spawn(ctx, &cwd.to_string_lossy(), 24, 80, windows_terminal) {
+        let cwd = self
+            .terminal_tab_cwd(wi, tab)
+            .to_string_lossy()
+            .into_owned();
+        let windows_terminal = self.conv.settings.windows_terminal;
+        let saved = persist::scrollback_file(&crate::app_dirs::data_dir(), &root, tab);
+        let earlier = std::fs::read(saved)
+            .map(|saved| scrollback::restored(&saved))
+            .unwrap_or_default();
+        let shell = self.terminal_tabs.entry(&root, tab);
+        match TerminalSession::spawn_showing(ctx, &cwd, rows, cols, windows_terminal, &earlier) {
             Ok(session) => shell.session = Some(session),
             Err(e) => shell.error = Some(e),
+        }
+    }
+
+    /// At quit: saves each terminal tab's output for the next launch.
+    pub(crate) fn save_terminal_scrollback(&self) {
+        self.terminal_tabs
+            .save_scrollback(&crate::app_dirs::data_dir());
+    }
+
+    /// Deletes the saved scrollback of terminal tab `tab` of workspace `wi`, which closed.
+    pub(crate) fn delete_terminal_scrollback(&self, wi: usize, tab: TabId) {
+        let file =
+            persist::scrollback_file(&crate::app_dirs::data_dir(), &self.layout_root(wi), tab);
+        if let Err(e) = remove_scrollback(&file) {
+            log::warn!("Could not delete a terminal's scrollback: {e}");
         }
     }
 
@@ -140,6 +199,14 @@ impl OxiApp {
             .get(&self.layout_root(wi), tab)
             .and_then(|shell| shell.session.as_ref())
             .is_some_and(TerminalSession::is_alive)
+    }
+
+    /// The text terminal tab `tab` of workspace `wi` shows, scrollback included, blank lines
+    /// around it trimmed. `None` before its shell starts.
+    #[cfg(test)]
+    pub(crate) fn terminal_tab_text(&self, wi: usize, tab: TabId) -> Option<String> {
+        let shell = self.terminal_tabs.get(&self.layout_root(wi), tab)?;
+        shell.session.as_ref()?.recent_output_snippet(usize::MAX)
     }
 
     /// What terminal tab `tab` of workspace `wi` is called in the strip: what runs in it, or
@@ -211,8 +278,9 @@ impl OxiApp {
         };
         let wi = self.conv.active_workspace;
         let root = self.layout_root(wi);
-        self.start_terminal_tab_shell(ui.ctx(), wi, tab);
         let (_, rect) = ui.allocate_space(ui.available_size());
+        let size = crate::terminal::grid_size(ui, rect.size());
+        self.start_terminal_tab_shell(ui.ctx(), wi, tab, size);
         let frame = ui.ctx().cumulative_frame_nr();
         let shell = self.terminal_tabs.entry(&root, tab);
         if let Some(error) = &shell.error {
@@ -295,9 +363,22 @@ impl OxiApp {
             TabCommandKey::Close | TabCommandKey::CloseTerminal => {
                 if let Some(tab) = self.terminal_tab_in_front() {
                     self.request_close_tab(tab);
+                } else if command == TabCommandKey::Close {
+                    // The chat in front (ticket 10).
+                    self.close_current_chat_tab();
                 }
             }
         }
+    }
+}
+
+/// Deletes a scrollback file. One that isn't there is already deleted.
+fn remove_scrollback(file: &Path) -> Result<(), String> {
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {e}", file.display()))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -318,7 +399,7 @@ pub(crate) enum TabCommandKey {
     NewTerminal,
     /// An untitled buffer (New File).
     NewFile,
-    /// Closes what shows: the editor's tab, or the terminal tab in front.
+    /// Closes what shows: the editor's tab, the terminal tab in front, or the chat in front.
     Close,
     /// Closes the focused terminal tab.
     CloseTerminal,

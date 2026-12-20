@@ -1,9 +1,10 @@
 //! The commands, applied to one worktree's layout and the runtime state kept beside it.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use super::model::{ChatRef, DocRef, GroupId, Layout, Tab, TabId, TabKey};
+use super::status::Watched;
 use super::{Busy, ChatFacts, Command, Confirm, ConfirmItem, Effect, Facts, Place};
 
 /// How many closed tabs ⌘⇧T can bring back, per worktree.
@@ -18,6 +19,8 @@ pub(super) struct Worktree {
     /// Chat tabs in the order they were last the focused group's active tab, the most recent
     /// first. May list closed tabs.
     recent_chats: Vec<TabId>,
+    /// What each chat tab showed when last watched, for its unseen flag.
+    pub(super) watched: HashMap<TabId, Watched>,
 }
 
 /// A closed tab ⌘⇧T can bring back, and where it was.
@@ -51,6 +54,7 @@ impl Worktree {
             layout,
             reopen: VecDeque::new(),
             recent_chats: Vec::new(),
+            watched: HashMap::new(),
         }
     }
 
@@ -271,6 +275,7 @@ impl Worktree {
             draft: false,
             cwd: None,
             last_outcome: None,
+            unseen: false,
         };
         let replaced = preview.then(|| self.layout.preview_in(group)).flatten();
         let id = match replaced {
@@ -316,6 +321,7 @@ impl Worktree {
                     draft: false,
                     cwd: None,
                     last_outcome: None,
+                    unseen: false,
                 },
             );
             self.layout.focus(id);

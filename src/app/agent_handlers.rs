@@ -90,10 +90,7 @@ impl OxiApp {
                 self.invalidate_wire_cache(key);
                 self.append_assistant_answer(key, "\n[Error] Agent stopped unexpectedly.\n");
                 self.record_outcome(key, super::layout::Outcome::Failed);
-                let completion_unseen =
-                    key != self.active_session_key() || !self.active_chat_is_visible(ctx);
                 self.finish_assistant_stream(key);
-                self.run_state_mut(key).completion_unseen = completion_unseen;
             }
         }
 
@@ -101,7 +98,6 @@ impl OxiApp {
             state.agent_rx.is_some()
                 || state.waiting_response
                 || state.stream_error.is_some()
-                || state.completion_unseen
                 // Keep completed usage metadata around for the header "Ready" chip.
                 || !state.turn_usage.is_zero()
                 || !state.last_turn_usage.is_zero()
@@ -480,8 +476,6 @@ impl OxiApp {
                     AgentOutcome::Failed { .. } => Some(super::notify::Attention::Failed),
                     AgentOutcome::Cancelled => None,
                 };
-                let completion_unseen = !matches!(&outcome, AgentOutcome::Cancelled)
-                    && (key != self.active_session_key() || !self.active_chat_is_visible(ctx));
                 // A remote prompt lost with the connection keeps its request id, so sending it
                 // again cannot run it twice; any other end makes the next send a new request.
                 let lost = matches!(&outcome, AgentOutcome::Failed { error } if error.starts_with("Not connected"));
@@ -504,7 +498,6 @@ impl OxiApp {
                 self.close_turn_bookkeeping(key);
                 self.finish_assistant_stream(key);
                 let waiting_bg = succeeded && self.session_has_acp_background_tools(key);
-                self.run_state_mut(key).completion_unseen = completion_unseen && !waiting_bg;
                 if succeeded {
                     self.send_next_queued(key);
                 }

@@ -225,8 +225,10 @@ impl OxiApp {
                                     bottom: CHAT_FRAME_BOTTOM as i8,
                                 })
                                 .show(ui, |ui| {
+                                    // No chat (the landing view): no split either.
                                     if !self.render_terminal_tab_in_front(ui)
-                                        && !self.render_split_chat(ui)
+                                        && (self.current_chat_key().is_none()
+                                            || !self.render_split_chat(ui))
                                     {
                                         self.render_chat_column(ui);
                                     }
@@ -307,10 +309,12 @@ impl OxiApp {
 
         let ws_root = self.active_workspace().root_path.clone();
         let ws_name = workspace_short_label(&ws_root);
-        // Over a file the header names the file, and the chat's own buttons stay away.
+        // Over a file the header names the file, and the chat's own buttons stay away. With no
+        // chat in front (the landing view, a terminal) it names nothing.
         let file_title = (!self.conv.editor.split_rendered && self.editor_in_front())
             .then(|| self.editor_title());
-        let over_chat = file_title.is_none();
+        let shows_title = file_title.is_some() || self.current_chat_key().is_some();
+        let over_chat = file_title.is_none() && shows_title;
         let session_title = file_title
             .unwrap_or_else(|| sidebar_session_title_display(&self.active_session().title));
         let find_open = self.chat_find_open();
@@ -479,6 +483,9 @@ impl OxiApp {
                     if let Some(pick) = self.show_workspace_switcher(&crumb) {
                         switcher_pick = Some(pick);
                     }
+                    if !shows_title {
+                        return;
+                    }
                     ui.label(
                         egui::RichText::new("/")
                             .size(FS_SMALL)
@@ -602,6 +609,11 @@ impl OxiApp {
 
     /// The active chat's transcript with the composer floating over its bottom edge.
     pub(super) fn render_chat_column(&mut self, ui: &mut Ui) {
+        // A worktree with no tabs: the landing view instead of a chat.
+        if self.current_chat_key().is_none() {
+            self.render_landing_view(ui);
+            return;
+        }
         let key = self.active_session_key();
         if self.render_subagent_chat(ui, key, ui.available_height()) {
             return;

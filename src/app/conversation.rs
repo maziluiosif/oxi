@@ -79,7 +79,10 @@ impl OxiApp {
     /// ⌥⇧⌘↑ / ⌥⇧⌘↓ (Ctrl+Shift+Alt+Up / Down elsewhere): scroll the active transcript to the
     /// previous or next user prompt.
     pub(crate) fn request_user_prompt_step(&mut self, ctx: &egui::Context, back: bool) {
-        let scroll_id = self.transcript_mut(self.active_session_key()).scroll_id;
+        let Some(key) = self.current_chat_key() else {
+            return;
+        };
+        let scroll_id = self.transcript_mut(key).scroll_id;
         request_prompt_jump(ctx, scroll_id, PromptJump::Step { back });
     }
 

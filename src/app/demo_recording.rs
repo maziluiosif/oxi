@@ -3673,7 +3673,9 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
         reply.streaming = true;
         app.conv.workspaces[api].sessions[1].messages.push(reply);
         let key = app.session_key(blog, 1);
-        app.run_state_mut(key).completion_unseen = true;
+        // Unseen is kept on the chat's tab: the blog gets its tabs first.
+        app.layout_chats_changed(blog);
+        app.set_chat_unseen(key, true);
         let api_root = app.conv.workspaces[api].root_path.clone();
         app.conv.settings.pinned_projects = vec![api_root];
     }
@@ -4187,12 +4189,14 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
         .position(|session| session.title == "Hidden history example")
         .unwrap();
     let hidden_key = rec.app().session_key(0, hidden_si);
-    rec.app()
-        .flow
-        .sessions
-        .entry(hidden_key)
-        .or_default()
-        .completion_unseen = true;
+    // An old chat past the five listed ones shows while it needs you. (A chat without a tab
+    // can't be unseen: the flag is kept on its tab.)
+    rec.app().run_state_mut(hidden_key).pending_approval = Some(super::state::PendingApproval {
+        name: "bash".into(),
+        summary: "cargo test".into(),
+        allow_prefix: None,
+        elicitation: None,
+    });
     rec.harness.run_steps(3);
     assert!(
         rec.harness
@@ -4200,12 +4204,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
             .count()
             > 0
     );
-    rec.app()
-        .flow
-        .sessions
-        .get_mut(&hidden_key)
-        .unwrap()
-        .completion_unseen = false;
+    rec.app().run_state_mut(hidden_key).pending_approval = None;
     let mut streaming = message(MsgRole::Assistant, "Working", vec![]);
     streaming.streaming = true;
     rec.app().conv.workspaces[0].sessions[hidden_si]

@@ -38,10 +38,13 @@ impl Drop for Folder {
     }
 }
 
+/// A worktree with one saved chat (a never-sent one has no tab: the landing view shows).
 fn workspace(root: &Path, chat: &str) -> Workspace {
+    let mut session = OxiApp::blank_session(chat);
+    session.session_file = Some(root.join(format!("{chat}.jsonl")).to_string_lossy().into());
     Workspace {
         root_path: root.to_string_lossy().into_owned(),
-        sessions: vec![OxiApp::blank_session(chat)],
+        sessions: vec![session],
         active: 0,
         sidebar_folded: false,
         pinned: Vec::new(),
@@ -728,7 +731,8 @@ fn closing_an_unsaved_untitled_buffer_asks_and_dont_save_discards_it() {
     );
     assert_eq!(strip(&app), ["Chat 1", "Untitled-2"]);
 
-    app.request_close_tab(tab(&app, "Untitled-2").tab());
+    // ⌘W on the buffer in front.
+    app.close_active_editor_tab();
     assert!(matches!(
         app.conv.editor.prompt,
         Some(EditorPrompt::Close(_))
@@ -989,4 +993,28 @@ fn untitled_tabs_come_back_empty_after_a_restart() {
     second.new_untitled_file();
     frame(&mut second);
     assert_eq!(strip(&second), ["Chat 1", "Untitled-1", "Untitled-2"]);
+}
+
+#[test]
+fn a_bulk_close_names_its_unsaved_untitled_buffers() {
+    use crate::app::state::ConfirmAction;
+
+    let folder = Folder::new(&[]);
+    let mut app = app(&[&folder]);
+    app.restore_layouts();
+    for text in ["one", "two"] {
+        app.new_untitled_file();
+        frame(&mut app);
+        type_text(&mut app, text);
+    }
+
+    app.close_tabs(0, Command::close_others(tab(&app, "Chat 1").tab()));
+
+    let Some(ConfirmAction::CloseTabs { wi, confirm }) = app.conv.confirm_prompt.clone() else {
+        panic!("asks first");
+    };
+    let (_, body, _, _) = app.close_confirm_texts(wi, &confirm);
+    assert!(body.contains("Untitled-1 has unsaved changes"), "{body}");
+    assert!(body.contains("Untitled-2 has unsaved changes"), "{body}");
+    assert_eq!(strip(&app), ["Chat 1", "Untitled-1", "Untitled-2"]);
 }
