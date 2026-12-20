@@ -219,7 +219,7 @@ impl OxiApp {
                     h_rect.bottom() - 0.5,
                     Stroke::new(1.0, c_border_subtle()),
                 );
-                let right_pad = if self.conv.git_ui.open {
+                let right_pad = if self.conv.right_sidebar.open {
                     10.0
                 } else {
                     crate::ui::window_chrome::RIGHT_CONTROLS_W + 4.0

@@ -920,3 +920,76 @@ fn image_gen_round_trips_without_its_api_key() {
     assert_eq!(back.image_gen.base_url, s.image_gen.base_url);
     assert!(back.image_gen.api_key.is_empty());
 }
+
+/// A `settings.json` written before the right sidebar existed: the git panel had its own keys.
+fn settings_before_the_right_sidebar(git_open: bool, git_width: f32) -> serde_json::Value {
+    json!({
+        "active_provider": "openai",
+        "providers": {"openai": {"model_id": "gpt-4o-mini", "base_url": ""}},
+        "system_prompt": "hi",
+        "sidebar_width": 200.0,
+        "git_open": git_open,
+        "git_width": git_width
+    })
+}
+
+fn saved_json(settings: &AppSettings) -> serde_json::Value {
+    serde_json::from_str(&settings.to_json_string().unwrap()).unwrap()
+}
+
+#[test]
+fn the_first_launch_after_the_upgrade_moves_the_git_panel_into_the_right_sidebar() {
+    for git_open in [true, false] {
+        let settings = load_from_value(settings_before_the_right_sidebar(git_open, 420.0));
+        assert!(
+            settings.right_sidebar_open,
+            "the first launch after the upgrade opens it (git panel open: {git_open})"
+        );
+        assert_eq!(settings.right_sidebar_width, 420.0);
+        assert_eq!(settings.right_sidebar_tab, RightSidebarTab::SourceControl);
+
+        let saved = saved_json(&settings);
+        assert_eq!(saved["right_sidebar_open"], true);
+        assert_eq!(saved["right_sidebar_width"], 420.0);
+        assert_eq!(saved["right_sidebar_tab"], "source_control");
+        assert!(saved.get("git_open").is_none(), "the old keys are dropped");
+        assert!(saved.get("git_width").is_none(), "the old keys are dropped");
+    }
+}
+
+#[test]
+fn the_right_sidebar_migration_runs_once() {
+    let mut settings = load_from_value(settings_before_the_right_sidebar(true, 420.0));
+    settings.right_sidebar_open = false;
+    settings.right_sidebar_width = 300.0;
+
+    let again = load_from_value(saved_json(&settings));
+    assert!(!again.right_sidebar_open, "closing it afterwards sticks");
+    assert_eq!(again.right_sidebar_width, 300.0);
+}
+
+#[test]
+fn a_fresh_install_starts_with_the_right_sidebar_closed() {
+    let mut settings = AppSettings::default();
+    settings.normalize();
+    assert!(!settings.right_sidebar_open);
+    assert_eq!(settings.right_sidebar_width, 360.0);
+    assert_eq!(saved_json(&settings)["layout_v1_migrated"], true);
+}
+
+#[test]
+fn a_carried_over_width_outside_the_sidebar_bounds_is_clamped() {
+    let wide = load_from_value(settings_before_the_right_sidebar(true, 2000.0));
+    assert_eq!(wide.right_sidebar_width, RIGHT_SIDEBAR_W_MAX);
+    let narrow = load_from_value(settings_before_the_right_sidebar(true, 10.0));
+    assert_eq!(narrow.right_sidebar_width, RIGHT_SIDEBAR_W_MIN);
+}
+
+#[test]
+fn an_old_file_this_version_cannot_fully_read_still_moves_the_git_panel() {
+    let mut value = settings_before_the_right_sidebar(false, 480.0);
+    value["ui_density"] = json!("ultra-dense");
+    let settings = load_from_value(value);
+    assert!(settings.right_sidebar_open);
+    assert_eq!(settings.right_sidebar_width, 480.0);
+}

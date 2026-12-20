@@ -86,7 +86,7 @@ fn pull_request(rec: &mut Recorder<'_>) {
     rec.app().demo_pull_request(pr.clone());
     rec.harness.run_steps(4);
     rec.still("pr-pill");
-    rec.app().conv.git_ui.open = true;
+    rec.app().conv.right_sidebar.open = true;
     rec.app().conv.git_ui.tab = crate::app::git_panel::GitTab::Compare;
     rec.harness.run_steps(10);
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -94,7 +94,7 @@ fn pull_request(rec: &mut Recorder<'_>) {
     rec.app().demo_pull_request(pr);
     rec.harness.run_steps(4);
     rec.still("pr-compare");
-    rec.app().conv.git_ui.open = false;
+    rec.app().conv.right_sidebar.open = false;
     rec.harness.run_steps(3);
 }
 

@@ -219,13 +219,13 @@ impl eframe::App for OxiApp {
         if crate::ui::window_chrome::sidebar_toggle(ui, self.conv.sidebar.open) {
             self.request_settings_exit(super::state::SettingsExitAction::ToggleSidebarVisibility);
         }
-        let git_shown = self.conv.git_ui.open && !self.conv.settings_page.open;
-        if crate::ui::window_chrome::git_panel_toggle(ui, git_shown) {
-            // Settings covers an open git panel: leaving Settings is what reveals it.
-            let action = if self.conv.git_ui.open && self.conv.settings_page.open {
+        let right_shown = self.conv.right_sidebar.open && !self.conv.settings_page.open;
+        if crate::ui::window_chrome::right_sidebar_toggle(ui, right_shown) {
+            // Settings covers an open right sidebar: leaving Settings is what reveals it.
+            let action = if self.conv.right_sidebar.open && self.conv.settings_page.open {
                 super::state::SettingsExitAction::BackToChat
             } else {
-                super::state::SettingsExitAction::ToggleGitPanel
+                super::state::SettingsExitAction::ToggleRightSidebar
             };
             self.request_settings_exit(action);
         }
@@ -401,8 +401,9 @@ impl OxiApp {
 
     /// Global shortcuts that work outside the composer TextEdit.
     /// Cmd/Ctrl+N new chat, Cmd/Ctrl+` (and Ctrl+` on macOS) terminal, Cmd/Ctrl+B chats sidebar,
-    /// Cmd/Ctrl+E workspace explorer, Cmd/Ctrl+Shift+N opens the scratchpad,
-    /// Cmd/Ctrl+Shift+B git panel, Cmd/Ctrl+P opens any workspace file, Cmd/Ctrl+Shift+P the
+    /// Cmd/Ctrl+Alt+B the right sidebar, Cmd/Ctrl+Shift+B shows Source Control in it,
+    /// Cmd/Ctrl+Alt+Shift+B the browser, Cmd/Ctrl+E workspace explorer, Cmd/Ctrl+Shift+N opens
+    /// the scratchpad, Cmd/Ctrl+P opens any workspace file, Cmd/Ctrl+Shift+P the
     /// command palette, Cmd/Ctrl+, settings,
     /// Cmd/Ctrl+S saves, Cmd/Ctrl+W closes the editor tab, Cmd/Ctrl+F finds (Cmd+G / F3 next, with Shift previous), F12 goes to the
     /// definition under the caret, Cmd/Ctrl+R lists the file's symbols, Cmd/Ctrl+Shift+R the
@@ -424,7 +425,8 @@ impl OxiApp {
             toggle_term,
             toggle_sidebar,
             toggle_explorer,
-            toggle_git,
+            show_source_control,
+            toggle_right_sidebar,
             toggle_browser,
             open_file,
             command_palette,
@@ -456,6 +458,7 @@ impl OxiApp {
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::E),
                 i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::B),
                 i.modifiers.matches_exact(cmd.plus(Modifiers::ALT)) && i.key_pressed(Key::B),
+                i.modifiers.matches_exact(cmd_shift.plus(Modifiers::ALT)) && i.key_pressed(Key::B),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::P),
                 i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::P),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::Comma),
@@ -626,8 +629,11 @@ impl OxiApp {
         if toggle_explorer {
             self.request_settings_exit(super::state::SettingsExitAction::ToggleExplorer);
         }
-        if toggle_git {
-            self.request_settings_exit(super::state::SettingsExitAction::ToggleGitPanel);
+        if show_source_control {
+            self.request_settings_exit(super::state::SettingsExitAction::ShowSourceControl);
+        }
+        if toggle_right_sidebar {
+            self.request_settings_exit(super::state::SettingsExitAction::ToggleRightSidebar);
         }
         if toggle_browser {
             self.request_settings_exit(super::state::SettingsExitAction::ToggleBrowserPanel);

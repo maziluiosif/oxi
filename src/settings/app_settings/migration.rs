@@ -49,6 +49,7 @@ impl AppSettings {
         // All shared (non-profile) fields parse straight into the new struct; the
         // profile-era keys are ignored as unknown fields and `providers` starts empty.
         let mut s: AppSettings = serde_json::from_value(value).unwrap_or_default();
+        s.layout_v1_migrated = false;
 
         let mut profiles = era.profiles;
         for p in &mut profiles {
@@ -128,6 +129,7 @@ impl AppSettings {
             },
             tools_enabled: old.tools_enabled.to_vec(),
             active_provider: provider,
+            layout_v1_migrated: false,
             ..Self::default()
         };
         let cfg = s.provider_mut(provider);
@@ -164,6 +166,22 @@ impl AppSettings {
         self.normalize_inner(true);
     }
 
+    /// The global settings migration of the tabbed layout, run once: the right sidebar takes
+    /// the git panel's width, and opens so the user finds where the git panel went, whether
+    /// or not it was open before.
+    fn migrate_to_tabbed_layout(&mut self) {
+        let git_width = self.git_width.take();
+        if self.layout_v1_migrated {
+            return;
+        }
+        self.layout_v1_migrated = true;
+        self.right_sidebar_open = true;
+        if let Some(width) = git_width {
+            self.right_sidebar_width = width;
+        }
+        self.right_sidebar_tab = RightSidebarTab::FIRST_LAUNCH;
+    }
+
     /// Normalize settings received from a remote host without validating remote paths or fonts
     /// against this machine's local filesystem.
     pub(crate) fn normalize_remote(&mut self) {
@@ -191,6 +209,13 @@ impl AppSettings {
             self.sidebar_width = default_sidebar_width();
         }
         self.sidebar_width = self.sidebar_width.clamp(120.0, 520.0);
+        self.migrate_to_tabbed_layout();
+        if !self.right_sidebar_width.is_finite() || self.right_sidebar_width <= 0.0 {
+            self.right_sidebar_width = default_right_sidebar_width();
+        }
+        self.right_sidebar_width = self
+            .right_sidebar_width
+            .clamp(RIGHT_SIDEBAR_W_MIN, RIGHT_SIDEBAR_W_MAX);
         if !self.terminal_height.is_finite() || self.terminal_height <= 0.0 {
             self.terminal_height = default_terminal_height();
         }

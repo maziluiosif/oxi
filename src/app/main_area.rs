@@ -1,4 +1,4 @@
-//! Central region layout: sidebar | chat (or editor, diff, settings) | git panel, with the
+//! Central region layout: sidebar | chat (or editor, diff, settings) | right sidebar, with the
 //! draggable separators between them.
 
 use eframe::egui::{self, Color32, Frame, Margin, Sense, Stroke, Ui};
@@ -87,12 +87,9 @@ impl OxiApp {
                 self.render_sidebar_resize_sep(ui, full_h, SIDEBAR_W_MIN, SIDEBAR_W_MAX);
             }
 
-            let git_open = self.conv.git_ui.open;
-            let git_w = if git_open {
-                self.conv.git_ui.width.clamp(
-                    crate::app::git_panel::GIT_W_MIN,
-                    crate::app::git_panel::GIT_W_MAX,
-                )
+            let right_open = self.conv.right_sidebar.open;
+            let right_w = if right_open {
+                self.conv.right_sidebar.clamped_width()
             } else {
                 0.0
             };
@@ -105,12 +102,12 @@ impl OxiApp {
             } else {
                 0.0
             };
-            let chat_w = (ui.available_width() - git_w - browser_w).max(60.0);
+            let chat_w = (ui.available_width() - right_w - browser_w).max(60.0);
             // `allocate_ui_with_layout` grows its parent allocation when a child reports a wider
             // `min_rect`. That is normally useful, but here it lets a narrow transcript (notably
-            // while its scrollbar appears and text re-wraps) push the fixed-width git panel to
+            // while its scrollbar appears and text re-wraps) push the fixed-width right sidebar to
             // the right. Keep the split geometry authoritative: chat content may reflow inside
-            // this rect, but it must never participate in sizing the sibling git column.
+            // this rect, but it must never participate in sizing the sibling right column.
             let chat_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(chat_w, full_h));
             let mut chat_ui = ui.new_child(
                 egui::UiBuilder::new()
@@ -241,7 +238,7 @@ impl OxiApp {
 
             // Right browser panel (sits next to chat so user can watch agents browse live).
             if browser_open {
-                self.render_browser_resize_sep(ui, full_h, git_w);
+                self.render_browser_resize_sep(ui, full_h, right_w);
                 let browser_rect =
                     egui::Rect::from_min_size(ui.cursor().min, egui::vec2(browser_w, full_h));
                 let mut browser_ui = ui.new_child(
@@ -256,25 +253,15 @@ impl OxiApp {
                 ui.advance_cursor_after_rect(browser_rect);
             }
 
-            // Right git panel
-            if git_open {
-                self.render_git_resize_sep(ui, full_h);
+            // Right sidebar
+            if right_open {
+                self.render_right_sidebar_resize_sep(ui, full_h);
                 ui.allocate_ui_with_layout(
-                    egui::vec2(git_w, full_h),
+                    egui::vec2(right_w, full_h),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_min_height(full_h);
-                        Frame::new()
-                            .fill(c_bg_sidebar())
-                            .inner_margin(Margin {
-                                left: 0,
-                                right: 0,
-                                top: 0,
-                                bottom: 0,
-                            })
-                            .show(ui, |ui| {
-                                self.render_git_panel(ui, full_h);
-                            });
+                        self.render_right_sidebar(ui);
                         ui.expand_to_include_rect(ui.max_rect());
                     },
                 );
@@ -300,7 +287,7 @@ impl OxiApp {
         } else {
             crate::ui::window_chrome::WINDOW_CONTROLS_W + 8.0
         };
-        let right_inset = if self.conv.git_ui.open
+        let right_inset = if self.conv.right_sidebar.open
             || self.conv.browser_ui.open
             || self.conv.editor.split_rendered
         {
@@ -665,7 +652,7 @@ impl OxiApp {
         });
     }
 
-    pub(super) fn render_browser_resize_sep(&mut self, ui: &mut Ui, full_h: f32, git_w: f32) {
+    pub(super) fn render_browser_resize_sep(&mut self, ui: &mut Ui, full_h: f32, right_w: f32) {
         const SEP_W: f32 = 6.0;
         let boundary_x = ui.cursor().min.x;
         let sep_rect = egui::Rect::from_min_max(
@@ -679,7 +666,7 @@ impl OxiApp {
         if sep.dragged()
             && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
         {
-            self.conv.browser_ui.width = (ui.max_rect().right() - git_w - pos.x).clamp(
+            self.conv.browser_ui.width = (ui.max_rect().right() - right_w - pos.x).clamp(
                 crate::app::browser_panel::BROWSER_W_MIN,
                 crate::app::browser_panel::BROWSER_W_MAX,
             );
@@ -700,14 +687,14 @@ impl OxiApp {
         );
     }
 
-    pub(super) fn render_git_resize_sep(&mut self, ui: &mut Ui, full_h: f32) {
+    pub(super) fn render_right_sidebar_resize_sep(&mut self, ui: &mut Ui, full_h: f32) {
         const SEP_W: f32 = 6.0;
         let boundary_x = ui.cursor().min.x;
         let sep_rect = egui::Rect::from_min_max(
             egui::pos2(boundary_x - SEP_W * 0.5, ui.min_rect().top()),
             egui::pos2(boundary_x + SEP_W * 0.5, ui.min_rect().top() + full_h),
         );
-        let sep = ui.interact(sep_rect, ui.id().with("git_sep"), Sense::drag());
+        let sep = ui.interact(sep_rect, ui.id().with("right_sidebar_sep"), Sense::drag());
         if sep.hovered() || sep.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
@@ -716,11 +703,11 @@ impl OxiApp {
         {
             // Position-based like the sidebar sep (see there for why deltas jitter).
             // The panel's right edge is pinned to the window, so width = right - pointer.
-            self.conv.git_ui.width = (ui.max_rect().right() - pos.x).clamp(
-                crate::app::git_panel::GIT_W_MIN,
-                crate::app::git_panel::GIT_W_MAX,
+            self.conv.right_sidebar.width = (ui.max_rect().right() - pos.x).clamp(
+                crate::settings::RIGHT_SIDEBAR_W_MIN,
+                crate::settings::RIGHT_SIDEBAR_W_MAX,
             );
-            self.conv.settings.git_width = self.conv.git_ui.width;
+            self.conv.settings.right_sidebar_width = self.conv.right_sidebar.width;
         }
         if sep.drag_stopped()
             && let Err(e) = self.conv.settings.save()
