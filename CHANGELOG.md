@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.62.0] - 2026-12-20
+
+### Added
+- Unify right sidebar and agent permission modes
+
+### Fixed
+- Satisfy rustfmt and clippy checks
+
+
 ## [1.61.1] - 2026-12-20
 
 ### Changed
@@ -2050,7 +2059,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.61.1...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.62.0...HEAD
+[1.62.0]: https://github.com/maziluiosif/oxi/compare/v1.61.1...v1.62.0
 [1.61.1]: https://github.com/maziluiosif/oxi/compare/v1.61.0...v1.61.1
 [1.61.0]: https://github.com/maziluiosif/oxi/compare/v1.60.0...v1.61.0
 [1.60.0]: https://github.com/maziluiosif/oxi/compare/v1.59.0...v1.60.0
