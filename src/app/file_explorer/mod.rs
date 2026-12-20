@@ -36,6 +36,7 @@ mod safety;
 mod status_info;
 mod support;
 mod syntax_window;
+mod untitled;
 mod worktree_files;
 
 #[cfg(test)]

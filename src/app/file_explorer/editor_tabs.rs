@@ -1080,6 +1080,7 @@ mod tab_tests {
                     markdown_preview_open: false,
                     path: path.into(),
                     is_scratchpad: false,
+                    untitled: None,
                     content: String::new(),
                     saved_content: String::new(),
                     disk_modified: None,

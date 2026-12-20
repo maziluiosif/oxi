@@ -38,6 +38,7 @@ pub(crate) enum AppAction {
     ToggleMinimap,
     NewGeneralChat,
     NewTerminal,
+    NewFile,
     ChatSplit,
     WorktreeSplit,
     FocusSplitPane,
@@ -284,6 +285,12 @@ fn build_menus() -> Vec<MenuSpec> {
     } else {
         run("New Terminal", NewTerminal)
     };
+    // ⌥⌘N. Off macOS Ctrl+Alt+N is AltGr+N on some layouts: New File has no keys there.
+    let new_file = if MAC {
+        keys("New File", cmd().plus(Modifiers::ALT), Key::N)
+    } else {
+        run("New File", NewFile)
+    };
     // Ctrl+G is Find Next outside macOS; Go to Line is `:` in the picker there.
     let goto_line = if MAC {
         keys("Go to Line…", ctrl, Key::G)
@@ -313,6 +320,7 @@ fn build_menus() -> Vec<MenuSpec> {
             entries: vec![
                 c(keys("New Chat", cmd(), Key::N)),
                 c(new_terminal),
+                c(new_file),
                 c(keys("New Scratchpad", cmd_shift(), Key::N)),
                 c(run("New General Chat", NewGeneralChat)),
                 Separator,
@@ -829,6 +837,7 @@ impl OxiApp {
             AppAction::ToggleMinimap => self.toggle_minimap(),
             AppAction::NewGeneralChat => self.new_general_chat(),
             AppAction::NewTerminal => self.open_terminal_tab(),
+            AppAction::NewFile => self.new_untitled_file(),
             AppAction::CloseAllEditorTabs => self.request_close_all_editor_tabs(),
             AppAction::ChatSplit => self.new_chat_split(),
             AppAction::WorktreeSplit => self.start_worktree_split(),
@@ -882,6 +891,22 @@ mod tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), titles.len(), "{titles:?}");
+    }
+
+    #[test]
+    fn the_palette_offers_new_file_with_option_cmd_n_on_mac_only() {
+        let (_, command) = palette_commands()
+            .iter()
+            .find(|(title, _)| title == "File: New File")
+            .expect("listed");
+        if MAC {
+            let keys = (cmd().plus(Modifiers::ALT), Key::N);
+            assert_eq!(command.shortcut, Some(keys));
+            assert_eq!(command.action, Action::Keys(keys.0, keys.1));
+        } else {
+            assert_eq!(command.shortcut, None);
+            assert_eq!(command.action, Action::Run(AppAction::NewFile));
+        }
     }
 
     #[test]

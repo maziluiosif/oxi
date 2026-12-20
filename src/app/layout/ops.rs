@@ -1,7 +1,7 @@
 //! The commands, applied to one worktree's layout and the runtime state kept beside it.
 
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::model::{ChatRef, DocRef, GroupId, Layout, Tab, TabId, TabKey};
 use super::{Busy, ChatFacts, Command, Confirm, ConfirmItem, Effect, Facts, Place};
@@ -82,6 +82,13 @@ impl Worktree {
                 }
                 outcome
             }
+            Command::NewUntitled => {
+                let n = (1..)
+                    .find(|n| self.layout.find(&TabKey::Untitled(*n)).is_none())
+                    .unwrap_or_default();
+                self.open(TabKey::Untitled(n), Place::Active, false, facts)
+            }
+            Command::SaveUntitled { n, path } => self.save_untitled(n, path),
             Command::Route { key, from } => self.route(key, from, facts),
             Command::Promote(tab) => {
                 self.promote(tab);
@@ -201,6 +208,24 @@ impl Worktree {
             Some(existing) => self.show_existing(existing, false),
             None => self.add(key, other, usize::MAX, false, facts),
         }
+    }
+
+    /// Untitled buffer `n` became the file at `path`: its tab shows the file, keeping its id
+    /// and place, unless a tab shows the file already. Then that tab takes over and the
+    /// untitled one goes, without a reopen entry: its text is the file's now.
+    fn save_untitled(&mut self, n: u32, path: PathBuf) -> Outcome {
+        let Some(untitled) = self.layout.find(&TabKey::Untitled(n)) else {
+            return Outcome::default();
+        };
+        let key = TabKey::File(path);
+        if let Some(existing) = self.layout.find(&key) {
+            self.layout.remove(untitled);
+            return self.show_existing(existing, false);
+        }
+        if let Some(tab) = self.layout.tab_mut(untitled) {
+            tab.key = key;
+        }
+        Outcome::default()
     }
 
     /// The tab already showing `key`, unless every open makes a new tab for it.

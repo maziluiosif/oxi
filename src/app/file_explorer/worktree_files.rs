@@ -22,6 +22,23 @@ pub(crate) struct ParkedDocuments {
     markdown_preview_active: bool,
 }
 
+impl ParkedDocuments {
+    /// Closes document `index`; the selected tabs stay on the same documents.
+    pub(super) fn remove(&mut self, index: usize) {
+        if index >= self.documents.len() {
+            return;
+        }
+        self.documents.remove(index);
+        let remap = |selected: Option<usize>| match selected? {
+            i if i == index => None,
+            i if i > index => Some(i - 1),
+            i => Some(i),
+        };
+        self.active = remap(self.active);
+        self.hidden_active = remap(self.hidden_active);
+    }
+}
+
 impl EditorState {
     /// Every open file: the shown worktree's, then the other worktrees' by root.
     pub(crate) fn all_documents(&self) -> impl Iterator<Item = &EditorDocument> {
@@ -135,7 +152,8 @@ impl OxiApp {
             .parked_documents
             .values_mut()
             .flat_map(|parked| parked.documents.iter_mut());
-        for document in documents.filter(|d| d.is_dirty()) {
+        // Untitled buffers were saved first: they ask where they go.
+        for document in documents.filter(|d| d.is_dirty() && d.untitled.is_none()) {
             super::editor_prefs::tidy_document(&self.conv.settings.editor, document);
             if let Err(error) = document.save_to_disk(false) {
                 self.conv.editor.error = Some(format!(
@@ -168,6 +186,7 @@ mod tests {
             markdown_preview_open: false,
             path,
             is_scratchpad: false,
+            untitled: None,
             content: if dirty { "my edits" } else { "original" }.into(),
             saved_content: "original".into(),
             disk_modified: None,
