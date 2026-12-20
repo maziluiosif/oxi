@@ -133,6 +133,7 @@ impl OxiApp {
             .worktree_risk
             .take()
             .filter(|c| Some(&c.root) == check_root.as_ref());
+        let unsaved_files = self.unsaved_files_removed_by(&action);
         let restores_files = matches!(action, ConfirmAction::Rewind { .. }) && option_value;
         let confirm_enabled = (!removes_worktree
             || check.as_ref().is_some_and(|c| c.allows_removal()))
@@ -155,6 +156,12 @@ impl OxiApp {
                 if let Some(rewind) = rewind.as_ref() {
                     render_rewind_files(ui, rewind, option_value);
                     return;
+                }
+                // Deleting a chat drops its workspace only with the work tree.
+                let drops_workspace = !matches!(action, ConfirmAction::DeleteSession { .. })
+                    || (option_value && option_label.is_some());
+                if drops_workspace && !unsaved_files.is_empty() {
+                    render_unsaved_files(ui, &unsaved_files);
                 }
                 let removing = matches!(action, ConfirmAction::RemoveWorktree { .. })
                     || (worktree_option && option_value && option_label.is_some());
@@ -192,6 +199,23 @@ impl OxiApp {
                     self.execute_confirmed(ctx, action, options);
                 }
             }
+        }
+    }
+
+    /// The unsaved files open in the workspaces the action would remove.
+    fn unsaved_files_removed_by(&self, action: &ConfirmAction) -> Vec<std::path::PathBuf> {
+        match action {
+            ConfirmAction::DeleteSession { wi, .. }
+            | ConfirmAction::DeleteWorkspace { wi, .. }
+            | ConfirmAction::RemoveWorktree { wi } => self.unsaved_files_in_workspace(*wi),
+            ConfirmAction::RemoveServer { host } => (0..self.conv.workspaces.len())
+                .filter(|&wi| {
+                    crate::remote::host_of(&self.conv.workspaces[wi].root_path)
+                        == Some(host.as_str())
+                })
+                .flat_map(|wi| self.unsaved_files_in_workspace(wi))
+                .collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -565,6 +589,31 @@ fn render_rewind_files(ui: &mut egui::Ui, check: &RewindCheck, restore: bool) {
             c_text_muted(),
         ),
     }
+}
+
+/// The open files whose unsaved changes removing a workspace drops.
+fn render_unsaved_files(ui: &mut egui::Ui, files: &[std::path::PathBuf]) {
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new(format!(
+            "{} unsaved changes that will be lost:",
+            plural(files.len(), "open file has", "open files have")
+        ))
+        .size(FS_SMALL)
+        .color(c_warning_fg()),
+    );
+    egui::ScrollArea::vertical()
+        .id_salt("confirm_unsaved_files")
+        .max_height(120.0)
+        .show(ui, |ui| {
+            for path in files {
+                ui.label(
+                    RichText::new(path.display().to_string())
+                        .size(FS_TINY)
+                        .color(c_text()),
+                );
+            }
+        });
 }
 
 /// Names listed per kind of lost work before "and N more".

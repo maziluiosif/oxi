@@ -1080,7 +1080,7 @@ impl PromptCtx {
         if self.plan_mode {
             return Err(PLAN_MODE_REFUSAL.into());
         }
-        fs_write_text(params)
+        fs_write_text(&self.cwd, params)
     }
 
     /// Hand the permission requests held between turns to this turn's approval loop. Returns

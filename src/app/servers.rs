@@ -333,12 +333,6 @@ impl OxiApp {
             }
             return;
         }
-        if self.conv.editor.any_dirty_workspace_file()
-            && self.workspace_on_active_server(self.conv.active_workspace)
-        {
-            self.conv.sidebar.notice = Some("Save the open file before switching servers.".into());
-            return;
-        }
         self.select_server_scope(target.clone());
 
         // Pick the last workspace on the target server, or its first listed project.
