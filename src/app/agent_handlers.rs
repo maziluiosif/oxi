@@ -89,6 +89,7 @@ impl OxiApp {
                 self.close_turn_bookkeeping(key);
                 self.invalidate_wire_cache(key);
                 self.append_assistant_answer(key, "\n[Error] Agent stopped unexpectedly.\n");
+                self.record_outcome(key, super::layout::Outcome::Failed);
                 let completion_unseen =
                     key != self.active_session_key() || !self.active_chat_is_visible(ctx);
                 self.finish_assistant_stream(key);
@@ -472,6 +473,7 @@ impl OxiApp {
                 }
             }
             AgentEvent::Finished(outcome) => {
+                self.record_outcome(key, super::agent_status::turn_outcome(&outcome));
                 let succeeded = matches!(&outcome, AgentOutcome::Success { .. });
                 let attention = match &outcome {
                     AgentOutcome::Success { .. } => Some(super::notify::Attention::Finished),
@@ -512,7 +514,11 @@ impl OxiApp {
                     && !waiting_bg
                     && !self.run_state(key).is_some_and(|r| r.waiting_response)
                 {
-                    self.notify_attention(ctx, key, attention);
+                    if attention == super::notify::Attention::Finished {
+                        self.notify_finished_later(ctx, key);
+                    } else {
+                        self.notify_attention(ctx, key, attention);
+                    }
                 }
             }
         }
