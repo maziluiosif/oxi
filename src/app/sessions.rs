@@ -68,6 +68,18 @@ impl OxiApp {
             self.open_workspace_folder();
             return;
         }
+        // On the landing view the worktree may keep one blank chat: New Chat opens that.
+        if self.current_chat_key().is_none() {
+            let key = self.active_session_key();
+            let session = self.session_by_key(key);
+            if session.session_file.is_none()
+                && session.messages.is_empty()
+                && !self.chat_is_busy(key)
+            {
+                self.select_session_in_workspace(key.workspace_idx, key.session_idx);
+                return;
+            }
+        }
         // Replaced by the first prompt once the user sends it.
         let title = "New chat".to_string();
 
@@ -386,8 +398,8 @@ impl OxiApp {
         }
     }
 
-    /// Delete chat `idx` of the active workspace. False when it stays: out of range, or
-    /// answering a turn.
+    /// Delete chat `idx` of the active workspace, stopping it first. False when it is out of
+    /// range.
     pub(crate) fn delete_session(&mut self, idx: usize) -> bool {
         let active_key = self.active_session_key();
         if idx >= self.active_workspace().sessions.len() {
@@ -395,15 +407,28 @@ impl OxiApp {
         }
         let deleting_last_session = self.active_workspace().sessions.len() == 1;
         let delete_key = self.session_key(active_key.workspace_idx, idx);
-        if self
-            .run_state(delete_key)
-            .is_some_and(|state| state.waiting_response)
-        {
-            return false;
-        }
+        let workspace_idx = active_key.workspace_idx;
 
+        // Nothing may point at a deleted chat (Q64): it stops, its tab closes, ⌘⇧T forgets it
+        // and its draft goes.
+        let deleted_chat = self.tab_chat_ref(workspace_idx, idx);
+        self.forget_chat_tab(workspace_idx, deleted_chat);
+        if self.chat_is_busy(delete_key) {
+            self.stop_agent_run(delete_key);
+        }
         if delete_key == active_key {
             self.cancel_dictation();
+            // The composer moves to the chat in front (or a neighbour), with that chat's draft.
+            if !deleting_last_session {
+                let n = self.active_workspace().sessions.len();
+                let target = self
+                    .current_chat_key()
+                    .map(|key| key.session_idx)
+                    .filter(|&si| si != idx)
+                    .unwrap_or(if idx + 1 < n { idx + 1 } else { idx - 1 });
+                self.swap_session_input(workspace_idx, target);
+                self.active_workspace_mut().active = target;
+            }
         }
         let session_file = self.active_workspace().sessions[idx].session_file.clone();
         let deleting_current_backend_session =
@@ -433,9 +458,6 @@ impl OxiApp {
         }
 
         let old_states = std::mem::take(&mut self.flow.sessions);
-        let workspace_idx = active_key.workspace_idx;
-        let deleted_chat = self.tab_chat_ref(workspace_idx, idx);
-        self.forget_chat_tab(workspace_idx, deleted_chat);
         self.active_workspace_mut().sessions.remove(idx);
 
         if deleting_last_session {

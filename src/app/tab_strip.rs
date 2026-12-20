@@ -3,8 +3,9 @@
 //! A chat tab shows its chat's provider icon, status glyph and title; a file tab its file's icon
 //! and name (see [`file_tab`]); a terminal tab what runs in it. The tab in front is highlighted.
 //! The strip scrolls sideways when the tabs overflow, "+" opens a new chat or terminal, and "⌄"
-//! lists every tab. A chat tab's menu renames the chat (one name for both) or copies its session
-//! file's path. Diffs join the strip in a later ticket.
+//! lists every tab. A tab's ✕, a middle click or its menu's Close closes it; a closed chat is
+//! stopped and archived. A chat tab's menu also renames the chat (one name for both) or copies
+//! its session file's path. Diffs join the strip in a later ticket.
 
 mod file_tab;
 
@@ -30,7 +31,7 @@ const CLOSE_W: f32 = 16.0;
 enum StripAction {
     Show(usize),
     ShowTerminal(TabId),
-    /// A terminal tab's ✕, middle click or Close.
+    /// A tab's ✕, middle click or Close.
     Close(TabId),
     Rename(usize),
     CopyPath(String),
@@ -225,8 +226,8 @@ impl OxiApp {
         action
     }
 
-    /// One chat tab: provider icon, status glyph and title, its menu, and its inline rename
-    /// field.
+    /// One chat tab: provider icon, status glyph, title and ✕, its menu, and its inline rename
+    /// field. A middle click closes it too.
     fn chat_tab(
         &mut self,
         ui: &mut Ui,
@@ -254,9 +255,10 @@ impl OxiApp {
             title.clone(),
             font,
             text_color,
-            TAB_MAX_W - ICON - GAP - glyph_w - TAB_PAD_X * 2.0,
+            TAB_MAX_W - ICON - GAP - glyph_w - CLOSE_W - TAB_PAD_X * 2.0,
         );
-        let width = TAB_PAD_X * 2.0 + ICON + GAP + glyph_w + galley.size().x.min(TAB_MAX_W);
+        let width =
+            TAB_PAD_X * 2.0 + ICON + GAP + glyph_w + galley.size().x.min(TAB_MAX_W) + CLOSE_W;
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(width, STRIP_H - 4.0), Sense::click());
         response.widget_info(|| {
@@ -328,9 +330,47 @@ impl OxiApp {
             galley,
             text_color,
         );
-        let mut action = response.clicked().then_some(StripAction::Show(tab.si));
+        let close_rect = egui::Rect::from_center_size(
+            egui::pos2(
+                rect.right() - TAB_PAD_X / 2.0 - CLOSE_W / 2.0,
+                rect.center().y,
+            ),
+            egui::vec2(CLOSE_W, CLOSE_W),
+        );
+        let close = ui.interact(close_rect, response.id.with("close"), Sense::click());
+        close.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                ui.is_enabled(),
+                format!("Close {title}"),
+            )
+        });
+        if active || hovered || close.hovered() {
+            let color = if close.hovered() {
+                c_text()
+            } else {
+                c_text_muted()
+            };
+            crate::ui::chrome::paint_icon_glyph(
+                ui.painter(),
+                close_rect.center(),
+                ICON_CLOSE,
+                FS_SMALL,
+                color,
+            );
+        }
+        let mut action = if close.clicked() || response.middle_clicked() {
+            Some(StripAction::Close(tab.tab))
+        } else {
+            response.clicked().then_some(StripAction::Show(tab.si))
+        };
         let file = session.session_file.clone();
         response.context_menu(|ui| {
+            if ui.button("Close").clicked() {
+                action = Some(StripAction::Close(tab.tab));
+                ui.close();
+            }
+            ui.separator();
             if ui.button("Rename…").clicked() {
                 action = Some(StripAction::Rename(tab.si));
                 ui.close();

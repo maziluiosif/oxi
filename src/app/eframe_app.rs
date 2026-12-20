@@ -445,6 +445,7 @@ impl OxiApp {
             open_settings,
             open_scratchpad,
             save_file,
+            reopen_tab,
             find_file,
             find_replace,
             find_next,
@@ -475,6 +476,7 @@ impl OxiApp {
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::Comma),
                 i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::N),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::S),
+                i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::T),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::F),
                 // Sublime's Replace: Cmd+Alt+F on macOS (Cmd+H hides the app), Ctrl+H elsewhere.
                 if cfg!(target_os = "macos") {
@@ -699,6 +701,13 @@ impl OxiApp {
             && self.conv.editor.active_document().is_some()
         {
             self.save_editor_file(ctx);
+        }
+        if reopen_tab
+            && !terminal_focused
+            && !self.conv.settings_page.open
+            && !self.conv.editor.file_picker_open
+        {
+            self.reopen_closed_tab();
         }
         if find_file
             && !self.conv.settings_page.open

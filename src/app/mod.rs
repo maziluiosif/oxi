@@ -13,6 +13,7 @@ mod agent_handlers;
 mod agent_status;
 mod attachments;
 pub(crate) mod browser_panel;
+mod chat_close;
 pub(crate) mod chat_search;
 mod chat_status;
 mod chat_sync;
@@ -43,6 +44,7 @@ mod image_gen_chat;
 mod import_sessions;
 mod input_history;
 mod key_guard;
+mod landing;
 // The app uses the chat tab commands so far (ticket 09); closing, pinning, splits and the other
 // tab kinds (tickets 10–19) use the rest.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -621,7 +623,8 @@ impl OxiApp {
     }
 
     /// Whether the active chat transcript is the content currently visible in the main column.
-    /// A file editor, diff, Settings, or an unfocused app all count as the chat being out of focus.
+    /// A file editor, diff, Settings, the landing view or an unfocused app all count as the chat
+    /// being out of focus.
     pub(crate) fn active_chat_is_visible(&self, ctx: &egui::Context) -> bool {
         let app_focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
         let editor_covering = !self.conv.editor.split_rendered
@@ -631,6 +634,7 @@ impl OxiApp {
             && !self.conv.settings_page.open
             && !editor_covering
             && self.terminal_tab_in_front().is_none()
+            && self.current_chat_key().is_some()
     }
 
     pub(crate) fn active_session_mut(&mut self) -> &mut Session {

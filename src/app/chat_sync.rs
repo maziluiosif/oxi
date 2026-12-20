@@ -257,6 +257,16 @@ impl OxiApp {
             .filter(|&si| si != active && !self.chat_is_busy(self.session_key(wi, si)))
             .collect();
         if removed.is_empty() && diff.added.is_empty() {
+            // An archived chat continued by another client gets its tab back (Q55).
+            let ws = &self.conv.workspaces[wi];
+            if diff.changed.iter().any(|&si| {
+                ws.sessions[si]
+                    .session_file
+                    .as_ref()
+                    .is_some_and(|file| ws.archived.contains(file))
+            }) {
+                self.layout_chats_changed(wi);
+            }
             return true;
         }
         // Rows are addressed by index in dialogs and menus; wait until none is open.

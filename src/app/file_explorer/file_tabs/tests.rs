@@ -38,10 +38,13 @@ impl Drop for Folder {
     }
 }
 
+/// A worktree with one saved chat (a never-sent one has no tab: the landing view shows).
 fn workspace(root: &Path, chat: &str) -> Workspace {
+    let mut session = OxiApp::blank_session(chat);
+    session.session_file = Some(root.join(format!("{chat}.jsonl")).to_string_lossy().into());
     Workspace {
         root_path: root.to_string_lossy().into_owned(),
-        sessions: vec![OxiApp::blank_session(chat)],
+        sessions: vec![session],
         active: 0,
         sidebar_folded: false,
         pinned: Vec::new(),

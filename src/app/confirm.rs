@@ -438,7 +438,19 @@ impl OxiApp {
                     "Remove".to_string(),
                 )
             }
-            ConfirmAction::CloseTabs { confirm, .. } => close_tabs_texts(&confirm.items),
+            ConfirmAction::CloseTabs { wi, confirm } => {
+                // Chats get their own wording; terminals and documents alone, 18's.
+                if confirm.items.iter().any(|item| {
+                    matches!(
+                        item,
+                        ConfirmItem::BusyChat { .. } | ConfirmItem::OwnedChat { .. }
+                    )
+                }) {
+                    self.close_confirm_texts(*wi, confirm)
+                } else {
+                    close_tabs_texts(&confirm.items)
+                }
+            }
         }
     }
 

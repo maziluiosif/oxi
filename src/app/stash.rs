@@ -80,6 +80,12 @@ impl OxiApp {
         }
     }
 
+    /// Puts `draft` with the stashed drafts: the text of a closed chat that was never sent (Q56).
+    pub(super) fn stash_draft(&mut self, draft: QueuedSend) {
+        self.conv.composer.stash.push(draft);
+        self.save_stash();
+    }
+
     /// Put stashed draft `index` back into the composer, ahead of what is written.
     fn restore_stashed(&mut self, index: usize) {
         if index >= self.conv.composer.stash.len() {
