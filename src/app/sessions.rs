@@ -545,6 +545,8 @@ impl OxiApp {
                 .insert(removed.root_path.clone());
         }
         self.parked_terminals.remove(&removed.root_path);
+        // Its open files go with it, unsaved ones included (the removal prompt lists those).
+        self.conv.editor.parked_documents.remove(&removed.root_path);
 
         self.flow.sessions = std::mem::take(&mut self.flow.sessions)
             .into_iter()
@@ -576,6 +578,11 @@ impl OxiApp {
             self.conv.composer.history_draft.clear();
             self.follow_active_chat();
             self.conv.transcript.scroll_to_bottom_once = true;
+            let new_root = self.active_workspace().root_path.clone();
+            self.conv
+                .editor
+                .switch_worktree(&removed.root_path, &new_root);
+            self.conv.editor.parked_documents.remove(&removed.root_path);
             self.ensure_active_session_loaded();
             self.refresh_git_cwd();
         }

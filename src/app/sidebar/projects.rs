@@ -329,11 +329,8 @@ impl OxiApp {
     /// Open checkout `wi` at its last chat, as clicking its row does.
     pub(super) fn open_checkout(&mut self, wi: usize) {
         self.select_workspace(wi);
-        // Switching is refused while a file has unsaved changes; the editor stays then.
-        if self.conv.active_workspace == wi {
-            self.reveal_chat_view();
-            self.focus_active_view_next_frame();
-        }
+        self.reveal_chat_view();
+        self.focus_active_view_next_frame();
     }
 
     /// Notes the open checkout as its project's last one. Called just before the open

@@ -18,6 +18,7 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 ## Editor and diffs
 
 - **Editor tabs exist only for files.** They are `EditorState.documents` (`src/app/state.rs:164`), drawn in `src/app/file_explorer/editor_tabs.rs`, and the strip starts with a "Chat" pill (`editor_tabs.rs:1113`).
+  - Open files are kept per worktree (ticket 04): `documents` holds the shown worktree's, `EditorState.parked_documents` (a `BTreeMap` keyed by `root_path`) holds the others', and `EditorState::switch_worktree` swaps them (`src/app/file_explorer/worktree_files.rs`). `EditorState::all_documents` iterates every worktree's files.
   - `EditorDocument` (`state.rs:293`) already has `pinned`.
   - The tab identity key is `layout::TabKey` (`src/app/layout/model.rs`, ticket 01). The keyboard enum in `editor_tabs.rs` that was also called `TabKey` is now `TabShortcut`.
   - On macOS, ⌘1–9, ⌘⇧[/] and ⌥⌘←/→ step editor tabs (`tab_key`, `editor_tabs.rs:1040-1093`).
@@ -33,12 +34,12 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
     - turn-change diffs (`turn_changes.rs:526-542`)
 - The scratchpad is `src/scratchpad.rs`, and it is shared with agent tools (`src/agent/tools/scratchpad.rs`).
   - In the editor it is a document with `is_scratchpad`, opened by `open_scratchpad` and autosaved by `autosave_scratchpad` (`file_explorer/documents.rs:13, 64`).
-- Agent writes to open files go through the global path map `BUFFERS` in `src/open_buffers.rs:18`.
+- Agent writes to open files go through `BUFFERS` in `src/open_buffers.rs`, keyed by worktree root and then by path. ACP fs requests pass the agent's working directory (`client_fs.rs`), and the UI publishes every worktree's files each frame (`publish_open_buffers`, `apply_agent_writes` in `file_explorer/documents.rs`).
 
 ## Chats, worktrees and the sidebar
 
 - **Workspace switch:**
-  - It throws the editor tabs away except the scratchpad, and it is refused while a file is unsaved (`select_workspace`, `src/app/mod.rs:646-665`).
+  - It parks the editor tabs with their worktree and restores the target's (`select_workspace`, `src/app/mod.rs:638`, via `EditorState::switch_worktree`). It is never refused for unsaved files. `delete_workspace` drops a removed worktree's files.
   - It calls `align_server_to_workspace` and `swap_session_input`. Keep both calls.
 - **Chat selection:**
   - `Workspace.active` (`state.rs:451`) is a `usize`, used in 45 places across 17 files.

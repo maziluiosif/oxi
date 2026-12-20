@@ -1112,7 +1112,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_project_switch_leaves_the_open_file_showing() {
+    fn switching_project_keeps_an_unsaved_file_with_its_project() {
         let mut app = app();
         let dir = std::env::temp_dir().join(format!("oxi-step-dirty-{}", rand::random::<u64>()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1130,10 +1130,13 @@ mod tests {
         app.switch_to_project(2);
 
         assert_eq!(
-            app.conv.active_workspace, 0,
-            "unsaved changes keep the project"
+            app.conv.active_workspace, 2,
+            "unsaved changes don't keep the project"
         );
-        assert_eq!(app.conv.editor.active, open, "and the file stays in view");
+        assert!(app.conv.editor.documents.is_empty());
+        app.select_workspace(0);
+        assert_eq!(app.conv.editor.active, open, "the file comes back with it");
+        assert_eq!(app.conv.editor.documents[0].content, "unsaved changes");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

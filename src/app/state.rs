@@ -165,7 +165,11 @@ pub struct EditorState {
     pub last_external_check: Option<Instant>,
     /// Remote workspace files being opened or saved off the UI thread.
     pub remote_io: super::file_explorer::RemoteIo,
+    /// The shown worktree's open files.
     pub documents: Vec<EditorDocument>,
+    /// The other worktrees' open files, unsaved buffers included, by workspace root (see
+    /// `file_explorer::worktree_files`).
+    pub parked_documents: std::collections::BTreeMap<String, super::file_explorer::ParkedDocuments>,
     pub active: Option<usize>,
     /// Active tab remembered while the chat/agent view is shown.
     pub hidden_active: Option<usize>,
@@ -422,12 +426,6 @@ impl EditorState {
 
     pub fn active_document_mut(&mut self) -> Option<&mut EditorDocument> {
         self.active.and_then(|index| self.documents.get_mut(index))
-    }
-
-    pub fn any_dirty_workspace_file(&self) -> bool {
-        self.documents
-            .iter()
-            .any(|document| !document.is_scratchpad && document.is_dirty())
     }
 
     /// Choose which widget should own keyboard focus given the current view: the editor

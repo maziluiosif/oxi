@@ -648,27 +648,13 @@ impl OxiApp {
             self.align_server_to_workspace(workspace_idx);
             return;
         }
-        if self.conv.editor.any_dirty_workspace_file() {
-            let message = "Save the open file before switching project.".to_string();
-            self.conv.editor.error = Some(message.clone());
-            self.conv.sidebar.notice = Some(message);
-            return;
-        }
         self.capture_active_session_config();
         self.remember_project_checkout();
         self.conv.sidebar.notice = None;
+        let old_root = self.active_workspace().root_path.clone();
         self.conv
             .editor
-            .documents
-            .retain(|document| document.is_scratchpad);
-        self.conv.editor.active = None;
-        self.conv.editor.hidden_active = self
-            .conv
-            .editor
-            .documents
-            .iter()
-            .position(|document| document.is_scratchpad);
-        let old_root = self.active_workspace().root_path.clone();
+            .switch_worktree(&old_root, &self.conv.workspaces[workspace_idx].root_path);
         let target_si = self.conv.workspaces[workspace_idx].active;
         self.align_server_to_workspace(workspace_idx);
         self.swap_session_input(workspace_idx, target_si);
@@ -703,29 +689,15 @@ impl OxiApp {
             return;
         }
         let workspace_changed = workspace_idx != self.conv.active_workspace;
-        if workspace_changed && self.conv.editor.any_dirty_workspace_file() {
-            let message = "Save the open file before switching project.".to_string();
-            self.conv.editor.error = Some(message.clone());
-            self.conv.sidebar.notice = Some(message);
-            return;
-        }
         self.capture_active_session_config();
         self.conv.sidebar.notice = None;
+        let old_root = self.active_workspace().root_path.clone();
         if workspace_changed {
             self.remember_project_checkout();
             self.conv
                 .editor
-                .documents
-                .retain(|document| document.is_scratchpad);
-            self.conv.editor.active = None;
-            self.conv.editor.hidden_active = self
-                .conv
-                .editor
-                .documents
-                .iter()
-                .position(|document| document.is_scratchpad);
+                .switch_worktree(&old_root, &self.conv.workspaces[workspace_idx].root_path);
         }
-        let old_root = self.active_workspace().root_path.clone();
         self.align_server_to_workspace(workspace_idx);
         self.swap_session_input(workspace_idx, session_idx);
         self.conv.active_workspace = workspace_idx;
