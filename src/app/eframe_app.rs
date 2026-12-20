@@ -517,7 +517,15 @@ impl OxiApp {
         let chat_step = chat_step.or_else(|| ctx.input_mut(super::tab_strip::take_tab_bracket));
         // ⌘1–9 (Alt+1–9 elsewhere) picks a tab; while a document shows, an editor tab
         // (`handle_editor_tab_keys` has taken the key already).
-        let tab_digit = ctx.input_mut(super::tab_strip::take_tab_digit);
+        // A pending Cmd/Ctrl+K chord owns the digit (⌘K ⌘1 folds).
+        let tab_digit = if self.conv.settings_page.open
+            || self.conv.editor.file_picker_open
+            || super::file_explorer::chord_pending(ctx)
+        {
+            None
+        } else {
+            ctx.input_mut(super::tab_strip::take_tab_digit)
+        };
         // Tab-style switching (⌥⌘← / → through the sidebar's chats and chatless rows, ⌥⌘↓ / ↑
         // to show more or less of the open chat's project). While a document shows,
         // `handle_editor_tab_keys` has already taken ← / → for its tabs.

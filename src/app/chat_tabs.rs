@@ -182,15 +182,17 @@ impl OxiApp {
 
     /// The row of workspace `wi` that shows `chat`.
     pub(crate) fn session_of_chat(&self, wi: usize, chat: &ChatRef) -> Option<usize> {
-        self.conv.workspaces[wi]
-            .sessions
-            .iter()
-            .position(|session| match chat {
-                ChatRef::SessionFile(file) => {
-                    session.session_file.as_deref().map(Path::new) == Some(file.as_path())
-                }
-                ChatRef::InMemory(id) => session.chat_id.raw() == *id,
-            })
+        let sessions = &self.conv.workspaces[wi].sessions;
+        match chat {
+            // Session files are kept as strings: compare them as such (this runs every frame).
+            ChatRef::SessionFile(file) => {
+                let file = file.to_str()?;
+                sessions
+                    .iter()
+                    .position(|s| s.session_file.as_deref() == Some(file))
+            }
+            ChatRef::InMemory(id) => sessions.iter().position(|s| s.chat_id.raw() == *id),
+        }
     }
 
     /// The lead of an owned chat (an orchestrator worker): the chat's tab is view-only.
@@ -235,9 +237,16 @@ impl OxiApp {
     pub(crate) fn apply_layout(&mut self, wi: usize, command: Command) -> Vec<Effect> {
         let root = self.layout_root(wi);
         let mut store = std::mem::take(&mut self.layouts.store);
+        let before = (
+            store.layout(&root).cloned(),
+            store.active_worktree().map(Path::to_owned),
+        );
         let effects = store.apply(&root, command, &AppFacts { app: self, wi });
+        let after = (store.layout(&root), store.active_worktree());
+        if after.0 != before.0.as_ref() || after.1 != before.1.as_deref() {
+            self.layouts.changed();
+        }
         self.layouts.store = store;
-        self.layouts.changed();
         self.carry_out_layout_effects(wi, &effects);
         effects
     }

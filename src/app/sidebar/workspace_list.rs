@@ -390,8 +390,15 @@ impl OxiApp {
             if remote_status.is_some() {
                 self.retry_remote(wi);
             }
-            if !fold_clicked && !self.sidebar_row_is_open(wi, project_header) {
-                // A project opens its last chat, a checkout row opens that checkout.
+            // A project row folds and unfolds (US 11); search and History unfold every row,
+            // so there it opens the project instead.
+            let opens = if project_header {
+                searching_all && !self.sidebar_row_is_open(wi, true)
+            } else {
+                !self.sidebar_row_is_open(wi, false)
+            };
+            if !fold_clicked && opens {
+                // A project opens its last chat, a checkout row opens that checkout's active tab.
                 if project_header {
                     self.switch_to_project(wi);
                 } else {

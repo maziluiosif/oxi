@@ -290,3 +290,65 @@ fn tab_digit(event: &egui::Event, mac: bool) -> Option<usize> {
     }
     super::file_explorer::digit(physical_key.unwrap_or(*key))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{bracket_step, tab_digit};
+    use eframe::egui::{Event, Key, Modifiers};
+
+    fn press(key: Key, physical: Option<Key>, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: physical,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn tab_keys_leave_the_project_server_and_fold_digits_alone() {
+        let cmd = Modifiers::MAC_CMD.plus(Modifiers::COMMAND);
+        let mac = |key, modifiers| tab_digit(&press(key, None, modifiers), true);
+        assert_eq!(mac(Key::Num3, cmd), Some(3));
+        assert_eq!(mac(Key::Num3, Modifiers::CTRL), None, "⌃3 is project 3");
+        assert_eq!(
+            mac(Key::Num3, cmd.plus(Modifiers::CTRL)),
+            None,
+            "⌃⌘3 is server 3"
+        );
+        let other = |key, modifiers| tab_digit(&press(key, None, modifiers), false);
+        assert_eq!(other(Key::Num9, Modifiers::ALT), Some(9));
+        assert_eq!(other(Key::Num1, Modifiers::CTRL), None, "project 1");
+        assert_eq!(
+            other(Key::Num1, Modifiers::CTRL.plus(Modifiers::ALT)),
+            None,
+            "AltGr+1 types a character"
+        );
+        assert_eq!(
+            other(Key::Num1, Modifiers::CTRL.plus(Modifiers::SHIFT)),
+            None,
+            "server 1"
+        );
+
+        let shifted = cmd.plus(Modifiers::SHIFT);
+        // Shift+] arrives as `}` on a US layout; the physical key is still `]`.
+        assert_eq!(
+            bracket_step(&press(
+                Key::CloseCurlyBracket,
+                Some(Key::CloseBracket),
+                shifted
+            )),
+            Some(false)
+        );
+        assert_eq!(
+            bracket_step(&press(Key::OpenBracket, None, shifted)),
+            Some(true)
+        );
+        assert_eq!(
+            bracket_step(&press(Key::CloseBracket, None, cmd)),
+            None,
+            "⌘] is Indent"
+        );
+    }
+}

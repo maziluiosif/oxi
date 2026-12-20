@@ -472,7 +472,7 @@ mod tests {
     use egui_kittest::kittest::Queryable as _;
 
     #[test]
-    fn browser_tab_keys_step_through_the_sidebar() {
+    fn the_row_keys_step_through_the_sidebar() {
         use SidebarStep::{Less, More, Next, Previous};
         use egui::{Key, Modifiers};
         let cmd_alt = Modifiers::MAC_CMD

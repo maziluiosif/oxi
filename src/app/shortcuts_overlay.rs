@@ -79,9 +79,19 @@ fn contextual(steer_follow_ups: bool) -> Vec<(&'static str, String, &'static str
             "Column selection",
         ),
         (
-            "Editor",
+            "Navigation",
             if mac { "⌘1…9" } else { "Alt+1…9" }.into(),
-            "Switch to editor tab 1…9",
+            "Switch to tab 1…9 (9 is the last)",
+        ),
+        (
+            "Navigation",
+            if mac {
+                "⇧⌘] / ⇧⌘["
+            } else {
+                "Ctrl+Tab / Ctrl+Shift+Tab"
+            }
+            .into(),
+            "Next / previous tab",
         ),
         (
             "Editor",

@@ -447,6 +447,19 @@ fn the_sidebar_lists_a_worktrees_chat_tabs_in_strip_order() {
     );
     // The main checkout is a row of its own, named after its folder outside a repository.
     assert!(harness.query_by_label("Checkout oxi-tabs-a").is_some());
+
+    // A project row folds and unfolds; it doesn't switch.
+    harness.get_by_label("Project oxi-tabs-b").click();
+    harness.run_steps(2);
+    assert!(harness.state().conv.workspaces[1].sidebar_folded);
+    assert_eq!(harness.state().conv.active_workspace, 0);
+    harness.get_by_label("Project oxi-tabs-b").click();
+    harness.run_steps(2);
+    assert!(!harness.state().conv.workspaces[1].sidebar_folded);
+    // A worktree row opens that worktree at its active tab.
+    harness.get_by_label("Checkout oxi-tabs-b").click();
+    harness.run_steps(2);
+    assert_eq!(active_title(harness.state()), "B1");
 }
 
 /// Seam 3: the strip shows each chat tab with its title.
