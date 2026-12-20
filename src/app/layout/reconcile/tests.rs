@@ -66,6 +66,7 @@ fn tab(key: TabKey) -> Tab {
         view_only: false,
         draft: false,
         cwd: None,
+        last_outcome: None,
     }
 }
 
@@ -286,6 +287,7 @@ fn a_worktree_whose_folder_vanished_keeps_its_file_tabs() {
 fn terminal(cwd: &Path) -> Tab {
     Tab {
         cwd: Some(cwd.to_path_buf()),
+        last_outcome: None,
         ..tab(TabKey::Terminal)
     }
 }
