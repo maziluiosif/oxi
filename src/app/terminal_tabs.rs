@@ -1,0 +1,363 @@
+//! Terminal tabs: shells in the centre's tab strip, beside chats and files (Q11, Q20).
+//!
+//! The layout keeps each terminal tab and the directory its shell starts in. The shells
+//! themselves are kept here, by worktree root and tab id, apart from the bottom panel's: a
+//! switch of tab or worktree never stops one, and the panel's parking limit doesn't apply. A
+//! tab's shell starts the first time the tab shows, so a tab restored after a restart gets a
+//! fresh shell in its saved directory. Closing the tab kills its shell.
+//!
+//! Focus is tracked per terminal: each knows whether it held focus when it was last drawn.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use eframe::egui::{self, Align2, FontId, Ui};
+
+use super::OxiApp;
+use super::layout::{Command, TabId, TabKey};
+use crate::terminal::TerminalSession;
+use crate::theme::*;
+
+/// Every terminal tab's shell, by worktree root and tab id.
+#[derive(Default)]
+pub(crate) struct TerminalTabs {
+    shells: HashMap<(PathBuf, TabId), TabShell>,
+}
+
+/// One terminal tab's shell and its focus.
+#[derive(Default)]
+struct TabShell {
+    /// `None` until the tab first shows.
+    session: Option<TerminalSession>,
+    /// Why the shell couldn't start. It is not tried again.
+    error: Option<String>,
+    /// Take keyboard focus when next drawn.
+    focus_next_frame: bool,
+    /// The frame it last held keyboard focus in.
+    focused_in: Option<u64>,
+}
+
+impl TerminalTabs {
+    fn get(&self, root: &Path, tab: TabId) -> Option<&TabShell> {
+        self.shells.get(&(root.to_path_buf(), tab))
+    }
+
+    fn entry(&mut self, root: &Path, tab: TabId) -> &mut TabShell {
+        self.shells.entry((root.to_path_buf(), tab)).or_default()
+    }
+
+    /// Whether the tab's shell runs a program. Windows can't tell a program from the shell at
+    /// its prompt, so a live shell counts as busy there.
+    pub(crate) fn busy(&self, root: &Path, tab: TabId) -> bool {
+        self.get(root, tab)
+            .and_then(|shell| shell.session.as_ref())
+            .is_some_and(TerminalSession::has_foreground_job)
+    }
+
+    /// Kills the tab's shell: dropping the session closes its pty.
+    pub(crate) fn kill(&mut self, root: &Path, tab: TabId) {
+        self.shells.remove(&(root.to_path_buf(), tab));
+    }
+
+    /// Kills the shells of worktrees that were removed.
+    pub(crate) fn retain_roots(&mut self, roots: &[PathBuf]) {
+        self.shells.retain(|(root, _), _| roots.contains(root));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_for_test(&mut self, root: &Path, tab: TabId, session: TerminalSession) {
+        self.entry(root, tab).session = Some(session);
+    }
+}
+
+impl OxiApp {
+    /// ⌘T, "+" › Terminal: a terminal tab at the end of the active group, in front, its shell
+    /// in the worktree root. Before the worktree's tabs have loaded, the bottom panel opens
+    /// instead.
+    pub(crate) fn open_terminal_tab(&mut self) {
+        let wi = self.conv.active_workspace;
+        let root = self.layout_root(wi);
+        if self.conv.no_workspace || !self.layouts.is_loaded(&root) {
+            if !self.conv.terminal_panel.open {
+                self.toggle_terminal();
+            }
+            return;
+        }
+        self.apply_layout(wi, Command::OpenTerminal { cwd: root });
+        self.reveal_chat_view();
+        self.focus_active_view_next_frame();
+    }
+
+    /// Brings terminal tab `tab` of the active worktree to the front, its shell taking focus.
+    pub(crate) fn show_terminal_tab(&mut self, tab: TabId) {
+        self.apply_layout(self.conv.active_workspace, Command::Focus(tab));
+        self.reveal_chat_view();
+        self.focus_active_view_next_frame();
+    }
+
+    /// The terminal tab in front of the active worktree: its focused group's active tab.
+    pub(crate) fn terminal_tab_in_front(&self) -> Option<TabId> {
+        let root = self.layout_root(self.conv.active_workspace);
+        if !self.layouts.is_loaded(&root) {
+            return None;
+        }
+        let layout = self.layouts.store.layout(&root)?;
+        let tab = layout.active_tab()?;
+        (layout.tab(tab)?.key() == &TabKey::Terminal).then_some(tab)
+    }
+
+    /// Where the shell of terminal tab `tab` of workspace `wi` starts: the tab's directory, or
+    /// the worktree root.
+    pub(crate) fn terminal_tab_cwd(&self, wi: usize, tab: TabId) -> PathBuf {
+        let root = self.layout_root(wi);
+        self.layouts
+            .store
+            .layout(&root)
+            .and_then(|layout| layout.tab(tab)?.cwd().map(PathBuf::from))
+            .unwrap_or(root)
+    }
+
+    /// Starts the shell of terminal tab `tab` of workspace `wi` in the tab's directory, unless
+    /// it has one already (or couldn't start one).
+    pub(crate) fn start_terminal_tab_shell(&mut self, ctx: &egui::Context, wi: usize, tab: TabId) {
+        let root = self.layout_root(wi);
+        let cwd = self.terminal_tab_cwd(wi, tab);
+        let windows_terminal = self.conv.settings.windows_terminal;
+        let shell = self.terminal_tabs.entry(&root, tab);
+        if shell.session.is_some() || shell.error.is_some() {
+            return;
+        }
+        match TerminalSession::spawn(ctx, &cwd.to_string_lossy(), 24, 80, windows_terminal) {
+            Ok(session) => shell.session = Some(session),
+            Err(e) => shell.error = Some(e),
+        }
+    }
+
+    /// Whether terminal tab `tab` of workspace `wi` has a live shell.
+    #[cfg(test)]
+    pub(crate) fn terminal_tab_running(&self, wi: usize, tab: TabId) -> bool {
+        self.terminal_tabs
+            .get(&self.layout_root(wi), tab)
+            .and_then(|shell| shell.session.as_ref())
+            .is_some_and(TerminalSession::is_alive)
+    }
+
+    /// What terminal tab `tab` of workspace `wi` is called in the strip: what runs in it, or
+    /// "Shell n" (`n` counting from 0 among the strip's terminals).
+    pub(crate) fn terminal_tab_title(&self, wi: usize, tab: TabId, n: usize) -> String {
+        let session = self
+            .terminal_tabs
+            .get(&self.layout_root(wi), tab)
+            .and_then(|shell| shell.session.as_ref());
+        match session {
+            Some(session) if session.is_alive() => session.display_title(n),
+            Some(session) => format!("{} (exited)", session.display_title(n)),
+            None => format!("Shell {}", n + 1),
+        }
+    }
+
+    /// Asks the terminal tab in front to take keyboard focus when next drawn. `false` when no
+    /// terminal tab is in front.
+    pub(crate) fn focus_terminal_tab_in_front(&mut self) -> bool {
+        let Some(tab) = self.terminal_tab_in_front() else {
+            return false;
+        };
+        let root = self.layout_root(self.conv.active_workspace);
+        self.terminal_tabs.entry(&root, tab).focus_next_frame = true;
+        true
+    }
+
+    /// Whether the terminal tab in front held keyboard focus when it was last drawn, in the
+    /// previous frame.
+    pub(crate) fn terminal_tab_focused(&self, ctx: &egui::Context) -> bool {
+        let Some(tab) = self.terminal_tab_in_front() else {
+            return false;
+        };
+        let frame = ctx.cumulative_frame_nr();
+        self.terminal_tabs
+            .get(&self.layout_root(self.conv.active_workspace), tab)
+            .and_then(|shell| shell.focused_in)
+            .is_some_and(|focused| focused + 1 >= frame)
+    }
+
+    /// Where keyboard focus is, for the tab keys.
+    pub(crate) fn key_focus(&self, ctx: &egui::Context) -> KeyFocus {
+        if self.conv.settings_page.open {
+            // Settings covers the terminals; their focus flags are stale.
+            return KeyFocus::Other;
+        }
+        if self.terminal_tab_focused(ctx) {
+            return KeyFocus::TerminalTab;
+        }
+        if self.conv.terminal_panel.open && self.terminal_ui.had_focus_last_frame {
+            return KeyFocus::TerminalPanel;
+        }
+        let editor = self
+            .conv
+            .editor
+            .active_document()
+            .and_then(|document| self.conv.editor.text_edit_ids.get(&document.path).copied());
+        if editor.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id))) {
+            return KeyFocus::Editor;
+        }
+        KeyFocus::Other
+    }
+
+    /// Draws the terminal tab in front, if there is one, into the rest of `ui`, starting its
+    /// shell the first time. Returns whether it drew one.
+    pub(crate) fn render_terminal_tab_in_front(&mut self, ui: &mut Ui) -> bool {
+        let Some(tab) = self.terminal_tab_in_front() else {
+            return false;
+        };
+        let wi = self.conv.active_workspace;
+        let root = self.layout_root(wi);
+        self.start_terminal_tab_shell(ui.ctx(), wi, tab);
+        let (_, rect) = ui.allocate_space(ui.available_size());
+        let frame = ui.ctx().cumulative_frame_nr();
+        let shell = self.terminal_tabs.entry(&root, tab);
+        if let Some(error) = &shell.error {
+            ui.painter().text(
+                rect.left_top() + egui::vec2(2.0, 2.0),
+                Align2::LEFT_TOP,
+                format!("Failed to start terminal: {error}"),
+                FontId::monospace(FS_TINY),
+                c_danger(),
+            );
+            return true;
+        }
+        let Some(session) = shell.session.as_mut() else {
+            return true;
+        };
+        let mut focus = shell.focus_next_frame;
+        // Each terminal has its own id, so egui keeps focus per terminal.
+        let drawn = ui
+            .push_id(("terminal_tab", &root, tab), |ui| {
+                session.ui_with_find(ui, rect, &mut focus, None)
+            })
+            .inner;
+        shell.focus_next_frame = focus;
+        if drawn.focused {
+            shell.focused_in = Some(frame);
+        }
+        if !session.mouse_reporting_active() {
+            drawn.response.context_menu(|ui| {
+                let selection = session.selected_text();
+                let copy = ui.add_enabled(selection.is_some(), egui::Button::new("Copy"));
+                if copy.clicked()
+                    && let Some(text) = selection
+                {
+                    ui.ctx().copy_text(text);
+                    ui.close();
+                }
+            });
+        }
+        true
+    }
+
+    /// Carries out ⌘T / Ctrl+T, ⌘W / Ctrl+W and Ctrl+Shift+W, taking the key out of the input
+    /// so the shell or the editor never sees it too.
+    pub(crate) fn handle_tab_command_keys(&mut self, ctx: &egui::Context) {
+        let focus = self.key_focus(ctx);
+        let mac = cfg!(target_os = "macos");
+        let picker = self.conv.editor.file_picker_open;
+        // Settings has no tabs to close; ⌘T leaves it, like ⌘N.
+        let can_close = !picker && !self.conv.settings_page.open;
+        let pressed = |event: &egui::Event| match event {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => tab_command_key(*modifiers, *key, mac, focus).filter(|command| match command {
+                TabCommandKey::NewTerminal => !picker,
+                TabCommandKey::Close | TabCommandKey::CloseTerminal => can_close,
+            }),
+            _ => None,
+        };
+        let Some(command) = ctx.input_mut(|input| {
+            let position = input.events.iter().position(|e| pressed(e).is_some())?;
+            pressed(&input.events.remove(position))
+        }) else {
+            return;
+        };
+        match command {
+            TabCommandKey::NewTerminal => {
+                self.request_settings_exit(super::state::SettingsExitAction::NewTerminal)
+            }
+            TabCommandKey::Close
+                if self.conv.editor.active.is_some() || self.conv.editor.diff_tab_active =>
+            {
+                if self.conv.editor.prompt.is_none() {
+                    self.close_active_editor_tab();
+                }
+            }
+            TabCommandKey::Close | TabCommandKey::CloseTerminal => {
+                if let Some(tab) = self.terminal_tab_in_front() {
+                    self.close_tabs(self.conv.active_workspace, Command::close(tab));
+                } else if command == TabCommandKey::Close {
+                    // The chat in front (ticket 10).
+                    self.close_current_chat_tab();
+                }
+            }
+        }
+    }
+}
+
+/// Where keyboard focus was, for the keys whose meaning depends on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyFocus {
+    TerminalTab,
+    /// The bottom terminal panel.
+    TerminalPanel,
+    /// The text editor.
+    Editor,
+    Other,
+}
+
+/// A tab key: ⌘T / Ctrl+T, ⌘W / Ctrl+W and, off macOS, Ctrl+Shift+W.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TabCommandKey {
+    NewTerminal,
+    /// Closes what shows: the editor's tab, the terminal tab in front, or the chat in front.
+    Close,
+    /// Closes the focused terminal tab.
+    CloseTerminal,
+}
+
+/// What a key press does to the tabs, given where focus is (spec "Keyboard shortcuts", Q54).
+/// Off macOS, Ctrl+T and Ctrl+W go to a focused shell, Ctrl+T is Transpose in the editor, and
+/// Ctrl+Shift+W closes a focused terminal tab. On macOS ⌘ never reaches a shell.
+pub(crate) fn tab_command_key(
+    modifiers: egui::Modifiers,
+    key: egui::Key,
+    mac: bool,
+    focus: KeyFocus,
+) -> Option<TabCommandKey> {
+    use egui::Key;
+    let in_shell = matches!(focus, KeyFocus::TerminalTab | KeyFocus::TerminalPanel);
+    if mac {
+        if !(modifiers.mac_cmd && !modifiers.ctrl && !modifiers.alt && !modifiers.shift) {
+            return None;
+        }
+        return match key {
+            Key::T => Some(TabCommandKey::NewTerminal),
+            Key::W if focus == KeyFocus::TerminalTab => Some(TabCommandKey::CloseTerminal),
+            Key::W => Some(TabCommandKey::Close),
+            _ => None,
+        };
+    }
+    if !modifiers.ctrl || modifiers.alt || modifiers.mac_cmd {
+        return None;
+    }
+    match (key, modifiers.shift) {
+        (Key::T, false) if !in_shell && focus != KeyFocus::Editor => {
+            Some(TabCommandKey::NewTerminal)
+        }
+        (Key::W, false) if !in_shell => Some(TabCommandKey::Close),
+        (Key::W, true) if focus == KeyFocus::TerminalTab => Some(TabCommandKey::CloseTerminal),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

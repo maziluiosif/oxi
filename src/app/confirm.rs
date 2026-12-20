@@ -10,6 +10,7 @@ use crate::theme::{FS_SMALL, FS_TINY, c_error_fg, c_text, c_text_muted, c_warnin
 use crate::ui::chrome::{ModalOutcome, confirm_modal};
 
 use super::OxiApp;
+use super::layout::ConfirmItem;
 use super::rewind::RewindCheck;
 use super::state::ConfirmAction;
 use super::worktrees::WorktreeRiskCheck;
@@ -437,7 +438,19 @@ impl OxiApp {
                     "Remove".to_string(),
                 )
             }
-            ConfirmAction::CloseTabs { wi, confirm } => self.close_confirm_texts(*wi, confirm),
+            ConfirmAction::CloseTabs { wi, confirm } => {
+                // Chats get their own wording; terminals and documents alone, 18's.
+                if confirm.items.iter().any(|item| {
+                    matches!(
+                        item,
+                        ConfirmItem::BusyChat { .. } | ConfirmItem::OwnedChat { .. }
+                    )
+                }) {
+                    self.close_confirm_texts(*wi, confirm)
+                } else {
+                    close_tabs_texts(&confirm.items)
+                }
+            }
         }
     }
 
@@ -501,9 +514,36 @@ impl OxiApp {
             }
             ConfirmAction::ReplaceInFiles { .. } => self.replace_in_files(),
             ConfirmAction::RemoveServer { host } => self.remove_saved_server(&host),
-            ConfirmAction::CloseTabs { wi, confirm } => self.confirm_close(wi, confirm),
+            ConfirmAction::CloseTabs { wi, confirm } => self.close_tabs(wi, confirm.then),
         }
     }
+}
+
+/// The prompt before closing tabs that would lose `items`.
+fn close_tabs_texts(items: &[ConfirmItem]) -> (String, String, Option<String>, String) {
+    let terminals = items
+        .iter()
+        .filter(|item| matches!(item, ConfirmItem::RunningTerminal(_)))
+        .count();
+    if terminals == items.len() {
+        let body = if terminals == 1 {
+            "A program is still running in this terminal. Closing the tab stops it.".to_string()
+        } else {
+            format!("Programs are still running in {terminals} terminals. Closing stops them.")
+        };
+        return (
+            "Close terminal?".to_string(),
+            body,
+            None,
+            "Close".to_string(),
+        );
+    }
+    (
+        "Close tabs?".to_string(),
+        "Closing stops what is still running in them and drops their unsaved changes.".to_string(),
+        None,
+        "Close".to_string(),
+    )
 }
 
 /// The "also remove the work tree" flag of actions that offer it.

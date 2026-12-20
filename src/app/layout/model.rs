@@ -6,7 +6,9 @@
 //! commands, which keep the invariants listed on [`Layout`].
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use super::status::Outcome;
 
 /// A tab, unique within its worktree's layout. Ids are never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -115,6 +117,8 @@ pub(crate) struct Tab {
     pub(super) draft: bool,
     /// A terminal's working directory, when known.
     pub(super) cwd: Option<PathBuf>,
+    /// How a chat tab's last turn ended; `None` before its first turn ends.
+    pub(super) last_outcome: Option<Outcome>,
 }
 
 impl Tab {
@@ -132,6 +136,15 @@ impl Tab {
 
     pub(crate) fn view_only(&self) -> bool {
         self.view_only
+    }
+
+    /// The directory a terminal tab's shell starts in.
+    pub(crate) fn cwd(&self) -> Option<&Path> {
+        self.cwd.as_deref()
+    }
+
+    pub(crate) fn last_outcome(&self) -> Option<Outcome> {
+        self.last_outcome
     }
 }
 

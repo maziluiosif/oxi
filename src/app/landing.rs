@@ -16,13 +16,14 @@ const COLUMN_W: f32 = 380.0;
 
 enum Pick {
     NewChat,
+    NewTerminal,
     OpenFile,
     Chat(usize),
 }
 
 impl OxiApp {
-    /// New Chat (⌘N), New Terminal (⌘T, off until terminal tabs) and Open File (⌘P), then
-    /// the worktree's recently archived chats; a click on one brings it back as a tab.
+    /// New Chat (⌘N), New Terminal (⌘T) and Open File (⌘P), then the worktree's recently
+    /// archived chats; a click on one brings it back as a tab.
     pub(crate) fn render_landing_view(&mut self, ui: &mut Ui) {
         let wi = self.conv.active_workspace;
         let Some(ws) = self.conv.workspaces.get(wi) else {
@@ -66,10 +67,9 @@ impl OxiApp {
                     if row(ui, ICON_PLUS, "New Chat", egui::Key::N).clicked() {
                         pick = Some(Pick::NewChat);
                     }
-                    ui.add_enabled_ui(false, |ui| {
-                        row(ui, ICON_TERMINAL, "New Terminal", egui::Key::T)
-                            .on_disabled_hover_text("Terminal tabs are coming");
-                    });
+                    if row(ui, ICON_TERMINAL, "New Terminal", egui::Key::T).clicked() {
+                        pick = Some(Pick::NewTerminal);
+                    }
                     if row(ui, ICON_FILE, "Open File", egui::Key::P).clicked() {
                         pick = Some(Pick::OpenFile);
                     }
@@ -102,6 +102,7 @@ impl OxiApp {
 
         match pick {
             Some(Pick::NewChat) => self.new_chat(),
+            Some(Pick::NewTerminal) => self.open_terminal_tab(),
             Some(Pick::OpenFile) => self.open_file_picker(),
             Some(Pick::Chat(si)) => self.select_session_in_workspace(wi, si),
             None => {}

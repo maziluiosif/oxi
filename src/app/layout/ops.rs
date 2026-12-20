@@ -70,6 +70,18 @@ impl Worktree {
         match command {
             Command::Open { key, place } => self.open(key, place, false, facts),
             Command::Preview { key, place } => self.open(key, place, true, facts),
+            Command::OpenTerminal { cwd } => {
+                let outcome = self.open(TabKey::Terminal, Place::Active, false, facts);
+                // A terminal always opens a tab of its own, in front.
+                if let Some(tab) = self
+                    .layout
+                    .active_tab()
+                    .and_then(|t| self.layout.tab_mut(t))
+                {
+                    tab.cwd = Some(cwd);
+                }
+                outcome
+            }
             Command::Route { key, from } => self.route(key, from, facts),
             Command::Promote(tab) => {
                 self.promote(tab);
@@ -233,6 +245,7 @@ impl Worktree {
             view_only,
             draft: false,
             cwd: None,
+            last_outcome: None,
         };
         let replaced = preview.then(|| self.layout.preview_in(group)).flatten();
         let id = match replaced {
@@ -277,6 +290,7 @@ impl Worktree {
                     view_only: false,
                     draft: false,
                     cwd: None,
+                    last_outcome: None,
                 },
             );
             self.layout.focus(id);

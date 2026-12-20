@@ -64,6 +64,8 @@ pub enum SettingsTab {
 pub enum SettingsExitAction {
     BackToChat,
     NewChat,
+    /// A terminal tab (⌘T).
+    NewTerminal,
     /// Show or hide the left sidebar (⌘B, the top-left corner).
     ToggleSidebar,
     /// Open the right sidebar on Explorer's Files (⌘E); `toggle` hides it when Files is
@@ -138,7 +140,8 @@ pub enum ConfirmAction {
     RemoveServer {
         host: String,
     },
-    /// Close tabs of workspace `wi` that would stop busy chats (see `app::chat_close`).
+    /// Close tabs of workspace `wi` that would lose something: `confirm` lists what, and holds
+    /// the close to run if the user agrees.
     CloseTabs {
         wi: usize,
         confirm: super::layout::Confirm,

@@ -428,6 +428,7 @@ pub(super) fn chat_tab(session: &SessionInfo) -> Tab {
         view_only: false,
         draft: false,
         cwd: None,
+        last_outcome: None,
     }
 }
 

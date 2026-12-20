@@ -96,7 +96,7 @@ fn close(app: &mut OxiApp, wi: usize, title: &str) {
     let tab = app
         .chat_tab_of(wi, row(app, wi, title))
         .unwrap_or_else(|| panic!("{title} has a tab"));
-    app.close_chat_tab(wi, tab);
+    app.close_tabs(wi, crate::app::layout::Command::close(tab));
 }
 
 fn archived(app: &OxiApp, wi: usize, file: &str) -> bool {
@@ -235,7 +235,8 @@ fn asked(app: &OxiApp) -> Option<(usize, Confirm)> {
 fn agree(app: &mut OxiApp) {
     let (wi, confirm) = asked(app).expect("a close question");
     app.conv.confirm_prompt = None;
-    app.confirm_close(wi, confirm);
+    // What `confirm.rs` runs on OK.
+    app.close_tabs(wi, confirm.then);
 }
 
 #[test]
@@ -305,6 +306,31 @@ fn the_archive_time_waits_until_the_stop_has_finished() {
         .finish_streaming();
     app.follow_layout();
     assert!(archived_at(&app, file).is_some());
+}
+
+#[test]
+fn closing_a_chat_with_background_commands_asks_as_monitoring() {
+    let mut app = app();
+    // Background commands can only be faked on a remote chat (the ACP registry is global).
+    let mut remote = chat("R1", "r1", HOUR);
+    remote.session_file = Some("ssh://devbox/chats/r1.jsonl".into());
+    app.conv
+        .workspaces
+        .push(workspace("ssh://devbox/home/me/proj", vec![remote]));
+    app.layout_chats_changed(2);
+    let r1 = key(&app, 2, "R1");
+    app.run_state_mut(r1).remote_background_tools = true;
+
+    close(&mut app, 2, "R1");
+    let (_, confirm) = asked(&app).expect("asks first");
+    assert_eq!(
+        confirm.items,
+        [ConfirmItem::BusyChat {
+            chat: ChatRef::SessionFile("ssh://devbox/chats/r1.jsonl".into()),
+            busy: Busy::Monitoring,
+        }]
+    );
+    assert_eq!(tab_titles(&app, 2), ["R1"], "nothing closed yet");
 }
 
 #[test]
@@ -519,21 +545,16 @@ fn landing_harness(app: OxiApp) -> egui_kittest::Harness<'static, OxiApp> {
 
 #[test]
 fn the_landing_view_starts_a_chat_or_reopens_a_recently_archived_one() {
-    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    use egui_kittest::kittest::Queryable as _;
     let mut app = app();
     close(&mut app, 0, "A1");
     close(&mut app, 0, "A2");
     assert_eq!(current_title(&app), None);
 
     let mut harness = landing_harness(app);
-    for label in ["New Chat", "Open File", "A1", "A2", "Old"] {
+    for label in ["New Chat", "New Terminal", "Open File", "A1", "A2", "Old"] {
         harness.get_by_label(label);
     }
-    let terminal = harness.get_by_label("New Terminal");
-    assert!(
-        terminal.accesskit_node().is_disabled(),
-        "until terminal tabs"
-    );
 
     harness.get_by_label("Old").click();
     harness.run_steps(2);
@@ -550,6 +571,15 @@ fn the_landing_view_starts_a_chat_or_reopens_a_recently_archived_one() {
     let app = harness.state_mut();
     app.follow_layout();
     assert_eq!(tab_titles(app, 0), ["New chat"]);
+
+    let new_chat = app.chat_tab_of(0, row(app, 0, "New chat")).unwrap();
+    app.close_tabs(0, crate::app::layout::Command::close(new_chat));
+    let mut harness = landing_harness(std::mem::replace(app, OxiApp::new()));
+    harness.get_by_label("New Terminal").click();
+    harness.run_steps(1);
+    let app = harness.state_mut();
+    assert!(app.terminal_tab_in_front().is_some(), "a terminal tab");
+    assert_eq!(current_title(app), None, "still no chat in front");
 }
 
 #[test]

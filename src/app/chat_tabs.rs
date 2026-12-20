@@ -20,8 +20,8 @@ use eframe::egui;
 use super::OxiApp;
 use super::layout::persist::{LayoutFile, LayoutJson};
 use super::layout::{
-    Busy, ChatFacts, ChatList, ChatRef, Command, DocRef, Effect, Facts, Layout, LayoutStore, Place,
-    Presence, SessionInfo, TabId, TabKey, paths_to_probe,
+    Busy, ChatFacts, ChatList, ChatRef, ChatStatus, Command, DocRef, Effect, Facts, Layout,
+    LayoutStore, Place, Presence, SessionInfo, TabId, TabKey, paths_to_probe,
 };
 use crate::model::ChatId;
 
@@ -39,8 +39,8 @@ pub(crate) struct Layouts {
     rebuild: bool,
     /// The chat tab being renamed in the strip, and its draft title.
     pub(crate) renaming: Option<(ChatId, String)>,
-    /// The chat the strip last scrolled into view.
-    pub(crate) strip_shown: Option<ChatId>,
+    /// The tab the strip last scrolled into view, and its worktree.
+    pub(crate) strip_shown: Option<(PathBuf, TabId)>,
     /// Closed chats waiting for their archive time (ticket 10, `chat_close.rs`).
     pub(crate) closing: super::chat_close::Closing,
 }
@@ -67,7 +67,7 @@ impl Layouts {
     }
 
     /// Notes a change to save.
-    pub(super) fn changed(&mut self) {
+    pub(crate) fn changed(&mut self) {
         if let Some(json) = &mut self.json {
             json.changed(Instant::now());
         }
@@ -125,20 +125,12 @@ impl Facts for AppFacts<'_> {
         let ws = &app.conv.workspaces[self.wi];
         let session = &ws.sessions[si];
         let key = app.session_key(self.wi, si);
-        let busy = if app
-            .run_state(key)
-            .is_some_and(|run| run.pending_approval.is_some())
-        {
-            Some(Busy::NeedsYou)
-        } else if app.session_row_is_running(self.wi, si)
-            || app.waiting_response(key)
-            || app.compaction_active_for(key)
-        {
-            Some(Busy::Working)
-        } else if app.session_has_acp_background_tools(key) {
-            Some(Busy::Monitoring)
-        } else {
-            None
+        // What the tab's status glyph shows (ticket 21) decides whether closing asks.
+        let busy = match app.chat_status(self.wi, si) {
+            ChatStatus::NeedsYou => Some(Busy::NeedsYou),
+            ChatStatus::Working => Some(Busy::Working),
+            ChatStatus::Monitoring => Some(Busy::Monitoring),
+            ChatStatus::Failed | ChatStatus::Stopped | ChatStatus::Done | ChatStatus::Idle => None,
         };
         let composer = if key == app.active_session_key() {
             &app.conv.composer.input
@@ -167,9 +159,9 @@ impl Facts for AppFacts<'_> {
         false
     }
 
-    /// Terminals are not tabs yet (ticket 18).
-    fn terminal_busy(&self, _tab: TabId) -> bool {
-        false
+    fn terminal_busy(&self, tab: TabId) -> bool {
+        let root = self.app.layout_root(self.wi);
+        self.app.terminal_tabs.busy(&root, tab)
     }
 }
 
@@ -205,7 +197,7 @@ impl OxiApp {
     }
 
     /// The lead of an owned chat (an orchestrator worker): the chat's tab is view-only.
-    pub(super) fn chat_owner(&self, wi: usize, si: usize) -> Option<ChatRef> {
+    pub(crate) fn chat_owner(&self, wi: usize, si: usize) -> Option<ChatRef> {
         let session = &self.conv.workspaces[wi].sessions[si];
         let lead = session
             .config
@@ -262,6 +254,27 @@ impl OxiApp {
         effects
     }
 
+    /// Runs a close command on worktree `wi` (Close, Close Others, Close to the Right, or what
+    /// the user agreed to), asking first when it would lose something it hasn't asked about.
+    /// The current chat follows what is left (ticket 10: possibly none, the landing view), and
+    /// what shows afterwards takes focus.
+    pub(crate) fn close_tabs(&mut self, wi: usize, command: Command) {
+        if wi >= self.conv.workspaces.len() {
+            return;
+        }
+        let mut asked = false;
+        for effect in self.apply_layout(wi, command) {
+            if let Effect::Confirm(confirm) = effect {
+                self.request_confirm(super::state::ConfirmAction::CloseTabs { wi, confirm });
+                asked = true;
+            }
+        }
+        self.follow_layout();
+        if !asked {
+            self.focus_active_view_next_frame();
+        }
+    }
+
     /// Opens chat `si` of workspace `wi` as a tab at `place`, or focuses its tab. An archived
     /// chat is unarchived; an owned one gets a view-only tab. Nothing happens before the
     /// worktree's chat list has loaded.
@@ -302,6 +315,7 @@ impl OxiApp {
                     self.chat_archived(file.clone());
                     archive_changed = true;
                 }
+                Effect::KillTerminal(tab) => self.terminal_tabs.kill(&self.layout_root(wi), *tab),
                 Effect::UnarchiveChat(ChatRef::SessionFile(file)) => {
                     let file_str = file.to_string_lossy();
                     self.conv.workspaces[wi]
@@ -429,6 +443,7 @@ impl OxiApp {
             .collect();
         self.layouts.store.retain_workspaces(&roots);
         self.layouts.loaded.retain(|root| roots.contains(root));
+        self.terminal_tabs.retain_roots(&roots);
         self.layouts.changed();
     }
 

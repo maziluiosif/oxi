@@ -13,8 +13,7 @@ use std::io::{Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use super::layout::{Busy, ChatRef, Command, Confirm, ConfirmItem, Effect, TabId};
-use super::state::ConfirmAction;
+use super::layout::{Busy, ChatRef, Command, Confirm, ConfirmItem, Effect};
 use super::{OxiApp, SessionKey};
 
 /// What closing keeps track of between frames.
@@ -75,21 +74,8 @@ impl OxiApp {
             return;
         };
         if let Some(tab) = layout.find(&super::layout::TabKey::Chat(chat.clone())) {
-            self.close_chat_tab(wi, tab);
+            self.close_tabs(wi, Command::close(tab));
         }
-    }
-
-    /// Closes chat tab `tab` of worktree `wi` (its ✕, middle-click, ⌘W): stops the chat and
-    /// archives it. A busy chat asks first.
-    pub(crate) fn close_chat_tab(&mut self, wi: usize, tab: TabId) {
-        self.close_tabs(wi, Command::close(tab));
-    }
-
-    /// Runs a close command on worktree `wi` and brings the current chat in line with what is
-    /// left. A command that would lose something changes nothing and asks (see `confirm.rs`).
-    pub(crate) fn close_tabs(&mut self, wi: usize, command: Command) {
-        self.apply_layout(wi, command);
-        self.follow_layout();
     }
 
     /// ⌘⇧T: brings back the active worktree's last closed tab where it was, unarchiving a chat.
@@ -112,7 +98,7 @@ impl OxiApp {
             .layout(&self.layout_root(wi))
             .and_then(|layout| layout.find(&super::layout::TabKey::Chat(chat)));
         if let Some(tab) = tab {
-            self.close_chat_tab(wi, tab);
+            self.close_tabs(wi, Command::close(tab));
             return;
         }
         let Some(file) = self.conv.workspaces[wi].sessions[si].session_file.clone() else {
@@ -174,12 +160,6 @@ impl OxiApp {
                     }
                 }
             }
-            Effect::Confirm(confirm) => {
-                self.request_confirm(ConfirmAction::CloseTabs {
-                    wi,
-                    confirm: confirm.clone(),
-                });
-            }
             Effect::StashComposer(chat) => {
                 if let Some(si) = self.session_of_chat(wi, chat) {
                     self.stash_chat_composer(wi, si);
@@ -196,14 +176,6 @@ impl OxiApp {
                 }
             }
             _ => {}
-        }
-    }
-
-    /// The close question was answered OK: applies the command it carries, which asks again
-    /// only about what became busy meanwhile (Q52).
-    pub(crate) fn confirm_close(&mut self, wi: usize, confirm: Confirm) {
-        if wi < self.conv.workspaces.len() {
-            self.close_tabs(wi, confirm.then);
         }
     }
 

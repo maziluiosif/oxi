@@ -19,7 +19,7 @@ fn contextual(steer_follow_ups: bool) -> Vec<(&'static str, String, &'static str
     } else {
         ("Ctrl+", "Shift+", "Alt+")
     };
-    vec![
+    let mut rows = vec![
         ("Composer", "Enter".into(), "Send the message"),
         ("Composer", format!("{shift}Enter"), "New line"),
         ("Composer", "↑ / ↓".into(), "Previous / next sent message"),
@@ -124,7 +124,23 @@ fn contextual(steer_follow_ups: bool) -> Vec<(&'static str, String, &'static str
             .into(),
             "Switch server (or Settings scope while Settings is open)",
         ),
-    ]
+    ];
+    // The menu lists ⌘T and ⌘W on macOS. Elsewhere Ctrl+T and Ctrl+W mean more than one thing.
+    if !mac {
+        rows.extend([
+            (
+                "Terminal",
+                "Ctrl+T".into(),
+                "New terminal tab (Transpose in the editor, the shell's own in a terminal)",
+            ),
+            (
+                "Terminal",
+                "Ctrl+Shift+W".into(),
+                "Close the terminal tab (Ctrl+W goes to the shell)",
+            ),
+        ]);
+    }
+    rows
 }
 
 /// (section, keys, label) for every row of the sheet.

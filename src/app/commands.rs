@@ -37,6 +37,7 @@ pub(crate) enum AppAction {
     ToggleWordWrap,
     ToggleMinimap,
     NewGeneralChat,
+    NewTerminal,
     ChatSplit,
     WorktreeSplit,
     FocusSplitPane,
@@ -276,6 +277,13 @@ fn build_menus() -> Vec<MenuSpec> {
     // colliding with Show More/Less of Project (⌥⌘↓ / ↑ on macOS) or Add Caret Above/Below.
     let prompt_step = super::conversation::prompt_step_modifiers();
     let bracket = if MAC { ctrl } else { cmd() };
+    // ⌘T. Off macOS, Ctrl+T is Transpose while the editor has focus (and goes to a focused
+    // shell), so the menu runs the action instead of replaying the keys there.
+    let new_terminal = if MAC {
+        keys("New Terminal", cmd(), Key::T)
+    } else {
+        run("New Terminal", NewTerminal)
+    };
     // Ctrl+G is Find Next outside macOS; Go to Line is `:` in the picker there.
     let goto_line = if MAC {
         keys("Go to Line…", ctrl, Key::G)
@@ -304,6 +312,7 @@ fn build_menus() -> Vec<MenuSpec> {
             title: "File",
             entries: vec![
                 c(keys("New Chat", cmd(), Key::N)),
+                c(new_terminal),
                 c(keys("New Scratchpad", cmd_shift(), Key::N)),
                 c(run("New General Chat", NewGeneralChat)),
                 Separator,
@@ -828,6 +837,7 @@ impl OxiApp {
             AppAction::ToggleWordWrap => self.toggle_word_wrap(),
             AppAction::ToggleMinimap => self.toggle_minimap(),
             AppAction::NewGeneralChat => self.new_general_chat(),
+            AppAction::NewTerminal => self.open_terminal_tab(),
             AppAction::CloseAllEditorTabs => self.request_close_all_editor_tabs(),
             AppAction::ChatSplit => self.new_chat_split(),
             AppAction::WorktreeSplit => self.start_worktree_split(),

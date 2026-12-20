@@ -157,7 +157,9 @@ impl OxiApp {
                                         bottom: CHAT_FRAME_BOTTOM as i8,
                                     })
                                     .show(ui, |ui| {
-                                        self.render_chat_column(ui);
+                                        if !self.render_terminal_tab_in_front(ui) {
+                                            self.render_chat_column(ui);
+                                        }
                                     });
                             });
                         drop(left_ui);
@@ -221,8 +223,10 @@ impl OxiApp {
                                     bottom: CHAT_FRAME_BOTTOM as i8,
                                 })
                                 .show(ui, |ui| {
-                                    if self.current_chat_key().is_none()
-                                        || !self.render_split_chat(ui)
+                                    // No chat (the landing view): no split either.
+                                    if !self.render_terminal_tab_in_front(ui)
+                                        && (self.current_chat_key().is_none()
+                                            || !self.render_split_chat(ui))
                                     {
                                         self.render_chat_column(ui);
                                     }

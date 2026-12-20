@@ -13,7 +13,7 @@
 - [x] The left sidebar shows Project → Worktree → Chat, with the main checkout always a worktree row (branch plus a "main" badge, or the folder name for a non-git project); archived and owned chats are not listed; hidden worker worktrees stay hidden; Inbox, pinned projects, "Show N more…" and sort modes still work.
 - [x] Clicking a chat row switches worktree if needed and focuses its tab; clicking a worktree row restores its active tab.
 - [x] Chat tabs show the provider icon and title; renaming the tab renames the chat; the strip scrolls on overflow and has a ⌄ dropdown.
-- [ ] The current chat (and today's chat index and session key, now a derived cache) follows the active tab as in Q62; code paths that need it handle None.
+- [x] The current chat (and today's chat index and session key, now a derived cache) follows the active tab as in Q62; code paths that need it handle None.
 - [x] ⌘N opens a new chat tab at the end of the active group; forking puts the fork after its source; creating a worktree switches to it with one chat tab; opening an owned chat from its lead gives a view-only tab that is not saved.
 - [x] Ctrl+Tab / Ctrl+⇧Tab (and ⌘⇧]/[ on Mac) and ⌘1–9 (Alt+1–9 off Mac) step and select tabs; ⌥⌘→/← (Ctrl+PageDown/PageUp) step sidebar rows and focus the matching tab; ⌘⇧O jumps to any non-archived chat in any worktree. Off-Mac Fold/Unfold, nth-project and server shortcuts are unchanged.
 - [x] On first launch migration runs per worktree as its chat list loads and the "N older chats moved to History" notice appears once; a worktree seen later is migrated without a notice; reconcile adds chats from other clients and keeps an unreachable remote's tabs.
@@ -36,3 +36,5 @@ Deviations and what is left:
 - The probe for a local worktree's reconcile runs on the UI thread at start (a `stat` per tab path); remote worktrees are not probed (unknown keeps).
 - The tab menu's Close is left to ticket 10 (close = archive). Clicking an archived chat in the left sidebar's History or search opens it as a tab and unarchives it.
 - `mod layout` keeps `allow(dead_code)` outside tests: closing, pinning, splits and the other tab kinds use the rest of it.
+
+**Ticket 10 note (AC4):** the stopgap that gave the active worktree a chat tab is gone. `current_chat_key()` (`chat_close.rs`) is the layout's current chat, `None` on the landing view; `Workspace.active` / `active_session_key()` stay the row cache. The readers that act on the chat in front (chat find, prompt stepping, the chat menu actions, `active_chat_is_visible`, the header, the sidebar's selected row, the main area) ask `current_chat_key` instead. See ticket 10's comments.

@@ -19,6 +19,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::LayoutStore;
 use super::model::{ChatRef, Group, GroupId, Layout, SplitNode, Tab, TabId, TabKey};
+use super::status::Outcome;
 
 /// The file's name in the config directory.
 pub(crate) const FILE_NAME: &str = "layout.json";
@@ -317,6 +318,8 @@ struct TabDto {
 enum KindDto {
     Chat {
         session_file: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_outcome: Option<OutcomeDto>,
     },
     File {
         path: PathBuf,
@@ -324,11 +327,47 @@ enum KindDto {
     Untitled {
         n: u32,
     },
-    Terminal,
+    Terminal {
+        /// Where its shell starts after a restart.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<PathBuf>,
+    },
     Scratchpad,
     /// A kind from a newer oxi: the tab is skipped.
     #[serde(other, skip_serializing)]
     Unknown,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum OutcomeDto {
+    Done,
+    Failed,
+    Stopped,
+    /// An outcome from a newer oxi: the chat shows none.
+    #[serde(other, skip_serializing)]
+    Unknown,
+}
+
+impl From<Outcome> for OutcomeDto {
+    fn from(outcome: Outcome) -> Self {
+        match outcome {
+            Outcome::Done => Self::Done,
+            Outcome::Failed => Self::Failed,
+            Outcome::Stopped => Self::Stopped,
+        }
+    }
+}
+
+impl OutcomeDto {
+    fn outcome(self) -> Option<Outcome> {
+        match self {
+            Self::Done => Some(Outcome::Done),
+            Self::Failed => Some(Outcome::Failed),
+            Self::Stopped => Some(Outcome::Stopped),
+            Self::Unknown => None,
+        }
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -481,10 +520,13 @@ fn encode_tab(tab: &Tab) -> Option<TabDto> {
     let kind = match &tab.key {
         TabKey::Chat(ChatRef::SessionFile(path)) if is_text(path) => KindDto::Chat {
             session_file: path.clone(),
+            last_outcome: tab.last_outcome.map(OutcomeDto::from),
         },
         TabKey::File(path) if is_text(path) => KindDto::File { path: path.clone() },
         TabKey::Untitled(n) => KindDto::Untitled { n: *n },
-        TabKey::Terminal => KindDto::Terminal,
+        TabKey::Terminal => KindDto::Terminal {
+            cwd: tab.cwd.clone().filter(|cwd| is_text(cwd)),
+        },
         TabKey::Scratchpad => KindDto::Scratchpad,
         TabKey::Chat(_) | TabKey::File(_) | TabKey::Diff { .. } | TabKey::Commit(_) => {
             return None;
@@ -566,11 +608,22 @@ fn decode_node(dto: NodeDto, seen: &mut impl FnMut(u32)) -> SplitNode {
 }
 
 fn decode_tab(dto: TabDto) -> Option<Tab> {
+    let mut cwd = None;
+    let mut last_outcome = None;
     let key = match dto.kind {
-        KindDto::Chat { session_file } => TabKey::Chat(ChatRef::SessionFile(session_file)),
+        KindDto::Chat {
+            session_file,
+            last_outcome: outcome,
+        } => {
+            last_outcome = outcome.and_then(OutcomeDto::outcome);
+            TabKey::Chat(ChatRef::SessionFile(session_file))
+        }
         KindDto::File { path } => TabKey::File(path),
         KindDto::Untitled { n } => TabKey::Untitled(n),
-        KindDto::Terminal => TabKey::Terminal,
+        KindDto::Terminal { cwd: dir } => {
+            cwd = dir;
+            TabKey::Terminal
+        }
         KindDto::Scratchpad => TabKey::Scratchpad,
         KindDto::Unknown => return None,
     };
@@ -580,7 +633,8 @@ fn decode_tab(dto: TabDto) -> Option<Tab> {
         preview: dto.preview,
         view_only: false,
         draft: false,
-        cwd: None,
+        cwd,
+        last_outcome,
     })
 }
 
@@ -726,6 +780,13 @@ mod tests {
         let mut fx = Fixture::new();
         let pinned_chat = fx.open(TabKey::Chat(session(1)));
         fx.apply(Command::Pin(pinned_chat));
+        fx.store
+            .record_outcome(&root(), pinned_chat, Outcome::Failed);
+        for (n, outcome) in [(2, Outcome::Stopped), (3, Outcome::Done)] {
+            let chat = fx.open(TabKey::Chat(session(n)));
+            fx.store.record_outcome(&root(), chat, outcome);
+        }
+        fx.open(TabKey::Chat(session(4)));
         fx.open(file("a.rs"));
         fx.open(TabKey::Untitled(1));
         fx.open(TabKey::Terminal);
@@ -750,11 +811,33 @@ mod tests {
     }
 
     #[test]
+    fn terminal_tabs_keep_their_directory_across_a_save_and_load() {
+        let dir = TempDir::new("terminal-cwd");
+        let mut fx = Fixture::new();
+        let cwd = root().join("server");
+        fx.apply(Command::OpenTerminal { cwd: cwd.clone() });
+        let tab = fx.layout().active_tab().unwrap();
+
+        save(&dir.json(), &fx.file());
+
+        let written: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.json()).unwrap()).unwrap();
+        assert_eq!(
+            written["worktrees"][ROOT]["tabs"]["t1"],
+            serde_json::json!({ "kind": "terminal", "cwd": "/w/proj/server" })
+        );
+        let loaded = load(&dir.json()).file;
+        let layout = &loaded.worktrees[&root()];
+        assert_eq!(layout.tab(tab).unwrap().cwd(), Some(cwd.as_path()));
+    }
+
+    #[test]
     fn the_file_has_the_spec_schema() {
         let dir = TempDir::new("schema");
         let mut fx = Fixture::new();
         let chat = fx.open(TabKey::Chat(session(1)));
         fx.apply(Command::Pin(chat));
+        fx.store.record_outcome(&root(), chat, Outcome::Stopped);
         let moved = fx.open(file("a.rs"));
         fx.open(TabKey::Untitled(1));
         let terminal = fx.open(TabKey::Terminal);
@@ -793,7 +876,7 @@ mod tests {
                         },
                         "tabs": {
                             "t1": { "kind": "chat", "session_file": "/sessions/s1.jsonl",
-                                    "pinned": true },
+                                    "last_outcome": "stopped", "pinned": true },
                             "t2": { "kind": "file", "path": "/w/proj/a.rs" },
                             "t3": { "kind": "untitled", "n": 1 },
                             "t4": { "kind": "terminal" },
@@ -886,6 +969,39 @@ mod tests {
                 "/s/session-123.jsonl"
             )))]
         );
+        let chat = layout.tab(right.tabs()[0]).unwrap();
+        assert_eq!(chat.last_outcome(), Some(Outcome::Done));
+    }
+
+    #[test]
+    fn an_outcome_this_oxi_does_not_know_is_dropped_and_its_chat_kept() {
+        let dir = TempDir::new("unknown-outcome");
+        let json = r#"{
+            "version": 1,
+            "worktrees": { "/w/proj": {
+                "root": { "leaf": "g0" },
+                "active_group": "g0",
+                "groups": { "g0": { "tabs": ["t1", "t2"], "active": "t1" } },
+                "tabs": {
+                    "t1": { "kind": "chat", "session_file": "/sessions/s1.jsonl",
+                            "last_outcome": "exploded" },
+                    "t2": { "kind": "chat", "session_file": "/sessions/s2.jsonl",
+                            "last_outcome": "failed" }
+                }
+            } }
+        }"#;
+        fs::write(dir.json(), json).unwrap();
+
+        let loaded = load(&dir.json());
+
+        assert!(!loaded.rebuild, "the file is not damaged");
+        let layout = &loaded.file.worktrees[&root()];
+        let outcome = |n| {
+            let tab = layout.find(&TabKey::Chat(session(n))).expect("kept");
+            layout.tab(tab).unwrap().last_outcome()
+        };
+        assert_eq!(outcome(1), None);
+        assert_eq!(outcome(2), Some(Outcome::Failed));
     }
 
     #[test]

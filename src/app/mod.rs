@@ -10,6 +10,7 @@ use crate::settings::AppSettings;
 
 mod activity_window;
 mod agent_handlers;
+mod agent_status;
 mod attachments;
 pub(crate) mod browser_panel;
 mod chat_close;
@@ -79,6 +80,7 @@ mod subscription_status;
 mod tab_strip;
 mod task_runner;
 mod terminal_panel;
+mod terminal_tabs;
 pub(crate) mod title_gen;
 mod transcripts;
 mod turn_changes;
@@ -107,6 +109,8 @@ pub struct OxiApp {
     pub parked_terminal_lru: Vec<String>,
     /// Transient UI state for the bottom terminal panel (split pane, inline tab rename, find bar).
     pub(crate) terminal_ui: terminal_panel::TerminalUiState,
+    /// The shells of the centre's terminal tabs, apart from the bottom panel's.
+    pub(crate) terminal_tabs: terminal_tabs::TerminalTabs,
     /// Shared async executor for all agent runs.
     pub agent_executor: crate::agent::runner::AgentExecutor,
     /// SSH tunnels for `RemoteSsh` provider configs (e.g. Ollama/LM Studio on a LAN host).
@@ -153,6 +157,8 @@ pub struct OxiApp {
     pub(crate) remote: remote::RemoteState,
     /// Each worktree's tabs and `layout.json` (see [`chat_tabs`]).
     pub(crate) layouts: chat_tabs::Layouts,
+    /// Finished notifications waiting to be sent (see [`notify`]).
+    finished_notices: notify::FinishedNotices,
 }
 
 impl OxiApp {
@@ -176,7 +182,12 @@ impl OxiApp {
         self.conv.editor.find_focus_editor_pending = false;
         match self.conv.editor.focus_target() {
             state::EditorFocusTarget::Editor => self.conv.editor.focus_editor_next_frame = true,
-            state::EditorFocusTarget::ChatInput => self.conv.composer.focus_next_frame = true,
+            // A terminal tab in front of the chat takes focus instead of the composer.
+            state::EditorFocusTarget::ChatInput => {
+                if !self.focus_terminal_tab_in_front() {
+                    self.conv.composer.focus_next_frame = true;
+                }
+            }
         }
     }
 
@@ -393,6 +404,7 @@ impl OxiApp {
             parked_terminals: Default::default(),
             parked_terminal_lru: Vec::new(),
             terminal_ui: Default::default(),
+            terminal_tabs: Default::default(),
             agent_executor: crate::agent::runner::AgentExecutor::new()
                 .expect("failed to initialize shared agent runtime"),
             tunnels: crate::compute::TunnelManager::spawn(),
@@ -419,6 +431,7 @@ impl OxiApp {
             } else {
                 chat_tabs::Layouts::load()
             },
+            finished_notices: Default::default(),
         };
         app.connect_remote_workspaces();
         // The constructor doesn't have an egui::Context yet; it's bound on the first
@@ -429,6 +442,7 @@ impl OxiApp {
         app.restore_drafts();
         if !cfg!(test) {
             app.restore_layouts();
+            app.mark_crashed_turns_failed();
         }
         app.ensure_active_session_loaded();
         app.restore_active_session_config();
@@ -610,6 +624,7 @@ impl OxiApp {
         app_focused
             && !self.conv.settings_page.open
             && !editor_covering
+            && self.terminal_tab_in_front().is_none()
             && self.current_chat_key().is_some()
     }
 
