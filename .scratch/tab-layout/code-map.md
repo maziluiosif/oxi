@@ -38,6 +38,13 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 
 ## Chats, worktrees and the sidebar
 
+- **Chat tabs (ticket 09)** are `src/app/chat_tabs.rs`: `OxiApp.layouts: chat_tabs::Layouts` holds the `LayoutStore`, `layout.json` (`None` in tests) and the file's meta (`migrated_v1`, `archived_at`, `last_visited`).
+  - A worktree's layout is shown once its chat list has loaded (`Layouts::is_loaded`): `restore_layouts` at start (local worktrees), `layout_chats_changed(wi)` on a remote's first list, a folder added later, a disk sync, a sidebar archive/unarchive and an unarchiving send. Before that, `chat_tabs(wi)` is `None` and the sidebar lists the worktree's chats as before.
+  - `chat_tabs(wi)` lists `ChatTab { tab, si, view_only }` in strip order (left group first). `tab_chat_ref(wi, si)` / `session_of_chat(wi, &ChatRef)` map rows and refs; `ChatRef::InMemory` holds `ChatId::raw()`.
+  - `apply_layout(wi, command)` runs a command with the app's `Facts` and carries out `ArchiveChat` / `UnarchiveChat` (settings `archived` + `archived_at`); the other effects are returned and ignored so far (ticket 10).
+  - The row cache follows the layout: `select_session_in_workspace` opens or focuses the chat's tab first; `new_chat_at(place)` (⌘N: `Place::Active`, fork: `Place::After(source)`); `delete_session` applies `DeleteChat`; `new_worktree_layout` gives a created worktree its entry with one chat tab (Q26). `follow_layout` (top of `logic`) upgrades new chats' keys, drops tabs of new chats that are gone, gives the active worktree a chat tab if it has none (no landing view yet), and points `Workspace.active` at each worktree's current chat.
+  - Saving: `poll_layout_json` each frame, `flush_layout_json` in `on_exit`.
+- **The tab strip** is `src/app/tab_strip.rs` (`render_chat_tab_strip`, drawn under `render_chat_header` in `main_area.rs`): chat tabs with provider icon and title, a ⌄ menu of all tabs, and a menu with Rename… (inline, renames the chat) and Copy Path. Keys: `take_tab_bracket` (⇧⌘] / [), `take_tab_digit` (⌘1–9 / Alt+1–9) → `step_chat_tab`, `select_chat_tab`.
 - **Workspace switch:**
   - It parks the editor tabs with their worktree and restores the target's (`select_workspace`, `src/app/mod.rs:638`, via `EditorState::switch_worktree`). It is never refused for unsaved files. `delete_workspace` drops a removed worktree's files.
   - It calls `align_server_to_workspace` and `swap_session_input`. Keep both calls.
@@ -64,6 +71,7 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
   - The History mode filters are in `sidebar/navigation.rs:419-505` (period check at 419, project and period pickers from 429).
   - Search now applies the History filters too and lists every match unfolded (`sidebar/stepping.rs:106-116`, `sidebar.rs:527`). Unloaded chats are searched on a background thread (`chat_search.rs`), with hits in `sidebar.search_cache` keyed by `(wi, si)` (`state.rs:825`).
   - The chat-row hover button is a trash icon (Delete, `sidebar/workspace_list.rs:914`).
+  - Daily list (ticket 09): a loaded worktree's chat rows are its non-view-only chat tabs in strip order (`sidebar_row_chats`), with no "Show N more…" for chats. A project's main checkout is always a row of its own (`sidebar_row_place`, `list_row_chats`, `render_sidebar_workspace`): its branch with a "main" badge, or the folder name when there is no branch. A project row click folds and unfolds it (it opens the project only in search and History).
 - **Remote chat lists** arrive asynchronously after a placeholder (`remote.rs:1685-1720`).
 - **Explorer and Search** are `render_file_explorer` (`file_explorer/explorer_tree.rs:446`) and `render_project_search` (`file_explorer/project_search.rs:856`), drawn as the right sidebar Explorer's Files and Search views. Each toolbar starts with the Files | Search toggle (`render_explorer_view_toggle`). Find in Files and Find References (`show_project_search`, `find_references_at_caret`) show Search; opening a file reveals it in the tree but leaves the right sidebar as it is.
 - **Provider icons** are in `src/ui/provider_icon.rs`.
@@ -125,7 +133,7 @@ src/app/layout/
 
 `Tab` carries `draft: bool` (an unsaved buffer kept in a side file) and `cwd: Option<PathBuf>` (a terminal's directory) for reconcile steps 3 and 4. `persist.rs` does not save them yet: `decode_tab` sets them to `false`/`None`. Terminal tabs (18) and hot exit (23) add them to `TabDto`.
 
-`model`, `ops`, `status`, `reconcile` and `migrate` must not depend on egui. The UI side is `main_area.rs`, a new `tab_strip.rs`, the left sidebar and the right sidebar. `mod layout` in `src/app/mod.rs` allows dead code outside tests until the UI uses it (ticket 09).
+`model`, `ops`, `status`, `reconcile` and `migrate` must not depend on egui. The UI side is `main_area.rs`, a new `tab_strip.rs`, the left sidebar and the right sidebar. `mod layout` in `src/app/mod.rs` still allows dead code outside tests: the app uses the chat-tab commands (ticket 09); closing, pinning, splits and the other tab kinds use the rest.
 
 ## State being replaced (reference counts at `dfee2f3`)
 
@@ -146,8 +154,9 @@ src/app/layout/
 Update these together:
 - `src/app/commands.rs` (definitions and palette)
 - `eframe_app.rs:381-848` (`handle_app_keys` orders sheet, font, editor-tab and global keys; `handle_global_shortcuts` from 410)
-- `editor_tabs.rs:1040-1093`
-- `sidebar/stepping.rs:384-446`
+- `editor_tabs.rs:1040-1093` (ticket 09: no longer takes ⌥⌘← / → or Ctrl+PgDn / PgUp)
+- `sidebar/stepping.rs:384-446` (ticket 09: ⌥⌘← / → and Ctrl+PgDn / PgUp only; ⇧⌘] / [ moved to the strip)
+- `tab_strip.rs` (`take_tab_bracket`, `take_tab_digit`)
 - `file_explorer/folding.rs`
 - `file_explorer/editor_commands.rs`
 - `shortcuts_overlay.rs`
