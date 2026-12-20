@@ -412,6 +412,7 @@ impl OxiApp {
             SettingsExitAction::ToggleTerminal => self.toggle_terminal(),
             SettingsExitAction::ToggleGitPanel => self.toggle_git_panel_tab(None),
             SettingsExitAction::ToggleBrowserPanel => self.toggle_browser_panel(),
+            SettingsExitAction::ToggleRightSidebar => self.toggle_right_sidebar(),
             SettingsExitAction::ToggleGitBranches => {
                 self.toggle_git_panel_tab(Some(crate::app::git_panel::GitTab::Branches))
             }

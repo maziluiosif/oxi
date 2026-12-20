@@ -193,6 +193,13 @@ impl OxiApp {
         let git_width = settings.git_width;
         let browser_panel_open = settings.browser_panel_open;
         let browser_panel_width = settings.browser_panel_width;
+        let (right_open, right_mode) = if browser_panel_open {
+            (true, state::RightSidebarMode::Browser)
+        } else if git_open {
+            (true, state::RightSidebarMode::Git)
+        } else {
+            (false, state::RightSidebarMode::Git)
+        };
         let browser_binary_path = settings.browser_binary_path.clone();
         let browser_mgr = crate::browser::BrowserManager::shared();
         browser_mgr.set_backend(settings.browser_backend);
@@ -327,12 +334,12 @@ impl OxiApp {
                 pending_split: None,
                 chores: Vec::new(),
                 git_ui: state::GitUiState {
-                    open: git_open,
+                    open: right_open,
+                    mode: right_mode,
                     width: git_width,
                     ..Default::default()
                 },
                 browser_ui: browser_panel::BrowserPanelState {
-                    open: browser_panel_open,
                     width: browser_panel_width,
                     ..Default::default()
                 },

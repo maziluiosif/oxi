@@ -2262,6 +2262,7 @@ async fn handle_permission_respects_oxi_tool_confirmation_policy() {
         &mut bash_allowlist,
         &mut allowed_tools,
         false,
+        None,
         &cancel,
         &mut auto_approve,
         perm_req(1, "mcp__oxi__spawn_workers"),
@@ -2299,6 +2300,7 @@ async fn handle_permission_respects_oxi_tool_confirmation_policy() {
         &mut bash_allowlist,
         &mut allowed_tools,
         false,
+        None,
         &cancel,
         &mut auto_approve,
         perm_req(2, "mcp__oxi__team"),
@@ -2331,6 +2333,7 @@ async fn handle_permission_respects_oxi_tool_confirmation_policy() {
         &mut bash_allowlist,
         &mut allowed_tools,
         false,
+        None,
         &cancel,
         &mut auto_approve,
         perm_req(3, "mcp__oxi__merge_worker"),
@@ -2408,6 +2411,7 @@ async fn handle_permission_allows_read_only_bash_in_plan_mode_and_denies_mutatio
         &mut bash_allowlist,
         &mut allowed_tools,
         true,
+        None,
         &cancel,
         &mut auto_approve,
         bash_req(10, "rg -n \"spawn_workers\" src/ --glob '!target/**'"),
@@ -2438,6 +2442,7 @@ async fn handle_permission_allows_read_only_bash_in_plan_mode_and_denies_mutatio
         &mut bash_allowlist,
         &mut allowed_tools,
         true,
+        None,
         &cancel,
         &mut auto_approve,
         bash_req(11, "rm -rf src/"),
@@ -2451,6 +2456,115 @@ async fn handle_permission_allows_read_only_bash_in_plan_mode_and_denies_mutatio
     let reply: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(reply["id"], 11);
     assert_eq!(reply["result"]["outcome"]["optionId"], "reject-once");
+
+    drop(stdin);
+    let _ = child.wait().await;
+}
+
+#[tokio::test]
+async fn handle_permission_follows_active_composer_mode() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let mut child = Command::new(crate::agent::test_python_executable())
+        .args([
+            "-u",
+            "-c",
+            "import sys\nfor line in sys.stdin:\n sys.stdout.write(line)\n sys.stdout.flush()\n",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdin = Arc::new(AsyncMutex::new(child.stdin.take().unwrap()));
+    let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+
+    let bash_req = |id: u64| PermReq {
+        id: json!(id),
+        params: json!({
+            "sessionId": "s1",
+            "toolCall": {
+                "toolCallId": format!("call-{id}"),
+                "title": "cargo check",
+                "kind": "execute",
+                "rawInput": {"command": "cargo check"}
+            },
+            "options": [
+                {"optionId": "allow-once", "kind": "allow_once", "name": "Allow"},
+                {"optionId": "reject-once", "kind": "reject_once", "name": "Reject"}
+            ]
+        }),
+        child_cancel: None,
+        withdrawn: None,
+    };
+
+    let (ev_tx, ev_rx) = channel();
+    let (appr_tx, mut appr_rx) = channel();
+    let mut bash_allowlist = Vec::new();
+    let mut allowed_tools = Vec::new();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut auto_approve = false;
+
+    // Settings approvals are OFF, yet composer is in manual `default`: must still ask.
+    appr_tx.send(ApprovalDecision::Deny).unwrap();
+    handle_permission(
+        &stdin,
+        ev_tx.clone(),
+        &mut appr_rx,
+        ApprovalPolicy::disabled(),
+        &mut bash_allowlist,
+        &mut allowed_tools,
+        false,
+        Some("default"),
+        &cancel,
+        &mut auto_approve,
+        bash_req(1),
+    )
+    .await;
+    let events = drain(&ev_rx);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ApprovalRequest { name, .. } if name == "bash")),
+        "manual mode must ask even when global Settings approvals are off: {events:?}"
+    );
+    let line = tokio::time::timeout(Duration::from_secs(5), stdout.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["result"]["outcome"]["optionId"], "reject-once");
+
+    // Settings approvals are ON, yet composer is in `bypassPermissions`: must auto-allow external tools.
+    handle_permission(
+        &stdin,
+        ev_tx,
+        &mut appr_rx,
+        ApprovalPolicy::new(true, true),
+        &mut bash_allowlist,
+        &mut allowed_tools,
+        false,
+        Some("bypassPermissions"),
+        &cancel,
+        &mut auto_approve,
+        bash_req(2),
+    )
+    .await;
+    let events = drain(&ev_rx);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ApprovalRequest { .. })),
+        "bypassPermissions must not prompt for external bash calls: {events:?}"
+    );
+    let line = tokio::time::timeout(Duration::from_secs(5), stdout.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["result"]["outcome"]["optionId"], "allow-once");
 
     drop(stdin);
     let _ = child.wait().await;

@@ -1291,7 +1291,7 @@ mod browser_tests {
     fn open_from_composer_loads_the_panel_without_an_agent() {
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
-        app.conv.browser_ui.open = false;
+        app.conv.git_ui.open = false;
         let server = crate::runtime::runtime().unwrap().block_on(async {
             let server = MockServer::start().await;
             Mock::given(path("/test"))
@@ -1307,7 +1307,7 @@ mod browser_tests {
         let before = app.active_session().messages.len();
         app.conv.composer.input = format!("deschide {url}");
         app.send_message();
-        assert!(app.conv.browser_ui.open);
+        assert!(app.right_sidebar_browser_shown());
         assert!(app.conv.composer.input.is_empty());
         assert_eq!(app.active_session().messages.len(), before);
         let mgr = BrowserManager::shared();

@@ -1343,19 +1343,28 @@ impl Server {
             self.write_orchestrator_team(&id, &acp_session_key, &chat.root);
         }
         let command_line = effective.effective_acp_command();
-        for (config_id, value) in prompt.agent_options {
-            self.apply_agent_option(
-                &acp_session_key,
-                &command_line,
-                config_id,
-                value,
-                |result| {
-                    if let Err(e) = result {
-                        log::warn!("headless: could not set an agent option: {e}");
-                    }
-                },
-            );
-        }
+        let acp_options: Vec<crate::agent::acp::AcpSetOption> = prompt
+            .agent_options
+            .into_iter()
+            .map(|(config_id, value)| {
+                config_options::set_local(&acp_session_key, &command_line, &config_id, &value);
+                if config_options::is_permission_mode_option(
+                    &acp_session_key,
+                    &command_line,
+                    &config_id,
+                ) {
+                    config_options::remember_preferred(&command_line, &config_id, &value);
+                }
+                crate::agent::acp::AcpSetOption {
+                    session_key: acp_session_key.clone(),
+                    command_line: command_line.clone(),
+                    config_id,
+                    value,
+                    model: None,
+                    effort: None,
+                }
+            })
+            .collect();
         let run_id = self.next_run;
         self.next_run += 1;
         let (approval_tx, approval_rx) = mpsc::channel();
@@ -1387,7 +1396,29 @@ impl Server {
             steer: steer.clone(),
         };
         let worker_tx = self.worker_channel(&id, run_id);
-        let _join = crate::agent::spawn_agent_run(&self.executor, request, worker_tx);
+        let _join = if acp_options.is_empty() {
+            crate::agent::spawn_agent_run(&self.executor, request, worker_tx)
+        } else {
+            let acp = self.acp.clone();
+            let executor = self.executor.clone();
+            match crate::runtime::runtime() {
+                Ok(rt) => rt.spawn(async move {
+                    for opt in acp_options {
+                        if request.cancel.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        if let Err(e) = acp.set_option(opt).await {
+                            log::warn!("headless: could not set an agent option: {e}");
+                        }
+                    }
+                    drop(crate::agent::spawn_agent_run(&executor, request, worker_tx));
+                }),
+                Err(e) => {
+                    log::warn!("headless: runtime unavailable for agent options: {e}");
+                    crate::agent::spawn_agent_run(&self.executor, request, worker_tx)
+                }
+            }
+        };
         chat.run = Some(Run {
             id: run_id,
             approval_tx,

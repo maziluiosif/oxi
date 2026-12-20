@@ -87,25 +87,13 @@ impl OxiApp {
                 self.render_sidebar_resize_sep(ui, full_h, SIDEBAR_W_MIN, SIDEBAR_W_MAX);
             }
 
-            let git_open = self.conv.git_ui.open;
-            let git_w = if git_open {
-                self.conv.git_ui.width.clamp(
-                    crate::app::git_panel::GIT_W_MIN,
-                    crate::app::git_panel::GIT_W_MAX,
-                )
+            let right_open = self.conv.git_ui.open;
+            let right_w = if right_open {
+                self.right_sidebar_width()
             } else {
                 0.0
             };
-            let browser_open = self.conv.browser_ui.open;
-            let browser_w = if browser_open {
-                self.conv.browser_ui.width.clamp(
-                    crate::app::browser_panel::BROWSER_W_MIN,
-                    crate::app::browser_panel::BROWSER_W_MAX,
-                )
-            } else {
-                0.0
-            };
-            let chat_w = (ui.available_width() - git_w - browser_w).max(60.0);
+            let chat_w = (ui.available_width() - right_w).max(60.0);
             // `allocate_ui_with_layout` grows its parent allocation when a child reports a wider
             // `min_rect`. That is normally useful, but here it lets a narrow transcript (notably
             // while its scrollbar appears and text re-wraps) push the fixed-width git panel to
@@ -239,45 +227,21 @@ impl OxiApp {
             drop(chat_ui);
             ui.advance_cursor_after_rect(chat_rect);
 
-            // Right browser panel (sits next to chat so user can watch agents browse live).
-            if browser_open {
-                self.render_browser_resize_sep(ui, full_h, git_w);
-                let browser_rect =
-                    egui::Rect::from_min_size(ui.cursor().min, egui::vec2(browser_w, full_h));
-                let mut browser_ui = ui.new_child(
+            // Right sidebar (shared column for Source Control and Browser, with per-mode width).
+            if right_open {
+                self.render_right_sidebar_resize_sep(ui, full_h);
+                let right_rect =
+                    egui::Rect::from_min_size(ui.cursor().min, egui::vec2(right_w, full_h));
+                let mut right_ui = ui.new_child(
                     egui::UiBuilder::new()
-                        .id_salt("fixed_browser_column")
-                        .max_rect(browser_rect)
+                        .id_salt("fixed_right_sidebar")
+                        .max_rect(right_rect)
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
-                browser_ui.shrink_clip_rect(browser_rect);
-                self.render_browser_panel(&mut browser_ui);
-                drop(browser_ui);
-                ui.advance_cursor_after_rect(browser_rect);
-            }
-
-            // Right git panel
-            if git_open {
-                self.render_git_resize_sep(ui, full_h);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(git_w, full_h),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_min_height(full_h);
-                        Frame::new()
-                            .fill(c_bg_sidebar())
-                            .inner_margin(Margin {
-                                left: 0,
-                                right: 0,
-                                top: 0,
-                                bottom: 0,
-                            })
-                            .show(ui, |ui| {
-                                self.render_git_panel(ui, full_h);
-                            });
-                        ui.expand_to_include_rect(ui.max_rect());
-                    },
-                );
+                right_ui.shrink_clip_rect(right_rect);
+                self.render_right_sidebar(&mut right_ui);
+                drop(right_ui);
+                ui.advance_cursor_after_rect(right_rect);
             }
         });
     }
@@ -300,10 +264,7 @@ impl OxiApp {
         } else {
             crate::ui::window_chrome::WINDOW_CONTROLS_W + 8.0
         };
-        let right_inset = if self.conv.git_ui.open
-            || self.conv.browser_ui.open
-            || self.conv.editor.split_rendered
-        {
+        let right_inset = if self.conv.git_ui.open || self.conv.editor.split_rendered {
             10.0
         } else {
             crate::ui::window_chrome::RIGHT_CONTROLS_W + 4.0
@@ -665,49 +626,212 @@ impl OxiApp {
         });
     }
 
-    pub(super) fn render_browser_resize_sep(&mut self, ui: &mut Ui, full_h: f32, git_w: f32) {
-        const SEP_W: f32 = 6.0;
-        let boundary_x = ui.cursor().min.x;
-        let sep_rect = egui::Rect::from_min_max(
-            egui::pos2(boundary_x - SEP_W * 0.5, ui.min_rect().top()),
-            egui::pos2(boundary_x + SEP_W * 0.5, ui.min_rect().top() + full_h),
-        );
-        let sep = ui.interact(sep_rect, ui.id().with("browser_sep"), Sense::drag());
-        if sep.hovered() || sep.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-        }
-        if sep.dragged()
-            && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
-        {
-            self.conv.browser_ui.width = (ui.max_rect().right() - git_w - pos.x).clamp(
-                crate::app::browser_panel::BROWSER_W_MIN,
-                crate::app::browser_panel::BROWSER_W_MAX,
-            );
-            self.conv.settings.browser_panel_width = self.conv.browser_ui.width;
-        }
-        if sep.drag_stopped() {
-            self.save_settings_quietly();
-        }
-        let col = if sep.hovered() || sep.dragged() {
-            c_accent()
-        } else {
-            c_border_subtle()
-        };
-        ui.painter().vline(
-            sep_rect.center().x,
-            sep_rect.y_range(),
-            Stroke::new(1.0, col),
-        );
+    pub(crate) fn right_sidebar_mode_shown(&self, mode: super::state::RightSidebarMode) -> bool {
+        self.conv.git_ui.open && self.conv.git_ui.mode == mode
     }
 
-    pub(super) fn render_git_resize_sep(&mut self, ui: &mut Ui, full_h: f32) {
+    pub(crate) fn right_sidebar_git_shown(&self) -> bool {
+        self.right_sidebar_mode_shown(super::state::RightSidebarMode::Git)
+    }
+
+    pub(crate) fn right_sidebar_browser_shown(&self) -> bool {
+        self.right_sidebar_mode_shown(super::state::RightSidebarMode::Browser)
+    }
+
+    pub(crate) fn right_sidebar_width(&self) -> f32 {
+        match self.conv.git_ui.mode {
+            super::state::RightSidebarMode::Git => self.conv.git_ui.width.clamp(
+                crate::app::git_panel::GIT_W_MIN,
+                crate::app::git_panel::GIT_W_MAX,
+            ),
+            super::state::RightSidebarMode::Browser => self.conv.browser_ui.width.clamp(
+                crate::app::browser_panel::BROWSER_W_MIN,
+                crate::app::browser_panel::BROWSER_W_MAX,
+            ),
+        }
+    }
+
+    pub(crate) fn persist_right_sidebar_state(&mut self) {
+        self.conv.settings.git_open = self.right_sidebar_git_shown();
+        self.conv.settings.browser_panel_open = self.right_sidebar_browser_shown();
+        self.save_settings_quietly();
+    }
+
+    pub(crate) fn set_right_sidebar_mode(&mut self, mode: super::state::RightSidebarMode) {
+        self.conv.git_ui.open = true;
+        self.conv.git_ui.mode = mode;
+        self.persist_right_sidebar_state();
+        if mode == super::state::RightSidebarMode::Git {
+            self.ensure_git_channels();
+            let _ = self
+                .conv
+                .git_ui
+                .tx
+                .as_ref()
+                .map(|t| t.send(crate::git::GitOp::Refresh));
+        }
+    }
+
+    pub(crate) fn toggle_right_sidebar(&mut self) {
+        self.close_settings_page();
+        self.conv.git_ui.open = !self.conv.git_ui.open;
+        self.persist_right_sidebar_state();
+        if self.right_sidebar_git_shown() {
+            self.ensure_git_channels();
+            let _ = self
+                .conv
+                .git_ui
+                .tx
+                .as_ref()
+                .map(|t| t.send(crate::git::GitOp::Refresh));
+        }
+        self.focus_active_view_next_frame();
+    }
+
+    fn render_right_sidebar(&mut self, ui: &mut Ui) {
+        use super::state::RightSidebarMode;
+
+        let mode = self.conv.git_ui.mode;
+        let browser_snap = if mode == RightSidebarMode::Browser {
+            self.sync_browser_panel_frame(ui)
+        } else {
+            crate::browser::BrowserManager::shared().ui_snapshot()
+        };
+
+        let header_h = crate::ui::window_chrome::CHAT_HEADER_H;
+        let (h_rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), header_h), Sense::hover());
+        ui.painter().rect_filled(h_rect, 0.0, c_bg_sidebar());
+        ui.painter().hline(
+            h_rect.x_range(),
+            h_rect.bottom() - 0.5,
+            Stroke::new(1.0, c_border_subtle()),
+        );
+        let right_pad = crate::ui::window_chrome::RIGHT_CONTROLS_W + 4.0;
+        let inner_h = egui::Rect::from_min_max(
+            egui::pos2(h_rect.left() + 8.0, h_rect.top()),
+            egui::pos2(
+                (h_rect.right() - right_pad).max(h_rect.left() + 80.0),
+                h_rect.bottom(),
+            ),
+        );
+
+        let mut switch_to: Option<RightSidebarMode> = None;
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(inner_h)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if crate::ui::chrome::icon_button_plain(
+                    ui,
+                    ICON_GIT,
+                    22.0,
+                    mode == RightSidebarMode::Git,
+                )
+                .on_hover_text("Source Control")
+                .clicked()
+                    && mode != RightSidebarMode::Git
+                {
+                    switch_to = Some(RightSidebarMode::Git);
+                }
+                let browser_hover = if browser_snap.error_count > 0 {
+                    format!("Browser · {} error(s)", browser_snap.error_count)
+                } else if browser_snap.running {
+                    "Browser · running".to_string()
+                } else {
+                    "Browser".to_string()
+                };
+                if crate::ui::chrome::icon_button_plain(
+                    ui,
+                    ICON_GLOBE,
+                    22.0,
+                    mode == RightSidebarMode::Browser,
+                )
+                .on_hover_text(browser_hover)
+                .clicked()
+                    && mode != RightSidebarMode::Browser
+                {
+                    switch_to = Some(RightSidebarMode::Browser);
+                }
+                ui.add_space(4.0);
+                match mode {
+                    RightSidebarMode::Git => {
+                        ui.label(strong_rich("Source Control", FS_SMALL, c_text_strong()));
+                        if self.conv.git.busy {
+                            ui.add_space(4.0);
+                            crate::theme::spinner(ui, 12.0, c_text_muted());
+                            let op = self
+                                .conv
+                                .git
+                                .last_op
+                                .clone()
+                                .unwrap_or_else(|| "working".to_string());
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(op).size(FS_TINY).color(c_text_muted()),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text("Git operation in progress");
+                        }
+                    }
+                    RightSidebarMode::Browser => {
+                        ui.label(strong_rich("Browser", FS_SMALL, c_text_strong()));
+                        let engine_badge = if browser_snap.using_native_webview {
+                            browser_snap.binary_name.as_deref().or(Some(
+                                crate::browser::webview::WebViewBridge::engine_display_name(),
+                            ))
+                        } else {
+                            browser_snap
+                                .binary_name
+                                .as_deref()
+                                .or(browser_snap.detected_binary.as_deref())
+                        };
+                        if let Some(bin) = engine_badge {
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(bin).size(FS_TINY).color(c_text_muted()),
+                                )
+                                .truncate(),
+                            );
+                        }
+                    }
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    match mode {
+                        RightSidebarMode::Git => self.render_git_header_actions(ui),
+                        RightSidebarMode::Browser => {
+                            self.render_browser_header_actions(ui, &browser_snap)
+                        }
+                    }
+                });
+            },
+        );
+
+        if let Some(target) = switch_to {
+            self.set_right_sidebar_mode(target);
+            ui.ctx().request_repaint();
+            return;
+        }
+
+        match self.conv.git_ui.mode {
+            RightSidebarMode::Git => self.render_git_panel_body(ui),
+            RightSidebarMode::Browser => self.render_browser_panel_body(ui, &browser_snap),
+        }
+    }
+
+    pub(super) fn render_right_sidebar_resize_sep(&mut self, ui: &mut Ui, full_h: f32) {
         const SEP_W: f32 = 6.0;
         let boundary_x = ui.cursor().min.x;
         let sep_rect = egui::Rect::from_min_max(
             egui::pos2(boundary_x - SEP_W * 0.5, ui.min_rect().top()),
             egui::pos2(boundary_x + SEP_W * 0.5, ui.min_rect().top() + full_h),
         );
-        let sep = ui.interact(sep_rect, ui.id().with("git_sep"), Sense::drag());
+        let sep = ui.interact(sep_rect, ui.id().with("right_sidebar_sep"), Sense::drag());
         if sep.hovered() || sep.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
@@ -716,17 +840,26 @@ impl OxiApp {
         {
             // Position-based like the sidebar sep (see there for why deltas jitter).
             // The panel's right edge is pinned to the window, so width = right - pointer.
-            self.conv.git_ui.width = (ui.max_rect().right() - pos.x).clamp(
-                crate::app::git_panel::GIT_W_MIN,
-                crate::app::git_panel::GIT_W_MAX,
-            );
-            self.conv.settings.git_width = self.conv.git_ui.width;
+            let raw_w = ui.max_rect().right() - pos.x;
+            match self.conv.git_ui.mode {
+                super::state::RightSidebarMode::Git => {
+                    self.conv.git_ui.width = raw_w.clamp(
+                        crate::app::git_panel::GIT_W_MIN,
+                        crate::app::git_panel::GIT_W_MAX,
+                    );
+                    self.conv.settings.git_width = self.conv.git_ui.width;
+                }
+                super::state::RightSidebarMode::Browser => {
+                    self.conv.browser_ui.width = raw_w.clamp(
+                        crate::app::browser_panel::BROWSER_W_MIN,
+                        crate::app::browser_panel::BROWSER_W_MAX,
+                    );
+                    self.conv.settings.browser_panel_width = self.conv.browser_ui.width;
+                }
+            }
         }
-        if sep.drag_stopped()
-            && let Err(e) = self.conv.settings.save()
-        {
-            self.run_state_mut(self.active_session_key()).stream_error =
-                Some(format!("Save settings: {e}"));
+        if sep.drag_stopped() {
+            self.save_settings_quietly();
         }
         let col = if sep.hovered() || sep.dragged() {
             c_accent()
@@ -1165,4 +1298,66 @@ fn switcher_action_row(ui: &mut Ui, icon: &str, label: &str, shortcut: &str) -> 
         );
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::state::RightSidebarMode;
+
+    #[test]
+    fn right_sidebar_modes_are_exclusive_and_keep_separate_widths() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.conv.git_ui.open = false;
+        app.conv.git_ui.mode = RightSidebarMode::Git;
+        app.conv.git_ui.width = 300.0;
+        app.conv.browser_ui.width = 620.0;
+
+        assert!(!app.right_sidebar_git_shown());
+        assert!(!app.right_sidebar_browser_shown());
+        assert_eq!(app.right_sidebar_width(), 300.0);
+
+        app.conv.git_ui.open = true;
+        assert!(app.right_sidebar_git_shown());
+        assert!(!app.right_sidebar_browser_shown());
+        assert_eq!(app.right_sidebar_width(), 300.0);
+
+        app.conv.git_ui.mode = RightSidebarMode::Browser;
+        assert!(!app.right_sidebar_git_shown());
+        assert!(app.right_sidebar_browser_shown());
+        assert_eq!(app.right_sidebar_width(), 620.0);
+
+        // Switching back to Git restores Git's own width and clamp bounds.
+        app.conv.git_ui.mode = RightSidebarMode::Git;
+        app.conv.git_ui.width = 100.0;
+        assert_eq!(app.right_sidebar_width(), crate::app::git_panel::GIT_W_MIN);
+
+        // Browser keeps its wider clamp bounds independently of Git.
+        app.conv.git_ui.mode = RightSidebarMode::Browser;
+        app.conv.browser_ui.width = 900.0;
+        assert_eq!(app.right_sidebar_width(), 900.0);
+        app.conv.browser_ui.width = 100.0;
+        assert_eq!(
+            app.right_sidebar_width(),
+            crate::app::browser_panel::BROWSER_W_MIN
+        );
+    }
+
+    #[test]
+    fn distraction_free_restores_right_sidebar_in_browser_mode() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.conv.git_ui.open = true;
+        app.conv.git_ui.mode = RightSidebarMode::Browser;
+
+        app.toggle_distraction_free();
+        assert!(!app.conv.git_ui.open);
+        assert!(!app.right_sidebar_browser_shown());
+
+        app.toggle_distraction_free();
+        assert!(app.conv.git_ui.open);
+        assert!(app.right_sidebar_browser_shown());
+        assert!(!app.right_sidebar_git_shown());
+    }
 }

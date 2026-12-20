@@ -30,7 +30,7 @@ use super::backend::{resolve_cli_binary, split_shell_words};
 use super::commands::AcpSlashCommand;
 use super::config_options::{self, AcpConfigKind, AcpConfigOption};
 use super::import::{AcpImport, ExternalSession, without_oxi_preamble};
-use super::permissions::wait_decision;
+use super::permissions::{effective_policy_for_mode, wait_decision};
 use super::rpc::{drain_stderr, write_line};
 use super::{
     ACP_PLAN_MODE_PREFIX, AcpPrompt, AcpSetOption, CANCEL_WAIT_LIMIT, LaunchSpec, autonomous,
@@ -1051,6 +1051,14 @@ pub(super) async fn run_prompt(
                 }
                 maybe_req = ctrl_rx.recv() => {
                     if let Some(creq) = maybe_req {
+                        let current_mode = {
+                            let st = handles.state.lock().unwrap_or_else(|e| e.into_inner());
+                            if st.mode == "plan" {
+                                st.restore_mode.clone()
+                            } else {
+                                Some(st.mode.clone())
+                            }
+                        };
                         handle_control_request(
                             &handles.stdin,
                             &event_tx,
@@ -1059,6 +1067,7 @@ pub(super) async fn run_prompt(
                             &mut bash_allowlist,
                             &mut allowed_tools,
                             effective_plan_mode,
+                            current_mode.as_deref(),
                             &cancel,
                             &mut auto_approve,
                             creq,
@@ -1258,6 +1267,14 @@ pub(super) async fn run_attach(
                 done = &mut done_rx => break done.ok(),
                 maybe_req = ctrl_rx.recv() => {
                     if let Some(creq) = maybe_req {
+                        let current_mode = {
+                            let st = handles.state.lock().unwrap_or_else(|e| e.into_inner());
+                            if st.mode == "plan" {
+                                st.restore_mode.clone()
+                            } else {
+                                Some(st.mode.clone())
+                            }
+                        };
                         handle_control_request(
                             &handles.stdin,
                             &event_tx,
@@ -1266,6 +1283,7 @@ pub(super) async fn run_attach(
                             &mut bash_allowlist,
                             &mut allowed_tools,
                             effective_plan_mode,
+                            current_mode.as_deref(),
                             &cancel,
                             &mut auto_approve,
                             creq,
@@ -1354,6 +1372,7 @@ async fn handle_control_request(
     bash_allowlist: &mut Vec<String>,
     allowed_tools: &mut Vec<String>,
     plan_mode: bool,
+    current_mode: Option<&str>,
     cancel: &Arc<AtomicBool>,
     auto_approve: &mut bool,
     req: ClaudeControlReq,
@@ -1412,6 +1431,8 @@ async fn handle_control_request(
 
             // oxi's own tools ask per Settings > Agent > "Ask before oxi tools" (through
             // `requires_approval`); its read-only ones may run in plan mode.
+            let (effective_policy, bypass_external) =
+                effective_policy_for_mode(approval_policy, current_mode);
             let oxi_read_only = oxi_name.is_some_and(|tool| {
                 tool == effective_name && crate::settings::oxi_tool_is_read_only(tool)
             });
@@ -1425,8 +1446,9 @@ async fn handle_control_request(
             } else if plan_mode && !is_read_only && !oxi_read_only && tool_name != "ExitPlanMode" {
                 Some(ApprovalDecision::Deny)
             } else if *auto_approve
+                || (bypass_external && oxi_name.is_none())
                 || is_computer_use_tool(tool_name)
-                || !approval_policy.requires_approval(&effective_name)
+                || !effective_policy.requires_approval(&effective_name)
                 || crate::agent::approval::tool_allowed(&effective_name, allowed_tools)
                 || (effective_name == "bash"
                     && crate::agent::approval::bash_command_arg(&effective_args).is_some_and(|c| {

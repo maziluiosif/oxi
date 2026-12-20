@@ -194,7 +194,7 @@ impl OxiApp {
                             egui::Key::B,
                         );
                         let browser_snap = crate::browser::BrowserManager::shared().ui_snapshot();
-                        let browser_on = !settings_on && self.conv.browser_ui.open;
+                        let browser_on = !settings_on && self.right_sidebar_browser_shown();
                         let browser_hover = if browser_snap.error_count > 0 {
                             format!(
                                 "Toggle built-in browser ({key_browser}) · {} error(s)",
@@ -231,8 +231,8 @@ impl OxiApp {
 
                         if self.conv.git.repo {
                             self.render_pr_pill(ui);
-                            let branches_on =
-                                self.conv.git_ui.open && self.conv.git_ui.tab == GitTab::Branches;
+                            let branches_on = self.right_sidebar_git_shown()
+                                && self.conv.git_ui.tab == GitTab::Branches;
                             let mut label = self.conv.git.branch.clone();
                             if self.conv.git.ahead > 0 {
                                 label.push_str(&format!(" \u{2191}{}", self.conv.git.ahead));

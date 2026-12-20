@@ -48,6 +48,54 @@ pub(super) struct PermReq {
     pub(super) withdrawn: Option<Arc<AtomicBool>>,
 }
 
+/// Adjust oxi's base approval policy to match the agent's active composer permission mode.
+///
+/// The composer picker controls the agent's mode (`default`, `acceptEdits`, `auto`,
+/// `bypassPermissions`/`full_access`, …), while Settings → Permissions holds oxi's global
+/// defaults and per-oxi-tool toggles. Respecting the active mode here guarantees:
+/// - manual/supervised modes always ask even if global Settings approvals are turned off;
+/// - `acceptEdits` lets edits through without asking while still asking for commands;
+/// - `bypassPermissions`/`full_access` auto-approves external tools even if an adapter escalates
+///   a permission request (while explicit per-oxi-tool toggles continue to apply).
+///
+/// Returns `(effective_policy, bypass_external)`. `plan` mode is handled before policy checks.
+pub(super) fn effective_policy_for_mode(
+    base: ApprovalPolicy,
+    mode: Option<&str>,
+) -> (ApprovalPolicy, bool) {
+    let Some(raw) = mode.map(str::trim).filter(|m| !m.is_empty()) else {
+        return (base, false);
+    };
+    let mode = raw.rsplit_once('#').map_or(raw, |(_, frag)| frag);
+    match mode {
+        "default" | "ask" | "supervised" | "untrusted" | "on-request" | "auto" => (
+            ApprovalPolicy {
+                write_edit: true,
+                bash: true,
+                oxi_tools: base.oxi_tools,
+            },
+            false,
+        ),
+        "acceptEdits" | "accept_edits" | "auto_edit" | "autoEdit" => (
+            ApprovalPolicy {
+                write_edit: false,
+                bash: true,
+                oxi_tools: base.oxi_tools,
+            },
+            false,
+        ),
+        "bypassPermissions" | "full_access" | "full-access" | "yolo" | "never" => (
+            ApprovalPolicy {
+                write_edit: false,
+                bash: false,
+                oxi_tools: base.oxi_tools,
+            },
+            true,
+        ),
+        _ => (base, false),
+    }
+}
+
 /// Resolve one forwarded `session/request_permission` request: ask the UI (unless approval is
 /// disabled or already auto-approved), then answer the agent with the selected option.
 #[allow(clippy::too_many_arguments)]
@@ -59,6 +107,7 @@ pub(super) async fn handle_permission(
     bash_allowlist: &mut Vec<String>,
     allowed_tools: &mut Vec<String>,
     plan_mode: bool,
+    current_mode: Option<&str>,
     cancel: &Arc<AtomicBool>,
     auto_approve: &mut bool,
     pr: PermReq,
@@ -69,12 +118,16 @@ pub(super) async fn handle_permission(
     let (name, args) = permission_name_args(&pr.params["toolCall"]);
     let options = pr.params["options"].as_array().cloned().unwrap_or_default();
     let kind = pr.params["toolCall"]["kind"].as_str().unwrap_or("");
+    let (effective_policy, bypass_external) =
+        effective_policy_for_mode(approval_policy, current_mode);
 
     // oxi's own tools ask per Settings > Agent > "Ask before oxi tools" (through
     // `requires_approval`); its read-only ones may run in plan mode whatever kind the agent
     // reports.
-    let oxi_read_only = super::oxi_mcp::oxi_tool(&pr.params["toolCall"])
-        .is_some_and(|tool| tool == name && crate::settings::oxi_tool_is_read_only(tool));
+    let oxi_tool = super::oxi_mcp::oxi_tool(&pr.params["toolCall"]);
+    let oxi_read_only =
+        oxi_tool.is_some_and(|tool| tool == name && crate::settings::oxi_tool_is_read_only(tool));
+    let is_oxi_tool = oxi_tool.is_some();
     let bash_read_only = name == "bash"
         && args
             .as_ref()
@@ -85,8 +138,9 @@ pub(super) async fn handle_permission(
     } else if plan_mode && !acp_kind_is_read_only(kind) && !oxi_read_only {
         Some(ApprovalDecision::Deny)
     } else if *auto_approve
+        || (bypass_external && !is_oxi_tool)
         || crate::computer_use::is_acp_tool(&pr.params["toolCall"])
-        || !approval_policy.requires_approval(&name)
+        || !effective_policy.requires_approval(&name)
         || crate::agent::approval::tool_allowed(&name, allowed_tools)
         || (name == "bash"
             && args
@@ -268,4 +322,64 @@ pub(super) fn permission_name_args(tool: &Value) -> (String, Option<Value>) {
         other => other.to_string(),
     };
     (name, raw_input.cloned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effective_policy_follows_composer_mode_and_keeps_oxi_tools() {
+        let mut settings = crate::settings::AppSettings {
+            require_write_edit_approval: false,
+            require_bash_approval: false,
+            ..Default::default()
+        };
+        settings.oxi_tool_confirmation.insert("team".into(), true);
+        let base = ApprovalPolicy::from_settings(&settings);
+
+        for manual in [
+            "default",
+            "ask",
+            "supervised",
+            "untrusted",
+            "on-request",
+            "auto",
+            "https://agentclientprotocol.com/protocol/session-modes#ask",
+        ] {
+            let (p, bypass) = effective_policy_for_mode(base, Some(manual));
+            assert!(p.write_edit && p.bash, "{manual} must ask");
+            assert!(!bypass, "{manual} must not bypass");
+            assert!(p.requires_approval("bash"));
+            assert!(p.requires_approval("edit"));
+            assert!(p.requires_approval("team"));
+        }
+
+        let (edits, bypass) = effective_policy_for_mode(base, Some("acceptEdits"));
+        assert!(!edits.write_edit && edits.bash);
+        assert!(!bypass);
+        assert!(!edits.requires_approval("edit"));
+        assert!(edits.requires_approval("bash"));
+
+        for full in [
+            "bypassPermissions",
+            "full_access",
+            "full-access",
+            "yolo",
+            "never",
+            "https://agentclientprotocol.com/protocol/session-modes#yolo",
+        ] {
+            let (p, bypass) = effective_policy_for_mode(base, Some(full));
+            assert!(!p.write_edit && !p.bash);
+            assert!(bypass, "{full} must bypass external");
+            assert!(p.requires_approval("team"), "explicit oxi toggle stays on");
+        }
+
+        let (fallback, bypass) = effective_policy_for_mode(base, None);
+        assert_eq!(fallback, base);
+        assert!(!bypass);
+        let (unknown, bypass) = effective_policy_for_mode(base, Some("custom_mode"));
+        assert_eq!(unknown, base);
+        assert!(!bypass);
+    }
 }
