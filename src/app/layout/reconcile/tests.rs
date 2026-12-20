@@ -67,6 +67,7 @@ fn tab(key: TabKey) -> Tab {
         draft: false,
         cwd: None,
         last_outcome: None,
+        unseen: false,
     }
 }
 
@@ -288,6 +289,7 @@ fn terminal(cwd: &Path) -> Tab {
     Tab {
         cwd: Some(cwd.to_path_buf()),
         last_outcome: None,
+        unseen: false,
         ..tab(TabKey::Terminal)
     }
 }

@@ -383,10 +383,10 @@ impl OxiApp {
             || self.conv.sidebar.renaming_session == Some((wi, si))
             || self.session_row_is_running(wi, si)
             || self.session_row_has_error(wi, si)
+            || self.chat_unseen(wi, si)
             || self.run_state(key).is_some_and(|run| {
-                run.completion_unseen
-                    || (run.pending_approval.is_some()
-                        && (key != self.active_session_key() || !self.active_chat_is_visible(ctx)))
+                run.pending_approval.is_some()
+                    && (key != self.active_session_key() || !self.active_chat_is_visible(ctx))
             })
     }
 

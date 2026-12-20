@@ -111,16 +111,25 @@ impl OxiApp {
             })
             .collect();
         let now = SystemTime::now();
+        // A project's rows: its own checkout and its work trees.
+        let parents = &parents;
+        let rows =
+            |wi: usize| (0..parents.len()).filter(move |&w| w == wi || parents[w] == Some(wi));
+        let activity = |wi: usize| {
+            rows(wi)
+                .filter_map(|w| self.sidebar_row_activity(w, now))
+                .max()
+        };
         // Every sort is stable: ties keep the order projects were added in.
-        projects.sort_by_cached_key(|&wi| {
-            Reverse(match self.conv.settings.sidebar_sort {
-                SidebarSort::DateCreated => added_time(workspaces[wi].added_at),
-                SidebarSort::LastActivity => (0..parents.len())
-                    .filter(|&w| w == wi || parents[w] == Some(wi))
-                    .filter_map(|w| self.sidebar_row_activity(w, now))
-                    .max(),
-            })
-        });
+        match self.conv.settings.sidebar_sort {
+            SidebarSort::DateCreated => {
+                projects.sort_by_cached_key(|&wi| Reverse(added_time(workspaces[wi].added_at)));
+            }
+            SidebarSort::LastActivity => projects.sort_by_cached_key(|&wi| Reverse(activity(wi))),
+            SidebarSort::Smart => projects.sort_by_cached_key(|&wi| {
+                Reverse(self.roll_up_rows(rows(wi)).smart_key(activity(wi)))
+            }),
+        }
         if let Some(held) = &self.conv.sidebar.held_order {
             projects.sort_by_key(|&wi| held_rank(&held.projects, Some(&workspaces[wi].root_path)));
         }
@@ -153,7 +162,7 @@ impl OxiApp {
             let session = &ws.sessions[si];
             let time = match sort {
                 SidebarSort::DateCreated => chat_created(session, now),
-                SidebarSort::LastActivity => session.modified,
+                SidebarSort::LastActivity | SidebarSort::Smart => session.modified,
             };
             (group, Reverse(time))
         });
@@ -214,9 +223,10 @@ impl OxiApp {
         let mut newest = added_time(workspace.added_at);
         for (si, session) in workspace.sessions.iter().enumerate() {
             let live = self.session_row_is_running(wi, si)
+                || self.chat_unseen(wi, si)
                 || self
                     .run_state(self.session_key(wi, si))
-                    .is_some_and(|run| run.completion_unseen || run.pending_approval.is_some());
+                    .is_some_and(|run| run.pending_approval.is_some());
             if live {
                 return Some(now);
             }
@@ -261,12 +271,19 @@ impl OxiApp {
         let workspaces = &self.conv.workspaces;
         let now = SystemTime::now();
         let mut children: Vec<usize> = self.sidebar_worktree_rows(wi).collect();
-        children.sort_by_cached_key(|&child| {
-            Reverse(match self.conv.settings.sidebar_sort {
-                SidebarSort::DateCreated => added_time(workspaces[child].added_at),
-                SidebarSort::LastActivity => self.sidebar_row_activity(child, now),
-            })
-        });
+        let activity = |child: usize| self.sidebar_row_activity(child, now);
+        match self.conv.settings.sidebar_sort {
+            SidebarSort::DateCreated => {
+                children
+                    .sort_by_cached_key(|&child| Reverse(added_time(workspaces[child].added_at)));
+            }
+            SidebarSort::LastActivity => {
+                children.sort_by_cached_key(|&child| Reverse(activity(child)))
+            }
+            SidebarSort::Smart => children.sort_by_cached_key(|&child| {
+                Reverse(self.roll_up_rows([child]).smart_key(activity(child)))
+            }),
+        }
         if let Some(held) = self
             .conv
             .sidebar

@@ -64,8 +64,11 @@ impl OxiApp {
     }
 
     /// Save the dirty documents covered by the prompt, stopping on the first failure. Quitting
-    /// covers those of every worktree.
+    /// covers those of every worktree. Untitled buffers ask where they go first.
     fn save_dirty_editor_documents(&mut self, prompt: &EditorPrompt) -> bool {
+        if !self.save_untitled_documents(prompt) {
+            return false;
+        }
         if matches!(prompt, EditorPrompt::Exit) && !self.save_parked_documents() {
             return false;
         }
@@ -83,6 +86,37 @@ impl OxiApp {
                     "{}: {error} Cancel to review this file.",
                     self.conv.editor.documents[index].path.display()
                 ));
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Asks where each unsaved untitled buffer the prompt covers goes and saves it there,
+    /// stopping when one is not saved.
+    fn save_untitled_documents(&mut self, prompt: &EditorPrompt) -> bool {
+        let worktrees = match prompt {
+            EditorPrompt::Exit => (0..self.conv.workspaces.len()).collect(),
+            _ => vec![self.conv.active_workspace],
+        };
+        let untitled: Vec<(usize, u32)> = worktrees
+            .into_iter()
+            .flat_map(|wi| {
+                self.documents_of(wi)
+                    .iter()
+                    .filter(|d| dirty_document_in_prompt(d, prompt))
+                    .filter_map(move |d| Some((wi, d.untitled?)))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for (wi, n) in untitled {
+            if !self.save_untitled(wi, n) {
+                if self.conv.editor.error.is_none() {
+                    self.conv.editor.error = Some(format!(
+                        "{} was not saved. Cancel to review it.",
+                        super::untitled::untitled_name(n)
+                    ));
+                }
                 return false;
             }
         }
@@ -291,7 +325,18 @@ impl OxiApp {
         match prompt {
             EditorPrompt::Close(path) => {
                 if save {
-                    if self.conv.editor.documents[index].is_scratchpad {
+                    if let Some(n) = self.conv.editor.documents[index].untitled {
+                        let wi = self.conv.active_workspace;
+                        let Some(target) = self.ask_where_to_save(wi, n) else {
+                            // The dialog was cancelled, and so is the close.
+                            self.conv.editor.prompt = None;
+                            return;
+                        };
+                        if let Err(error) = self.write_untitled(index, &target) {
+                            self.conv.editor.error = Some(error);
+                            return;
+                        }
+                    } else if self.conv.editor.documents[index].is_scratchpad {
                         self.autosave_scratchpad(index);
                         if self.conv.editor.documents[index].is_dirty() {
                             return;

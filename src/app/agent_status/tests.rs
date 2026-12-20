@@ -253,6 +253,7 @@ fn a_turn_a_crash_left_unfinished_shows_failed_at_start_and_is_still_reported_wh
     app.mark_crashed_turns_failed();
 
     assert_eq!(status(app, 0), ChatStatus::Failed);
+    assert!(app.chat_unseen(0, 0), "it failed while nobody looked");
     let recovery = crate::session_store::run_journal::recover(&crashed.file);
     assert!(
         recovery.is_some_and(|r| r.interrupted.is_some()),
@@ -272,6 +273,191 @@ fn a_crash_journal_restored_when_a_chat_is_read_leaves_it_failed() {
             .is_some_and(|r| r.interrupted.is_some())
     );
     assert_eq!(status(app, 0), ChatStatus::Failed);
+}
+
+// Unseen
+
+/// A context whose window is focused or not.
+fn window(focused: bool) -> egui::Context {
+    let ctx = egui::Context::default();
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .focused = Some(focused);
+    input.focused = focused;
+    let _ = ctx.run_ui(input, |_| {});
+    ctx
+}
+
+fn saved_unseen(app: &OxiApp, si: usize) -> bool {
+    let file = app.layouts.snapshot_for_test();
+    let layout = &file.worktrees[&PathBuf::from("/tmp/oxi-status-a")];
+    let chat = ChatRef::SessionFile(PathBuf::from(chat_file(["a", "b"][si])));
+    let tab = layout.find(&TabKey::Chat(chat)).expect("a tab");
+    layout.tab(tab).unwrap().unseen()
+}
+
+#[test]
+fn a_chat_that_finishes_in_the_background_is_unseen_and_saved_until_it_is_shown() {
+    let mut app = app();
+    let ctx = window(true);
+    app.watch_unseen(&ctx);
+    let tx = start_turn(&mut app, 1);
+    app.watch_unseen(&ctx);
+    tx.send(AgentEvent::Finished(AgentOutcome::Success {
+        wire_cache: None,
+    }))
+    .unwrap();
+    drop(tx);
+    app.drain_agent(&ctx);
+    app.watch_unseen(&ctx);
+
+    assert!(app.chat_unseen(0, 1), "B finished behind A");
+    assert!(saved_unseen(&app, 1), "layout.json keeps it");
+    assert!(!app.chat_unseen(0, 0));
+
+    app.select_session_in_workspace(0, 1);
+    app.watch_unseen(&ctx);
+    assert!(!app.chat_unseen(0, 1), "shown in a focused window");
+    assert!(!saved_unseen(&app, 1));
+}
+
+#[test]
+fn a_chat_that_finishes_in_an_unfocused_window_is_seen_when_the_window_is_focused_again() {
+    let mut app = app();
+    let away = window(false);
+    app.watch_unseen(&away);
+    let tx = start_turn(&mut app, 0);
+    app.watch_unseen(&away);
+    tx.send(AgentEvent::Finished(AgentOutcome::Failed {
+        error: "overloaded".into(),
+    }))
+    .unwrap();
+    drop(tx);
+    app.drain_agent(&away);
+    app.watch_unseen(&away);
+    assert!(
+        app.chat_unseen(0, 0),
+        "A is in front, but nobody was looking"
+    );
+
+    app.watch_unseen(&window(true));
+
+    assert!(!app.chat_unseen(0, 0));
+}
+
+#[test]
+fn a_background_chat_that_starts_needing_you_is_unseen_and_one_stopped_is_not() {
+    let mut app = app();
+    let ctx = window(true);
+    let _agent = start_turn(&mut app, 1);
+    app.watch_unseen(&ctx);
+    app.run_state_mut(key(1)).pending_approval = Some(crate::app::PendingApproval {
+        name: "bash".into(),
+        summary: "cargo test".into(),
+        allow_prefix: None,
+        elicitation: None,
+    });
+    app.watch_unseen(&ctx);
+    assert!(app.chat_unseen(0, 1), "B needs you behind A");
+
+    app.set_chat_unseen(key(1), false);
+    app.run_state_mut(key(1)).pending_approval = None;
+    app.watch_unseen(&ctx);
+    app.stop_agent_run(key(1));
+    app.watch_unseen(&ctx);
+    assert_eq!(status(&app, 1), ChatStatus::Stopped);
+    assert!(!app.chat_unseen(0, 1), "the user stopped it");
+}
+
+#[test]
+fn mark_read_and_unread_toggle_a_chat_by_hand() {
+    let mut app = app();
+    app.watch_unseen(&window(true));
+
+    app.set_chat_unseen(key(1), true);
+    assert!(app.chat_unseen(0, 1));
+    assert!(saved_unseen(&app, 1));
+    app.set_chat_unseen(key(1), false);
+    assert!(!app.chat_unseen(0, 1));
+
+    // Mark Unread on the chat in front sticks until the user looks at it again.
+    app.set_chat_unseen(key(0), true);
+    app.watch_unseen(&window(true));
+    assert!(app.chat_unseen(0, 0));
+}
+
+// Roll-ups and Smart sort
+
+/// Projects `quiet`, `failed` and `asks`, one chat each, their chat lists loaded. `quiet`'s
+/// chat changed last; `failed`'s failed unseen; `asks`' waits on an approval.
+fn three_projects() -> OxiApp {
+    crate::secrets::use_mock_store();
+    let mut app = OxiApp::new();
+    let ago = |secs| std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+    app.conv.workspaces = ["quiet", "failed", "asks"]
+        .into_iter()
+        .zip([10, 20, 30])
+        .map(|(name, age)| {
+            let mut session = chat(name, &format!("smart-{name}"));
+            session.modified = ago(age);
+            workspace(&format!("/tmp/oxi-smart-{name}"), vec![session])
+        })
+        .collect();
+    app.conv.active_workspace = 0;
+    app.conv.no_workspace = false;
+    app.conv.settings.last_active_session_file = None;
+    app.conv.settings.pinned_projects.clear();
+    app.flow.sessions.clear();
+    app.restore_layouts();
+    let at = |wi| SessionKey {
+        workspace_idx: wi,
+        session_idx: 0,
+    };
+    app.record_outcome(at(1), Outcome::Failed);
+    app.set_chat_unseen(at(1), true);
+    let _agent = start_turn_at(&mut app, at(2));
+    app.run_state_mut(at(2)).pending_approval = Some(crate::app::PendingApproval {
+        name: "bash".into(),
+        summary: "cargo test".into(),
+        allow_prefix: None,
+        elicitation: None,
+    });
+    app
+}
+
+/// Starts a turn in chat `key`, which stays running while the returned sender lives.
+fn start_turn_at(app: &mut OxiApp, key: SessionKey) -> mpsc::Sender<AgentEvent> {
+    let (tx, rx) = mpsc::channel();
+    app.run_state_mut(key).begin_waiting_response();
+    app.run_state_mut(key).agent_rx = Some(rx);
+    tx
+}
+
+#[test]
+fn smart_sort_raises_the_project_that_needs_you_then_an_unseen_failure() {
+    let mut app = three_projects();
+    app.conv.settings.sidebar_sort = crate::settings::SidebarSort::LastActivity;
+    assert_eq!(
+        app.sidebar_projects(),
+        [1, 2, 0],
+        "Last activity: live rows count as now and tie, then the newest"
+    );
+
+    app.conv.settings.sidebar_sort = crate::settings::SidebarSort::Smart;
+    assert_eq!(app.sidebar_projects(), [2, 1, 0]);
+
+    // Looked at, the failure ranks by its last activity like the rest.
+    app.set_chat_unseen(
+        SessionKey {
+            workspace_idx: 1,
+            session_idx: 0,
+        },
+        false,
+    );
+    assert_eq!(app.sidebar_projects(), [2, 0, 1]);
 }
 
 // Notifications
@@ -457,7 +643,89 @@ fn a_sidebar_chat_row_shows_its_status_glyph() {
         let row = harness.query_all_by_label(title).next();
         row.unwrap_or_else(|| panic!("{title} is listed")).rect()
     };
-    let glyph = |status: &str| harness.get_by_label(&format!("Status: {status}")).rect();
-    assert!((glyph("Failed").center().y - row("A").center().y).abs() < 4.0);
-    assert!((glyph("Working").center().y - row("B").center().y).abs() < 4.0);
+    // The checkout row above rolls the chats up with the same glyphs.
+    let glyph_beside = |status: &str, row: egui::Rect| {
+        harness
+            .query_all_by_label(&format!("Status: {status}"))
+            .any(|glyph| (glyph.rect().center().y - row.center().y).abs() < 4.0)
+    };
+    assert!(glyph_beside("Failed", row("A")));
+    assert!(glyph_beside("Working", row("B")));
+}
+
+/// Seam 3: a tab's menu marks its chat read or unread.
+#[test]
+fn a_tabs_menu_marks_its_chat_unread_and_read() {
+    use egui_kittest::kittest::Queryable as _;
+    let app = app();
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(800.0, 200.0))
+        .build_ui_state(
+            |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
+                0 => crate::theme::apply_theme(ui.ctx(), "dark"),
+                _ => app.render_tab_strip(ui),
+            },
+            app,
+        );
+    harness.run_steps(3);
+
+    harness.get_by_label("B").click_secondary();
+    harness.run_steps(2);
+    harness.get_by_label("Mark as Unread").click();
+    harness.run_steps(2);
+    assert!(harness.state().chat_unseen(0, 1));
+
+    harness.get_by_label("B").click_secondary();
+    harness.run_steps(2);
+    harness.get_by_label("Mark as Read").click();
+    harness.run_steps(2);
+    assert!(!harness.state().chat_unseen(0, 1));
+}
+
+/// Seam 3: a checkout row shows the most urgent glyph of its chats, and so does its project row
+/// once folded.
+#[test]
+fn a_checkout_row_and_a_folded_project_row_roll_up_their_chats() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut app = app();
+    app.run_state_mut(key(0)).begin_waiting_response();
+    app.record_outcome(key(1), Outcome::Failed);
+    app.set_chat_unseen(key(1), true);
+
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(320.0, 600.0))
+        .build_ui_state(
+            |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
+                0 => crate::theme::apply_theme(ui.ctx(), "dark"),
+                1 | 2 => {}
+                _ => app.render_sidebar(ui),
+            },
+            app,
+        );
+    harness.run_steps(6);
+    let glyph_in = |harness: &egui_kittest::Harness<'_, OxiApp>, row: &str, status: &str| {
+        let row = harness.get_by_label(row).rect();
+        harness
+            .query_all_by_label(&format!("Status: {status}"))
+            .any(|glyph| row.contains_rect(glyph.rect()))
+    };
+    assert!(
+        glyph_in(&harness, "Checkout oxi-status-a", "Failed"),
+        "B failed unseen: it tops A working"
+    );
+    assert!(
+        !glyph_in(&harness, "Project oxi-status-a", "Failed"),
+        "an open project leaves it to its rows"
+    );
+
+    harness.state_mut().set_chat_unseen(key(1), false);
+    harness.run_steps(2);
+    assert!(
+        glyph_in(&harness, "Checkout oxi-status-a", "Working"),
+        "a failure looked at no longer counts"
+    );
+
+    harness.state_mut().conv.workspaces[0].sidebar_folded = true;
+    harness.run_steps(3);
+    assert!(glyph_in(&harness, "Project oxi-status-a", "Working"));
 }

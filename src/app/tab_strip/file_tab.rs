@@ -1,5 +1,6 @@
 //! A file tab of the strip: the file's icon and name, a dot while it has unsaved changes, a ✕
-//! on hover, struck through once the file is gone from disk. The scratchpad draws the same way.
+//! on hover, struck through once the file is gone from disk. The scratchpad and untitled
+//! buffers draw the same way.
 
 use eframe::egui::{self, CornerRadius, FontId, Sense, Ui};
 
@@ -140,6 +141,7 @@ impl OxiApp {
                 format!("{}\nDeleted from disk", path.display())
             }
             StripTab::File { path, .. } => path.display().to_string(),
+            StripTab::Untitled(..) => format!("{label}\nNot saved yet"),
             _ => "Scratchpad".to_owned(),
         });
         response.context_menu(|ui| {
@@ -164,7 +166,7 @@ fn file_tab_menu(ui: &mut Ui, look: &FileTabLook) -> Option<FileTabAction> {
     if look.open {
         item(
             ui,
-            if look.scratchpad {
+            if look.scratchpad || look.untitled {
                 "Save As…"
             } else {
                 "Save"
@@ -172,7 +174,9 @@ fn file_tab_menu(ui: &mut Ui, look: &FileTabLook) -> Option<FileTabAction> {
             FileTabAction::Save,
         );
     }
-    if !look.scratchpad {
+    // The scratchpad and an untitled buffer have no file of their own.
+    let file = !look.scratchpad && !look.untitled;
+    if file {
         item(ui, "Reveal in Explorer", FileTabAction::Reveal);
     }
     if look.diff {
@@ -183,7 +187,7 @@ fn file_tab_menu(ui: &mut Ui, look: &FileTabLook) -> Option<FileTabAction> {
             item(ui, "Compare with saved", FileTabAction::CompareWithSaved);
         }
     }
-    if !look.scratchpad {
+    if file {
         item(ui, "Copy Path", FileTabAction::CopyPath);
     }
     ui.separator();

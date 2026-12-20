@@ -13,7 +13,7 @@ use std::io::{Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use super::layout::{Busy, ChatRef, Command, Confirm, ConfirmItem, Effect};
+use super::layout::{Busy, ChatRef, Command, Confirm, ConfirmItem, DocRef, Effect};
 use super::{OxiApp, SessionKey};
 
 /// What closing keeps track of between frames.
@@ -221,7 +221,16 @@ impl OxiApp {
                         title_of(lead)
                     )
                 }
-                ConfirmItem::UnsavedDocument(doc) => format!("{doc:?} has unsaved changes"),
+                ConfirmItem::UnsavedDocument(DocRef::Path(path)) => {
+                    let name = path.file_name().unwrap_or(path.as_os_str());
+                    format!("{} has unsaved changes", name.to_string_lossy())
+                }
+                ConfirmItem::UnsavedDocument(DocRef::Untitled(n)) => {
+                    format!(
+                        "{} has unsaved changes",
+                        super::file_explorer::untitled_name(*n)
+                    )
+                }
                 ConfirmItem::RunningTerminal(_) => "A terminal is running a program".to_string(),
             })
             .collect();

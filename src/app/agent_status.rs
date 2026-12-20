@@ -8,7 +8,7 @@
 
 use eframe::egui;
 
-use super::layout::{ChatRef, ChatSignals, ChatStatus, Outcome, TabId, TabKey};
+use super::layout::{ChatRef, ChatSignals, ChatStatus, Outcome, RollUp, TabId, TabKey, roll_up};
 use super::{OxiApp, SessionKey};
 use crate::agent::AgentOutcome;
 use crate::model::MsgRole;
@@ -91,6 +91,92 @@ impl OxiApp {
         }
         for key in crashed {
             self.record_outcome(key, Outcome::Failed);
+            // It failed while nobody looked.
+            self.set_chat_unseen(key, true);
+        }
+    }
+
+    /// Whether chat `si` of workspace `wi` finished, failed or started needing the user while
+    /// nobody looked: its tab's flag, which `layout.json` keeps. A chat without a tab never is.
+    pub(crate) fn chat_unseen(&self, wi: usize, si: usize) -> bool {
+        let Some(tab) = self.status_tab(wi, si) else {
+            return false;
+        };
+        let layout = self.layouts.store.layout(&self.layout_root(wi));
+        layout.and_then(|l| l.tab(tab)).is_some_and(|t| t.unseen())
+    }
+
+    /// Mark Read / Mark Unread. An owned chat, or one without a tab, keeps nothing.
+    pub(crate) fn set_chat_unseen(&mut self, key: SessionKey, unseen: bool) {
+        let Some(tab) = self.status_tab(key.workspace_idx, key.session_idx) else {
+            return;
+        };
+        let root = self.layout_root(key.workspace_idx);
+        if self.layouts.store.set_unseen(&root, tab, unseen) {
+            self.layouts.changed();
+        }
+    }
+
+    /// What sidebar rows `rows` (checkouts and work trees) show of the chats they list: each
+    /// row's chat tabs, owned ones left out, or before its chat list has loaded its chats not
+    /// archived (none unseen yet). A collapsed project rolls up its checkout and work trees.
+    pub(crate) fn roll_up_rows(&self, rows: impl IntoIterator<Item = usize>) -> RollUp {
+        let mut chats = Vec::new();
+        for wi in rows {
+            match self.chat_tabs(wi) {
+                Some(tabs) => {
+                    let listed = tabs.into_iter().filter(|tab| !tab.view_only);
+                    chats.extend(listed.map(|tab| (wi, tab.si)));
+                }
+                None => {
+                    let ws = &self.conv.workspaces[wi];
+                    let listed = (0..ws.sessions.len()).filter(|&si| {
+                        let file = ws.sessions[si].session_file.as_ref();
+                        !file.is_some_and(|f| ws.archived.contains(f))
+                            && self.chat_owner(wi, si).is_none()
+                    });
+                    chats.extend(listed.map(|si| (wi, si)));
+                }
+            }
+        }
+        roll_up(
+            chats
+                .into_iter()
+                .map(|(wi, si)| (self.chat_status(wi, si), self.chat_unseen(wi, si))),
+        )
+    }
+
+    /// Every frame, once the agents' events are in: shows each chat tab's status to the
+    /// layout, with whether the user is looking at it (it is the current chat in front, or the
+    /// split's other pane drawn last frame, in a focused window with nothing covering it). That sets
+    /// and clears the tabs' unseen flags ([`super::layout::LayoutStore::watch_chat`]).
+    pub(crate) fn watch_unseen(&mut self, ctx: &egui::Context) {
+        let shown = self.active_chat_is_visible(ctx);
+        let current = self.current_chat_key();
+        let partner_drawn = self
+            .conv
+            .split
+            .as_mut()
+            .is_some_and(|split| std::mem::take(&mut split.partner_drawn));
+        let partner = self.split_partner_peek().filter(|_| partner_drawn);
+        let mut changed = false;
+        for wi in 0..self.conv.workspaces.len() {
+            let Some(tabs) = self.chat_tabs(wi) else {
+                continue;
+            };
+            let root = self.layout_root(wi);
+            for tab in tabs {
+                let key = self.session_key(wi, tab.si);
+                let looking = shown && (current == Some(key) || partner == Some(key));
+                let status = self.chat_status(wi, tab.si);
+                changed |= self
+                    .layouts
+                    .store
+                    .watch_chat(&root, tab.tab, status, looking);
+            }
+        }
+        if changed {
+            self.layouts.changed();
         }
     }
 

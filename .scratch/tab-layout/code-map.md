@@ -22,6 +22,7 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
   - Closing: `request_close_tab(tab)` (strip ✕, ⌘W via `close_active_editor_tab`) runs `Command::Close`; `AppFacts::unsaved` makes it ask (`EditorPrompt::Close`). `drop_document(index)` closes a document and its tab without asking (delete, Don't Save). `forget_closed_document` keeps a document another tab still shows.
   - Deleted files: `FileTabState.missing`, checked on window focus gain and when a tab comes to the front (`look_for_file`); `failed` holds files that could not load.
   - Renames: `rename_file_tabs` → `LayoutStore::rename_path` (`layout/ops.rs`) from the explorer's rename.
+  - Untitled buffers (ticket 19): `src/app/file_explorer/untitled.rs`. `new_untitled_file` runs `Command::NewUntitled` (lowest free number per worktree) and `push_untitled_document(n)`; `EditorDocument.untitled: Option<u32>`, whose `path` is only `Untitled-n` (relative: never a real file; `sync_from_disk`, `save_to_disk`, `reload_from_disk` skip or refuse it). `StripTab::Untitled(tab, n)`. Save goes through `save_untitled(wi, n)` (native dialog, `ask_where_to_save`) → `save_untitled_as(wi, n, path)` → `Command::SaveUntitled { n, path }` (re-key in place, or merge into the file's tab) and the document becomes the file's (or gives way to an open one). The close prompt's Save & close uses `write_untitled` then drops it; quit / Close All save untitled buffers first (`save_untitled_documents` in `safety.rs`).
   - `editor_in_front()` replaces `editor.active.is_some()` as "the editor is showing" in `main_area.rs`; `editor_title()` names the file in the header.
   - Worktrees without a loaded layout (the no-workspace stand-in, a remote before its list) keep the old model: `strip_tabs(wi)` is `None`, and the editor header shows a Chat pill and a ⌄ list of open files.
   - The editor's own header (`render_editor_tabs`, `editor_tabs.rs`) keeps back/forward, the git-diff and Markdown-preview pseudo-tabs (ticket 13), Preview, the side-by-side chat button (ticket 14) and New File.
@@ -61,7 +62,7 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 - **A new chat has no session file until its first message** (`split_view.rs:13-21`).
 - **Two chats side by side** (`render_split_chat`, `split_view.rs:283`) draws the focused chat with `render_chat_column` and the other with `render_partner_pane` (`split_view.rs:404`), each by key from its own state; nothing is swapped (ticket 08). The other pane's header names its own agent and model (`pane_label`, from the chat's config, which `render_partner_pane` ensures). Its approval card, error, notices and cards act on that chat. Actions there that go through the composer (Retry, Continue, switch agent, compact, review, Apply fixes, the empty state's agent pick and suggestions) call `focus_chat(key)` first (`split_view.rs:189`), which swaps focus. "Send to both" is `send_to_split_partner` → `send_message_for(partner)`, the composer carrying the payload.
 - **Run state** (`RunState.sessions` at `src/app/state.rs:594`, entries are `SessionRunState` at `state.rs:472`) lives in memory only:
-  - It holds `completion_unseen` and `pending_approval`. An elicitation is a `pending_approval` with `elicitation: Some(_)`.
+  - It holds `pending_approval`. An elicitation is a `pending_approval` with `elicitation: Some(_)`. The old in-memory `completion_unseen` is gone (ticket 22): unseen is the chat tab's persisted flag.
   - `stream_error` is also set for send, save, rename and title errors.
   - `AgentOutcome::{Cancelled, Failed}` exist only as events. A local Stop (`stop_agent_run`) prunes the run entry (`connection.rs:13-52`).
   - `SessionRunState.interrupted` is restored from `.jsonl.run` crash journals (`session_store/run_journal.rs`, `queue.rs:446`).
@@ -76,6 +77,7 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
   - `delete_session` (`sessions.rs`) deletes running chats too: `DeleteChat` first, then `stop_agent_run`, the composer moving to the chat in front.
 - **The landing view** is `src/app/landing.rs` (`render_landing_view`, from the top of `render_chat_column` when `current_chat_key()` is `None` and no terminal tab is in front): New Chat (`new_chat`, which reuses the worktree's blank chat row), New Terminal (`open_terminal_tab`), Open File, and `recently_archived_chats(wi)` (last archived first, owned chats left out, 8).
 - **Chat status (ticket 21)** is `src/app/agent_status.rs`: `chat_signals(wi, si)` → `layout::ChatSignals` (needs_you = pending approval; working = waiting_response, a streaming last message, compacting this chat or `delegated.working()`; monitoring = ACP background tools; plus the tab's `last_outcome`), `chat_status(wi, si)` → `ChatStatus`, `record_outcome(key, Outcome)` (finds the chat's tab by session file or in-memory id; no tab, nothing kept), `mark_crashed_turns_failed()` (start-up, via `run_journal::left_unfinished`), `paint_status_glyph(ui, response, status)` (an accessibility node `Status: <name>`). Outcomes are recorded in `agent_handlers.rs` (`Finished`, mid-turn disconnect), `stop_agent_run` (`connection.rs`, only while waiting) and `recover_interrupted_run` (`queue.rs`). The tab strip and the sidebar chat rows draw the glyph; `stream_error` is not an input.
+- **Unseen, roll-ups, Smart sort (ticket 22)** are in `agent_status.rs` too: `watch_unseen(ctx)` (every frame in `logic`, after `drain_agent`: each loaded worktree's chat tabs with their status and whether the user looks at them, i.e. `current_chat_key()` while `active_chat_is_visible`, or the split partner drawn last frame via `SplitView.partner_drawn`), `chat_unseen(wi, si)` (the tab's flag; a chat without a tab is never unseen), `set_chat_unseen(key, bool)` (Mark Read/Unread, the tab menu), `roll_up_rows(rows)` (the chats a sidebar row lists: non-view-only chat tabs, or before load the non-archived, non-owned chats). Worktree rows and folded project rows draw the roll-up glyph at the right edge and go bold while a chat is unseen (`render_sidebar_workspace`); chat rows and tabs bold their title. `SidebarSort::Smart` sorts projects and worktrees by `RollUp::smart_key(last activity)` (`sidebar/projects.rs`); chats sort by last activity under it.
 - **Sessions load without their messages.** `Session.modified` is the file mtime (`session_store.rs:187-204, 268`).
 - **Sending to an archived chat unarchives it** and opens its tab (`unarchive_chat`, ticket 10).
 - **Chat archive** is `Workspace.archived: Vec<String>` (session files), synced to settings.json; remote workspaces map it to `ssh://` locations (`remote.rs:814-831`). It has no timestamps, so Q55's archive times go in `layout.json`.
@@ -84,7 +86,7 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 - **No single-instance lock** exists (Q63).
 - **Owned chats** (`Session.delegated`, orchestrator workers) are kept out of the sidebar and shown above the lead's composer (`sidebar/inbox.rs:46`, `hidden_worker_chat` in `delegation.rs:174`). Hidden worker worktrees are filtered by `sidebar_hides_worktree` (`sidebar/projects.rs:269`).
 - **Sidebar:**
-  - The Inbox, Pinned and Projects sections, with "Show N more…" stepping, are in `sidebar/stepping.rs`. Sort order is `SidebarSort` (`settings/app_settings/types.rs:271`).
+  - The Inbox, Pinned and Projects sections, with "Show N more…" stepping, are in `sidebar/stepping.rs`. Sort order is `SidebarSort` (`settings/app_settings/types.rs:271`): Date created, Last activity or Smart (ticket 22).
   - History (ticket 17) is the right sidebar's History tab, not a left-sidebar mode: `chat_history.rs` (`HistoryState` at `conv.history`: query, project and period filters, `search_cache` keyed by `(wi, si)`; `history_chats` lists every chat of the sidebar's projects and work trees, newest first, archived ones marked; `open_history_chat` unarchives then selects). The left sidebar has no search field any more: its search button and ⌘⇧E call `search_history`, "Show N more…" calls `show_project_history`. Unloaded chats are searched on a background thread (`chat_search.rs`). Deleting a chat of any worktree is `delete_chat(key)` (`sessions.rs`); Export as Markdown is `export_chat_markdown(key)`, which reads an unloaded local chat from its file without opening it.
   - The chat-row hover button is ✕ (close, ticket 10; none on a pinned chat, Q57). Delete chat… stays in the row's menu, enabled while running.
   - Daily list (ticket 09): a loaded worktree's chat rows are its non-view-only chat tabs in strip order (`sidebar_row_chats`), with no "Show N more…" for chats. A project's main checkout is always a row of its own (`sidebar_row_place`, `list_row_chats`, `render_sidebar_workspace`): its branch with a "main" badge, or the folder name when there is no branch. A project row click folds and unfolds it.
@@ -98,7 +100,7 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 - `notify_attention` checks `notifies(key, focused)`: `notify_in_background`, window focus, and not an owned chat (ticket 21).
 - Finished is delayed (ticket 21): `notify_finished_later` queues it in `OxiApp.finished_notices` (`FinishedNotices`, `FINISHED_DELAY` = 1.5 s); `send_due_notices` (in `logic`, after `drain_agent`) sends the due ones whose chat is not NeedsYou, Working or Monitoring (`due_finished_notices`).
 - Cancelled turns are not notified (`agent_handlers.rs:475-480`).
-- `completion_unseen` is set when a worker disconnects mid-turn (`agent_handlers.rs:91-95`) and on `Finished` together with `waiting_bg` (`agent_handlers.rs:481-505`).
+- Unseen is no longer set by the agent handlers: `watch_unseen` sets it when a chat's status enters Done, Failed or NeedsYou while nobody looks (ticket 22).
 
 ## Persistence
 
@@ -120,14 +122,15 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 ## Terminal
 
 - The terminal is `portable-pty` 0.9 with `vt100` 0.16. Scrollback is 5000 rows (`terminal.rs:144`).
-- `contents_formatted()` returns only the visible screen. To capture scrollback, walk it with `set_scrollback` and `rows_formatted`.
+- `contents_formatted()` returns only the visible screen. `src/terminal/scrollback.rs` (ticket 24) walks the scrollback with `set_scrollback` and `rows_formatted`: `capture(screen, MAX_BYTES)` returns the newest whole rows up to 512 KB, and `restored(saved)` appends the dim separator. `TerminalSession::capture_scrollback()` and `TerminalSession::spawn_showing(.., earlier)` use them. `terminal::grid_size(ui, size)` gives rows and columns for an area.
 - OSC 7 tracking would need a `vt100` `Callbacks::unhandled_osc` handler on `TerminalCallbacks` (`terminal.rs:69-82`), which today only captures window titles.
 - Focus: the bottom panel keeps a single flag, `terminal_ui.had_focus_last_frame` (`terminal_panel.rs:102`). Terminal tabs track focus per terminal (below).
 - **Terminal tabs (ticket 18)** are `src/app/terminal_tabs.rs`: `OxiApp.terminal_tabs: TerminalTabs` maps `(worktree root, TabId)` to a `TabShell` (session, spawn error, `focus_next_frame`, `focused_in` frame). The layout holds the tab and `Tab.cwd`; `Command::OpenTerminal { cwd }` opens one.
   - `open_terminal_tab` (⌘T, "+" › Terminal, File › New Terminal; opens the bottom panel before the worktree's tabs load), `show_terminal_tab`, `terminal_tab_in_front`, `terminal_tab_title`, `start_terminal_tab_shell` (lazy: first draw), `render_terminal_tab_in_front` (in place of the chat column, both `main_area.rs` sites).
   - Closing: `close_tabs(wi, command)` (`chat_tabs.rs`) runs any close command (chats too, ticket 10), raises `ConfirmAction::CloseTabs { wi, confirm }` for `Effect::Confirm` and runs `follow_layout`; OK re-runs `confirm.then`. `AppFacts::terminal_busy` = `TerminalTabs::busy`; `Effect::KillTerminal` = `TerminalTabs::kill`. `forget_removed_layouts` drops removed worktrees' shells.
   - Keys: `tab_command_key` / `KeyFocus` / `TabCommandKey` and `handle_tab_command_keys` (called from `handle_global_shortcuts`; it removes the key event). `key_focus(ctx)` says whether a terminal tab, the panel or the editor has focus.
-  - Tests: `src/app/terminal_tabs/tests.rs` (app-level, real shells, two kittest smoke tests).
+  - Scrollback (ticket 24): `persist::scrollback_file(data_dir, root, tab)` is `workspace-state/--<root>--/terminals/t<N>.bin`. `on_exit` calls `save_terminal_scrollback()` (`TerminalTabs::save_scrollback`, started shells only) before `flush_layout_json`. `start_terminal_tab_shell(ctx, wi, tab, (rows, cols))` replays the file under a "— restored —" line. `Effect::DeleteScrollback` calls `delete_terminal_scrollback`. The bottom panel saves nothing.
+  - Tests: `src/app/terminal_tabs/tests.rs` (app-level, real shells, two kittest smoke tests) and `src/terminal/scrollback/tests.rs`.
 
 ## Per-chat transcript (tickets 05–08)
 
@@ -147,13 +150,13 @@ src/app/layout/
   model.rs      // exists: Layout, Group, SplitNode, Tab, TabKey, ChatRef, DocRef, DiffSource, TabId, GroupId
   ops.rs        // exists: Worktree (one layout + reopen stack + recent chats) and every command
   tests.rs      // exists: seam 1 tests, invariant fuzz, purity scan
-  status.rs     // exists: Outcome, ChatSignals → ChatStatus, LayoutStore::record_outcome; tests in status/tests.rs. Unseen rules, roll-ups, Smart sort key (22) go here
+  status.rs     // exists: Outcome, ChatSignals → ChatStatus, LayoutStore::{record_outcome, watch_chat, set_unseen} (unseen rules, 22), RollUp/roll_up (roll-ups), RollUp::smart_key → SmartKey; tests in status/tests.rs
   reconcile.rs  // exists: SessionInfo, Presence, Probe, paths_to_probe, reconcile (steps 2–10), refresh (live), LayoutStore::{retain_workspaces (step 1), chats_refreshed}; tests in reconcile/tests.rs
   migrate.rs    // exists: ChatList, Migration, ChatsLoaded, migrate, LayoutStore::chats_loaded (reconcile or migrate, Q49); tests in migrate/tests.rs
   persist.rs    // exists: LayoutFile, LayoutJson (load/debounce/write), workspace_state_dir, seam 2 tests
 ```
 
-`Tab` carries `draft: bool` (an unsaved buffer kept in a side file) and `cwd: Option<PathBuf>` (a terminal's directory, `Tab::cwd()`) for reconcile steps 3 and 4. `persist.rs` saves `cwd` in `KindDto::Terminal` (ticket 18); `draft` is not saved yet (`decode_tab` sets `false`), hot exit (23) adds it. `Tab.last_outcome: Option<Outcome>` (21) is saved as the chat kind's `last_outcome` (`KindDto::Chat`).
+`Tab` carries `draft: bool` (an unsaved buffer kept in a side file) and `cwd: Option<PathBuf>` (a terminal's directory, `Tab::cwd()`) for reconcile steps 3 and 4. `persist.rs` saves `cwd` in `KindDto::Terminal` (ticket 18); `draft` is not saved yet (`decode_tab` sets `false`), hot exit (23) adds it. `Tab.last_outcome: Option<Outcome>` (21) and `Tab.unseen: bool` (22) are saved as the chat kind's `last_outcome` and `unseen` (`KindDto::Chat`).
 
 `model`, `ops`, `status`, `reconcile` and `migrate` must not depend on egui. The UI side is `main_area.rs`, a new `tab_strip.rs`, the left sidebar and the right sidebar. `mod layout` in `src/app/mod.rs` still allows dead code outside tests: the app uses the chat-tab commands (ticket 09); closing, pinning, splits and the other tab kinds use the rest.
 
@@ -168,14 +171,14 @@ src/app/layout/
 | `SplitView` and `conv.split` | 18 in 4 files |
 | `SidebarMode` | removed (ticket 16): Explorer and Search are `RightSidebarState.explorer` |
 | `git_ui.open` (including `pull_requests.rs`, `focus_mode.rs`, `commit_gen.rs`, `browser_panel.rs`) | replaced by `conv.right_sidebar.open` and `source_control_shown()` (ticket 15) |
-| `completion_unseen` | 33 in 12 files |
+| `completion_unseen` | removed (ticket 22): `Tab.unseen`, read through `chat_unseen(wi, si)` |
 | `Workspace.active` (kept as a derived cache) | 45 in 17 files |
 
 ## Key handling sites
 
 Update these together:
-- `src/app/commands.rs` (definitions and palette; New Terminal is `keys(⌘T)` on Mac, `run(AppAction::NewTerminal)` elsewhere)
-- `terminal_tabs.rs` (`tab_command_key`, `handle_tab_command_keys`: ⌘T, ⌘W, Ctrl+Shift+W by focus; replaces the old ⌘W `close_tab` flag; ⌘W closes the editor tab, else the terminal tab in front, else the chat in front)
+- `src/app/commands.rs` (definitions and palette; New Terminal is `keys(⌘T)` on Mac, `run(AppAction::NewTerminal)` elsewhere; New File likewise `keys(⌥⌘N)` / `run(AppAction::NewFile)`)
+- `terminal_tabs.rs` (`tab_command_key`, `handle_tab_command_keys`: ⌘T, ⌘W, Ctrl+Shift+W by focus, and ⌥⌘N New File on macOS; replaces the old ⌘W `close_tab` flag; ⌘W closes the editor tab, else the terminal tab in front, else the chat in front)
 - `eframe_app.rs` `handle_global_shortcuts`: ⌘⇧T `reopen_closed_tab` (ticket 10)
 - `eframe_app.rs:381-848` (`handle_app_keys` orders sheet, font, editor-tab and global keys; `handle_global_shortcuts` from 410)
 - `editor_tabs.rs` `handle_editor_tab_keys` (ticket 09: no longer takes ⌥⌘← / → or Ctrl+PgDn / PgUp; ticket 12: only Jump Back / Forward where there is a strip)

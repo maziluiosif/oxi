@@ -54,7 +54,7 @@ impl OxiApp {
                     Activity::Running
                 } else if self.session_row_has_error(wi, si) {
                     Activity::Error
-                } else if run.is_some_and(|run| run.completion_unseen) {
+                } else if self.chat_unseen(wi, si) {
                     Activity::Done
                 } else {
                     continue;

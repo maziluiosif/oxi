@@ -264,7 +264,7 @@ fn the_moved_to_history_notice_opens_history() {
 fn deleting_a_chat_of_another_worktree_leaves_the_chat_in_front_alone() {
     let mut app = app();
     let a1 = key(&app, 0, "A1");
-    app.run_state_mut(key(&app, 0, "A2")).completion_unseen = true;
+    app.run_state_mut(key(&app, 0, "A2")).stream_error = Some("offline".into());
 
     assert!(app.delete_chat(a1));
 
@@ -274,7 +274,8 @@ fn deleting_a_chat_of_another_worktree_leaves_the_chat_in_front_alone() {
     assert_eq!(tab_titles(&app, 0), ["A2"], "its tab went with it");
     let a2 = key(&app, 0, "A2");
     assert!(
-        app.run_state(a2).is_some_and(|run| run.completion_unseen),
+        app.run_state(a2)
+            .is_some_and(|run| run.stream_error.as_deref() == Some("offline")),
         "the rows after it keep their state"
     );
 }

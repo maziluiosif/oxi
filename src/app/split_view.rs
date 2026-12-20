@@ -29,6 +29,9 @@ pub(crate) struct SplitView {
     /// Share of the width (less the gap) the left pane gets; dragged on the divider, reset to
     /// even by double-clicking it. Belongs to the sides, so focus swaps keep it.
     pub split_ratio: f32,
+    /// The other pane was drawn since the unseen watcher last asked
+    /// ([`OxiApp::watch_unseen`]): its chat counts as looked at.
+    pub(crate) partner_drawn: bool,
 }
 
 const DEFAULT_SPLIT_RATIO: f32 = 0.50;
@@ -139,6 +142,7 @@ impl OxiApp {
             partner,
             partner_on_right,
             mirror,
+            partner_drawn: false,
         });
         if let Some(key) = self.split_partner_key() {
             self.ensure_session_loaded(key);
@@ -447,9 +451,9 @@ impl OxiApp {
             },
         );
 
-        // The pane shows the chat, so a finished turn there is seen.
-        if let Some(run) = self.flow.sessions.get_mut(&partner) {
-            run.completion_unseen = false;
+        // The pane shows the chat: it is looked at.
+        if let Some(split) = self.conv.split.as_mut() {
+            split.partner_drawn = true;
         }
         let status = self.pane_status(partner);
         paint_partner_footer(ui, footer, &status, click.hovered());
