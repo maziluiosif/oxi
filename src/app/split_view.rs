@@ -9,7 +9,7 @@ use crate::model::SessionConfig;
 use crate::theme::*;
 
 use super::OxiApp;
-use super::state::{SessionKey, TranscriptState};
+use super::state::SessionKey;
 
 /// A chat that stays put while chats are added or removed around it: by session file once it
 /// has one, by position until then (a chat gets its file with the first message).
@@ -27,8 +27,6 @@ pub(crate) struct SplitView {
     pub partner_on_right: bool,
     /// Prompts sent in the focused pane go to the other chat too.
     pub mirror: bool,
-    /// The partner's scroll and transcript caches; swapped with the active ones on focus.
-    transcript: TranscriptState,
     /// Share of the width (less the gap) the left pane gets; dragged on the divider, reset to
     /// even by double-clicking it. Belongs to the sides, so focus swaps keep it.
     pub split_ratio: f32,
@@ -142,13 +140,12 @@ impl OxiApp {
             partner,
             partner_on_right,
             mirror,
-            transcript: TranscriptState {
-                scroll_id: egui::Id::new("split_chat_scroll"),
-                ..Default::default()
-            },
         });
         if let Some(key) = self.split_partner_key() {
             self.ensure_session_loaded(key);
+            // The partner opens at its newest message, keeping its other view state.
+            let chat = self.session_by_key(key).chat_id;
+            self.conv.transcript.chat_mut(chat).scroll_to_bottom_once = true;
         }
         // The focused chat moves into a pane of its own, with a new scroll area.
         self.conv.transcript.scroll_to_bottom_once = true;
@@ -173,7 +170,8 @@ impl OxiApp {
             return;
         };
         let previous = self.chat_ref(self.active_session_key());
-        let scroll_to_bottom = self.conv.transcript.scroll_to_bottom_once;
+        let chat = self.session_by_key(key).chat_id;
+        let scroll_to_bottom = self.conv.transcript.chat_mut(chat).scroll_to_bottom_once;
         self.select_session_in_workspace(key.workspace_idx, key.session_idx);
         if self.active_session_key() != key {
             // Blocked, e.g. by an unsaved file in the old workspace.
@@ -184,7 +182,6 @@ impl OxiApp {
         let Some(split) = self.conv.split.as_mut() else {
             return;
         };
-        std::mem::swap(&mut self.conv.transcript, &mut split.transcript);
         split.partner = previous;
         split.partner_on_right = !split.partner_on_right;
     }
@@ -242,18 +239,14 @@ impl OxiApp {
         partner_config.apply_to_settings(&mut self.conv.settings);
         self.conv.active_workspace = partner.workspace_idx;
         self.conv.workspaces[partner.workspace_idx].active = partner.session_idx;
-        if let Some(split) = self.conv.split.as_mut() {
-            std::mem::swap(&mut self.conv.transcript, &mut split.transcript);
-        }
+        self.follow_active_chat();
 
         let result = f(self);
 
-        if let Some(split) = self.conv.split.as_mut() {
-            std::mem::swap(&mut self.conv.transcript, &mut split.transcript);
-        }
         self.conv.workspaces[partner.workspace_idx].active = partner_ws_active;
         self.conv.active_workspace = active_wi;
         self.conv.workspaces[active_wi].active = active_si;
+        self.follow_active_chat();
         partner_provider.apply_to_settings(&mut self.conv.settings);
         active_config.apply_to_settings(&mut self.conv.settings);
         result
@@ -621,5 +614,70 @@ mod tests {
         assert!((lo - 0.5).abs() < 1e-4 && (hi - 0.5).abs() < 1e-4);
         let left = split_left_width(total, 0.9);
         assert!((left - PANE_MIN_W).abs() < 0.01);
+    }
+
+    fn app_with_two_chats() -> OxiApp {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        let mut chats = Vec::new();
+        for name in ["Left", "Right"] {
+            let mut chat = OxiApp::blank_session(name);
+            chat.session_file = Some(format!("/chats/split/{name}.jsonl"));
+            chats.push(chat);
+        }
+        app.conv.workspaces = vec![super::super::state::Workspace {
+            root_path: "/tmp/oxi-split-transcripts".into(),
+            sessions: chats,
+            active: 0,
+            sidebar_folded: false,
+            pinned: Vec::new(),
+            archived: Vec::new(),
+            folded_groups: Vec::new(),
+            worktree: None,
+            added_at: None,
+        }];
+        app.conv.active_workspace = 0;
+        app.conv.no_workspace = false;
+        app.flow.sessions.clear();
+        app.follow_active_chat();
+        app
+    }
+
+    fn find_query(app: &OxiApp) -> Option<String> {
+        app.conv.transcript.find.as_ref().map(|f| f.query.clone())
+    }
+
+    #[test]
+    fn each_pane_draws_its_own_chats_transcript_state_through_focus_swaps() {
+        let mut app = app_with_two_chats();
+        let (left, right) = (app.session_key(0, 0), app.session_key(0, 1));
+        app.find_in_chat("left");
+        app.open_split_with(right);
+
+        let (partner_find, partner_scroll) = app.with_partner_active(right, |app| {
+            let seen = find_query(app);
+            app.find_in_chat("right");
+            (seen, app.conv.transcript.scroll_id)
+        });
+        assert_eq!(
+            partner_find, None,
+            "the partner pane does not see Left's find bar"
+        );
+        assert_eq!(find_query(&app), Some("left".into()), "Left keeps its own");
+        assert_ne!(
+            app.conv.transcript.scroll_id, partner_scroll,
+            "each pane scrolls on its own"
+        );
+
+        app.focus_split_partner();
+        assert_eq!(app.active_session().title, "Right");
+        assert_eq!(find_query(&app), Some("right".into()));
+        assert_eq!(app.conv.transcript.scroll_id, partner_scroll);
+        let partner_find = app.with_partner_active(left, |app| find_query(app));
+        assert_eq!(
+            partner_find,
+            Some("left".into()),
+            "Left moved to the other pane"
+        );
     }
 }

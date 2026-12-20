@@ -957,7 +957,8 @@ pub struct DiffViewState {
     pub git: Option<crate::ui::diff_view::DiffView>,
 }
 
-/// Chat transcript scrolling, virtualization caches and per-message UI.
+/// One chat's transcript scrolling, virtualization caches and per-message UI. Each chat keeps
+/// its own (see [`super::transcripts::ChatTranscripts`]).
 pub struct TranscriptState {
     pub scroll_id: egui::Id,
     pub scroll_to_bottom_once: bool,
@@ -1001,6 +1002,17 @@ pub struct TranscriptState {
     pub secondary_click: Option<egui::Pos2>,
     /// The Cmd/Ctrl+F bar over the transcript, while open.
     pub find: Option<super::conversation::find::ChatFind>,
+}
+
+impl TranscriptState {
+    /// Fresh state for `chat`, with a scroll area of its own so its position is kept while
+    /// other chats are shown.
+    pub fn for_chat(chat: crate::model::ChatId) -> Self {
+        Self {
+            scroll_id: egui::Id::new("main_chat_scroll").with(chat),
+            ..Default::default()
+        }
+    }
 }
 
 impl Default for TranscriptState {
@@ -1120,7 +1132,9 @@ pub struct ConversationState {
     /// Search text while the keyboard shortcuts sheet is open.
     pub shortcuts_query: Option<String>,
     pub diff_view: DiffViewState,
-    pub transcript: TranscriptState,
+    /// Transcript view state per chat. Reading or writing it as a [`TranscriptState`] works on
+    /// the active chat's (see [`super::transcripts::ChatTranscripts`]).
+    pub transcript: super::transcripts::ChatTranscripts,
     /// Work tree create/merge operations running in the background.
     pub worktree_ops: Vec<std::sync::mpsc::Receiver<super::worktrees::WorktreeResult>>,
     /// Tasks chats' agents delegated to other agents (see [`super::delegation`]).

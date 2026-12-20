@@ -868,6 +868,7 @@ impl OxiApp {
                     self.select_workspace(wi);
                 } else {
                     self.conv.active_workspace = wi;
+                    self.follow_active_chat();
                 }
             }
         }

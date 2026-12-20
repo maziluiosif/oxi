@@ -485,7 +485,23 @@ impl ChatMessage {
     }
 }
 
+/// One chat for the life of the process. Unlike its row index it stays put while chats are
+/// added or removed around it, and unlike its session file it exists before the first message.
+/// Never saved: each run hands out new ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ChatId(u64);
+
+impl ChatId {
+    /// An id no other chat of this process has.
+    pub fn fresh() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 pub struct Session {
+    /// Identifies this chat in per-chat state kept outside it (see [`ChatId`]).
+    pub chat_id: ChatId,
     /// Provider-owned child conversations, saved with their parent rather than independent agents.
     pub delegated: delegated::DelegatedChats,
     pub title: String,

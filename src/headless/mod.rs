@@ -231,6 +231,7 @@ fn recover_interrupted(chat: &mut Chat, id: &str) {
 
 fn empty_session(title: String, config: SessionConfig) -> Session {
     Session {
+        chat_id: crate::model::ChatId::fresh(),
         delegated: Default::default(),
         title,
         messages: Vec::new(),

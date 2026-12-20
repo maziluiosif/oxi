@@ -71,6 +71,7 @@ mod subscription_status;
 mod task_runner;
 mod terminal_panel;
 pub(crate) mod title_gen;
+mod transcripts;
 mod turn_changes;
 mod update_check;
 pub(crate) mod worktree_setup;
@@ -266,6 +267,10 @@ impl OxiApp {
                 servers.active = active_scope;
             }
         }
+        let active_chat = {
+            let workspace = &workspaces[active_workspace];
+            workspace.sessions[workspace.active].chat_id
+        };
         let voice = crate::voice_engine::VoiceManager::spawn();
         let mut app = Self {
             conn: ConnectionState {
@@ -315,7 +320,7 @@ impl OxiApp {
                 first_run_pick_pending: first_run,
                 shortcuts_query: None,
                 diff_view: state::DiffViewState::default(),
-                transcript: state::TranscriptState::default(),
+                transcript: transcripts::ChatTranscripts::new(active_chat),
                 worktree_ops: Vec::new(),
                 worktree_setups: Vec::new(),
                 review_comments: review_comments::load_comments(),
@@ -668,6 +673,7 @@ impl OxiApp {
         self.align_server_to_workspace(workspace_idx);
         self.swap_session_input(workspace_idx, target_si);
         self.conv.active_workspace = workspace_idx;
+        self.follow_active_chat();
         self.conv.transcript.scroll_to_bottom_once = true;
         self.focus_active_view_next_frame();
         self.ensure_active_session_loaded();
@@ -724,6 +730,7 @@ impl OxiApp {
         self.swap_session_input(workspace_idx, session_idx);
         self.conv.active_workspace = workspace_idx;
         self.conv.workspaces[workspace_idx].active = session_idx;
+        self.follow_active_chat();
         self.conv.transcript.scroll_to_bottom_once = true;
         self.reveal_chat_view();
         self.focus_active_view_next_frame();
@@ -847,6 +854,7 @@ impl OxiApp {
 
     pub(crate) fn blank_session(title: impl Into<String>) -> Session {
         Session {
+            chat_id: crate::model::ChatId::fresh(),
             delegated: Default::default(),
             title: title.into(),
             messages: vec![],
