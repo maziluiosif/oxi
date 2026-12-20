@@ -90,6 +90,8 @@ impl AppSettings {
         } else {
             (Self::default(), Vec::new(), false)
         };
+        // The tabbed layout's settings migration runs inside `normalize`.
+        let layout_migrating = !settings.layout_v1_migrated;
         settings.normalize();
         settings.remember_fallbacks();
         settings.migrate_secrets_to_keychain();
@@ -109,7 +111,9 @@ impl AppSettings {
         }
         if migrated {
             Self::migrate_ssh_credentials(&ssh_renames);
-            // Rewrite settings.json in the new shape right away so the migration runs
+        }
+        if migrated || layout_migrating {
+            // Rewrite settings.json in the new shape right away so each migration runs
             // exactly once; from here on the file parses via the `providers` branch.
             let _ = settings.save();
         }
@@ -283,6 +287,11 @@ impl AppSettings {
             Ok(settings) => (settings, None),
             Err(e) => (Self::from_value_lenient(value.clone()), Some(e)),
         };
+        // A file without the flag was written before the tabbed layout, however it parsed
+        // (the lenient parse starts from the defaults, which count as migrated).
+        if value.get(LAYOUT_V1_MIGRATED).is_none() {
+            settings.layout_v1_migrated = false;
+        }
         if let Value::Object(file) = &value
             && let Ok(Value::Object(known)) = serde_json::to_value(Self::default())
         {
@@ -373,10 +382,11 @@ impl AppSettings {
 }
 
 const PROVIDERS: &str = "providers";
+const LAYOUT_V1_MIGRATED: &str = "layout_v1_migrated";
 
 /// Fields this version reads but deliberately never writes (legacy or secret): dropping them
 /// on save is intended, so they are not "unknown".
-const NOT_SAVED: [&str; 2] = ["require_approval", "github_token"];
+const NOT_SAVED: [&str; 4] = ["require_approval", "github_token", "git_open", "git_width"];
 
 /// Parts of `settings.json` that did not parse in this version, with what they fell back to.
 #[derive(Debug, Clone, Default, PartialEq)]

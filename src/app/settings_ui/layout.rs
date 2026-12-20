@@ -410,10 +410,14 @@ impl OxiApp {
                 }
             }
             SettingsExitAction::ToggleTerminal => self.toggle_terminal(),
-            SettingsExitAction::ToggleGitPanel => self.toggle_git_panel_tab(None),
+            SettingsExitAction::ToggleRightSidebar => self.toggle_right_sidebar(),
+            SettingsExitAction::ShowSourceControl => {
+                self.show_right_sidebar_tab(crate::settings::RightSidebarTab::SourceControl);
+                self.focus_active_view_next_frame();
+            }
             SettingsExitAction::ToggleBrowserPanel => self.toggle_browser_panel(),
             SettingsExitAction::ToggleGitBranches => {
-                self.toggle_git_panel_tab(Some(crate::app::git_panel::GitTab::Branches))
+                self.toggle_source_control_tab(crate::app::git_panel::GitTab::Branches)
             }
         }
     }

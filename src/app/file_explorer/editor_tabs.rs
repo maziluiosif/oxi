@@ -158,7 +158,7 @@ impl OxiApp {
         let can_go_back = !self.conv.editor.navigation_back.is_empty();
         let can_go_forward = !self.conv.editor.navigation_forward.is_empty();
         let sidebar_open = self.conv.sidebar.open;
-        let git_open = self.conv.git_ui.open;
+        let right_sidebar_open = self.conv.right_sidebar.open;
         let split_rendered = self.conv.editor.split_rendered;
         let split_with_chat = self.conv.editor.split_with_chat;
         let split_fits = self.conv.editor.split_fits;
@@ -196,12 +196,12 @@ impl OxiApp {
                 .active_document()
                 .is_some_and(|document| document.supports_markdown_preview());
         // The tabs get whatever the right-hand buttons leave, measured last frame (they change
-        // with the Markdown Preview button and the git panel), instead of a fixed guess.
+        // with the Markdown Preview button and the right sidebar), instead of a fixed guess.
         let right_buttons_id = egui::Id::new("editor_tabs_right_buttons_w");
         let right_buttons_w = ui
             .data(|d| d.get_temp::<f32>(right_buttons_id))
             .unwrap_or(if markdown_available { 160.0 } else { 90.0 })
-            + if git_open {
+            + if right_sidebar_open {
                 0.0
             } else {
                 crate::ui::window_chrome::RIGHT_CONTROLS_W
@@ -473,8 +473,8 @@ impl OxiApp {
                         });
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !git_open {
-                            // The title-bar git panel toggle sits over the top-right corner.
+                        if !right_sidebar_open {
+                            // The title-bar right sidebar toggle sits over the top-right corner.
                             ui.add_space(crate::ui::window_chrome::RIGHT_CONTROLS_W);
                         }
                         if markdown_available
@@ -561,7 +561,7 @@ impl OxiApp {
             });
         if let Some(used) = right_buttons_used {
             let used = used
-                - if git_open {
+                - if right_sidebar_open {
                     0.0
                 } else {
                     crate::ui::window_chrome::RIGHT_CONTROLS_W

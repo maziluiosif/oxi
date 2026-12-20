@@ -78,53 +78,42 @@ fn build_change_tree(entries: &[GitEntry]) -> ChangeTree<'_> {
 }
 
 impl OxiApp {
-    pub(super) fn render_git_header(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.set_height(SIDEBAR_HEADER_H);
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(
-                RichText::new(ICON_GIT)
-                    .font(FontId::new(FS_SMALL, icon_font()))
-                    .color(c_accent()),
-            );
-            ui.label(strong_rich("Source Control", FS_SMALL, c_text_strong()));
-            if self.conv.git.busy {
-                crate::theme::spinner(ui, 12.0, c_text_muted());
-                let op = self
-                    .conv
-                    .git
-                    .last_op
-                    .clone()
-                    .unwrap_or_else(|| "working".to_string());
-                ui.label(RichText::new(op).size(FS_TINY).color(c_text_muted()))
-                    .on_hover_text("Git operation in progress");
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // The top-right git panel toggle floats over this corner.
-                ui.add_space(crate::ui::window_chrome::RIGHT_CONTROLS_W);
-                let busy = self.conv.git.busy;
-                let refresh = crate::ui::chrome::icon_button_plain_enabled(
-                    ui,
-                    ICON_REFRESH,
-                    22.0,
-                    false,
-                    !busy,
-                );
-                if busy {
-                    refresh.on_hover_text("Git operation in progress…");
-                } else if refresh
-                    .on_hover_text("Refresh: reread this repository")
-                    .clicked()
-                {
-                    self.ensure_git_channels();
-                    self.request(GitOp::Refresh);
-                }
-            });
-        });
+    /// The git operation in flight, beside the Source Control title in the right sidebar's
+    /// tab bar.
+    pub(crate) fn render_git_busy(&mut self, ui: &mut Ui) {
+        if self.conv.git.busy {
+            crate::theme::spinner(ui, 12.0, c_text_muted());
+            let op = self
+                .conv
+                .git
+                .last_op
+                .clone()
+                .unwrap_or_else(|| "working".to_string());
+            ui.label(RichText::new(op).size(FS_TINY).color(c_text_muted()))
+                .on_hover_text("Git operation in progress");
+        }
+    }
 
+    /// Source Control's Refresh, at the end of the right sidebar's tab bar.
+    pub(crate) fn render_git_refresh(&mut self, ui: &mut Ui) {
+        let busy = self.conv.git.busy;
+        let refresh =
+            crate::ui::chrome::icon_button_plain_enabled(ui, ICON_REFRESH, 22.0, false, !busy);
+        if busy {
+            refresh.on_hover_text("Git operation in progress…");
+        } else if refresh
+            .on_hover_text("Refresh: reread this repository")
+            .clicked()
+        {
+            self.ensure_git_channels();
+            self.request(GitOp::Refresh);
+        }
+    }
+
+    /// The branch with Pull, Push and Fetch, above Source Control's tabs.
+    pub(super) fn render_git_header(&mut self, ui: &mut Ui) {
         // Compact branch + inline Pull/Push/Fetch row (reclaims vertical height for file list).
         if self.conv.git.repo {
-            ui.add_space(3.0);
             let branch = self.conv.git.branch.clone();
             let (ahead, behind) = (self.conv.git.ahead, self.conv.git.behind);
             let busy = self.conv.git.busy;
@@ -227,7 +216,7 @@ impl OxiApp {
                 self.conv.git.staged.len() + self.conv.git.unstaged.len(),
             ),
             (GitTab::Branches, "Branches", 0),
-            (GitTab::History, "History", 0),
+            (GitTab::History, "Git History", 0),
             (
                 GitTab::Compare,
                 "Compare",

@@ -791,7 +791,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         let path = std::fs::canonicalize(project.join("stats.py")).unwrap();
         app.open_editor_file(path.clone());
         app.conv.editor.git_full_highlight_path = Some(path);
-        app.conv.git_ui.open = true;
+        app.conv.right_sidebar.open = true;
     }
     rec.hold(4.0);
     rec.still("editor-git");
@@ -843,11 +843,11 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.app().conv.editor.split_with_chat = true;
         rec.harness.run_steps(4);
         rec.still("editor-split-chat");
-        let git_was_open = rec.app().conv.git_ui.open;
-        rec.app().conv.git_ui.open = false;
+        let git_was_open = rec.app().conv.right_sidebar.open;
+        rec.app().conv.right_sidebar.open = false;
         rec.harness.run_steps(4);
         rec.still("editor-split-chat-wide");
-        rec.app().conv.git_ui.open = git_was_open;
+        rec.app().conv.right_sidebar.open = git_was_open;
         rec.app().conv.editor.split_with_chat = false;
         rec.harness.run_steps(2);
         rec.check_sublime_keys();
@@ -956,10 +956,10 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.harness.run_steps(2);
         rec.still("diff-selection");
         rec.profile("diff split idle", false);
-        rec.app().conv.git_ui.open = false;
+        rec.app().conv.right_sidebar.open = false;
         rec.harness.run_steps(4);
         rec.still("diff-split-wide");
-        rec.app().conv.git_ui.open = true;
+        rec.app().conv.right_sidebar.open = true;
         rec.app().conv.editor.diff_inline = true;
         rec.harness.run_steps(4);
         rec.still("diff-inline");
@@ -1204,7 +1204,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         {
             let app = rec.app();
             app.conv.terminal_panel.open = false;
-            app.conv.git_ui.open = false;
+            app.conv.right_sidebar.open = false;
             app.conv.editor.documents.clear();
             app.conv.editor.active = None;
         }
@@ -1694,7 +1694,7 @@ fn tour(rec: &mut Recorder<'_>) {
     {
         let app = rec.app();
         // Wide enough for the split view.
-        app.conv.git_ui.open = false;
+        app.conv.right_sidebar.open = false;
         assert!(app.open_diff_editor(
             "stats.py",
             crate::app::file_explorer::DiffSource::WorkTree,
@@ -1727,7 +1727,7 @@ fn tour(rec: &mut Recorder<'_>) {
     {
         let app = rec.app();
         app.conv.editor.diff_inline = false;
-        app.conv.git_ui.open = true;
+        app.conv.right_sidebar.open = true;
     }
 
     // 5. Stage and commit from the Git panel.
@@ -1773,7 +1773,7 @@ fn tour(rec: &mut Recorder<'_>) {
     {
         let app = rec.app();
         app.conv.git_ui.tab = crate::app::git_panel::GitTab::Changes;
-        app.conv.git_ui.open = false;
+        app.conv.right_sidebar.open = false;
         app.conv.editor.documents.clear();
         app.conv.editor.active = None;
         app.new_chat();
@@ -5108,7 +5108,7 @@ fn review_remote_panels(rec: &mut Recorder<'_>, root: &str) {
         app.conv.sidebar.open = true;
         app.conv.sidebar.mode = crate::app::state::SidebarMode::Explorer;
         app.open_editor_file(root_path.join("README.md"));
-        app.conv.git_ui.open = true;
+        app.conv.right_sidebar.open = true;
         app.request(crate::git::GitOp::Refresh);
     }
     step_for(rec, 3.0);
@@ -5191,7 +5191,7 @@ fn review_remote_panels(rec: &mut Recorder<'_>, root: &str) {
     rec.still("remote-terminal");
     let app = rec.app();
     app.conv.terminal_panel.open = false;
-    app.conv.git_ui.open = false;
+    app.conv.right_sidebar.open = false;
     app.terminals.clear();
     // Leave the folder as it was.
     let _ = std::process::Command::new("ssh")
