@@ -1,4 +1,5 @@
-//! Find in Files (Cmd/Ctrl+Shift+F) and Find References (Shift+F12), shown in the sidebar.
+//! Find in Files (Cmd/Ctrl+Shift+F) and Find References (Shift+F12), shown under the right
+//! sidebar Explorer's Search.
 //!
 //! Searches run on a worker that walks the workspace like ripgrep (honouring `.gitignore`) and
 //! streams each file's hits back, so the first results appear while a large tree is still being
@@ -18,6 +19,7 @@ use eframe::egui::{self, Align, FontId, Layout, Rect, RichText, ScrollArea, Sens
 use crate::theme::*;
 
 use super::super::OxiApp;
+use super::super::right_sidebar::ExplorerView;
 use super::editor_logic::char_index_to_byte;
 use super::find_replace::{ToggleLabel, query_field, toggle_button};
 use super::{FindOptions, file_icon, find_matches};
@@ -564,15 +566,14 @@ impl OxiApp {
             .collect()
     }
 
-    /// Show the search sidebar with the query focused; a short single-line editor selection
-    /// becomes the query.
+    /// Show Explorer's Search with the query focused (⌘⇧F); a short single-line editor
+    /// selection becomes the query.
     pub(crate) fn show_project_search(&mut self) {
         if let Some(selected) = self.conv.editor.single_line_selection() {
             self.conv.project_search.query = selected;
             self.conv.project_search.edited_at = Some(Instant::now() - DEBOUNCE);
         }
-        self.conv.sidebar.open = true;
-        self.conv.sidebar.mode = super::super::state::SidebarMode::Search;
+        self.show_explorer(ExplorerView::Search);
         self.conv.project_search.focus_query = true;
     }
 
@@ -679,8 +680,7 @@ impl OxiApp {
             }
             let _ = sender.send(SearchMsg::Done { truncated: false });
         }));
-        self.conv.sidebar.open = true;
-        self.conv.sidebar.mode = super::super::state::SidebarMode::Search;
+        self.show_explorer(ExplorerView::Search);
     }
 
     /// Start the text search once typing pauses, and pull in streamed results.
@@ -882,7 +882,7 @@ impl OxiApp {
         });
 
         ui.horizontal(|ui| {
-            // Same 24 px toolbar as the Explorer and the chat list, so modes line up.
+            // Same 24 px toolbar as Files, so the Files | Search toggle stays put.
             ui.set_height(24.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let has_results = !self.conv.project_search.files.is_empty();
@@ -931,10 +931,7 @@ impl OxiApp {
                     }
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(strong_rich("Search", FS_SMALL, c_text_strong()))
-                            .truncate(),
-                    );
+                    self.render_explorer_view_toggle(ui);
                 });
             });
         });
@@ -1690,16 +1687,39 @@ mod tests {
     }
 
     #[test]
+    fn find_references_results_show_under_explorer_search() {
+        let root = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-references", "d");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("lib.rs");
+        std::fs::write(&file, "fn needle() {}\nfn main() { needle(); }\n").unwrap();
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.active_workspace_mut().root_path = root.display().to_string();
+        app.open_editor_file(file);
+        app.conv.editor.navigation_cursor_char = "fn ne".len();
+
+        app.find_references_at_caret(&egui::Context::default());
+        assert!(app.explorer_shown(ExplorerView::Search));
+        assert!(
+            app.conv.project_search.kind == Some(ResultsKind::References("needle".into())),
+            "Search lists the references"
+        );
+
+        app.toggle_right_sidebar();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn show_project_search_in_scopes_include_glob_to_folder() {
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
         let root = PathBuf::from(&app.active_workspace().root_path);
         app.show_project_search_in(&root.join("src/ui"));
-        assert!(app.conv.sidebar.open);
-        assert!(app.conv.sidebar.mode == crate::app::state::SidebarMode::Search);
+        assert!(app.explorer_shown(ExplorerView::Search));
         assert_eq!(app.conv.project_search.include, "src/ui/**");
 
         app.show_project_search_in(&root);
         assert!(app.conv.project_search.include.is_empty());
+        app.toggle_right_sidebar();
     }
 }

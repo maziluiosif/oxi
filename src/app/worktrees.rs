@@ -236,9 +236,6 @@ impl OxiApp {
         self.start_worktree_setup(&root);
         if self.conv.active_workspace == wi {
             self.reveal_chat_view();
-            if self.conv.sidebar.open {
-                self.conv.sidebar.mode = super::state::SidebarMode::Chats;
-            }
             self.conv.composer.focus_next_frame = true;
             self.finish_pending_split();
         } else {
