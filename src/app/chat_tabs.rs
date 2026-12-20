@@ -39,8 +39,8 @@ pub(crate) struct Layouts {
     rebuild: bool,
     /// The chat tab being renamed in the strip, and its draft title.
     pub(crate) renaming: Option<(ChatId, String)>,
-    /// The chat the strip last scrolled into view.
-    pub(crate) strip_shown: Option<ChatId>,
+    /// The tab the strip last scrolled into view, and its worktree.
+    pub(crate) strip_shown: Option<(PathBuf, TabId)>,
 }
 
 impl Layouts {
@@ -158,9 +158,9 @@ impl Facts for AppFacts<'_> {
         false
     }
 
-    /// Terminals are not tabs yet (ticket 18).
-    fn terminal_busy(&self, _tab: TabId) -> bool {
-        false
+    fn terminal_busy(&self, tab: TabId) -> bool {
+        let root = self.app.layout_root(self.wi);
+        self.app.terminal_tabs.busy(&root, tab)
     }
 }
 
@@ -251,6 +251,22 @@ impl OxiApp {
         effects
     }
 
+    /// Runs a close command on worktree `wi` (Close, Close Others, Close to the Right, or what
+    /// the user agreed to), asking first when it would lose something it hasn't asked about.
+    /// What shows afterwards takes focus.
+    pub(crate) fn close_tabs(&mut self, wi: usize, command: Command) {
+        let mut asked = false;
+        for effect in self.apply_layout(wi, command) {
+            if let Effect::Confirm(confirm) = effect {
+                self.request_confirm(super::state::ConfirmAction::CloseTabs { wi, confirm });
+                asked = true;
+            }
+        }
+        if !asked {
+            self.focus_active_view_next_frame();
+        }
+    }
+
     /// Opens chat `si` of workspace `wi` as a tab at `place`, or focuses its tab. An archived
     /// chat is unarchived; an owned one gets a view-only tab. Nothing happens before the
     /// worktree's chat list has loaded.
@@ -292,6 +308,7 @@ impl OxiApp {
                     self.layouts.meta.archived_at.insert(file.clone(), now);
                     archive_changed = true;
                 }
+                Effect::KillTerminal(tab) => self.terminal_tabs.kill(&self.layout_root(wi), *tab),
                 Effect::UnarchiveChat(ChatRef::SessionFile(file)) => {
                     let file_str = file.to_string_lossy();
                     self.conv.workspaces[wi]
@@ -415,6 +432,7 @@ impl OxiApp {
             .collect();
         self.layouts.store.retain_workspaces(&roots);
         self.layouts.loaded.retain(|root| roots.contains(root));
+        self.terminal_tabs.retain_roots(&roots);
         self.layouts.changed();
     }
 

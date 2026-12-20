@@ -409,7 +409,8 @@ impl OxiApp {
     /// Cmd/Ctrl+Alt+Shift+B the browser, Cmd/Ctrl+E workspace explorer, Cmd/Ctrl+Shift+N opens
     /// the scratchpad, Cmd/Ctrl+P opens any workspace file, Cmd/Ctrl+Shift+P the
     /// command palette, Cmd/Ctrl+, settings,
-    /// Cmd/Ctrl+S saves, Cmd/Ctrl+W closes the editor tab, Cmd/Ctrl+F finds (Cmd+G / F3 next, with Shift previous), F12 goes to the
+    /// Cmd/Ctrl+S saves, Cmd/Ctrl+T opens a terminal tab, Cmd/Ctrl+W closes the editor or terminal
+    /// tab, Cmd/Ctrl+F finds (Cmd+G / F3 next, with Shift previous), F12 goes to the
     /// definition under the caret, Cmd/Ctrl+R lists the file's symbols, Cmd/Ctrl+Shift+R the
     /// project's, Ctrl+G (macOS) goes to a line, Cmd/Ctrl+. stops a run.
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
@@ -418,12 +419,17 @@ impl OxiApp {
         }
         let cmd = Modifiers::COMMAND;
         let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
-        // A focused terminal pane (or its find bar) owns Escape, Find Next/Previous, Cmd/Ctrl+\
-        // and the prompt-stepping arrows: they go to the PTY or the terminal's own find bar.
-        // The panel is not drawn while Settings is open, so its focus flag is stale there.
-        let terminal_focused = self.conv.terminal_panel.open
-            && !self.conv.settings_page.open
-            && self.terminal_ui.had_focus_last_frame;
+        // A focused terminal (a tab, or a pane of the panel or its find bar) owns Escape, Find
+        // Next/Previous, Cmd/Ctrl+\ and the prompt-stepping arrows: they go to the PTY or the
+        // panel's own find bar. Terminals are not drawn while Settings is open, so their focus
+        // flags are stale there.
+        let terminal_focused = matches!(
+            self.key_focus(ctx),
+            super::terminal_tabs::KeyFocus::TerminalTab
+                | super::terminal_tabs::KeyFocus::TerminalPanel
+        );
+        // ⌘T, ⌘W, and off macOS Ctrl+Shift+W in a terminal.
+        self.handle_tab_command_keys(ctx);
         let (
             new_chat,
             toggle_term,
@@ -437,7 +443,6 @@ impl OxiApp {
             open_settings,
             open_scratchpad,
             save_file,
-            close_tab,
             find_file,
             find_replace,
             find_next,
@@ -468,7 +473,6 @@ impl OxiApp {
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::Comma),
                 i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::N),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::S),
-                i.modifiers.matches_exact(cmd) && i.key_pressed(Key::W),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::F),
                 // Sublime's Replace: Cmd+Alt+F on macOS (Cmd+H hides the app), Ctrl+H elsewhere.
                 if cfg!(target_os = "macos") {
@@ -691,18 +695,12 @@ impl OxiApp {
         {
             self.save_editor_file(ctx);
         }
-        if close_tab
-            && !self.conv.settings_page.open
-            && !self.conv.editor.file_picker_open
-            && self.conv.editor.prompt.is_none()
-        {
-            self.close_active_editor_tab();
-        }
         if find_file
             && !self.conv.settings_page.open
             && !self.conv.editor.file_picker_open
             && self.conv.editor.active_document().is_none()
             && !(self.conv.diff_view.open && self.conv.git.diff.is_some())
+            && self.terminal_tab_in_front().is_none()
         {
             self.open_chat_find();
         }

@@ -534,6 +534,36 @@ fn every_terminal_gets_its_own_tab() {
 }
 
 #[test]
+fn a_new_terminal_opens_in_front_at_the_end_of_the_active_group_in_its_directory() {
+    let (mut f, [a, ..]) = split_fixture();
+    f.apply(Command::Focus(a));
+    let first = Path::new(ROOT).join("first");
+    f.apply(Command::OpenTerminal { cwd: first.clone() });
+    let first_tab = f.layout().active_tab().unwrap();
+
+    let effects = f.apply(Command::OpenTerminal { cwd: root() });
+
+    assert_eq!(effects, vec![]);
+    assert_eq!(
+        f.strips(),
+        vec![
+            vec![
+                file("a.rs"),
+                file("b.rs"),
+                TabKey::Terminal,
+                TabKey::Terminal
+            ],
+            vec![file("c.rs")]
+        ]
+    );
+    let second_tab = f.layout().active_tab().unwrap();
+    assert_ne!(second_tab, first_tab, "a terminal never reuses another");
+    let cwd = |tab| f.layout().tab(tab).unwrap().cwd().map(Path::to_path_buf);
+    assert_eq!(cwd(first_tab), Some(first));
+    assert_eq!(cwd(second_tab), Some(root()));
+}
+
+#[test]
 fn an_owned_chat_opens_as_a_view_only_tab_at_the_end_of_the_active_group() {
     let mut f = Fixture::new();
     f.open(chat_key(1));

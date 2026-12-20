@@ -6,7 +6,7 @@
 //! commands, which keep the invariants listed on [`Layout`].
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A tab, unique within its worktree's layout. Ids are never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -132,6 +132,11 @@ impl Tab {
 
     pub(crate) fn view_only(&self) -> bool {
         self.view_only
+    }
+
+    /// The directory a terminal tab's shell starts in.
+    pub(crate) fn cwd(&self) -> Option<&Path> {
+        self.cwd.as_deref()
     }
 }
 

@@ -77,6 +77,7 @@ mod subscription_status;
 mod tab_strip;
 mod task_runner;
 mod terminal_panel;
+mod terminal_tabs;
 pub(crate) mod title_gen;
 mod transcripts;
 mod turn_changes;
@@ -105,6 +106,8 @@ pub struct OxiApp {
     pub parked_terminal_lru: Vec<String>,
     /// Transient UI state for the bottom terminal panel (split pane, inline tab rename, find bar).
     pub(crate) terminal_ui: terminal_panel::TerminalUiState,
+    /// The shells of the centre's terminal tabs, apart from the bottom panel's.
+    pub(crate) terminal_tabs: terminal_tabs::TerminalTabs,
     /// Shared async executor for all agent runs.
     pub agent_executor: crate::agent::runner::AgentExecutor,
     /// SSH tunnels for `RemoteSsh` provider configs (e.g. Ollama/LM Studio on a LAN host).
@@ -174,7 +177,12 @@ impl OxiApp {
         self.conv.editor.find_focus_editor_pending = false;
         match self.conv.editor.focus_target() {
             state::EditorFocusTarget::Editor => self.conv.editor.focus_editor_next_frame = true,
-            state::EditorFocusTarget::ChatInput => self.conv.composer.focus_next_frame = true,
+            // A terminal tab in front of the chat takes focus instead of the composer.
+            state::EditorFocusTarget::ChatInput => {
+                if !self.focus_terminal_tab_in_front() {
+                    self.conv.composer.focus_next_frame = true;
+                }
+            }
         }
     }
 
@@ -391,6 +399,7 @@ impl OxiApp {
             parked_terminals: Default::default(),
             parked_terminal_lru: Vec::new(),
             terminal_ui: Default::default(),
+            terminal_tabs: Default::default(),
             agent_executor: crate::agent::runner::AgentExecutor::new()
                 .expect("failed to initialize shared agent runtime"),
             tunnels: crate::compute::TunnelManager::spawn(),
@@ -604,7 +613,10 @@ impl OxiApp {
         let editor_covering = !self.conv.editor.split_rendered
             && (self.conv.editor.active_document().is_some()
                 || (self.conv.diff_view.open && self.conv.git.diff.is_some()));
-        app_focused && !self.conv.settings_page.open && !editor_covering
+        app_focused
+            && !self.conv.settings_page.open
+            && !editor_covering
+            && self.terminal_tab_in_front().is_none()
     }
 
     pub(crate) fn active_session_mut(&mut self) -> &mut Session {

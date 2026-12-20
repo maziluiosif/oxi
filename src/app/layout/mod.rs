@@ -52,6 +52,10 @@ pub(crate) enum Command {
         key: TabKey,
         place: Place,
     },
+    /// Opens a new terminal tab whose shell starts in `cwd`, at the end of the active group (⌘T).
+    OpenTerminal {
+        cwd: PathBuf,
+    },
     /// Opens a link clicked in the chat tab `from`: while split, in the other group, moving the
     /// tab there if it is open beside the chat; otherwise in the active group.
     Route {

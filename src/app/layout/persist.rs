@@ -324,7 +324,11 @@ enum KindDto {
     Untitled {
         n: u32,
     },
-    Terminal,
+    Terminal {
+        /// Where its shell starts after a restart.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<PathBuf>,
+    },
     Scratchpad,
     /// A kind from a newer oxi: the tab is skipped.
     #[serde(other, skip_serializing)]
@@ -484,7 +488,9 @@ fn encode_tab(tab: &Tab) -> Option<TabDto> {
         },
         TabKey::File(path) if is_text(path) => KindDto::File { path: path.clone() },
         TabKey::Untitled(n) => KindDto::Untitled { n: *n },
-        TabKey::Terminal => KindDto::Terminal,
+        TabKey::Terminal => KindDto::Terminal {
+            cwd: tab.cwd.clone().filter(|cwd| is_text(cwd)),
+        },
         TabKey::Scratchpad => KindDto::Scratchpad,
         TabKey::Chat(_) | TabKey::File(_) | TabKey::Diff { .. } | TabKey::Commit(_) => {
             return None;
@@ -566,11 +572,15 @@ fn decode_node(dto: NodeDto, seen: &mut impl FnMut(u32)) -> SplitNode {
 }
 
 fn decode_tab(dto: TabDto) -> Option<Tab> {
+    let mut cwd = None;
     let key = match dto.kind {
         KindDto::Chat { session_file } => TabKey::Chat(ChatRef::SessionFile(session_file)),
         KindDto::File { path } => TabKey::File(path),
         KindDto::Untitled { n } => TabKey::Untitled(n),
-        KindDto::Terminal => TabKey::Terminal,
+        KindDto::Terminal { cwd: dir } => {
+            cwd = dir;
+            TabKey::Terminal
+        }
         KindDto::Scratchpad => TabKey::Scratchpad,
         KindDto::Unknown => return None,
     };
@@ -580,7 +590,7 @@ fn decode_tab(dto: TabDto) -> Option<Tab> {
         preview: dto.preview,
         view_only: false,
         draft: false,
-        cwd: None,
+        cwd,
     })
 }
 
@@ -747,6 +757,27 @@ mod tests {
         let store = LayoutStore::from_file(&loaded.file);
         assert_eq!(store.layout(&root()), Some(fx.layout()));
         assert_eq!(store.active_worktree(), Some(root().as_path()));
+    }
+
+    #[test]
+    fn terminal_tabs_keep_their_directory_across_a_save_and_load() {
+        let dir = TempDir::new("terminal-cwd");
+        let mut fx = Fixture::new();
+        let cwd = root().join("server");
+        fx.apply(Command::OpenTerminal { cwd: cwd.clone() });
+        let tab = fx.layout().active_tab().unwrap();
+
+        save(&dir.json(), &fx.file());
+
+        let written: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.json()).unwrap()).unwrap();
+        assert_eq!(
+            written["worktrees"][ROOT]["tabs"]["t1"],
+            serde_json::json!({ "kind": "terminal", "cwd": "/w/proj/server" })
+        );
+        let loaded = load(&dir.json()).file;
+        let layout = &loaded.worktrees[&root()];
+        assert_eq!(layout.tab(tab).unwrap().cwd(), Some(cwd.as_path()));
     }
 
     #[test]
