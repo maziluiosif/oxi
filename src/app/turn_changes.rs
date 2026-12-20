@@ -537,18 +537,10 @@ impl OxiApp {
                     changes.before()
                 );
                 let source = crate::app::file_explorer::DiffSource::Compare {
-                    base: base.clone(),
+                    base,
                     old_path: None,
                 };
-                if !self.open_diff_editor(&path, source, None) {
-                    self.request(GitOp::ShowCompareDiff {
-                        base,
-                        path,
-                        old_path: None,
-                    });
-                    self.conv.diff_view.open = true;
-                    self.conv.editor.diff_tab_active = true;
-                }
+                self.open_diff_tab(&path, source, None, false);
             }
             Some(CardAction::RevertFile(path)) => {
                 self.revert_chat_changes(ui.ctx(), chat, changes, &key, Some(path));

@@ -228,9 +228,6 @@ impl OxiApp {
         self.conv.editor.file_picker_preview = None;
         self.conv.editor.file_picker_previous_active = self.conv.editor.active;
         self.conv.editor.file_tabs.before_picker = self.front_tab().map(|(tab, _)| tab);
-        self.conv.editor.file_picker_previous_diff_active = self.conv.editor.diff_tab_active;
-        self.conv.editor.file_picker_previous_markdown_active =
-            self.conv.editor.markdown_preview_active;
         self.conv.editor.file_picker_preview_created = false;
         self.conv.editor.file_picker_project_symbols = false;
         self.conv.editor.file_picker_previewed = None;
@@ -321,9 +318,6 @@ impl OxiApp {
             .editor
             .file_picker_previous_active
             .filter(|&index| index < self.conv.editor.documents.len());
-        self.conv.editor.diff_tab_active = self.conv.editor.file_picker_previous_diff_active;
-        self.conv.editor.markdown_preview_active =
-            self.conv.editor.file_picker_previous_markdown_active;
         self.conv.editor.file_picker_preview = None;
         self.conv.editor.file_picker_preview_created = false;
         // The tab that was in front comes back with it.

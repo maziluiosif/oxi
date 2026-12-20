@@ -284,7 +284,7 @@ impl OxiApp {
             TabCommandKey::NewTerminal => {
                 self.request_settings_exit(super::state::SettingsExitAction::NewTerminal)
             }
-            TabCommandKey::Close if self.editor_in_front() || self.conv.editor.diff_tab_active => {
+            TabCommandKey::Close if self.editor_in_front() => {
                 if self.conv.editor.prompt.is_none() {
                     self.close_active_editor_tab();
                 }

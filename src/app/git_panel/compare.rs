@@ -12,7 +12,7 @@ use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Layout, RichText, ScrollArea, Sense, Ui,
 };
 
-use crate::git::{CompareFile, GitCompare, GitLineChange, GitOp, GitState};
+use crate::git::{CompareFile, GitCompare, GitLineChange, GitState};
 use crate::theme::*;
 
 use super::super::OxiApp;
@@ -482,20 +482,11 @@ impl OxiApp {
         let file = &data.files[index];
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), Sense::click());
-        let selected = match self.active_diff_target() {
-            Some((path, crate::app::file_explorer::DiffSource::Compare { base, .. })) => {
-                path == file.path && *base == data.base
-            }
-            Some(_) => false,
-            None => {
-                self.conv.diff_view.open
-                    && self.conv.editor.diff_tab_active
-                    && self.conv.git.current_diff_path.as_deref() == Some(file.path.as_str())
-                    && self.conv.git.diff.as_ref().is_some_and(|(title, _)| {
-                        title.starts_with(crate::git::COMPARE_TITLE_PREFIX)
-                    })
-            }
-        };
+        let selected = matches!(
+            self.active_diff_target(),
+            Some((path, crate::app::file_explorer::DiffSource::Compare { base, .. }))
+                if path == file.path && base == data.base
+        );
         let uncommitted = self
             .conv
             .git
@@ -642,15 +633,8 @@ impl OxiApp {
                 base: data.base.clone(),
                 old_path: file.old_path.clone(),
             };
-            if !self.open_diff_editor(&file.path, source, None) {
-                self.request(GitOp::ShowCompareDiff {
-                    base: data.base.clone(),
-                    path: file.path.clone(),
-                    old_path: file.old_path.clone(),
-                });
-                self.conv.diff_view.open = true;
-                self.conv.editor.diff_tab_active = true;
-            }
+            // A preview: the next single click replaces it.
+            self.open_diff_tab(&file.path, source, None, true);
         }
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

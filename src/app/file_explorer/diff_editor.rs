@@ -45,18 +45,6 @@ const MIN_SPLIT_WIDTH: f32 = 640.0;
 pub(crate) use crate::app::layout::DiffSource;
 
 impl DiffSource {
-    /// Shown after the file name in the tab: `stats.py (Working Tree)`.
-    pub(crate) fn tab_label(&self) -> String {
-        match self {
-            Self::WorkTree => "Working Tree".to_owned(),
-            Self::Staged => "Staged".to_owned(),
-            Self::Compare { base, .. } => {
-                format!("vs {}", crate::git::checkpoint::base_label(base))
-            }
-            Self::Unsaved => "Unsaved Changes".to_owned(),
-        }
-    }
-
     /// What the diff compares with, for review comments: "the index", "agent turn", a branch.
     pub(crate) fn comparison_label(&self) -> String {
         match self {
@@ -272,6 +260,11 @@ impl DocumentDiff {
 
     pub(crate) fn ready(&self) -> bool {
         self.base.is_some() && (self.source.editable() || self.staged.is_some())
+    }
+
+    /// Brings the change at 0-based `line` (or the first change) into view on the next frame.
+    pub(super) fn reveal_change(&mut self, line: Option<usize>) {
+        self.reveal = Some(line);
     }
 
     /// Replace the texts; a no-op when nothing changed (Git refreshes re-read them often).
@@ -584,10 +577,28 @@ pub(crate) fn line_changes(decor: &DiffDecor, line_count: usize) -> Vec<GitLineC
 }
 
 impl OxiApp {
-    /// Show `relative` (a workspace-relative path) as a diff in its editor tab, at the change
-    /// on 0-based `line` (or the first change). Returns false when the file can't be edited as
-    /// text (deleted, binary): callers fall back to the patch view.
+    /// Opens `relative`'s diff against `source` as a permanent diff tab, at the change on 0-based
+    /// `line` (or the first change). Returns whether it shows as an editable diff rather than
+    /// Git's patch (a deleted or binary file, a remote file not open yet).
+    #[cfg(test)]
     pub(crate) fn open_diff_editor(
+        &mut self,
+        relative: &str,
+        source: DiffSource,
+        line: Option<usize>,
+    ) -> bool {
+        self.open_diff_tab(relative, source, line, false);
+        self.patch_in_front().is_none()
+            && self
+                .conv
+                .editor
+                .active_document()
+                .is_some_and(|document| document.diff.is_some())
+    }
+
+    /// A worktree without tabs (its layout has not loaded): diff mode on the file's document.
+    /// Returns false when the file can't be edited as text (deleted, binary).
+    pub(super) fn show_diff_in_document(
         &mut self,
         relative: &str,
         source: DiffSource,
@@ -616,36 +627,33 @@ impl OxiApp {
             _ => document.diff = Some(DocumentDiff::new(source, relative.to_owned(), line)),
         }
         self.conv.editor.git_full_highlight_path = None;
-        self.conv.editor.markdown_preview_active = false;
         self.conv.editor.focus_editor_next_frame = true;
         true
     }
 
-    /// The file and source of the diff the editor shows, for highlighting it in Git lists.
-    pub(crate) fn active_diff_target(&self) -> Option<(&str, &DiffSource)> {
-        if self.conv.editor.diff_tab_active || self.conv.editor.markdown_preview_active {
-            return None;
+    /// The file and source of the diff in front, for highlighting it in Git lists.
+    pub(crate) fn active_diff_target(&self) -> Option<(String, DiffSource)> {
+        match self.front_tab() {
+            Some((_, crate::app::layout::TabKey::Diff { path, source })) => {
+                Some((self.repo_relative(path), source.clone()))
+            }
+            Some(_) => None,
+            None => self
+                .conv
+                .editor
+                .active_document()
+                .and_then(|document| document.diff.as_ref())
+                .map(|diff| (diff.relative.clone(), diff.source.clone())),
         }
-        self.conv
-            .editor
-            .active_document()
-            .and_then(|document| document.diff.as_ref())
-            .map(|diff| (diff.relative.as_str(), &diff.source))
     }
 
-    /// Diff mode for the open document `index` (tab menu, gutter markers).
+    /// A diff of the open document `index` (tab menu, gutter markers): its diff tab, at the
+    /// caret's change when the document is in front.
     pub(crate) fn open_document_diff(&mut self, index: usize, source: DiffSource) {
-        let root = PathBuf::from(&self.active_workspace().root_path);
         let Some(document) = self.conv.editor.documents.get(index) else {
             return;
         };
-        let relative = document
-            .path
-            .strip_prefix(std::fs::canonicalize(&root).unwrap_or(root.clone()))
-            .or_else(|_| document.path.strip_prefix(&root))
-            .unwrap_or(&document.path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let relative = self.repo_relative(&document.path);
         let line = self
             .conv
             .editor
@@ -659,19 +667,39 @@ impl OxiApp {
                 );
                 document.content[..byte].matches('\n').count()
             });
+        if self
+            .layouts
+            .is_loaded(&self.layout_root(self.conv.active_workspace))
+        {
+            self.open_diff_tab(&relative, source, line, false);
+            return;
+        }
         let document = &mut self.conv.editor.documents[index];
         document.diff = Some(DocumentDiff::new(source, relative, line));
         self.show_document(index);
-        self.conv.editor.diff_tab_active = false;
-        self.conv.editor.markdown_preview_active = false;
         self.conv.editor.focus_editor_next_frame = true;
     }
 
+    /// "Close diff, keep editing the file": the file's tab comes to the front and the diff tab
+    /// closes. A worktree without tabs leaves diff mode.
     pub(crate) fn close_document_diff(&mut self, index: usize) {
-        if let Some(document) = self.conv.editor.documents.get_mut(index) {
-            document.diff = None;
-            self.conv.editor.focus_editor_next_frame = true;
+        match self.front_tab() {
+            Some((tab, crate::app::layout::TabKey::Diff { .. })) => {
+                self.show_document(index);
+                self.close_tabs(
+                    self.conv.active_workspace,
+                    crate::app::layout::Command::close(tab),
+                );
+            }
+            // A file tab shows the text.
+            Some(_) => {}
+            None => {
+                if let Some(document) = self.conv.editor.documents.get_mut(index) {
+                    document.diff = None;
+                }
+            }
         }
+        self.conv.editor.focus_editor_next_frame = true;
     }
 
     /// Where an editor marker click should compare: the Compare tab's base while it drives

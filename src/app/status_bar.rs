@@ -30,7 +30,7 @@ impl OxiApp {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let file_shown = self.conv.editor.active.is_some()
                         && !self.conv.settings_page.open
-                        && !self.conv.editor.diff_tab_active;
+                        && self.patch_in_front().is_none();
                     let key_b =
                         super::commands::shortcut_label(egui::Modifiers::COMMAND, egui::Key::B);
                     let key_e =

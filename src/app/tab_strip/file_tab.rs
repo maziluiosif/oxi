@@ -1,5 +1,7 @@
 //! A file tab of the strip: the file's icon and name, a dot while it has unsaved changes, a ✕
-//! on hover, struck through once the file is gone from disk. The scratchpad draws the same way.
+//! on hover, struck through once the file is gone from disk, in italics while it is a preview
+//! (a double click keeps it). The scratchpad, diffs (`x.rs (Working Tree)`) and commits
+//! (`Commit a1b2c3d`) draw the same way.
 
 use eframe::egui::{self, CornerRadius, FontId, Sense, Ui};
 
@@ -24,6 +26,7 @@ impl OxiApp {
         let look = self.file_tab_look(tab);
         let (glyph, glyph_color) = match tab {
             StripTab::File { path, .. } => file_icon(path),
+            StripTab::Diff { .. } | StripTab::Commit { .. } => (ICON_GIT, c_text_muted()),
             _ => (ICON_FILE, c_text_muted()),
         };
         let text_color = if active { c_text() } else { c_text_muted() };
@@ -32,10 +35,11 @@ impl OxiApp {
             FontId::proportional(FS_SMALL),
             text_color,
         );
-        if look.gone {
-            for section in &mut job.sections {
+        for section in &mut job.sections {
+            if look.gone {
                 section.format.strikethrough = egui::Stroke::new(1.0, text_color);
             }
+            section.format.italics = look.preview;
         }
         job.wrap = egui::text::TextWrapping::truncate_at_width(
             TAB_MAX_W - ICON - GAP - CLOSE_SLOT - TAB_PAD_X * 2.0,
@@ -44,12 +48,16 @@ impl OxiApp {
         let width = TAB_PAD_X * 2.0 + ICON + GAP + galley.size().x + CLOSE_SLOT;
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(width, STRIP_H - 4.0), Sense::click());
-        let state = match (look.dirty, look.gone) {
-            (true, true) => format!("{label}, unsaved, deleted"),
-            (true, false) => format!("{label}, unsaved"),
-            (false, true) => format!("{label}, deleted"),
-            (false, false) => label.to_owned(),
-        };
+        let mut state = label.to_owned();
+        for (on, note) in [
+            (look.dirty, ", unsaved"),
+            (look.gone, ", deleted"),
+            (look.preview, ", preview"),
+        ] {
+            if on {
+                state.push_str(note);
+            }
+        }
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), active, &state)
         });
@@ -130,18 +138,25 @@ impl OxiApp {
 
         let mut action = if close.clicked() || response.middle_clicked() {
             Some(FileTabAction::Close)
+        } else if response.double_clicked() {
+            Some(FileTabAction::Promote)
         } else if response.clicked() {
             Some(FileTabAction::Show)
         } else {
             None
         };
-        let response = response.on_hover_text(match tab {
+        let mut hover = match tab {
             StripTab::File { path, .. } if look.gone => {
                 format!("{}\nDeleted from disk", path.display())
             }
-            StripTab::File { path, .. } => path.display().to_string(),
+            StripTab::File { path, .. } | StripTab::Diff { path, .. } => path.display().to_string(),
+            StripTab::Commit { hash, .. } => format!("Commit {hash}"),
             _ => "Scratchpad".to_owned(),
-        });
+        };
+        if look.preview {
+            hover.push_str("\nPreview: double-click to keep it open");
+        }
+        let response = response.on_hover_text(hover);
         response.context_menu(|ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             if let Some(picked) = file_tab_menu(ui, &look) {
@@ -153,7 +168,7 @@ impl OxiApp {
     }
 }
 
-/// A file tab's menu.
+/// A file, diff or commit tab's menu.
 fn file_tab_menu(ui: &mut Ui, look: &FileTabLook) -> Option<FileTabAction> {
     let mut picked = None;
     let mut item = |ui: &mut Ui, label: &str, action: FileTabAction| {
@@ -161,30 +176,39 @@ fn file_tab_menu(ui: &mut Ui, look: &FileTabLook) -> Option<FileTabAction> {
             picked = Some(action);
         }
     };
-    if look.open {
-        item(
-            ui,
-            if look.scratchpad {
-                "Save As…"
-            } else {
-                "Save"
-            },
-            FileTabAction::Save,
-        );
+    if look.preview {
+        item(ui, "Keep Open", FileTabAction::Promote);
     }
-    if !look.scratchpad {
+    if look.commit {
+        item(ui, "Copy Commit Hash", FileTabAction::CopyPath);
+    } else if look.diff {
+        item(ui, "Open File", FileTabAction::OpenFile);
         item(ui, "Reveal in Explorer", FileTabAction::Reveal);
-    }
-    if look.diff {
-        item(ui, "Close diff", FileTabAction::CloseDiff);
-    } else if look.image || look.text {
-        item(ui, "Show Git changes", FileTabAction::GitChanges);
-        if look.text {
-            item(ui, "Compare with saved", FileTabAction::CompareWithSaved);
-        }
-    }
-    if !look.scratchpad {
         item(ui, "Copy Path", FileTabAction::CopyPath);
+    } else {
+        if look.open {
+            item(
+                ui,
+                if look.scratchpad {
+                    "Save As…"
+                } else {
+                    "Save"
+                },
+                FileTabAction::Save,
+            );
+        }
+        if !look.scratchpad {
+            item(ui, "Reveal in Explorer", FileTabAction::Reveal);
+        }
+        if look.image || look.text {
+            item(ui, "Show Git changes", FileTabAction::GitChanges);
+            if look.text {
+                item(ui, "Compare with saved", FileTabAction::CompareWithSaved);
+            }
+        }
+        if !look.scratchpad {
+            item(ui, "Copy Path", FileTabAction::CopyPath);
+        }
     }
     ui.separator();
     item(ui, "Close", FileTabAction::Close);

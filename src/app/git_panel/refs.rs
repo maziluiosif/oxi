@@ -318,9 +318,11 @@ impl OxiApp {
         let full_w = ui.available_width();
         let (rect, response) = ui.allocate_exact_size(egui::vec2(full_w, 40.0), Sense::click());
         let hovered = response.hovered();
-        // The commit whose diff is open (ShowCommit records its hash as the diff path).
-        let selected = self.conv.diff_view.open
-            && self.conv.git.current_diff_path.as_deref() == Some(commit.hash.as_str());
+        // The commit whose tab is in front.
+        let selected = matches!(
+            self.front_tab(),
+            Some((_, crate::app::layout::TabKey::Commit(hash))) if *hash == commit.hash
+        );
         let fill = if selected {
             c_row_active()
         } else if hovered {
@@ -370,10 +372,8 @@ impl OxiApp {
             c_text_muted(),
         );
         if response.clicked() {
-            self.request(GitOp::ShowCommit(commit.hash.clone()));
-            self.conv.diff_view.open = true;
-            // Open the commit diff as an editor tab, like working-tree file diffs.
-            self.conv.editor.diff_tab_active = true;
+            // A preview tab until double-clicked.
+            self.open_commit_tab(&commit.hash, !response.double_clicked());
         } else if response.secondary_clicked() {
             let hash = commit.hash.clone();
             ui.ctx().copy_text(hash);
@@ -384,7 +384,8 @@ impl OxiApp {
             response.on_hover_ui(|ui| {
                 ui.label(
                     RichText::new(format!(
-                        "{}\n{} · {}\n\nClick: show full diff · Right-click: copy hash",
+                        "{}\n{} · {}\n\nClick: show full diff · Double-click: keep it open · \
+                         Right-click: copy hash",
                         commit.message, commit.author, commit.date
                     ))
                     .size(FS_SMALL)

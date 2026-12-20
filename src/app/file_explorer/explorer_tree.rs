@@ -908,8 +908,13 @@ impl OxiApp {
         let response = response.on_hover_ui(|ui| {
             ui.label(super::support::display_path(root, path));
         });
-        if response.clicked() {
+        // A single click opens a preview tab, which the next single click replaces; a double
+        // click keeps it.
+        if response.double_clicked() {
             self.open_editor_file(path.clone());
+            self.conv.editor.focus_editor_next_frame = true;
+        } else if response.clicked() {
+            self.preview_editor_file(path.clone());
             self.conv.editor.focus_editor_next_frame = true;
         }
         response.context_menu(|ui| self.render_path_context_menu(ui, path, false));

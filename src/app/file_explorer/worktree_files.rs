@@ -19,7 +19,6 @@ pub(crate) struct ParkedDocuments {
     pub(crate) documents: Vec<EditorDocument>,
     active: Option<usize>,
     hidden_active: Option<usize>,
-    markdown_preview_active: bool,
 }
 
 impl EditorState {
@@ -62,12 +61,10 @@ impl EditorState {
         }
         self.documents = kept;
         let remap = |index: Option<usize>| index.and_then(|i| parked_index.get(i).copied()?);
-        let active = remap(self.active.take());
         ParkedDocuments {
             documents: parked,
-            active,
+            active: remap(self.active.take()),
             hidden_active: remap(self.hidden_active.take()),
-            markdown_preview_active: active.is_some() && self.markdown_preview_active,
         }
     }
 
@@ -95,7 +92,6 @@ impl EditorState {
         }
         self.active = active;
         self.hidden_active = hidden_active;
-        self.markdown_preview_active = restored.markdown_preview_active;
         self.file_picker_previous_active = None;
     }
 }

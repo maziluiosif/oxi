@@ -1,5 +1,5 @@
-//! File tabs: open files and the scratchpad as tabs of the worktree's layout, in the same strip
-//! as its chats.
+//! File tabs: open files, the scratchpad, diffs and commits as tabs of the worktree's layout, in
+//! the same strip as its chats. Diff and commit tabs are `diff_tabs`'.
 //!
 //! The layout ([`super::super::layout`]) says which files are open as tabs and which tab is in
 //! front. The documents themselves stay in `EditorState.documents` (the shown worktree's) and
@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 
 use super::super::OxiApp;
 use super::super::chat_tabs::ChatTab;
-use super::super::layout::{Command, Confirm, ConfirmItem, DocRef, Layout, Place, TabId, TabKey};
+use super::super::layout::{
+    Command, Confirm, ConfirmItem, DiffSource, DocRef, Layout, Place, TabId, TabKey,
+};
 use super::super::state::{EditorDocument, EditorPrompt};
 
 /// A tab of the strip, with what it shows.
@@ -31,6 +33,17 @@ pub(crate) enum StripTab {
         path: PathBuf,
     },
     Scratchpad(TabId),
+    /// A file's changes against `source`.
+    Diff {
+        tab: TabId,
+        path: PathBuf,
+        source: DiffSource,
+    },
+    /// A whole commit's changes.
+    Commit {
+        tab: TabId,
+        hash: String,
+    },
     /// A terminal tab, and its place among the strip's terminals (for "Shell n").
     Terminal(TabId, usize),
 }
@@ -39,36 +52,48 @@ impl StripTab {
     pub(crate) fn tab(&self) -> TabId {
         match self {
             Self::Chat(chat) => chat.tab,
-            Self::File { tab, .. } | Self::Scratchpad(tab) | Self::Terminal(tab, _) => *tab,
+            Self::File { tab, .. }
+            | Self::Scratchpad(tab)
+            | Self::Diff { tab, .. }
+            | Self::Commit { tab, .. }
+            | Self::Terminal(tab, _) => *tab,
         }
     }
 }
 
-/// What a file tab of the strip asks for: a click, its ✕, or an item of its menu.
+/// What a file, diff or commit tab of the strip asks for: a click, a double click, its ✕, or an
+/// item of its menu.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum FileTabAction {
     Show,
+    /// Make a preview tab permanent (a double click).
+    Promote,
     Close,
     /// Save (Save As… for the scratchpad).
     Save,
     Reveal,
-    /// Show the file's changes against the index in the tab.
+    /// Open the file's changes against the index in a Working Tree diff tab.
     GitChanges,
-    /// Show the unsaved changes against the saved file in the tab.
+    /// Open the unsaved changes against the saved file in a diff tab.
     CompareWithSaved,
-    CloseDiff,
+    /// A diff tab's file, in its own tab.
+    OpenFile,
+    /// The file's path, or a commit's hash.
     CopyPath,
 }
 
-/// What the strip draws for a file tab, from its document when it is open.
+/// What the strip draws for a file, diff or commit tab, from its document when it is open.
 pub(crate) struct FileTabLook {
     pub(crate) dirty: bool,
     /// The file was found gone from disk.
     pub(crate) gone: bool,
+    /// Replaced by the next single-click open: drawn in italics.
+    pub(crate) preview: bool,
     pub(crate) scratchpad: bool,
     /// The document is open: the menu offers its actions.
     pub(crate) open: bool,
     pub(crate) diff: bool,
+    pub(crate) commit: bool,
     pub(crate) image: bool,
     pub(crate) text: bool,
 }
@@ -83,15 +108,32 @@ pub(crate) struct FileTabState {
     /// The tab in front last frame, to notice a tab coming to the front.
     front: Option<(PathBuf, TabId)>,
     /// Whether the window had focus last frame.
-    window_focused: bool,
+    pub(super) window_focused: bool,
     /// The tab in front when the file picker opened, shown again if the picker is cancelled.
     pub(super) before_picker: Option<TabId>,
+    /// Shows of this file open a preview tab (a single click in Explorer), also once a remote
+    /// file has arrived.
+    preview_path: Option<PathBuf>,
+    /// The preview tab in front and its document's content revision: an edit makes it
+    /// permanent.
+    preview_revision: Option<(TabId, u64)>,
+    /// The diff and commit tabs' diffs and patches.
+    pub(super) diffs: super::diff_tabs::DiffTabState,
 }
 
 impl FileTabState {
     /// `path` could not be loaded: its tab stops asking until it is shown again.
     pub(super) fn failed(&mut self, path: PathBuf) {
         self.failed.insert(path);
+    }
+}
+
+/// The document a tab shows, as the key of the file's own tab: diffs show their file's.
+fn shown_document(key: &TabKey) -> Option<TabKey> {
+    match key {
+        TabKey::File(path) | TabKey::Diff { path, .. } => Some(TabKey::File(path.clone())),
+        TabKey::Scratchpad => Some(TabKey::Scratchpad),
+        _ => None,
     }
 }
 
@@ -104,17 +146,14 @@ pub(crate) fn document_key(document: &EditorDocument) -> TabKey {
     }
 }
 
-/// Whether a tab of `layout` shows `doc`.
-fn layout_shows(layout: &Layout, doc: &DocRef) -> bool {
-    layout.groups().into_iter().any(|group| {
-        layout.group(group).is_some_and(|g| {
-            g.tabs().iter().any(|&tab| {
-                layout
-                    .tab(tab)
-                    .is_some_and(|t| t.key().document().as_ref() == Some(doc))
-            })
-        })
-    })
+/// The keys of `layout`'s tabs, left group first.
+fn layout_keys(layout: &Layout) -> Vec<(TabId, TabKey)> {
+    layout
+        .groups()
+        .into_iter()
+        .flat_map(|group| layout.group(group).map_or(&[][..], |g| g.tabs()).to_vec())
+        .filter_map(|tab| Some((tab, layout.tab(tab)?.key().clone())))
+        .collect()
 }
 
 /// Whether `document` is the one a tab with `key` shows.
@@ -158,6 +197,15 @@ impl OxiApp {
                         path: path.clone(),
                     }),
                     TabKey::Scratchpad => tabs.push(StripTab::Scratchpad(tab)),
+                    TabKey::Diff { path, source } => tabs.push(StripTab::Diff {
+                        tab,
+                        path: path.clone(),
+                        source: source.clone(),
+                    }),
+                    TabKey::Commit(hash) => tabs.push(StripTab::Commit {
+                        tab,
+                        hash: hash.clone(),
+                    }),
                     TabKey::Terminal => {
                         tabs.push(StripTab::Terminal(tab, terminals));
                         terminals += 1;
@@ -174,77 +222,111 @@ impl OxiApp {
         self.conv.editor.file_tabs.missing.contains(path)
     }
 
-    /// How the strip draws `tab`, a file or the scratchpad.
+    /// How the strip draws `tab`, a file, the scratchpad, a diff or a commit.
     pub(crate) fn file_tab_look(&self, tab: &StripTab) -> FileTabLook {
         let key = match tab {
-            StripTab::File { path, .. } => TabKey::File(path.clone()),
-            _ => TabKey::Scratchpad,
+            StripTab::File { path, .. } | StripTab::Diff { path, .. } => {
+                Some(TabKey::File(path.clone()))
+            }
+            StripTab::Scratchpad(_) => Some(TabKey::Scratchpad),
+            _ => None,
         };
-        let document = self.conv.editor.documents.iter().find(|d| shows(&key, d));
+        let document = key
+            .as_ref()
+            .and_then(|key| self.conv.editor.documents.iter().find(|d| shows(key, d)));
+        let editable = match tab {
+            StripTab::Diff { source, .. } => *source != DiffSource::Staged,
+            _ => true,
+        };
+        let root = self.layout_root(self.conv.active_workspace);
+        let preview = self
+            .layouts
+            .store
+            .layout(&root)
+            .and_then(|layout| layout.tab(tab.tab()))
+            .is_some_and(|t| t.preview());
         FileTabLook {
-            dirty: document.is_some_and(|d| !d.is_scratchpad && d.is_dirty()),
+            dirty: editable && document.is_some_and(|d| !d.is_scratchpad && d.is_dirty()),
             gone: matches!(tab, StripTab::File { path, .. } if self.file_tab_gone(path)),
-            scratchpad: key == TabKey::Scratchpad,
+            preview,
+            scratchpad: key == Some(TabKey::Scratchpad),
             open: document.is_some(),
-            diff: document.is_some_and(|d| d.diff.is_some()),
+            diff: matches!(tab, StripTab::Diff { .. }),
+            commit: matches!(tab, StripTab::Commit { .. }),
             image: document.is_some_and(|d| d.media == Some(super::MediaKind::Image)),
             text: document.is_some_and(|d| d.media.is_none() && !d.is_scratchpad),
         }
     }
 
-    /// The labels of the file tabs among `tabs` (`None` for chats and terminals): file names, with as much
-    /// of their folders as tells two of the same name apart, and what a diff compares.
+    /// The labels of the file, diff and commit tabs among `tabs` (`None` for chats and
+    /// terminals): file names, with as much of their folders as tells two of the same name
+    /// apart, what a diff compares (`x.rs (Working Tree)`), `Commit a1b2c3d`.
     pub(crate) fn file_tab_labels(&self, tabs: &[StripTab]) -> Vec<Option<String>> {
         let paths: Vec<&Path> = tabs
             .iter()
             .filter_map(|tab| match tab {
-                StripTab::File { path, .. } => Some(path.as_path()),
+                StripTab::File { path, .. } | StripTab::Diff { path, .. } => Some(path.as_path()),
                 StripTab::Scratchpad(_) => Some(Path::new("Scratchpad")),
-                StripTab::Chat(_) | StripTab::Terminal(..) => None,
+                StripTab::Chat(_) | StripTab::Commit { .. } | StripTab::Terminal(..) => None,
             })
             .collect();
         let mut names = super::editor_tabs::disambiguated_tab_labels(&paths).into_iter();
         tabs.iter()
-            .map(|tab| {
-                let StripTab::File { path, .. } = tab else {
-                    return matches!(tab, StripTab::Scratchpad(_))
-                        .then(|| names.next())
-                        .flatten();
-                };
-                let name = names.next()?;
-                let diff = self
-                    .conv
-                    .editor
-                    .documents
-                    .iter()
-                    .find(|d| !d.is_scratchpad && d.path == *path)
-                    .and_then(|d| d.diff.as_ref());
-                Some(match diff {
-                    Some(diff) => format!("{name} ({})", diff.source.tab_label()),
-                    None => name,
-                })
+            .map(|tab| match tab {
+                StripTab::File { .. } | StripTab::Scratchpad(_) => names.next(),
+                StripTab::Diff { source, .. } => names
+                    .next()
+                    .map(|name| format!("{name} ({})", super::diff_tabs::source_label(source))),
+                StripTab::Commit { hash, .. } => Some(super::diff_tabs::commit_label(hash)),
+                StripTab::Chat(_) | StripTab::Terminal(..) => None,
             })
             .collect()
     }
 
-    /// Carries out what a file tab of the active worktree's strip asked for.
+    /// Carries out what a file, diff or commit tab of the active worktree's strip asked for.
     pub(crate) fn file_tab_action(
         &mut self,
         ctx: &eframe::egui::Context,
         tab: TabId,
         action: FileTabAction,
     ) {
-        if action == FileTabAction::Close {
-            self.request_close_tab(tab);
-            return;
-        }
-        if action == FileTabAction::CopyPath {
-            let path = self.tab_path(tab);
-            if let Some(path) = path {
-                let root = PathBuf::from(&self.active_workspace().root_path);
-                ctx.copy_text(super::editor_tabs::copy_path_label(&root, &path));
+        let wi = self.conv.active_workspace;
+        let key = self.tab_key(tab);
+        match action {
+            FileTabAction::Close => return self.request_close_tab(tab),
+            FileTabAction::Promote => {
+                self.apply_layout(wi, Command::Promote(tab));
+                return;
             }
-            return;
+            FileTabAction::CopyPath => {
+                let root = PathBuf::from(&self.active_workspace().root_path);
+                match key {
+                    Some(TabKey::File(path) | TabKey::Diff { path, .. }) => {
+                        ctx.copy_text(super::editor_tabs::copy_path_label(&root, &path));
+                    }
+                    Some(TabKey::Commit(hash)) => ctx.copy_text(hash),
+                    _ => {}
+                }
+                return;
+            }
+            FileTabAction::OpenFile => {
+                if let Some(TabKey::Diff { path, .. }) = key {
+                    self.open_editor_file(path);
+                    self.conv.editor.focus_editor_next_frame = true;
+                }
+                return;
+            }
+            FileTabAction::Reveal => {
+                if let Some(TabKey::File(path) | TabKey::Diff { path, .. }) = key {
+                    self.show_tab(tab);
+                    self.show_explorer(super::super::right_sidebar::ExplorerView::Files);
+                    self.conv.explorer.filter.clear();
+                    self.conv.explorer.filter_open = false;
+                    self.reveal_editor_file_in_explorer(&path);
+                }
+                return;
+            }
+            _ => {}
         }
         self.show_tab(tab);
         let Some(index) = self.conv.editor.active else {
@@ -252,31 +334,20 @@ impl OxiApp {
         };
         match action {
             FileTabAction::Save => self.save_editor_file(ctx),
-            FileTabAction::Reveal => {
-                self.reveal_active_file();
-                let path = self.conv.editor.documents[index].path.clone();
-                self.conv.explorer.filter.clear();
-                self.conv.explorer.filter_open = false;
-                self.reveal_editor_file_in_explorer(&path);
-            }
             FileTabAction::GitChanges => {
                 self.open_document_diff(index, super::DiffSource::WorkTree);
             }
             FileTabAction::CompareWithSaved => {
                 self.open_document_diff(index, super::DiffSource::Unsaved);
             }
-            FileTabAction::CloseDiff => self.close_document_diff(index),
-            FileTabAction::Show | FileTabAction::Close | FileTabAction::CopyPath => {}
+            _ => {}
         }
     }
 
-    /// The file a file tab of the active worktree shows.
-    fn tab_path(&self, tab: TabId) -> Option<PathBuf> {
+    /// What tab `tab` of the active worktree shows.
+    fn tab_key(&self, tab: TabId) -> Option<TabKey> {
         let root = self.layout_root(self.conv.active_workspace);
-        match self.layouts.store.layout(&root)?.tab(tab)?.key() {
-            TabKey::File(path) => Some(path.clone()),
-            _ => None,
-        }
+        Some(self.layouts.store.layout(&root)?.tab(tab)?.key().clone())
     }
 
     /// The active worktree's tab in front, once its layout has loaded.
@@ -290,23 +361,37 @@ impl OxiApp {
         Some((tab, layout.tab(tab)?.key()))
     }
 
-    /// Whether a file or the scratchpad is the tab in front.
+    /// Whether a file, the scratchpad, a diff or a commit is the tab in front.
     fn file_tab_in_front(&self) -> bool {
-        self.front_tab()
-            .is_some_and(|(_, key)| matches!(key, TabKey::File(_) | TabKey::Scratchpad))
+        self.front_tab().is_some_and(|(_, key)| {
+            matches!(
+                key,
+                TabKey::File(_) | TabKey::Scratchpad | TabKey::Diff { .. } | TabKey::Commit(_)
+            )
+        })
     }
 
-    /// Whether the centre shows the editor rather than the chat: a file tab is in front, or the
-    /// git diff covers the chat.
+    /// Whether the centre shows the editor rather than the chat: a file, diff or commit tab is
+    /// in front, or (without tabs) a document is shown.
     pub(crate) fn editor_in_front(&self) -> bool {
-        (self.conv.diff_view.open && self.conv.git.diff.is_some())
-            || self.conv.editor.active_document().is_some()
-            || self.file_tab_in_front()
+        self.conv.editor.active_document().is_some() || self.file_tab_in_front()
     }
 
-    /// What the header names while the editor is in front: the file, relative to the worktree.
+    /// What the header names while the editor is in front: the file, relative to the worktree,
+    /// and what a diff compares; a commit.
     pub(crate) fn editor_title(&self) -> String {
         let root = PathBuf::from(&self.active_workspace().root_path);
+        match self.front_tab() {
+            Some((_, TabKey::Diff { path, source })) => {
+                return format!(
+                    "{} ({})",
+                    super::support::display_path(&root, path),
+                    super::diff_tabs::source_label(source)
+                );
+            }
+            Some((_, TabKey::Commit(hash))) => return super::diff_tabs::commit_label(hash),
+            _ => {}
+        }
         let path = match self.conv.editor.active_document() {
             Some(document) if document.is_scratchpad => return "Scratchpad".into(),
             Some(document) => document.path.clone(),
@@ -354,18 +439,43 @@ impl OxiApp {
             return;
         };
         let key = document_key(document);
+        let preview = editor.file_tabs.preview_path.as_ref() == Some(&document.path);
+        if preview {
+            editor.file_tabs.preview_path = None;
+        }
         editor.active = Some(index);
         editor.hidden_active = None;
         let wi = self.conv.active_workspace;
         if self.layouts.is_loaded(&self.layout_root(wi)) {
+            let place = Place::Active;
             self.apply_layout(
                 wi,
-                Command::Open {
-                    key,
-                    place: Place::Active,
+                if preview {
+                    Command::Preview { key, place }
+                } else {
+                    Command::Open { key, place }
                 },
             );
         }
+    }
+
+    /// A single click on a file in Explorer: its tab opens as a preview, which the next single
+    /// click replaces. An open tab is only focused.
+    pub(crate) fn preview_editor_file(&mut self, path: PathBuf) {
+        let wanted = crate::vfs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let remote = crate::vfs::is_remote(&wanted);
+        self.conv.editor.file_tabs.preview_path = Some(wanted);
+        self.conv.editor.git_full_highlight_path = None;
+        self.open_editor_file_impl(path, true);
+        // Only a remote file arrives later; a local one has opened (or failed to) by now.
+        if !remote {
+            self.cancel_preview_open();
+        }
+    }
+
+    /// A permanent open from anywhere: a pending preview open of a file is called off.
+    pub(super) fn cancel_preview_open(&mut self) {
+        self.conv.editor.file_tabs.preview_path = None;
     }
 
     /// A click on tab `tab` of the active worktree's strip: its chat, file or terminal comes to
@@ -384,11 +494,12 @@ impl OxiApp {
                 self.reveal_chat_view();
             }
             StripTab::Terminal(..) => self.show_terminal_tab(tab),
-            StripTab::File { .. } | StripTab::Scratchpad(_) => {
+            StripTab::File { .. }
+            | StripTab::Scratchpad(_)
+            | StripTab::Diff { .. }
+            | StripTab::Commit { .. } => {
                 self.apply_layout(wi, Command::Focus(tab));
                 let editor = &mut self.conv.editor;
-                editor.diff_tab_active = false;
-                editor.markdown_preview_active = false;
                 editor.focus_editor_next_frame = true;
                 let focused = editor.file_tabs.window_focused;
                 self.follow_file_tabs(focused);
@@ -420,21 +531,19 @@ impl OxiApp {
         self.close_tabs(wi, Command::close(tab));
     }
 
-    /// The file and scratchpad tabs of worktree `wi`'s layout, for [`OxiApp::close_tabs`] to
-    /// tell which documents a close left without a tab.
+    /// The documents worktree `wi`'s tabs show (a diff its file's), as their file tabs' keys,
+    /// for [`OxiApp::close_tabs`] to tell which documents a close left without a tab.
     pub(crate) fn document_tab_keys(&self, wi: usize) -> Vec<TabKey> {
         let root = self.layout_root(wi);
         let Some(layout) = self.layouts.store.layout(&root) else {
             return Vec::new();
         };
-        let mut keys = Vec::new();
-        for group in layout.groups() {
-            for &tab in layout.group(group).map_or(&[][..], |g| g.tabs()) {
-                if let Some(t) = layout.tab(tab)
-                    && matches!(t.key(), TabKey::File(_) | TabKey::Scratchpad)
-                {
-                    keys.push(t.key().clone());
-                }
+        let mut keys: Vec<TabKey> = Vec::new();
+        for (_, key) in layout_keys(layout) {
+            if let Some(shown) = shown_document(&key)
+                && !keys.contains(&shown)
+            {
+                keys.push(shown);
             }
         }
         keys
@@ -457,7 +566,9 @@ impl OxiApp {
     /// Tabs of worktree `wi` closed: documents no tab shows any more go, and the shown document
     /// follows the tab now in front.
     pub(crate) fn after_tabs_closed(&mut self, wi: usize, open_before: &[TabKey]) {
+        let root = self.layout_root(wi);
         if wi != self.conv.active_workspace {
+            self.forget_closed_diff_tabs(&root);
             return;
         }
         let open_now = self.document_tab_keys(wi);
@@ -468,6 +579,7 @@ impl OxiApp {
         }
         let focused = self.conv.editor.file_tabs.window_focused;
         self.follow_file_tabs(focused);
+        self.forget_closed_diff_tabs(&root);
     }
 
     /// Removes document `index` of the shown worktree and closes its tab, without asking: the
@@ -483,14 +595,22 @@ impl OxiApp {
         if !self.layouts.is_loaded(&root) {
             return;
         }
-        if let Some(tab) = self
+        // Its file tab and the diffs that edit it.
+        let doc = key.document();
+        let tabs: Vec<TabId> = self
             .layouts
             .store
             .layout(&root)
-            .and_then(|layout| layout.find(&key))
-        {
+            .map(layout_keys)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, k)| *k == key || (doc.is_some() && k.document() == doc))
+            .map(|(tab, _)| tab)
+            .collect();
+        for tab in tabs {
             self.apply_layout(wi, Command::close(tab));
         }
+        self.forget_closed_diff_tabs(&root);
     }
 
     /// A tab showing `key` closed: its document goes, unless another tab still shows it. The
@@ -503,13 +623,11 @@ impl OxiApp {
             _ => vec![self.layout_root(self.conv.active_workspace)],
         };
         let still_shown = roots.iter().any(|root| {
-            let Some(layout) = self.layouts.store.layout(root) else {
-                return false;
-            };
-            match key.document() {
-                Some(doc) => layout_shows(layout, &doc),
-                None => layout.find(key).is_some(),
-            }
+            self.layouts.store.layout(root).is_some_and(|layout| {
+                layout_keys(layout)
+                    .iter()
+                    .any(|(_, k)| shown_document(k).as_ref() == Some(key))
+            })
         });
         if still_shown {
             return;
@@ -578,9 +696,10 @@ impl OxiApp {
     }
 
     /// Every frame: brings the shown document in line with the active worktree's tab in front.
-    /// A file tab whose document is not open yet loads it. A chat in front hides the editor.
-    /// Files of the worktree's tabs are looked for on disk when the window gains focus, and a
-    /// file tab's when it comes to the front.
+    /// A file tab whose document is not open yet loads it; a diff tab shows its file's document
+    /// in diff mode (see `diff_tabs`). A chat in front hides the editor. Files of the
+    /// worktree's tabs are looked for on disk when the window gains focus, and a file tab's when
+    /// it comes to the front. A preview tab whose document is edited becomes permanent.
     pub(crate) fn follow_file_tabs(&mut self, window_focused: bool) {
         let wi = self.conv.active_workspace;
         let root = self.layout_root(wi);
@@ -593,7 +712,7 @@ impl OxiApp {
             self.hide_editor();
             return;
         };
-        let front = Some((root, tab));
+        let front = Some((root.clone(), tab));
         let newly_shown = self.conv.editor.file_tabs.front != front;
         self.conv.editor.file_tabs.front = front;
         if gained_focus {
@@ -601,9 +720,21 @@ impl OxiApp {
         } else if newly_shown && let TabKey::File(path) = &key {
             self.look_for_file(path);
         }
-        if !matches!(key, TabKey::File(_) | TabKey::Scratchpad) {
-            self.hide_editor();
-            return;
+        match &key {
+            TabKey::File(_) | TabKey::Scratchpad => {}
+            TabKey::Diff { .. } => {
+                self.show_diff_tab(&root, &key, newly_shown);
+                self.promote_edited_preview(tab);
+                return;
+            }
+            TabKey::Commit(_) => {
+                self.show_commit_tab(&root, &key, newly_shown);
+                return;
+            }
+            _ => {
+                self.hide_editor();
+                return;
+            }
         }
         if newly_shown && let TabKey::File(path) = &key {
             self.conv.editor.file_tabs.failed.remove(path);
@@ -615,11 +746,43 @@ impl OxiApp {
                     editor.active = Some(index);
                     editor.hidden_active = None;
                 }
+                // The file's own tab shows its text; its diff waits for its diff tab.
+                self.park_document_diff(&root, index);
             }
             None => {
                 editor.active = None;
                 self.load_tab_document(&key);
             }
+        }
+        self.promote_edited_preview(tab);
+    }
+
+    /// Editing the document of preview tab `tab`, in front, makes the tab permanent.
+    fn promote_edited_preview(&mut self, tab: TabId) {
+        let root = self.layout_root(self.conv.active_workspace);
+        let preview = self
+            .layouts
+            .store
+            .layout(&root)
+            .and_then(|layout| layout.tab(tab))
+            .is_some_and(|t| t.preview());
+        let revision = self
+            .conv
+            .editor
+            .active_document()
+            .map(|document| document.content_revision);
+        let file_tabs = &mut self.conv.editor.file_tabs;
+        let Some(revision) = revision.filter(|_| preview) else {
+            file_tabs.preview_revision = None;
+            return;
+        };
+        match file_tabs.preview_revision {
+            Some((shown, before)) if shown == tab && before != revision => {
+                file_tabs.preview_revision = None;
+                self.apply_layout(self.conv.active_workspace, Command::Promote(tab));
+            }
+            Some((shown, _)) if shown == tab => {}
+            _ => file_tabs.preview_revision = Some((tab, revision)),
         }
     }
 
@@ -687,4 +850,4 @@ impl OxiApp {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

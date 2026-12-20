@@ -356,24 +356,21 @@ fn changed_size_is_detected_even_when_the_mtime_is_preserved() {
 }
 
 #[test]
-fn preview_selection_survives_other_tab_closes_and_clears_with_its_source() {
+fn a_documents_markdown_preview_survives_other_tab_closes() {
     let mut editor = EditorState {
         documents: vec![
             document(PathBuf::from("other.rs")),
             document(PathBuf::from("readme.md")),
         ],
         active: Some(1),
-        markdown_preview_active: true,
         ..Default::default()
     };
     editor.documents[1].markdown_preview_open = true;
     editor.remove_document(0);
     assert_eq!(editor.active, Some(0));
-    assert!(editor.markdown_preview_active);
     assert!(editor.active_document().unwrap().markdown_preview_open);
     editor.remove_document(0);
     assert!(editor.active.is_none());
-    assert!(!editor.markdown_preview_active);
 }
 
 #[test]
@@ -522,7 +519,6 @@ fn deleting_a_folder_keeps_the_same_tabs_selected() {
         .collect();
     app.conv.editor.active = Some(3);
     app.conv.editor.hidden_active = Some(4);
-    app.conv.editor.markdown_preview_active = true;
     app.apply_file_operation(FileOperation::DeleteFolder(folder));
 
     let editor = &app.conv.editor;
@@ -530,7 +526,6 @@ fn deleting_a_folder_keeps_the_same_tabs_selected() {
     assert_eq!(editor.documents.len(), 3);
     assert_eq!(name(editor.active), root.join("c.md"));
     assert_eq!(name(editor.hidden_active), root.join("d.md"));
-    assert!(editor.markdown_preview_active);
 
     std::fs::remove_dir_all(&root).unwrap();
 }

@@ -2,16 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::scroll_area::{DragScroll, ScrollBarVisibility, ScrollSource};
-use eframe::egui::{self, Align, FontId, Frame, Layout, Margin, ScrollArea, Ui};
+use eframe::egui::{self, Align, FontId, Frame, Layout, Margin, Ui};
 
 use crate::theme::*;
 use crate::ui::chrome::icon_glyph_rich;
 
 use super::super::layout::TabKey;
 use super::super::{OxiApp, state::FileOperation};
-
-const LAST_ACTIVE_TAB: &str = "editor_tabs_last_active";
 
 pub(super) fn disambiguated_tab_labels(paths: &[&Path]) -> Vec<String> {
     paths
@@ -58,25 +55,17 @@ pub(super) fn copy_path_label(root: &Path, path: &Path) -> String {
 }
 
 impl OxiApp {
-    /// The editor's header row: back / forward, the views of the document in front when it
-    /// has more than one (its text, its Markdown preview, the git diff), and Markdown Preview,
-    /// the side-by-side chat and New File. The open files are tabs of the strip above (see
-    /// `file_tabs`). A worktree without a strip gets a Chat pill and a list of its open
-    /// documents here instead.
+    /// The editor's header row: the Markdown preview toggle, the side-by-side chat and New
+    /// File. The open files, diffs and commits are tabs of the strip above (see `file_tabs`),
+    /// with back / forward at its left. A worktree without a strip gets a Chat pill, back /
+    /// forward through the editor's locations and a list of its open documents here instead.
     pub(super) fn render_editor_tabs(&mut self, ui: &mut Ui) {
-        let mut select_text = false;
-        let mut close_text = false;
-        let mut select_preview = None;
-        let mut close_preview = None;
+        let mut toggle_preview = None;
         let mut select_document = None;
-        let mut select_git_diff = false;
-        let mut close_git_diff = false;
         let mut close_all = false;
         let mut new_file = false;
         let mut navigate_back = false;
         let mut navigate_forward = false;
-        let git_diff_tab = self.conv.diff_view.open && self.conv.git.diff.is_some();
-        let git_diff_active = git_diff_tab && self.conv.editor.diff_tab_active;
         let can_go_back = !self.conv.editor.navigation_back.is_empty();
         let can_go_forward = !self.conv.editor.navigation_forward.is_empty();
         let right_sidebar_open = self.conv.right_sidebar.open;
@@ -100,21 +89,10 @@ impl OxiApp {
         let mut set_split_chat: Option<bool> = None;
         let active_index = self.conv.editor.active;
         let active_document = self.conv.editor.active_document();
-        let active_name = active_document.map(|document| {
-            if document.is_scratchpad {
-                "Scratchpad".to_owned()
-            } else {
-                disambiguated_tab_labels(&[document.path.as_path()]).remove(0)
-            }
-        });
-        let active_dirty =
-            active_document.is_some_and(|document| !document.is_scratchpad && document.is_dirty());
-        let preview_open = active_document.is_some_and(|document| {
-            document.markdown_preview_open && document.supports_markdown_preview()
-        });
-        let preview_active = preview_open && self.conv.editor.markdown_preview_active;
-        let markdown_available = !git_diff_active
-            && active_document.is_some_and(|document| document.supports_markdown_preview());
+        // A diff shows the file's changes, not its preview.
+        let markdown = active_document
+            .filter(|document| document.diff.is_none() && document.supports_markdown_preview());
+        let preview_on = markdown.is_some_and(|document| document.markdown_preview_open);
         // Without a strip, the open documents are listed under "⌄" here.
         let document_names: Vec<String> = if strip {
             Vec::new()
@@ -134,145 +112,64 @@ impl OxiApp {
                 .collect();
             disambiguated_tab_labels(&paths)
         };
-        let right_buttons_id = egui::Id::new("editor_tabs_right_buttons_w");
-        let right_buttons_w = ui
-            .data(|d| d.get_temp::<f32>(right_buttons_id))
-            .unwrap_or(if markdown_available { 160.0 } else { 90.0 })
-            + if under_right_controls {
-                crate::ui::window_chrome::RIGHT_CONTROLS_W
-            } else {
-                0.0
-            };
-        let mut right_buttons_used = None;
 
         Frame::new()
             .fill(c_bg_elevated_2())
             .inner_margin(Margin::symmetric(6, 0))
             .show(ui, |ui| {
                 ui.set_height(crate::ui::window_chrome::CHAT_HEADER_H);
-                // Not `ui.horizontal`: that caps the row at `interact_size.y`, so the tabs would
-                // stop short of the strip's lower edge and a hovered tab would float above it.
+                // Not `ui.horizontal`: that caps the row at `interact_size.y`.
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    if !strip && !split_rendered {
-                        if editor_chat_pill(ui, chat_streaming, chat_needs_approval, chat_unseen)
+                    if !strip {
+                        if !split_rendered {
+                            if editor_chat_pill(
+                                ui,
+                                chat_streaming,
+                                chat_needs_approval,
+                                chat_unseen,
+                            )
                             .clicked()
-                        {
-                            return_to_chat = true;
+                            {
+                                return_to_chat = true;
+                            }
+                            ui.add_space(4.0);
                         }
-                        ui.add_space(4.0);
+                        let back = crate::ui::chrome::icon_button_plain_enabled(
+                            ui,
+                            ICON_CHEVRON_LEFT,
+                            26.0,
+                            false,
+                            can_go_back,
+                        )
+                        .on_hover_text("Navigate back");
+                        navigate_back = back.clicked();
+                        let forward = crate::ui::chrome::icon_button_plain_enabled(
+                            ui,
+                            ICON_CHEVRON_RIGHT,
+                            26.0,
+                            false,
+                            can_go_forward,
+                        )
+                        .on_hover_text("Navigate forward");
+                        navigate_forward = forward.clicked();
                     }
-                    let back = crate::ui::chrome::icon_button_plain_enabled(
-                        ui,
-                        ICON_CHEVRON_LEFT,
-                        26.0,
-                        false,
-                        can_go_back,
-                    )
-                    .on_hover_text("Navigate back");
-                    if back.clicked() {
-                        navigate_back = true;
-                    }
-                    let forward = crate::ui::chrome::icon_button_plain_enabled(
-                        ui,
-                        ICON_CHEVRON_RIGHT,
-                        26.0,
-                        false,
-                        can_go_forward,
-                    )
-                    .on_hover_text("Navigate forward");
-                    if forward.clicked() {
-                        navigate_forward = true;
-                    }
-
-                    let views_width = (ui.available_width()
-                        - right_buttons_w
-                        - ui.spacing().item_spacing.x * 2.0)
-                        .max(80.0);
-                    ScrollArea::horizontal()
-                        .id_salt("editor_views")
-                        .max_width(views_width)
-                        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-                        .scroll_source(ScrollSource {
-                            drag: DragScroll::Never,
-                            ..ScrollSource::default()
-                        })
-                        .show(ui, |ui| {
-                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                // One view needs no tab: the strip already names the file.
-                                if !(preview_open || git_diff_tab) {
-                                    return;
-                                }
-                                if let Some(name) = &active_name {
-                                    let tab = editor_tab(
-                                        ui,
-                                        ui.id().with("editor_text_view"),
-                                        name,
-                                        !git_diff_active && !preview_active,
-                                        active_dirty,
-                                        EditorTabKind::Document { pinned: false },
-                                    );
-                                    if tab.close_clicked || tab.response.middle_clicked() {
-                                        close_text = true;
-                                    } else if tab.response.clicked() {
-                                        select_text = true;
-                                    }
-                                }
-                                if preview_open && let Some(name) = &active_name {
-                                    let label = format!("{name} (Preview)");
-                                    let tab = editor_tab(
-                                        ui,
-                                        ui.id().with("markdown_preview_tab"),
-                                        &label,
-                                        !git_diff_active && preview_active,
-                                        false,
-                                        EditorTabKind::Auxiliary,
-                                    );
-                                    if tab.close_clicked || tab.response.middle_clicked() {
-                                        close_preview = active_index;
-                                    } else if tab.response.clicked() {
-                                        select_preview = active_index;
-                                    }
-                                    tab.response.on_hover_text(
-                                        "Markdown preview · includes unsaved changes",
-                                    );
-                                }
-                                // Git diff pseudo-tab: keeps the diff one click away from the
-                                // editable file instead of replacing the whole chat area.
-                                if git_diff_tab {
-                                    let label = self.git_diff_tab_label();
-                                    let tab = editor_tab(
-                                        ui,
-                                        ui.id().with("editor_git_diff_tab"),
-                                        &label,
-                                        git_diff_active,
-                                        false,
-                                        EditorTabKind::Auxiliary,
-                                    );
-                                    let response = tab.response;
-                                    if tab.close_clicked || response.middle_clicked() {
-                                        close_git_diff = true;
-                                    } else if response.clicked() {
-                                        select_git_diff = true;
-                                    }
-                                    let hover = self.git_diff_tab_hover();
-                                    response.on_hover_text(hover);
-                                }
-                            });
-                        });
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if under_right_controls {
                             // The title-bar right sidebar toggle sits over the top-right corner.
                             ui.add_space(crate::ui::window_chrome::RIGHT_CONTROLS_W);
                         }
-                        if markdown_available
-                            && text_tab_button(ui, "Preview")
-                                .on_hover_text("Show the Markdown preview")
+                        if markdown.is_some()
+                            && text_toggle_button(ui, "Preview", preview_on)
+                                .on_hover_text(if preview_on {
+                                    "Show the Markdown source"
+                                } else {
+                                    "Show the Markdown preview · includes unsaved changes"
+                                })
                                 .clicked()
                         {
-                            select_preview = active_index;
+                            toggle_preview = active_index;
                         }
                         if !strip {
                             // Frameless like the neighbouring buttons: a boxed button here read
@@ -291,19 +188,14 @@ impl OxiApp {
                                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                 for (index, name) in document_names.iter().enumerate() {
                                     if ui
-                                        .selectable_label(
-                                            !git_diff_active
-                                                && !self.conv.editor.markdown_preview_active
-                                                && active_index == Some(index),
-                                            name,
-                                        )
+                                        .selectable_label(active_index == Some(index), name)
                                         .clicked()
                                     {
                                         select_document = Some(index);
                                         ui.close();
                                     }
                                 }
-                                if !document_names.is_empty() || git_diff_tab {
+                                if !document_names.is_empty() {
                                     ui.separator();
                                     if ui.button("Close all tabs").clicked() {
                                         close_all = true;
@@ -347,23 +239,9 @@ impl OxiApp {
                         {
                             new_file = true;
                         }
-                        right_buttons_used = Some(ui.max_rect().right() - ui.cursor().max.x);
                     });
                 });
             });
-        if let Some(used) = right_buttons_used {
-            let used = used
-                - if under_right_controls {
-                    crate::ui::window_chrome::RIGHT_CONTROLS_W
-                } else {
-                    0.0
-                };
-            let previous = ui.data(|d| d.get_temp::<f32>(right_buttons_id));
-            if previous.is_none_or(|p| (p - used).abs() > 0.5) {
-                ui.data_mut(|d| d.insert_temp(right_buttons_id, used));
-                ui.ctx().request_repaint();
-            }
-        }
         if return_to_chat {
             self.conv.editor.split_with_chat = false;
             self.reveal_chat_view();
@@ -384,37 +262,12 @@ impl OxiApp {
         if let Some(index) = select_document {
             self.select_editor_tab(index);
         }
-        if select_text {
-            self.conv.editor.diff_tab_active = false;
-            self.conv.editor.markdown_preview_active = false;
-            self.conv.editor.focus_editor_next_frame = true;
+        if let Some(index) = toggle_preview {
+            let document = &mut self.conv.editor.documents[index];
+            document.markdown_preview_open = !document.markdown_preview_open;
+            self.conv.editor.focus_editor_next_frame = !document.markdown_preview_open;
         }
-        if let Some(index) = select_preview {
-            self.conv.editor.documents[index].markdown_preview_open = true;
-            self.conv.editor.active = Some(index);
-            self.conv.editor.markdown_preview_active = true;
-            self.conv.editor.diff_tab_active = false;
-            self.conv.editor.focus_editor_next_frame = false;
-        }
-        if let Some(index) = close_preview {
-            self.conv.editor.documents[index].markdown_preview_open = false;
-            if self.conv.editor.active == Some(index) {
-                self.conv.editor.markdown_preview_active = false;
-                self.conv.editor.focus_editor_next_frame = true;
-            }
-        }
-        if select_git_diff {
-            self.conv.editor.diff_tab_active = true;
-        }
-        if close_git_diff {
-            self.close_editor_git_diff();
-        }
-        if close_text {
-            // The file itself, as its tab's ✕ closes it.
-            self.conv.editor.diff_tab_active = false;
-            self.conv.editor.markdown_preview_active = false;
-            self.close_active_editor_tab();
-        } else if close_all {
+        if close_all {
             self.request_close_all_editor_tabs();
         }
     }
@@ -423,8 +276,6 @@ impl OxiApp {
     fn select_editor_tab(&mut self, index: usize) {
         self.conv.editor.git_full_highlight_path = None;
         self.show_document(index);
-        self.conv.editor.diff_tab_active = false;
-        self.conv.editor.markdown_preview_active = false;
         self.conv.editor.focus_editor_next_frame = true;
         if let Some(path) = self
             .conv
@@ -510,82 +361,29 @@ impl OxiApp {
         }
     }
 
-    /// Cmd/Ctrl+W: close whatever tab is showing — the git diff tab, a Markdown preview, or the
-    /// file tab in front (asking first when it has unsaved edits no other tab shows). Without a
-    /// strip, the active document.
+    /// Cmd/Ctrl+W: close the file, diff or commit tab in front (asking first when it has
+    /// unsaved edits no other tab shows). Without a strip, the active document.
     pub(crate) fn close_active_editor_tab(&mut self) {
-        if self.conv.editor.diff_tab_active {
-            self.close_editor_git_diff();
-            return;
-        }
-        let active = self.conv.editor.active;
-        if let Some(index) = active
-            && self.conv.editor.markdown_preview_active
-        {
-            self.conv.editor.documents[index].markdown_preview_open = false;
-            self.conv.editor.markdown_preview_active = false;
-            self.conv.editor.focus_editor_next_frame = true;
-        } else if let Some((tab, TabKey::File(_) | TabKey::Scratchpad)) = self.front_tab() {
-            // A file tab closes even before its document has loaded (or when it failed to).
-            self.request_close_tab(tab);
-        } else if let Some(index) = active {
-            self.request_close_editor_tab(index);
-        }
-    }
-
-    /// VS Code-style diff tab title: `stats.py (Working Tree)`, `stats.py (Staged)` or
-    /// `Commit 1a2b3c4`.
-    fn git_diff_tab_label(&self) -> String {
-        let title = self.conv.git.diff.as_ref().map_or("", |(title, _)| title);
-        if let Some(hash) = title.strip_prefix("Commit ") {
-            return format!("Commit {}", &hash[..hash.len().min(7)]);
-        }
-        let path = self.conv.git.current_diff_path.as_deref().unwrap_or("diff");
-        let file = path.rsplit_once('/').map_or(path, |(_, file)| file);
-        if let Some(base) = compare_base(title) {
-            format!("{file} (vs {})", crate::git::checkpoint::base_label(base))
-        } else if self.conv.git.current_diff_staged == Some(true) {
-            format!("{file} (Staged)")
-        } else {
-            format!("{file} (Working Tree)")
-        }
-    }
-
-    /// Diff tab tooltip: the full repo-relative path and side (the tab itself only fits the
-    /// file name), or the full hash and subject for a commit.
-    fn git_diff_tab_hover(&self) -> String {
-        let title = self.conv.git.diff.as_ref().map_or("", |(title, _)| title);
-        let path = self
-            .conv
-            .git
-            .current_diff_path
-            .as_deref()
-            .unwrap_or_default();
-        if title.starts_with("Commit ") {
-            return title.to_owned();
-        }
-        if let Some(base) = compare_base(title) {
-            format!(
-                "{path} · Changes since {}",
-                crate::git::checkpoint::base_label(base)
-            )
-        } else if self.conv.git.current_diff_staged == Some(true) {
-            format!("{path} · Staged changes")
-        } else {
-            format!("{path} · Working tree changes")
+        match self.front_tab() {
+            Some((
+                tab,
+                TabKey::File(_) | TabKey::Scratchpad | TabKey::Diff { .. } | TabKey::Commit(_),
+            )) => {
+                // A file tab closes even before its document has loaded (or when it failed to).
+                self.request_close_tab(tab);
+            }
+            _ => {
+                if let Some(index) = self.conv.editor.active {
+                    self.request_close_editor_tab(index);
+                }
+            }
         }
     }
 }
 
-/// The base branch of a branch-compare diff title.
-pub(crate) fn compare_base(title: &str) -> Option<&str> {
-    let rest = title.strip_prefix(crate::git::COMPARE_TITLE_PREFIX)?;
-    rest.split_once(": ").map(|(base, _)| base)
-}
-
-/// A frameless text button for the tab strip. Painted by hand: an `egui::Button` grows by
-/// its hover expansion, which nudged the strip when the pointer crossed it.
-fn text_tab_button(ui: &mut Ui, label: &str) -> egui::Response {
+/// A frameless text button of the header that stays lit while `on`. Painted by hand: an
+/// `egui::Button` grows by its hover expansion, which nudged the row when the pointer crossed it.
+fn text_toggle_button(ui: &mut Ui, label: &str, on: bool) -> egui::Response {
     let galley = ui.fonts_mut(|fonts| {
         fonts.layout_no_wrap(
             label.to_owned(),
@@ -598,195 +396,29 @@ fn text_tab_button(ui: &mut Ui, label: &str) -> egui::Response {
         egui::Sense::click(),
     );
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, label)
     });
     let hovered = response.hovered() || response.has_focus();
     let radius = egui::CornerRadius::same(RADIUS_CHIP);
-    if hovered {
+    if on {
+        ui.painter().rect_filled(rect, radius, c_row_active());
+    } else if hovered {
         ui.painter().rect_filled(rect, radius, c_row_hover());
+    }
+    if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     crate::ui::chrome::keyboard_focus_ring(ui, &response, radius);
     ui.painter().galley_with_override_text_color(
         rect.center() - galley.size() / 2.0,
         galley,
-        if hovered { c_text() } else { c_text_muted() },
-    );
-    response
-}
-
-struct EditorTab {
-    response: egui::Response,
-    close_clicked: bool,
-}
-
-enum EditorTabKind {
-    Document { pinned: bool },
-    Auxiliary,
-}
-
-/// One editor tab: a [`CONTROL_HEIGHT`] chip centered on the strip, like the Chat pill and the
-/// terminal's tabs beside it, so the strip has one control height and one text line. The active
-/// tab takes the editor's background; a hovered tab lights up within its own outline only.
-/// The close button shows on the active and hovered tabs; an unsaved tab shows a dot there
-/// instead until hovered.
-fn editor_tab(
-    ui: &mut Ui,
-    id: egui::Id,
-    label: &str,
-    active: bool,
-    dirty: bool,
-    kind: EditorTabKind,
-) -> EditorTab {
-    const PADDING_LEFT: f32 = 10.0;
-    const CLOSE_SLOT: f32 = 20.0;
-    /// Long file names elide instead of pushing every other tab out of the strip.
-    const MAX_LABEL_W: f32 = 180.0;
-    let pinned = matches!(kind, EditorTabKind::Document { pinned: true });
-    let label_inset = PADDING_LEFT + if pinned { 15.0 } else { 0.0 };
-    let right_slot = if pinned { 14.0 } else { CLOSE_SLOT };
-    let font = FontId::proportional(FS_SMALL);
-    // PLACEHOLDER so the paint-time active/hovered/muted text color applies below.
-    let galley = ui.fonts_mut(|fonts| {
-        let mut job = egui::text::LayoutJob::simple_singleline(
-            label.to_owned(),
-            font,
-            egui::Color32::PLACEHOLDER,
-        );
-        job.wrap = egui::text::TextWrapping::truncate_at_width(MAX_LABEL_W);
-        fonts.layout_job(job)
-    });
-    // A short name still gets a tab wide enough to hit comfortably, but no wider: a roomy
-    // minimum left most of a short tab empty and pushed later tabs out of view.
-    let width =
-        (galley.rect.width() + label_inset + right_slot).max(if pinned { 56.0 } else { 72.0 });
-    let (_, rect) = ui.allocate_space(egui::vec2(width, ui.available_height()));
-    let response = ui.interact(
-        rect,
-        id,
-        match kind {
-            EditorTabKind::Document { .. } => egui::Sense::click_and_drag(),
-            EditorTabKind::Auxiliary => egui::Sense::click(),
+        if on || hovered {
+            c_text()
+        } else {
+            c_text_muted()
         },
     );
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            ui.is_enabled(),
-            active,
-            label,
-        )
-    });
-    if active {
-        // A tab activated from elsewhere (Ctrl+Tab, Goto Anything, the explorer) may sit
-        // outside the scrolled strip: bring it into view once, when it becomes the active one.
-        let slot = egui::Id::new(LAST_ACTIVE_TAB);
-        let previous = ui.data(|data| data.get_temp::<egui::Id>(slot));
-        if previous != Some(id) {
-            ui.data_mut(|data| data.insert_temp(slot, id));
-            ui.scroll_to_rect(rect, None);
-        }
-    }
-    // The close target overlaps the tab; test the whole tab so both share one hover state.
-    let hovered = ui.rect_contains_pointer(rect);
-    // The whole strip height stays clickable; only the painted chip is CONTROL_HEIGHT tall.
-    let body = egui::Rect::from_center_size(
-        rect.center(),
-        egui::vec2(rect.width(), CONTROL_HEIGHT.min(rect.height())),
-    );
-    let mid_y = body.center().y;
-    let radius = egui::CornerRadius::same(RADIUS_CHIP);
-    if active {
-        ui.painter().rect_filled(body, radius, c_bg_main());
-    } else if hovered {
-        // Well short of the active tab's color so a hovered tab next to the active one never
-        // reads as one merged shape.
-        let fill = c_bg_elevated_2().lerp_to_gamma(c_bg_main(), 0.3);
-        ui.painter().rect_filled(body, radius, fill);
-    }
-    let text_color = if active {
-        c_text_strong()
-    } else if hovered {
-        c_text()
-    } else {
-        c_text_muted()
-    };
-    ui.painter().galley(
-        egui::pos2(body.left() + label_inset, mid_y - galley.size().y / 2.0),
-        galley,
-        text_color,
-    );
-
-    if pinned {
-        ui.painter().text(
-            egui::pos2(body.left() + PADDING_LEFT, mid_y),
-            egui::Align2::LEFT_CENTER,
-            ICON_PIN,
-            FontId::new(FS_TINY, icon_font()),
-            if active { c_accent() } else { c_text_muted() },
-        );
-        if dirty {
-            ui.painter().circle_filled(
-                egui::pos2(body.right() - right_slot / 2.0, mid_y),
-                2.5,
-                text_color,
-            );
-        }
-        if hovered {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        return EditorTab {
-            response,
-            close_clicked: false,
-        };
-    }
-
-    let close_rect = egui::Rect::from_center_size(
-        egui::pos2(body.right() - CLOSE_SLOT / 2.0, mid_y),
-        egui::vec2(16.0, 16.0),
-    );
-    let close = ui.interact(close_rect, id.with("close"), egui::Sense::click());
-    close.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            ui.is_enabled(),
-            format!("Close {label}"),
-        )
-    });
-    if close.hovered() {
-        ui.painter().rect_filled(
-            close_rect,
-            egui::CornerRadius::same(4),
-            c_bg_elevated_2().lerp_to_gamma(c_text_faint(), 0.25),
-        );
-    }
-    if hovered || active && !dirty {
-        crate::ui::chrome::paint_close_mark(
-            ui.painter(),
-            close_rect.center(),
-            3.0,
-            if close.hovered() {
-                c_text_strong()
-            } else if active {
-                c_text_muted()
-            } else {
-                c_text_faint()
-            },
-        );
-    } else if dirty {
-        ui.painter().circle_filled(
-            close_rect.center(),
-            3.0,
-            if active { c_text() } else { c_text_muted() },
-        );
-    }
-    if hovered {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    EditorTab {
-        response,
-        close_clicked: close.clicked(),
-    }
+    response
 }
 
 /// A tab-switching shortcut. (A tab's identity key is `layout::TabKey`.)

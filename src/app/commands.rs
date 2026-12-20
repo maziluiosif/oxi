@@ -835,11 +835,7 @@ impl OxiApp {
             AppAction::FocusSplitPane => self.focus_split_partner(),
             AppAction::PreviousUserPrompt | AppAction::NextUserPrompt => {
                 // Only where the transcript shows; never touches editor carets.
-                let diff_shown = self.conv.diff_view.open && self.conv.git.diff.is_some();
-                if !self.conv.settings_page.open
-                    && self.conv.editor.active_document().is_none()
-                    && !diff_shown
-                {
+                if !self.conv.settings_page.open && !self.editor_in_front() {
                     self.request_user_prompt_step(ctx, action == AppAction::PreviousUserPrompt);
                 }
             }

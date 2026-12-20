@@ -179,12 +179,6 @@ pub struct EditorState {
     pub active: Option<usize>,
     /// Active tab remembered while the chat/agent view is shown.
     pub hidden_active: Option<usize>,
-    /// The git diff pseudo-tab is the selected editor tab. The diff itself lives in
-    /// `git.diff`; this only tracks which tab the editor shows so files stay editable
-    /// while a diff is open.
-    pub diff_tab_active: bool,
-    /// The preview tab for the active document is selected.
-    pub markdown_preview_active: bool,
     /// Show the active chat side by side with the editor/diff pane.
     pub split_with_chat: bool,
     /// Fraction of the central column given to Chat in Chat+Editor split mode (`0.0` = default 0.46).
@@ -263,8 +257,6 @@ pub struct EditorState {
     pub file_picker_preview: Option<PathBuf>,
     /// Editor tab that was active before the picker opened.
     pub file_picker_previous_active: Option<usize>,
-    pub file_picker_previous_diff_active: bool,
-    pub file_picker_previous_markdown_active: bool,
     /// Whether the preview tab was created by the picker and should be removed on cancel.
     pub file_picker_preview_created: bool,
     /// Goto Symbol in Project (Cmd/Ctrl+Shift+R) instead of files. In the file mode, `@` lists
@@ -367,9 +359,6 @@ impl EditorState {
     pub fn remove_document(&mut self, index: usize) {
         if index >= self.documents.len() {
             return;
-        }
-        if self.active == Some(index) {
-            self.markdown_preview_active = false;
         }
         self.documents.remove(index);
         let remaining = self.documents.len();
@@ -919,16 +908,6 @@ pub struct SettingsPageState {
     pub connectors: super::settings_ui::connectors_panel::ConnectorsState,
 }
 
-/// The diff view that replaces the chat while a file/commit diff is open.
-#[derive(Default)]
-pub struct DiffViewState {
-    /// Set while the diff view is shown in place of the chat.
-    pub open: bool,
-    /// Parsed git diff plus its view state (layout mode, folds, scroll), rebuilt only when
-    /// the diff text changes.
-    pub git: Option<crate::ui::diff_view::DiffView>,
-}
-
 /// One chat's transcript scrolling, virtualization caches and per-message UI. Each chat keeps
 /// its own (see [`super::transcripts::ChatTranscripts`]).
 pub struct TranscriptState {
@@ -1101,7 +1080,6 @@ pub struct ConversationState {
     pub first_run_pick_pending: bool,
     /// Search text while the keyboard shortcuts sheet is open.
     pub shortcuts_query: Option<String>,
-    pub diff_view: DiffViewState,
     /// Transcript view state per chat (see [`super::transcripts::ChatTranscripts`]).
     pub transcripts: super::transcripts::ChatTranscripts,
     /// Work tree create/merge operations running in the background.

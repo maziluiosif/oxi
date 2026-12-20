@@ -21,8 +21,6 @@ impl OxiApp {
             .position(|document| document.is_scratchpad)
         {
             self.show_document(index);
-            self.conv.editor.diff_tab_active = false;
-            self.conv.editor.markdown_preview_active = false;
             self.conv.editor.focus_editor_next_frame = true;
             return;
         }
@@ -53,8 +51,6 @@ impl OxiApp {
             diff: None,
         });
         self.show_document(self.conv.editor.documents.len() - 1);
-        self.conv.editor.diff_tab_active = false;
-        self.conv.editor.markdown_preview_active = false;
         self.conv.editor.error = None;
         self.conv.editor.focus_editor_next_frame = true;
     }
@@ -113,11 +109,13 @@ impl OxiApp {
     /// the tree follows the file the next time Files shows.
     pub(crate) fn open_editor_file(&mut self, path: PathBuf) {
         self.conv.editor.git_full_highlight_path = None;
+        self.cancel_preview_open();
         self.open_editor_file_impl(path, true);
     }
 
     /// Open a document without revealing it in Explorer's tree.
     pub(crate) fn open_editor_file_only(&mut self, path: PathBuf) {
+        self.cancel_preview_open();
         self.open_editor_file_impl(path, false);
     }
 
@@ -147,8 +145,6 @@ impl OxiApp {
             .position(|document| document.path == safe_path)
         {
             self.show_document(index);
-            self.conv.editor.diff_tab_active = false;
-            self.conv.editor.markdown_preview_active = false;
             if let Some(line) = line {
                 let doc = &self.conv.editor.documents[index];
                 if doc.media.is_none() {
@@ -204,8 +200,6 @@ impl OxiApp {
             .position(|document| document.path == safe_path)
         {
             self.show_document(index);
-            self.conv.editor.diff_tab_active = false;
-            self.conv.editor.markdown_preview_active = false;
             if reveal_in_explorer {
                 self.reveal_editor_file_in_explorer(&safe_path);
             }
@@ -230,14 +224,29 @@ impl OxiApp {
     pub(super) fn push_loaded_document(
         &mut self,
         safe_path: PathBuf,
-        (content, media, modified): LoadedDocument,
+        loaded: LoadedDocument,
         reveal_in_explorer: bool,
     ) {
+        let index = self.insert_loaded_document(safe_path.clone(), loaded);
+        self.show_document(index);
+        self.conv.editor.error = None;
+        if reveal_in_explorer {
+            self.reveal_editor_file_in_explorer(&safe_path);
+        }
+    }
+
+    /// Adds a file read by [`load_document`] to the open documents, without showing it (a diff
+    /// tab shows it in diff mode). Returns its index.
+    pub(super) fn insert_loaded_document(
+        &mut self,
+        safe_path: PathBuf,
+        (content, media, modified): LoadedDocument,
+    ) -> usize {
         self.conv.editor.documents.push(EditorDocument {
             preview: None,
             pinned: false,
             markdown_preview_open: false,
-            path: safe_path.clone(),
+            path: safe_path,
             is_scratchpad: false,
             saved_content: content.clone(),
             content,
@@ -254,14 +263,7 @@ impl OxiApp {
             media,
             diff: None,
         });
-        self.show_document(self.conv.editor.documents.len() - 1);
-        self.conv.editor.error = None;
-        // An open git diff stays reachable as an editor tab; just show the file.
-        self.conv.editor.diff_tab_active = false;
-        self.conv.editor.markdown_preview_active = false;
-        if reveal_in_explorer {
-            self.reveal_editor_file_in_explorer(&safe_path);
-        }
+        self.conv.editor.documents.len() - 1
     }
 
     pub(crate) fn save_editor_file(&mut self, ctx: &egui::Context) {

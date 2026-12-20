@@ -540,8 +540,7 @@ impl OxiApp {
         let prompt_step = if terminal_focused
             || self.conv.settings_page.open
             || self.conv.editor.file_picker_open
-            || self.conv.editor.active_document().is_some()
-            || (self.conv.diff_view.open && self.conv.git.diff.is_some())
+            || self.editor_in_front()
         {
             None
         } else {
@@ -703,8 +702,7 @@ impl OxiApp {
         if find_file
             && !self.conv.settings_page.open
             && !self.conv.editor.file_picker_open
-            && self.conv.editor.active_document().is_none()
-            && !(self.conv.diff_view.open && self.conv.git.diff.is_some())
+            && !self.editor_in_front()
             && self.terminal_tab_in_front().is_none()
         {
             self.open_chat_find();

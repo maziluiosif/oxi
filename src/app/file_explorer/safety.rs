@@ -49,13 +49,7 @@ impl OxiApp {
     }
 
     fn close_all_editor_documents(&mut self) {
-        if self.conv.diff_view.open {
-            self.close_editor_git_diff();
-        }
-        let active_is_pinned = self.conv.editor.active_document().is_some_and(|d| d.pinned);
-        if !active_is_pinned {
-            self.conv.editor.markdown_preview_active = false;
-        }
+        self.close_diff_tabs();
         for index in (0..self.conv.editor.documents.len()).rev() {
             if !self.conv.editor.documents[index].pinned {
                 self.close_editor_document(index);
@@ -94,11 +88,7 @@ impl OxiApp {
         self.drop_document(index);
         if self.conv.editor.active.is_some() {
             self.conv.editor.focus_editor_next_frame = true;
-        } else if self.conv.editor.documents.is_empty()
-            && !(self.conv.editor.diff_tab_active
-                && self.conv.diff_view.open
-                && self.conv.git.diff.is_some())
-        {
+        } else if self.conv.editor.documents.is_empty() && !self.editor_in_front() {
             self.focus_active_view_next_frame();
         }
     }
