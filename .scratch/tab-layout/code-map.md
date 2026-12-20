@@ -78,7 +78,8 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 ## Persistence
 
 - **Directories:** `app_dirs::config_dir()` and `app_dirs::data_dir()` already end in `/oxi`. Git worktrees are created under `data_dir()/worktrees` (`src/git/worktree.rs:15`).
-- **Chats** are stored as JSONL under `home_config_dir()/sessions/--<sanitized root>--/`. The paths are built by `default_session_dir` and `sanitize_path_component` in `src/session_store/paths.rs`. Move the sanitizer into a shared helper, for example `fsutil::workspace_dir_name(root)`.
+- **Chats** are stored as JSONL under `home_config_dir()/sessions/--<sanitized root>--/`. `default_session_dir` in `src/session_store/paths.rs` builds the path with the shared helper `fsutil::workspace_dir(parent, root)`, which sanitizes the root and shortens it for Windows `MAX_PATH` (`fsutil::MAX_WORKSPACE_DIR_LEN`). `fsutil::workspace_dir_name(root)` gives the unshortened name.
+- **layout.json** is handled by `src/app/layout/persist.rs`: `LayoutFile` (the file's content), `LayoutJson` (load, debounce, atomic write, keeping a damaged or newer file) and `LayoutStore::from_file` / `save_into`. Its path is `app_dirs::config_dir().join(persist::FILE_NAME)`. `persist::workspace_state_dir(data_dir, root)` names the per-worktree side folder.
 - **settings.json** holds:
   - sidebar width and terminal height
   - `right_sidebar_open`, `right_sidebar_width`, `right_sidebar_tab` and the `layout_v1_migrated` flag. The flag gates the global settings migration (`migrate_to_tabbed_layout` in `settings/app_settings/migration.rs`); a file without it predates the layout (`from_current_value`), a fresh install starts migrated. The old `git_open`/`git_width` keys are read once and dropped
@@ -130,13 +131,13 @@ Readers (35):
 ```
 src/app/layout/
   mod.rs        // exists: LayoutStore, Command, Place, Effect, Confirm, ConfirmItem, Busy, ChatFacts, Facts
-  model.rs      // exists: Layout, Group, SplitNode, Tab, TabKey, ChatRef, DocRef, DiffSource, TabId, GroupId (no serde yet)
+  model.rs      // exists: Layout, Group, SplitNode, Tab, TabKey, ChatRef, DocRef, DiffSource, TabId, GroupId
   ops.rs        // exists: Worktree (one layout + reopen stack + recent chats) and every command
   tests.rs      // exists: seam 1 tests, invariant fuzz, purity scan
   status.rs     // ChatSignals → ChatStatus, unseen rules, roll-ups, Smart sort key
   reconcile.rs
   migrate.rs
-  persist.rs    // layout.json load/save, debounce, side-file paths
+  persist.rs    // exists: LayoutFile, LayoutJson (load/debounce/write), workspace_state_dir, seam 2 tests
 ```
 
 `model`, `ops`, `status`, `reconcile` and `migrate` must not depend on egui. The UI side is `main_area.rs`, a new `tab_strip.rs`, the left sidebar and the right sidebar. `mod layout` in `src/app/mod.rs` allows dead code outside tests until the UI uses it (ticket 09).

@@ -13,6 +13,7 @@
 
 mod model;
 mod ops;
+pub(crate) mod persist;
 #[cfg(test)]
 mod tests;
 

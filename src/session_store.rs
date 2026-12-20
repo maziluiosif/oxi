@@ -16,9 +16,8 @@ pub use dedupe::chat_messages_equal;
 #[cfg(test)]
 pub use io::load_session_messages;
 pub use io::{load_session_messages_with_wire, save_session_messages};
-use paths::{
-    agent_dir, configured_session_dir, default_session_dir, legacy_unshortened_session_dir,
-};
+pub(crate) use paths::default_session_dir;
+use paths::{agent_dir, configured_session_dir, legacy_unshortened_session_dir};
 
 /// `path` without trailing separators, so `/a/b/` and `/a/b` name the same workspace. The
 /// filesystem root and a remote host's root keep theirs.
