@@ -358,7 +358,7 @@ impl OxiApp {
             .heights
             .retain(|&(w, s, _), _| (w, s) != (wi, si));
         transcript.scroll_to_bottom_once = true;
-        self.conv.sidebar.search_cache.remove(&(wi, si));
+        self.conv.history.search_cache.remove(&(wi, si));
         if let Some(run) = self.flow.sessions.get_mut(&key) {
             run.stream_error = None;
         }
@@ -443,7 +443,7 @@ impl OxiApp {
             transcript.heights.retain(|&(w, _, _), _| w != wi);
         }
         self.forget_gone_chat_transcripts();
-        self.conv.sidebar.search_cache.retain(|&(w, _), _| w != wi);
+        self.conv.history.search_cache.retain(|&(w, _), _| w != wi);
     }
 }
 

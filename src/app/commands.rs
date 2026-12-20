@@ -82,6 +82,7 @@ pub(crate) enum Panel {
     Search,
     RightSidebar,
     SourceControl,
+    History,
     Browser,
     Terminal,
     ActivityLog,
@@ -510,6 +511,9 @@ fn build_menus() -> Vec<MenuSpec> {
                 c(keys("Source Control", cmd_shift(), Key::B)
                     .palette("View: Show Source Control")
                     .panel(Panel::SourceControl)),
+                c(keys("History", cmd_shift(), Key::H)
+                    .palette("View: Show History")
+                    .panel(Panel::History)),
                 c(keys("Browser", cmd_shift().plus(Modifiers::ALT), Key::B)
                     .palette("View: Toggle Browser")
                     .panel(Panel::Browser)),
@@ -825,7 +829,11 @@ impl OxiApp {
                 let scope = super::servers::SettingsScope::Server(self.conv.servers.active.clone());
                 self.open_settings_for(scope);
             }
-            AppAction::ExportChat => self.export_active_session_markdown(),
+            AppAction::ExportChat => {
+                if let Some(key) = self.current_chat_key() {
+                    self.export_chat_markdown(key);
+                }
+            }
             AppAction::AttachImage => self.pick_attachments(),
             AppAction::ActivityLog => super::activity_window::toggle_activity_window(ctx),
             AppAction::GotoLine => {
@@ -877,6 +885,7 @@ impl OxiApp {
             Panel::Search => self.explorer_shown(ExplorerView::Search),
             Panel::RightSidebar => self.conv.right_sidebar.open,
             Panel::SourceControl => self.source_control_shown(),
+            Panel::History => self.history_shown(),
             Panel::Browser => self.conv.browser_ui.open,
             Panel::Terminal => self.conv.terminal_panel.open,
             Panel::ActivityLog => super::activity_window::activity_window_open(ctx),

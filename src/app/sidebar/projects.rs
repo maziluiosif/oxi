@@ -143,24 +143,6 @@ impl OxiApp {
         projects
     }
 
-    /// The projects the sidebar lists now: all of them, or in History the one it is filtered to.
-    pub(super) fn sidebar_listed_projects(&self) -> Vec<usize> {
-        let mut projects = self.sidebar_projects();
-        if let Some(root) = self.sidebar_history_project() {
-            projects.retain(|&wi| self.conv.workspaces[wi].root_path == root);
-        }
-        projects
-    }
-
-    /// The only project History lists, when it is open and filtered to one.
-    pub(super) fn sidebar_history_project(&self) -> Option<&str> {
-        self.conv
-            .sidebar
-            .history_project
-            .as_deref()
-            .filter(|_| self.conv.sidebar.history)
-    }
-
     /// The stand-in workspace open while the user has none of their own.
     fn is_scratch_workspace(&self, wi: usize) -> bool {
         self.conv.no_workspace && wi == 0

@@ -410,7 +410,7 @@ impl OxiApp {
     /// tab, Cmd/Ctrl+F finds (Cmd+G / F3 next, with Shift previous), F12 goes to the
     /// definition under the caret, Cmd/Ctrl+R lists the file's symbols, Cmd/Ctrl+Shift+R the
     /// project's, Ctrl+G (macOS) goes to a line, Cmd/Ctrl+. stops a run.
-    fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
+    pub(super) fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
         if self.any_modal_open(ctx) {
             return;
         }
@@ -433,6 +433,7 @@ impl OxiApp {
             toggle_sidebar,
             show_explorer,
             show_source_control,
+            show_history,
             toggle_right_sidebar,
             toggle_browser,
             open_file,
@@ -464,6 +465,7 @@ impl OxiApp {
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::B),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::E),
                 i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::B),
+                i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::H),
                 i.modifiers.matches_exact(cmd.plus(Modifiers::ALT)) && i.key_pressed(Key::B),
                 i.modifiers.matches_exact(cmd_shift.plus(Modifiers::ALT)) && i.key_pressed(Key::B),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::P),
@@ -631,9 +633,6 @@ impl OxiApp {
         if goto_chat && pickers_free {
             self.open_file_picker_with("#");
         }
-        if search_chats && pickers_free {
-            self.open_sidebar_search();
-        }
         if let Some(slot) = server_digit {
             self.switch_server_slot(slot);
         }
@@ -660,6 +659,11 @@ impl OxiApp {
         }
         if show_source_control {
             self.request_settings_exit(super::state::SettingsExitAction::ShowSourceControl);
+        }
+        if show_history || search_chats {
+            self.request_settings_exit(super::state::SettingsExitAction::ShowHistory {
+                search: search_chats,
+            });
         }
         if toggle_right_sidebar {
             self.request_settings_exit(super::state::SettingsExitAction::ToggleRightSidebar);

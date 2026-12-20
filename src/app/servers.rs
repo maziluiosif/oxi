@@ -318,7 +318,7 @@ impl OxiApp {
             self.conv.servers.ensure_saved(host);
         }
         self.conv.servers.active = target;
-        self.conv.sidebar.history_project = None;
+        self.conv.history.project = None;
         self.conv.servers.save();
     }
 

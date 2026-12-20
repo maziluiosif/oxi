@@ -346,12 +346,31 @@ impl OxiApp {
         }
     }
 
-    /// Export the active session as Markdown to a user-chosen path.
-    pub(crate) fn export_active_session_markdown(&mut self) {
-        let session = self.active_session();
-        let title = session.title.clone();
-        let mut md = format!("# {}\n\n", title);
-        for msg in &session.messages {
+    /// Whether chat `key` can be exported now: its messages are loaded, or its file is on this
+    /// computer. A remote chat that was never opened has to be opened first.
+    pub(crate) fn chat_exportable(&self, key: super::SessionKey) -> bool {
+        let session = self.session_by_key(key);
+        session.messages_loaded || session.session_file.is_none() || !self.is_remote_key(key)
+    }
+
+    /// Chat `key` as Markdown: its title, then each message. A chat not loaded is read from its
+    /// file, without opening it. `None` when it can't be exported now (`chat_exportable`).
+    pub(crate) fn chat_markdown(&self, key: super::SessionKey) -> Option<String> {
+        let session = self.session_by_key(key);
+        let read;
+        let messages = if session.messages_loaded || session.session_file.is_none() {
+            &session.messages
+        } else if self.is_remote_key(key) {
+            return None;
+        } else {
+            let file = session.session_file.as_deref()?;
+            read = session_store::load_session_messages_with_wire(file)?
+                .0
+                .messages;
+            &read
+        };
+        let mut md = format!("# {}\n\n", session.title);
+        for msg in messages {
             match msg.role {
                 crate::model::MsgRole::User => {
                     md.push_str("## User\n\n");
@@ -382,19 +401,23 @@ impl OxiApp {
                 }
             }
         }
+        Some(md)
+    }
+
+    /// Export chat `key` as Markdown to a user-chosen path (the chat menus, History's included).
+    pub(crate) fn export_chat_markdown(&mut self, key: super::SessionKey) {
+        let Some(md) = self.chat_markdown(key) else {
+            return;
+        };
+        let title = &self.session_by_key(key).title;
         let suggested = format!("{}.md", title.replace(['/', '\\', ':'], "-"));
         if let Some(path) = rfd::FileDialog::new()
             .set_file_name(&suggested)
             .add_filter("Markdown", &["md"])
             .save_file()
+            && let Err(e) = crate::fsutil::save(&path, md.as_bytes())
         {
-            match crate::fsutil::save(&path, md.as_bytes()) {
-                Ok(()) => {}
-                Err(e) => {
-                    self.run_state_mut(self.active_session_key()).stream_error =
-                        Some(format!("Export failed: {e}"));
-                }
-            }
+            self.conv.sidebar.notice = Some(format!("Export failed: {e}"));
         }
     }
 
@@ -531,6 +554,63 @@ impl OxiApp {
         }
         self.persist_active_session_selection();
         self.run_state_mut(self.active_session_key()).stream_error = None;
+        true
+    }
+
+    /// Delete chat `key` (after its confirmation) in any worktree: one of the active worktree
+    /// as [`Self::delete_session`] does, one of another worktree without switching to it.
+    /// False when it is out of range.
+    pub(crate) fn delete_chat(&mut self, key: super::SessionKey) -> bool {
+        let (wi, si) = (key.workspace_idx, key.session_idx);
+        if wi == self.conv.active_workspace {
+            return self.delete_session(si);
+        }
+        let Some(session) = self
+            .conv
+            .workspaces
+            .get(wi)
+            .and_then(|ws| ws.sessions.get(si))
+        else {
+            return false;
+        };
+        let session_file = session.session_file.clone();
+        // Nothing may point at a deleted chat (Q64): it stops, its tab closes, ⌘⇧T forgets it
+        // and its draft goes.
+        let chat = self.tab_chat_ref(wi, si);
+        self.forget_chat_tab(wi, chat);
+        if self.chat_is_busy(key) {
+            self.stop_agent_run(key);
+        }
+        let acp_key = self.acp_session_key(key);
+        let deleting_lead = crate::orchestrator::Role::of_session_key(&acp_key)
+            == Some(crate::orchestrator::Role::Lead);
+        self.acp.close(&acp_key);
+        if let Some(file) = session_file.clone().filter(|_| self.is_daemon_key(key)) {
+            let root = self.conv.workspaces[wi].root_path.clone();
+            self.remote_delete_chat(&root, &file);
+        } else if let Some(file) = session_file {
+            if self.flow.current_backend_session_file.as_deref() == Some(file.as_str()) {
+                self.flow.current_backend_session_file = None;
+            }
+            self.chat_watch.forget_deleted(file.clone());
+            self.spawn_chore("Could not delete the chat file", move || {
+                delete_session_file_from_disk(Path::new(&file))
+            });
+        }
+        // A worktree always lists a chat: a blank one takes the last one's place.
+        if self.conv.workspaces[wi].sessions.len() == 1 {
+            let mut blank = Self::blank_session("Chat 1");
+            blank.config = Some(crate::model::SessionConfig::from_provider(
+                self.conv.settings.active_config(),
+            ));
+            self.conv.workspaces[wi].sessions.push(blank);
+        }
+        self.remove_session_row(wi, si);
+        let ws = &mut self.conv.workspaces[wi];
+        ws.active = ws.active.min(ws.sessions.len() - 1);
+        if deleting_lead && !self.is_daemon_key(key) {
+            self.cleanup_deleted_lead(&acp_key);
+        }
         true
     }
 
