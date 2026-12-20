@@ -1,0 +1,277 @@
+//! The centre's tab layout, one per worktree: which tabs are open, in which group, in what order.
+//!
+//! This module is pure: no UI types, no I/O, no agents. Every UI action is a [`Command`] applied
+//! to the [`LayoutStore`]. The command changes the layout and returns the [`Effect`]s the app must
+//! carry out (archive a chat, stop an agent, kill a terminal, ask the user…). What the app knows
+//! about chats, documents and terminals comes in through [`Facts`].
+//!
+//! A command that would lose something (a busy chat, an unsaved document, a running program)
+//! changes nothing and returns [`Effect::Confirm`]. If the user agrees, the app applies the
+//! confirm's `then` command, which carries the items the user saw. The command checks again:
+//! items that need confirmation and were not shown are asked about on their own; the rest go
+//! ahead.
+
+mod model;
+mod ops;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+pub(crate) use model::{ChatRef, DiffSource, DocRef, GroupId, Layout, TabId, TabKey};
+use ops::Worktree;
+
+/// Where a new tab goes.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Place {
+    /// The end of the active group: ⌘N, ⌘T, New File, an owned chat, Go to Definition, ⌘P.
+    Active,
+    /// The end of the other group, splitting the view if there is only one group (⌥-click).
+    Other,
+    /// Right after this tab: a fork after its source.
+    After(TabId),
+}
+
+/// A UI action on one worktree's layout.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Command {
+    /// Opens a permanent tab, or focuses the tab already showing `key` (making it permanent).
+    Open {
+        key: TabKey,
+        place: Place,
+    },
+    /// Opens a preview tab in place of the target group's preview, or focuses the tab already
+    /// showing `key`. A chat opens as a permanent tab.
+    Preview {
+        key: TabKey,
+        place: Place,
+    },
+    /// Opens a link clicked in the chat tab `from`: while split, in the other group, moving the
+    /// tab there if it is open beside the chat; otherwise in the active group.
+    Route {
+        key: TabKey,
+        from: TabId,
+    },
+    Focus(TabId),
+    /// Closes a tab. A pinned tab stays.
+    Close {
+        tab: TabId,
+        confirmed: Vec<ConfirmItem>,
+    },
+    /// Closes the other unpinned tabs of `tab`'s group.
+    CloseOthers {
+        tab: TabId,
+        confirmed: Vec<ConfirmItem>,
+    },
+    /// Closes the unpinned tabs right of `tab` in its group.
+    CloseToRight {
+        tab: TabId,
+        confirmed: Vec<ConfirmItem>,
+    },
+    /// Makes a preview tab permanent: double-click, edit.
+    Promote(TabId),
+    Pin(TabId),
+    Unpin(TabId),
+    /// Drags `tab` to `index` of `group` (any group).
+    Move {
+        tab: TabId,
+        group: GroupId,
+        index: usize,
+    },
+    /// Split Right / Move to Other Group: moves `tab` to the other group, creating it if needed.
+    Split(TabId),
+    /// Moves the second group's tabs to the end of the first.
+    Merge,
+    /// Drags `tab` to `index` within its group.
+    Reorder {
+        tab: TabId,
+        index: usize,
+    },
+    /// Reopens the last closed tab (⌘⇧T).
+    Reopen,
+    /// Forgets a chat that was deleted (after its own confirmation): stops it, closes its tab
+    /// even if pinned, and drops it from the reopen stack.
+    DeleteChat(ChatRef),
+}
+
+impl Command {
+    pub(crate) fn close(tab: TabId) -> Self {
+        Self::Close {
+            tab,
+            confirmed: Vec::new(),
+        }
+    }
+
+    pub(crate) fn close_others(tab: TabId) -> Self {
+        Self::CloseOthers {
+            tab,
+            confirmed: Vec::new(),
+        }
+    }
+
+    pub(crate) fn close_to_right(tab: TabId) -> Self {
+        Self::CloseToRight {
+            tab,
+            confirmed: Vec::new(),
+        }
+    }
+}
+
+/// Something the app must do after a command, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Effect {
+    /// Make this worktree the active one; its layout already shows the tab.
+    SwitchWorktree(PathBuf),
+    ArchiveChat(ChatRef),
+    UnarchiveChat(ChatRef),
+    StopAgent(ChatRef),
+    KillBackgroundTools(ChatRef),
+    /// Move the never-sent chat's composer text to the stash.
+    StashComposer(ChatRef),
+    /// Forget a never-sent chat: it has no session file to archive.
+    DropNewChat(ChatRef),
+    /// Delete a deleted chat's composer draft.
+    DeleteChatDraft(ChatRef),
+    KillTerminal(TabId),
+    DeleteScrollback(TabId),
+    /// Delete the saved copy of a closed tab's discarded unsaved buffer.
+    DeleteDraft(TabId),
+    Confirm(Confirm),
+}
+
+/// A question for the user before a command goes ahead.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Confirm {
+    /// What would be lost: only the items the user has not been asked about yet.
+    pub(crate) items: Vec<ConfirmItem>,
+    /// The chats the command archives, for the prompt's wording.
+    pub(crate) archives: Vec<ChatRef>,
+    /// The command to apply if the user agrees. It carries every item asked about so far.
+    pub(crate) then: Command,
+}
+
+/// One thing a command would lose.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ConfirmItem {
+    /// A chat that is working, monitoring or needs you: closing stops it.
+    BusyChat { chat: ChatRef, busy: Busy },
+    /// A running owned chat of a lead that closes: it is stopped too.
+    OwnedChat { lead: ChatRef, chat: ChatRef },
+    /// A document with unsaved changes that no remaining tab shows.
+    UnsavedDocument(DocRef),
+    /// A terminal running a program other than its shell.
+    RunningTerminal(TabId),
+}
+
+impl ConfirmItem {
+    /// Whether the user, having seen `self`, has seen `other`: the same chat, document or
+    /// terminal, whatever its state is now.
+    fn covers(&self, other: &ConfirmItem) -> bool {
+        use ConfirmItem::*;
+        match (self, other) {
+            (
+                BusyChat { chat: a, .. } | OwnedChat { chat: a, .. },
+                BusyChat { chat: b, .. } | OwnedChat { chat: b, .. },
+            ) => a == b,
+            (UnsavedDocument(a), UnsavedDocument(b)) => a == b,
+            (RunningTerminal(a), RunningTerminal(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// Why closing a chat needs confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Busy {
+    /// Waiting for approval or an answer.
+    NeedsYou,
+    Working,
+    /// The turn finished but background tools still run; closing kills them.
+    Monitoring,
+}
+
+/// What the app knows about a chat right now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ChatFacts {
+    pub(crate) busy: Option<Busy>,
+    pub(crate) archived: bool,
+    /// Its session file is gone.
+    pub(crate) deleted: bool,
+    /// The lead of an owned chat (orchestrator worker, delegated task).
+    pub(crate) owner: Option<ChatRef>,
+    /// A lead's owned chats that are still running.
+    pub(crate) running_owned: Vec<ChatRef>,
+    /// The composer holds unsent text.
+    pub(crate) composer_text: bool,
+}
+
+/// The app's answers to what commands need to know, for the worktree a command applies to.
+pub(crate) trait Facts {
+    fn chat(&self, chat: &ChatRef) -> ChatFacts;
+    /// Whether the document has unsaved changes.
+    fn unsaved(&self, doc: &DocRef) -> bool;
+    /// Whether the terminal tab runs a program other than its shell.
+    fn terminal_busy(&self, tab: TabId) -> bool;
+}
+
+/// Every worktree's layout, plus the runtime state kept beside it (the reopen stack, the
+/// recently focused chats). Roots are normalised by the caller, as settings normalises them.
+#[derive(Debug, Default)]
+pub(crate) struct LayoutStore {
+    worktrees: HashMap<PathBuf, Worktree>,
+    active: Option<PathBuf>,
+}
+
+impl LayoutStore {
+    /// Adds a worktree's layout, or replaces it and its runtime state.
+    pub(crate) fn insert(&mut self, root: PathBuf, layout: Layout) {
+        self.worktrees.insert(root, Worktree::new(layout));
+    }
+
+    pub(crate) fn layout(&self, root: &Path) -> Option<&Layout> {
+        self.worktrees.get(root).map(|w| &w.layout)
+    }
+
+    pub(crate) fn active_worktree(&self) -> Option<&Path> {
+        self.active.as_deref()
+    }
+
+    /// Records a worktree switch the app made itself.
+    pub(crate) fn set_active_worktree(&mut self, root: PathBuf) {
+        self.active = Some(root);
+    }
+
+    /// Applies `command` to `root`'s layout and returns what the app must do. A worktree with no
+    /// layout yet is left alone: its entry is what tells migration it has run.
+    pub(crate) fn apply(
+        &mut self,
+        root: &Path,
+        command: Command,
+        facts: &dyn Facts,
+    ) -> Vec<Effect> {
+        let Some(worktree) = self.worktrees.get_mut(root) else {
+            return Vec::new();
+        };
+        let outcome = worktree.apply(command, facts);
+        let mut effects = outcome.effects;
+        if outcome.shown && self.active.as_deref() != Some(root) {
+            self.active = Some(root.to_path_buf());
+            effects.insert(0, Effect::SwitchWorktree(root.to_path_buf()));
+        }
+        effects
+    }
+
+    /// Upgrades a new chat's key, in place, once its session file exists.
+    pub(crate) fn upgrade_chat(&mut self, id: u64, session_file: PathBuf) -> bool {
+        self.worktrees
+            .values_mut()
+            .any(|w| w.upgrade_chat(id, &session_file))
+    }
+
+    /// The chat the composer and other chat-wide code act on (Q62): the focused group's active
+    /// tab if it is a chat, else the worktree's most recently focused chat tab, else none.
+    pub(crate) fn current_chat(&self, root: &Path) -> Option<&ChatRef> {
+        self.worktrees.get(root)?.current_chat()
+    }
+}

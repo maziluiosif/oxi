@@ -1,0 +1,471 @@
+//! One worktree's layout: its tabs, the groups that hold them and the split tree that places
+//! the groups side by side.
+//!
+//! The fields are visible to the rest of the layout module (commands, reconcile, persistence)
+//! and nowhere else: the UI reads a layout through the accessors and changes it only through
+//! commands, which keep the invariants listed on [`Layout`].
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// A tab, unique within its worktree's layout. Ids are never reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct TabId(pub(super) u32);
+
+/// A group of tabs, unique within its worktree's layout. Ids are never reused, so a group that
+/// was removed and a group created later never compare equal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct GroupId(pub(super) u32);
+
+/// A chat, as a tab refers to it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ChatRef {
+    /// A new chat. It has no session file until its first message is sent; the app picks the id.
+    InMemory(u64),
+    /// A chat with a session file.
+    SessionFile(PathBuf),
+}
+
+/// What a diff compares a file with.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum DiffSource {
+    /// Unstaged changes: the index against the editable buffer. Stage / Discard per change.
+    WorkTree,
+    /// Staged changes: `HEAD` against the index, read-only. Unstage per change.
+    Staged,
+    /// Changes since a branch's merge base or an agent turn (`turn:<tree>`), against the
+    /// editable buffer. Discard per change.
+    Compare {
+        base: String,
+        old_path: Option<String>,
+    },
+    /// Unsaved edits: the saved file against the buffer. Discard per change.
+    Unsaved,
+}
+
+/// What a tab shows. Two tabs of one worktree never have the same key, except terminals.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum TabKey {
+    Chat(ChatRef),
+    /// A file, by absolute path.
+    File(PathBuf),
+    /// A New File buffer that has not been saved yet, numbered per worktree.
+    Untitled(u32),
+    /// A file's changes, by absolute path.
+    Diff {
+        path: PathBuf,
+        source: DiffSource,
+    },
+    /// A whole commit's changes, by commit id.
+    Commit(String),
+    /// A terminal. Every terminal tab is its own: its identity is its tab id.
+    Terminal,
+    /// The scratchpad, one document shared by every worktree.
+    Scratchpad,
+}
+
+/// An editor document, which one or more tabs show.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum DocRef {
+    Path(PathBuf),
+    Untitled(u32),
+}
+
+impl TabKey {
+    /// The chat a chat tab shows.
+    pub(crate) fn chat(&self) -> Option<&ChatRef> {
+        match self {
+            Self::Chat(chat) => Some(chat),
+            _ => None,
+        }
+    }
+
+    /// The document whose unsaved changes closing this tab could lose. A file tab and a Working
+    /// Tree diff of the same path share one document; other diffs only compare.
+    pub(crate) fn document(&self) -> Option<DocRef> {
+        match self {
+            Self::File(path)
+            | Self::Diff {
+                path,
+                source: DiffSource::WorkTree,
+            } => Some(DocRef::Path(path.clone())),
+            Self::Untitled(n) => Some(DocRef::Untitled(*n)),
+            _ => None,
+        }
+    }
+
+    /// Whether at most one tab of a worktree may have this key.
+    pub(super) fn is_unique(&self) -> bool {
+        !matches!(self, Self::Terminal)
+    }
+}
+
+/// A tab of a group.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Tab {
+    pub(super) key: TabKey,
+    pub(super) pinned: bool,
+    /// Replaced by the next preview opened in its group. Chats are never previews.
+    pub(super) preview: bool,
+    /// An owned chat (orchestrator worker, delegated task) shown from its lead: closing the tab
+    /// closes only the view, and the tab is never saved.
+    pub(super) view_only: bool,
+}
+
+impl Tab {
+    pub(crate) fn key(&self) -> &TabKey {
+        &self.key
+    }
+
+    pub(crate) fn pinned(&self) -> bool {
+        self.pinned
+    }
+
+    pub(crate) fn preview(&self) -> bool {
+        self.preview
+    }
+
+    pub(crate) fn view_only(&self) -> bool {
+        self.view_only
+    }
+}
+
+/// An ordered strip of tabs, pinned ones first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Group {
+    pub(super) tabs: Vec<TabId>,
+    /// `None` only while the group is empty.
+    pub(super) active: Option<TabId>,
+}
+
+impl Group {
+    pub(crate) fn tabs(&self) -> &[TabId] {
+        &self.tabs
+    }
+
+    pub(crate) fn active(&self) -> Option<TabId> {
+        self.active
+    }
+}
+
+/// How the groups sit side by side. v1 has at most two leaves.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum SplitNode {
+    Leaf(GroupId),
+    /// `a` on the left, `b` on the right; `ratio` is `a`'s share of the width.
+    Split {
+        ratio: f32,
+        a: Box<SplitNode>,
+        b: Box<SplitNode>,
+    },
+}
+
+impl SplitNode {
+    fn leaves(&self, out: &mut Vec<GroupId>) {
+        match self {
+            Self::Leaf(group) => out.push(*group),
+            Self::Split { a, b, .. } => {
+                a.leaves(out);
+                b.leaves(out);
+            }
+        }
+    }
+
+    /// This tree without `group`'s leaf: its parent split collapses into the sibling. `None`
+    /// when the tree was that leaf alone.
+    fn without(self, group: GroupId) -> Option<SplitNode> {
+        match self {
+            Self::Leaf(g) if g == group => None,
+            Self::Leaf(_) => Some(self),
+            Self::Split { ratio, a, b } => match (a.without(group), b.without(group)) {
+                (Some(a), Some(b)) => Some(Self::Split {
+                    ratio,
+                    a: Box::new(a),
+                    b: Box::new(b),
+                }),
+                (Some(only), None) | (None, Some(only)) => Some(only),
+                (None, None) => None,
+            },
+        }
+    }
+}
+
+/// The share of the width the left group gets in a new split.
+const EVEN_SPLIT: f32 = 0.5;
+
+/// One worktree's tabs and groups.
+///
+/// Invariants, kept by every command:
+/// - There is at least one group; the only group may be empty (the landing view). Any other
+///   group has tabs: one losing its last tab is removed and the split collapses.
+/// - Each key is on at most one tab, except terminals.
+/// - A group has at most one preview tab; chats are never previews.
+/// - Pinned tabs sit first in their group.
+/// - A group's active tab is one of its tabs, and the active group is one of the groups.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Layout {
+    pub(super) root: SplitNode,
+    pub(super) groups: BTreeMap<GroupId, Group>,
+    pub(super) active_group: GroupId,
+    pub(super) tabs: BTreeMap<TabId, Tab>,
+    /// The next tab or group id.
+    pub(super) next_id: u32,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Layout {
+    /// A layout with one empty group.
+    pub(crate) fn new() -> Self {
+        let group = GroupId(0);
+        Self {
+            root: SplitNode::Leaf(group),
+            groups: BTreeMap::from([(group, Group::default())]),
+            active_group: group,
+            tabs: BTreeMap::new(),
+            next_id: 1,
+        }
+    }
+
+    /// The groups, left to right.
+    pub(crate) fn groups(&self) -> Vec<GroupId> {
+        let mut out = Vec::new();
+        self.root.leaves(&mut out);
+        out
+    }
+
+    pub(crate) fn group(&self, group: GroupId) -> Option<&Group> {
+        self.groups.get(&group)
+    }
+
+    pub(crate) fn active_group(&self) -> GroupId {
+        self.active_group
+    }
+
+    /// The active tab of the active group.
+    pub(crate) fn active_tab(&self) -> Option<TabId> {
+        self.groups.get(&self.active_group)?.active
+    }
+
+    pub(crate) fn tab(&self, tab: TabId) -> Option<&Tab> {
+        self.tabs.get(&tab)
+    }
+
+    /// The tab with this key (the first one, for terminals).
+    pub(crate) fn find(&self, key: &TabKey) -> Option<TabId> {
+        self.tabs
+            .iter()
+            .find_map(|(id, tab)| (tab.key == *key).then_some(*id))
+    }
+
+    pub(crate) fn group_of(&self, tab: TabId) -> Option<GroupId> {
+        self.groups
+            .iter()
+            .find_map(|(id, group)| group.tabs.contains(&tab).then_some(*id))
+    }
+
+    pub(crate) fn is_split(&self) -> bool {
+        self.groups.len() > 1
+    }
+
+    /// The left group's share of the width, while split.
+    pub(crate) fn split_ratio(&self) -> Option<f32> {
+        match self.root {
+            SplitNode::Split { ratio, .. } => Some(ratio),
+            SplitNode::Leaf(_) => None,
+        }
+    }
+
+    // Building blocks for the commands. Each keeps the invariants.
+
+    fn next_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// The group beside `group`, while split.
+    pub(super) fn other_group(&self, group: GroupId) -> Option<GroupId> {
+        self.groups().into_iter().find(|g| *g != group)
+    }
+
+    /// Adds an empty group to the right of the others and returns it. The caller puts a tab in
+    /// it before the command ends.
+    pub(super) fn add_group(&mut self) -> GroupId {
+        let group = GroupId(self.next_id());
+        let left = std::mem::replace(&mut self.root, SplitNode::Leaf(group));
+        self.root = SplitNode::Split {
+            ratio: EVEN_SPLIT,
+            a: Box::new(left),
+            b: Box::new(SplitNode::Leaf(group)),
+        };
+        self.groups.insert(group, Group::default());
+        group
+    }
+
+    /// Adds a tab to `group` at `index`, kept within its pinned or unpinned section, and returns
+    /// its id. `usize::MAX` means the end of that section.
+    pub(super) fn insert(&mut self, group: GroupId, index: usize, tab: Tab) -> TabId {
+        let id = TabId(self.next_id());
+        let pinned = tab.pinned;
+        self.tabs.insert(id, tab);
+        self.place(group, index, id, pinned);
+        id
+    }
+
+    /// Puts `tab`, which is in no group, into `group` (else the active group) at `index` within
+    /// its section.
+    fn place(&mut self, group: GroupId, index: usize, tab: TabId, pinned: bool) {
+        let group = if self.groups.contains_key(&group) {
+            group
+        } else {
+            self.active_group
+        };
+        let pinned_count = self.pinned_count(group);
+        let Some(g) = self.groups.get_mut(&group) else {
+            return;
+        };
+        let (lo, hi) = if pinned {
+            (0, pinned_count)
+        } else {
+            (pinned_count, g.tabs.len())
+        };
+        g.tabs.insert(index.clamp(lo, hi), tab);
+        if g.active.is_none() {
+            g.active = Some(tab);
+        }
+    }
+
+    fn pinned_count(&self, group: GroupId) -> usize {
+        self.groups.get(&group).map_or(0, |g| {
+            g.tabs
+                .iter()
+                .take_while(|id| self.tabs.get(id).is_some_and(|t| t.pinned))
+                .count()
+        })
+    }
+
+    /// Takes `tab` out of its group, which then shows its neighbour; a group left empty is
+    /// removed unless it is the only one. Returns the group and index it was at. The tab stays
+    /// in `tabs`.
+    pub(super) fn detach(&mut self, tab: TabId) -> Option<(GroupId, usize)> {
+        let group = self.group_of(tab)?;
+        let g = self.groups.get_mut(&group)?;
+        let index = g.tabs.iter().position(|t| *t == tab)?;
+        g.tabs.remove(index);
+        if g.active == Some(tab) {
+            g.active = g
+                .tabs
+                .get(index.min(g.tabs.len().saturating_sub(1)))
+                .copied();
+        }
+        if g.tabs.is_empty() && self.groups.len() > 1 {
+            self.remove_group(group);
+        }
+        Some((group, index))
+    }
+
+    fn remove_group(&mut self, group: GroupId) {
+        let root = std::mem::replace(&mut self.root, SplitNode::Leaf(group));
+        if let Some(root) = root.without(group) {
+            self.root = root;
+            self.groups.remove(&group);
+            if self.active_group == group {
+                self.active_group = self.groups()[0];
+            }
+        }
+    }
+
+    /// Removes `tab`; see [`Self::detach`].
+    pub(super) fn remove(&mut self, tab: TabId) -> Option<(GroupId, usize, Tab)> {
+        let (group, index) = self.detach(tab)?;
+        let removed = self.tabs.remove(&tab)?;
+        Some((group, index, removed))
+    }
+
+    /// Moves `tab` to `group` at `index` within its section.
+    pub(super) fn relocate(&mut self, tab: TabId, group: GroupId, index: usize) {
+        let Some(pinned) = self.tabs.get(&tab).map(|t| t.pinned) else {
+            return;
+        };
+        let same_group = self.group_of(tab) == Some(group);
+        let Some(target) = self.groups.get_mut(&group) else {
+            return;
+        };
+        if same_group {
+            target.tabs.retain(|t| *t != tab);
+        } else {
+            // Detaching may remove the source group, never the target: it holds tabs.
+            self.detach(tab);
+        }
+        self.place(group, index, tab, pinned);
+    }
+
+    /// Puts `new` where `old` is, in the same group, and drops `old`. Returns the new tab's id.
+    pub(super) fn replace(&mut self, old: TabId, new: Tab) -> Option<TabId> {
+        let group = self.group_of(old)?;
+        let id = TabId(self.next_id());
+        self.tabs.remove(&old);
+        self.tabs.insert(id, new);
+        let g = self.groups.get_mut(&group)?;
+        for slot in &mut g.tabs {
+            if *slot == old {
+                *slot = id;
+            }
+        }
+        if g.active == Some(old) {
+            g.active = Some(id);
+        }
+        Some(id)
+    }
+
+    /// Makes `tab` its group's active tab and its group the active group.
+    pub(super) fn focus(&mut self, tab: TabId) -> bool {
+        let Some(group) = self.group_of(tab) else {
+            return false;
+        };
+        if let Some(g) = self.groups.get_mut(&group) {
+            g.active = Some(tab);
+        }
+        self.active_group = group;
+        true
+    }
+
+    /// `group`'s preview tab.
+    pub(super) fn preview_in(&self, group: GroupId) -> Option<TabId> {
+        self.groups
+            .get(&group)?
+            .tabs
+            .iter()
+            .copied()
+            .find(|id| self.tabs.get(id).is_some_and(|t| t.preview))
+    }
+
+    pub(super) fn tab_mut(&mut self, tab: TabId) -> Option<&mut Tab> {
+        self.tabs.get_mut(&tab)
+    }
+
+    /// Removes `group` after moving its tabs to the end of `into`, keeping pinned tabs first.
+    /// `into` keeps its own preview: an incoming preview becomes permanent if `into` has one.
+    pub(super) fn merge_into(&mut self, group: GroupId, into: GroupId) {
+        let Some(moving) = self.groups.get(&group).map(|g| g.tabs.clone()) else {
+            return;
+        };
+        let into_has_preview = self.preview_in(into).is_some();
+        let was_active = self.active_group == group;
+        let shown = self.groups.get(&group).and_then(|g| g.active);
+        for tab in moving {
+            if into_has_preview && let Some(t) = self.tabs.get_mut(&tab) {
+                t.preview = false;
+            }
+            self.relocate(tab, into, usize::MAX);
+        }
+        if was_active && let Some(tab) = shown {
+            self.focus(tab);
+        }
+    }
+}

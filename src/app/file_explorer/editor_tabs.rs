@@ -737,11 +737,11 @@ impl OxiApp {
         });
         let count = self.conv.editor.documents.len();
         match step {
-            Some(TabKey::Next) => self.cycle_editor_tab(false),
-            Some(TabKey::Previous) => self.cycle_editor_tab(true),
-            Some(TabKey::Back) => self.navigate_editor_history(false),
-            Some(TabKey::Forward) => self.navigate_editor_history(true),
-            Some(TabKey::Nth(n)) if count > 0 => {
+            Some(TabShortcut::Next) => self.cycle_editor_tab(false),
+            Some(TabShortcut::Previous) => self.cycle_editor_tab(true),
+            Some(TabShortcut::Back) => self.navigate_editor_history(false),
+            Some(TabShortcut::Forward) => self.navigate_editor_history(true),
+            Some(TabShortcut::Nth(n)) if count > 0 => {
                 let index = if n == 9 { count - 1 } else { n - 1 };
                 if index < count {
                     self.select_editor_tab(index);
@@ -1026,8 +1026,9 @@ fn editor_tab(
     }
 }
 
+/// A tab-switching shortcut. (A tab's identity key is `layout::TabKey`.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TabKey {
+enum TabShortcut {
     Next,
     Previous,
     /// Sublime's Jump Back / Jump Forward through the navigation history.
@@ -1042,7 +1043,7 @@ fn tab_key(
     physical_key: Option<egui::Key>,
     modifiers: egui::Modifiers,
     mac: bool,
-) -> Option<TabKey> {
+) -> Option<TabShortcut> {
     use egui::Key;
     let physical = physical_key.unwrap_or(key);
     // Jump Back / Forward: Ctrl+- on macOS, Alt+- elsewhere; with Shift, forward.
@@ -1053,41 +1054,41 @@ fn tab_key(
     };
     if jump && physical == Key::Minus {
         return Some(if modifiers.shift {
-            TabKey::Forward
+            TabShortcut::Forward
         } else {
-            TabKey::Back
+            TabShortcut::Back
         });
     }
     if mac {
         let cmd = modifiers.mac_cmd && !modifiers.ctrl;
         if cmd && modifiers.shift && !modifiers.alt {
             return match physical {
-                Key::CloseBracket => Some(TabKey::Next),
-                Key::OpenBracket => Some(TabKey::Previous),
+                Key::CloseBracket => Some(TabShortcut::Next),
+                Key::OpenBracket => Some(TabShortcut::Previous),
                 _ => None,
             };
         }
         if cmd && modifiers.alt && !modifiers.shift {
             return match key {
-                Key::ArrowRight => Some(TabKey::Next),
-                Key::ArrowLeft => Some(TabKey::Previous),
+                Key::ArrowRight => Some(TabShortcut::Next),
+                Key::ArrowLeft => Some(TabShortcut::Previous),
                 _ => None,
             };
         }
         if cmd && !modifiers.alt && !modifiers.shift {
-            return digit(physical).map(TabKey::Nth);
+            return digit(physical).map(TabShortcut::Nth);
         }
         return None;
     }
     if modifiers.ctrl && !modifiers.alt && !modifiers.shift {
         return match key {
-            Key::PageDown => Some(TabKey::Next),
-            Key::PageUp => Some(TabKey::Previous),
+            Key::PageDown => Some(TabShortcut::Next),
+            Key::PageUp => Some(TabShortcut::Previous),
             _ => None,
         };
     }
     if modifiers.alt && !modifiers.ctrl && !modifiers.shift {
-        return digit(physical).map(TabKey::Nth);
+        return digit(physical).map(TabShortcut::Nth);
     }
     None
 }
@@ -1215,7 +1216,7 @@ fn editor_chat_pill(
 
 #[cfg(test)]
 mod tab_key_tests {
-    use super::{TabKey, tab_key};
+    use super::{TabShortcut, tab_key};
     use eframe::egui::{Key, Modifiers};
 
     #[test]
@@ -1230,18 +1231,21 @@ mod tab_key_tests {
                 shifted,
                 true
             ),
-            Some(TabKey::Next)
+            Some(TabShortcut::Next)
         );
         assert_eq!(
             tab_key(Key::OpenBracket, None, shifted, true),
-            Some(TabKey::Previous)
+            Some(TabShortcut::Previous)
         );
-        assert_eq!(tab_key(Key::Num3, None, cmd, true), Some(TabKey::Nth(3)));
+        assert_eq!(
+            tab_key(Key::Num3, None, cmd, true),
+            Some(TabShortcut::Nth(3))
+        );
         // Cmd+] alone is Indent.
         assert_eq!(tab_key(Key::CloseBracket, None, cmd, true), None);
         assert_eq!(
             tab_key(Key::ArrowLeft, None, cmd.plus(Modifiers::ALT), true),
-            Some(TabKey::Previous)
+            Some(TabShortcut::Previous)
         );
         assert_eq!(
             tab_key(
@@ -1250,11 +1254,11 @@ mod tab_key_tests {
                 Modifiers::CTRL.plus(Modifiers::COMMAND),
                 false
             ),
-            Some(TabKey::Next)
+            Some(TabShortcut::Next)
         );
         assert_eq!(
             tab_key(Key::Num9, None, Modifiers::ALT, false),
-            Some(TabKey::Nth(9))
+            Some(TabShortcut::Nth(9))
         );
     }
 }
