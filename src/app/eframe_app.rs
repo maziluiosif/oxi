@@ -8,6 +8,7 @@ use super::OxiApp;
 impl eframe::App for OxiApp {
     fn on_exit(&mut self) {
         self.flush_drafts_now();
+        self.save_terminal_scrollback();
         self.flush_layout_json();
         if let Some(mut host) = self.native_webview.take() {
             host.shutdown();

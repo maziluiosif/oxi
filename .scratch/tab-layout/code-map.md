@@ -121,14 +121,15 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 ## Terminal
 
 - The terminal is `portable-pty` 0.9 with `vt100` 0.16. Scrollback is 5000 rows (`terminal.rs:144`).
-- `contents_formatted()` returns only the visible screen. To capture scrollback, walk it with `set_scrollback` and `rows_formatted`.
+- `contents_formatted()` returns only the visible screen. `src/terminal/scrollback.rs` (ticket 24) walks the scrollback with `set_scrollback` and `rows_formatted`: `capture(screen, MAX_BYTES)` returns the newest whole rows up to 512 KB, and `restored(saved)` appends the dim separator. `TerminalSession::capture_scrollback()` and `TerminalSession::spawn_showing(.., earlier)` use them. `terminal::grid_size(ui, size)` gives rows and columns for an area.
 - OSC 7 tracking would need a `vt100` `Callbacks::unhandled_osc` handler on `TerminalCallbacks` (`terminal.rs:69-82`), which today only captures window titles.
 - Focus: the bottom panel keeps a single flag, `terminal_ui.had_focus_last_frame` (`terminal_panel.rs:102`). Terminal tabs track focus per terminal (below).
 - **Terminal tabs (ticket 18)** are `src/app/terminal_tabs.rs`: `OxiApp.terminal_tabs: TerminalTabs` maps `(worktree root, TabId)` to a `TabShell` (session, spawn error, `focus_next_frame`, `focused_in` frame). The layout holds the tab and `Tab.cwd`; `Command::OpenTerminal { cwd }` opens one.
   - `open_terminal_tab` (⌘T, "+" › Terminal, File › New Terminal; opens the bottom panel before the worktree's tabs load), `show_terminal_tab`, `terminal_tab_in_front`, `terminal_tab_title`, `start_terminal_tab_shell` (lazy: first draw), `render_terminal_tab_in_front` (in place of the chat column, both `main_area.rs` sites).
   - Closing: `close_tabs(wi, command)` (`chat_tabs.rs`) runs any close command (chats too, ticket 10), raises `ConfirmAction::CloseTabs { wi, confirm }` for `Effect::Confirm` and runs `follow_layout`; OK re-runs `confirm.then`. `AppFacts::terminal_busy` = `TerminalTabs::busy`; `Effect::KillTerminal` = `TerminalTabs::kill`. `forget_removed_layouts` drops removed worktrees' shells.
   - Keys: `tab_command_key` / `KeyFocus` / `TabCommandKey` and `handle_tab_command_keys` (called from `handle_global_shortcuts`; it removes the key event). `key_focus(ctx)` says whether a terminal tab, the panel or the editor has focus.
-  - Tests: `src/app/terminal_tabs/tests.rs` (app-level, real shells, two kittest smoke tests).
+  - Scrollback (ticket 24): `persist::scrollback_file(data_dir, root, tab)` is `workspace-state/--<root>--/terminals/t<N>.bin`. `on_exit` calls `save_terminal_scrollback()` (`TerminalTabs::save_scrollback`, started shells only) before `flush_layout_json`. `start_terminal_tab_shell(ctx, wi, tab, (rows, cols))` replays the file under a "— restored —" line. `Effect::DeleteScrollback` calls `delete_terminal_scrollback`. The bottom panel saves nothing.
+  - Tests: `src/app/terminal_tabs/tests.rs` (app-level, real shells, two kittest smoke tests) and `src/terminal/scrollback/tests.rs`.
 
 ## Per-chat transcript (tickets 05–08)
 

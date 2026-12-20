@@ -317,6 +317,7 @@ impl OxiApp {
                     archive_changed = true;
                 }
                 Effect::KillTerminal(tab) => self.terminal_tabs.kill(&self.layout_root(wi), *tab),
+                Effect::DeleteScrollback(tab) => self.delete_terminal_scrollback(wi, *tab),
                 Effect::UnarchiveChat(ChatRef::SessionFile(file)) => {
                     let file_str = file.to_string_lossy();
                     self.conv.workspaces[wi]
