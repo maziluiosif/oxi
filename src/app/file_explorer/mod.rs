@@ -36,6 +36,7 @@ mod safety;
 mod status_info;
 mod support;
 mod syntax_window;
+mod untitled;
 mod worktree_files;
 
 #[cfg(test)]
@@ -56,6 +57,7 @@ pub(crate) use multi_cursor::text_point;
 pub(crate) use project_search::{FIND_REFERENCES_REQUEST, ProjectSearchState, search_json};
 pub(crate) use remote_io::RemoteIo;
 pub(crate) use support::{FindOptions, FindResults, file_icon, find_matches, fuzzy_path_score};
+pub(crate) use untitled::untitled_name;
 pub(crate) use worktree_files::ParkedDocuments;
 
 pub(crate) use diff_editor::{Change as DiffChange, DiffSource, DocumentDiff};

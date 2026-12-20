@@ -22,6 +22,7 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
   - Closing: `request_close_tab(tab)` (strip ✕, ⌘W via `close_active_editor_tab`) runs `Command::Close`; `AppFacts::unsaved` makes it ask (`EditorPrompt::Close`). `drop_document(index)` closes a document and its tab without asking (delete, Don't Save). `forget_closed_document` keeps a document another tab still shows.
   - Deleted files: `FileTabState.missing`, checked on window focus gain and when a tab comes to the front (`look_for_file`); `failed` holds files that could not load.
   - Renames: `rename_file_tabs` → `LayoutStore::rename_path` (`layout/ops.rs`) from the explorer's rename.
+  - Untitled buffers (ticket 19): `src/app/file_explorer/untitled.rs`. `new_untitled_file` runs `Command::NewUntitled` (lowest free number per worktree) and `push_untitled_document(n)`; `EditorDocument.untitled: Option<u32>`, whose `path` is only `Untitled-n` (relative: never a real file; `sync_from_disk`, `save_to_disk`, `reload_from_disk` skip or refuse it). `StripTab::Untitled(tab, n)`. Save goes through `save_untitled(wi, n)` (native dialog, `ask_where_to_save`) → `save_untitled_as(wi, n, path)` → `Command::SaveUntitled { n, path }` (re-key in place, or merge into the file's tab) and the document becomes the file's (or gives way to an open one). The close prompt's Save & close uses `write_untitled` then drops it; quit / Close All save untitled buffers first (`save_untitled_documents` in `safety.rs`).
   - `editor_in_front()` replaces `editor.active.is_some()` as "the editor is showing" in `main_area.rs`; `editor_title()` names the file in the header.
   - Worktrees without a loaded layout (the no-workspace stand-in, a remote before its list) keep the old model: `strip_tabs(wi)` is `None`, and the editor header shows a Chat pill and a ⌄ list of open files.
   - The editor's own header (`render_editor_tabs`, `editor_tabs.rs`) keeps back/forward, the git-diff and Markdown-preview pseudo-tabs (ticket 13), Preview, the side-by-side chat button (ticket 14) and New File.
@@ -177,8 +178,8 @@ src/app/layout/
 ## Key handling sites
 
 Update these together:
-- `src/app/commands.rs` (definitions and palette; New Terminal is `keys(⌘T)` on Mac, `run(AppAction::NewTerminal)` elsewhere)
-- `terminal_tabs.rs` (`tab_command_key`, `handle_tab_command_keys`: ⌘T, ⌘W, Ctrl+Shift+W by focus; replaces the old ⌘W `close_tab` flag; ⌘W closes the editor tab, else the terminal tab in front, else the chat in front)
+- `src/app/commands.rs` (definitions and palette; New Terminal is `keys(⌘T)` on Mac, `run(AppAction::NewTerminal)` elsewhere; New File likewise `keys(⌥⌘N)` / `run(AppAction::NewFile)`)
+- `terminal_tabs.rs` (`tab_command_key`, `handle_tab_command_keys`: ⌘T, ⌘W, Ctrl+Shift+W by focus, and ⌥⌘N New File on macOS; replaces the old ⌘W `close_tab` flag; ⌘W closes the editor tab, else the terminal tab in front, else the chat in front)
 - `eframe_app.rs` `handle_global_shortcuts`: ⌘⇧T `reopen_closed_tab` (ticket 10)
 - `eframe_app.rs:381-848` (`handle_app_keys` orders sheet, font, editor-tab and global keys; `handle_global_shortcuts` from 410)
 - `editor_tabs.rs` `handle_editor_tab_keys` (ticket 09: no longer takes ⌥⌘← / → or Ctrl+PgDn / PgUp; ticket 12: only Jump Back / Forward where there is a strip)

@@ -322,8 +322,8 @@ impl OxiApp {
         true
     }
 
-    /// Carries out ⌘T / Ctrl+T, ⌘W / Ctrl+W and Ctrl+Shift+W, taking the key out of the input
-    /// so the shell or the editor never sees it too.
+    /// Carries out ⌘T / Ctrl+T, ⌘W / Ctrl+W, Ctrl+Shift+W and ⌥⌘N, taking the key out of the
+    /// input so the shell or the editor never sees it too.
     pub(crate) fn handle_tab_command_keys(&mut self, ctx: &egui::Context) {
         let focus = self.key_focus(ctx);
         let mac = cfg!(target_os = "macos");
@@ -337,7 +337,7 @@ impl OxiApp {
                 modifiers,
                 ..
             } => tab_command_key(*modifiers, *key, mac, focus).filter(|command| match command {
-                TabCommandKey::NewTerminal => !picker,
+                TabCommandKey::NewTerminal | TabCommandKey::NewFile => !picker,
                 TabCommandKey::Close | TabCommandKey::CloseTerminal => can_close,
             }),
             _ => None,
@@ -351,6 +351,9 @@ impl OxiApp {
         match command {
             TabCommandKey::NewTerminal => {
                 self.request_settings_exit(super::state::SettingsExitAction::NewTerminal)
+            }
+            TabCommandKey::NewFile => {
+                self.request_settings_exit(super::state::SettingsExitAction::NewFile)
             }
             TabCommandKey::Close if self.editor_in_front() || self.conv.editor.diff_tab_active => {
                 if self.conv.editor.prompt.is_none() {
@@ -390,10 +393,12 @@ pub(crate) enum KeyFocus {
     Other,
 }
 
-/// A tab key: ⌘T / Ctrl+T, ⌘W / Ctrl+W and, off macOS, Ctrl+Shift+W.
+/// A tab key: ⌘T / Ctrl+T, ⌘W / Ctrl+W, off macOS Ctrl+Shift+W, and on macOS ⌥⌘N.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TabCommandKey {
     NewTerminal,
+    /// An untitled buffer (New File).
+    NewFile,
     /// Closes what shows: the editor's tab, the terminal tab in front, or the chat in front.
     Close,
     /// Closes the focused terminal tab.
@@ -402,7 +407,8 @@ pub(crate) enum TabCommandKey {
 
 /// What a key press does to the tabs, given where focus is (spec "Keyboard shortcuts", Q54).
 /// Off macOS, Ctrl+T and Ctrl+W go to a focused shell, Ctrl+T is Transpose in the editor, and
-/// Ctrl+Shift+W closes a focused terminal tab. On macOS ⌘ never reaches a shell.
+/// Ctrl+Shift+W closes a focused terminal tab. On macOS ⌘ never reaches a shell. New File is
+/// ⌥⌘N on macOS and has no keys elsewhere (Ctrl+Alt+N is AltGr+N on some layouts).
 pub(crate) fn tab_command_key(
     modifiers: egui::Modifiers,
     key: egui::Key,
@@ -412,6 +418,9 @@ pub(crate) fn tab_command_key(
     use egui::Key;
     let in_shell = matches!(focus, KeyFocus::TerminalTab | KeyFocus::TerminalPanel);
     if mac {
+        if modifiers.mac_cmd && modifiers.alt && !modifiers.ctrl && !modifiers.shift {
+            return (key == Key::N).then_some(TabCommandKey::NewFile);
+        }
         if !(modifiers.mac_cmd && !modifiers.ctrl && !modifiers.alt && !modifiers.shift) {
             return None;
         }

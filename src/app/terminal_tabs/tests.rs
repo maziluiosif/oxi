@@ -328,6 +328,38 @@ fn on_mac_cmd_t_and_cmd_w_work_wherever_focus_is() {
     assert_eq!(key(Modifiers::CTRL, Key::W, KeyFocus::TerminalTab), None);
 }
 
+#[test]
+fn new_file_is_option_cmd_n_on_mac_and_has_no_keys_elsewhere() {
+    use egui::{Key, Modifiers};
+    let cmd = Modifiers::MAC_CMD.plus(Modifiers::COMMAND);
+    let option_cmd = cmd.plus(Modifiers::ALT);
+    let mac = |modifiers, key, focus| tab_command_key(modifiers, key, true, focus);
+
+    for focus in [
+        KeyFocus::Other,
+        KeyFocus::Editor,
+        KeyFocus::TerminalTab,
+        KeyFocus::TerminalPanel,
+    ] {
+        assert_eq!(mac(option_cmd, Key::N, focus), Some(TabCommandKey::NewFile));
+    }
+    assert_eq!(mac(cmd, Key::N, KeyFocus::Other), None, "⌘N is New Chat");
+    assert_eq!(
+        mac(option_cmd.plus(Modifiers::SHIFT), Key::N, KeyFocus::Other),
+        None
+    );
+    assert_eq!(mac(option_cmd, Key::T, KeyFocus::Other), None);
+
+    let ctrl_alt = Modifiers::CTRL
+        .plus(Modifiers::COMMAND)
+        .plus(Modifiers::ALT);
+    assert_eq!(
+        tab_command_key(ctrl_alt, Key::N, false, KeyFocus::Other),
+        None,
+        "AltGr+N types a character on some layouts"
+    );
+}
+
 /// Seam 3: the strip shows terminal tabs after the chats, and "+" opens a chat or a terminal.
 #[test]
 fn the_strip_shows_terminal_tabs_and_plus_opens_one() {

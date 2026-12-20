@@ -523,7 +523,9 @@ impl OxiApp {
             self.conv.editor.documents[index].markdown_preview_open = false;
             self.conv.editor.markdown_preview_active = false;
             self.conv.editor.focus_editor_next_frame = true;
-        } else if let Some((tab, TabKey::File(_) | TabKey::Scratchpad)) = self.front_tab() {
+        } else if let Some((tab, TabKey::File(_) | TabKey::Untitled(_) | TabKey::Scratchpad)) =
+            self.front_tab()
+        {
             // A file tab closes even before its document has loaded (or when it failed to).
             self.request_close_tab(tab);
         } else if let Some(index) = active {
@@ -1078,6 +1080,7 @@ mod tab_tests {
                     markdown_preview_open: false,
                     path: path.into(),
                     is_scratchpad: false,
+                    untitled: None,
                     content: String::new(),
                     saved_content: String::new(),
                     disk_modified: None,

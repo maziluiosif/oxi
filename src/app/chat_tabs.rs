@@ -154,16 +154,18 @@ impl Facts for AppFacts<'_> {
         }
     }
 
-    /// An open file of the worktree with unsaved changes. The scratchpad saves itself, and
-    /// untitled buffers come later (ticket 19).
+    /// An open file or untitled buffer of the worktree with unsaved changes. The scratchpad
+    /// saves itself.
     fn unsaved(&self, doc: &DocRef) -> bool {
-        let DocRef::Path(path) = doc else {
-            return false;
-        };
-        self.app
-            .documents_of(self.wi)
-            .iter()
-            .any(|d| !d.is_scratchpad && d.path == *path && d.is_dirty())
+        let documents = self.app.documents_of(self.wi);
+        match doc {
+            DocRef::Path(path) => documents.iter().any(|d| {
+                !d.is_scratchpad && d.untitled.is_none() && d.path == *path && d.is_dirty()
+            }),
+            DocRef::Untitled(n) => documents
+                .iter()
+                .any(|d| d.untitled == Some(*n) && d.is_dirty()),
+        }
     }
 
     fn terminal_busy(&self, tab: TabId) -> bool {

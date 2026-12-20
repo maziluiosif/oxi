@@ -605,7 +605,7 @@ impl OxiApp {
                     .active
                     .or(editor.hidden_active)
                     .and_then(|index| editor.documents.get(index))
-                    .filter(|doc| !doc.is_scratchpad);
+                    .filter(|doc| !doc.is_scratchpad && doc.untitled.is_none());
                 if chrome::icon_button_plain_enabled(
                     ui,
                     ICON_REVEAL_FILE,

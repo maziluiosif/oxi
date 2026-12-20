@@ -66,6 +66,8 @@ pub enum SettingsExitAction {
     NewChat,
     /// A terminal tab (⌘T).
     NewTerminal,
+    /// An untitled buffer (⌥⌘N).
+    NewFile,
     /// Show or hide the left sidebar (⌘B, the top-left corner).
     ToggleSidebar,
     /// Open the right sidebar on Explorer's Files (⌘E); `toggle` hides it when Files is
@@ -311,6 +313,9 @@ pub struct EditorDocument {
     pub path: PathBuf,
     /// Global autosaved scratchpad documents are not constrained to the active workspace.
     pub is_scratchpad: bool,
+    /// A New File buffer not saved yet, by its number in the worktree. Its `path` is only its
+    /// name, `Untitled-n`: it has no file on disk.
+    pub untitled: Option<u32>,
     pub content: String,
     pub saved_content: String,
     pub disk_modified: Option<std::time::SystemTime>,

@@ -3,10 +3,10 @@
 //! A chat tab shows its chat's provider icon, status glyph and title, bold while the chat is
 //! unseen; a file tab its file's icon and name (see [`file_tab`]); a terminal tab what runs in
 //! it. The tab in front is highlighted. The strip scrolls sideways when the tabs overflow, "+"
-//! opens a new chat or terminal, and "⌄" lists every tab. A tab's ✕, a middle click or its menu's
-//! Close closes it; a closed chat is stopped and archived. A chat tab's menu also renames the chat
-//! (one name for both), copies its session file's path, or marks it read or unread. Diffs join
-//! the strip in a later ticket.
+//! opens a new chat, terminal or untitled file, and "⌄" lists every tab. A tab's ✕, a middle
+//! click or its menu's Close closes it; a closed chat is stopped and archived. A chat tab's menu
+//! also renames the chat (one name for both), copies its session file's path, or marks it read
+//! or unread. Diffs join the strip in a later ticket.
 
 mod file_tab;
 
@@ -40,7 +40,8 @@ enum StripAction {
     MarkUnseen(usize, bool),
     NewChat,
     NewTerminal,
-    /// A file or the scratchpad's tab.
+    NewFile,
+    /// A file, untitled buffer or the scratchpad's tab.
     File(TabId, FileTabAction),
 }
 
@@ -126,6 +127,7 @@ impl OxiApp {
                 self.reveal_chat_view();
             }
             Some(StripAction::NewTerminal) => self.open_terminal_tab(),
+            Some(StripAction::NewFile) => self.new_untitled_file(),
             Some(StripAction::File(tab, action)) => self.file_tab_action(ui.ctx(), tab, action),
             None => {}
         }
@@ -458,7 +460,7 @@ impl OxiApp {
     }
 }
 
-/// "+": a new chat or terminal tab.
+/// "+": a new chat, terminal or untitled file tab.
 fn new_tab_menu(ui: &mut Ui) -> Option<StripAction> {
     let mut picked = None;
     let button = egui::Button::new(
@@ -479,6 +481,18 @@ fn new_tab_menu(ui: &mut Ui) -> Option<StripAction> {
             let terminal = egui::Button::new("Terminal").shortcut_text(shortcut(egui::Key::T));
             if ui.add(terminal).clicked() {
                 picked = Some(StripAction::NewTerminal);
+                ui.close();
+            }
+            // ⌥⌘N on macOS only: Ctrl+Alt+N is AltGr+N on some layouts.
+            let mut file = egui::Button::new("New File");
+            if cfg!(target_os = "macos") {
+                file = file.shortcut_text(super::commands::shortcut_label(
+                    egui::Modifiers::COMMAND.plus(egui::Modifiers::ALT),
+                    egui::Key::N,
+                ));
+            }
+            if ui.add(file).clicked() {
+                picked = Some(StripAction::NewFile);
                 ui.close();
             }
         })
