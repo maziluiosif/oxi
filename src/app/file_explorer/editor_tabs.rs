@@ -93,9 +93,7 @@ impl OxiApp {
         let chat_needs_approval = self
             .run_state(active_key)
             .is_some_and(|r| r.pending_approval.is_some());
-        let chat_unseen = self
-            .run_state(active_key)
-            .is_some_and(|r| r.completion_unseen);
+        let chat_unseen = self.chat_unseen(active_key.workspace_idx, active_key.session_idx);
         let mut return_to_chat = false;
         let mut set_split_chat: Option<bool> = None;
         let active_index = self.conv.editor.active;

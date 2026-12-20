@@ -1,11 +1,12 @@
 //! The centre's tab strip: the active worktree's tabs, chats, files and terminals alike.
 //!
-//! A chat tab shows its chat's provider icon, status glyph and title; a file tab its file's icon
-//! and name (see [`file_tab`]); a terminal tab what runs in it. The tab in front is highlighted.
-//! The strip scrolls sideways when the tabs overflow, "+" opens a new chat or terminal, and "⌄"
-//! lists every tab. A tab's ✕, a middle click or its menu's Close closes it; a closed chat is
-//! stopped and archived. A chat tab's menu also renames the chat (one name for both) or copies
-//! its session file's path. Diffs join the strip in a later ticket.
+//! A chat tab shows its chat's provider icon, status glyph and title, bold while the chat is
+//! unseen; a file tab its file's icon and name (see [`file_tab`]); a terminal tab what runs in
+//! it. The tab in front is highlighted. The strip scrolls sideways when the tabs overflow, "+"
+//! opens a new chat or terminal, and "⌄" lists every tab. A tab's ✕, a middle click or its menu's
+//! Close closes it; a closed chat is stopped and archived. A chat tab's menu also renames the chat
+//! (one name for both), copies its session file's path, or marks it read or unread. Diffs join
+//! the strip in a later ticket.
 
 mod file_tab;
 
@@ -35,6 +36,8 @@ enum StripAction {
     Close(TabId),
     Rename(usize),
     CopyPath(String),
+    /// Mark as Read (`false`) or Mark as Unread (`true`).
+    MarkUnseen(usize, bool),
     NewChat,
     NewTerminal,
     /// A file or the scratchpad's tab.
@@ -115,6 +118,9 @@ impl OxiApp {
                 self.layouts.renaming = Some((session.chat_id, session.title.clone()));
             }
             Some(StripAction::CopyPath(path)) => ui.ctx().copy_text(path),
+            Some(StripAction::MarkUnseen(si, unseen)) => {
+                self.set_chat_unseen(self.session_key(wi, si), unseen);
+            }
             Some(StripAction::NewChat) => {
                 self.new_chat();
                 self.reveal_chat_view();
@@ -249,8 +255,18 @@ impl OxiApp {
         } else {
             GLYPH + GAP
         };
-        let font = FontId::proportional(FS_SMALL);
-        let text_color = if active { c_text() } else { c_text_muted() };
+        // An unseen chat finished, failed or needs you while nobody looked: bold until it is.
+        let unseen = self.chat_unseen(wi, tab.si);
+        let font = if unseen {
+            FontId::new(FS_SMALL, strong_font())
+        } else {
+            FontId::proportional(FS_SMALL)
+        };
+        let text_color = if active || unseen {
+            c_text()
+        } else {
+            c_text_muted()
+        };
         let galley = ui.painter().layout(
             title.clone(),
             font,
@@ -383,6 +399,18 @@ impl OxiApp {
                 ui.close();
             }
             copy.on_disabled_hover_text("This chat is saved once its first message is sent");
+            // An owned chat is never unseen: its lead shows it.
+            if !tab.view_only {
+                let label = if unseen {
+                    "Mark as Read"
+                } else {
+                    "Mark as Unread"
+                };
+                if ui.button(label).clicked() {
+                    action = Some(StripAction::MarkUnseen(tab.si, !unseen));
+                    ui.close();
+                }
+            }
         });
         action
     }
