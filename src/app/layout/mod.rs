@@ -11,8 +11,10 @@
 //! items that need confirmation and were not shown are asked about on their own; the rest go
 //! ahead.
 
+mod migrate;
 mod model;
 mod ops;
+mod reconcile;
 #[cfg(test)]
 mod tests;
 

@@ -110,6 +110,11 @@ pub(crate) struct Tab {
     /// An owned chat (orchestrator worker, delegated task) shown from its lead: closing the tab
     /// closes only the view, and the tab is never saved.
     pub(super) view_only: bool,
+    /// A file or untitled tab whose unsaved buffer is kept in a side file: reconcile keeps it
+    /// even when its file is gone.
+    pub(super) draft: bool,
+    /// A terminal's working directory, when known.
+    pub(super) cwd: Option<PathBuf>,
 }
 
 impl Tab {
