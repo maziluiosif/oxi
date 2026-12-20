@@ -2,74 +2,77 @@
 
 This file is a companion to `spec.md`. The spec says *what* to build. This file says *where* that touches the code today.
 
-- The facts were taken at v1.57.1 (commit `b3908a3`), so line numbers will drift.
-- When the spec is split into issues, copy the relevant entries into each issue and delete them here. Once every entry has moved, delete this file.
+- The facts were re-verified at `dfee2f3`, so line numbers will drift.
+- The tickets in `issues/` point to sections of this file by heading. Refresh it when the code moves, and delete it when the last ticket closes.
 
 ## Framework and layout
 
 - **egui/eframe 0.35.** The panels are rects placed by hand in `src/app/main_area.rs`:
-  - left: the sidebar, whose mode is `SidebarMode::{Chats, Explorer, Search}` (`src/app/state.rs:135`)
+  - left: the sidebar, whose mode is `SidebarMode::{Chats, Explorer, Search}` (`src/app/state.rs:136`)
   - centre: a chat, the editor, a Chat|Editor split or a Chat|Chat split (`src/app/split_view.rs`)
   - right: the git panel (`git_panel.rs`, `GitTab::{Changes, Branches, History, Compare}`)
   - bottom: the terminal panel (`terminal_panel.rs`), parked per workspace (at most 6, `terminal_panel.rs:34`), and the status bar
 - After the change, `main_area.rs` keeps placing the columns by hand: left sidebar, centre groups, right sidebar. The terminal panel and status bar stay as `Panel::bottom`.
-- **Window chrome** is in `src/ui/window_chrome.rs` and focus mode in `focus_mode.rs`.
+- **Window chrome** is in `src/ui/window_chrome.rs` and focus mode in `src/app/focus_mode.rs`.
 
 ## Editor and diffs
 
-- **Editor tabs exist only for files.** They are `EditorState.documents` in `src/app/file_explorer/editor_tabs.rs`, and the strip starts with a "Chat" pill.
-  - `EditorDocument` already has `pinned`.
-  - The existing `TabKey` is at `editor_tabs.rs:1027`. The new tab key replaces it, either by reuse or by renaming.
-  - On macOS, ⌘1–9, ⌘⇧[/] and ⌥⌘←/→ step editor tabs (`editor_tabs.rs:1037-1090`).
+- **Editor tabs exist only for files.** They are `EditorState.documents` (`src/app/state.rs:164`), drawn in `src/app/file_explorer/editor_tabs.rs`, and the strip starts with a "Chat" pill (`editor_tabs.rs:1113`).
+  - `EditorDocument` (`state.rs:293`) already has `pinned`.
+  - The existing `TabKey` is at `editor_tabs.rs:1030`. The new tab key replaces it, either by reuse or by renaming.
+  - On macOS, ⌘1–9, ⌘⇧[/] and ⌥⌘←/→ step editor tabs (`tab_key`, `editor_tabs.rs:1040-1093`).
+  - PDF/doc/sheet/slide previews are owned by the tab: `EditorDocument.preview: Option<Box<DocumentPreview>>` (`state.rs:325`, type at `file_explorer/document_view.rs:21`). Closing the tab drops parse results and cancels renders; a reload clears it (`media_view.rs:175`). A file tab carries its preview with it, so nothing global needs re-keying.
 - **File diffs** switch the document itself into diff mode (`EditorDocument.diff`). `DiffSource` already exists (`file_explorer/diff_editor.rs:45`) with the variants `WorkTree`, `Staged`, `Compare{base, old_path}` and `Unsaved`.
 - **The git-diff pseudo-tab** is `diff_view.open` together with `editor.diff_tab_active`.
   - It shows the single slot `conv.git.diff: Option<(title, text)>` (`git.rs:101`).
-  - Its kind is worked out by parsing the title (`navigation_diff.rs:65-73`).
+  - Its kind is worked out by parsing the title (`file_explorer/navigation_diff.rs:65-73`).
   - It is opened for:
-    - whole-commit diffs (`GitOp::ShowCommit`, `git_panel/refs.rs:355`)
+    - whole-commit diffs (`GitOp::ShowCommit`, `git_panel/refs.rs:373`)
     - deleted and binary files
-    - compare fallbacks (`compare.rs:640`)
+    - compare fallbacks (`git_panel/compare.rs:651`)
     - turn-change diffs (`turn_changes.rs:526-542`)
-- The scratchpad is `scratchpad.rs`, and it is shared with agent tools.
-- Agent writes to open files go through the global path map in `open_buffers.rs`.
+- The scratchpad is `src/scratchpad.rs`, and it is shared with agent tools (`src/agent/tools/scratchpad.rs`).
+  - In the editor it is a document with `is_scratchpad`, opened by `open_scratchpad` and autosaved by `autosave_scratchpad` (`file_explorer/documents.rs:13, 64`).
+- Agent writes to open files go through the global path map `BUFFERS` in `src/open_buffers.rs:18`.
 
 ## Chats, worktrees and the sidebar
 
 - **Workspace switch:**
-  - It throws the editor tabs away, and it is refused while a file is unsaved (`src/app/mod.rs:619-638`).
+  - It throws the editor tabs away except the scratchpad, and it is refused while a file is unsaved (`select_workspace`, `src/app/mod.rs:646-665`).
   - It calls `align_server_to_workspace` and `swap_session_input`. Keep both calls.
 - **Chat selection:**
-  - `Workspace.active` is a `usize`, read in about 37 places across 13 files.
-  - Per-chat state is keyed by `SessionKey{workspace_idx, session_idx}` and is re-keyed when rows shift (`chat_sync.rs:383-410`).
+  - `Workspace.active` (`state.rs:451`) is a `usize`, used in 45 places across 17 files.
+  - Per-chat state is keyed by `SessionKey{workspace_idx, session_idx}` (`state.rs:466`) and is re-keyed when rows shift (`shift_session_rows`, `chat_sync.rs:396-430`; it also re-keys the dictation owner and drops `transcript.heights` and `sidebar.search_cache` for the workspace).
 - **A new chat has no session file until its first message** (`split_view.rs:13-21`).
-- **Two chats side by side** works through `with_partner_active` (`split_view.rs:234-258`). It swaps the active workspace, the chat, `conv.transcript` and the provider settings for one render.
-- **Run state** (`RunState.sessions`, `src/app/state.rs` around 470-500) lives in memory only:
+- **Two chats side by side** works through `with_partner_active` (`split_view.rs:234-260`). It swaps the active workspace, the chat, `conv.transcript` and the provider settings for one render.
+- **Run state** (`RunState.sessions` at `src/app/state.rs:594`, entries are `SessionRunState` at `state.rs:472`) lives in memory only:
   - It holds `completion_unseen` and `pending_approval`. An elicitation is a `pending_approval` with `elicitation: Some(_)`.
   - `stream_error` is also set for send, save, rename and title errors.
-  - `AgentOutcome::{Cancelled, Failed}` exist only as events. A local Stop (`stop_agent_run`) prunes the run entry (`connection.rs:13-51`).
-  - `SessionRunState.interrupted` is restored from `.jsonl.run` crash journals (`run_journal.rs`, `queue.rs:422`).
-- **"Working" inputs** for the status model are the same ones today's sidebar uses (`mod.rs:507-542`). Monitoring comes from `session_has_acp_background_tools`.
-- **Sessions load without their messages.** `Session.modified` is the file mtime (`session_store.rs:180-196, 261`).
-- **Sending to an archived chat unarchives it** (`streaming.rs:326-333`).
-- **Chat archive** is `Workspace.archived: Vec<String>` (session files), synced to settings.json; remote workspaces map it to `ssh://` locations (`remote.rs:466-483`). It has no timestamps, so Q55's archive times go in `layout.json`.
-- **Title generation** runs asynchronously after a turn (`title_gen.rs:20` `maybe_start_title_gen`, drained in `drain_title_gen`). Q61 cancels a pending one when its chat is closed.
+  - `AgentOutcome::{Cancelled, Failed}` exist only as events. A local Stop (`stop_agent_run`) prunes the run entry (`connection.rs:13-52`).
+  - `SessionRunState.interrupted` is restored from `.jsonl.run` crash journals (`session_store/run_journal.rs`, `queue.rs:446`).
+- **"Working" inputs** for the status model are the same ones today's sidebar uses (`session_row_is_running` and `agent_is_working`, `mod.rs:533-569`). Monitoring comes from `session_has_acp_background_tools` (`mod.rs:522`).
+- **Sessions load without their messages.** `Session.modified` is the file mtime (`session_store.rs:187-204, 268`).
+- **Sending to an archived chat unarchives it** (`streaming.rs:363-370`).
+- **Chat archive** is `Workspace.archived: Vec<String>` (session files), synced to settings.json; remote workspaces map it to `ssh://` locations (`remote.rs:814-831`). It has no timestamps, so Q55's archive times go in `layout.json`.
+- **Title generation** runs asynchronously after a turn (`title_gen.rs:20` `maybe_start_title_gen`, drained in `drain_title_gen`, `title_gen.rs:81`). Q61 cancels a pending one when its chat is closed.
 - **The stash** (`stash.rs`) is where Q56 puts the text of a closed never-sent chat.
 - **No single-instance lock** exists (Q63).
-- **Owned chats** (`Session.delegated`, orchestrator workers) are kept out of the sidebar and shown above the lead's composer (`inbox.rs:46`, `delegation.rs`). Hidden worker worktrees are filtered by `sidebar_hides_worktree`.
+- **Owned chats** (`Session.delegated`, orchestrator workers) are kept out of the sidebar and shown above the lead's composer (`sidebar/inbox.rs:46`, `hidden_worker_chat` in `delegation.rs:174`). Hidden worker worktrees are filtered by `sidebar_hides_worktree` (`sidebar/projects.rs:269`).
 - **Sidebar:**
-  - The Inbox, Pinned and Projects sections, with "Show N more…" stepping, are in `sidebar/stepping.rs`. Sort order is `SidebarSort`.
-  - The History mode filters are in `navigation.rs:400-470`.
-  - The chat-row hover button is a trash icon (Delete).
-- **Remote chat lists** arrive asynchronously after a placeholder (`remote.rs:1152-1186`).
-- **Explorer and Search** are `render_file_explorer` and `render_project_search`.
+  - The Inbox, Pinned and Projects sections, with "Show N more…" stepping, are in `sidebar/stepping.rs`. Sort order is `SidebarSort` (`settings/app_settings/types.rs:271`).
+  - The History mode filters are in `sidebar/navigation.rs:419-505` (period check at 419, project and period pickers from 429).
+  - Search now applies the History filters too and lists every match unfolded (`sidebar/stepping.rs:106-116`, `sidebar.rs:527`). Unloaded chats are searched on a background thread (`chat_search.rs`), with hits in `sidebar.search_cache` keyed by `(wi, si)` (`state.rs:825`).
+  - The chat-row hover button is a trash icon (Delete, `sidebar/workspace_list.rs:914`).
+- **Remote chat lists** arrive asynchronously after a placeholder (`remote.rs:1685-1720`).
+- **Explorer and Search** are `render_file_explorer` (`file_explorer/explorer_tree.rs:446`) and `render_project_search` (`file_explorer/project_search.rs:856`).
 - **Provider icons** are in `src/ui/provider_icon.rs`.
 
 ## Notifications
 
 - `src/app/notify.rs` defines `Attention::{Finished, Failed, Approval}`.
 - `notify_attention` checks `notify_in_background` and window focus.
-- Cancelled turns are not notified (`agent_handlers.rs:461-466`).
-- `completion_unseen` and `waiting_bg` are set in `agent_handlers.rs:80-110`.
+- Cancelled turns are not notified (`agent_handlers.rs:475-480`).
+- `completion_unseen` is set when a worker disconnects mid-turn (`agent_handlers.rs:91-95`) and on `Finished` together with `waiting_bg` (`agent_handlers.rs:481-505`).
 
 ## Persistence
 
@@ -77,21 +80,46 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 - **Chats** are stored as JSONL under `home_config_dir()/sessions/--<sanitized root>--/`. The paths are built by `default_session_dir` and `sanitize_path_component` in `src/session_store/paths.rs`. Move the sanitizer into a shared helper, for example `fsutil::workspace_dir_name(root)`.
 - **settings.json** holds:
   - sidebar width, `git_open`, `git_width` and terminal height
-  - `workspaces: Vec<WorkspaceEntry>`, each with `root_path`, `pinned`, `archived`, `folded_groups` and `added_at`
+  - `workspaces: Vec<WorkspaceEntry>` (`settings/app_settings/types.rs:246`), each with `root_path`, `folded`, `pinned`, `archived`, `folded_groups` and `added_at`
   - the global `last_active_workspace_root_path` and `last_active_session_file`
-- **Root normalisation** (trailing slash) is in `settings/migration.rs:371-387`.
+- **Root normalisation** (trailing slash) is in `settings/app_settings/migration.rs:371-387`.
 - **Atomic writes:** use `fsutil::write_atomic_private`. `write_atomic` is at `fsutil.rs:155`.
-- **Existing per-feature JSON files** in `data_dir()` are `drafts.rs` and `stash.rs`.
+- **Existing per-feature JSON files** in `data_dir()` are `drafts.json` (`drafts.rs`) and `stashed_drafts.json` (`stash.rs`).
 - **The Storage panel** is `settings_ui/storage_panel.rs`.
 - **Archive** exists only in the egui app's settings.json.
-- **The Tauri frontend** (`frontends/tauri`) keeps a global `chat | file | diff` tab list in localStorage (`oxi.tabs`).
+- **The Tauri frontend** (`frontends/tauri`) keeps a global `chat | file | diff` tab list in localStorage (`oxi.tabs`, `frontends/tauri/src/lib/state.svelte.ts:15, 165`).
 
 ## Terminal
 
 - The terminal is `portable-pty` 0.9 with `vt100` 0.16. Scrollback is 5000 rows (`terminal.rs:144`).
 - `contents_formatted()` returns only the visible screen. To capture scrollback, walk it with `set_scrollback` and `rows_formatted`.
-- OSC 7 tracking would need a `vt100` `Callbacks::unhandled_osc` handler.
-- Focus is a single flag, `terminal_ui.had_focus_last_frame`.
+- OSC 7 tracking would need a `vt100` `Callbacks::unhandled_osc` handler on `TerminalCallbacks` (`terminal.rs:69-82`), which today only captures window titles.
+- Focus is a single flag, `terminal_ui.had_focus_last_frame` (`terminal_panel.rs:102`).
+
+## Per-chat transcript (tickets 05–08)
+
+- `conv.transcript` is `ConversationState.transcript: TranscriptState` (`state.rs:1123`, type at `state.rs:961`). It is view state, not messages: scroll flags, the unit height cache, the `rendered` set, the find bar, the message menu and held selection, and the turn-changes and evidence card caches. Messages stay in `Session.messages`.
+- There is one for the focused chat. The split partner's copy is `SplitView.transcript` (`split_view.rs:31`), swapped in by `with_partner_active` and on focus change.
+- `heights` and `rendered` are already keyed by `(workspace_idx, session_idx, unit)`. Everything else belongs to whichever chat is active.
+- Agent handlers, compaction and export never touch it. Streaming and the queue only set `scroll_to_bottom_once`; that flag accounts for 27 of the 67 writes.
+- 102 uses in 19 files (chains split across lines included): 67 writes and 35 reads.
+
+Writers (67):
+- send and stream: `streaming.rs:581, 1069` (2), `queue.rs:176` (1), `image_gen_chat.rs:190, 447` (2), `import_sessions.rs:191` (1), `rewind.rs:347` (1). All are scroll requests.
+- chat and workspace switch: `mod.rs:671, 727` (2), `sessions.rs:127, 461, 573` (3), `chat_sync.rs:343, 355, 428` (3), `remote.rs:1861` (1), `split_view.rs:154, 160, 183, 187, 246, 252, 295` (7; three are `mem::swap` with `SplitView.transcript`)
+- rendering caches: `conversation.rs:944, 988, 1137, 1139, 1216, 1294, 1491, 1499, 1502, 1506` (10; heights, rendered, viewport, scroll flags)
+- message menu and selection: `fork.rs:45, 65, 107, 148, 214, 216, 219, 290` (8)
+- find: `conversation/find.rs:106, 117, 124, 133, 177, 294` (6), `terminal_panel.rs:571, 572` (2)
+- cards: `turn_changes.rs:249, 254, 521, 566, 580, 590, 631, 636` (8), `evidence_card.rs:123, 304, 335` (3)
+- demos: `demo_recording.rs:707, 743, 783, 1324, 2076, 2993, 4555` (7; all scroll)
+
+Readers (35):
+- rendering: `conversation.rs:83, 517, 518, 766, 813, 832, 836, 840, 862, 921, 927, 993, 1006, 1310, 1498, 1503, 1505` (17)
+- message menu: `fork.rs:34, 141, 159` (3), `chat_sync.rs:368` (1)
+- find and Escape: `eframe_app.rs:759` (1), `main_area.rs:322` (1), `terminal_panel.rs:635` (1)
+- split: `split_view.rs:176` (1)
+- cards: `turn_changes.rs:243, 264` (2), plus tests at `turn_changes.rs:802, 809, 913` (3)
+- demos: `demo_recording.rs:3340, 3341, 4570, 4582, 4591` (5; asserts)
 
 ## Proposed module layout
 
@@ -108,33 +136,36 @@ src/app/layout/
 
 `model`, `ops`, `status`, `reconcile` and `migrate` must not depend on egui. The UI side is `main_area.rs`, a new `tab_strip.rs`, the left sidebar and the right sidebar.
 
-## State being replaced (reference counts at v1.57.1)
+## State being replaced (reference counts at `dfee2f3`)
 
 | State | References |
 |---|---|
-| `EditorState.documents`, plus `active`, `hidden_active`, `split_with_chat`, `split_ratio`, `split_rendered`, `split_fits`, `markdown_preview_active`, `diff_tab_active`, `navigation_back`/`navigation_forward` | 162 in 21 files |
-| `conv.diff_view`, `conv.git.diff`, `pending_split`, `SplitView` | — |
-| `SidebarMode` | 15 files |
-| `git_ui.open` (including `pull_requests.rs`, `focus_mode.rs`, `commit_gen.rs`) | 14 files |
+| `EditorState.documents`, plus `active`, `hidden_active`, `split_with_chat`, `split_ratio`, `split_rendered`, `split_fits`, `markdown_preview_active`, `diff_tab_active`, `navigation_back`/`navigation_forward` | 340 in 33 files |
+| `conv.diff_view` | 24 in 15 files |
+| `conv.git.diff` | 14 in 11 files |
+| `pending_split` | 6 in 4 files |
+| `SplitView` and `conv.split` | 18 in 4 files |
+| `SidebarMode` | 43 in 15 files |
+| `git_ui.open` (including `pull_requests.rs`, `focus_mode.rs`, `commit_gen.rs`, `browser_panel.rs`) | 36 in 13 files |
 | `completion_unseen` | 33 in 12 files |
-| `Workspace.active` (kept as a derived cache) | about 37 in 13 files |
+| `Workspace.active` (kept as a derived cache) | 45 in 17 files |
 
 ## Key handling sites
 
 Update these together:
 - `src/app/commands.rs` (definitions and palette)
-- `eframe_app.rs:341-781` (global handling)
-- `editor_tabs.rs:1037-1090`
-- `sidebar/stepping.rs:420-450`
-- `folding.rs`
-- `editor_commands.rs`
+- `eframe_app.rs:381-848` (`handle_app_keys` orders sheet, font, editor-tab and global keys; `handle_global_shortcuts` from 410)
+- `editor_tabs.rs:1040-1093`
+- `sidebar/stepping.rs:384-446`
+- `file_explorer/folding.rs`
+- `file_explorer/editor_commands.rs`
 - `shortcuts_overlay.rs`
 
 ## Existing tests and demos to update
 
-- `sidebar/stepping.rs`: 24 tests
+- `sidebar/stepping.rs`: 28 tests
 - `file_explorer/tests.rs`: 29 tests
-- the `split_view.rs` tests
-- `delegation/tests.rs`
+- the `split_view.rs` tests (4)
+- `delegation/tests.rs` (13)
 - the demos `demo_recording.rs` and `workflow_review.rs`
-- Prior art for UI smoke tests: the `egui_kittest` harness tests in `composer.rs`
+- Prior art for UI smoke tests: the `egui_kittest` harness tests in `composer.rs` (also `sidebar/workspace_list.rs`, `turn_changes.rs`)

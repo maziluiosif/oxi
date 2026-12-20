@@ -5,7 +5,8 @@ Status: ready-for-agent
 This spec is the single source of truth for the design.
 - The **Decision log** (under Implementation Decisions) records why each decision was made. An implementation must not reopen those decisions silently.
 - Items marked *(default)* were filled in by the spec author and not discussed with the maintainer. They may change during implementation. Record any change here.
-- `code-map.md` in this folder lists where each part touches the code today (as of v1.57.1). Its entries move into the issues when the spec is split into issues.
+- `code-map.md` in this folder lists where each part touches the code today. The tickets in `issues/` point to its sections by heading instead of copying file paths. Refresh it when the code moves; delete it when the last ticket closes.
+- The work is split into 25 tickets under `issues/`, numbered in dependency order.
 
 ## Problem Statement
 
@@ -181,7 +182,7 @@ oxi adopts a layout modelled on Orca:
 118. As an oxi user, I want terminal tabs restored with their scrollback, a dim "— restored —" separator and a fresh shell in the saved directory, so that I keep the output I was looking at.
 119. As an oxi user, I want chats created by other clients (headless, Android, Tauri, remote) and imported sessions to appear as tabs, so that nothing goes missing from the navigator.
 120. As an oxi user, I want a corrupt layout file set aside and rebuilt from my chats, never archiving anything, so that a bad file can't hide my work.
-121. As an oxi user, I want restored chat tabs to load their transcript only when first shown, and restoring never to start an agent, so that startup stays fast with many tabs.
+121. As an oxi user, I want restored chat tabs to load their messages only when first shown, and restoring never to start an agent, so that startup stays fast with many tabs.
 122. As an oxi user, I want an unreachable remote worktree to keep its tabs until it can answer, so that a network blip doesn't close my remote chats.
 123. As an oxi user, I want a "Workspace state" row in Settings › Storage, so that I can see and manage the space restore data uses.
 
@@ -257,7 +258,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
 | Q57 | A pinned chat's sidebar row shows a pin glyph instead of ✕. | No back door around pinning. |
 | Q58 | Unseen is cleared whenever the tab is visible and the window focused, including on regaining focus. No dwell time. | Covers a chat that finished while visible in an unfocused window. |
 | Q59 | History lists chats only from worktrees still in oxi. Removing a worktree leaves its session files as today. | A History entry must open somewhere. |
-| Q60 | Chat transcripts load when a tab is first shown and stay while it is open (no eviction in v1). Restoring a tab never starts an agent. | Startup stays fast with many restored tabs. |
+| Q60 | A chat's messages load when a tab is first shown and stay while it is open (no eviction in v1). Restoring a tab never starts an agent. | Startup stays fast with many restored tabs. |
 | Q61 | The archive time is recorded after the stop finishes, and pending title generation is cancelled. Only a new user message after that time unarchives. | Late writes from the stop or a title rewrite must not bring a closed chat back. |
 | Q62 | The current chat is the focused group's active tab if it is a chat, else the worktree's most recently focused chat tab, else None. A file tab in front shows no composer. | Code that needs "the current chat" must handle worktrees with no chat in front. |
 | Q63 | No lock on `layout.json`; the last writer wins, as with settings.json. | A known limitation, not worth solving in v1. |
@@ -276,6 +277,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
      - close = archive, ⌘⇧T, pinning, a tab set per worktree
      - the sidebar lists chat tabs, and its hover button becomes ✕
      - quitting and removing a worktree prompt about unsaved buffers in every worktree
+     - the landing view, because closing the last tab becomes possible in this phase
      - the right git panel and the bottom terminal panel stay as they are
   2. **Sidebars**
      - the right sidebar with Explorer, Source Control and History
@@ -284,7 +286,6 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
      - the sidebar shortcuts
   3. **New tab kinds**
      - terminal tabs, untitled buffers and the "+" menu
-     - the landing view
      - routing for ⌥-click
   4. **Status**
      - `last_outcome`, the status model, persisted unseen, roll-ups and Smart sort
@@ -343,7 +344,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
 - **Runtime state kept beside the layout** (not serialised):
   - keyed by worktree and tab id: diff view state, terminal handles, scroll positions, the reopen stack (in memory, 10 entries per worktree)
   - keyed by worktree and path: editor documents, shared by File and Working Tree Diff tabs
-  - per chat: transcript and composer state, replacing the single transcript and the `with_partner_active` swap. Moving this into per-chat storage is preferred over generalising the swap. A transcript is loaded the first time its tab is shown and kept while the tab is open, with no eviction in v1 (Q60). Restored tabs start with only the session header (title, provider, status inputs). Restoring a tab never starts an agent.
+  - per chat: transcript and composer state, replacing the single transcript and the `with_partner_active` swap. Moving this into per-chat storage is preferred over generalising the swap. A chat's messages are loaded the first time its tab is shown and kept while the tab is open, with no eviction in v1 (Q60). Restored tabs start with only the session header (title, provider, status inputs). Restoring a tab never starts an agent.
 - **The current-chat index and the per-chat session key stay for now.** They become a cache derived from the active chat tab, for code that needs "the current chat" (composer, drafts, remote, headless, find). New code asks the layout for its active chat.
   - The current chat (Q62) is the focused group's active tab if it is a chat, else the worktree's most recently focused chat tab, else None. Code that reads it must handle None. A file, diff or terminal tab in front shows no composer. Switching worktree keeps aligning the server and swapping composer input as today.
 
@@ -620,15 +621,15 @@ Off Mac, Ctrl+Shift+[ / ] stay Fold/Unfold, Ctrl+1–9 stay nth project and Ctrl
 - Moving a chat to another worktree.
 - Per-worktree right-sidebar tab memory.
 - Locking `layout.json` against a second oxi process: the last writer wins, as with settings.json (Q63).
-- Evicting loaded chat transcripts from memory (Q60).
+- Evicting loaded chat messages from memory (Q60).
 - Settings as a tab (it stays a full-window page) and the Activity window as a tab (it stays floating).
 
 ## Further Notes
 
 - **Q-numbers** refer to the Decision log.
-- **Phase 1 is the riskiest.** It replaces the editor's document list, which has about 160 references across about 20 files. Two other changes cut through rendering:
+- **Phase 1 is the riskiest.** It replaces the editor's tab and split fields, which have about 340 references across 33 files (most of them reach the documents, which stay as a per-worktree store keyed by path). Two other changes cut through rendering:
   - per-chat transcript and composer state, needed to render two chats at once
   - the current-chat index becoming a cache derived from the layout
 
-  Splitting phase 1 into issues should put the pure layout module and its tests first, then the per-chat transcript refactor, then the UI wiring.
+  The tickets put the pure layout module and its tests first, keep open files per worktree as a prefactor, run the per-chat transcript change as expand–contract (tickets 05–08), and wire the UI after that.
 - The Orca source used as reference was read only, never run. Orca's behaviour was adapted, not copied: oxi uses JSON rather than SQLite, has no background process to keep terminals alive, and has no cross-worktree splits.
