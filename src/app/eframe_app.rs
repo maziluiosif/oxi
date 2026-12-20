@@ -79,6 +79,9 @@ impl eframe::App for OxiApp {
         self.drain_remote(ctx);
         self.drain_agent(ctx);
         self.send_due_notices(ctx);
+        // Chats that finished, failed or need you while nobody looked turn unseen; the ones
+        // looked at are seen.
+        self.watch_unseen(ctx);
         self.drain_models(ctx);
         self.drain_worktree_ops(ctx);
         self.drain_worktree_setups(ctx);
@@ -132,15 +135,6 @@ impl eframe::App for OxiApp {
         // A focus event runs these checks again when returning to an idle background window.
         if ctx.input(|i| i.focused) && !self.conv.editor.documents.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
-        }
-
-        // Returning to the actual chat transcript acknowledges a background completion. Tool
-        // approvals remain attention-worthy until the user explicitly responds to them.
-        if self.active_chat_is_visible(ctx) {
-            let active_key = self.active_session_key();
-            if let Some(run) = self.flow.sessions.get_mut(&active_key) {
-                run.completion_unseen = false;
-            }
         }
 
         let any_assistant_streaming = self.conv.workspaces.iter().any(|w| {

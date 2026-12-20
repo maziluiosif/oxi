@@ -474,9 +474,6 @@ pub struct SessionRunState {
     pub approval_tx: Option<Sender<ApprovalDecision>>,
     /// A mutating tool call currently waiting on the user.
     pub pending_approval: Option<PendingApproval>,
-    /// The last response finished while this chat was not the visible main conversation. Kept
-    /// until the user returns to the chat so the sidebar can draw an attention indicator.
-    pub completion_unseen: bool,
     pub waiting_response: bool,
     /// Hide routine server and checklist progress until the next turn in this chat.
     pub progress_hidden: bool,
@@ -560,7 +557,6 @@ impl SessionRunState {
     }
 
     pub fn begin_waiting_response(&mut self) {
-        self.completion_unseen = false;
         self.waiting_response = true;
         self.progress_hidden = false;
         self.stream_started_at = Some(Instant::now());

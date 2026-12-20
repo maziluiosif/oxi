@@ -320,6 +320,8 @@ enum KindDto {
         session_file: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_outcome: Option<OutcomeDto>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        unseen: bool,
     },
     File {
         path: PathBuf,
@@ -517,6 +519,7 @@ fn encode_tab(tab: &Tab) -> Option<TabDto> {
         TabKey::Chat(ChatRef::SessionFile(path)) if is_text(path) => KindDto::Chat {
             session_file: path.clone(),
             last_outcome: tab.last_outcome.map(OutcomeDto::from),
+            unseen: tab.unseen,
         },
         TabKey::File(path) if is_text(path) => KindDto::File { path: path.clone() },
         TabKey::Untitled(n) => KindDto::Untitled { n: *n },
@@ -602,13 +605,15 @@ fn decode_node(dto: NodeDto, seen: &mut impl FnMut(u32)) -> SplitNode {
 }
 
 fn decode_tab(dto: TabDto) -> Option<Tab> {
-    let mut last_outcome = None;
+    let (mut last_outcome, mut unseen) = (None, false);
     let key = match dto.kind {
         KindDto::Chat {
             session_file,
             last_outcome: outcome,
+            unseen: chat_unseen,
         } => {
             last_outcome = outcome.and_then(OutcomeDto::outcome);
+            unseen = chat_unseen;
             TabKey::Chat(ChatRef::SessionFile(session_file))
         }
         KindDto::File { path } => TabKey::File(path),
@@ -625,6 +630,7 @@ fn decode_tab(dto: TabDto) -> Option<Tab> {
         draft: false,
         cwd: None,
         last_outcome,
+        unseen,
     })
 }
 
@@ -776,6 +782,8 @@ mod tests {
             let chat = fx.open(TabKey::Chat(session(n)));
             fx.store.record_outcome(&root(), chat, outcome);
         }
+        let unseen = fx.find(&TabKey::Chat(session(3)));
+        assert!(fx.store.set_unseen(&root(), unseen, true));
         fx.open(TabKey::Chat(session(4)));
         fx.open(file("a.rs"));
         fx.open(TabKey::Untitled(1));
@@ -797,6 +805,7 @@ mod tests {
         assert_eq!(loaded.file, file);
         let store = LayoutStore::from_file(&loaded.file);
         assert_eq!(store.layout(&root()), Some(fx.layout()));
+        assert!(store.layout(&root()).unwrap().tab(unseen).unwrap().unseen());
         assert_eq!(store.active_worktree(), Some(root().as_path()));
     }
 
@@ -807,6 +816,7 @@ mod tests {
         let chat = fx.open(TabKey::Chat(session(1)));
         fx.apply(Command::Pin(chat));
         fx.store.record_outcome(&root(), chat, Outcome::Stopped);
+        fx.store.set_unseen(&root(), chat, true);
         let moved = fx.open(file("a.rs"));
         fx.open(TabKey::Untitled(1));
         let terminal = fx.open(TabKey::Terminal);
@@ -845,7 +855,7 @@ mod tests {
                         },
                         "tabs": {
                             "t1": { "kind": "chat", "session_file": "/sessions/s1.jsonl",
-                                    "last_outcome": "stopped", "pinned": true },
+                                    "last_outcome": "stopped", "unseen": true, "pinned": true },
                             "t2": { "kind": "file", "path": "/w/proj/a.rs" },
                             "t3": { "kind": "untitled", "n": 1 },
                             "t4": { "kind": "terminal" },

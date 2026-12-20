@@ -27,7 +27,7 @@ pub(crate) use migrate::ChatList;
 pub(crate) use model::{ChatRef, DiffSource, DocRef, GroupId, Layout, TabId, TabKey};
 use ops::Worktree;
 pub(crate) use reconcile::{Presence, SessionInfo, paths_to_probe};
-pub(crate) use status::{ChatSignals, ChatStatus, Outcome};
+pub(crate) use status::{ChatSignals, ChatStatus, Outcome, RollUp, roll_up};
 
 /// Where a new tab goes.
 #[derive(Clone, Debug, PartialEq)]
