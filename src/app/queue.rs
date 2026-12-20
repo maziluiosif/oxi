@@ -172,9 +172,7 @@ impl OxiApp {
         if !run.steer_pending.is_empty() {
             run.steer_pending.remove(0);
         }
-        if key == self.active_session_key() {
-            self.conv.transcript.scroll_to_bottom_once = true;
-        }
+        self.transcript_mut(key).scroll_to_bottom_once = true;
     }
 
     /// The oldest message sent into the running turn did not reach it: back to the queue front.

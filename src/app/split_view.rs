@@ -144,17 +144,19 @@ impl OxiApp {
         if let Some(key) = self.split_partner_key() {
             self.ensure_session_loaded(key);
             // The partner opens at its newest message, keeping its other view state.
-            let chat = self.session_by_key(key).chat_id;
-            self.conv.transcript.chat_mut(chat).scroll_to_bottom_once = true;
+            self.transcript_mut(key).scroll_to_bottom_once = true;
         }
-        // The focused chat moves into a pane of its own, with a new scroll area.
-        self.conv.transcript.scroll_to_bottom_once = true;
+        // The focused chat's column narrows to a pane: show its newest message.
+        let active = self.active_session_key();
+        self.transcript_mut(active).scroll_to_bottom_once = true;
         self.reveal_chat_view();
     }
 
     pub(crate) fn close_split(&mut self) {
         if self.conv.split.take().is_some() {
-            self.conv.transcript.scroll_to_bottom_once = true;
+            // The focused chat widens to the whole column: show its newest message.
+            let active = self.active_session_key();
+            self.transcript_mut(active).scroll_to_bottom_once = true;
         }
     }
 
@@ -170,15 +172,11 @@ impl OxiApp {
             return;
         };
         let previous = self.chat_ref(self.active_session_key());
-        let chat = self.session_by_key(key).chat_id;
-        let scroll_to_bottom = self.conv.transcript.chat_mut(chat).scroll_to_bottom_once;
         self.select_session_in_workspace(key.workspace_idx, key.session_idx);
         if self.active_session_key() != key {
             // Blocked, e.g. by an unsaved file in the old workspace.
             return;
         }
-        // The chat keeps its own scroll position rather than jumping to the bottom.
-        self.conv.transcript.scroll_to_bottom_once = scroll_to_bottom;
         let Some(split) = self.conv.split.as_mut() else {
             return;
         };
@@ -285,7 +283,7 @@ impl OxiApp {
             let images = std::mem::replace(&mut composer.pending_images, payload.images);
             let texts = std::mem::replace(&mut composer.pending_texts, payload.texts);
             app.send_message_opts(false);
-            app.conv.transcript.scroll_to_bottom_once = true;
+            app.transcript_mut(key).scroll_to_bottom_once = true;
             let composer = &mut app.conv.composer;
             composer.input = input;
             composer.pending_images = images;
@@ -343,7 +341,8 @@ impl OxiApp {
             split.split_ratio = effective_ratio;
         }
 
-        // Each side keeps its id, so a chat's scroll position survives a focus swap.
+        // Each side keeps its id through focus swaps. A transcript is drawn under its chat's own
+        // id (see `transcript_ui_id`), so it keeps its scroll position in either pane.
         let side = |on_right: bool| {
             if on_right {
                 "split_right"
@@ -429,11 +428,13 @@ impl OxiApp {
         );
         let footer = Rect::from_min_max(egui::pos2(rect.left(), body.bottom()), rect.max);
         self.with_partner_active(partner, |app| {
-            let mut body_ui = ui.new_child(egui::UiBuilder::new().id_salt("body").max_rect(body));
+            // The chat's own id, as in the focused pane: its scroll position follows it.
+            let id = super::transcripts::transcript_ui_id(app.session_by_key(partner).chat_id);
+            let mut body_ui = ui.new_child(egui::UiBuilder::new().id(id).max_rect(body));
             body_ui.set_clip_rect(body.intersect(ui.clip_rect()));
             let style = (*body_ui.style()).clone();
             let column_w = crate::theme::chat_column_center_width(body.width(), &style);
-            app.render_conversation(&mut body_ui, column_w, body.height(), 12.0, true);
+            app.render_conversation(&mut body_ui, partner, column_w, body.height(), 12.0, true);
         });
 
         // The transcript is a preview until focused: this catches clicks (and hover) above it.
@@ -645,6 +646,21 @@ mod tests {
 
     fn find_query(app: &OxiApp) -> Option<String> {
         app.conv.transcript.find.as_ref().map(|f| f.query.clone())
+    }
+
+    #[test]
+    fn focusing_the_other_pane_leaves_both_chats_where_they_were() {
+        let mut app = app_with_two_chats();
+        let (left, right) = (app.session_key(0, 0), app.session_key(0, 1));
+        app.open_split_with(right);
+        // Both panes were drawn and scrolled since.
+        app.transcript_mut(left).scroll_to_bottom_once = false;
+        app.transcript_mut(right).scroll_to_bottom_once = false;
+
+        app.focus_split_partner();
+        assert_eq!(app.active_session_key(), right);
+        assert!(!app.transcript_mut(right).scroll_to_bottom_once);
+        assert!(!app.transcript_mut(left).scroll_to_bottom_once);
     }
 
     #[test]

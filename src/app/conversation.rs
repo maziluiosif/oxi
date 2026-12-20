@@ -10,6 +10,7 @@ use crate::model::MsgRole;
 use crate::theme::*;
 use crate::ui::messages::{render_assistant_message_run, render_message};
 
+use super::state::SessionKey;
 use super::{OxiApp, PendingApproval};
 
 /// Extra vertical margin (in points) around the scroll viewport inside which transcript units
@@ -78,11 +79,8 @@ impl OxiApp {
     /// ⌥⇧⌘↑ / ⌥⇧⌘↓ (Ctrl+Shift+Alt+Up / Down elsewhere): scroll the active transcript to the
     /// previous or next user prompt.
     pub(crate) fn request_user_prompt_step(&mut self, ctx: &egui::Context, back: bool) {
-        request_prompt_jump(
-            ctx,
-            self.conv.transcript.scroll_id,
-            PromptJump::Step { back },
-        );
+        let scroll_id = self.transcript_mut(self.active_session_key()).scroll_id;
+        request_prompt_jump(ctx, scroll_id, PromptJump::Step { back });
     }
 
     /// Error banner rendered above the transcript.
@@ -514,8 +512,9 @@ impl OxiApp {
             && !crate::ui::chrome::modal_shown_recently(ctx)
             && !self.conv.editor.file_picker_open
             && !self.conv.editor.find_open
-            && self.conv.transcript.find.is_none()
-            && self.conv.transcript.message_menu.is_none()
+            && self
+                .transcript(self.active_session_key())
+                .is_none_or(|t| t.find.is_none() && t.message_menu.is_none())
             && self.conv.comment_draft.is_none()
     }
 
@@ -744,9 +743,12 @@ impl OxiApp {
         });
     }
 
+    /// Draw the transcript of the chat at `key` (need not be the current one) from its own
+    /// view state in the per-chat store.
     pub(crate) fn render_conversation(
         &mut self,
         ui: &mut Ui,
+        key: SessionKey,
         column_center_w: f32,
         scroll_budget: f32,
         bottom_overlay_h: f32,
@@ -758,12 +760,16 @@ impl OxiApp {
         }
         self.render_subagent_roster(ui);
         let transcript_h = scroll_budget.min(ui.available_height()).max(40.0);
-        let copy_selection = self.hold_selection_for_message_menu(ui.ctx());
-        let wi = self.conv.active_workspace;
-        let si = self.conv.workspaces[wi].active;
+        let copy_selection = self.hold_selection_for_message_menu(ui.ctx(), key);
+        let SessionKey {
+            workspace_idx: wi,
+            session_idx: si,
+        } = key;
+        // The view state below is this chat's own entry (`chat_mut(chat)`), current or not.
+        let chat = self.session_by_key(key).chat_id;
 
         let scroll_outer_w = ui.available_width();
-        let force_scroll_bottom = self.conv.transcript.scroll_to_bottom_once;
+        let force_scroll_bottom = self.conv.transcript.chat_mut(chat).scroll_to_bottom_once;
         // Suppress auto-stick whenever the user has an active text selection
         // (dragging or just holding one) so streaming growth doesn't yank the
         // viewport away from their selection.
@@ -810,7 +816,7 @@ impl OxiApp {
         });
 
         // Prompt navigation (keyboard steps and the turn outline) for this transcript.
-        let scroll_id = self.conv.transcript.scroll_id;
+        let scroll_id = self.conv.transcript.chat_mut(chat).scroll_id;
         let now = ui.input(|input| input.time);
         let jump_request: Option<PromptJump> = ui.ctx().data_mut(|d| {
             let id = prompt_jump_request_id(scroll_id);
@@ -829,37 +835,36 @@ impl OxiApp {
             ui.ctx().request_repaint();
         }
         let mut prompt_marks: Vec<PromptMark> = Vec::new();
-        let find_open = self.conv.transcript.find.is_some();
+        let find_open = self.conv.transcript.chat_mut(chat).find.is_some();
 
         // Hold stick-to-bottom for a few frames while a newly opened/session-loaded
         // conversation settles its layout.
-        let hold_stick = self.conv.transcript.stick_bottom_hold_frames > 0;
+        let hold_stick = self.conv.transcript.chat_mut(chat).stick_bottom_hold_frames > 0;
         // While finding, the view belongs to the match, not to the streaming tail.
         let stick_bottom = !manual_layout_change
             && !user_has_selection
-            && self.conv.transcript.find.is_none()
+            && !find_open
             && jump_request.is_none()
             && last_jump.is_none()
             && (force_scroll_bottom
                 || hold_stick
-                || self.active_waiting_response()
+                || self.waiting_response(key)
                 || self.conv.workspaces[wi].sessions[si]
                     .messages
                     .last()
                     .is_some_and(|m| m.role == MsgRole::Assistant && m.streaming));
 
-        let stall = self.active_stall();
-        let active_key = self.active_session_key();
-        let bg_tools = self.session_acp_background_tools(active_key);
+        let stall = self.stall_for(key);
+        let bg_tools = self.session_acp_background_tools(key);
         let bg_tool_ids: std::collections::HashSet<String> =
             bg_tools.iter().map(|t| t.tool_call_id.clone()).collect();
-        crate::ui::messages::set_turn_busy(ui.ctx(), self.active_waiting_response());
+        crate::ui::messages::set_turn_busy(ui.ctx(), self.waiting_response(key));
         crate::ui::messages::set_background_tools(ui.ctx(), bg_tool_ids);
         let mut painted_scroll_offset = 0.0;
         let mut find_count = 0;
         let scroll_output = ScrollArea::vertical()
             .max_width(scroll_outer_w)
-            .id_salt(self.conv.transcript.scroll_id)
+            .id_salt(scroll_id)
             .max_height(transcript_h)
             // Keep full height when the transcript is short so the composer stays bottom-anchored.
             .auto_shrink([false, false])
@@ -915,17 +920,19 @@ impl OxiApp {
                             // regardless of conversation length.
                             let units =
                                 transcript_units(&self.conv.workspaces[wi].sessions[si].messages);
-                            let find_matches = self.chat_find_matches(&units);
+                            let find_matches = self.chat_find_matches(key, &units);
                             find_count = find_matches.len();
                             let find_target = self
                                 .conv
                                 .transcript
+                                .chat_mut(chat)
                                 .find
                                 .as_ref()
                                 .and_then(|find| find_matches.get(find.current).copied());
                             let mut find_reveal = self
                                 .conv
                                 .transcript
+                                .chat_mut(chat)
                                 .find
                                 .as_ref()
                                 .is_some_and(|find| find.reveal);
@@ -941,7 +948,7 @@ impl OxiApp {
                             let now = ui.input(|input| input.time);
                             let tool_detail = self.conv.settings.tool_detail;
                             crate::ui::messages::set_tool_detail(ui.ctx(), tool_detail);
-                            let transcript = &mut self.conv.transcript;
+                            let transcript = self.conv.transcript.chat_mut(chat);
                             if transcript.tool_detail != tool_detail {
                                 transcript.tool_detail = tool_detail;
                                 transcript.heights.clear();
@@ -985,13 +992,14 @@ impl OxiApp {
                             let cull_enabled = !user_has_selection;
                             let keep_rendered = pointer_over_transcript && !scrolling;
                             let previously_rendered =
-                                std::mem::take(&mut self.conv.transcript.rendered);
+                                std::mem::take(&mut self.conv.transcript.chat_mut(chat).rendered);
                             // Find matches are marked inside the transcript's text only; the
                             // query is cleared again right after the units are drawn.
                             crate::theme::set_text_highlight_query(
                                 ui.ctx(),
                                 self.conv
                                     .transcript
+                                    .chat_mut(chat)
                                     .find
                                     .as_ref()
                                     .map(|find| find.query.clone()),
@@ -1000,13 +1008,14 @@ impl OxiApp {
                                 let messages = &self.conv.workspaces[wi].sessions[si].messages;
                                 let fingerprint =
                                     transcript_unit_fingerprint(&messages[start..end]);
-                                let key = (wi, si, start);
+                                let unit_key = (wi, si, start);
                                 let top = ui.cursor().min.y;
                                 let cached_height = self
                                     .conv
                                     .transcript
+                                    .chat_mut(chat)
                                     .heights
-                                    .get(&key)
+                                    .get(&unit_key)
                                     .filter(|entry| {
                                         (entry.width_bits == width_bits || resizing)
                                             && entry.fingerprint == fingerprint
@@ -1018,7 +1027,7 @@ impl OxiApp {
                                     && !is_find_target
                                     && let Some(height) = cached_height
                                     && (top > viewport.bottom() || top + height < viewport.top())
-                                    && !(keep_rendered && previously_rendered.contains(&key))
+                                    && !(keep_rendered && previously_rendered.contains(&unit_key))
                                 {
                                     if is_prompt {
                                         prompt_marks.push(PromptMark { start, top, height });
@@ -1036,7 +1045,7 @@ impl OxiApp {
                                 // enough: egui salts a child's ids with the parent's running child
                                 // count, so every label's id shifted whenever culling changed —
                                 // which dropped a text selection the moment a drag began.
-                                let unit_id = ui.id().with(key);
+                                let unit_id = ui.id().with(unit_key);
                                 let find_slot =
                                     is_find_target.then(|| ui.painter().add(egui::Shape::Noop));
                                 let evidence: Vec<crate::evidence::EvidenceReport> = messages
@@ -1076,14 +1085,16 @@ impl OxiApp {
                                     ui.scope_builder(
                                         egui::UiBuilder::new().id(unit_id.with("evidence")),
                                         |ui| {
+                                            let chat =
+                                                self.conv.workspaces[wi].sessions[si].chat_id;
                                             for report in &evidence {
-                                                self.render_evidence(ui, report);
+                                                self.render_evidence(ui, chat, report);
                                             }
                                         },
                                     );
                                 }
                                 if let Some(followup) = review_followup
-                                    && !self.active_waiting_response()
+                                    && !self.waiting_response(key)
                                 {
                                     ui.scope_builder(
                                         egui::UiBuilder::new().id(unit_id.with("review")),
@@ -1124,7 +1135,7 @@ impl OxiApp {
                                         egui::pos2(ui.max_rect().left(), top),
                                         egui::pos2(ui.max_rect().right(), top + height),
                                     );
-                                    self.detect_message_menu(ui, unit_rect, (wi, si), (start, end));
+                                    self.detect_message_menu(ui, unit_rect, key, (start, end));
                                 }
                                 // Sticky only if it was actually near the viewport: units rendered
                                 // just to measure a missing height (e.g. right after a session
@@ -1132,12 +1143,16 @@ impl OxiApp {
                                 let near_viewport =
                                     top <= viewport.bottom() && top + height >= viewport.top();
                                 if near_viewport
-                                    || (keep_rendered && previously_rendered.contains(&key))
+                                    || (keep_rendered && previously_rendered.contains(&unit_key))
                                 {
-                                    self.conv.transcript.rendered.insert(key);
+                                    self.conv
+                                        .transcript
+                                        .chat_mut(chat)
+                                        .rendered
+                                        .insert(unit_key);
                                 }
-                                self.conv.transcript.heights.insert(
-                                    key,
+                                self.conv.transcript.chat_mut(chat).heights.insert(
+                                    unit_key,
                                     super::state::TranscriptUnitHeight {
                                         width_bits,
                                         fingerprint,
@@ -1191,7 +1206,7 @@ impl OxiApp {
                             if let Some((fork_start, fork_end)) =
                                 crate::ui::messages::take_fork_message(ui.ctx())
                             {
-                                self.fork_active_chat(fork_start, fork_end, false);
+                                self.fork_chat(key, fork_start, fork_end, false);
                                 crate::ui::chrome::show_toast(ui.ctx(), "Forked chat");
                             }
                             if let Some(act) =
@@ -1199,7 +1214,7 @@ impl OxiApp {
                             {
                                 match act {
                                     crate::ui::messages::UserMessageAction::Fork(idx) => {
-                                        self.fork_active_chat(idx, idx + 1, true);
+                                        self.fork_chat(key, idx, idx + 1, true);
                                         crate::ui::chrome::show_toast(ui.ctx(), "Forked chat");
                                     }
                                     crate::ui::messages::UserMessageAction::Rewind(index) => {
@@ -1213,12 +1228,12 @@ impl OxiApp {
                                 }
                             }
                             // The match was laid out (it is never culled), so its reveal is done.
-                            if let Some(find) = self.conv.transcript.find.as_mut() {
+                            if let Some(find) = self.conv.transcript.chat_mut(chat).find.as_mut() {
                                 find.reveal = find_reveal && find_target.is_none();
                             }
                             if let Some(quiet) = stall {
                                 self.render_stall_notice(ui, quiet);
-                            } else if !self.active_waiting_response() && !bg_tools.is_empty() {
+                            } else if !self.waiting_response(key) && !bg_tools.is_empty() {
                                 self.render_background_wait_notice(ui, &bg_tools);
                             }
                             if let Some(chat_changes) = super::turn_changes::collect_chat_changes(
@@ -1226,7 +1241,10 @@ impl OxiApp {
                             ) {
                                 ui.scope_builder(
                                     egui::UiBuilder::new().id(ui.id().with("chat_changes")),
-                                    |ui| self.render_chat_changes(ui, &chat_changes),
+                                    |ui| {
+                                        let chat = self.conv.workspaces[wi].sessions[si].chat_id;
+                                        self.render_chat_changes(ui, chat, &chat_changes)
+                                    },
                                 );
                             }
                         }
@@ -1241,6 +1259,8 @@ impl OxiApp {
                 // Where the card landed this frame, for the "Question waiting" pill below.
                 ui.ctx()
                     .data_mut(|d| d.remove::<egui::Rect>(egui::Id::new(PENDING_CARD_RECT)));
+                // The card answers the active chat's approval; the partner pane is drawn with
+                // its chat standing in as the active one (`with_partner_active`).
                 if let Some(pa) = self.active_pending_approval() {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -1291,7 +1311,7 @@ impl OxiApp {
                 }
             });
 
-        self.conv.transcript.viewport = Some((
+        self.conv.transcript.chat_mut(chat).viewport = Some((
             ui.layer_id(),
             scroll_output.inner_rect.intersect(ui.clip_rect()),
         ));
@@ -1307,14 +1327,14 @@ impl OxiApp {
             ui.ctx().request_discard("transcript scroll changed");
         }
 
-        if self.conv.transcript.find.is_some() {
+        if self.conv.transcript.chat_mut(chat).find.is_some() {
             let col_w = column_center_w.min(crate::theme::chat_column_max_width(ui.ctx()));
             let pad = ((column_center_w - col_w) * 0.5).max(0.0);
             let anchor = egui::pos2(
                 scroll_output.inner_rect.left() + pad + col_w,
                 scroll_output.inner_rect.top() + SPACE_SM,
             );
-            self.render_chat_find_bar(ui.ctx(), anchor, find_count);
+            self.render_chat_find_bar(ui.ctx(), key, anchor, find_count);
         }
 
         // Floating "scroll to bottom" jump button and left-edge turn rail.
@@ -1343,10 +1363,11 @@ impl OxiApp {
             ui.ctx()
                 .input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Copy)));
         }
-        self.render_message_menu(ui.ctx());
+        self.render_message_menu(ui.ctx(), key);
 
         // A blocked agent (approval or question card at the tail) turns the plain arrow into an
         // accent pill that says why: otherwise a user scrolled up never learns the run is waiting.
+        // Approvals still go to the active chat (see `render_approval_card`).
         let waiting_label = self.active_run_state().and_then(|run| {
             run.pending_approval.as_ref().map(|p| {
                 if p.elicitation.is_some() {
@@ -1488,22 +1509,22 @@ impl OxiApp {
                     });
             }
             if jump {
-                self.conv.transcript.scroll_to_bottom_once = true;
+                self.conv.transcript.chat_mut(chat).scroll_to_bottom_once = true;
                 ui.ctx().request_repaint();
             }
         }
 
         // Only clear the flag consumed this frame — the jump button above may have just
         // re-armed it for the next frame.
-        if force_scroll_bottom && self.conv.transcript.scroll_to_bottom_once {
-            self.conv.transcript.scroll_to_bottom_once = false;
+        let transcript = self.conv.transcript.chat_mut(chat);
+        if force_scroll_bottom && transcript.scroll_to_bottom_once {
+            transcript.scroll_to_bottom_once = false;
             // Startup/session-load layout is not stable in one pass. Holding stick-to-bottom
             // briefly ensures the restored conversation opens at its actual final message.
-            self.conv.transcript.stick_bottom_hold_frames =
-                self.conv.transcript.stick_bottom_hold_frames.max(3);
+            transcript.stick_bottom_hold_frames = transcript.stick_bottom_hold_frames.max(3);
         }
-        if self.conv.transcript.stick_bottom_hold_frames > 0 && ui.ctx().current_pass_index() == 0 {
-            self.conv.transcript.stick_bottom_hold_frames -= 1;
+        if transcript.stick_bottom_hold_frames > 0 && ui.ctx().current_pass_index() == 0 {
+            transcript.stick_bottom_hold_frames -= 1;
             ui.ctx().request_repaint();
         }
     }
@@ -2214,6 +2235,10 @@ pub(crate) fn conversation_selection_scroll_delta(ui: &Ui) -> (egui::Vec2, bool)
 #[cfg(test)]
 #[path = "conversation/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "conversation/chat_view_tests.rs"]
+mod chat_view_tests;
 
 fn messages_streaming(messages: &[crate::model::ChatMessage]) -> bool {
     messages.iter().any(|m| m.streaming)

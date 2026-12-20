@@ -567,9 +567,11 @@ impl OxiApp {
             });
             // Undo any chat/editor find side effects triggered by `handle_global_shortcuts` in
             // `logic()` earlier this frame so terminal find owns `Cmd/Ctrl+F` cleanly.
-            if !self.terminal_ui.chat_find_was_open {
-                self.conv.transcript.find = None;
-            } else if let Some(find) = self.conv.transcript.find.as_mut() {
+            let was_open = self.terminal_ui.chat_find_was_open;
+            let chat_find = &mut self.transcript_mut(self.active_session_key()).find;
+            if !was_open {
+                *chat_find = None;
+            } else if let Some(find) = chat_find.as_mut() {
                 find.focus_field = false;
             }
             if !self.terminal_ui.editor_find_was_open {
@@ -632,7 +634,7 @@ impl OxiApp {
             });
 
         self.terminal_ui.had_focus_last_frame = any_terminal_focused;
-        self.terminal_ui.chat_find_was_open = self.conv.transcript.find.is_some();
+        self.terminal_ui.chat_find_was_open = self.chat_find_open();
         self.terminal_ui.editor_find_was_open = self.conv.editor.find_open;
     }
 

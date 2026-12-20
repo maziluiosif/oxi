@@ -15,7 +15,7 @@ use eframe::egui::{self, FontId, RichText, Sense, Ui};
 
 use super::OxiApp;
 use crate::git::{CompareFile, GitOp};
-use crate::model::{ChatMessage, TurnChanges};
+use crate::model::{ChatId, ChatMessage, TurnChanges};
 use crate::settings::LlmProviderKind;
 use crate::theme::*;
 
@@ -229,29 +229,31 @@ impl OxiApp {
         changes: &TurnChanges,
         author: Option<LlmProviderKind>,
     ) {
-        if let Some(chat) = ChatChanges::from_single(changes, author) {
-            self.render_chat_changes(ui, &chat);
+        if let Some(chat_changes) = ChatChanges::from_single(changes, author) {
+            let chat = self.active_session().chat_id;
+            self.render_chat_changes(ui, chat, &chat_changes);
         }
     }
 
-    /// Render the single consolidated "N files changed" card for the active chat.
-    pub(crate) fn render_chat_changes(&mut self, ui: &mut Ui, changes: &ChatChanges) {
+    /// Render `chat`'s single consolidated "N files changed" card.
+    pub(crate) fn render_chat_changes(&mut self, ui: &mut Ui, chat: ChatId, changes: &ChatChanges) {
         if changes.turns.is_empty() || changes.before() == changes.after() {
             return;
         }
         let key = chat_cache_key(changes);
-        if !self.conv.transcript.turn_changes.entries.contains_key(&key) {
+        let repo = self.turn_repo(&changes.repo);
+        let cache = &mut self.conv.transcript.chat_mut(chat).turn_changes;
+        if !cache.entries.contains_key(&key) {
             let files = changes.single_turn_files.clone().map(Ok);
             if files.is_none() {
-                let repo = self.turn_repo(&changes.repo);
                 let turns = changes.turns.clone();
                 let rx = spawn(ui.ctx(), move || compute_chat_changed_files(&repo, &turns));
-                self.conv.transcript.turn_changes.jobs.push(Job::Load {
+                cache.jobs.push(Job::Load {
                     key: key.clone(),
                     rx,
                 });
             }
-            self.conv.transcript.turn_changes.entries.insert(
+            cache.entries.insert(
                 key.clone(),
                 TurnEntry {
                     files,
@@ -261,7 +263,7 @@ impl OxiApp {
                 },
             );
         }
-        let entry = &self.conv.transcript.turn_changes.entries[&key];
+        let entry = &cache.entries[&key];
         let files = match &entry.files {
             Some(Ok(files)) if !files.is_empty() => files.clone(),
             None => {
@@ -518,7 +520,8 @@ impl OxiApp {
 
         match action {
             Some(CardAction::Toggle) => {
-                if let Some(entry) = self.conv.transcript.turn_changes.entries.get_mut(&key) {
+                let cache = &mut self.conv.transcript.chat_mut(chat).turn_changes;
+                if let Some(entry) = cache.entries.get_mut(&key) {
                     entry.expanded = !entry.expanded;
                 }
             }
@@ -543,9 +546,11 @@ impl OxiApp {
                 }
             }
             Some(CardAction::RevertFile(path)) => {
-                self.revert_chat_changes(ui.ctx(), changes, &key, Some(path));
+                self.revert_chat_changes(ui.ctx(), chat, changes, &key, Some(path));
             }
-            Some(CardAction::RevertAll) => self.revert_chat_changes(ui.ctx(), changes, &key, None),
+            Some(CardAction::RevertAll) => {
+                self.revert_chat_changes(ui.ctx(), chat, changes, &key, None)
+            }
             Some(CardAction::Review(reviewer)) => {
                 let merged = changes.as_turn_changes(Some(files));
                 self.review_turn_changes(&merged, author, reviewer)
@@ -554,16 +559,17 @@ impl OxiApp {
         }
     }
 
-    /// Put back the files of a chat (or one of them) in the background; the card shows the
-    /// outcome once [`Self::drain_turn_changes`] sees it.
+    /// Put back the files of `chat`'s card (or one of them) in the background; the card shows
+    /// the outcome once [`Self::drain_turn_changes`] sees it.
     fn revert_chat_changes(
         &mut self,
         ctx: &egui::Context,
+        chat: ChatId,
         changes: &ChatChanges,
         key: &str,
         only: Option<String>,
     ) {
-        let cache = &mut self.conv.transcript.turn_changes;
+        let cache = &mut self.conv.transcript.chat_mut(chat).turn_changes;
         let Some(entry) = cache.entries.get_mut(key) else {
             return;
         };
@@ -577,7 +583,8 @@ impl OxiApp {
         let rx = spawn(ctx, move || {
             crate::git::checkpoint::restore_turns(&repo, &turns, path.as_deref())
         });
-        self.conv.transcript.turn_changes.jobs.push(Job::Revert {
+        let cache = &mut self.conv.transcript.chat_mut(chat).turn_changes;
+        cache.jobs.push(Job::Revert {
             key: key.to_string(),
             only,
             rx,

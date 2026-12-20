@@ -47,12 +47,8 @@ fn tool_in_flight(reply: &ChatMessage) -> bool {
 }
 
 impl OxiApp {
-    /// How long the active chat's running turn has been silent, once worth mentioning.
-    pub(super) fn active_stall(&self) -> Option<Duration> {
-        self.stall_for(self.active_session_key())
-    }
-
-    /// The same for any chat: the sidebar shows it on chats running in the background.
+    /// How long the running turn of the chat at `key` has been silent, once worth mentioning:
+    /// in its transcript, and in the sidebar for chats running in the background.
     pub(crate) fn stall_for(&self, key: SessionKey) -> Option<Duration> {
         let run = self.run_state(key)?;
         // An approval prompt is the agent waiting on the user, not the other way round.

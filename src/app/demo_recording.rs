@@ -142,6 +142,11 @@ fn setup(
     }
 }
 
+/// The view state of the chat on screen (the active one) in the per-chat transcript store.
+fn shown_transcript(app: &mut OxiApp) -> &mut super::state::TranscriptState {
+    app.transcript_mut(app.active_session_key())
+}
+
 fn run_gallery(rec: &mut Recorder<'_>) {
     let project = rec.project.clone();
     let rec = &mut *rec;
@@ -704,7 +709,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         {
             let app = rec.app();
             app.active_session_mut().messages = heavy_transcript(300);
-            app.conv.transcript.scroll_to_bottom_once = true;
+            shown_transcript(app).scroll_to_bottom_once = true;
         }
         rec.harness.run_steps(4);
         rec.still("chat-heavy");
@@ -740,7 +745,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.harness.run_steps(20);
         let selected = rec.drag_select_label("That is the whole story for turn", false);
         println!("PROFILE text selection after scrolling up a 300-turn chat: {selected}");
-        rec.app().conv.transcript.scroll_to_bottom_once = true;
+        shown_transcript(rec.app()).scroll_to_bottom_once = true;
         rec.harness.run_steps(4);
         // A long chat history in the sidebar.
         {
@@ -780,7 +785,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         {
             let app = rec.app();
             app.active_session_mut().messages.truncate(2);
-            app.conv.transcript.scroll_to_bottom_once = true;
+            shown_transcript(app).scroll_to_bottom_once = true;
         }
         rec.harness.run_steps(4);
     }
@@ -877,7 +882,8 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
         rec.still("search-references");
-        rec.app().conv.sidebar.mode = super::state::SidebarMode::Explorer;
+        rec.app()
+            .show_explorer(super::right_sidebar::ExplorerView::Files);
         rec.app().open_file_picker();
         rec.harness.run_steps(4);
         rec.still("file-picker");
@@ -1186,8 +1192,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                     .insert(std::fs::canonicalize(project.join(dir)).unwrap());
             }
             app.conv.explorer.cache.invalidate();
-            app.conv.sidebar.open = true;
-            app.conv.sidebar.mode = crate::app::state::SidebarMode::Explorer;
+            app.show_explorer(crate::app::right_sidebar::ExplorerView::Files);
             app.open_editor_file(deep);
             app.request(crate::git::GitOp::Refresh);
         }
@@ -1321,7 +1326,7 @@ fn review_live_resize(rec: &mut Recorder<'_>) {
                 app.active_session_mut().messages.push(answer);
                 let key = app.active_session_key();
                 app.run_state_mut(key).waiting_response = true;
-                app.conv.transcript.scroll_to_bottom_once = true;
+                shown_transcript(app).scroll_to_bottom_once = true;
             }
             rec.harness.run_steps(6);
             for width in [
@@ -2073,7 +2078,7 @@ impl Recorder<'_> {
             );
             reply.streaming = true;
             app.active_session_mut().messages.push(reply);
-            app.conv.transcript.scroll_to_bottom_once = true;
+            shown_transcript(app).scroll_to_bottom_once = true;
         }
         let grow = |rec: &mut Self| {
             if !streaming {
@@ -2990,7 +2995,7 @@ impl Recorder<'_> {
             app.active_session_mut().title = crate::model::make_session_title(text);
         }
         app.conv.composer.input.clear();
-        app.conv.transcript.scroll_to_bottom_once = true;
+        shown_transcript(app).scroll_to_bottom_once = true;
         {
             let run = app.run_state_mut(key);
             run.begin_waiting_response();
@@ -3337,8 +3342,9 @@ fn review_selection_flicker(rec: &mut Recorder<'_>) {
     println!("CHECK right-press inside a chat selection repaints {changed} pixels");
     hooked(rec, button(middle, Secondary, false));
     rec.harness.run_steps(2);
-    let menu = rec.app().conv.transcript.message_menu.is_some();
-    let held = rec.app().conv.transcript.held_selection.is_some();
+    let shown = shown_transcript(rec.app());
+    let menu = shown.message_menu.is_some();
+    let held = shown.held_selection.is_some();
     println!(
         "CHECK the message menu opens with Copy selection: {}",
         menu && held
@@ -3676,9 +3682,8 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
     {
         let app = rec.app();
         println!(
-            "SIDEBAR open={} mode_chats={} active={} activity={:?}",
+            "SIDEBAR open={} active={} activity={:?}",
             app.conv.sidebar.open,
-            app.conv.sidebar.mode == super::state::SidebarMode::Chats,
             app.conv.active_workspace,
             app.sidebar_offscreen_activity()
         );
@@ -4268,16 +4273,6 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
         rec.harness.get_by_label("Show sidebar").click();
         rec.harness.run_steps(3);
         assert!(rec.app().conv.sidebar.open);
-        // Hiding Files must preserve that view when it is shown again.
-        rec.app().conv.sidebar.mode = super::state::SidebarMode::Explorer;
-        rec.harness.run_steps(3);
-        rec.harness.get_by_label("Hide sidebar").click();
-        rec.harness.run_steps(3);
-        assert!(!rec.app().conv.sidebar.open);
-        rec.harness.get_by_label("Show sidebar").click();
-        rec.harness.run_steps(3);
-        assert!(rec.app().conv.sidebar.mode == super::state::SidebarMode::Explorer);
-        rec.app().conv.sidebar.mode = super::state::SidebarMode::Chats;
     }
     for scale in [1.0, 1.25, 1.5] {
         rec.harness.set_pixels_per_point(scale);
@@ -4552,7 +4547,7 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
         let app = rec.app();
         app.conv.composer.input.clear();
         app.active_session_mut().messages = heavy_transcript(60);
-        app.conv.transcript.scroll_to_bottom_once = true;
+        shown_transcript(app).scroll_to_bottom_once = true;
     }
     rec.harness.run_steps(6);
     let on_screen = |rec: &Recorder<'_>, text: &str| {
@@ -4567,7 +4562,7 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
     rec.harness.key_press_modifiers(Modifiers::COMMAND, Key::F);
     rec.harness.run_steps(3);
     assert!(
-        rec.app().conv.transcript.find.is_some(),
+        shown_transcript(rec.app()).find.is_some(),
         "Cmd+F opens chat find"
     );
     rec.harness.event(egui::Event::Text("Question 1".into()));
@@ -4579,7 +4574,10 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
     rec.still("chat-find");
     rec.harness.key_press(Key::Enter);
     rec.harness.run_steps(6);
-    assert_eq!(rec.app().conv.transcript.find.as_ref().unwrap().current, 1);
+    assert_eq!(
+        shown_transcript(rec.app()).find.as_ref().unwrap().current,
+        1
+    );
     assert!(
         on_screen(rec, "Question 10:"),
         "Enter moves to the next match"
@@ -4588,7 +4586,7 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
     rec.harness.key_press(Key::Escape);
     rec.harness.run_steps(3);
     assert!(
-        rec.app().conv.transcript.find.is_none(),
+        shown_transcript(rec.app()).find.is_none(),
         "Escape closes chat find"
     );
 
@@ -5105,10 +5103,8 @@ fn review_remote_panels(rec: &mut Recorder<'_>, root: &str) {
         let app = rec.app();
         app.conv.explorer.expanded.insert(root_path.join("src"));
         app.conv.explorer.cache.invalidate();
-        app.conv.sidebar.open = true;
-        app.conv.sidebar.mode = crate::app::state::SidebarMode::Explorer;
+        app.show_explorer(crate::app::right_sidebar::ExplorerView::Files);
         app.open_editor_file(root_path.join("README.md"));
-        app.conv.right_sidebar.open = true;
         app.request(crate::git::GitOp::Refresh);
     }
     step_for(rec, 3.0);
@@ -5177,7 +5173,8 @@ fn review_remote_panels(rec: &mut Recorder<'_>, root: &str) {
     );
     rec.still("remote-search");
 
-    rec.app().conv.sidebar.mode = crate::app::state::SidebarMode::Explorer;
+    rec.app()
+        .show_explorer(crate::app::right_sidebar::ExplorerView::Files);
     rec.app().conv.terminal_panel.open = true;
     step_for(rec, 4.0);
     assert!(

@@ -32,6 +32,6 @@
 - *Hand-edited files.* Besides steps 5–8, reconcile also puts pinned tabs first, keeps one preview per group and no chat previews, folds groups beyond the second into the second (v1 has at most two), keeps the first of a group listed twice in the split tree, and moves `next_id` past every loaded id. A layout with no tabs keeps its group id.
 - *Rebuild after a corrupt file.* The caller inserts `Layout::new()` for each workspace before their chat lists load, so `chats_loaded` reconciles instead of migrating and nothing is archived.
 - *Migration details.* The 24 h rule is inclusive (changed exactly 24 h ago keeps a tab). Pinned chats are sorted newest first too. The shown tab is the last-active chat if it kept a tab here, else the newest kept chat. A chat listed twice is counted once.
-- *Model.* `Tab` gained `draft: bool` and `cwd: Option<PathBuf>`, which steps 3 and 4 need. Ticket 03 fills them from `layout.json`.
+- *Model.* `Tab` gained `draft: bool` and `cwd: Option<PathBuf>`, which steps 3 and 4 need. `persist.rs` (03) loads them as `false`/`None` for now; terminal tabs (18) and hot exit (23) should save them.
 - The new types are not re-exported from `layout` yet: unused `pub(crate) use` lines warn outside tests. Ticket 09 adds them when it calls in.
 

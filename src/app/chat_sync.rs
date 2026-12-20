@@ -340,10 +340,12 @@ impl OxiApp {
         // next prompt resumes its session from the agent's own store, which did.
         self.acp.stop(&file);
         let (wi, si) = (key.workspace_idx, key.session_idx);
-        self.conv
-            .transcript
+        // A new transcript: measure it again, and show its end when it is drawn.
+        let transcript = self.transcript_mut(key);
+        transcript
             .heights
             .retain(|&(w, s, _), _| (w, s) != (wi, si));
+        transcript.scroll_to_bottom_once = true;
         self.conv.sidebar.search_cache.remove(&(wi, si));
         if let Some(run) = self.flow.sessions.get_mut(&key) {
             run.stream_error = None;
@@ -352,11 +354,11 @@ impl OxiApp {
             // The chat may now use another model; show it, or the next config capture would
             // write the old one back.
             self.restore_active_session_config();
-            self.conv.transcript.scroll_to_bottom_once = true;
         }
     }
 
-    /// Whether rows of workspace `wi` may move: nothing on screen holds one by index.
+    /// Whether rows of workspace `wi` may move: nothing on screen holds one by index. A message
+    /// menu holds its chat's row; one in a chat no longer shown closes when it is drawn again.
     pub(super) fn session_rows_can_shift(&self, wi: usize) -> bool {
         self.conv.confirm_prompt.is_none()
             && self
@@ -365,10 +367,8 @@ impl OxiApp {
                 .renaming_session
                 .is_none_or(|(w, _)| w != wi)
             && self
-                .conv
-                .transcript
-                .message_menu
-                .as_ref()
+                .transcript(self.active_session_key())
+                .and_then(|transcript| transcript.message_menu.as_ref())
                 .is_none_or(|m| m.workspace_idx != wi)
     }
 

@@ -45,9 +45,7 @@ impl OxiApp {
             ui.spacing_mut().item_spacing.x = 0.0;
 
             // The chat list holds its order only while it is under the pointer.
-            if !self.conv.sidebar.open
-                || !matches!(self.conv.sidebar.mode, super::state::SidebarMode::Chats)
-            {
+            if !self.conv.sidebar.open {
                 self.conv.sidebar.held_order = None;
             }
             if self.conv.sidebar.open {
@@ -76,11 +74,7 @@ impl OxiApp {
                     .show(&mut sidebar_ui, |ui| {
                         ui.set_min_width(ui.max_rect().width());
                         ui.set_min_height(ui.max_rect().height());
-                        match self.conv.sidebar.mode {
-                            super::state::SidebarMode::Explorer => self.render_file_explorer(ui),
-                            super::state::SidebarMode::Search => self.render_project_search(ui),
-                            super::state::SidebarMode::Chats => self.render_sidebar(ui),
-                        }
+                        self.render_sidebar(ui);
                     });
                 drop(sidebar_ui);
                 ui.advance_cursor_after_rect(sidebar_rect);
@@ -306,7 +300,7 @@ impl OxiApp {
         let ws_root = self.active_workspace().root_path.clone();
         let ws_name = workspace_short_label(&ws_root);
         let session_title = sidebar_session_title_display(&self.active_session().title);
-        let find_open = self.conv.transcript.find.is_some();
+        let find_open = self.chat_find_open();
         let split_open = self.conv.split.is_some();
         let has_hidden_editor = !self.conv.editor.split_rendered
             && (self.conv.editor.hidden_active.is_some() || !self.conv.editor.documents.is_empty());
@@ -538,18 +532,16 @@ impl OxiApp {
 
         if toggle_find {
             if find_open {
-                self.close_chat_find();
+                self.close_chat_find(active_key);
             } else {
                 self.open_chat_find();
             }
         }
         match switcher_pick {
             Some(SwitcherPick::RevealExplorer) => {
-                let explorer_on = self.conv.sidebar.open
-                    && self.conv.sidebar.mode == super::state::SidebarMode::Explorer;
-                if !explorer_on {
-                    self.request_settings_exit(super::state::SettingsExitAction::ToggleExplorer);
-                }
+                self.request_settings_exit(super::state::SettingsExitAction::ShowExplorer {
+                    toggle: false,
+                });
             }
             Some(SwitcherPick::Workspace { wi, project }) => self.switch_from_header(wi, project),
             None => {}
@@ -620,17 +612,22 @@ impl OxiApp {
                 .hover_pos()
                 .is_some_and(|p| composer_card_rect.contains(p))
         });
+        let transcript_id = super::transcripts::transcript_ui_id(self.active_session().chat_id);
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), conversation_h),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                self.render_conversation(
-                    ui,
-                    column_center_w,
-                    conversation_h,
-                    composer_overlay_h,
-                    !pointer_over_composer,
-                );
+                let key = self.active_session_key();
+                ui.scope_builder(egui::UiBuilder::new().id(transcript_id), |ui| {
+                    self.render_conversation(
+                        ui,
+                        key,
+                        column_center_w,
+                        conversation_h,
+                        composer_overlay_h,
+                        !pointer_over_composer,
+                    );
+                });
             },
         );
 

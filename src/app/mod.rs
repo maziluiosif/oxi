@@ -491,7 +491,12 @@ impl OxiApp {
     }
 
     pub(crate) fn active_waiting_response(&self) -> bool {
-        self.active_run_state()
+        self.waiting_response(self.active_session_key())
+    }
+
+    /// The chat at `key` is waiting for its agent's response.
+    pub(crate) fn waiting_response(&self, key: SessionKey) -> bool {
+        self.run_state(key)
             .is_some_and(|state| state.waiting_response)
     }
 
@@ -660,7 +665,6 @@ impl OxiApp {
         self.swap_session_input(workspace_idx, target_si);
         self.conv.active_workspace = workspace_idx;
         self.follow_active_chat();
-        self.conv.transcript.scroll_to_bottom_once = true;
         self.focus_active_view_next_frame();
         self.ensure_active_session_loaded();
         self.restore_active_session_config();
@@ -703,7 +707,6 @@ impl OxiApp {
         self.conv.active_workspace = workspace_idx;
         self.conv.workspaces[workspace_idx].active = session_idx;
         self.follow_active_chat();
-        self.conv.transcript.scroll_to_bottom_once = true;
         self.reveal_chat_view();
         self.focus_active_view_next_frame();
         self.ensure_active_session_loaded();

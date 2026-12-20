@@ -14,6 +14,7 @@
 mod migrate;
 mod model;
 mod ops;
+pub(crate) mod persist;
 mod reconcile;
 #[cfg(test)]
 mod tests;

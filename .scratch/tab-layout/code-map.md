@@ -8,9 +8,9 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 ## Framework and layout
 
 - **egui/eframe 0.35.** The panels are rects placed by hand in `src/app/main_area.rs`:
-  - left: the sidebar, whose mode is `SidebarMode::{Chats, Explorer, Search}` (`src/app/state.rs:136`)
+  - left: the sidebar, which is only the navigator (`render_sidebar`). Its Chats/Explorer/Search modes are gone (ticket 16); ⌘B is a plain toggle
   - centre: a chat, the editor, a Chat|Editor split or a Chat|Chat split (`src/app/split_view.rs`)
-  - right: the right sidebar (`src/app/right_sidebar.rs`: `RightSidebarState` at `conv.right_sidebar`, the tab bar, `toggle_right_sidebar`, `show_right_sidebar_tab`, `source_control_shown`). Its tabs are `settings::RightSidebarTab` (`settings/app_settings/types.rs`), only `SourceControl` so far. Source Control is `git_panel.rs` (`render_source_control`, `GitTab::{Changes, Branches, History, Compare}`; History is labelled "Git History")
+  - right: the right sidebar (`src/app/right_sidebar.rs`: `RightSidebarState` at `conv.right_sidebar`, the tab bar, `toggle_right_sidebar`, `show_right_sidebar_tab`, `source_control_shown`, and for Explorer `ExplorerView::{Files, Search}`, `explorer_shown`, `show_explorer`, `toggle_explorer`). Its tabs are `settings::RightSidebarTab` (`settings/app_settings/types.rs`): `Explorer` and `SourceControl` (History is ticket 17). Explorer's Files | Search toggle is `RightSidebarState.explorer`, not saved. Source Control is `git_panel.rs` (`render_source_control`, `GitTab::{Changes, Branches, History, Compare}`; History is labelled "Git History")
   - bottom: the terminal panel (`terminal_panel.rs`), parked per workspace (at most 6, `terminal_panel.rs:34`), and the status bar
 - After the change, `main_area.rs` keeps placing the columns by hand: left sidebar, centre groups, right sidebar. The terminal panel and status bar stay as `Panel::bottom`.
 - **Window chrome** is in `src/ui/window_chrome.rs` (`sidebar_toggle` top-left, `right_sidebar_toggle` top-right) and focus mode in `src/app/focus_mode.rs` (hides both sidebars and the terminal).
@@ -65,7 +65,7 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
   - Search now applies the History filters too and lists every match unfolded (`sidebar/stepping.rs:106-116`, `sidebar.rs:527`). Unloaded chats are searched on a background thread (`chat_search.rs`), with hits in `sidebar.search_cache` keyed by `(wi, si)` (`state.rs:825`).
   - The chat-row hover button is a trash icon (Delete, `sidebar/workspace_list.rs:914`).
 - **Remote chat lists** arrive asynchronously after a placeholder (`remote.rs:1685-1720`).
-- **Explorer and Search** are `render_file_explorer` (`file_explorer/explorer_tree.rs:446`) and `render_project_search` (`file_explorer/project_search.rs:856`).
+- **Explorer and Search** are `render_file_explorer` (`file_explorer/explorer_tree.rs:446`) and `render_project_search` (`file_explorer/project_search.rs:856`), drawn as the right sidebar Explorer's Files and Search views. Each toolbar starts with the Files | Search toggle (`render_explorer_view_toggle`). Find in Files and Find References (`show_project_search`, `find_references_at_caret`) show Search; opening a file reveals it in the tree but leaves the right sidebar as it is.
 - **Provider icons** are in `src/ui/provider_icon.rs`.
 
 ## Notifications
@@ -78,7 +78,8 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 ## Persistence
 
 - **Directories:** `app_dirs::config_dir()` and `app_dirs::data_dir()` already end in `/oxi`. Git worktrees are created under `data_dir()/worktrees` (`src/git/worktree.rs:15`).
-- **Chats** are stored as JSONL under `home_config_dir()/sessions/--<sanitized root>--/`. The paths are built by `default_session_dir` and `sanitize_path_component` in `src/session_store/paths.rs`. Move the sanitizer into a shared helper, for example `fsutil::workspace_dir_name(root)`.
+- **Chats** are stored as JSONL under `home_config_dir()/sessions/--<sanitized root>--/`. `default_session_dir` in `src/session_store/paths.rs` builds the path with the shared helper `fsutil::workspace_dir(parent, root)`, which sanitizes the root and shortens it for Windows `MAX_PATH` (`fsutil::MAX_WORKSPACE_DIR_LEN`). `fsutil::workspace_dir_name(root)` gives the unshortened name.
+- **layout.json** is handled by `src/app/layout/persist.rs`: `LayoutFile` (the file's content), `LayoutJson` (load, debounce, atomic write, keeping a damaged or newer file) and `LayoutStore::from_file` / `save_into`. Its path is `app_dirs::config_dir().join(persist::FILE_NAME)`. `persist::workspace_state_dir(data_dir, root)` names the per-worktree side folder.
 - **settings.json** holds:
   - sidebar width and terminal height
   - `right_sidebar_open`, `right_sidebar_width`, `right_sidebar_tab` and the `layout_v1_migrated` flag. The flag gates the global settings migration (`migrate_to_tabbed_layout` in `settings/app_settings/migration.rs`); a file without it predates the layout (`from_current_value`), a fresh install starts migrated. The old `git_open`/`git_width` keys are read once and dropped
@@ -101,45 +102,47 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 ## Per-chat transcript (tickets 05–08)
 
 - `conv.transcript` is `ConversationState.transcript: ChatTranscripts` (`state.rs`, store in `src/app/transcripts.rs`, ticket 05). It holds one `TranscriptState` (type at `state.rs:961`) per chat, keyed by `ChatId` (`model.rs`, `Session.chat_id`), and dereferences to the current chat's. Per-chat state is view state, not messages: scroll flags and a per-chat scroll id, the unit height cache, the `rendered` set, the find bar, the message menu and held selection, and the turn-changes and evidence card caches. Messages stay in `Session.messages`.
-- The current entry follows the active chat: `OxiApp::follow_active_chat` runs in the chat switches (`select_session_in_workspace`, `select_workspace`, `new_chat`, `delete_session`, `delete_workspace`, `shift_session_rows`, `remote.rs` non-persist pick), in `with_partner_active`, and at the top of `logic`. Other chats' entries are reached with `conv.transcript.chat_mut(chat_id)`.
+- The current entry follows the active chat: `OxiApp::follow_active_chat` runs in the chat switches (`select_session_in_workspace`, `select_workspace`, `new_chat`, `delete_session`, `delete_workspace`, `shift_session_rows`, `remote.rs` non-persist pick), in `with_partner_active`, and at the top of `logic`. Other chats' entries are reached with `conv.transcript.chat_mut(chat_id)`, or by row with `OxiApp::transcript_mut(key)` (ticket 06) / `transcript(key)` (`transcripts.rs`, ticket 07).
+- Switches don't reset scrolling (06). A fresh entry has `scroll_to_bottom_once` set, so a chat opens at its newest message the first time and where it was left after that. A transcript is drawn under `transcripts::transcript_ui_id(chat)` (explicit `UiBuilder::id` in `render_chat_column` and the split partner's body), so its egui scroll state is the same in every pane.
+- Ticket 07: `render_conversation(ui, key, ..)` draws any chat by `SessionKey` from that chat's entry; the main column passes the active key, the split's partner pane its partner. Its find bar (`chat_find_matches(key, ..)`, `render_chat_find_bar(ctx, key, ..)`, `close_chat_find(key)`) and message menu (`detect_message_menu(.., key, ..)`, `hold_selection_for_message_menu(ctx, key)`, `render_message_menu(ctx, key)`, `fork_chat(key, ..)`) act on that chat. Commands for the focused chat (Cmd+F `open_chat_find`, `find_in_chat`, Escape, the header's find toggle, `chat_find_open()`, the right-click pre-pass, prompt stepping, `approval_keys_free`, `session_rows_can_shift`) name the active key. Still on the active chat inside the renderer, for 08: the approval card and its "Approval needed" pill, the status banner, the empty state, the subagent roster and sub-chat, the stall and background-wait notices' actions, the review follow-up. The cards take the rendered chat's `ChatId` (06).
 - `SplitView.transcript` was removed in 05: the partner's state is its own store entry.
 - `heights` and `rendered` are still keyed by `(workspace_idx, session_idx, unit)` inside each chat's entry. `shift_session_rows` drops the workspace's heights from every entry and forgets entries of chats no longer listed (`forget_gone_chat_transcripts`).
 - `drain_turn_changes` drains every chat's card jobs, not just the current one's.
 - Agent handlers, compaction and export never touch it. Streaming and the queue only set `scroll_to_bottom_once`; that flag accounts for 27 of the 67 writes.
 - 102 uses in 19 files (chains split across lines included): 67 writes and 35 reads.
 
-Writers (67):
-- send and stream: `streaming.rs:581, 1069` (2), `queue.rs:176` (1), `image_gen_chat.rs:190, 447` (2), `import_sessions.rs:191` (1), `rewind.rs:347` (1). All are scroll requests.
-- chat and workspace switch: `mod.rs:677, 734` (2), `sessions.rs:128, 463, 578` (3), `chat_sync.rs:344, 355, 430` (3; 430 already loops over every chat), `remote.rs:1863` (1), `split_view.rs:148, 151, 157, 174, 181, 288` (6; the `mem::swap`s are gone, 148 and 174 already use `chat_mut`)
-- rendering caches: `conversation.rs:944, 988, 1137, 1139, 1216, 1294, 1491, 1499, 1502, 1506` (10; heights, rendered, viewport, scroll flags)
-- message menu and selection: `fork.rs:45, 65, 107, 148, 214, 216, 219, 290` (8)
-- find: `conversation/find.rs:106, 117, 124, 133, 177, 294` (6), `terminal_panel.rs:571, 572` (2)
-- cards: `turn_changes.rs:249, 254, 521, 566, 580` (5; the drain at 593 already covers every chat), `evidence_card.rs:124, 304, 336` (3)
-- demos: `demo_recording.rs:707, 743, 783, 1324, 2076, 2993, 4555` (7; all scroll)
+Writers (67 at 05; the send, switch and card groups were migrated in 06, rendering, menu, find and demos in 07):
+- send and stream (06: all `transcript_mut(key)`, no active-chat guard): `streaming.rs` `send_message_for` and `start_autonomous_turn`, `queue.rs` `show_steered_message`, `image_gen_chat.rs` `start_image_command` and `finish_image_job`, `import_sessions.rs`, `rewind.rs` `apply_rewind`. All are scroll requests.
+- chat and workspace switch (06): the resets in `mod.rs` `select_workspace`/`select_session_in_workspace`, `sessions.rs` `new_chat`/`delete_session`/`delete_workspace` and the focus-swap save/restore in `split_view.rs` were removed. Still writing, by chat: `chat_sync.rs` `reload_session_from_disk` (heights + scroll), `chat_sync.rs` `shift_session_rows` (every chat), `remote.rs` snapshot (heights), `split_view.rs` `open_split`, `close_split`, `send_to_split_partner`.
+- rendering caches: `conversation.rs` (10; heights, rendered, viewport, scroll flags). Migrated in 07: `chat_mut(chat)` of the chat drawn.
+- message menu and selection: `fork.rs` (8). Migrated in 07.
+- find: `conversation/find.rs` (6), `terminal_panel.rs` (2). Migrated in 07.
+- cards (06): `render_chat_changes`, `revert_chat_changes`, `render_evidence` and `rerun_evidence_checks` take the rendered `ChatId` and use `chat_mut`; the drain covers every chat
+- demos: `demo_recording.rs` (7; all scroll). Migrated in 07 (`shown_transcript(app)`, the active chat's entry).
 
 Readers (35):
-- rendering: `conversation.rs:83, 517, 518, 766, 813, 832, 836, 840, 862, 921, 927, 993, 1006, 1310, 1498, 1503, 1505` (17)
-- message menu: `fork.rs:34, 141, 159` (3), `chat_sync.rs:368` (1)
-- find and Escape: `eframe_app.rs:759` (1), `main_area.rs:322` (1), `terminal_panel.rs:635` (1)
-- split: none left (the focus swap reads the partner's entry with `chat_mut`)
-- cards: `turn_changes.rs:243, 264` (2), plus tests at `turn_changes.rs:802, 809, 913` (3)
-- demos: `demo_recording.rs:3340, 3341, 4570, 4582, 4591` (5; asserts)
+- rendering: `conversation.rs` (17). Migrated in 07.
+- message menu: `fork.rs` (3), `chat_sync.rs` `session_rows_can_shift` (1). Migrated in 07.
+- find and Escape: `eframe_app.rs` (1), `main_area.rs` (1), `terminal_panel.rs` (1). Migrated in 07.
+- split: none left (06 removed the focus swap's save and restore of the scroll flag)
+- cards: migrated with their writers in 06; tests in `turn_changes.rs` still read the current chat (3)
+- demos: `demo_recording.rs` (5; asserts). Migrated in 07.
 
 ## Proposed module layout
 
 ```
 src/app/layout/
   mod.rs        // exists: LayoutStore, Command, Place, Effect, Confirm, ConfirmItem, Busy, ChatFacts, Facts
-  model.rs      // exists: Layout, Group, SplitNode, Tab, TabKey, ChatRef, DocRef, DiffSource, TabId, GroupId (no serde yet)
+  model.rs      // exists: Layout, Group, SplitNode, Tab, TabKey, ChatRef, DocRef, DiffSource, TabId, GroupId
   ops.rs        // exists: Worktree (one layout + reopen stack + recent chats) and every command
   tests.rs      // exists: seam 1 tests, invariant fuzz, purity scan
   status.rs     // ChatSignals → ChatStatus, unseen rules, roll-ups, Smart sort key
   reconcile.rs  // exists: SessionInfo, Presence, Probe, paths_to_probe, reconcile (steps 2–10), refresh (live), LayoutStore::{retain_workspaces (step 1), chats_refreshed}; tests in reconcile/tests.rs
   migrate.rs    // exists: ChatList, Migration, ChatsLoaded, migrate, LayoutStore::chats_loaded (reconcile or migrate, Q49); tests in migrate/tests.rs
-  persist.rs    // layout.json load/save, debounce, side-file paths
+  persist.rs    // exists: LayoutFile, LayoutJson (load/debounce/write), workspace_state_dir, seam 2 tests
 ```
 
-`Tab` carries `draft: bool` (an unsaved buffer kept in a side file) and `cwd: Option<PathBuf>` (a terminal's directory) for reconcile steps 3 and 4; persistence fills them.
+`Tab` carries `draft: bool` (an unsaved buffer kept in a side file) and `cwd: Option<PathBuf>` (a terminal's directory) for reconcile steps 3 and 4. `persist.rs` does not save them yet: `decode_tab` sets them to `false`/`None`. Terminal tabs (18) and hot exit (23) add them to `TabDto`.
 
 `model`, `ops`, `status`, `reconcile` and `migrate` must not depend on egui. The UI side is `main_area.rs`, a new `tab_strip.rs`, the left sidebar and the right sidebar. `mod layout` in `src/app/mod.rs` allows dead code outside tests until the UI uses it (ticket 09).
 
@@ -152,7 +155,7 @@ src/app/layout/
 | `conv.git.diff` | 14 in 11 files |
 | `pending_split` | 6 in 4 files |
 | `SplitView` and `conv.split` | 18 in 4 files |
-| `SidebarMode` | 43 in 15 files |
+| `SidebarMode` | removed (ticket 16): Explorer and Search are `RightSidebarState.explorer` |
 | `git_ui.open` (including `pull_requests.rs`, `focus_mode.rs`, `commit_gen.rs`, `browser_panel.rs`) | replaced by `conv.right_sidebar.open` and `source_control_shown()` (ticket 15) |
 | `completion_unseen` | 33 in 12 files |
 | `Workspace.active` (kept as a derived cache) | 45 in 17 files |

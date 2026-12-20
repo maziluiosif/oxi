@@ -181,7 +181,7 @@ impl OxiApp {
             &req.cwd,
             session_id,
         );
-        self.conv.transcript.scroll_to_bottom_once = true;
+        self.transcript_mut(key).scroll_to_bottom_once = true;
         self.conv.composer.focus_next_frame = true;
     }
 

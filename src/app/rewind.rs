@@ -316,6 +316,8 @@ impl OxiApp {
                 }
             }
         }
+        // The chat now ends where it was cut: show that end when it is drawn.
+        self.transcript_mut(key).scroll_to_bottom_once = true;
         self.notify_composer("Rewound. The message is back in the composer.");
     }
 
@@ -344,7 +346,6 @@ impl OxiApp {
             }
         }
         self.conv.composer.focus_next_frame = true;
-        self.conv.transcript.scroll_to_bottom_once = true;
     }
 }
 
