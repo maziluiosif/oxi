@@ -557,11 +557,10 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         // The notice after a crash last time.
         let crash = "oxi hit an internal error last time. The crash log has the details.";
         rec.app().conv.sidebar.notice = Some(crash.to_owned());
-        rec.app().conv.sidebar.notice_file = Some(super::state::NoticeFile {
+        rec.app().conv.sidebar.notice_action = Some(super::state::NoticeAction {
             for_text: crash.to_owned(),
             label: "Open crash log",
-            path: crate::logging::crash_log_path(),
-            reveal: false,
+            does: super::state::NoticeDoes::Open(crate::logging::crash_log_path()),
         });
         rec.harness.run_steps(3);
         rec.still("sidebar-notice");
@@ -759,7 +758,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                 app.conv.workspaces[wi].sessions.push(session);
             }
             // The daily list stops at ten; History lists them all.
-            app.conv.sidebar.history = true;
+            app.show_history();
         }
         rec.harness.run_steps(3);
         assert!(
@@ -770,17 +769,17 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             "the long history is listed"
         );
         rec.still("sidebar-400");
-        rec.app().conv.sidebar.search = "csv".into();
+        rec.app().conv.history.query = "csv".into();
         rec.harness.run_steps(3);
         rec.still("sidebar-search");
-        rec.app().conv.sidebar.search.clear();
+        rec.app().conv.history.query.clear();
         rec.profile("400 chats idle", false);
         rec.profile("400 chats hover", true);
         {
             let app = rec.app();
             let wi = app.conv.active_workspace;
             app.conv.workspaces[wi].sessions.truncate(5);
-            app.conv.sidebar.history = false;
+            app.toggle_right_sidebar();
         }
         {
             let app = rec.app();
@@ -3725,47 +3724,31 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
         "picking closes the menu"
     );
 
-    // The search field stands in for the toolbar: its button or the shortcut opens it,
-    // Escape clears it and brings the toolbar back.
-    assert_eq!(rec.harness.query_all_by_label("Search chats…").count(), 0);
+    // Chat search is History's, in the right sidebar: the search button or the shortcut
+    // opens it with the field focused, and Escape clears the query.
     rec.harness.get_by_label("Search chats").click();
     rec.harness.run_steps(3);
-    assert!(
-        rec.app().conv.sidebar.search_open,
-        "search button opens the field"
-    );
-    assert_eq!(
-        rec.harness
-            .query_all_by_label("More ways to start a chat")
-            .count(),
-        0
-    );
+    assert!(rec.app().history_shown(), "search button opens History");
     rec.harness.key_press(egui::Key::Escape);
     rec.harness.run_steps(3);
-    assert!(
-        !rec.app().conv.sidebar.search_open,
-        "Escape closes the field"
-    );
+    rec.app().toggle_right_sidebar();
     rec.harness.key_press_modifiers(
         egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
         egui::Key::E,
     );
     rec.harness.run_steps(3);
-    assert!(
-        rec.app().conv.sidebar.search_open,
-        "the shortcut opens the field"
-    );
+    assert!(rec.app().history_shown(), "the shortcut opens History");
     rec.harness.event(egui::Event::Text("api".into()));
     rec.harness.run_steps(3);
-    assert_eq!(rec.app().conv.sidebar.search, "api", "the field has focus");
+    assert_eq!(rec.app().conv.history.query, "api", "the field has focus");
     rec.still("projects-search");
     rec.harness.key_press(egui::Key::Escape);
     rec.harness.run_steps(3);
-    assert!(!rec.app().conv.sidebar.search_open);
     assert!(
-        rec.app().conv.sidebar.search.is_empty(),
+        rec.app().conv.history.query.is_empty(),
         "Escape clears the query"
     );
+    rec.app().toggle_right_sidebar();
     rec.harness
         .get_by_label("More ways to start a chat")
         .click();
@@ -4144,9 +4127,9 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
         );
     }
     rec.still("sidebar-daily");
-    rec.harness.get_by_label("History").click();
+    rec.app().show_history();
     rec.harness.run_steps(3);
-    assert!(rec.app().conv.sidebar.history);
+    assert!(rec.app().history_shown());
     assert!(
         rec.harness
             .query_all_by_label("Hidden history example")
@@ -4160,7 +4143,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
             > 0
     );
     rec.still("sidebar-history");
-    rec.app().conv.sidebar.history_days = Some(1);
+    rec.app().conv.history.days = Some(1);
     rec.harness.run_steps(3);
     assert_eq!(
         rec.harness
@@ -4168,9 +4151,8 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
             .count(),
         0
     );
-    rec.app().conv.sidebar.history_days = None;
-    rec.harness.get_by_label("Back to recent chats").click();
-    rec.app().conv.sidebar.search = "hidden history".into();
+    rec.app().conv.history.days = None;
+    rec.app().conv.history.query = "hidden history".into();
     rec.harness.run_steps(4);
     assert!(
         rec.harness
@@ -4179,7 +4161,8 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
             > 0
     );
     rec.still("sidebar-history-search");
-    rec.app().conv.sidebar.search.clear();
+    rec.app().conv.history.query.clear();
+    rec.app().toggle_right_sidebar();
 
     let hidden_si = rec.app().conv.workspaces[0]
         .sessions

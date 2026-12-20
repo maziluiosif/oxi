@@ -297,11 +297,13 @@ pub enum RightSidebarTab {
     Explorer,
     /// Changes, Branches, Git History and Compare for the active worktree.
     SourceControl,
+    /// Every chat of the worktrees in oxi, archived ones included (Q9).
+    History,
 }
 
 impl RightSidebarTab {
     /// The tabs in tab-bar order.
-    pub const ALL: [Self; 2] = [Self::Explorer, Self::SourceControl];
+    pub const ALL: [Self; 3] = [Self::Explorer, Self::SourceControl, Self::History];
 
     /// The tab the first launch after the upgrade opens on.
     pub const FIRST_LAUNCH: Self = Self::Explorer;
@@ -310,6 +312,7 @@ impl RightSidebarTab {
         match self {
             Self::Explorer => "Explorer",
             Self::SourceControl => "Source Control",
+            Self::History => "History",
         }
     }
 }

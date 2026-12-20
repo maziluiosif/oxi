@@ -1,5 +1,6 @@
 //! The right sidebar: a tab bar over the panels that sit beside the work. Explorer (Files |
-//! Search) and Source Control (Changes, Branches, Git History, Compare) are its tabs.
+//! Search), Source Control (Changes, Branches, Git History, Compare) and History (every chat,
+//! `chat_history.rs`) are its tabs.
 //!
 //! Its open state, width and selected tab are global and remembered in settings; its content
 //! follows the active worktree (the git worker re-roots on every worktree switch, see
@@ -65,6 +66,7 @@ fn tab_icon(tab: RightSidebarTab) -> &'static str {
     match tab {
         RightSidebarTab::Explorer => ICON_EXPLORER,
         RightSidebarTab::SourceControl => ICON_GIT,
+        RightSidebarTab::History => ICON_HISTORY,
     }
 }
 
@@ -77,6 +79,10 @@ fn tab_shortcut(tab: RightSidebarTab) -> String {
         RightSidebarTab::SourceControl => super::commands::shortcut_label(
             egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
             egui::Key::B,
+        ),
+        RightSidebarTab::History => super::commands::shortcut_label(
+            egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+            egui::Key::H,
         ),
     }
 }
@@ -169,7 +175,7 @@ impl OxiApp {
     /// Whether `tab` can be picked: Source Control needs a git repository.
     fn right_sidebar_tab_enabled(&self, tab: RightSidebarTab) -> bool {
         match tab {
-            RightSidebarTab::Explorer => true,
+            RightSidebarTab::Explorer | RightSidebarTab::History => true,
             RightSidebarTab::SourceControl => self.conv.git.repo || self.conv.git.busy,
         }
     }
@@ -203,6 +209,7 @@ impl OxiApp {
                         ExplorerView::Search => self.render_project_search(ui),
                     },
                     RightSidebarTab::SourceControl => self.render_source_control(ui),
+                    RightSidebarTab::History => self.render_history(ui),
                 }
             });
         ui.expand_to_include_rect(ui.max_rect());
@@ -223,14 +230,14 @@ impl OxiApp {
             }
             ui.label(strong_rich(selected.label(), FS_SMALL, c_text_strong()));
             match selected {
-                RightSidebarTab::Explorer => {}
+                RightSidebarTab::Explorer | RightSidebarTab::History => {}
                 RightSidebarTab::SourceControl => self.render_git_busy(ui),
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(crate::ui::window_chrome::RIGHT_CONTROLS_W);
                 match selected {
                     // Files and Search carry their own actions next to the toggle.
-                    RightSidebarTab::Explorer => {}
+                    RightSidebarTab::Explorer | RightSidebarTab::History => {}
                     RightSidebarTab::SourceControl => self.render_git_refresh(ui),
                 }
             });
@@ -286,7 +293,7 @@ fn tab_button(ui: &mut Ui, tab: RightSidebarTab, selected: bool, enabled: bool) 
         format!("{} ({})", tab.label(), tab_shortcut(tab))
     } else {
         match tab {
-            RightSidebarTab::Explorer => tab.label().to_owned(),
+            RightSidebarTab::Explorer | RightSidebarTab::History => tab.label().to_owned(),
             RightSidebarTab::SourceControl => "Source Control: not a git repository".to_owned(),
         }
     };

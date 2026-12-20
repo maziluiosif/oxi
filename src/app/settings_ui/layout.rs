@@ -394,6 +394,11 @@ impl OxiApp {
                 self.show_right_sidebar_tab(crate::settings::RightSidebarTab::SourceControl);
                 self.focus_active_view_next_frame();
             }
+            SettingsExitAction::ShowHistory { search: true } => self.search_history(),
+            SettingsExitAction::ShowHistory { search: false } => {
+                self.show_history();
+                self.focus_active_view_next_frame();
+            }
             SettingsExitAction::ToggleBrowserPanel => self.toggle_browser_panel(),
             SettingsExitAction::ToggleGitBranches => {
                 self.toggle_source_control_tab(crate::app::git_panel::GitTab::Branches)

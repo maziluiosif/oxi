@@ -68,7 +68,7 @@ impl OxiApp {
     }
 
     /// The two sections above the projects. Returns whether the selection changed.
-    pub(super) fn render_sidebar_inbox(&mut self, ui: &mut Ui, show: bool) -> bool {
+    pub(super) fn render_sidebar_inbox(&mut self, ui: &mut Ui) -> bool {
         let items = self.sidebar_offscreen_activity();
         let hidden = &mut self.conv.sidebar.hidden_activity;
         hidden.clear();
@@ -80,7 +80,7 @@ impl OxiApp {
                 counts.1 += 1;
             }
         }
-        if !show || items.is_empty() {
+        if items.is_empty() {
             return false;
         }
         let (needs, running): (Vec<_>, Vec<_>) = items
