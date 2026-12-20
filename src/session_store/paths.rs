@@ -13,11 +13,54 @@ pub fn configured_session_dir(root_path: &Path, agent_dir: &Path) -> Option<Path
         .map(|value| resolve_session_dir(root_path, &value))
 }
 
+/// Keep `sessions/--<dir>--` short enough that session files (`.oxi-session-<pid>-<rand>.tmp`,
+/// `.jsonl.bak-...`) stay comfortably under Windows's 260-char `MAX_PATH` limit even for
+/// nested work trees under long user profiles.
+const MAX_SESSION_DIR_LEN: usize = 180;
+
 pub fn default_session_dir(root_path: &Path, agent_dir: &Path) -> PathBuf {
+    let sessions_root = agent_dir.join("sessions");
+    let safe_path = sanitized_workspace_key(root_path);
+    let full = sessions_root.join(format!("--{safe_path}--"));
+    if full.as_os_str().len() <= MAX_SESSION_DIR_LEN {
+        return full;
+    }
+    sessions_root.join(bounded_session_dir_name(&sessions_root, &safe_path))
+}
+
+/// Unshortened legacy session directory name, used only as a read fallback for workspaces whose
+/// paths exceeded [`MAX_SESSION_DIR_LEN`] on Unix before shortening was introduced.
+pub fn legacy_unshortened_session_dir(root_path: &Path, agent_dir: &Path) -> PathBuf {
+    let safe_path = sanitized_workspace_key(root_path);
+    agent_dir.join("sessions").join(format!("--{safe_path}--"))
+}
+
+fn sanitized_workspace_key(root_path: &Path) -> String {
     let cwd = root_path.to_string_lossy();
     let trimmed = cwd.trim_start_matches(['/', '\\']);
-    let safe_path = sanitize_path_component(trimmed);
-    agent_dir.join("sessions").join(format!("--{safe_path}--"))
+    sanitize_path_component(trimmed)
+}
+
+fn bounded_session_dir_name(sessions_root: &Path, safe_path: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let digest = Sha256::digest(safe_path.as_bytes());
+    let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    // Reserve space for `sessions_root` + path separator.
+    let budget = MAX_SESSION_DIR_LEN.saturating_sub(sessions_root.as_os_str().len() + 1);
+    // `--{tail}-{hash}--` uses `tail.len() + 21` bytes (`--` + `-` + 16 hex + `--`).
+    let tail_budget = budget.saturating_sub(21);
+    if tail_budget > 0 {
+        let mut start = safe_path.len().saturating_sub(tail_budget);
+        while start < safe_path.len() && !safe_path.is_char_boundary(start) {
+            start += 1;
+        }
+        let tail = safe_path[start..].trim_matches('-');
+        if !tail.is_empty() {
+            return format!("--{tail}-{hash}--");
+        }
+    }
+    format!("--{hash}--")
 }
 
 fn sanitize_path_component(raw: &str) -> String {
@@ -162,6 +205,39 @@ mod tests {
         for ch in ['<', '>', ':', '"', '/', '\\', '|', '?', '*'] {
             assert!(!name.contains(ch), "name should not contain {ch:?}: {name}");
         }
+    }
+
+    #[test]
+    fn default_session_dir_bounds_long_worktree_paths_for_windows_max_path() {
+        let agent = Path::new(
+            r#"C:\Users\runneradmin\AppData\Local\Temp\oxi-test-dirs-12345\home-config\oxi"#,
+        );
+        let wt1 = Path::new(
+            r#"C:\Users\runneradmin\AppData\Local\Temp\oxi-test-dirs-12345\data\oxi\worktrees\oxi-orch-app-12345-0123456789abcdef.d-20261218-151133"#,
+        );
+        let wt2 = Path::new(
+            r#"C:\Users\runneradmin\AppData\Local\Temp\oxi-test-dirs-12345\data\oxi\worktrees\oxi-orch-app-12345-0123456789abcdef.d-20261218-151133-2"#,
+        );
+        let dir1 = default_session_dir(wt1, agent);
+        let dir2 = default_session_dir(wt2, agent);
+        assert!(
+            dir1.as_os_str().len() <= MAX_SESSION_DIR_LEN,
+            "too long ({}): {}",
+            dir1.as_os_str().len(),
+            dir1.display()
+        );
+        assert!(
+            dir2.as_os_str().len() <= MAX_SESSION_DIR_LEN,
+            "too long ({}): {}",
+            dir2.as_os_str().len(),
+            dir2.display()
+        );
+        assert_ne!(
+            dir1, dir2,
+            "distinct work trees must not share a session dir"
+        );
+        let name = dir2.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with("--") && name.ends_with("--"), "{name}");
     }
 
     #[test]

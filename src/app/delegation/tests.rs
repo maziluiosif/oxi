@@ -150,6 +150,9 @@ fn lead_app(root: &Path) -> (OxiApp, SessionKey) {
         note: String::new(),
         enabled: true,
     }];
+    // Another test's process-wide OpenAI cooldown must not park fixture workers in
+    // `wait_for_quota` for minutes.
+    app.conv.settings.router.wait_for_quota = false;
     let lead = app.active_session_key();
     (app, lead)
 }
@@ -643,6 +646,9 @@ fn cancellation_during_setup_invalidates_the_initial_prompt() {
 /// back to the lead as one message.
 #[test]
 fn a_lead_s_editing_workers_get_their_own_work_trees_and_report_together() {
+    let _quota_guard = crate::router::quota::TEST_LOCK.blocking_lock();
+    crate::router::quota::clear_cooldown(crate::settings::LlmProviderKind::OpenAi);
+    crate::router::quota::clear_snapshot_for_tests(crate::settings::LlmProviderKind::OpenAi);
     crate::secrets::use_mock_store();
     let root = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-orch-app", "d");
     std::fs::create_dir_all(&root).unwrap();

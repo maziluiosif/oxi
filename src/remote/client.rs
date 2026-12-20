@@ -858,6 +858,8 @@ fn serve_once_local(
     shared.send(info_id, "server.info", &json!({}), Waiting::Plain(info_tx));
 
     let mut reader = conn.reader;
+    // Defensive: keep the long-lived daemon read loop blocking indefinitely on idle.
+    let _ = reader.get_ref().set_read_timeout(None);
     let mut features_ok = false;
     let mut line = String::new();
     let result = loop {

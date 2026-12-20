@@ -16,7 +16,9 @@ pub use dedupe::chat_messages_equal;
 #[cfg(test)]
 pub use io::load_session_messages;
 pub use io::{load_session_messages_with_wire, save_session_messages};
-use paths::{agent_dir, configured_session_dir, default_session_dir};
+use paths::{
+    agent_dir, configured_session_dir, default_session_dir, legacy_unshortened_session_dir,
+};
 
 /// `path` without trailing separators, so `/a/b/` and `/a/b` name the same workspace. The
 /// filesystem root and a remote host's root keep theirs.
@@ -146,7 +148,12 @@ fn load_workspace_sessions_from(root_path: &Path, agent_dir: &Path) -> Vec<Sessi
     match configured_session_dir(root_path, agent_dir) {
         Some(dir) => session_dirs.push(dir),
         None => {
-            session_dirs.push(default_session_dir(root_path, agent_dir));
+            let dir = default_session_dir(root_path, agent_dir);
+            session_dirs.push(dir.clone());
+            let legacy = legacy_unshortened_session_dir(root_path, agent_dir);
+            if legacy != dir {
+                session_dirs.push(legacy);
+            }
             // Work trees used to be opened as `/a/b/`, whose chats went to `--a-b---`.
             let root = root_path.to_string_lossy();
             if !root.ends_with(std::path::is_separator) {

@@ -40,6 +40,7 @@ mod syntax_window;
 mod tests;
 
 pub(crate) use code_navigation::CodeNavState;
+pub(crate) use document_view::DocumentPreview;
 pub(crate) use editor_commands::chord_pending;
 pub(crate) use editor_tabs::digit;
 pub(crate) use file_picker::{PickerCache, PickerOutline, workspace_file_list};

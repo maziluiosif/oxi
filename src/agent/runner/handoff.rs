@@ -28,7 +28,7 @@ const RECENT_ASSISTANT_TURNS: usize = 3;
 /// answers, tool calls with their (trimmed) results, and the files the conversation changed;
 /// drops thinking.
 pub(super) fn acp_history_transcript(chat: &[ChatMessage]) -> String {
-    transcript(chat, 0, Detail::History)
+    transcript(chat, 0, Detail::History).text
 }
 
 /// Every turn of `chat` with its number, tool output only lightly trimmed: what `chat_read`
@@ -45,6 +45,40 @@ pub(crate) fn acp_chat_archive(chat: &[ChatMessage]) -> Vec<(usize, String)> {
 /// already holds the conversation). The other agent's answers already sum up what it read, so
 /// read-only tools keep only their call and other tools a short tail.
 pub(super) fn acp_missed_transcript(chat: &[ChatMessage], provider: LlmProviderKind) -> String {
+    missed_preview(chat, provider).text
+}
+
+/// The exact history portion of an ACP prompt, before optional pointers to other agents' notes.
+#[derive(Default)]
+pub(crate) struct HandoffPreview {
+    pub text: String,
+    pub included: usize,
+    pub omitted: usize,
+}
+
+pub(crate) fn handoff_preview(
+    chat: &[ChatMessage],
+    resume: Option<LlmProviderKind>,
+) -> HandoffPreview {
+    match resume {
+        None => transcript(chat, 0, Detail::History),
+        Some(provider) => missed_preview(chat, provider),
+    }
+}
+
+/// Render a single archive turn on demand, even if it did not fit in the handoff.
+pub(crate) fn archive_turn(chat: &[ChatMessage], number: usize) -> Option<String> {
+    let index = number.checked_sub(1)?;
+    turns(
+        std::slice::from_ref(chat.get(index)?),
+        index,
+        Detail::Archive,
+    )
+    .pop()
+    .map(|t| t.text)
+}
+
+fn missed_preview(chat: &[ChatMessage], provider: LlmProviderKind) -> HandoffPreview {
     // A reply another agent finished after `provider` ran out of quota mid-turn: `provider` saw
     // the request but not the rest of the reply.
     let ran_out = format!("{}:", provider.label());
@@ -66,12 +100,12 @@ pub(super) fn acp_missed_transcript(chat: &[ChatMessage], provider: LlmProviderK
             _ => i,
         })
     else {
-        return String::new();
+        return HandoffPreview::default();
     };
     let missed = &chat[start..];
     // Only the user's own follow-ups (e.g. a failed turn) are not worth a recap.
     if !missed.iter().any(|m| m.role == MsgRole::Assistant) {
-        return String::new();
+        return HandoffPreview::default();
     }
     transcript(missed, start, Detail::Recap)
 }
@@ -230,7 +264,7 @@ fn turns(chat: &[ChatMessage], offset: usize, detail: Detail) -> Vec<Turn> {
 
 /// The turns that fit [`ACP_HISTORY_MAX_CHARS`]: the first one (usually the task) and then the
 /// newest, with a note naming the turns left out so the agent can `chat_read` them.
-fn transcript(chat: &[ChatMessage], offset: usize, detail: Detail) -> String {
+fn transcript(chat: &[ChatMessage], offset: usize, detail: Detail) -> HandoffPreview {
     let turns = turns(chat, offset, detail);
     let files = changed_files(chat);
     let header = if files.is_empty() {
@@ -288,7 +322,12 @@ fn transcript(chat: &[ChatMessage], offset: usize, detail: Detail) -> String {
         Some(text) => parts.push(text),
         None => parts.extend(turns[start..].iter().map(|t| t.text.clone())),
     }
-    parts.join("\n\n")
+    let omitted = start - floor;
+    HandoffPreview {
+        text: parts.join("\n\n"),
+        included: turns.len() - omitted,
+        omitted,
+    }
 }
 
 fn block_text(block: &AssistantBlock, recent: bool, detail: Detail) -> Option<String> {

@@ -321,6 +321,8 @@ pub struct EditorDocument {
     pub viewport_anchor_line: usize,
     /// Set for images, video, audio and binaries: the tab shows a preview instead of the editor.
     pub media: Option<super::file_explorer::MediaKind>,
+    /// Tied to the tab, so closing it also drops parsed data and pending renders.
+    pub(crate) preview: Option<Box<super::file_explorer::DocumentPreview>>,
     /// The tab shows the document's changes against a base (see `file_explorer::diff_editor`).
     pub diff: Option<super::file_explorer::DocumentDiff>,
     /// Extra selections, folds and bookmarks.
@@ -468,6 +470,7 @@ pub struct SessionKey {
 
 #[derive(Default)]
 pub struct SessionRunState {
+    pub(super) handoff_inspector: Option<Box<super::chat_status::Inspector>>,
     pub agent_rx: Option<Receiver<AgentEvent>>,
     pub cancel_agent: Option<Arc<AtomicBool>>,
     /// Back-channel to approve/deny mutating tool calls for this run.

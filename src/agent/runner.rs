@@ -116,7 +116,7 @@ impl AgentExecutor {
 mod evidence;
 mod handoff;
 mod routing;
-pub(crate) use handoff::acp_chat_archive;
+pub(crate) use handoff::{HandoffPreview, acp_chat_archive, archive_turn, handoff_preview};
 use handoff::{acp_history_transcript, acp_missed_transcript, with_agent_notes};
 pub use routing::spawn_agent_run;
 

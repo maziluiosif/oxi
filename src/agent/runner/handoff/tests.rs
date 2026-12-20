@@ -346,3 +346,24 @@ fn oversized_file_header_cannot_displace_the_latest_turn() {
         assert!(tail(&args, n).len() <= n);
     }
 }
+
+#[test]
+fn inspector_matches_actual_transfer_and_can_recover_omissions() {
+    let provider = LlmProviderKind::ClaudeCodeAcp;
+    let chat = vec![
+        ChatMessage::user("task", &[]),
+        answer_by(provider, "first agent"),
+        ChatMessage::user(&"x".repeat(ACP_HISTORY_MAX_CHARS), &[]),
+        answer_by(LlmProviderKind::CodexAcp, "last agent"),
+    ];
+    let fresh = handoff_preview(&chat, None);
+    assert_eq!(fresh.text, acp_history_transcript(&chat));
+    assert_eq!((fresh.included, fresh.omitted), (2, 2));
+    let resumed = handoff_preview(&chat, Some(provider));
+    assert_eq!(resumed.text, acp_missed_transcript(&chat, provider));
+    assert_eq!((resumed.included, resumed.omitted), (2, 0));
+    assert!(!resumed.text.contains("first agent"));
+    assert!(archive_turn(&chat, 2).unwrap().contains("first agent"));
+    assert!(archive_turn(&chat, 0).is_none());
+    assert!(archive_turn(&chat, 5).is_none());
+}

@@ -464,7 +464,48 @@ impl OxiApp {
     /// server shares that row with the checklist.
     fn render_remote_notice(&mut self, ui: &mut Ui) -> Option<String> {
         use crate::remote::client::ConnState;
-        let host = crate::remote::host_of(&self.active_workspace().root_path)?;
+        let Some(host) = crate::remote::host_of(&self.active_workspace().root_path) else {
+            if self.uses_local_daemon()
+                && let Some(ConnState::Failed(error)) =
+                    self.remote.state(super::remote::LOCAL_MACHINE)
+            {
+                let label = "Local oxi daemon disconnected";
+                let clicked = ui
+                    .horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = SPACE_SM;
+                        ui.label(crate::ui::chrome::icon_glyph_rich(
+                            ICON_SERVER,
+                            FS_TINY,
+                            c_warning_fg(),
+                        ));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let clicked = crate::ui::chrome::mini_button(ui, "Reconnect").clicked();
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(label)
+                                                .size(FS_TINY)
+                                                .color(c_text_muted()),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(format!("{label}\n{error}"));
+                                },
+                            );
+                            clicked
+                        })
+                        .inner
+                    })
+                    .inner;
+                ui.add_space(SPACE_XS);
+                if clicked {
+                    self.retry_remote_host(super::remote::LOCAL_MACHINE);
+                }
+            }
+            return None;
+        };
         let state = self.remote.state(host);
         let name = self.conv.servers.display_name(host);
         let running = self.active_waiting_response();
@@ -881,13 +922,19 @@ impl OxiApp {
         let (label, hover) = if send_pending {
             ("Send message", "Sends when the transcript is ready")
         } else if offline {
+            let is_local = self.daemon_host_of_workspace(key.workspace_idx)
+                == Some(super::remote::LOCAL_MACHINE);
             (
                 if stop {
                     "Stop generation"
                 } else {
                     "Send message"
                 },
-                "Reconnect to the server first",
+                if is_local {
+                    "Reconnecting to the local oxi daemon…"
+                } else {
+                    "Reconnect to the server first"
+                },
             )
         } else if stop {
             (

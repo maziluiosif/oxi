@@ -8,9 +8,11 @@ use crate::settings::LlmProviderKind;
 use crate::theme::*;
 
 use super::OxiApp;
+mod inspector;
 use super::composer_helpers::{
     context_indicator_color, format_context_tokens, format_tokens_per_sec, paint_arc,
 };
+pub(super) use inspector::Inspector;
 
 /// The quota line stops reading usage after this long without a frame asking for it.
 const QUOTA_POLL_SECS: f64 = 30.0;
@@ -360,6 +362,7 @@ impl OxiApp {
         let can_compact = !busy
             && !compacting
             && self.compactable_turns(key) > super::compaction::COMPACT_KEEP_RECENT_TURNS;
+        let mut trigger_inspect = false;
         let mut trigger_compact = false;
         let mut trigger_quota = false;
 
@@ -413,6 +416,14 @@ impl OxiApp {
                             .size(FS_TINY)
                             .color(c_text_muted()),
                     );
+                }
+                if !busy
+                    && !compacting
+                    && !self.session_by_key(key).messages.is_empty()
+                    && self.effective_active_config().is_acp()
+                    && card_link(ui, "Inspect agent handoff…").clicked()
+                {
+                    trigger_inspect = true;
                 }
                 if let Some(cost) = cost_line {
                     ui.label(RichText::new(cost).size(FS_TINY).color(c_text_muted()));
@@ -513,13 +524,20 @@ impl OxiApp {
         st.rect = shown.map(|r| r.response.rect);
 
         let usage_disabled = quota.is_some_and(|q| q.usage_disabled);
-        if trigger_compact || (trigger_quota && usage_disabled) {
+        if trigger_inspect || trigger_compact || (trigger_quota && usage_disabled) {
             egui::Popup::close_id(&ctx, id);
             st.open = false;
             st.rect = None;
         }
         ctx.data_mut(|d| d.insert_temp(state_id, st));
 
+        if trigger_inspect
+            || self
+                .run_state(key)
+                .is_some_and(|s| s.handoff_inspector.is_some())
+        {
+            self.inspect_handoff(&ctx, trigger_inspect);
+        }
         if trigger_quota {
             self.quota_action(&ctx, usage_disabled);
         }

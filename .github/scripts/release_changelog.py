@@ -23,6 +23,7 @@ import os
 import re
 import subprocess
 import sys
+import textwrap
 import urllib.request
 import urllib.error
 from datetime import date
@@ -63,7 +64,15 @@ def last_tag() -> str | None:
 
 def collect_commits(tag: str | None) -> tuple[str, list[str]]:
     rng = f"{tag}..HEAD" if tag else "HEAD"
-    log = run("git", "log", rng, "--no-merges", "--pretty=format:- %s%n%b")
+    # Separate records before formatting: a body may itself contain a list of
+    # bullets or wrapped lines. Keep it for the model and release trailers,
+    # but only subjects should ever become deterministic release notes.
+    raw = run("git", "log", rng, "--no-merges", "--pretty=format:%s%x00%b%x00")
+    fields = raw.split("\0")
+    log = "\n".join(
+        f"- {subject.strip()}\n{textwrap.indent(body.rstrip(), '    ')}"
+        for subject, body in zip(fields[::2], fields[1::2])
+    )
     files = run("git", "diff", "--name-only", f"{tag}..HEAD") if tag else run(
         "git", "ls-files"
     )
@@ -213,8 +222,10 @@ def fallback_notes(commits: str) -> dict:
     breaking = "BREAKING CHANGE" in commits
 
     for raw in commits.splitlines():
-        subject = raw.removeprefix("- ").strip()
-        if not subject or raw == subject:
+        if not raw.startswith("- "):
+            continue
+        subject = raw[2:].strip()
+        if not subject:
             continue
         match = re.match(r"([a-zA-Z]+)(?:\([^)]*\))?(!)?:\s*(.+)", subject)
         if match:
@@ -243,8 +254,9 @@ def fallback_notes(commits: str) -> dict:
             category = "Changed"
 
         text = text.strip().rstrip(".")
+        text = text[:1].upper() + text[1:]
         if text and text not in sections.setdefault(category, []):
-            sections[category].append(text[0].upper() + text[1:])
+            sections[category].append(text)
 
     if breaking:
         bump = "major"

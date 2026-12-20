@@ -27,71 +27,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remove redundant in-transcript status labels (Working, Planning next steps, live Working for header) to stop layout jumps while streaming
 - Replace the per-character orange status wave with a soft luminance sheen and add a subtle copper light trail to live thinking rails
 - Support remote server subscription usage snapshots, quota refreshes, and cooldown state in the status bar, router settings panel, and headless API
-- Paint a state-driven border light on the composer while the agent works
-- (working, writing, tool, approval, paused)
-- Send while dictating stops the mic and sends the final transcript once it
-- Lands; a failed final pass sends the live text, typing cancels the send
-- Skip desktop notifications in unit tests so cargo test stops posting
-- Real "Response failed" notifications
-- Browser panel streams frames with Page.startScreencast (~60 fps on animated
-- Pages, nothing on static ones) instead of polling a JPEG screenshot every
-- 750 ms under the engine lock (~1.3 fps). Frames decode off the async
-- Workers and only the newest is kept
-- User clicks, wheel and keys no longer sleep and re-capture a screenshot
-- While holding the engine lock; URL/title/tabs refresh in the background
-- Navigation clears console/network errors from the previous page
-- On launch, stop a headless browser left on oxi's profile by a killed oxi
-- (it held SingletonLock and made the new one exit with status 21). Only a
-- Headless process started on exactly this profile is touched
-- New `oxi askpass [prompt]`: a masked dialog in the GUI over the
-- Authenticated localhost bridge (separate /askpass path, unreachable from
-- MCP tool calls); prints the secret only to the calling program. Works as
-- SUDO_ASKPASS / SSH_ASKPASS and with `bw unlock --passwordenv`
-- Browser panel and settings icons now use the icon font (they drew as
-- Replacement boxes)
-- Use model-scoped quota cooldowns (cooldown_for) and latest overlapping window
-- Resets (reset_in) in orchestrator team summaries and settings badges, with
-- Unit tests covering scoped pools and 99% vs 100% windows
-- Persist the GUI browser bridge endpoint to config_dir()/run/browser.endpoint
-- (0o700/0o600, loopback-verified, PID-guarded cleanup) so local chats running
-- In oxi headless --daemon and external ACP agents (oxi acp-todo-mcp) control
-- The live Browser panel, transparently reconnect after GUI restarts, and fall
-- Back cleanly to headless Chromium when no GUI is running
-- Gate MCP browser_* tools per-tool against Settings -> Tools & MCP, add a
-- 10s read timeout on the localhost bridge, and fix instruction formatting
-- Polish Browser panel UX: add Stop browser control, clipboard Paste forwarding
-- Into the live viewport, theme-aware warning color, right-padding awareness
-- When the Git panel is open, and a one-click Open Browser Settings action
-- Preserve pre-existing AGY_CLI_DISABLE_AUTO_UPDATE env in child_env unit test
-- Add zero-dependency pure-Rust CDP engine (RFC 6455 localhost WebSocket,
-- Cross-platform Chromium discovery for Chrome/Brave/Edge/Chromium/Arc,
-- Multi-tab management, interactive DOM snapshot with numbered [e1].. refs,
-- Mouse/keyboard/scroll/eval/wait/screenshot, console & network error capture)
-- Add authenticated localhost HTTP IPC bridge so external ACP/CLI agents
-- (Claude Code, Codex, OpenCode, Gemini CLI via oxi_mcp) share the exact live
-- Browser session shown in Oxi's UI
-- Expose 11 browser_* tools to both built-in agents and oxi_mcp, governed by
-- Settings -> Agent (OxiToolGroup::Browser) and Settings -> Tools & MCP
-- Add interactive dockable Browser panel (address bar, tabs, live viewport
-- With mouse/scroll/keyboard forwarding, agent activity banner, console drawer,
-- View > Browser menu, Cmd+Alt+B / Ctrl+Alt+B shortcut, status bar toggle,
-- And /browser [url] slash command)
-- Harden quota-aware routing and preserve progress across provider switches
-- Lead and delegation tools no longer report "not taken" for a request the
-- App already took at the accept deadline (spawn_workers, delegate_task):
-- They keep waiting, so a retry cannot start the same workers twice
-- Shared in delegation::await_answer, also used by worker_request
-- Merge_worker answers read-only and never-started workers directly
-- Instead of claiming their changes are "already there"; the app and
-- Headless daemon use the same orchestrator::merge_without_tree
-- A successful merge or discard clears an earlier failed attempt's error
-- From a worker that ended well (orchestrator::record_cleanup, app and
-- Headless)
-- The lead's per-turn team summary skips rejected and released workers
-- And lists only the newest ended ones
-- Dismiss shows only when it acts (report delivered, nothing in use)
-- Worker titles are cut to one short line; duplicate worker_status ids
-- Are listed once
+- Paint a state-driven border light on the composer while the agent works (working, writing, tool, approval, paused).
+- Send while dictating stops the mic and sends the final transcript once it lands; a failed final pass sends the live text, typing cancels the send.
+- Skip desktop notifications in unit tests so cargo test stops posting real "Response failed" notifications.
+- Browser panel streams frames with Page.startScreencast (~60 fps on animated pages, nothing on static ones) instead of polling a JPEG screenshot every 750 ms under the engine lock (~1.3 fps). Frames decode off the async workers and only the newest is kept.
+- User clicks, wheel and keys no longer sleep and re-capture a screenshot while holding the engine lock; URL/title/tabs refresh in the background.
+- Navigation clears console/network errors from the previous page.
+- On launch, stop a headless browser left on oxi's profile by a killed oxi (it held SingletonLock and made the new one exit with status 21). Only a headless process started on exactly this profile is touched.
+- New `oxi askpass [prompt]`: a masked dialog in the GUI over the authenticated localhost bridge (separate /askpass path, unreachable from MCP tool calls); prints the secret only to the calling program. Works as SUDO_ASKPASS / SSH_ASKPASS and with `bw unlock --passwordenv`.
+- Browser panel and settings icons now use the icon font (they drew as replacement boxes).
+- Use model-scoped quota cooldowns (cooldown_for) and latest overlapping window resets (reset_in) in orchestrator team summaries and settings badges, with unit tests covering scoped pools and 99% vs 100% windows.
+- Persist the GUI browser bridge endpoint to config_dir()/run/browser.endpoint (0o700/0o600, loopback-verified, PID-guarded cleanup) so local chats running in oxi headless --daemon and external ACP agents (oxi acp-todo-mcp) control the live Browser panel, transparently reconnect after GUI restarts, and fall back cleanly to headless Chromium when no GUI is running.
+- Gate MCP browser_* tools per-tool against Settings -> Tools & MCP, add a 10s read timeout on the localhost bridge, and fix instruction formatting.
+- Polish Browser panel UX: add Stop browser control, clipboard Paste forwarding into the live viewport, theme-aware warning color, right-padding awareness when the Git panel is open, and a one-click Open Browser Settings action.
+- Preserve pre-existing AGY_CLI_DISABLE_AUTO_UPDATE env in child_env unit test.
+- Add zero-dependency pure-Rust CDP engine (RFC 6455 localhost WebSocket, cross-platform Chromium discovery for Chrome/Brave/Edge/Chromium/Arc, multi-tab management, interactive DOM snapshot with numbered [e1].. refs, mouse/keyboard/scroll/eval/wait/screenshot, console & network error capture)
+- Add authenticated localhost HTTP IPC bridge so external ACP/CLI agents (Claude Code, Codex, OpenCode, Gemini CLI via oxi_mcp) share the exact live browser session shown in Oxi's UI
+- Expose 11 browser_* tools to both built-in agents and oxi_mcp, governed by Settings -> Agent (OxiToolGroup::Browser) and Settings -> Tools & MCP
+- Add interactive dockable Browser panel (address bar, tabs, live viewport with mouse/scroll/keyboard forwarding, agent activity banner, console drawer, View > Browser menu, Cmd+Alt+B / Ctrl+Alt+B shortcut, status bar toggle, and /browser [url] slash command)
+- Harden quota-aware routing and preserve progress across provider switches.
+- Lead and delegation tools no longer report "not taken" for a request the app already took at the accept deadline (spawn_workers, delegate_task): they keep waiting, so a retry cannot start the same workers twice. Shared in delegation::await_answer, also used by worker_request.
+- merge_worker answers read-only and never-started workers directly instead of claiming their changes are "already there"; the app and headless daemon use the same orchestrator::merge_without_tree.
+- A successful merge or discard clears an earlier failed attempt's error from a worker that ended well (orchestrator::record_cleanup, app and headless).
+- The lead's per-turn team summary skips rejected and released workers and lists only the newest ended ones.
+- Dismiss shows only when it acts (report delivered, nothing in use).
+- Worker titles are cut to one short line; duplicate worker_status ids are listed once.
 
 ### Fixed
 - Gate macOS/Windows-only webview items on Linux
