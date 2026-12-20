@@ -82,15 +82,17 @@ impl TabKey {
         }
     }
 
-    /// The document whose unsaved changes closing this tab could lose. A file tab and a Working
-    /// Tree diff of the same path share one document; other diffs only compare.
+    /// The document whose unsaved changes closing this tab could lose. A file tab and every
+    /// diff whose right side is the file's editable buffer (Working Tree, Compare and turn
+    /// diffs, unsaved vs disk) share one document; a Staged diff compares the index with
+    /// `HEAD` and edits nothing.
     pub(crate) fn document(&self) -> Option<DocRef> {
         match self {
-            Self::File(path)
-            | Self::Diff {
-                path,
-                source: DiffSource::WorkTree,
-            } => Some(DocRef::Path(path.clone())),
+            Self::Diff {
+                source: DiffSource::Staged,
+                ..
+            } => None,
+            Self::File(path) | Self::Diff { path, .. } => Some(DocRef::Path(path.clone())),
             Self::Untitled(n) => Some(DocRef::Untitled(*n)),
             _ => None,
         }
