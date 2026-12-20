@@ -33,3 +33,5 @@
 - On Windows `has_foreground_job` is true for any live shell, so closing a terminal tab always asks there.
 - ⌘1–9 and ⇧⌘] / [ still step chat tabs only (ticket 12 generalizes stepping).
 
+
+**Merge note:** merged `andreeib/tab-layout` at `0cd5e8d` (ticket 21). Ticket 10 had not landed, so there is no landing view to enable yet. When it lands, its New Terminal should call `open_terminal_tab()`, and its close and confirm path should share `close_tabs` / `ConfirmAction::CloseTabs`. The last acceptance box stays open until then.

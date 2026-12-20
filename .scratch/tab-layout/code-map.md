@@ -59,6 +59,7 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
   - `AgentOutcome::{Cancelled, Failed}` exist only as events. A local Stop (`stop_agent_run`) prunes the run entry (`connection.rs:13-52`).
   - `SessionRunState.interrupted` is restored from `.jsonl.run` crash journals (`session_store/run_journal.rs`, `queue.rs:446`).
 - **"Working" inputs** for the status model are the same ones today's sidebar uses (`session_row_is_running` and `agent_is_working`, `mod.rs:533-569`). Monitoring comes from `session_has_acp_background_tools` (`mod.rs:522`).
+- **Chat status (ticket 21)** is `src/app/agent_status.rs`: `chat_signals(wi, si)` → `layout::ChatSignals` (needs_you = pending approval; working = waiting_response, a streaming last message, compacting this chat or `delegated.working()`; monitoring = ACP background tools; plus the tab's `last_outcome`), `chat_status(wi, si)` → `ChatStatus`, `record_outcome(key, Outcome)` (finds the chat's tab by session file or in-memory id; no tab, nothing kept), `mark_crashed_turns_failed()` (start-up, via `run_journal::left_unfinished`), `paint_status_glyph(ui, response, status)` (an accessibility node `Status: <name>`). Outcomes are recorded in `agent_handlers.rs` (`Finished`, mid-turn disconnect), `stop_agent_run` (`connection.rs`, only while waiting) and `recover_interrupted_run` (`queue.rs`). The tab strip and the sidebar chat rows draw the glyph; `stream_error` is not an input.
 - **Sessions load without their messages.** `Session.modified` is the file mtime (`session_store.rs:187-204, 268`).
 - **Sending to an archived chat unarchives it** (`streaming.rs:363-370`).
 - **Chat archive** is `Workspace.archived: Vec<String>` (session files), synced to settings.json; remote workspaces map it to `ssh://` locations (`remote.rs:814-831`). It has no timestamps, so Q55's archive times go in `layout.json`.
@@ -79,7 +80,8 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 ## Notifications
 
 - `src/app/notify.rs` defines `Attention::{Finished, Failed, Approval}`.
-- `notify_attention` checks `notify_in_background` and window focus.
+- `notify_attention` checks `notifies(key, focused)`: `notify_in_background`, window focus, and not an owned chat (ticket 21).
+- Finished is delayed (ticket 21): `notify_finished_later` queues it in `OxiApp.finished_notices` (`FinishedNotices`, `FINISHED_DELAY` = 1.5 s); `send_due_notices` (in `logic`, after `drain_agent`) sends the due ones whose chat is not NeedsYou, Working or Monitoring (`due_finished_notices`).
 - Cancelled turns are not notified (`agent_handlers.rs:475-480`).
 - `completion_unseen` is set when a worker disconnects mid-turn (`agent_handlers.rs:91-95`) and on `Finished` together with `waiting_bg` (`agent_handlers.rs:481-505`).
 
@@ -130,13 +132,13 @@ src/app/layout/
   model.rs      // exists: Layout, Group, SplitNode, Tab, TabKey, ChatRef, DocRef, DiffSource, TabId, GroupId
   ops.rs        // exists: Worktree (one layout + reopen stack + recent chats) and every command
   tests.rs      // exists: seam 1 tests, invariant fuzz, purity scan
-  status.rs     // ChatSignals → ChatStatus, unseen rules, roll-ups, Smart sort key
+  status.rs     // exists: Outcome, ChatSignals → ChatStatus, LayoutStore::record_outcome; tests in status/tests.rs. Unseen rules, roll-ups, Smart sort key (22) go here
   reconcile.rs  // exists: SessionInfo, Presence, Probe, paths_to_probe, reconcile (steps 2–10), refresh (live), LayoutStore::{retain_workspaces (step 1), chats_refreshed}; tests in reconcile/tests.rs
   migrate.rs    // exists: ChatList, Migration, ChatsLoaded, migrate, LayoutStore::chats_loaded (reconcile or migrate, Q49); tests in migrate/tests.rs
   persist.rs    // exists: LayoutFile, LayoutJson (load/debounce/write), workspace_state_dir, seam 2 tests
 ```
 
-`Tab` carries `draft: bool` (an unsaved buffer kept in a side file) and `cwd: Option<PathBuf>` (a terminal's directory, `Tab::cwd()`) for reconcile steps 3 and 4. `persist.rs` saves `cwd` in `KindDto::Terminal` (ticket 18); `draft` is not saved yet (`decode_tab` sets `false`), hot exit (23) adds it.
+`Tab` carries `draft: bool` (an unsaved buffer kept in a side file) and `cwd: Option<PathBuf>` (a terminal's directory, `Tab::cwd()`) for reconcile steps 3 and 4. `persist.rs` saves `cwd` in `KindDto::Terminal` (ticket 18); `draft` is not saved yet (`decode_tab` sets `false`), hot exit (23) adds it. `Tab.last_outcome: Option<Outcome>` (21) is saved as the chat kind's `last_outcome` (`KindDto::Chat`).
 
 `model`, `ops`, `status`, `reconcile` and `migrate` must not depend on egui. The UI side is `main_area.rs`, a new `tab_strip.rs`, the left sidebar and the right sidebar. `mod layout` in `src/app/mod.rs` still allows dead code outside tests: the app uses the chat-tab commands (ticket 09); closing, pinning, splits and the other tab kinds use the rest.
 

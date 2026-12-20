@@ -3,6 +3,8 @@
 use super::projects::split_project_label;
 use super::stepping::more_link_label;
 use super::*;
+use crate::app::agent_status::{GLYPH, paint_status_glyph};
+use crate::app::layout::ChatStatus;
 
 impl OxiApp {
     pub(super) fn render_sidebar_workspace(
@@ -705,7 +707,6 @@ impl OxiApp {
                         let selected = (wi == self.conv.active_workspace && si == active_si)
                             || split_partner == Some(self.session_key(wi, si));
                         let running = self.session_row_is_running(wi, si);
-                        let has_error = !running && self.session_row_has_error(wi, si);
                         let key = self.session_key(wi, si);
                         let run_state = self.run_state(key);
                         let needs_approval = run_state.is_some_and(|run| {
@@ -924,10 +925,7 @@ impl OxiApp {
                                 wi,
                                 si,
                                 running,
-                                has_error,
                                 selected,
-                                needs_approval,
-                                completion_unseen,
                                 title,
                                 show_trash,
                             );
@@ -1092,10 +1090,7 @@ impl OxiApp {
         wi: usize,
         si: usize,
         running: bool,
-        has_error: bool,
         selected: bool,
-        needs_approval: bool,
-        completion_unseen: bool,
         title: String,
         hide_time: bool,
     ) {
@@ -1152,68 +1147,45 @@ impl OxiApp {
                 + spin_reserve
                 + sx * if running { 4.0 } else { 3.0 };
             let title_w = (ui.available_width() - fixed).max(24.0);
-            let bullet_col = if has_error {
-                c_danger()
-            } else if needs_approval || completion_unseen || selected {
-                c_accent()
-            } else {
-                c_text_muted()
-            };
+            let status = self.chat_status(wi, si);
 
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = sx;
-                if !running {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(lead_w, ROW_INNER_H),
-                        egui::Layout::left_to_right(Align::Center),
-                        |ui| {
-                            if pinned && !has_error && !needs_approval && !completion_unseen {
-                                ui.label(
-                                    RichText::new(ICON_PIN)
-                                        .font(FontId::new(FS_TINY, icon_font()))
-                                        .color(c_text_muted()),
-                                )
-                                .on_hover_text("Pinned chat");
-                            }
-                            if has_error || needs_approval || completion_unseen {
-                                let resp =
-                                    ui.label(RichText::new("•").size(FS_SMALL).color(bullet_col));
-                                if has_error {
-                                    resp.on_hover_text(
-                                        "This chat has an error — open it to see details",
-                                    );
-                                } else if needs_approval {
-                                    resp.on_hover_text("This chat needs tool approval");
-                                } else if completion_unseen {
-                                    resp.on_hover_text("This chat finished while out of focus");
-                                }
-                            }
-                        },
-                    );
-                    ui.add_space(BULLET_GAP);
-                }
-                if running {
-                    // A silent agent gets a still warning dot instead of a spinner, so the
-                    // sidebar does not claim progress the chat itself would deny.
-                    let stall = self.stall_for(self.session_key(wi, si));
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(spin_reserve, ROW_INNER_H),
-                        egui::Layout::left_to_right(Align::Center),
-                        |ui| match stall {
-                            Some(quiet) => {
-                                ui.label(RichText::new("•").size(FS_SMALL).color(c_warning_fg()))
-                                    .on_hover_text(format!(
-                                        "No updates from the agent for {}",
-                                        format_stream_elapsed(quiet)
-                                    ));
-                                ui.ctx()
-                                    .request_repaint_after(std::time::Duration::from_secs(1));
-                            }
-                            None => small_spinner(ui),
-                        },
-                    );
-                    ui.add_space(SPINNER_GAP);
-                }
+                // The chat's status glyph, or the pin of a pinned idle chat. A running chat's
+                // slot is wider, for its spinner.
+                let slot_w = if running { spin_reserve } else { lead_w };
+                ui.allocate_ui_with_layout(
+                    egui::vec2(slot_w, ROW_INNER_H),
+                    egui::Layout::left_to_right(Align::Center),
+                    |ui| {
+                        // A silent agent gets a still warning dot instead of a spinner, so the
+                        // sidebar does not claim progress the chat itself would deny.
+                        let stall = (status == ChatStatus::Working)
+                            .then(|| self.stall_for(self.session_key(wi, si)))
+                            .flatten();
+                        if let Some(quiet) = stall {
+                            ui.label(RichText::new("•").size(FS_SMALL).color(c_warning_fg()))
+                                .on_hover_text(format!(
+                                    "No updates from the agent for {}",
+                                    format_stream_elapsed(quiet)
+                                ));
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_secs(1));
+                        } else if status != ChatStatus::Idle {
+                            let size = egui::vec2(slot_w, GLYPH);
+                            let (_, response) = ui.allocate_exact_size(size, Sense::hover());
+                            paint_status_glyph(ui, response, status);
+                        } else if pinned {
+                            ui.label(
+                                RichText::new(ICON_PIN)
+                                    .font(FontId::new(FS_TINY, icon_font()))
+                                    .color(c_text_muted()),
+                            )
+                            .on_hover_text("Pinned chat");
+                        }
+                    },
+                );
+                ui.add_space(if running { SPINNER_GAP } else { BULLET_GAP });
                 ui.allocate_ui_with_layout(
                     egui::vec2(title_w, ROW_INNER_H),
                     egui::Layout::left_to_right(Align::Center),

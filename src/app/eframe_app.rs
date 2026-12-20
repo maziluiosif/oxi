@@ -78,6 +78,7 @@ impl eframe::App for OxiApp {
         self.consume_dropped_files(ctx);
         self.drain_remote(ctx);
         self.drain_agent(ctx);
+        self.send_due_notices(ctx);
         self.drain_models(ctx);
         self.drain_worktree_ops(ctx);
         self.drain_worktree_setups(ctx);

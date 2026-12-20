@@ -442,6 +442,7 @@ impl OxiApp {
                 log::warn!("saving the interrupted turn: {e}");
             }
             self.run_state_mut(key).interrupted = Some(interrupted);
+            self.record_outcome(key, super::layout::Outcome::Failed);
         }
         let run = self.run_state_mut(key);
         if run.queued.is_empty() {

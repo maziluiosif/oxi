@@ -16,6 +16,7 @@ mod model;
 mod ops;
 pub(crate) mod persist;
 mod reconcile;
+mod status;
 #[cfg(test)]
 mod tests;
 
@@ -26,6 +27,7 @@ pub(crate) use migrate::ChatList;
 pub(crate) use model::{ChatRef, DiffSource, DocRef, GroupId, Layout, TabId, TabKey};
 use ops::Worktree;
 pub(crate) use reconcile::{Presence, SessionInfo, paths_to_probe};
+pub(crate) use status::{ChatSignals, ChatStatus, Outcome};
 
 /// Where a new tab goes.
 #[derive(Clone, Debug, PartialEq)]

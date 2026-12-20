@@ -19,6 +19,10 @@ impl OxiApp {
         if self.is_daemon_key(key) && self.remote_cancel(key) {
             return;
         }
+        // Kept on the chat's tab, so it outlives the run entry pruned below.
+        if self.run_state(key).is_some_and(|run| run.waiting_response) {
+            self.record_outcome(key, super::layout::Outcome::Stopped);
+        }
         self.invalidate_wire_cache(key);
         self.close_turn_bookkeeping(key);
         if let Some(state) = self.flow.sessions.get_mut(&key) {
