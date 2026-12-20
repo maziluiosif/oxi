@@ -366,45 +366,23 @@ impl OxiApp {
             SettingsExitAction::BackToChat => {
                 self.focus_active_view_next_frame();
             }
-            SettingsExitAction::ToggleSidebarVisibility => {
+            SettingsExitAction::ToggleSidebar => {
                 self.conv.sidebar.open = !self.conv.sidebar.open;
                 self.focus_active_view_next_frame();
             }
-            SettingsExitAction::ToggleSidebar => {
-                let chats_on = self.conv.sidebar.open
-                    && self.conv.sidebar.mode == crate::app::state::SidebarMode::Chats;
-                let chat_covered = self.conv.editor.active.is_some() || self.conv.diff_view.open;
-                if chats_on && chat_covered {
-                    // The chat list is already showing but an editor/diff tab covers the chat:
-                    // bring the chat forward instead of hiding the list.
-                    self.reveal_chat_view();
+            SettingsExitAction::ShowExplorer { toggle } => {
+                use crate::app::right_sidebar::ExplorerView;
+                if toggle {
+                    self.toggle_explorer(ExplorerView::Files);
                 } else {
-                    self.conv.sidebar.open = !chats_on;
+                    self.show_explorer(ExplorerView::Files);
+                    self.focus_active_view_next_frame();
                 }
-                if !chats_on {
-                    self.conv.sidebar.mode = crate::app::state::SidebarMode::Chats;
-                    self.reveal_chat_view();
-                }
-                self.focus_active_view_next_frame();
-            }
-            SettingsExitAction::ToggleExplorer => {
-                let explorer_on = self.conv.sidebar.open
-                    && self.conv.sidebar.mode == crate::app::state::SidebarMode::Explorer;
-                self.conv.sidebar.open = !explorer_on;
-                if !explorer_on {
-                    self.conv.sidebar.mode = crate::app::state::SidebarMode::Explorer;
-                    if self.conv.editor.active.is_none() {
-                        self.conv.editor.active = self.conv.editor.hidden_active.take();
-                    }
-                }
-                self.focus_active_view_next_frame();
             }
             SettingsExitAction::ShowSearch { toggle } => {
-                let search_on = self.conv.sidebar.open
-                    && self.conv.sidebar.mode == crate::app::state::SidebarMode::Search;
-                if toggle && search_on {
-                    self.conv.sidebar.open = false;
-                    self.focus_active_view_next_frame();
+                use crate::app::right_sidebar::ExplorerView;
+                if toggle {
+                    self.toggle_explorer(ExplorerView::Search);
                 } else {
                     self.show_project_search();
                 }

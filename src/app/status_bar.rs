@@ -1,6 +1,6 @@
 //! Persistent bottom status bar: thin strip below the terminal panel with quick
-//! toggles for the chats/explorer/search sidebar, Settings, terminal/git panels, the active chat's
-//! context and usage limits, and the current git branch.
+//! toggles for the chats sidebar, Explorer's Files and Search, Settings, terminal/git panels,
+//! the active chat's context and usage limits, and the current git branch.
 
 use eframe::egui::{self, Align, Layout, Stroke};
 
@@ -55,14 +55,12 @@ impl OxiApp {
 
                     // Settings takes over the window, so no sidebar view reads as active.
                     let settings_on = self.conv.settings_page.open;
-                    let sidebar_on = !settings_on
-                        && self.conv.sidebar.open
-                        && self.conv.sidebar.mode == crate::app::state::SidebarMode::Chats;
+                    let sidebar_on = !settings_on && self.conv.sidebar.open;
                     if crate::ui::chrome::icon_button_plain(ui, ICON_MENU, 20.0, sidebar_on)
                         .on_hover_text(if sidebar_on {
-                            format!("Chats view active — click to hide ({key_b})")
+                            format!("Chats sidebar shown — click to hide ({key_b})")
                         } else {
-                            format!("Chats view ({key_b})")
+                            format!("Chats sidebar ({key_b})")
                         })
                         .clicked()
                     {
@@ -71,9 +69,8 @@ impl OxiApp {
                         );
                     }
 
-                    let explorer_on = !settings_on
-                        && self.conv.sidebar.open
-                        && self.conv.sidebar.mode == crate::app::state::SidebarMode::Explorer;
+                    use crate::app::right_sidebar::ExplorerView;
+                    let explorer_on = !settings_on && self.explorer_shown(ExplorerView::Files);
                     if crate::ui::chrome::icon_button_plain(ui, ICON_EXPLORER, 20.0, explorer_on)
                         .on_hover_text(if explorer_on {
                             format!("Files explorer active — click to hide ({key_e})")
@@ -82,14 +79,15 @@ impl OxiApp {
                         })
                         .clicked()
                     {
+                        // Settings covers an open sidebar: leaving it is what shows Files.
                         self.request_settings_exit(
-                            crate::app::state::SettingsExitAction::ToggleExplorer,
+                            crate::app::state::SettingsExitAction::ShowExplorer {
+                                toggle: !settings_on,
+                            },
                         );
                     }
 
-                    let search_on = !settings_on
-                        && self.conv.sidebar.open
-                        && self.conv.sidebar.mode == crate::app::state::SidebarMode::Search;
+                    let search_on = !settings_on && self.explorer_shown(ExplorerView::Search);
                     if crate::ui::chrome::icon_button_plain(ui, ICON_SEARCH, 20.0, search_on)
                         .on_hover_text(if search_on {
                             format!("Search view active — click to hide ({key_sf})")
@@ -99,7 +97,9 @@ impl OxiApp {
                         .clicked()
                     {
                         self.request_settings_exit(
-                            crate::app::state::SettingsExitAction::ShowSearch { toggle: true },
+                            crate::app::state::SettingsExitAction::ShowSearch {
+                                toggle: !settings_on,
+                            },
                         );
                     }
 
