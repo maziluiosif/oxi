@@ -312,7 +312,9 @@ fn build_menus() -> Vec<MenuSpec> {
                     .palette("Remote: Open a Folder on an SSH Host")),
                 Separator,
                 editor(keys("Save", cmd(), Key::S)),
-                editor(keys("Close Tab", cmd(), Key::W).palette("File: Close Editor Tab")),
+                c(keys("Close Tab", cmd(), Key::W).palette("File: Close Tab")),
+                c(keys("Reopen Closed Tab", cmd_shift(), Key::T)
+                    .palette("File: Reopen Closed Tab")),
                 editor(
                     run("Close All Tabs", CloseAllEditorTabs)
                         .palette("File: Close All Editor Tabs"),
@@ -786,6 +788,13 @@ impl OxiApp {
 
     fn run_app_action(&mut self, ctx: &egui::Context, action: AppAction) {
         match action {
+            // The landing view shows no chat to act on.
+            AppAction::ExportChat
+            | AppAction::AttachImage
+            | AppAction::ChatSplit
+            | AppAction::FocusSplitPane
+            | AppAction::ToggleSplitMirror
+                if self.current_chat_key().is_none() => {}
             AppAction::CheckForUpdates => {
                 self.conv.settings_page.tab = SettingsTab::About;
                 self.open_settings_page();

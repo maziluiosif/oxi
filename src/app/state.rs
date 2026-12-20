@@ -138,6 +138,11 @@ pub enum ConfirmAction {
     RemoveServer {
         host: String,
     },
+    /// Close tabs of workspace `wi` that would stop busy chats (see `app::chat_close`).
+    CloseTabs {
+        wi: usize,
+        confirm: super::layout::Confirm,
+    },
 }
 
 #[derive(Clone)]

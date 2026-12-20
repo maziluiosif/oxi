@@ -28,7 +28,13 @@ impl OxiApp {
         let remote_status = self.remote_status(wi);
         // Moved or deleted since it was added: dimmed, and says so on hover.
         let missing_folder = self.missing_workspace_folder(wi);
-        let active_si = self.conv.workspaces[wi].active;
+        // No row is selected while the active worktree shows its landing view.
+        let active_si = if wi == self.conv.active_workspace {
+            self.current_chat_key()
+                .map_or(usize::MAX, |key| key.session_idx)
+        } else {
+            self.conv.workspaces[wi].active
+        };
         let n_sessions = self.conv.workspaces[wi].sessions.len();
         let split_partner = self.split_partner_peek();
         // The main checkout reads as its branch with a "main" badge, or as its folder when
@@ -860,16 +866,13 @@ impl OxiApp {
                                         )
                                         .clicked()
                                     {
-                                        let ws = &mut self.conv.workspaces[wi];
+                                        // Archiving is closing: the chat stops and its tab
+                                        // goes. Unarchiving opens one.
                                         if archived {
-                                            ws.archived.retain(|f| f != &file);
+                                            self.unarchive_chat(row_key);
                                         } else {
-                                            ws.pinned.retain(|f| f != &file);
-                                            ws.archived.push(file);
+                                            self.close_chat_row(wi, si);
                                         }
-                                        self.sync_workspaces_to_settings();
-                                        // An archived chat has no tab; an unarchived one gets one.
-                                        self.layout_chats_changed(wi);
                                         sidebar_changed = true;
                                         ui.close();
                                     }
@@ -889,17 +892,11 @@ impl OxiApp {
                                         }
                                     }
                                     ui.separator();
-                                    let del = ui.add_enabled(
-                                        !running,
-                                        egui::Button::new(RichText::new("Delete chat…").color(
-                                            if running { c_text_faint() } else { c_danger() },
-                                        )),
+                                    // Deleting a running chat stops it first (Q64).
+                                    let del = ui.button(
+                                        RichText::new("Delete chat…").color(c_danger()),
                                     );
-                                    if running {
-                                        del.on_disabled_hover_text(
-                                            "Stop this chat before deleting it",
-                                        );
-                                    } else if del.clicked() {
+                                    if del.clicked() {
                                         self.request_confirm(
                                             crate::app::state::ConfirmAction::DeleteSession {
                                                 wi,
@@ -911,13 +908,17 @@ impl OxiApp {
                                     }
                                 }
                             });
-                            // Hover-only delete button, mirroring the context-menu action.
+                            // Hover-only ✕ that closes the chat, as its tab's ✕ does. A
+                            // pinned chat has none (Q57).
                             // `rect_contains_pointer`, not `response.hovered()`: the
-                            // trash button interacted below overlaps this rect and
-                            // would otherwise steal hover from the row response,
-                            // flickering show/hide every other frame.
-                            let can_delete = wi == self.conv.active_workspace && !running;
-                            let show_trash = can_delete && ui.rect_contains_pointer(rect);
+                            // button interacted below overlaps this rect and would
+                            // otherwise steal hover from the row response, flickering
+                            // show/hide every other frame.
+                            let pinned = self.conv.workspaces[wi].sessions[si]
+                                .session_file
+                                .as_ref()
+                                .is_some_and(|file| self.conv.workspaces[wi].pinned.contains(file));
+                            let show_trash = !pinned && ui.rect_contains_pointer(rect);
                             self.render_session_row_inner(
                                 ui,
                                 rect,
@@ -953,31 +954,32 @@ impl OxiApp {
                                 // Painted + interacted in place, never allocated: a
                                 // hover-only widget that allocates nudges the layout
                                 // every time it appears.
-                                let trash_resp = ui
-                                    .interact(trash_rect, ui.id().with("row_trash"), Sense::click())
-                                    .on_hover_text("Delete chat");
-                                ui.painter().text(
+                                let close_resp = ui
+                                    .interact(trash_rect, ui.id().with("row_close"), Sense::click())
+                                    .on_hover_text("Close chat");
+                                close_resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        ui.is_enabled(),
+                                        "Close chat",
+                                    )
+                                });
+                                crate::ui::chrome::paint_close_mark(
+                                    ui.painter(),
                                     trash_rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    ICON_TRASH,
-                                    FontId::new(FS_TINY, icon_font()),
-                                    if trash_resp.hovered() {
-                                        c_danger()
+                                    3.5,
+                                    if close_resp.hovered() {
+                                        c_text_strong()
                                     } else {
                                         c_text_faint()
                                     },
                                 );
-                                if trash_resp.hovered() {
+                                if close_resp.hovered() {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
-                                if trash_resp.clicked() {
-                                    self.request_confirm(
-                                        crate::app::state::ConfirmAction::DeleteSession {
-                                            wi,
-                                            si,
-                                            remove_worktree: false,
-                                        },
-                                    );
+                                if close_resp.clicked() {
+                                    self.close_chat_row(wi, si);
+                                    sidebar_changed = true;
                                 }
                             }
                         } // end else not renaming

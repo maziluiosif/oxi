@@ -221,7 +221,9 @@ impl OxiApp {
                                     bottom: CHAT_FRAME_BOTTOM as i8,
                                 })
                                 .show(ui, |ui| {
-                                    if !self.render_split_chat(ui) {
+                                    if self.current_chat_key().is_none()
+                                        || !self.render_split_chat(ui)
+                                    {
                                         self.render_chat_column(ui);
                                     }
                                 });
@@ -301,6 +303,7 @@ impl OxiApp {
 
         let ws_root = self.active_workspace().root_path.clone();
         let ws_name = workspace_short_label(&ws_root);
+        let has_chat = self.current_chat_key().is_some();
         let session_title = sidebar_session_title_display(&self.active_session().title);
         let find_open = self.chat_find_open();
         let split_open = self.conv.split.is_some();
@@ -341,17 +344,19 @@ impl OxiApp {
                 } else {
                     "Ctrl+F"
                 };
-                if crate::ui::chrome::icon_button_plain(ui, ICON_SEARCH, 26.0, find_open)
-                    .on_hover_text(if find_open {
-                        "Close find in chat (Esc)".to_string()
-                    } else {
-                        format!("Find in chat ({find_shortcut})")
-                    })
-                    .clicked()
+                if has_chat
+                    && crate::ui::chrome::icon_button_plain(ui, ICON_SEARCH, 26.0, find_open)
+                        .on_hover_text(if find_open {
+                            "Close find in chat (Esc)".to_string()
+                        } else {
+                            format!("Find in chat ({find_shortcut})")
+                        })
+                        .clicked()
                 {
                     toggle_find = true;
                 }
-                if !self.conv.editor.split_rendered
+                if has_chat
+                    && !self.conv.editor.split_rendered
                     && crate::ui::chrome::split_pane_button(
                         ui,
                         if split_open {
@@ -461,6 +466,9 @@ impl OxiApp {
                     let crumb = crumb.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if let Some(pick) = self.show_workspace_switcher(&crumb) {
                         switcher_pick = Some(pick);
+                    }
+                    if !has_chat {
+                        return;
                     }
                     ui.label(
                         egui::RichText::new("/")
@@ -575,6 +583,11 @@ impl OxiApp {
 
     /// The active chat's transcript with the composer floating over its bottom edge.
     pub(super) fn render_chat_column(&mut self, ui: &mut Ui) {
+        // A worktree with no tabs: the landing view instead of a chat.
+        if self.current_chat_key().is_none() {
+            self.render_landing_view(ui);
+            return;
+        }
         let key = self.active_session_key();
         if self.render_subagent_chat(ui, key, ui.available_height()) {
             return;

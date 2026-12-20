@@ -437,6 +437,7 @@ impl OxiApp {
                     "Remove".to_string(),
                 )
             }
+            ConfirmAction::CloseTabs { wi, confirm } => self.close_confirm_texts(*wi, confirm),
         }
     }
 
@@ -500,6 +501,7 @@ impl OxiApp {
             }
             ConfirmAction::ReplaceInFiles { .. } => self.replace_in_files(),
             ConfirmAction::RemoveServer { host } => self.remove_saved_server(&host),
+            ConfirmAction::CloseTabs { wi, confirm } => self.confirm_close(wi, confirm),
         }
     }
 }

@@ -32,7 +32,7 @@ pub(crate) struct Layouts {
     /// `layout.json`. Tests run without one, so they never read or write the file.
     json: Option<LayoutJson>,
     /// The file's other fields: the notice flag, archive times and visit times.
-    meta: LayoutFile,
+    pub(super) meta: LayoutFile,
     /// Worktrees whose chat list has loaded, and whose layout was reconciled or migrated since.
     loaded: HashSet<PathBuf>,
     /// `layout.json` could not be read: every worktree is rebuilt from its chats, not migrated.
@@ -41,6 +41,8 @@ pub(crate) struct Layouts {
     pub(crate) renaming: Option<(ChatId, String)>,
     /// The chat the strip last scrolled into view.
     pub(crate) strip_shown: Option<ChatId>,
+    /// Closed chats waiting for their archive time (ticket 10, `chat_close.rs`).
+    pub(crate) closing: super::chat_close::Closing,
 }
 
 impl Layouts {
@@ -65,7 +67,7 @@ impl Layouts {
     }
 
     /// Notes a change to save.
-    fn changed(&mut self) {
+    pub(super) fn changed(&mut self) {
         if let Some(json) = &mut self.json {
             json.changed(Instant::now());
         }
@@ -101,7 +103,7 @@ pub(crate) struct ChatTab {
 }
 
 /// Unix seconds.
-fn unix_secs(time: SystemTime) -> u64 {
+pub(super) fn unix_secs(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -128,7 +130,10 @@ impl Facts for AppFacts<'_> {
             .is_some_and(|run| run.pending_approval.is_some())
         {
             Some(Busy::NeedsYou)
-        } else if app.session_row_is_running(self.wi, si) {
+        } else if app.session_row_is_running(self.wi, si)
+            || app.waiting_response(key)
+            || app.compaction_active_for(key)
+        {
             Some(Busy::Working)
         } else if app.session_has_acp_background_tools(key) {
             Some(Busy::Monitoring)
@@ -148,7 +153,11 @@ impl Facts for AppFacts<'_> {
                 .is_some_and(|file| ws.archived.contains(file)),
             deleted: false,
             owner: app.chat_owner(self.wi, si),
-            running_owned: Vec::new(),
+            running_owned: app
+                .running_owned_chats(key)
+                .into_iter()
+                .map(|file| ChatRef::SessionFile(PathBuf::from(file)))
+                .collect(),
             composer_text: !composer.trim().is_empty(),
         }
     }
@@ -196,14 +205,16 @@ impl OxiApp {
     }
 
     /// The lead of an owned chat (an orchestrator worker): the chat's tab is view-only.
-    fn chat_owner(&self, wi: usize, si: usize) -> Option<ChatRef> {
+    pub(super) fn chat_owner(&self, wi: usize, si: usize) -> Option<ChatRef> {
         let session = &self.conv.workspaces[wi].sessions[si];
         let lead = session
             .config
             .as_ref()
             .and_then(|config| config.lead.clone())
             .or_else(|| self.worker_lead(session.session_file.as_deref()?))?;
-        Some(ChatRef::SessionFile(PathBuf::from(lead)))
+        // That is the lead's agent session key: an orchestrator lead's carries its role.
+        let file = lead.strip_suffix("#lead").unwrap_or(&lead);
+        Some(ChatRef::SessionFile(PathBuf::from(file)))
     }
 
     /// Worktree `wi`'s chat tabs, left group first, each group in strip order. `None` until its
@@ -276,11 +287,10 @@ impl OxiApp {
         }
     }
 
-    /// Archives and unarchives what a layout command or migration says to. The rest (stopping
-    /// agents, stashing drafts) belongs to closing tabs, which comes later (ticket 10).
+    /// Carries out what a layout command or migration says to, in order: archives and
+    /// unarchives here, the rest (stopping chats, stashing drafts, asking) in `chat_close.rs`.
     fn carry_out_layout_effects(&mut self, wi: usize, effects: &[Effect]) {
         let mut archive_changed = false;
-        let now = unix_secs(SystemTime::now());
         for effect in effects {
             match effect {
                 Effect::ArchiveChat(ChatRef::SessionFile(file)) => {
@@ -289,7 +299,7 @@ impl OxiApp {
                     if !ws.archived.contains(&file_str) {
                         ws.archived.push(file_str);
                     }
-                    self.layouts.meta.archived_at.insert(file.clone(), now);
+                    self.chat_archived(file.clone());
                     archive_changed = true;
                 }
                 Effect::UnarchiveChat(ChatRef::SessionFile(file)) => {
@@ -298,12 +308,15 @@ impl OxiApp {
                         .archived
                         .retain(|f| f.as_str() != file_str);
                     self.layouts.meta.archived_at.remove(file);
+                    self.chat_unarchived(file);
                     archive_changed = true;
                 }
-                _ => {}
+                effect => self.carry_out_chat_effect(wi, effect),
             }
         }
+        // Saved before the next session-list refresh, so reconcile can't put a closed tab back.
         if archive_changed {
+            self.settle_archive_times();
             self.layouts.changed();
             if !self.conv.no_workspace {
                 self.sync_workspaces_to_settings();
@@ -326,7 +339,7 @@ impl OxiApp {
                     modified: unix_secs(session.modified),
                     archived: ws.archived.contains(file),
                     archived_at: self.layouts.meta.archived_at.get(&path).copied(),
-                    last_user_message: None,
+                    last_user_message: self.layouts.closing.user_message_at(&path),
                     owned: self.chat_owner(wi, si).is_some(),
                     pinned: ws.pinned.contains(file),
                     crash_journal: !remote
@@ -392,6 +405,7 @@ impl OxiApp {
             self.layout_chats_loaded(wi);
             return;
         }
+        self.date_user_messages(wi);
         let sessions = self.session_infos(wi);
         let effects = self.layouts.store.chats_refreshed(&root, &sessions);
         self.layouts.changed();
@@ -454,20 +468,18 @@ impl OxiApp {
     /// Every frame: keeps the tabs and the current-chat cache in step.
     /// - A new chat's tab takes its session file once it has one; a tab whose new chat is gone
     ///   goes.
-    /// - The active worktree always has a chat tab: with none, the open chat gets one (until
-    ///   closing tabs brings the landing view, ticket 10).
     /// - Each worktree's current chat (Q62) is the one its row cache points at; the active
-    ///   worktree switches chats the usual way when its tab changed.
+    ///   worktree switches chats the usual way when its tab changed. A worktree with no chat tab
+    ///   has no current chat (`current_chat_key`): its row cache stays where it was.
+    /// - Closed chats get their archive time once their stop has finished.
     pub(crate) fn follow_layout(&mut self) {
+        self.settle_archive_times();
         for wi in 0..self.conv.workspaces.len() {
             let root = self.layout_root(wi);
             if !self.layouts.is_loaded(&root) {
                 continue;
             }
             self.tidy_chat_tabs(wi, &root);
-            if wi == self.conv.active_workspace {
-                self.keep_a_chat_tab(wi);
-            }
             let current = self.layouts.store.current_chat(&root).cloned();
             let Some(si) = current.and_then(|chat| self.session_of_chat(wi, &chat)) else {
                 continue;
@@ -522,23 +534,6 @@ impl OxiApp {
                     self.apply_layout(wi, Command::DeleteChat(chat));
                 }
             }
-        }
-    }
-
-    /// Gives the open chat of the active worktree a tab when the worktree has no chat tab at
-    /// all. An archived or owned chat gets none: opening it would unarchive it.
-    fn keep_a_chat_tab(&mut self, wi: usize) {
-        if self.chat_tabs(wi).is_none_or(|tabs| !tabs.is_empty()) {
-            return;
-        }
-        let si = self.conv.workspaces[wi].active;
-        let ws = &self.conv.workspaces[wi];
-        let archived = ws.sessions[si]
-            .session_file
-            .as_ref()
-            .is_some_and(|file| ws.archived.contains(file));
-        if !archived && self.chat_owner(wi, si).is_none() {
-            self.open_chat_tab(wi, si, Place::Active);
         }
     }
 

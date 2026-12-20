@@ -1,14 +1,16 @@
 //! The centre's tab strip: the active worktree's chat tabs above the chat.
 //!
 //! Each tab shows its chat's provider icon and title; the open chat's tab is highlighted. The
-//! strip scrolls sideways when the tabs overflow, and "⌄" lists every tab. A tab's menu renames
-//! the chat (one name for both) or copies its session file's path. Files, diffs and terminals
-//! join the strip in later tickets.
+//! strip scrolls sideways when the tabs overflow, and "⌄" lists every tab. A tab's ✕, a middle
+//! click or its menu's Close closes it (archiving the chat). Its menu also renames the chat (one
+//! name for both) or copies its session file's path. Files, diffs and terminals join the strip
+//! in later tickets.
 
 use eframe::egui::{self, CornerRadius, FontId, Sense, Ui};
 
 use super::OxiApp;
 use super::chat_tabs::ChatTab;
+use super::layout::TabId;
 use crate::theme::*;
 use crate::ui::provider_icon::{IconTone, paint_provider_icon};
 
@@ -18,10 +20,12 @@ const TAB_PAD_X: f32 = 10.0;
 const ICON: f32 = 14.0;
 const GAP: f32 = 6.0;
 const DROPDOWN_W: f32 = 26.0;
+const CLOSE_SLOT: f32 = 18.0;
 
 /// What the strip asks for this frame.
 enum StripAction {
     Show(usize),
+    Close(TabId),
     Rename(usize),
     CopyPath(String),
 }
@@ -73,6 +77,7 @@ impl OxiApp {
                 self.select_session_in_workspace(wi, si);
                 self.reveal_chat_view();
             }
+            Some(StripAction::Close(tab)) => self.close_chat_tab(wi, tab),
             Some(StripAction::Rename(si)) => {
                 let session = &self.conv.workspaces[wi].sessions[si];
                 self.layouts.renaming = Some((session.chat_id, session.title.clone()));
@@ -82,7 +87,7 @@ impl OxiApp {
         }
     }
 
-    /// One chat tab: provider icon and title, its menu, and its inline rename field.
+    /// One chat tab: provider icon, title and ✕, its menu, and its inline rename field.
     fn chat_tab(
         &mut self,
         ui: &mut Ui,
@@ -106,7 +111,7 @@ impl OxiApp {
             text_color,
             TAB_MAX_W - ICON - GAP - TAB_PAD_X * 2.0,
         );
-        let width = TAB_PAD_X * 2.0 + ICON + GAP + galley.size().x.min(TAB_MAX_W);
+        let width = TAB_PAD_X * 2.0 + ICON + GAP + galley.size().x.min(TAB_MAX_W) + CLOSE_SLOT;
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(width, STRIP_H - 4.0), Sense::click());
         response.widget_info(|| {
@@ -169,9 +174,54 @@ impl OxiApp {
             galley,
             text_color,
         );
-        let mut action = response.clicked().then_some(StripAction::Show(tab.si));
+        let close_rect = egui::Rect::from_center_size(
+            egui::pos2(
+                rect.right() - TAB_PAD_X / 2.0 - CLOSE_SLOT / 2.0,
+                rect.center().y,
+            ),
+            egui::vec2(16.0, 16.0),
+        );
+        let close = ui.interact(close_rect, response.id.with("close"), Sense::click());
+        close.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                ui.is_enabled(),
+                format!("Close {title}"),
+            )
+        });
+        if close.hovered() {
+            ui.painter().rect_filled(
+                close_rect,
+                CornerRadius::same(4),
+                c_bg_elevated_2().lerp_to_gamma(c_text_faint(), 0.25),
+            );
+        }
+        if hovered || active {
+            crate::ui::chrome::paint_close_mark(
+                ui.painter(),
+                close_rect.center(),
+                3.0,
+                if close.hovered() {
+                    c_text_strong()
+                } else if active {
+                    c_text_muted()
+                } else {
+                    c_text_faint()
+                },
+            );
+        }
+        let mut action = if close.clicked() || response.middle_clicked() {
+            Some(StripAction::Close(tab.tab))
+        } else {
+            response.clicked().then_some(StripAction::Show(tab.si))
+        };
         let file = session.session_file.clone();
         response.context_menu(|ui| {
+            if ui.button("Close").clicked() {
+                action = Some(StripAction::Close(tab.tab));
+                ui.close();
+            }
+            ui.separator();
             if ui.button("Rename…").clicked() {
                 action = Some(StripAction::Rename(tab.si));
                 ui.close();
