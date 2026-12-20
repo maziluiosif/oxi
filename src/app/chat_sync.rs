@@ -357,7 +357,8 @@ impl OxiApp {
         }
     }
 
-    /// Whether rows of workspace `wi` may move: nothing on screen holds one by index.
+    /// Whether rows of workspace `wi` may move: nothing on screen holds one by index. A message
+    /// menu holds its chat's row; one in a chat no longer shown closes when it is drawn again.
     pub(super) fn session_rows_can_shift(&self, wi: usize) -> bool {
         self.conv.confirm_prompt.is_none()
             && self
@@ -366,10 +367,8 @@ impl OxiApp {
                 .renaming_session
                 .is_none_or(|(w, _)| w != wi)
             && self
-                .conv
-                .transcript
-                .message_menu
-                .as_ref()
+                .transcript(self.active_session_key())
+                .and_then(|transcript| transcript.message_menu.as_ref())
                 .is_none_or(|m| m.workspace_idx != wi)
     }
 

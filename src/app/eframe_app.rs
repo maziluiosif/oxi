@@ -766,8 +766,8 @@ impl OxiApp {
         } else if escape && self.conv.editor.find_open {
             self.conv.editor.close_find();
             take_escape();
-        } else if escape && self.conv.transcript.find.is_some() && !self.conv.settings_page.open {
-            self.close_chat_find();
+        } else if escape && self.chat_find_open() && !self.conv.settings_page.open {
+            self.close_chat_find(self.active_session_key());
             take_escape();
         } else if escape && self.conv.settings_page.open && !egui::Popup::is_any_open(ctx) {
             if !self.conv.settings_page.search.is_empty() {

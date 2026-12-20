@@ -37,7 +37,7 @@ impl ChatTranscripts {
             .or_insert_with(|| TranscriptState::for_chat(chat))
     }
 
-    #[cfg(test)]
+    /// The state of `chat`, if it has any yet.
     pub fn get(&self, chat: ChatId) -> Option<&TranscriptState> {
         self.chats.get(&chat)
     }
@@ -86,10 +86,16 @@ impl DerefMut for ChatTranscripts {
 }
 
 impl OxiApp {
-    /// The transcript state of `key`'s chat, which need not be the one on screen.
+    /// The transcript state of the chat at `key`, which need not be the one on screen. A chat
+    /// seen for the first time starts with fresh state.
     pub(crate) fn transcript_mut(&mut self, key: SessionKey) -> &mut TranscriptState {
         let chat = self.session_by_key(key).chat_id;
         self.conv.transcript.chat_mut(chat)
+    }
+
+    /// The transcript state of the chat at `key`, if it has any yet.
+    pub(crate) fn transcript(&self, key: SessionKey) -> Option<&TranscriptState> {
+        self.conv.transcript.get(self.session_by_key(key).chat_id)
     }
 
     /// Drop the transcript state of chats that are no longer listed (deleted, or their project
