@@ -112,12 +112,11 @@ impl OxiApp {
             chat_ui.shrink_clip_rect(chat_rect);
             {
                 let ui = &mut chat_ui;
-                // An active git-diff tab is also an "editor open" state, even with no file
-                // document behind it: the diff should render in the editor pane (as its own tab)
-                // rather than falling back to the in-chat diff view. This makes the editor the
-                // default home for every diff, whether or not a file was already open.
-                let editor_open = self.conv.editor.active_document().is_some()
-                    || (self.conv.diff_view.open && self.conv.git.diff.is_some());
+                // A file tab in front, or an active git-diff tab, is an "editor open" state, even
+                // with no file document behind it: the diff should render in the editor pane (as
+                // its own tab) rather than falling back to the in-chat diff view. This makes the
+                // editor the default home for every diff, whether or not a file was already open.
+                let editor_open = self.editor_in_front();
                 self.conv.editor.split_fits = chat_w >= 640.0;
                 let show_split_chat_editor =
                     editor_open && self.conv.editor.split_with_chat && self.conv.editor.split_fits;
@@ -147,7 +146,7 @@ impl OxiApp {
                             .inner_margin(Margin::same(0))
                             .show(&mut left_ui, |ui| {
                                 self.render_chat_header(ui);
-                                self.render_chat_tab_strip(ui);
+                                self.render_tab_strip(ui);
                                 Frame::new()
                                     .fill(c_bg_main())
                                     .inner_margin(Margin {
@@ -202,9 +201,12 @@ impl OxiApp {
                         ui.advance_cursor_after_rect(right_rect);
                     });
                 } else if editor_open {
-                    // No right margin: the editor's scrollbar sits on the pane's edge, like
-                    // Sublime's, instead of leaving an empty strip after it.
+                    // The same header and strip as over the chat, so the tabs stay put when a
+                    // file comes to the front. No right margin: the editor's scrollbar sits on
+                    // the pane's edge, like Sublime's, instead of leaving an empty strip after it.
                     Frame::new().fill(c_bg_main()).show(ui, |ui| {
+                        self.render_chat_header(ui);
+                        self.render_tab_strip(ui);
                         self.render_text_editor(ui);
                     });
                 } else {
@@ -213,7 +215,7 @@ impl OxiApp {
                         .inner_margin(Margin::same(0))
                         .show(ui, |ui| {
                             self.render_chat_header(ui);
-                            self.render_chat_tab_strip(ui);
+                            self.render_tab_strip(ui);
                             Frame::new()
                                 .fill(c_bg_main())
                                 .inner_margin(Margin {
@@ -305,10 +307,19 @@ impl OxiApp {
 
         let ws_root = self.active_workspace().root_path.clone();
         let ws_name = workspace_short_label(&ws_root);
-        let session_title = sidebar_session_title_display(&self.active_session().title);
+        // Over a file the header names the file, and the chat's own buttons stay away.
+        let file_title = (!self.conv.editor.split_rendered && self.editor_in_front())
+            .then(|| self.editor_title());
+        let over_chat = file_title.is_none();
+        let session_title = file_title
+            .unwrap_or_else(|| sidebar_session_title_display(&self.active_session().title));
         let find_open = self.chat_find_open();
         let split_open = self.conv.split.is_some();
-        let has_hidden_editor = !self.conv.editor.split_rendered
+        // Without a tab strip (a worktree whose tabs have not loaded), a button leads back to
+        // the editor.
+        let has_hidden_editor = over_chat
+            && !self.conv.editor.split_rendered
+            && self.strip_tabs(self.conv.active_workspace).is_none()
             && (self.conv.editor.hidden_active.is_some() || !self.conv.editor.documents.is_empty());
 
         let rename_id = egui::Id::new("chat_header_rename_state");
@@ -316,7 +327,7 @@ impl OxiApp {
         let mut renaming = ui
             .ctx()
             .data(|d| d.get_temp::<(super::state::SessionKey, String)>(rename_id))
-            .filter(|(k, _)| *k == active_key);
+            .filter(|(k, _)| over_chat && *k == active_key);
 
         let show_project_dot = !self.conv.no_workspace;
         let ws_color =
@@ -345,17 +356,19 @@ impl OxiApp {
                 } else {
                     "Ctrl+F"
                 };
-                if crate::ui::chrome::icon_button_plain(ui, ICON_SEARCH, 26.0, find_open)
-                    .on_hover_text(if find_open {
-                        "Close find in chat (Esc)".to_string()
-                    } else {
-                        format!("Find in chat ({find_shortcut})")
-                    })
-                    .clicked()
+                if over_chat
+                    && crate::ui::chrome::icon_button_plain(ui, ICON_SEARCH, 26.0, find_open)
+                        .on_hover_text(if find_open {
+                            "Close find in chat (Esc)".to_string()
+                        } else {
+                            format!("Find in chat ({find_shortcut})")
+                        })
+                        .clicked()
                 {
                     toggle_find = true;
                 }
-                if !self.conv.editor.split_rendered
+                if over_chat
+                    && !self.conv.editor.split_rendered
                     && crate::ui::chrome::split_pane_button(
                         ui,
                         if split_open {
@@ -495,6 +508,16 @@ impl OxiApp {
                         } else if enter || edit.lost_focus() {
                             commit_rename = Some(draft.clone());
                         }
+                    } else if !over_chat {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&session_title)
+                                    .size(FS_SMALL)
+                                    .color(c_text()),
+                            )
+                            .truncate()
+                            .selectable(false),
+                        );
                     } else {
                         let title_resp = ui
                             .add(

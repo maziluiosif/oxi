@@ -8,11 +8,12 @@ use eframe::egui::{self, Align, FontId, Frame, Layout, Margin, ScrollArea, Ui};
 use crate::theme::*;
 use crate::ui::chrome::icon_glyph_rich;
 
-use super::super::{EditorDocument, OxiApp, state::FileOperation};
+use super::super::layout::TabKey;
+use super::super::{OxiApp, state::FileOperation};
 
 const LAST_ACTIVE_TAB: &str = "editor_tabs_last_active";
 
-fn disambiguated_tab_labels(paths: &[&Path]) -> Vec<String> {
+pub(super) fn disambiguated_tab_labels(paths: &[&Path]) -> Vec<String> {
     paths
         .iter()
         .map(|&path| {
@@ -43,7 +44,7 @@ fn disambiguated_tab_labels(paths: &[&Path]) -> Vec<String> {
         .collect()
 }
 
-fn copy_path_label(root: &Path, path: &Path) -> String {
+pub(super) fn copy_path_label(root: &Path, path: &Path) -> String {
     if let Ok(relative) = path.strip_prefix(root) {
         return relative.display().to_string();
     }
@@ -56,100 +57,21 @@ fn copy_path_label(root: &Path, path: &Path) -> String {
     path.display().to_string()
 }
 
-#[derive(Clone, Copy)]
-enum BulkTabClose {
-    All,
-    Others(usize),
-    RightOf(usize),
-}
-
-impl BulkTabClose {
-    fn includes(self, index: usize) -> bool {
-        match self {
-            Self::All => true,
-            Self::Others(origin) => index != origin,
-            Self::RightOf(origin) => index > origin,
-        }
-    }
-}
-
-struct DocumentTabDrag(PathBuf);
-
-fn document_tab_drop(
-    ui: &Ui,
-    target: &egui::Response,
-    documents: &[EditorDocument],
-    index: usize,
-) -> Option<(usize, usize)> {
-    let pointer = ui.input(|input| input.pointer.interact_pos())?;
-    let before = pointer.x < target.rect.center().x;
-    let insertion = if before { index } else { index + 1 };
-    let destination = |drag: &DocumentTabDrag| {
-        let from = documents.iter().position(|doc| doc.path == drag.0)?;
-        let to = insertion - usize::from(from < insertion);
-        (from != to && documents[from].pinned == documents[index].pinned).then_some((from, to))
-    };
-    if ui.input(|input| input.pointer.primary_released())
-        && let Some(drag) = target.dnd_release_payload::<DocumentTabDrag>()
-    {
-        return destination(&drag);
-    }
-    if target
-        .dnd_hover_payload::<DocumentTabDrag>()
-        .is_some_and(|drag| destination(&drag).is_some())
-    {
-        let clip = ui.clip_rect();
-        let x = if before {
-            target.rect.left() + 1.0
-        } else {
-            target.rect.right() - 1.0
-        };
-        if clip.width() >= 2.0 {
-            ui.painter().vline(
-                x.clamp(clip.left() + 1.0, clip.right() - 1.0),
-                target.rect.y_range().shrink(7.0),
-                egui::Stroke::new(2.0, c_accent()),
-            );
-        }
-    }
-    None
-}
-
-fn scroll_while_dragging_tabs(ui: &Ui) {
-    if !egui::DragAndDrop::has_payload_of_type::<DocumentTabDrag>(ui.ctx()) {
-        return;
-    }
-    if let Some(pointer) = ui.input(|input| input.pointer.hover_pos()) {
-        let clip = ui.clip_rect();
-        if clip.contains(pointer) {
-            const EDGE: f32 = 18.0;
-            let left = (EDGE - (pointer.x - clip.left())).max(0.0);
-            let right = (EDGE - (clip.right() - pointer.x)).max(0.0);
-            if left != right {
-                ui.scroll_with_delta_animation(
-                    egui::vec2((left - right) * 0.6, 0.0),
-                    egui::style::ScrollAnimation::none(),
-                );
-                ui.ctx().request_repaint();
-            }
-        }
-    }
-}
-
 impl OxiApp {
+    /// The editor's header row: back / forward, the views of the document in front when it
+    /// has more than one (its text, its Markdown preview, the git diff), and Markdown Preview,
+    /// the side-by-side chat and New File. The open files are tabs of the strip above (see
+    /// `file_tabs`). A worktree without a strip gets a Chat pill and a list of its open
+    /// documents here instead.
     pub(super) fn render_editor_tabs(&mut self, ui: &mut Ui) {
-        let mut select = None;
-        let mut close = None;
+        let mut select_text = false;
+        let mut close_text = false;
         let mut select_preview = None;
         let mut close_preview = None;
-        let mut save = false;
-        let mut reveal = false;
-        let mut diff_request: Option<(usize, Option<super::DiffSource>)> = None;
+        let mut select_document = None;
         let mut select_git_diff = false;
         let mut close_git_diff = false;
-        let mut bulk_close = None;
-        let mut toggle_pin = None;
-        let mut reorder = None;
+        let mut close_all = false;
         let mut new_file = false;
         let mut navigate_back = false;
         let mut navigate_forward = false;
@@ -157,12 +79,14 @@ impl OxiApp {
         let git_diff_active = git_diff_tab && self.conv.editor.diff_tab_active;
         let can_go_back = !self.conv.editor.navigation_back.is_empty();
         let can_go_forward = !self.conv.editor.navigation_forward.is_empty();
-        let sidebar_open = self.conv.sidebar.open;
         let right_sidebar_open = self.conv.right_sidebar.open;
         let split_rendered = self.conv.editor.split_rendered;
         let split_with_chat = self.conv.editor.split_with_chat;
         let split_fits = self.conv.editor.split_fits;
-        let editor_touches_left = !sidebar_open && !split_rendered;
+        // Beside the chat the row is the top of its column, under the window's right controls;
+        // otherwise the header and the strip sit above it.
+        let under_right_controls = split_rendered && !right_sidebar_open;
+        let strip = self.strip_tabs(self.conv.active_workspace).is_some();
         let active_key = self.active_session_key();
         let chat_streaming =
             self.active_waiting_response() || self.session_has_acp_background_tools(active_key);
@@ -174,37 +98,50 @@ impl OxiApp {
             .is_some_and(|r| r.completion_unseen);
         let mut return_to_chat = false;
         let mut set_split_chat: Option<bool> = None;
-        let workspace_root = PathBuf::from(&self.active_workspace().root_path);
-        let tab_paths = self
-            .conv
-            .editor
-            .documents
-            .iter()
-            .map(|document| {
-                if document.is_scratchpad {
-                    Path::new("Scratchpad")
-                } else {
-                    document.path.as_path()
-                }
-            })
-            .collect::<Vec<_>>();
-        let tab_labels = disambiguated_tab_labels(&tab_paths);
+        let active_index = self.conv.editor.active;
+        let active_document = self.conv.editor.active_document();
+        let active_name = active_document.map(|document| {
+            if document.is_scratchpad {
+                "Scratchpad".to_owned()
+            } else {
+                disambiguated_tab_labels(&[document.path.as_path()]).remove(0)
+            }
+        });
+        let active_dirty =
+            active_document.is_some_and(|document| !document.is_scratchpad && document.is_dirty());
+        let preview_open = active_document.is_some_and(|document| {
+            document.markdown_preview_open && document.supports_markdown_preview()
+        });
+        let preview_active = preview_open && self.conv.editor.markdown_preview_active;
         let markdown_available = !git_diff_active
-            && self
+            && active_document.is_some_and(|document| document.supports_markdown_preview());
+        // Without a strip, the open documents are listed under "⌄" here.
+        let document_names: Vec<String> = if strip {
+            Vec::new()
+        } else {
+            let paths: Vec<&Path> = self
                 .conv
                 .editor
-                .active_document()
-                .is_some_and(|document| document.supports_markdown_preview());
-        // The tabs get whatever the right-hand buttons leave, measured last frame (they change
-        // with the Markdown Preview button and the right sidebar), instead of a fixed guess.
+                .documents
+                .iter()
+                .map(|document| {
+                    if document.is_scratchpad {
+                        Path::new("Scratchpad")
+                    } else {
+                        document.path.as_path()
+                    }
+                })
+                .collect();
+            disambiguated_tab_labels(&paths)
+        };
         let right_buttons_id = egui::Id::new("editor_tabs_right_buttons_w");
         let right_buttons_w = ui
             .data(|d| d.get_temp::<f32>(right_buttons_id))
             .unwrap_or(if markdown_available { 160.0 } else { 90.0 })
-            + if right_sidebar_open {
-                0.0
-            } else {
+            + if under_right_controls {
                 crate::ui::window_chrome::RIGHT_CONTROLS_W
+            } else {
+                0.0
             };
         let mut right_buttons_used = None;
 
@@ -217,12 +154,7 @@ impl OxiApp {
                 // stop short of the strip's lower edge and a hovered tab would float above it.
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    if editor_touches_left {
-                        // The top-left window controls (traffic lights on macOS + sidebar toggle)
-                        // sit over this corner.
-                        ui.add_space(crate::ui::window_chrome::WINDOW_CONTROLS_W);
-                    }
-                    if !split_rendered {
+                    if !strip && !split_rendered {
                         if editor_chat_pill(ui, chat_streaming, chat_needs_approval, chat_unseen)
                             .clicked()
                         {
@@ -253,13 +185,13 @@ impl OxiApp {
                         navigate_forward = true;
                     }
 
-                    let tab_strip_width = (ui.available_width()
+                    let views_width = (ui.available_width()
                         - right_buttons_w
                         - ui.spacing().item_spacing.x * 2.0)
                         .max(80.0);
                     ScrollArea::horizontal()
-                        .id_salt("editor_tabs")
-                        .max_width(tab_strip_width)
+                        .id_salt("editor_views")
+                        .max_width(views_width)
                         .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
                         .scroll_source(ScrollSource {
                             drag: DragScroll::Never,
@@ -268,188 +200,46 @@ impl OxiApp {
                         .show(ui, |ui| {
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 0.0;
-                                for (index, document) in
-                                    self.conv.editor.documents.iter().enumerate()
-                                {
-                                    let name = &tab_labels[index];
-                                    let label = match &document.diff {
-                                        Some(diff) => std::borrow::Cow::Owned(format!(
-                                            "{name} ({})",
-                                            diff.source.tab_label()
-                                        )),
-                                        None => std::borrow::Cow::Borrowed(name.as_str()),
-                                    };
-                                    let active = !git_diff_active
-                                        && !self.conv.editor.markdown_preview_active
-                                        && self.conv.editor.active == Some(index);
+                                // One view needs no tab: the strip already names the file.
+                                if !(preview_open || git_diff_tab) {
+                                    return;
+                                }
+                                if let Some(name) = &active_name {
                                     let tab = editor_tab(
                                         ui,
-                                        ui.id().with(("editor_tab", &document.path)),
-                                        &label,
-                                        active,
-                                        !document.is_scratchpad && document.is_dirty(),
-                                        EditorTabKind::Document {
-                                            pinned: document.pinned,
-                                        },
+                                        ui.id().with("editor_text_view"),
+                                        name,
+                                        !git_diff_active && !preview_active,
+                                        active_dirty,
+                                        EditorTabKind::Document { pinned: false },
                                     );
-                                    let response = tab.response;
-                                    if response.drag_started_by(egui::PointerButton::Primary) {
-                                        response.dnd_set_drag_payload(DocumentTabDrag(
-                                            document.path.clone(),
-                                        ));
+                                    if tab.close_clicked || tab.response.middle_clicked() {
+                                        close_text = true;
+                                    } else if tab.response.clicked() {
+                                        select_text = true;
                                     }
-                                    if tab.close_clicked
-                                        || (!document.pinned && response.middle_clicked())
-                                    {
-                                        close = Some(index);
-                                    } else if response.clicked() {
-                                        select = Some(index);
-                                    }
-                                    let response = if document.is_scratchpad {
-                                        response.on_hover_text("Scratchpad")
-                                    } else {
-                                        response.on_hover_ui(|ui| {
-                                            ui.label(super::support::display_path(
-                                                &workspace_root,
-                                                &document.path,
-                                            ));
-                                        })
-                                    };
-                                    response.context_menu(|ui| {
-                                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                                        let save_label = if document.is_scratchpad {
-                                            "Save As…"
-                                        } else {
-                                            "Save"
-                                        };
-                                        if ui.button(save_label).clicked() {
-                                            select = Some(index);
-                                            save = true;
-                                            ui.close();
-                                        }
-                                        if !document.is_scratchpad
-                                            && ui.button("Reveal in Explorer").clicked()
-                                        {
-                                            select = Some(index);
-                                            reveal = true;
-                                            ui.close();
-                                        }
-                                        if document.diff.is_some() {
-                                            if ui.button("Close diff").clicked() {
-                                                select = Some(index);
-                                                diff_request = Some((index, None));
-                                                ui.close();
-                                            }
-                                        } else if document.media == Some(super::MediaKind::Image) {
-                                            if ui.button("Show Git changes").clicked() {
-                                                select = Some(index);
-                                                diff_request = Some((
-                                                    index,
-                                                    Some(super::DiffSource::WorkTree),
-                                                ));
-                                                ui.close();
-                                            }
-                                        } else if !document.is_scratchpad
-                                            && document.media.is_none()
-                                        {
-                                            if ui.button("Show Git changes").clicked() {
-                                                select = Some(index);
-                                                diff_request = Some((
-                                                    index,
-                                                    Some(super::DiffSource::WorkTree),
-                                                ));
-                                                ui.close();
-                                            }
-                                            if ui.button("Compare with saved").clicked() {
-                                                select = Some(index);
-                                                diff_request =
-                                                    Some((index, Some(super::DiffSource::Unsaved)));
-                                                ui.close();
-                                            }
-                                        }
-                                        if ui.button("Copy relative path").clicked() {
-                                            ui.ctx().copy_text(copy_path_label(
-                                                &workspace_root,
-                                                &document.path,
-                                            ));
-                                            ui.close();
-                                        }
-                                        ui.separator();
-                                        let pin_label = if document.pinned {
-                                            "Unpin tab"
-                                        } else {
-                                            "Pin tab"
-                                        };
-                                        if ui.button(pin_label).clicked() {
-                                            toggle_pin = Some(index);
-                                            ui.close();
-                                        }
-                                        if ui.button("Close").clicked() {
-                                            close = Some(index);
-                                            ui.close();
-                                        }
-                                        if ui
-                                            .button("Close others")
-                                            .on_hover_text(
-                                                "Keeps pinned tabs and tabs with unsaved edits",
-                                            )
-                                            .clicked()
-                                        {
-                                            bulk_close = Some(BulkTabClose::Others(index));
-                                            ui.close();
-                                        }
-                                        if ui
-                                            .button("Close to the right")
-                                            .on_hover_text(
-                                                "Keeps pinned tabs and tabs with unsaved edits",
-                                            )
-                                            .clicked()
-                                        {
-                                            bulk_close = Some(BulkTabClose::RightOf(index));
-                                            ui.close();
-                                        }
-                                        if ui.button("Close all tabs").clicked() {
-                                            bulk_close = Some(BulkTabClose::All);
-                                            ui.close();
-                                        }
-                                    });
-                                    let mut drop_target = response;
-                                    if document.markdown_preview_open
-                                        && document.supports_markdown_preview()
-                                    {
-                                        let label = format!("{name} (Preview)");
-                                        let tab = editor_tab(
-                                            ui,
-                                            ui.id().with(("markdown_preview_tab", &document.path)),
-                                            &label,
-                                            !git_diff_active
-                                                && self.conv.editor.markdown_preview_active
-                                                && self.conv.editor.active == Some(index),
-                                            false,
-                                            EditorTabKind::Auxiliary,
-                                        );
-                                        if tab.close_clicked || tab.response.middle_clicked() {
-                                            close_preview = Some(index);
-                                        } else if tab.response.clicked() {
-                                            select_preview = Some(index);
-                                        }
-                                        let preview = tab.response.on_hover_text(
-                                            "Markdown preview · includes unsaved changes",
-                                        );
-                                        drop_target = drop_target.union(preview);
-                                    }
-                                    reorder = document_tab_drop(
-                                        ui,
-                                        &drop_target,
-                                        &self.conv.editor.documents,
-                                        index,
-                                    )
-                                    .or(reorder);
                                 }
-                                scroll_while_dragging_tabs(ui);
-
+                                if preview_open && let Some(name) = &active_name {
+                                    let label = format!("{name} (Preview)");
+                                    let tab = editor_tab(
+                                        ui,
+                                        ui.id().with("markdown_preview_tab"),
+                                        &label,
+                                        !git_diff_active && preview_active,
+                                        false,
+                                        EditorTabKind::Auxiliary,
+                                    );
+                                    if tab.close_clicked || tab.response.middle_clicked() {
+                                        close_preview = active_index;
+                                    } else if tab.response.clicked() {
+                                        select_preview = active_index;
+                                    }
+                                    tab.response.on_hover_text(
+                                        "Markdown preview · includes unsaved changes",
+                                    );
+                                }
                                 // Git diff pseudo-tab: keeps the diff one click away from the
-                                // editable file tabs instead of replacing the whole chat area.
+                                // editable file instead of replacing the whole chat area.
                                 if git_diff_tab {
                                     let label = self.git_diff_tab_label();
                                     let tab = editor_tab(
@@ -473,55 +263,57 @@ impl OxiApp {
                         });
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !right_sidebar_open {
+                        if under_right_controls {
                             // The title-bar right sidebar toggle sits over the top-right corner.
                             ui.add_space(crate::ui::window_chrome::RIGHT_CONTROLS_W);
                         }
                         if markdown_available
                             && text_tab_button(ui, "Preview")
-                                .on_hover_text("Open Markdown preview in a separate tab")
+                                .on_hover_text("Show the Markdown preview")
                                 .clicked()
                         {
-                            select_preview = self.conv.editor.active;
+                            select_preview = active_index;
                         }
-                        // Frameless like the neighbouring buttons: a boxed button here read
-                        // as a stray rectangle at the end of the tab strip.
-                        egui::containers::menu::MenuButton::from_button(
-                            egui::Button::new(icon_glyph_rich(
-                                ICON_ANGLE_DOWN,
-                                FS_SMALL,
-                                c_text_muted(),
-                            ))
-                            .frame(false)
-                            .min_size(egui::vec2(24.0, CONTROL_HEIGHT)),
-                        )
-                        .ui(ui, |ui| {
-                            ui.set_min_width(180.0);
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                            for (index, name) in tab_labels.iter().enumerate() {
-                                if ui
-                                    .selectable_label(
-                                        !git_diff_active
-                                            && !self.conv.editor.markdown_preview_active
-                                            && self.conv.editor.active == Some(index),
-                                        name,
-                                    )
-                                    .clicked()
-                                {
-                                    select = Some(index);
-                                    ui.close();
+                        if !strip {
+                            // Frameless like the neighbouring buttons: a boxed button here read
+                            // as a stray rectangle at the end of the row.
+                            egui::containers::menu::MenuButton::from_button(
+                                egui::Button::new(icon_glyph_rich(
+                                    ICON_ANGLE_DOWN,
+                                    FS_SMALL,
+                                    c_text_muted(),
+                                ))
+                                .frame(false)
+                                .min_size(egui::vec2(24.0, CONTROL_HEIGHT)),
+                            )
+                            .ui(ui, |ui| {
+                                ui.set_min_width(180.0);
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                for (index, name) in document_names.iter().enumerate() {
+                                    if ui
+                                        .selectable_label(
+                                            !git_diff_active
+                                                && !self.conv.editor.markdown_preview_active
+                                                && active_index == Some(index),
+                                            name,
+                                        )
+                                        .clicked()
+                                    {
+                                        select_document = Some(index);
+                                        ui.close();
+                                    }
                                 }
-                            }
-                            if !self.conv.editor.documents.is_empty() || git_diff_tab {
-                                ui.separator();
-                                if ui.button("Close all tabs").clicked() {
-                                    bulk_close = Some(BulkTabClose::All);
-                                    ui.close();
+                                if !document_names.is_empty() || git_diff_tab {
+                                    ui.separator();
+                                    if ui.button("Close all tabs").clicked() {
+                                        close_all = true;
+                                        ui.close();
+                                    }
                                 }
-                            }
-                        })
-                        .0
-                        .on_hover_text("Open tabs");
+                            })
+                            .0
+                            .on_hover_text("Open files");
+                        }
                         // Shown on only while the split really is on screen; without room it
                         // is disabled and says why rather than lighting up with no chat.
                         let split_on = split_with_chat && split_fits;
@@ -561,10 +353,10 @@ impl OxiApp {
             });
         if let Some(used) = right_buttons_used {
             let used = used
-                - if right_sidebar_open {
-                    0.0
-                } else {
+                - if under_right_controls {
                     crate::ui::window_chrome::RIGHT_CONTROLS_W
+                } else {
+                    0.0
                 };
             let previous = ui.data(|d| d.get_temp::<f32>(right_buttons_id));
             if previous.is_none_or(|p| (p - used).abs() > 0.5) {
@@ -589,8 +381,13 @@ impl OxiApp {
         } else if navigate_forward {
             self.navigate_editor_history(true);
         }
-        if let Some(index) = select {
+        if let Some(index) = select_document {
             self.select_editor_tab(index);
+        }
+        if select_text {
+            self.conv.editor.diff_tab_active = false;
+            self.conv.editor.markdown_preview_active = false;
+            self.conv.editor.focus_editor_next_frame = true;
         }
         if let Some(index) = select_preview {
             self.conv.editor.documents[index].markdown_preview_open = true;
@@ -612,62 +409,20 @@ impl OxiApp {
         if close_git_diff {
             self.close_editor_git_diff();
         }
-        if save {
-            self.save_editor_file(ui.ctx());
-        }
-        if reveal {
-            self.reveal_active_file();
-            if let Some(path) = self
-                .conv
-                .editor
-                .active_document()
-                .map(|doc| doc.path.clone())
-            {
-                self.conv.explorer.filter.clear();
-                self.conv.explorer.filter_open = false;
-                self.reveal_editor_file_in_explorer(&path);
-            }
-        }
-        match diff_request {
-            Some((index, Some(source))) => self.open_document_diff(index, source),
-            Some((index, None)) => self.close_document_diff(index),
-            None => {}
-        }
-        if let Some(index) = close {
-            self.request_close_editor_tab(index);
-        } else if let Some(action) = bulk_close {
-            self.close_tabs_from_strip(action);
-        } else if let Some(index) = toggle_pin {
-            let was_active = self.conv.editor.active == Some(index);
-            self.conv.editor.toggle_document_pin(index);
-            if was_active {
-                ui.data_mut(|data| data.remove::<egui::Id>(egui::Id::new(LAST_ACTIVE_TAB)));
-            }
-        } else if let Some((from, to)) = reorder {
-            self.conv.editor.move_document(from, to);
-        }
-    }
-
-    fn close_tabs_from_strip(&mut self, action: BulkTabClose) {
-        if matches!(action, BulkTabClose::All) {
+        if close_text {
+            // The file itself, as its tab's ✕ closes it.
+            self.conv.editor.diff_tab_active = false;
+            self.conv.editor.markdown_preview_active = false;
+            self.close_active_editor_tab();
+        } else if close_all {
             self.request_close_all_editor_tabs();
-            return;
-        }
-        for index in (0..self.conv.editor.documents.len()).rev() {
-            let document = &self.conv.editor.documents[index];
-            if action.includes(index)
-                && !document.pinned
-                && (document.is_scratchpad || !document.is_dirty())
-            {
-                self.request_close_editor_tab(index);
-            }
         }
     }
 
     /// Show document `index` as the active tab, as a click on it does.
     fn select_editor_tab(&mut self, index: usize) {
         self.conv.editor.git_full_highlight_path = None;
-        self.conv.editor.active = Some(index);
+        self.show_document(index);
         self.conv.editor.diff_tab_active = false;
         self.conv.editor.markdown_preview_active = false;
         self.conv.editor.focus_editor_next_frame = true;
@@ -697,8 +452,10 @@ impl OxiApp {
         self.select_editor_tab(next);
     }
 
-    /// Sublime's tab keys while a document shows: Cmd+Shift+] / [ for the next / previous tab
-    /// (Ctrl+Tab everywhere), Cmd+1…9 (Alt+1…9 elsewhere) for the nth tab, 9 being the last.
+    /// Sublime's keys while a document shows: Jump Back / Forward through the navigation
+    /// history. A worktree without tabs (the strip steps and picks tabs, chats and files alike)
+    /// also gets Cmd+Shift+] / [ for the next / previous document (Ctrl+Tab everywhere) and
+    /// Cmd+1…9 (Alt+1…9 elsewhere) for the nth, 9 being the last.
     pub(crate) fn handle_editor_tab_keys(&mut self, ctx: &egui::Context) {
         use egui::Event;
         if self.conv.editor.active.is_none()
@@ -709,6 +466,7 @@ impl OxiApp {
             return;
         }
         let mac = cfg!(target_os = "macos");
+        let strip = self.strip_tabs(self.conv.active_workspace).is_some();
         let step = ctx.input_mut(|input| {
             let position = input.events.iter().position(|event| {
                 let Event::Key {
@@ -721,7 +479,9 @@ impl OxiApp {
                 else {
                     return false;
                 };
-                tab_key(*key, *physical_key, *modifiers, mac).is_some()
+                tab_key(*key, *physical_key, *modifiers, mac).is_some_and(|shortcut| {
+                    !strip || matches!(shortcut, TabShortcut::Back | TabShortcut::Forward)
+                })
             })?;
             let Event::Key {
                 key,
@@ -751,20 +511,24 @@ impl OxiApp {
     }
 
     /// Cmd/Ctrl+W: close whatever tab is showing — the git diff tab, a Markdown preview, or the
-    /// active document (asking first when it has unsaved edits).
+    /// file tab in front (asking first when it has unsaved edits no other tab shows). Without a
+    /// strip, the active document.
     pub(crate) fn close_active_editor_tab(&mut self) {
         if self.conv.editor.diff_tab_active {
             self.close_editor_git_diff();
             return;
         }
-        let Some(index) = self.conv.editor.active else {
-            return;
-        };
-        if self.conv.editor.markdown_preview_active {
+        let active = self.conv.editor.active;
+        if let Some(index) = active
+            && self.conv.editor.markdown_preview_active
+        {
             self.conv.editor.documents[index].markdown_preview_open = false;
             self.conv.editor.markdown_preview_active = false;
             self.conv.editor.focus_editor_next_frame = true;
-        } else {
+        } else if let Some((tab, TabKey::File(_) | TabKey::Scratchpad)) = self.front_tab() {
+            // A file tab closes even before its document has loaded (or when it failed to).
+            self.request_close_tab(tab);
+        } else if let Some(index) = active {
             self.request_close_editor_tab(index);
         }
     }
@@ -1255,7 +1019,7 @@ mod tab_key_tests {
 #[cfg(test)]
 mod tab_tests {
     use super::*;
-    use crate::app::state::EditorState;
+    use crate::app::state::{EditorDocument, EditorState};
     use egui_kittest::kittest::Queryable;
 
     fn labels(paths: &[&str]) -> Vec<String> {
@@ -1337,178 +1101,7 @@ mod tab_tests {
     }
 
     #[test]
-    fn moving_tabs_preserves_each_selected_document() {
-        for (from, to, expected) in [
-            (0, 2, ["b", "c", "a", "d"]),
-            (3, 0, ["d", "a", "b", "c"]),
-            (1, 1, ["a", "b", "c", "d"]),
-            (4, 1, ["a", "b", "c", "d"]),
-            (2, 4, ["a", "b", "c", "d"]),
-        ] {
-            for index in 0..4 {
-                let mut editor = editor();
-                editor.active = Some(index);
-                editor.hidden_active = Some(3 - index);
-                editor.file_picker_previous_active = Some((index + 1) % 4);
-                editor.markdown_preview_active = true;
-                let path_at = |editor: &EditorState, index: Option<usize>| {
-                    editor.documents[index.unwrap()].path.clone()
-                };
-                let active = path_at(&editor, editor.active);
-                let hidden = path_at(&editor, editor.hidden_active);
-                let picker = path_at(&editor, editor.file_picker_previous_active);
-                editor.move_document(from, to);
-                assert_eq!(
-                    editor
-                        .documents
-                        .iter()
-                        .map(|doc| doc.path.as_path())
-                        .collect::<Vec<_>>(),
-                    expected.map(Path::new)
-                );
-                assert_eq!(path_at(&editor, editor.active), active);
-                assert_eq!(path_at(&editor, editor.hidden_active), hidden);
-                assert_eq!(path_at(&editor, editor.file_picker_previous_active), picker);
-                assert!(editor.markdown_preview_active);
-            }
-        }
-        let mut editor = editor();
-        editor.move_document(1, 3);
-        assert_eq!(editor.active, None);
-        assert_eq!(editor.hidden_active, None);
-        assert_eq!(editor.file_picker_previous_active, None);
-    }
-
-    #[test]
-    fn toggling_pin_moves_tabs_to_the_group_boundary() {
-        let mut editor = editor();
-        editor.active = Some(2);
-        editor.hidden_active = Some(1);
-        editor.file_picker_previous_active = Some(0);
-        editor.toggle_document_pin(2);
-        editor.toggle_document_pin(3);
-        assert_eq!(editor.active, Some(0));
-        assert_eq!(editor.hidden_active, Some(3));
-        assert_eq!(editor.file_picker_previous_active, Some(2));
-        assert_eq!(
-            editor
-                .documents
-                .iter()
-                .map(|doc| (doc.path.as_path(), doc.pinned))
-                .collect::<Vec<_>>(),
-            [
-                (Path::new("c"), true),
-                (Path::new("d"), true),
-                (Path::new("a"), false),
-                (Path::new("b"), false)
-            ]
-        );
-        editor.toggle_document_pin(0);
-        assert_eq!(editor.active, Some(1));
-        assert_eq!(editor.hidden_active, Some(3));
-        assert_eq!(editor.file_picker_previous_active, Some(2));
-        assert_eq!(editor.documents[0].path, Path::new("d"));
-        assert!(editor.documents[0].pinned);
-        assert_eq!(editor.documents[1].path, Path::new("c"));
-        assert!(!editor.documents[1].pinned);
-    }
-
-    #[test]
-    fn tab_strip_drag_reorders_only_within_the_same_pin_group() {
-        crate::secrets::use_mock_store();
-        let mut app = OxiApp::new();
-        app.conv.editor = editor();
-        app.conv.editor.documents[0].pinned = true;
-        app.conv.editor.documents[1].pinned = true;
-        app.conv.editor.active = Some(0);
-        let mut theme_ready = false;
-        let mut harness = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(1_000.0, 100.0))
-            .build_ui_state(
-                |ui, app| {
-                    if !theme_ready {
-                        crate::theme::apply_theme(ui.ctx(), "dark");
-                        theme_ready = true;
-                        return;
-                    }
-                    app.render_editor_tabs(ui);
-                },
-                app,
-            );
-        harness.run_steps(3);
-
-        for (from, target, expected) in [
-            ("a", "b", ["b", "a", "c", "d"]),
-            ("c", "a", ["b", "a", "c", "d"]),
-            ("c", "d", ["b", "a", "d", "c"]),
-        ] {
-            let from = harness.get_by_label(from).rect().center();
-            let target = harness.get_by_label(target).rect().center() + egui::vec2(5.0, 0.0);
-            harness.event(egui::Event::PointerMoved(from));
-            harness.run_steps(1);
-            harness.event(egui::Event::PointerButton {
-                pos: from,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            });
-            harness.run_steps(1);
-            harness.event(egui::Event::PointerMoved(target));
-            harness.run_steps(2);
-            harness.event(egui::Event::PointerButton {
-                pos: target,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            });
-            harness.run_steps(2);
-            let editor = &harness.state().conv.editor;
-            assert_eq!(
-                editor
-                    .documents
-                    .iter()
-                    .map(|doc| doc.path.as_path())
-                    .collect::<Vec<_>>(),
-                expected.map(Path::new)
-            );
-            assert_eq!(editor.active_document().unwrap().path, Path::new("a"));
-        }
-    }
-
-    #[test]
-    fn tab_strip_bulk_close_preserves_pins_and_unsaved_edits() {
-        crate::secrets::use_mock_store();
-        let mut app = OxiApp::new();
-        for (action, expected) in [
-            (BulkTabClose::Others(3), vec!["a", "c", "d"]),
-            (BulkTabClose::RightOf(1), vec!["a", "b", "c"]),
-        ] {
-            app.conv.editor = editor();
-            app.conv.editor.documents[0].pinned = true;
-            app.conv.editor.documents[2].dirty = true;
-            app.close_tabs_from_strip(action);
-            assert_eq!(
-                app.conv
-                    .editor
-                    .documents
-                    .iter()
-                    .map(|doc| doc.path.as_path())
-                    .collect::<Vec<_>>(),
-                expected.into_iter().map(Path::new).collect::<Vec<_>>()
-            );
-            assert!(app.conv.editor.documents[0].pinned);
-            assert!(
-                app.conv
-                    .editor
-                    .documents
-                    .iter()
-                    .any(|doc| doc.path == Path::new("c") && doc.is_dirty())
-            );
-        }
-    }
-
-    #[test]
-    fn tab_strip_close_all_prompts_and_saves_only_unpinned_tabs() {
+    fn close_all_tabs_prompts_and_saves_only_unpinned_tabs() {
         use crate::app::state::EditorPrompt;
 
         struct TestRoot(PathBuf);
@@ -1538,7 +1131,7 @@ mod tab_tests {
             document.dirty = true;
         }
         app.conv.editor.active = Some(0);
-        app.close_tabs_from_strip(BulkTabClose::All);
+        app.request_close_all_editor_tabs();
         assert!(matches!(
             app.conv.editor.prompt,
             Some(EditorPrompt::CloseAll)
@@ -1572,13 +1165,13 @@ mod tab_tests {
         assert_eq!(std::fs::read_to_string(pinned).unwrap(), "original\n");
         assert_eq!(std::fs::read_to_string(unpinned).unwrap(), "edited\n");
 
-        harness.state_mut().close_tabs_from_strip(BulkTabClose::All);
+        harness.state_mut().request_close_all_editor_tabs();
         assert!(harness.state().conv.editor.prompt.is_none());
         assert_eq!(harness.state().conv.editor.documents.len(), 1);
     }
 
     #[test]
-    fn open_tabs_and_tab_context_menus_stay_compact() {
+    fn open_files_menu_stays_compact_without_a_strip() {
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
         app.conv.editor = editor();
@@ -1599,7 +1192,7 @@ mod tab_tests {
             );
         harness.run_steps(3);
 
-        // Open the "Open tabs" dropdown button (chevron icon at the end of the tab strip).
+        // Without a strip, "⌄" at the end of the editor's header lists the open files.
         harness.get_by_label(ICON_ANGLE_DOWN).click();
         harness.run_steps(3);
 
@@ -1613,32 +1206,6 @@ mod tab_tests {
             close_all.height() <= 30.0,
             "Close All Tabs wrapped to {:.1}px tall",
             close_all.height()
-        );
-
-        // Dismiss and verify the tab right-click context menu also stays compact.
-        harness.key_press(egui::Key::Escape);
-        harness.run_steps(2);
-        let tab_pos = harness.get_by_label("a").rect().center();
-        harness.event(egui::Event::PointerMoved(tab_pos));
-        harness.event(egui::Event::PointerButton {
-            pos: tab_pos,
-            button: egui::PointerButton::Secondary,
-            pressed: true,
-            modifiers: egui::Modifiers::NONE,
-        });
-        harness.event(egui::Event::PointerButton {
-            pos: tab_pos,
-            button: egui::PointerButton::Secondary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        });
-        harness.run_steps(3);
-
-        let tab_menu_close_all = harness.get_by_label("Close all tabs").rect();
-        assert!(
-            tab_menu_close_all.width() < 260.0,
-            "tab context menu inflated to {:.1}px wide",
-            tab_menu_close_all.width()
         );
     }
 }

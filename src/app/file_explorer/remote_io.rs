@@ -171,15 +171,16 @@ impl OxiApp {
             .iter()
             .position(|d| d.path == path)
         {
-            self.conv.editor.active = Some(index);
+            self.show_document(index);
             return;
         }
         match result {
-            Ok(loaded) => {
-                self.conv.editor.hidden_active = None;
-                self.push_loaded_document(path, loaded, reveal);
+            Ok(loaded) => self.push_loaded_document(path, loaded, reveal),
+            Err(error) => {
+                // A tab waiting for it shows the error instead of asking again every frame.
+                self.conv.editor.file_tabs.failed(path);
+                self.conv.editor.error = Some(error);
             }
-            Err(error) => self.conv.editor.error = Some(error),
         }
     }
 
