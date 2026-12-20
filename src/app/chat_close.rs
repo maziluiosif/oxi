@@ -13,7 +13,7 @@ use std::io::{Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use super::layout::{Busy, ChatRef, Command, Confirm, ConfirmItem, Effect};
+use super::layout::{Busy, ChatRef, Command, Confirm, ConfirmItem, DocRef, Effect};
 use super::{OxiApp, SessionKey};
 
 /// What closing keeps track of between frames.
@@ -184,7 +184,8 @@ impl OxiApp {
         }
     }
 
-    /// The close question's title, body, note and button.
+    /// The close question's title, body, note and button, for chats (Close or a bulk close)
+    /// and for bulk closes of any tabs. Terminals alone keep their own wording (`confirm.rs`).
     pub(super) fn close_confirm_texts(
         &self,
         wi: usize,
@@ -202,6 +203,7 @@ impl OxiApp {
                 },
             )
         };
+        let root = self.layout_root(wi);
         let lines: Vec<String> = confirm
             .items
             .iter()
@@ -221,14 +223,31 @@ impl OxiApp {
                         title_of(lead)
                     )
                 }
-                ConfirmItem::UnsavedDocument(doc) => format!("{doc:?} has unsaved changes"),
+                ConfirmItem::UnsavedDocument(DocRef::Path(path)) => format!(
+                    "{} has unsaved changes",
+                    path.strip_prefix(&root).unwrap_or(path).display()
+                ),
+                ConfirmItem::UnsavedDocument(DocRef::Untitled(n)) => {
+                    format!("Untitled-{n} has unsaved changes")
+                }
                 ConfirmItem::RunningTerminal(_) => "A terminal is running a program".to_string(),
             })
             .collect();
+        let unsaved = confirm
+            .items
+            .iter()
+            .filter(|item| matches!(item, ConfirmItem::UnsavedDocument(_)))
+            .count();
+        let loses = match (unsaved, confirm.items.len() - unsaved) {
+            (0, _) => "stops what is still running",
+            (_, 0) => "drops unsaved changes",
+            _ => "stops what is still running and drops unsaved changes",
+        };
         let body = match lines.as_slice() {
+            [line] if unsaved == 1 => format!("{line}. Closing drops them."),
             [line] => format!("{line}. Closing stops it."),
             lines => format!(
-                "Closing stops what is still running:\n{}",
+                "Closing {loses}:\n{}",
                 lines
                     .iter()
                     .map(|line| format!("\u{2022} {line}"))
@@ -236,16 +255,27 @@ impl OxiApp {
                     .join("\n")
             ),
         };
+        let bulk = !matches!(confirm.then, Command::Close { .. });
+        let chats = confirm.items.iter().any(|item| {
+            matches!(
+                item,
+                ConfirmItem::BusyChat { .. } | ConfirmItem::OwnedChat { .. }
+            )
+        });
         let title = match confirm.archives.len() {
-            0 | 1 => "Close chat?".to_string(),
-            n => format!("Close {n} chats?"),
+            n if n > 1 => format!("Close {n} chats?"),
+            _ if bulk => "Close tabs?".to_string(),
+            1 => "Close chat?".to_string(),
+            _ if chats => "Close chat?".to_string(),
+            _ => "Close tab?".to_string(),
         };
         let reopen = super::commands::shortcut_label(
             eframe::egui::Modifiers::COMMAND.plus(eframe::egui::Modifiers::SHIFT),
             eframe::egui::Key::T,
         );
-        let note = format!("Closed chats move to History; {reopen} reopens the last one.");
-        (title, body, Some(note), "Close".to_string())
+        let note = (!confirm.archives.is_empty())
+            .then(|| format!("Closed chats move to History; {reopen} reopens the last one."));
+        (title, body, note, "Close".to_string())
     }
 
     /// The row of workspace `wi` showing `chat`, or of any workspace (an owned chat may run in

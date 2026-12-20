@@ -1127,6 +1127,42 @@ fn close_to_the_right_closes_only_unpinned_tabs_right_of_the_target() {
     assert_eq!(f.strips(), vec![vec![chat_key(1), chat_key(2)]]);
 }
 
+#[test]
+fn close_all_editor_tabs_leaves_pinned_tabs_chats_and_terminals_and_asks_once() {
+    let mut f = Fixture::new();
+    f.open(chat_key(1));
+    let pinned = f.open(file("p.rs"));
+    f.apply(Command::Pin(pinned));
+    let a = f.open(file("a.rs"));
+    f.open(file("b.rs"));
+    f.apply(Command::OpenTerminal { cwd: root() });
+    f.open(TabKey::Scratchpad);
+    for name in ["a.rs", "p.rs"] {
+        f.world
+            .unsaved
+            .insert(DocRef::Path(Path::new(ROOT).join(name)));
+    }
+
+    let effects = f.apply(Command::close_editor_tabs());
+    let [Effect::Confirm(confirm)] = &effects[..] else {
+        panic!("expected one confirm, got {effects:?}")
+    };
+    assert_eq!(
+        confirm.items,
+        vec![ConfirmItem::UnsavedDocument(DocRef::Path(
+            Path::new(ROOT).join("a.rs")
+        ))]
+    );
+    assert_eq!(confirm.archives, vec![]);
+    let effects = f.apply(agree(effects));
+
+    assert_eq!(effects, vec![Effect::DeleteDraft(a)]);
+    assert_eq!(
+        f.strips(),
+        vec![vec![file("p.rs"), chat_key(1), TabKey::Terminal]]
+    );
+}
+
 // Two-step confirmation (Q52)
 
 #[test]
@@ -1615,7 +1651,7 @@ fn invariants_hold_after_any_sequence_of_commands() {
             let group = groups[rng.below(groups.len())];
             let key = keys[rng.below(keys.len())].clone();
             let place = [Place::Active, Place::Other, Place::After(tab)][rng.below(3)].clone();
-            let command = match rng.below(17) {
+            let command = match rng.below(18) {
                 0 => Command::Open { key, place },
                 1 => Command::Preview { key, place },
                 2 => Command::Route { key, from: tab },
@@ -1639,6 +1675,7 @@ fn invariants_hold_after_any_sequence_of_commands() {
                 },
                 14 => Command::Reopen,
                 15 => Command::DeleteChat(chat(1)),
+                16 => Command::close_editor_tabs(),
                 _ => Command::Open {
                     key,
                     place: Place::Active,

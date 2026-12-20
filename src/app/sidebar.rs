@@ -654,11 +654,11 @@ enum SidebarGroup {
 }
 
 impl SidebarGroup {
-    /// The group of chat `si` of `ws`.
-    fn of(ws: &super::state::Workspace, si: usize) -> Self {
+    /// The group of chat `si` of `ws`, `pinned` as [`OxiApp::chat_pinned`] says.
+    fn of(ws: &super::state::Workspace, si: usize, pinned: bool) -> Self {
         match &ws.sessions[si].session_file {
             Some(file) if ws.archived.contains(file) => Self::Archived,
-            Some(file) if ws.pinned.contains(file) => Self::Pinned,
+            _ if pinned => Self::Pinned,
             _ => Self::Chats,
         }
     }

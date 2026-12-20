@@ -163,7 +163,7 @@ impl OxiApp {
     pub(super) fn sidebar_session_order(&self, wi: usize) -> Vec<(usize, SidebarGroup)> {
         let ws = &self.conv.workspaces[wi];
         let mut order: Vec<(usize, SidebarGroup)> = (0..ws.sessions.len())
-            .map(|si| (si, SidebarGroup::of(ws, si)))
+            .map(|si| (si, SidebarGroup::of(ws, si, self.chat_pinned(wi, si))))
             .collect();
         let sort = self.conv.settings.sidebar_sort;
         let now = SystemTime::now();

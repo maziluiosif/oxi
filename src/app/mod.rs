@@ -77,6 +77,7 @@ mod status_bar;
 mod streaming;
 mod subagents;
 mod subscription_status;
+mod tab_pins;
 mod tab_strip;
 mod task_runner;
 mod terminal_panel;

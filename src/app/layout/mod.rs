@@ -80,6 +80,11 @@ pub(crate) enum Command {
         tab: TabId,
         confirmed: Vec<ConfirmItem>,
     },
+    /// Closes every unpinned tab of the worktree that shows a file, a diff or the scratchpad
+    /// (Close All Tabs): chats and terminals stay.
+    CloseEditorTabs {
+        confirmed: Vec<ConfirmItem>,
+    },
     /// Makes a preview tab permanent: double-click, edit.
     Promote(TabId),
     Pin(TabId),
@@ -124,6 +129,12 @@ impl Command {
     pub(crate) fn close_to_right(tab: TabId) -> Self {
         Self::CloseToRight {
             tab,
+            confirmed: Vec::new(),
+        }
+    }
+
+    pub(crate) fn close_editor_tabs() -> Self {
+        Self::CloseEditorTabs {
             confirmed: Vec::new(),
         }
     }
