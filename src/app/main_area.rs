@@ -306,7 +306,7 @@ impl OxiApp {
         let ws_root = self.active_workspace().root_path.clone();
         let ws_name = workspace_short_label(&ws_root);
         let session_title = sidebar_session_title_display(&self.active_session().title);
-        let find_open = self.conv.transcript.find.is_some();
+        let find_open = self.chat_find_open();
         let split_open = self.conv.split.is_some();
         let has_hidden_editor = !self.conv.editor.split_rendered
             && (self.conv.editor.hidden_active.is_some() || !self.conv.editor.documents.is_empty());
@@ -538,7 +538,7 @@ impl OxiApp {
 
         if toggle_find {
             if find_open {
-                self.close_chat_find();
+                self.close_chat_find(active_key);
             } else {
                 self.open_chat_find();
             }
@@ -624,8 +624,10 @@ impl OxiApp {
             egui::vec2(ui.available_width(), conversation_h),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
+                let key = self.active_session_key();
                 self.render_conversation(
                     ui,
+                    key,
                     column_center_w,
                     conversation_h,
                     composer_overlay_h,

@@ -101,7 +101,8 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 ## Per-chat transcript (tickets 05–08)
 
 - `conv.transcript` is `ConversationState.transcript: ChatTranscripts` (`state.rs`, store in `src/app/transcripts.rs`, ticket 05). It holds one `TranscriptState` (type at `state.rs:961`) per chat, keyed by `ChatId` (`model.rs`, `Session.chat_id`), and dereferences to the current chat's. Per-chat state is view state, not messages: scroll flags and a per-chat scroll id, the unit height cache, the `rendered` set, the find bar, the message menu and held selection, and the turn-changes and evidence card caches. Messages stay in `Session.messages`.
-- The current entry follows the active chat: `OxiApp::follow_active_chat` runs in the chat switches (`select_session_in_workspace`, `select_workspace`, `new_chat`, `delete_session`, `delete_workspace`, `shift_session_rows`, `remote.rs` non-persist pick), in `with_partner_active`, and at the top of `logic`. Other chats' entries are reached with `conv.transcript.chat_mut(chat_id)`.
+- The current entry follows the active chat: `OxiApp::follow_active_chat` runs in the chat switches (`select_session_in_workspace`, `select_workspace`, `new_chat`, `delete_session`, `delete_workspace`, `shift_session_rows`, `remote.rs` non-persist pick), in `with_partner_active`, and at the top of `logic`. Other chats' entries are reached with `conv.transcript.chat_mut(chat_id)`, or by row with `OxiApp::transcript_mut(key)` / `transcript(key)` (`transcripts.rs`, ticket 07).
+- Ticket 07: `render_conversation(ui, key, ..)` draws any chat by `SessionKey` from that chat's entry; the main column passes the active key, the split's partner pane its partner. Its find bar (`chat_find_matches(key, ..)`, `render_chat_find_bar(ctx, key, ..)`, `close_chat_find(key)`) and message menu (`detect_message_menu(.., key, ..)`, `hold_selection_for_message_menu(ctx, key)`, `render_message_menu(ctx, key)`, `fork_chat(key, ..)`) act on that chat. Commands for the focused chat (Cmd+F `open_chat_find`, `find_in_chat`, Escape, the header's find toggle, `chat_find_open()`, the right-click pre-pass, prompt stepping, `approval_keys_free`, `session_rows_can_shift`) name the active key. Still on the active chat inside the renderer, for 08: the approval card and its "Approval needed" pill, the status banner, the empty state, the subagent roster and sub-chat, the stall and background-wait notices' actions, the review follow-up, and the cards (06).
 - `SplitView.transcript` was removed in 05: the partner's state is its own store entry.
 - `heights` and `rendered` are still keyed by `(workspace_idx, session_idx, unit)` inside each chat's entry. `shift_session_rows` drops the workspace's heights from every entry and forgets entries of chats no longer listed (`forget_gone_chat_transcripts`).
 - `drain_turn_changes` drains every chat's card jobs, not just the current one's.
@@ -111,19 +112,19 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 Writers (67):
 - send and stream: `streaming.rs:581, 1069` (2), `queue.rs:176` (1), `image_gen_chat.rs:190, 447` (2), `import_sessions.rs:191` (1), `rewind.rs:347` (1). All are scroll requests.
 - chat and workspace switch: `mod.rs:677, 734` (2), `sessions.rs:128, 463, 578` (3), `chat_sync.rs:344, 355, 430` (3; 430 already loops over every chat), `remote.rs:1863` (1), `split_view.rs:148, 151, 157, 174, 181, 288` (6; the `mem::swap`s are gone, 148 and 174 already use `chat_mut`)
-- rendering caches: `conversation.rs:944, 988, 1137, 1139, 1216, 1294, 1491, 1499, 1502, 1506` (10; heights, rendered, viewport, scroll flags)
-- message menu and selection: `fork.rs:45, 65, 107, 148, 214, 216, 219, 290` (8)
-- find: `conversation/find.rs:106, 117, 124, 133, 177, 294` (6), `terminal_panel.rs:571, 572` (2)
+- rendering caches: `conversation.rs` (10; heights, rendered, viewport, scroll flags). Migrated in 07: `chat_mut(chat)` of the chat drawn.
+- message menu and selection: `fork.rs` (8). Migrated in 07.
+- find: `conversation/find.rs` (6), `terminal_panel.rs` (2). Migrated in 07.
 - cards: `turn_changes.rs:249, 254, 521, 566, 580` (5; the drain at 593 already covers every chat), `evidence_card.rs:124, 304, 336` (3)
-- demos: `demo_recording.rs:707, 743, 783, 1324, 2076, 2993, 4555` (7; all scroll)
+- demos: `demo_recording.rs` (7; all scroll). Migrated in 07 (`shown_transcript(app)`, the active chat's entry).
 
 Readers (35):
-- rendering: `conversation.rs:83, 517, 518, 766, 813, 832, 836, 840, 862, 921, 927, 993, 1006, 1310, 1498, 1503, 1505` (17)
-- message menu: `fork.rs:34, 141, 159` (3), `chat_sync.rs:368` (1)
-- find and Escape: `eframe_app.rs:759` (1), `main_area.rs:322` (1), `terminal_panel.rs:635` (1)
+- rendering: `conversation.rs` (17). Migrated in 07.
+- message menu: `fork.rs` (3), `chat_sync.rs` `session_rows_can_shift` (1). Migrated in 07.
+- find and Escape: `eframe_app.rs` (1), `main_area.rs` (1), `terminal_panel.rs` (1). Migrated in 07.
 - split: none left (the focus swap reads the partner's entry with `chat_mut`)
 - cards: `turn_changes.rs:243, 264` (2), plus tests at `turn_changes.rs:802, 809, 913` (3)
-- demos: `demo_recording.rs:3340, 3341, 4570, 4582, 4591` (5; asserts)
+- demos: `demo_recording.rs` (5; asserts). Migrated in 07.
 
 ## Proposed module layout
 

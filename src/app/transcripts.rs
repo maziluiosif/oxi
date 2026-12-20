@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 
 use super::OxiApp;
-use super::state::TranscriptState;
+use super::state::{SessionKey, TranscriptState};
 use crate::model::ChatId;
 
 pub struct ChatTranscripts {
@@ -35,7 +35,7 @@ impl ChatTranscripts {
             .or_insert_with(|| TranscriptState::for_chat(chat))
     }
 
-    #[cfg(test)]
+    /// The state of `chat`, if it has any yet.
     pub fn get(&self, chat: ChatId) -> Option<&TranscriptState> {
         self.chats.get(&chat)
     }
@@ -77,6 +77,18 @@ impl DerefMut for ChatTranscripts {
 }
 
 impl OxiApp {
+    /// The transcript state of the chat at `key`, current or not. A chat seen for the first time
+    /// starts with fresh state.
+    pub(crate) fn transcript_mut(&mut self, key: SessionKey) -> &mut TranscriptState {
+        let chat = self.session_by_key(key).chat_id;
+        self.conv.transcript.chat_mut(chat)
+    }
+
+    /// The transcript state of the chat at `key`, if it has any yet.
+    pub(crate) fn transcript(&self, key: SessionKey) -> Option<&TranscriptState> {
+        self.conv.transcript.get(self.session_by_key(key).chat_id)
+    }
+
     /// Drop the transcript state of chats that are no longer listed (deleted, or their project
     /// removed). Call after removing rows.
     pub(crate) fn forget_gone_chat_transcripts(&mut self) {

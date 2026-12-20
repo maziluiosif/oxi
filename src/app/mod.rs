@@ -491,7 +491,12 @@ impl OxiApp {
     }
 
     pub(crate) fn active_waiting_response(&self) -> bool {
-        self.active_run_state()
+        self.waiting_response(self.active_session_key())
+    }
+
+    /// The chat at `key` is waiting for its agent's response.
+    pub(crate) fn waiting_response(&self, key: SessionKey) -> bool {
+        self.run_state(key)
             .is_some_and(|state| state.waiting_response)
     }
 

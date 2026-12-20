@@ -13,6 +13,7 @@ use crate::model::{AssistantBlock, ChatMessage, MsgRole};
 use crate::theme::*;
 
 use super::super::OxiApp;
+use super::super::state::SessionKey;
 
 const FIELD_ID: &str = "chat_find_field";
 const BAR_W: f32 = 340.0;
@@ -101,36 +102,50 @@ pub(super) fn matching_units(
 }
 
 impl OxiApp {
+    /// Open the find bar of the active chat (Cmd/Ctrl+F).
     pub(crate) fn open_chat_find(&mut self) {
+        let key = self.active_session_key();
         let find = self
-            .conv
-            .transcript
+            .transcript_mut(key)
             .find
             .get_or_insert_with(Default::default);
         find.focus_field = true;
         find.reveal = true;
     }
 
-    /// Open the find bar on `query`, to show where a search result matched.
+    /// Open the active chat's find bar on `query`, to show where a search result matched.
     pub(crate) fn find_in_chat(&mut self, query: &str) {
         self.open_chat_find();
-        if let Some(find) = self.conv.transcript.find.as_mut() {
+        let key = self.active_session_key();
+        if let Some(find) = self.transcript_mut(key).find.as_mut() {
             find.query = query.to_owned();
             find.current = 0;
         }
     }
 
-    pub(crate) fn close_chat_find(&mut self) {
-        self.conv.transcript.find = None;
+    /// Close the find bar of the chat at `key`.
+    pub(crate) fn close_chat_find(&mut self, key: SessionKey) {
+        self.transcript_mut(key).find = None;
         self.focus_active_view_next_frame();
     }
 
-    /// The matches of the open find bar, cached until the query or the transcript changes.
-    pub(super) fn chat_find_matches(&mut self, units: &[(usize, usize)]) -> Arc<Vec<usize>> {
-        let wi = self.conv.active_workspace;
-        let si = self.conv.workspaces[wi].active;
+    /// Whether the active chat's find bar is open.
+    pub(crate) fn chat_find_open(&self) -> bool {
+        self.transcript(self.active_session_key())
+            .is_some_and(|transcript| transcript.find.is_some())
+    }
+
+    /// The matches of the open find bar of the chat at `key`, cached until the query or the
+    /// transcript changes.
+    pub(super) fn chat_find_matches(
+        &mut self,
+        key: SessionKey,
+        units: &[(usize, usize)],
+    ) -> Arc<Vec<usize>> {
+        let (wi, si) = (key.workspace_idx, key.session_idx);
+        let chat = self.session_by_key(key).chat_id;
         let messages = &self.conv.workspaces[wi].sessions[si].messages;
-        let Some(find) = self.conv.transcript.find.as_mut() else {
+        let Some(find) = self.conv.transcript.chat_mut(chat).find.as_mut() else {
             return Arc::default();
         };
         let fingerprint = {
@@ -167,21 +182,25 @@ impl OxiApp {
         matches
     }
 
-    /// The floating bar at the top right of the chat column.
+    /// The floating find bar of the chat at `key`, at the top right of its column.
     pub(super) fn render_chat_find_bar(
         &mut self,
         ctx: &egui::Context,
+        key: SessionKey,
         anchor: egui::Pos2,
         matches: usize,
     ) {
-        let Some(find) = self.conv.transcript.find.as_mut() else {
+        let transcript = self.transcript_mut(key);
+        // Each chat's bar has ids of its own, so two chats side by side can each show one.
+        let ids = transcript.scroll_id;
+        let Some(find) = transcript.find.as_mut() else {
             return;
         };
         let mut close = false;
         let mut step: Option<bool> = None;
         let previous_query = find.query.clone();
         let previous_tools = find.include_tools;
-        egui::Area::new(egui::Id::new("chat_find_bar"))
+        egui::Area::new(ids.with("chat_find_bar"))
             .order(egui::Order::Foreground)
             .pivot(Align2::RIGHT_TOP)
             .fixed_pos(anchor)
@@ -206,7 +225,7 @@ impl OxiApp {
                             let field_w = BAR_W - 4.0 * 26.0 - 4.0 * SPACE_XS;
                             let (field_rect, field) = crate::ui::chrome::framed_singleline_input(
                                 ui,
-                                egui::Id::new(FIELD_ID),
+                                ids.with(FIELD_ID),
                                 &mut find.query,
                                 "Find in chat",
                                 field_w,
@@ -288,10 +307,10 @@ impl OxiApp {
                     });
             });
         if close {
-            self.close_chat_find();
+            self.close_chat_find(key);
             return;
         }
-        let Some(find) = self.conv.transcript.find.as_mut() else {
+        let Some(find) = self.transcript_mut(key).find.as_mut() else {
             return;
         };
         if find.query != previous_query || find.include_tools != previous_tools {
