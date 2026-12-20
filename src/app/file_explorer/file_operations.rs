@@ -131,6 +131,7 @@ impl OxiApp {
                             document.path = destination.join(relative);
                         }
                     }
+                    self.rename_file_tabs(&path, &destination);
                     let expanded_descendants = self
                         .conv
                         .explorer
@@ -221,10 +222,9 @@ impl OxiApp {
     }
 
     fn close_documents_where(&mut self, close: impl Fn(&Path) -> bool) {
-        let editor = &mut self.conv.editor;
-        for index in (0..editor.documents.len()).rev() {
-            if close(&editor.documents[index].path) {
-                editor.remove_document(index);
+        for index in (0..self.conv.editor.documents.len()).rev() {
+            if close(&self.conv.editor.documents[index].path) {
+                self.drop_document(index);
             }
         }
     }

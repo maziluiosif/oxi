@@ -13,6 +13,7 @@ mod agent_handlers;
 mod agent_status;
 mod attachments;
 pub(crate) mod browser_panel;
+mod chat_close;
 pub(crate) mod chat_search;
 mod chat_status;
 mod chat_sync;
@@ -43,6 +44,7 @@ mod image_gen_chat;
 mod import_sessions;
 mod input_history;
 mod key_guard;
+mod landing;
 // The app uses the chat tab commands so far (ticket 09); closing, pinning, splits and the other
 // tab kinds (tickets 10–19) use the rest.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -193,8 +195,17 @@ impl OxiApp {
     /// covering it — an open editor tab or the history git-diff view. Selecting a session or
     /// starting a new chat should always surface that chat, no matter which view was showing.
     /// The editor tab is only stashed in `hidden_active` (never discarded), so its document and
-    /// any unsaved edits stay recoverable when the editor is re-opened.
+    /// any unsaved edits stay recoverable when the editor is re-opened. The chat's tab comes to
+    /// the front of the strip.
     pub(crate) fn reveal_chat_view(&mut self) {
+        self.uncover_tab_view();
+        self.focus_current_chat_tab();
+    }
+
+    /// Hides the editor and the history git-diff view so the tab in front shows (a terminal
+    /// tab, say), without bringing the current chat's tab forward as
+    /// [`OxiApp::reveal_chat_view`] does.
+    pub(crate) fn uncover_tab_view(&mut self) {
         if self.conv.editor.active.is_some() {
             self.conv.editor.hidden_active = self.conv.editor.active.take();
         }
@@ -612,7 +623,8 @@ impl OxiApp {
     }
 
     /// Whether the active chat transcript is the content currently visible in the main column.
-    /// A file editor, diff, Settings, or an unfocused app all count as the chat being out of focus.
+    /// A file editor, diff, Settings, the landing view or an unfocused app all count as the chat
+    /// being out of focus.
     pub(crate) fn active_chat_is_visible(&self, ctx: &egui::Context) -> bool {
         let app_focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
         let editor_covering = !self.conv.editor.split_rendered
@@ -622,6 +634,7 @@ impl OxiApp {
             && !self.conv.settings_page.open
             && !editor_covering
             && self.terminal_tab_in_front().is_none()
+            && self.current_chat_key().is_some()
     }
 
     pub(crate) fn active_session_mut(&mut self) -> &mut Session {

@@ -19,6 +19,7 @@ mod editor_text;
 mod explorer_tree;
 mod file_operations;
 mod file_picker;
+mod file_tabs;
 mod find_replace;
 mod folding;
 mod image_diff;
@@ -45,6 +46,7 @@ pub(crate) use document_view::DocumentPreview;
 pub(crate) use editor_commands::chord_pending;
 pub(crate) use editor_tabs::digit;
 pub(crate) use file_picker::{PickerCache, PickerOutline, workspace_file_list};
+pub(crate) use file_tabs::{FileTabAction, FileTabLook, FileTabState, StripTab};
 pub(crate) use find_replace::{FIND_FIELD_ID, FindCache};
 pub(crate) use line_layout::hanging_paragraph;
 pub(crate) use minimap::MinimapGeometry;
@@ -74,6 +76,7 @@ impl OxiApp {
             return;
         }
         let Some(document) = self.conv.editor.active_document() else {
+            self.render_unopened_file_tab(ui);
             return;
         };
         if let Some(kind) = document.media {
