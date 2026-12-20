@@ -228,6 +228,14 @@ pub(crate) fn workspace_state_dir(data_dir: &Path, root: &Path) -> PathBuf {
     crate::fsutil::workspace_dir(&data_dir.join("workspace-state"), root)
 }
 
+/// Where terminal tab `tab` of worktree `root` keeps its scrollback between launches:
+/// `terminals/<tab-id>.bin` in the worktree's state folder.
+pub(crate) fn scrollback_file(data_dir: &Path, root: &Path, tab: TabId) -> PathBuf {
+    workspace_state_dir(data_dir, root)
+        .join("terminals")
+        .join(format!("t{}.bin", tab.0))
+}
+
 impl LayoutStore {
     /// A store holding `file`'s layouts, showing its active worktree.
     pub(crate) fn from_file(file: &LayoutFile) -> Self {
@@ -1407,6 +1415,19 @@ mod tests {
                 root.display()
             );
         }
+    }
+
+    #[test]
+    fn a_terminal_tabs_scrollback_is_kept_in_its_worktrees_state_folder_by_tab_id() {
+        let data = Path::new("/home/me/.local/share/oxi");
+        let root = Path::new("/Users/x/proj");
+
+        let file = scrollback_file(data, root, TabId(7));
+
+        assert_eq!(
+            file,
+            workspace_state_dir(data, root).join("terminals/t7.bin")
+        );
     }
 
     #[test]
