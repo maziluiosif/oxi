@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use eframe::egui::{self, FontId, RichText, Sense, Ui};
 
-use super::OxiApp;
+use super::{OxiApp, SessionKey};
 use crate::git::{CompareFile, GitOp};
 use crate::model::{ChatId, ChatMessage, TurnChanges};
 use crate::settings::LlmProviderKind;
@@ -230,19 +230,25 @@ impl OxiApp {
         author: Option<LlmProviderKind>,
     ) {
         if let Some(chat_changes) = ChatChanges::from_single(changes, author) {
-            let chat = self.active_session().chat_id;
-            self.render_chat_changes(ui, chat, &chat_changes);
+            let key = self.active_session_key();
+            self.render_chat_changes(ui, key, &chat_changes);
         }
     }
 
-    /// Render `chat`'s single consolidated "N files changed" card.
-    pub(crate) fn render_chat_changes(&mut self, ui: &mut Ui, chat: ChatId, changes: &ChatChanges) {
+    /// Render the single consolidated "N files changed" card of the chat at `session`.
+    pub(crate) fn render_chat_changes(
+        &mut self,
+        ui: &mut Ui,
+        session: SessionKey,
+        changes: &ChatChanges,
+    ) {
         if changes.turns.is_empty() || changes.before() == changes.after() {
             return;
         }
+        let chat = self.session_by_key(session).chat_id;
         let key = chat_cache_key(changes);
         let repo = self.turn_repo(&changes.repo);
-        let cache = &mut self.conv.transcript.chat_mut(chat).turn_changes;
+        let cache = &mut self.conv.transcripts.chat_mut(chat).turn_changes;
         if !cache.entries.contains_key(&key) {
             let files = changes.single_turn_files.clone().map(Ok);
             if files.is_none() {
@@ -281,10 +287,9 @@ impl OxiApp {
         let reviewers = if all_reverted {
             Vec::new()
         } else {
-            let session = self.active_session_key();
             self.review_candidates(session, author)
         };
-        let busy = self.active_waiting_response();
+        let busy = self.waiting_response(session);
         let (added, deleted) = files
             .iter()
             .fold((0, 0), |(a, d), f| (a + f.added, d + f.deleted));
@@ -520,7 +525,7 @@ impl OxiApp {
 
         match action {
             Some(CardAction::Toggle) => {
-                let cache = &mut self.conv.transcript.chat_mut(chat).turn_changes;
+                let cache = &mut self.conv.transcripts.chat_mut(chat).turn_changes;
                 if let Some(entry) = cache.entries.get_mut(&key) {
                     entry.expanded = !entry.expanded;
                 }
@@ -551,11 +556,12 @@ impl OxiApp {
             Some(CardAction::RevertAll) => {
                 self.revert_chat_changes(ui.ctx(), chat, changes, &key, None)
             }
-            Some(CardAction::Review(reviewer)) => {
+            // The review is sent through the composer, which works on the active chat.
+            Some(CardAction::Review(reviewer)) if self.focus_chat(session) => {
                 let merged = changes.as_turn_changes(Some(files));
                 self.review_turn_changes(&merged, author, reviewer)
             }
-            None => {}
+            _ => {}
         }
     }
 
@@ -569,7 +575,7 @@ impl OxiApp {
         key: &str,
         only: Option<String>,
     ) {
-        let cache = &mut self.conv.transcript.chat_mut(chat).turn_changes;
+        let cache = &mut self.conv.transcripts.chat_mut(chat).turn_changes;
         let Some(entry) = cache.entries.get_mut(key) else {
             return;
         };
@@ -583,7 +589,7 @@ impl OxiApp {
         let rx = spawn(ctx, move || {
             crate::git::checkpoint::restore_turns(&repo, &turns, path.as_deref())
         });
-        let cache = &mut self.conv.transcript.chat_mut(chat).turn_changes;
+        let cache = &mut self.conv.transcripts.chat_mut(chat).turn_changes;
         cache.jobs.push(Job::Revert {
             key: key.to_string(),
             only,
@@ -597,7 +603,7 @@ impl OxiApp {
     pub(crate) fn drain_turn_changes(&mut self) {
         let mut lists = Vec::new();
         let mut reverts = Vec::new();
-        for transcript in self.conv.transcript.iter_mut() {
+        for transcript in self.conv.transcripts.iter_mut() {
             transcript
                 .turn_changes
                 .apply_finished(&mut lists, &mut reverts);
@@ -835,14 +841,21 @@ mod tests {
         };
         frame(&mut app);
         assert!(
-            app.conv.transcript.turn_changes.entries[&cache_key(&changes)]
+            app.transcript_mut(app.active_session_key())
+                .turn_changes
+                .entries[&cache_key(&changes)]
                 .files
                 .is_none(),
             "the first frame only starts the diff"
         );
         for _ in 0..500 {
             app.drain_turn_changes();
-            if app.conv.transcript.turn_changes.jobs.is_empty() {
+            if app
+                .transcript_mut(app.active_session_key())
+                .turn_changes
+                .jobs
+                .is_empty()
+            {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -913,7 +926,9 @@ mod tests {
 
         app.select_session_in_workspace(first.workspace_idx, first.session_idx);
         assert!(
-            app.conv.transcript.turn_changes.entries[&cache_key(&changes)]
+            app.transcript_mut(app.active_session_key())
+                .turn_changes
+                .entries[&cache_key(&changes)]
                 .files
                 .is_some(),
             "the first chat's card shows the list"
@@ -1007,8 +1022,7 @@ mod tests {
                     .response
                     .rect;
                 let expanded = app
-                    .conv
-                    .transcript
+                    .transcript_mut(app.active_session_key())
                     .turn_changes
                     .entries
                     .get(&key)

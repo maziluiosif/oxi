@@ -492,7 +492,6 @@ mod tests {
         app.conv.active_workspace = 0;
         app.conv.no_workspace = false;
         app.flow.sessions.clear();
-        app.follow_active_chat();
         let (shown, drawing) = (app.session_key(0, 0), app.session_key(0, 1));
         app.materialize_prompt(drawing, "/image a red fox", &[]);
         // "Drawing" was shown earlier; "Shown" is about to jump to its newest message.

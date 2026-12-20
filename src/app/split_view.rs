@@ -5,7 +5,6 @@
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, Ui};
 
-use crate::model::SessionConfig;
 use crate::theme::*;
 
 use super::OxiApp;
@@ -184,6 +183,21 @@ impl OxiApp {
         split.partner_on_right = !split.partner_on_right;
     }
 
+    /// Make the chat at `key` the active one before acting on it from a pane that shows it
+    /// unfocused: actions that work through the composer act on the active chat. The split's
+    /// other pane swaps focus, keeping both chats on screen. False when the switch was refused.
+    pub(crate) fn focus_chat(&mut self, key: SessionKey) -> bool {
+        if key == self.active_session_key() {
+            return true;
+        }
+        if self.split_partner_peek() == Some(key) {
+            self.focus_split_partner();
+        } else {
+            self.select_session_in_workspace(key.workspace_idx, key.session_idx);
+        }
+        self.active_session_key() == key
+    }
+
     /// Start a new chat in the active workspace next to the current one.
     pub(crate) fn new_chat_split(&mut self) {
         if self.conv.no_workspace {
@@ -223,33 +237,6 @@ impl OxiApp {
         }
     }
 
-    /// Run `f` with `partner` standing in as the active chat: its indices, transcript view
-    /// state and provider selection. All of it is put back afterwards, so `f` must not add,
-    /// remove or switch chats.
-    fn with_partner_active<R>(&mut self, partner: SessionKey, f: impl FnOnce(&mut Self) -> R) -> R {
-        let active_wi = self.conv.active_workspace;
-        let active_si = self.conv.workspaces[active_wi].active;
-        let partner_ws_active = self.conv.workspaces[partner.workspace_idx].active;
-        let active_config = SessionConfig::from_provider(self.conv.settings.active_config());
-        let partner_config = self.ensure_session_config(partner);
-        let partner_provider =
-            SessionConfig::from_provider(self.conv.settings.provider(partner_config.provider));
-        partner_config.apply_to_settings(&mut self.conv.settings);
-        self.conv.active_workspace = partner.workspace_idx;
-        self.conv.workspaces[partner.workspace_idx].active = partner.session_idx;
-        self.follow_active_chat();
-
-        let result = f(self);
-
-        self.conv.workspaces[partner.workspace_idx].active = partner_ws_active;
-        self.conv.active_workspace = active_wi;
-        self.conv.workspaces[active_wi].active = active_si;
-        self.follow_active_chat();
-        partner_provider.apply_to_settings(&mut self.conv.settings);
-        active_config.apply_to_settings(&mut self.conv.settings);
-        result
-    }
-
     /// The composer contents to send to the other pane too, taken before a send consumes them.
     pub(crate) fn split_mirror_payload(&self) -> Option<MirrorPayload> {
         let split = self.conv.split.as_ref()?;
@@ -277,20 +264,18 @@ impl OxiApp {
         let Some(key) = self.split_partner_key() else {
             return;
         };
-        self.with_partner_active(key, |app| {
-            let composer = &mut app.conv.composer;
-            let input = std::mem::replace(&mut composer.input, payload.input);
-            let images = std::mem::replace(&mut composer.pending_images, payload.images);
-            let texts = std::mem::replace(&mut composer.pending_texts, payload.texts);
-            app.send_message_opts(false);
-            app.transcript_mut(key).scroll_to_bottom_once = true;
-            let composer = &mut app.conv.composer;
-            composer.input = input;
-            composer.pending_images = images;
-            composer.pending_texts = texts;
-        });
-        // The send may have saved the partner as the last active chat.
-        self.sync_active_session_to_settings();
+        // The composer carries the payload into the send, then gets the focused chat's draft
+        // back.
+        let composer = &mut self.conv.composer;
+        let input = std::mem::replace(&mut composer.input, payload.input);
+        let images = std::mem::replace(&mut composer.pending_images, payload.images);
+        let texts = std::mem::replace(&mut composer.pending_texts, payload.texts);
+        self.send_message_for(key, false);
+        self.transcript_mut(key).scroll_to_bottom_once = true;
+        let composer = &mut self.conv.composer;
+        composer.input = input;
+        composer.pending_images = images;
+        composer.pending_texts = texts;
     }
 
     /// The chat area in split mode. Returns false when there's no room (or no split), so the
@@ -419,6 +404,8 @@ impl OxiApp {
     fn render_partner_pane(&mut self, ui: &mut Ui, partner: SessionKey) {
         let rect = ui.max_rect();
         let header = Rect::from_min_size(rect.min, egui::vec2(rect.width(), HEADER_H));
+        // A chat never opened yet gets the agent and model it will run with, for the header.
+        self.ensure_session_config(partner);
         let label = self.pane_label(partner);
         paint_pane_header(ui, header, &label, false);
 
@@ -427,15 +414,13 @@ impl OxiApp {
             egui::pos2(rect.right(), rect.bottom() - FOOTER_H),
         );
         let footer = Rect::from_min_max(egui::pos2(rect.left(), body.bottom()), rect.max);
-        self.with_partner_active(partner, |app| {
-            // The chat's own id, as in the focused pane: its scroll position follows it.
-            let id = super::transcripts::transcript_ui_id(app.session_by_key(partner).chat_id);
-            let mut body_ui = ui.new_child(egui::UiBuilder::new().id(id).max_rect(body));
-            body_ui.set_clip_rect(body.intersect(ui.clip_rect()));
-            let style = (*body_ui.style()).clone();
-            let column_w = crate::theme::chat_column_center_width(body.width(), &style);
-            app.render_conversation(&mut body_ui, partner, column_w, body.height(), 12.0, true);
-        });
+        // The chat's own id, as in the focused pane: its scroll position follows it.
+        let id = super::transcripts::transcript_ui_id(self.session_by_key(partner).chat_id);
+        let mut body_ui = ui.new_child(egui::UiBuilder::new().id(id).max_rect(body));
+        body_ui.set_clip_rect(body.intersect(ui.clip_rect()));
+        let style = (*body_ui.style()).clone();
+        let column_w = crate::theme::chat_column_center_width(body.width(), &style);
+        self.render_conversation(&mut body_ui, partner, column_w, body.height(), 12.0, true);
 
         // The transcript is a preview until focused: this catches clicks (and hover) above it.
         // The scroll bar strip is left out so the pane can still be dragged through.
@@ -569,6 +554,10 @@ fn paint_partner_footer(ui: &Ui, rect: Rect, status: &str, hovered: bool) {
 }
 
 #[cfg(test)]
+#[path = "split_view/pane_tests.rs"]
+mod pane_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -640,12 +629,12 @@ mod tests {
         app.conv.active_workspace = 0;
         app.conv.no_workspace = false;
         app.flow.sessions.clear();
-        app.follow_active_chat();
         app
     }
 
-    fn find_query(app: &OxiApp) -> Option<String> {
-        app.conv.transcript.find.as_ref().map(|f| f.query.clone())
+    fn find_query(app: &OxiApp, key: SessionKey) -> Option<String> {
+        let find = app.transcript(key)?.find.as_ref();
+        find.map(|f| f.query.clone())
     }
 
     #[test]
@@ -664,36 +653,36 @@ mod tests {
     }
 
     #[test]
-    fn each_pane_draws_its_own_chats_transcript_state_through_focus_swaps() {
+    fn each_pane_keeps_its_own_chats_transcript_state_through_focus_swaps() {
         let mut app = app_with_two_chats();
         let (left, right) = (app.session_key(0, 0), app.session_key(0, 1));
         app.find_in_chat("left");
         app.open_split_with(right);
-
-        let (partner_find, partner_scroll) = app.with_partner_active(right, |app| {
-            let seen = find_query(app);
-            app.find_in_chat("right");
-            (seen, app.conv.transcript.scroll_id)
-        });
         assert_eq!(
-            partner_find, None,
-            "the partner pane does not see Left's find bar"
-        );
-        assert_eq!(find_query(&app), Some("left".into()), "Left keeps its own");
-        assert_ne!(
-            app.conv.transcript.scroll_id, partner_scroll,
-            "each pane scrolls on its own"
+            find_query(&app, right),
+            None,
+            "the other pane does not get Left's find bar"
         );
 
         app.focus_split_partner();
         assert_eq!(app.active_session().title, "Right");
-        assert_eq!(find_query(&app), Some("right".into()));
-        assert_eq!(app.conv.transcript.scroll_id, partner_scroll);
-        let partner_find = app.with_partner_active(left, |app| find_query(app));
+        assert_eq!(find_query(&app, right), None);
+        app.find_in_chat("right");
         assert_eq!(
-            partner_find,
+            find_query(&app, left),
             Some("left".into()),
-            "Left moved to the other pane"
+            "Left keeps its own"
+        );
+
+        app.focus_split_partner();
+        assert_eq!(app.active_session().title, "Left");
+        assert_eq!(find_query(&app, left), Some("left".into()));
+        assert_eq!(find_query(&app, right), Some("right".into()));
+        let scroll_id = |app: &mut OxiApp, key| app.transcript_mut(key).scroll_id;
+        assert_ne!(
+            scroll_id(&mut app, left),
+            scroll_id(&mut app, right),
+            "each pane scrolls on its own"
         );
     }
 }

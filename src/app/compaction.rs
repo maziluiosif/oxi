@@ -280,7 +280,7 @@ impl OxiApp {
         {
             return;
         }
-        let Some(user_idx) = self.last_user_prompt_index() else {
+        let Some(user_idx) = self.last_user_prompt_index(key) else {
             return;
         };
         let user = self.active_session().messages[user_idx].clone();

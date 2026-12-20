@@ -46,7 +46,6 @@ fn app() -> (OxiApp, SessionKey, SessionKey) {
     app.conv.active_workspace = 0;
     app.conv.no_workspace = false;
     app.flow.sessions.clear();
-    app.follow_active_chat();
     let (current, other) = (app.session_key(0, 0), app.session_key(0, 1));
     (app, current, other)
 }
@@ -106,10 +105,11 @@ fn a_chat_that_is_not_current_is_drawn_from_its_own_messages_and_view_state() {
         .expect("the drawn chat has view state");
     assert!(drawn.viewport.is_some(), "the drawn chat knows where it is");
     assert!(!drawn.scroll_to_bottom_once, "its opening scroll was used");
-    let untouched = app.transcript(current).unwrap();
-    assert!(untouched.viewport.is_none());
+    // A chat that has never been drawn has no view state yet, and opens at its newest message.
+    let untouched = app.transcript(current);
+    assert!(untouched.is_none_or(|state| state.viewport.is_none()));
     assert!(
-        untouched.scroll_to_bottom_once,
+        untouched.is_none_or(|state| state.scroll_to_bottom_once),
         "the current chat still opens at its newest message"
     );
 }
@@ -160,9 +160,7 @@ fn forking_from_the_message_menu_of_a_chat_that_is_not_current_forks_that_chat()
         harness
             .state()
             .transcript(current)
-            .unwrap()
-            .message_menu
-            .is_none(),
+            .is_none_or(|state| state.message_menu.is_none()),
         "the menu opens in Other, not in the current chat"
     );
     harness.get_by_label("Fork chat from here").click();

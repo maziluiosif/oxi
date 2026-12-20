@@ -810,7 +810,7 @@ impl OxiApp {
                             }
                         } else {
                             if response.clicked() {
-                                self.close_subagent(ui.ctx());
+                                self.close_subagent(ui.ctx(), self.active_session_key());
                                 if split_partner == Some(self.session_key(wi, si)) {
                                     self.focus_split_partner();
                                 } else {

@@ -1126,9 +1126,8 @@ pub struct ConversationState {
     /// Search text while the keyboard shortcuts sheet is open.
     pub shortcuts_query: Option<String>,
     pub diff_view: DiffViewState,
-    /// Transcript view state per chat. Reading or writing it as a [`TranscriptState`] works on
-    /// the active chat's (see [`super::transcripts::ChatTranscripts`]).
-    pub transcript: super::transcripts::ChatTranscripts,
+    /// Transcript view state per chat (see [`super::transcripts::ChatTranscripts`]).
+    pub transcripts: super::transcripts::ChatTranscripts,
     /// Work tree create/merge operations running in the background.
     pub worktree_ops: Vec<std::sync::mpsc::Receiver<super::worktrees::WorktreeResult>>,
     /// Tasks chats' agents delegated to other agents (see [`super::delegation`]).

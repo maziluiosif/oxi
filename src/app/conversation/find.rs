@@ -145,7 +145,7 @@ impl OxiApp {
         let (wi, si) = (key.workspace_idx, key.session_idx);
         let chat = self.session_by_key(key).chat_id;
         let messages = &self.conv.workspaces[wi].sessions[si].messages;
-        let Some(find) = self.conv.transcript.chat_mut(chat).find.as_mut() else {
+        let Some(find) = self.conv.transcripts.chat_mut(chat).find.as_mut() else {
             return Arc::default();
         };
         let fingerprint = {

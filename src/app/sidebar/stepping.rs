@@ -338,7 +338,7 @@ impl OxiApp {
         let Some(next) = stepped(&stops, current, back) else {
             return;
         };
-        self.close_subagent(ctx);
+        self.close_subagent(ctx, self.active_session_key());
         match next {
             SidebarStop::Chat(key) => {
                 self.select_session_in_workspace(key.workspace_idx, key.session_idx)
