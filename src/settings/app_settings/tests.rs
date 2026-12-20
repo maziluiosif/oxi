@@ -938,7 +938,7 @@ fn saved_json(settings: &AppSettings) -> serde_json::Value {
 }
 
 #[test]
-fn the_first_launch_after_the_upgrade_moves_the_git_panel_into_the_right_sidebar() {
+fn the_first_launch_after_the_upgrade_opens_the_right_sidebar_on_explorer() {
     for git_open in [true, false] {
         let settings = load_from_value(settings_before_the_right_sidebar(git_open, 420.0));
         assert!(
@@ -946,12 +946,12 @@ fn the_first_launch_after_the_upgrade_moves_the_git_panel_into_the_right_sidebar
             "the first launch after the upgrade opens it (git panel open: {git_open})"
         );
         assert_eq!(settings.right_sidebar_width, 420.0);
-        assert_eq!(settings.right_sidebar_tab, RightSidebarTab::SourceControl);
+        assert_eq!(settings.right_sidebar_tab, RightSidebarTab::Explorer);
 
         let saved = saved_json(&settings);
         assert_eq!(saved["right_sidebar_open"], true);
         assert_eq!(saved["right_sidebar_width"], 420.0);
-        assert_eq!(saved["right_sidebar_tab"], "source_control");
+        assert_eq!(saved["right_sidebar_tab"], "explorer");
         assert!(saved.get("git_open").is_none(), "the old keys are dropped");
         assert!(saved.get("git_width").is_none(), "the old keys are dropped");
     }
@@ -962,10 +962,12 @@ fn the_right_sidebar_migration_runs_once() {
     let mut settings = load_from_value(settings_before_the_right_sidebar(true, 420.0));
     settings.right_sidebar_open = false;
     settings.right_sidebar_width = 300.0;
+    settings.right_sidebar_tab = RightSidebarTab::SourceControl;
 
     let again = load_from_value(saved_json(&settings));
     assert!(!again.right_sidebar_open, "closing it afterwards sticks");
     assert_eq!(again.right_sidebar_width, 300.0);
+    assert_eq!(again.right_sidebar_tab, RightSidebarTab::SourceControl);
 }
 
 #[test]

@@ -45,9 +45,7 @@ impl OxiApp {
             ui.spacing_mut().item_spacing.x = 0.0;
 
             // The chat list holds its order only while it is under the pointer.
-            if !self.conv.sidebar.open
-                || !matches!(self.conv.sidebar.mode, super::state::SidebarMode::Chats)
-            {
+            if !self.conv.sidebar.open {
                 self.conv.sidebar.held_order = None;
             }
             if self.conv.sidebar.open {
@@ -76,11 +74,7 @@ impl OxiApp {
                     .show(&mut sidebar_ui, |ui| {
                         ui.set_min_width(ui.max_rect().width());
                         ui.set_min_height(ui.max_rect().height());
-                        match self.conv.sidebar.mode {
-                            super::state::SidebarMode::Explorer => self.render_file_explorer(ui),
-                            super::state::SidebarMode::Search => self.render_project_search(ui),
-                            super::state::SidebarMode::Chats => self.render_sidebar(ui),
-                        }
+                        self.render_sidebar(ui);
                     });
                 drop(sidebar_ui);
                 ui.advance_cursor_after_rect(sidebar_rect);
@@ -545,11 +539,9 @@ impl OxiApp {
         }
         match switcher_pick {
             Some(SwitcherPick::RevealExplorer) => {
-                let explorer_on = self.conv.sidebar.open
-                    && self.conv.sidebar.mode == super::state::SidebarMode::Explorer;
-                if !explorer_on {
-                    self.request_settings_exit(super::state::SettingsExitAction::ToggleExplorer);
-                }
+                self.request_settings_exit(super::state::SettingsExitAction::ShowExplorer {
+                    toggle: false,
+                });
             }
             Some(SwitcherPick::Workspace { wi, project }) => self.switch_from_header(wi, project),
             None => {}

@@ -555,9 +555,13 @@ impl OxiApp {
         );
     }
 
+    /// The Files | Search toggle and the tree's actions; the filter field, while open, sits
+    /// under them so the toggle stays in reach.
     fn render_explorer_toolbar(&mut self, ui: &mut Ui, root: &Path) {
+        self.render_explorer_actions(ui, root);
         let explorer = &mut self.conv.explorer;
         if explorer.filter_open || !explorer.filter.is_empty() {
+            ui.add_space(6.0);
             chrome::toolbar_search_field(
                 ui,
                 &mut explorer.filter,
@@ -565,9 +569,10 @@ impl OxiApp {
                 &mut explorer.filter_open,
                 &mut explorer.focus_filter,
             );
-            return;
         }
+    }
 
+    fn render_explorer_actions(&mut self, ui: &mut Ui, root: &Path) {
         ui.horizontal(|ui| {
             const CONTROL: f32 = 24.0;
             const ICON_REVEAL_FILE: &str = "\u{f05b}"; // Font Awesome crosshairs.
@@ -635,10 +640,7 @@ impl OxiApp {
                     self.conv.explorer.focus_filter = true;
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(strong_rich("Explorer", FS_SMALL, c_text_strong()))
-                            .truncate(),
-                    );
+                    self.render_explorer_view_toggle(ui);
                 });
             });
         });
@@ -1348,12 +1350,19 @@ mod tests {
         app.active_workspace_mut().root_path = root.0.display().to_string();
         app.conv.explorer.filter = "no match".into();
         app.conv.explorer.filter_open = true;
+        if app.conv.right_sidebar.open {
+            app.toggle_right_sidebar();
+        }
         app.start_file_operation(FileOperation::NewFile(folder.clone()));
         assert!(app.conv.explorer.filter.is_empty());
         assert!(!app.conv.explorer.filter_open);
+        assert!(
+            app.explorer_shown(crate::app::right_sidebar::ExplorerView::Files),
+            "the inline field shows in the right sidebar's Explorer"
+        );
         let mut theme_ready = false;
         let mut harness = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(220.0, 400.0))
+            .with_size(egui::vec2(300.0, 400.0))
             .build_ui_state(
                 |ui, app| {
                     if !theme_ready {
@@ -1361,7 +1370,7 @@ mod tests {
                         theme_ready = true;
                         return;
                     }
-                    app.render_file_explorer(ui);
+                    app.render_right_sidebar(ui);
                 },
                 app,
             );
@@ -1395,5 +1404,6 @@ mod tests {
         harness.run_steps(2);
         assert!(harness.state().conv.editor.file_operation.is_none());
         assert!(!folder.join("discarded").exists());
+        harness.state_mut().toggle_right_sidebar();
     }
 }

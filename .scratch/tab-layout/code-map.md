@@ -8,9 +8,9 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 ## Framework and layout
 
 - **egui/eframe 0.35.** The panels are rects placed by hand in `src/app/main_area.rs`:
-  - left: the sidebar, whose mode is `SidebarMode::{Chats, Explorer, Search}` (`src/app/state.rs:136`)
+  - left: the sidebar, which is only the navigator (`render_sidebar`). Its Chats/Explorer/Search modes are gone (ticket 16); ⌘B is a plain toggle
   - centre: a chat, the editor, a Chat|Editor split or a Chat|Chat split (`src/app/split_view.rs`)
-  - right: the right sidebar (`src/app/right_sidebar.rs`: `RightSidebarState` at `conv.right_sidebar`, the tab bar, `toggle_right_sidebar`, `show_right_sidebar_tab`, `source_control_shown`). Its tabs are `settings::RightSidebarTab` (`settings/app_settings/types.rs`), only `SourceControl` so far. Source Control is `git_panel.rs` (`render_source_control`, `GitTab::{Changes, Branches, History, Compare}`; History is labelled "Git History")
+  - right: the right sidebar (`src/app/right_sidebar.rs`: `RightSidebarState` at `conv.right_sidebar`, the tab bar, `toggle_right_sidebar`, `show_right_sidebar_tab`, `source_control_shown`, and for Explorer `ExplorerView::{Files, Search}`, `explorer_shown`, `show_explorer`, `toggle_explorer`). Its tabs are `settings::RightSidebarTab` (`settings/app_settings/types.rs`): `Explorer` and `SourceControl` (History is ticket 17). Explorer's Files | Search toggle is `RightSidebarState.explorer`, not saved. Source Control is `git_panel.rs` (`render_source_control`, `GitTab::{Changes, Branches, History, Compare}`; History is labelled "Git History")
   - bottom: the terminal panel (`terminal_panel.rs`), parked per workspace (at most 6, `terminal_panel.rs:34`), and the status bar
 - After the change, `main_area.rs` keeps placing the columns by hand: left sidebar, centre groups, right sidebar. The terminal panel and status bar stay as `Panel::bottom`.
 - **Window chrome** is in `src/ui/window_chrome.rs` (`sidebar_toggle` top-left, `right_sidebar_toggle` top-right) and focus mode in `src/app/focus_mode.rs` (hides both sidebars and the terminal).
@@ -65,7 +65,7 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
   - Search now applies the History filters too and lists every match unfolded (`sidebar/stepping.rs:106-116`, `sidebar.rs:527`). Unloaded chats are searched on a background thread (`chat_search.rs`), with hits in `sidebar.search_cache` keyed by `(wi, si)` (`state.rs:825`).
   - The chat-row hover button is a trash icon (Delete, `sidebar/workspace_list.rs:914`).
 - **Remote chat lists** arrive asynchronously after a placeholder (`remote.rs:1685-1720`).
-- **Explorer and Search** are `render_file_explorer` (`file_explorer/explorer_tree.rs:446`) and `render_project_search` (`file_explorer/project_search.rs:856`).
+- **Explorer and Search** are `render_file_explorer` (`file_explorer/explorer_tree.rs:446`) and `render_project_search` (`file_explorer/project_search.rs:856`), drawn as the right sidebar Explorer's Files and Search views. Each toolbar starts with the Files | Search toggle (`render_explorer_view_toggle`). Find in Files and Find References (`show_project_search`, `find_references_at_caret`) show Search; opening a file reveals it in the tree but leaves the right sidebar as it is.
 - **Provider icons** are in `src/ui/provider_icon.rs`.
 
 ## Notifications
@@ -150,7 +150,7 @@ src/app/layout/
 | `conv.git.diff` | 14 in 11 files |
 | `pending_split` | 6 in 4 files |
 | `SplitView` and `conv.split` | 18 in 4 files |
-| `SidebarMode` | 43 in 15 files |
+| `SidebarMode` | removed (ticket 16): Explorer and Search are `RightSidebarState.explorer` |
 | `git_ui.open` (including `pull_requests.rs`, `focus_mode.rs`, `commit_gen.rs`, `browser_panel.rs`) | replaced by `conv.right_sidebar.open` and `source_control_shown()` (ticket 15) |
 | `completion_unseen` | 33 in 12 files |
 | `Workspace.active` (kept as a derived cache) | 45 in 17 files |
