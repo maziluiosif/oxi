@@ -160,8 +160,11 @@ pub struct EditorState {
     pub last_external_check: Option<Instant>,
     /// Remote workspace files being opened or saved off the UI thread.
     pub remote_io: super::file_explorer::RemoteIo,
-    /// The shown worktree's open files.
+    /// The shown worktree's open files, one per path. Which of them are tabs, and in what
+    /// order, is the worktree's layout's (see `file_explorer::file_tabs`).
     pub documents: Vec<EditorDocument>,
+    /// The file tabs' runtime state: files found gone, loads that failed.
+    pub(crate) file_tabs: super::file_explorer::FileTabState,
     /// The other worktrees' open files, unsaved buffers included, by workspace root (see
     /// `file_explorer::worktree_files`).
     pub parked_documents: std::collections::BTreeMap<String, super::file_explorer::ParkedDocuments>,
@@ -352,41 +355,6 @@ impl EditorDocument {
 }
 
 impl EditorState {
-    /// Move a tab to its final index while keeping every selection on the same document.
-    pub fn move_document(&mut self, from: usize, to: usize) {
-        if from == to || from >= self.documents.len() || to >= self.documents.len() {
-            return;
-        }
-        let document = self.documents.remove(from);
-        self.documents.insert(to, document);
-        let remap = |selected: Option<usize>| {
-            selected.map(|index| {
-                if index == from {
-                    to
-                } else if from < index && index <= to {
-                    index - 1
-                } else if to <= index && index < from {
-                    index + 1
-                } else {
-                    index
-                }
-            })
-        };
-        self.active = remap(self.active);
-        self.hidden_active = remap(self.hidden_active);
-        self.file_picker_previous_active = remap(self.file_picker_previous_active);
-    }
-
-    pub fn toggle_document_pin(&mut self, index: usize) {
-        let Some(document) = self.documents.get(index) else {
-            return;
-        };
-        let pinned = !document.pinned;
-        let prefix = self.documents.partition_point(|document| document.pinned);
-        self.documents[index].pinned = pinned;
-        self.move_document(index, if pinned { prefix } else { prefix - 1 });
-    }
-
     /// Remove a tab without changing the visible document when another tab is closed.
     pub fn remove_document(&mut self, index: usize) {
         if index >= self.documents.len() {

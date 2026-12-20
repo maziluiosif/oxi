@@ -661,7 +661,7 @@ impl OxiApp {
             });
         let document = &mut self.conv.editor.documents[index];
         document.diff = Some(DocumentDiff::new(source, relative, line));
-        self.conv.editor.active = Some(index);
+        self.show_document(index);
         self.conv.editor.diff_tab_active = false;
         self.conv.editor.markdown_preview_active = false;
         self.conv.editor.focus_editor_next_frame = true;

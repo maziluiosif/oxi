@@ -229,20 +229,20 @@ fn tab_keys_step_and_pick_tabs_in_strip_order() {
     app.restore_layouts();
     app.new_chat();
     app.select_session_in_workspace(0, row(&app, 0, "A1"));
-    assert!(app.step_chat_tab(false));
+    assert!(app.step_tab(false));
     assert_eq!(active_title(&app), "A2");
-    app.step_chat_tab(false);
+    app.step_tab(false);
     assert_eq!(active_title(&app), "New chat");
-    app.step_chat_tab(false);
+    app.step_tab(false);
     assert_eq!(active_title(&app), "A1", "wraps around");
-    app.step_chat_tab(true);
+    app.step_tab(true);
     assert_eq!(active_title(&app), "New chat");
 
-    app.select_chat_tab(2);
+    app.select_tab(2);
     assert_eq!(active_title(&app), "A2");
-    app.select_chat_tab(9);
+    app.select_tab(9);
     assert_eq!(active_title(&app), "New chat", "9 is the last tab");
-    app.select_chat_tab(5);
+    app.select_tab(5);
     assert_eq!(active_title(&app), "New chat", "no fifth tab");
 }
 
@@ -472,7 +472,7 @@ fn the_tab_strip_shows_the_active_worktrees_chat_tabs() {
         .build_ui_state(
             |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
                 0 => crate::theme::apply_theme(ui.ctx(), "dark"),
-                _ => app.render_chat_tab_strip(ui),
+                _ => app.render_tab_strip(ui),
             },
             app,
         );

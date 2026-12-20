@@ -101,21 +101,25 @@ impl EditorState {
 }
 
 impl OxiApp {
-    /// The files with unsaved changes open in workspace `wi`, shown or not.
-    pub(crate) fn unsaved_files_in_workspace(&self, wi: usize) -> Vec<std::path::PathBuf> {
+    /// The files open in workspace `wi`, shown or not.
+    pub(crate) fn documents_of(&self, wi: usize) -> &[EditorDocument] {
         let Some(workspace) = self.conv.workspaces.get(wi) else {
-            return Vec::new();
+            return &[];
         };
         let editor = &self.conv.editor;
-        let documents = if wi == self.conv.active_workspace {
+        if wi == self.conv.active_workspace {
             editor.documents.as_slice()
         } else {
             editor
                 .parked_documents
                 .get(&workspace.root_path)
                 .map_or(&[][..], |parked| parked.documents.as_slice())
-        };
-        documents
+        }
+    }
+
+    /// The files with unsaved changes open in workspace `wi`, shown or not.
+    pub(crate) fn unsaved_files_in_workspace(&self, wi: usize) -> Vec<std::path::PathBuf> {
+        self.documents_of(wi)
             .iter()
             .filter(|d| !d.is_scratchpad && d.is_dirty())
             .map(|d| d.path.clone())

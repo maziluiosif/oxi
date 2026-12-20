@@ -10,10 +10,20 @@
 
 **Code map:** `../code-map.md`, sections: Editor and diffs; State being replaced (EditorState.documents); Key handling sites (editor tab keys).
 
-- [ ] Opening a file from anywhere opens or focuses its file tab in the current worktree; the editor tab list and the "Chat" pill are gone.
-- [ ] A file tab shows a dirty dot and is struck through when its file is deleted while open (detected when the tab or window gains focus).
-- [ ] Closing an unsaved file asks Save / Don't Save / Cancel, unless another tab still shows the same document.
-- [ ] The scratchpad opens as a tab (⌘⇧N unchanged) and shares one document across worktrees.
-- [ ] File tabs are saved in `layout.json` and restored after restart (contents reload from disk; unsaved buffers still prompt on quit until hot exit).
-- [ ] Per-tab document previews keep working inside file tabs.
-- [ ] File-explorer tests are updated; the tab-strip smoke test covers a file tab.
+- [x] Opening a file from anywhere opens or focuses its file tab in the current worktree; the editor tab list and the "Chat" pill are gone.
+- [x] A file tab shows a dirty dot and is struck through when its file is deleted while open (detected when the tab or window gains focus).
+- [x] Closing an unsaved file asks Save / Don't Save / Cancel, unless another tab still shows the same document.
+- [x] The scratchpad opens as a tab (⌘⇧N unchanged) and shares one document across worktrees.
+- [x] File tabs are saved in `layout.json` and restored after restart (contents reload from disk; unsaved buffers still prompt on quit until hot exit).
+- [x] Per-tab document previews keep working inside file tabs.
+- [x] File-explorer tests are updated; the tab-strip smoke test covers a file tab.
+
+## Comments
+
+Landed: open files are `TabKey::File` / `TabKey::Scratchpad` tabs in the unified strip (`file_explorer/file_tabs.rs`, drawn by `tab_strip/file_tab.rs`). The layout decides what is in front; `EditorState.documents` stays the per-worktree document store (one per path) with `editor.active` as a cache. The editor's document tab list and the Chat pill are gone where a worktree has a strip. Unsaved close goes through `Command::Close` and `AppFacts::unsaved`. Deleted files are noticed on window focus gain and when their tab comes to the front. Renames in the explorer re-key tabs (`LayoutStore::rename_path`). File tabs persist in `layout.json` and load from disk when first shown.
+
+Deviations:
+- The git-diff and Markdown-preview pseudo-tabs stay in the editor's header row until ticket 13; the Chat|Editor split stays until ticket 14.
+- Pinning and Close Others / Close to the Right for file tabs are left to ticket 11; the old editor-tab pin, drag-reorder and bulk-close code was removed. The palette's Close All Tabs still closes documents.
+- Worktrees without a loaded layout (the no-workspace stand-in, a remote before its chat list loads) keep the old editor header, with a Chat pill and a ⌄ list of open files.
+- Over a file, the chat header shows the file's path, not the chat title, and hides chat-only buttons.

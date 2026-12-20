@@ -182,12 +182,14 @@ impl OxiApp {
     /// covering it — an open editor tab or the history git-diff view. Selecting a session or
     /// starting a new chat should always surface that chat, no matter which view was showing.
     /// The editor tab is only stashed in `hidden_active` (never discarded), so its document and
-    /// any unsaved edits stay recoverable when the editor is re-opened.
+    /// any unsaved edits stay recoverable when the editor is re-opened. The chat's tab comes to
+    /// the front of the strip.
     pub(crate) fn reveal_chat_view(&mut self) {
         if self.conv.editor.active.is_some() {
             self.conv.editor.hidden_active = self.conv.editor.active.take();
         }
         self.conv.diff_view.open = false;
+        self.focus_current_chat_tab();
     }
 
     pub fn new() -> Self {

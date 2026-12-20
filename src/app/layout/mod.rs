@@ -274,6 +274,14 @@ impl LayoutStore {
             .any(|w| w.upgrade_chat(id, &session_file))
     }
 
+    /// A file or folder of worktree `root` was renamed from `from` to `to`: its file and diff
+    /// tabs follow in place. Returns whether any tab changed.
+    pub(crate) fn rename_path(&mut self, root: &Path, from: &Path, to: &Path) -> bool {
+        self.worktrees
+            .get_mut(root)
+            .is_some_and(|w| w.rename_path(from, to))
+    }
+
     /// The chat the composer and other chat-wide code act on (Q62): the focused group's active
     /// tab if it is a chat, else the worktree's most recently focused chat tab, else none.
     pub(crate) fn current_chat(&self, root: &Path) -> Option<&ChatRef> {

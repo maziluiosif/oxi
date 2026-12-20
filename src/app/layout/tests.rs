@@ -1335,6 +1335,61 @@ fn the_chat_key_upgrades_in_place_once_the_session_file_exists() {
 }
 
 #[test]
+fn renaming_a_file_or_folder_keeps_its_tabs_in_place() {
+    let mut f = Fixture::new();
+    let a = f.open(file("src/a.rs"));
+    let chat_tab = f.open(chat_key(1));
+    let b = f.open(file("src/b.rs"));
+    let diff = f.open(TabKey::Diff {
+        path: Path::new(ROOT).join("src/b.rs"),
+        source: DiffSource::Staged,
+    });
+    let other = f.open(file("srcs/c.rs"));
+
+    let renamed = f.store.rename_path(
+        &root(),
+        &Path::new(ROOT).join("src"),
+        &Path::new(ROOT).join("lib"),
+    );
+
+    assert!(renamed);
+    assert_invariants(f.layout());
+    assert_eq!(f.layout().find(&file("lib/a.rs")), Some(a));
+    assert_eq!(f.layout().find(&file("lib/b.rs")), Some(b));
+    assert_eq!(
+        f.layout().find(&TabKey::Diff {
+            path: Path::new(ROOT).join("lib/b.rs"),
+            source: DiffSource::Staged,
+        }),
+        Some(diff)
+    );
+    assert_eq!(
+        f.layout().find(&file("srcs/c.rs")),
+        Some(other),
+        "not under src"
+    );
+    assert_eq!(f.layout().find(&chat_key(1)), Some(chat_tab));
+    assert_eq!(f.layout().active_tab(), Some(other));
+}
+
+#[test]
+fn renaming_onto_an_open_path_keeps_the_renamed_tab_only() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    f.open(file("b.rs"));
+
+    f.store.rename_path(
+        &root(),
+        &Path::new(ROOT).join("a.rs"),
+        &Path::new(ROOT).join("b.rs"),
+    );
+
+    assert_invariants(f.layout());
+    assert_eq!(f.strips(), vec![vec![file("b.rs")]]);
+    assert_eq!(f.layout().find(&file("b.rs")), Some(a));
+}
+
+#[test]
 fn upgrading_an_unknown_new_chat_changes_nothing() {
     let mut f = Fixture::new();
     f.open(chat_key(1));

@@ -1,14 +1,18 @@
-//! The centre's tab strip: the active worktree's chat tabs above the chat.
+//! The centre's tab strip: the active worktree's tabs, chats and files alike.
 //!
-//! Each tab shows its chat's provider icon and title; the open chat's tab is highlighted. The
-//! strip scrolls sideways when the tabs overflow, and "⌄" lists every tab. A tab's menu renames
-//! the chat (one name for both) or copies its session file's path. Files, diffs and terminals
-//! join the strip in later tickets.
+//! A chat tab shows its chat's provider icon and title; a file tab its file's icon and name
+//! (see [`file_tab`]). The tab in front is highlighted. The strip scrolls sideways when the tabs
+//! overflow, and "⌄" lists every tab. A chat tab's menu renames the chat (one name for both) or
+//! copies its session file's path. Diffs and terminals join the strip in later tickets.
+
+mod file_tab;
 
 use eframe::egui::{self, CornerRadius, FontId, Sense, Ui};
 
 use super::OxiApp;
 use super::chat_tabs::ChatTab;
+use super::file_explorer::{FileTabAction, StripTab};
+use super::layout::TabId;
 use crate::theme::*;
 use crate::ui::provider_icon::{IconTone, paint_provider_icon};
 
@@ -24,22 +28,25 @@ enum StripAction {
     Show(usize),
     Rename(usize),
     CopyPath(String),
+    /// A file or the scratchpad's tab.
+    File(TabId, FileTabAction),
 }
 
 impl OxiApp {
-    /// Draws the active worktree's chat tabs, before its chat list has loaded nothing.
-    pub(super) fn render_chat_tab_strip(&mut self, ui: &mut Ui) {
+    /// Draws the active worktree's tabs, before its chat list has loaded nothing.
+    pub(super) fn render_tab_strip(&mut self, ui: &mut Ui) {
         let wi = self.conv.active_workspace;
-        let Some(tabs) = self.chat_tabs(wi) else {
+        let Some(tabs) = self.strip_tabs(wi) else {
             return;
         };
         if tabs.is_empty() {
             return;
         }
-        let active_si = self.conv.workspaces[wi].active;
-        let shown = self.conv.workspaces[wi].sessions[active_si].chat_id;
-        let reveal = self.layouts.strip_shown != Some(shown);
-        self.layouts.strip_shown = Some(shown);
+        let front = self.front_tab().map(|(tab, _)| tab);
+        let shown = front.map(|tab| (wi, tab));
+        let reveal = self.layouts.strip_shown != shown;
+        self.layouts.strip_shown = shown;
+        let labels = self.file_tab_labels(&tabs);
         let mut action = None;
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), STRIP_H),
@@ -54,17 +61,29 @@ impl OxiApp {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
-                            for tab in &tabs {
-                                let active = tab.si == active_si;
-                                if let Some(a) = self.chat_tab(ui, wi, *tab, active, reveal) {
+                            for (tab, label) in tabs.iter().zip(&labels) {
+                                let active = Some(tab.tab()) == front;
+                                let picked = match (tab, label) {
+                                    (StripTab::Chat(chat), _) => {
+                                        self.chat_tab(ui, wi, *chat, active, reveal)
+                                    }
+                                    (_, Some(label)) => self
+                                        .file_tab(ui, tab, label, active, reveal)
+                                        .map(|a| StripAction::File(tab.tab(), a)),
+                                    (_, None) => None,
+                                };
+                                if let Some(a) = picked {
                                     action = Some(a);
                                 }
                             }
                         });
                     });
                 ui.add_space((strip_w - ui.min_rect().width()).max(0.0));
-                if let Some(si) = self.tab_dropdown(ui, wi, &tabs, active_si) {
-                    action = Some(StripAction::Show(si));
+                if let Some(picked) = self.tab_dropdown(ui, wi, &tabs, &labels, front) {
+                    action = Some(match picked {
+                        StripTab::Chat(chat) => StripAction::Show(chat.si),
+                        other => StripAction::File(other.tab(), FileTabAction::Show),
+                    });
                 }
             },
         );
@@ -78,6 +97,7 @@ impl OxiApp {
                 self.layouts.renaming = Some((session.chat_id, session.title.clone()));
             }
             Some(StripAction::CopyPath(path)) => ui.ctx().copy_text(path),
+            Some(StripAction::File(tab, action)) => self.file_tab_action(ui.ctx(), tab, action),
             None => {}
         }
     }
@@ -188,14 +208,15 @@ impl OxiApp {
         action
     }
 
-    /// "⌄": every tab of the strip, the open one checked. Returns the row picked.
+    /// "⌄": every tab of the strip, the one in front checked. Returns the tab picked.
     fn tab_dropdown(
         &self,
         ui: &mut Ui,
         wi: usize,
-        tabs: &[ChatTab],
-        active_si: usize,
-    ) -> Option<usize> {
+        tabs: &[StripTab],
+        labels: &[Option<String>],
+        front: Option<TabId>,
+    ) -> Option<StripTab> {
         let mut picked = None;
         let button = egui::Button::new(
             egui::RichText::new("⌄")
@@ -206,14 +227,19 @@ impl OxiApp {
         .min_size(egui::vec2(DROPDOWN_W, STRIP_H - 4.0));
         egui::containers::menu::MenuButton::from_button(button)
             .ui(ui, |ui| {
-                for tab in tabs {
-                    let title = &self.conv.workspaces[wi].sessions[tab.si].title;
-                    let title = sidebar_session_title_display(title);
+                for (tab, label) in tabs.iter().zip(labels) {
+                    let title = match (tab, label) {
+                        (StripTab::Chat(chat), _) => sidebar_session_title_display(
+                            &self.conv.workspaces[wi].sessions[chat.si].title,
+                        ),
+                        (_, Some(label)) => label.clone(),
+                        (_, None) => continue,
+                    };
                     if ui
-                        .add(egui::Button::selectable(tab.si == active_si, title))
+                        .add(egui::Button::selectable(Some(tab.tab()) == front, title))
                         .clicked()
                     {
-                        picked = Some(tab.si);
+                        picked = Some(tab.clone());
                         ui.close();
                     }
                 }
