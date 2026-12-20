@@ -111,12 +111,14 @@ impl OxiApp {
         self.conv.editor.explorer_reveal_pending = Some(explorer_path);
     }
 
+    /// Open a document and reveal it in Explorer's tree. The right sidebar stays as it is:
+    /// the tree follows the file the next time Files shows.
     pub(crate) fn open_editor_file(&mut self, path: PathBuf) {
         self.conv.editor.git_full_highlight_path = None;
         self.open_editor_file_impl(path, true);
     }
 
-    /// Open a document without changing or revealing the Explorer sidebar.
+    /// Open a document without revealing it in Explorer's tree.
     pub(crate) fn open_editor_file_only(&mut self, path: PathBuf) {
         self.open_editor_file_impl(path, false);
     }
@@ -195,10 +197,6 @@ impl OxiApp {
                 return;
             }
         };
-        if reveal_in_explorer {
-            self.conv.sidebar.mode = super::super::state::SidebarMode::Explorer;
-            self.conv.sidebar.open = true;
-        }
         self.conv.editor.hidden_active = None;
         if let Some(index) = self
             .conv

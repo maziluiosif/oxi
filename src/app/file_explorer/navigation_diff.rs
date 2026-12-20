@@ -40,7 +40,6 @@ impl OxiApp {
         self.conv.diff_view.open = false;
         self.conv.editor.diff_tab_active = false;
         if self.conv.editor.documents.is_empty() {
-            self.conv.sidebar.mode = super::super::state::SidebarMode::Chats;
             self.focus_active_view_next_frame();
         }
     }
@@ -147,8 +146,7 @@ impl OxiApp {
             }
             parent = directory.parent();
         }
-        self.conv.sidebar.mode = super::super::state::SidebarMode::Explorer;
-        self.conv.sidebar.open = true;
+        self.show_explorer(super::super::right_sidebar::ExplorerView::Files);
     }
 }
 

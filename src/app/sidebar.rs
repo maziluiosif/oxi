@@ -295,7 +295,6 @@ impl OxiApp {
     /// Search Chats shortcut from anywhere).
     pub(crate) fn open_sidebar_search(&mut self) {
         self.conv.sidebar.open = true;
-        self.conv.sidebar.mode = super::state::SidebarMode::Chats;
         self.conv.sidebar.search_open = true;
         self.conv.sidebar.focus_search = true;
     }

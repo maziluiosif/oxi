@@ -117,12 +117,8 @@ impl OxiApp {
         self.restore_active_session_config();
 
         // Surface the new chat no matter what was showing: hide any open editor/history diff so
-        // the transcript is in front, and if the sidebar is browsing files, flip it back to the
-        // chat list so the new chat is visible there too.
+        // the transcript is in front.
         self.reveal_chat_view();
-        if self.conv.sidebar.open && self.conv.sidebar.mode != super::state::SidebarMode::Chats {
-            self.conv.sidebar.mode = super::state::SidebarMode::Chats;
-        }
 
         self.conv.transcript.scroll_to_bottom_once = true;
         self.conv.composer.focus_next_frame = true;
