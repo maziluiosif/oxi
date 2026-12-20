@@ -288,6 +288,29 @@ impl SidebarSort {
     }
 }
 
+/// The tab the right sidebar shows. The choice is global, not per worktree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RightSidebarTab {
+    /// Changes, Branches, Git History and Compare for the active worktree.
+    #[default]
+    SourceControl,
+}
+
+impl RightSidebarTab {
+    /// The tabs in tab-bar order.
+    pub const ALL: [Self; 1] = [Self::SourceControl];
+
+    /// The tab the first launch after the upgrade opens on.
+    pub const FIRST_LAUNCH: Self = Self::SourceControl;
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SourceControl => "Source Control",
+        }
+    }
+}
+
 /// What the editor draws for spaces and tabs (Sublime's `draw_white_space`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]

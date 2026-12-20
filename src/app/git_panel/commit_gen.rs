@@ -10,7 +10,7 @@ use crate::git::{BRANCH_REFRESH, GitOp, GitState};
 use super::super::OxiApp;
 use super::super::state::{ConfirmAction, SidebarMode};
 
-/// Full working-tree refresh cadence while the Git panel or a diff tab is open and focused.
+/// Full working-tree refresh cadence while Source Control or a diff tab is open and focused.
 const FULL_REFRESH_INTERVAL: Duration = Duration::from_secs(4);
 /// Longest wait between automatic full refreshes, however slow they are.
 const MAX_FULL_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
@@ -19,43 +19,11 @@ const MAX_FULL_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 /// user's own actions do not queue behind one. Focus gain and branch switches still refresh
 /// at once.
 const FULL_REFRESH_COST_FACTOR: u32 = 8;
-/// Branch-only fallback cadence when the Git panel is closed (the `.git` watcher triggers
+/// Branch-only fallback cadence when Source Control is closed (the `.git` watcher triggers
 /// immediate refreshes on branch switches; this only catches remote ahead/behind drift).
 const BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 
 impl OxiApp {
-    /// Toggles the git panel. `None` toggles it on whatever tab it shows; `Some(tab)` switches
-    /// an open panel to `tab` and only hides it when `tab` is already showing.
-    pub(crate) fn toggle_git_panel_tab(&mut self, tab: Option<super::GitTab>) {
-        self.close_settings_page();
-
-        if self.conv.git_ui.open && tab.is_none_or(|tab| self.conv.git_ui.tab == tab) {
-            self.conv.git_ui.open = false;
-            self.conv.settings.git_open = false;
-            self.focus_active_view_next_frame();
-            if let Err(e) = self.conv.settings.save() {
-                self.run_state_mut(self.active_session_key()).stream_error =
-                    Some(format!("Save settings: {e}"));
-            }
-            return;
-        }
-
-        if let Some(tab) = tab {
-            self.conv.git_ui.tab = tab;
-        }
-        if !self.conv.git_ui.open {
-            self.conv.git_ui.open = true;
-            self.conv.settings.git_open = true;
-            if let Err(e) = self.conv.settings.save() {
-                self.run_state_mut(self.active_session_key()).stream_error =
-                    Some(format!("Save settings: {e}"));
-            }
-        }
-        self.ensure_git_channels();
-        let _ = self.conv.git_ui.tx.as_ref().map(|t| t.send(GitOp::Refresh));
-        self.focus_active_view_next_frame();
-    }
-
     pub(crate) fn bind_git_ctx(&mut self, ctx: &egui::Context) {
         self.conv.git_ctx = ctx.clone();
     }
@@ -67,7 +35,7 @@ impl OxiApp {
 
     fn needs_full_git_snapshot(&self) -> bool {
         !self.conv.settings_page.open
-            && (self.conv.git_ui.open
+            && (self.source_control_shown()
                 || (self.conv.sidebar.open && self.conv.sidebar.mode == SidebarMode::Explorer)
                 || self.conv.diff_view.open
                 || self
@@ -175,7 +143,7 @@ impl OxiApp {
             && let Some(wait) = interval.checked_sub(at.elapsed())
         {
             // Only keep a repaint timer running while the user is actively viewing git state;
-            // when the Git panel is closed, the `.git` watcher and focus-gain handle updates.
+            // when Source Control is closed, the `.git` watcher and focus-gain handle updates.
             if full {
                 ctx.request_repaint_after(wait);
             }

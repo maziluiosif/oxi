@@ -677,7 +677,7 @@ impl OxiApp {
     /// Where an editor marker click should compare: the Compare tab's base while it drives
     /// the gutter, otherwise the unstaged changes.
     pub(crate) fn gutter_diff_source(&self) -> DiffSource {
-        if self.conv.git_ui.open
+        if self.source_control_shown()
             && self.conv.git_ui.tab == crate::app::git_panel::GitTab::Compare
             && let Some(data) = self
                 .conv

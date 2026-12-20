@@ -542,6 +542,7 @@ All key-handling sites are updated together: command definitions and the palette
 |---|---|---|---|
 | Toggle left sidebar | ⌘B | Ctrl+B | Sidebar "Chats" mode |
 | Toggle right sidebar | ⌥⌘B | Ctrl+Alt+B | New (Ctrl+Alt+L sets the AltGr precedent) |
+| Toggle browser panel *(default)* | ⌥⇧⌘B | Ctrl+Alt+Shift+B | ⌥⌘B / Ctrl+Alt+B, now the right sidebar's |
 | Explorer (Files) | ⌘E | Ctrl+E | Left sidebar Explorer mode |
 | Find in Files | ⌘⇧F | Ctrl+Shift+F | Left sidebar Search mode |
 | Source Control | ⌘⇧B | Ctrl+Shift+B | The git panel |

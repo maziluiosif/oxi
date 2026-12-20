@@ -58,6 +58,7 @@ mod remote_admin;
 mod review;
 mod review_comments;
 mod rewind;
+mod right_sidebar;
 mod selection_to_chat;
 pub(crate) mod server_picker;
 pub(crate) mod servers;
@@ -192,8 +193,7 @@ impl OxiApp {
         let settings = AppSettings::load();
         let startup_notice = startup_notice();
         crate::agent::activity_log::set_enabled(settings.activity_log_enabled);
-        let git_open = settings.git_open;
-        let git_width = settings.git_width;
+        let right_sidebar = right_sidebar::RightSidebarState::from_settings(&settings);
         let browser_panel_open = settings.browser_panel_open;
         let browser_panel_width = settings.browser_panel_width;
         let browser_binary_path = settings.browser_binary_path.clone();
@@ -329,11 +329,8 @@ impl OxiApp {
                 split: None,
                 pending_split: None,
                 chores: Vec::new(),
-                git_ui: state::GitUiState {
-                    open: git_open,
-                    width: git_width,
-                    ..Default::default()
-                },
+                right_sidebar,
+                git_ui: state::GitUiState::default(),
                 browser_ui: browser_panel::BrowserPanelState {
                     open: browser_panel_open,
                     width: browser_panel_width,

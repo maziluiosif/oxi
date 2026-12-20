@@ -10,10 +10,10 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 - **egui/eframe 0.35.** The panels are rects placed by hand in `src/app/main_area.rs`:
   - left: the sidebar, whose mode is `SidebarMode::{Chats, Explorer, Search}` (`src/app/state.rs:136`)
   - centre: a chat, the editor, a Chat|Editor split or a Chat|Chat split (`src/app/split_view.rs`)
-  - right: the git panel (`git_panel.rs`, `GitTab::{Changes, Branches, History, Compare}`)
+  - right: the right sidebar (`src/app/right_sidebar.rs`: `RightSidebarState` at `conv.right_sidebar`, the tab bar, `toggle_right_sidebar`, `show_right_sidebar_tab`, `source_control_shown`). Its tabs are `settings::RightSidebarTab` (`settings/app_settings/types.rs`), only `SourceControl` so far. Source Control is `git_panel.rs` (`render_source_control`, `GitTab::{Changes, Branches, History, Compare}`; History is labelled "Git History")
   - bottom: the terminal panel (`terminal_panel.rs`), parked per workspace (at most 6, `terminal_panel.rs:34`), and the status bar
 - After the change, `main_area.rs` keeps placing the columns by hand: left sidebar, centre groups, right sidebar. The terminal panel and status bar stay as `Panel::bottom`.
-- **Window chrome** is in `src/ui/window_chrome.rs` and focus mode in `src/app/focus_mode.rs`.
+- **Window chrome** is in `src/ui/window_chrome.rs` (`sidebar_toggle` top-left, `right_sidebar_toggle` top-right) and focus mode in `src/app/focus_mode.rs` (hides both sidebars and the terminal).
 
 ## Editor and diffs
 
@@ -79,7 +79,8 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
 - **Directories:** `app_dirs::config_dir()` and `app_dirs::data_dir()` already end in `/oxi`. Git worktrees are created under `data_dir()/worktrees` (`src/git/worktree.rs:15`).
 - **Chats** are stored as JSONL under `home_config_dir()/sessions/--<sanitized root>--/`. The paths are built by `default_session_dir` and `sanitize_path_component` in `src/session_store/paths.rs`. Move the sanitizer into a shared helper, for example `fsutil::workspace_dir_name(root)`.
 - **settings.json** holds:
-  - sidebar width, `git_open`, `git_width` and terminal height
+  - sidebar width and terminal height
+  - `right_sidebar_open`, `right_sidebar_width`, `right_sidebar_tab` and the `layout_v1_migrated` flag. The flag gates the global settings migration (`migrate_to_tabbed_layout` in `settings/app_settings/migration.rs`); a file without it predates the layout (`from_current_value`), a fresh install starts migrated. The old `git_open`/`git_width` keys are read once and dropped
   - `workspaces: Vec<WorkspaceEntry>` (`settings/app_settings/types.rs:246`), each with `root_path`, `folded`, `pinned`, `archived`, `folded_groups` and `added_at`
   - the global `last_active_workspace_root_path` and `last_active_session_file`
 - **Root normalisation** (trailing slash) is in `settings/app_settings/migration.rs:371-387`.
@@ -147,7 +148,7 @@ src/app/layout/
 | `pending_split` | 6 in 4 files |
 | `SplitView` and `conv.split` | 18 in 4 files |
 | `SidebarMode` | 43 in 15 files |
-| `git_ui.open` (including `pull_requests.rs`, `focus_mode.rs`, `commit_gen.rs`, `browser_panel.rs`) | 36 in 13 files |
+| `git_ui.open` (including `pull_requests.rs`, `focus_mode.rs`, `commit_gen.rs`, `browser_panel.rs`) | replaced by `conv.right_sidebar.open` and `source_control_shown()` (ticket 15) |
 | `completion_unseen` | 33 in 12 files |
 | `Workspace.active` (kept as a derived cache) | 45 in 17 files |
 

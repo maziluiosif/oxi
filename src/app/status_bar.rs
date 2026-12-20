@@ -39,10 +39,6 @@ impl OxiApp {
                         egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
                         egui::Key::F,
                     );
-                    let key_sb = super::commands::shortcut_label(
-                        egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
-                        egui::Key::B,
-                    );
                     let key_comma =
                         super::commands::shortcut_label(egui::Modifiers::COMMAND, egui::Key::Comma);
                     let key_term = super::commands::shortcut_label(
@@ -190,7 +186,9 @@ impl OxiApp {
                             );
                         }
                         let key_browser = super::commands::shortcut_label(
-                            egui::Modifiers::COMMAND.plus(egui::Modifiers::ALT),
+                            egui::Modifiers::COMMAND
+                                .plus(egui::Modifiers::ALT)
+                                .plus(egui::Modifiers::SHIFT),
                             egui::Key::B,
                         );
                         let browser_snap = crate::browser::BrowserManager::shared().ui_snapshot();
@@ -231,8 +229,8 @@ impl OxiApp {
 
                         if self.conv.git.repo {
                             self.render_pr_pill(ui);
-                            let branches_on =
-                                self.conv.git_ui.open && self.conv.git_ui.tab == GitTab::Branches;
+                            let branches_on = self.source_control_shown()
+                                && self.conv.git_ui.tab == GitTab::Branches;
                             let mut label = self.conv.git.branch.clone();
                             if self.conv.git.ahead > 0 {
                                 label.push_str(&format!(" \u{2191}{}", self.conv.git.ahead));
@@ -274,9 +272,9 @@ impl OxiApp {
                                 )
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text(if branches_on {
-                                    format!("{label}\nHide git panel ({key_sb})")
+                                    format!("{label}\nHide Source Control")
                                 } else {
-                                    format!("{label}\nOpen git branches ({key_sb})")
+                                    format!("{label}\nShow branches in Source Control")
                                 });
                             crate::ui::chrome::paint_status_bar_hover(
                                 ui,
