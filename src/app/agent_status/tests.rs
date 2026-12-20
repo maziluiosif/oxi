@@ -589,7 +589,7 @@ fn the_tab_strip_shows_each_status_glyph() {
         .build_ui_state(
             |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
                 0 => crate::theme::apply_theme(ui.ctx(), "dark"),
-                _ => app.render_chat_tab_strip(ui),
+                _ => app.render_tab_strip(ui),
             },
             app,
         );
@@ -663,7 +663,7 @@ fn a_tabs_menu_marks_its_chat_unread_and_read() {
         .build_ui_state(
             |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
                 0 => crate::theme::apply_theme(ui.ctx(), "dark"),
-                _ => app.render_chat_tab_strip(ui),
+                _ => app.render_tab_strip(ui),
             },
             app,
         );

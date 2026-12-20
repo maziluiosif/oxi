@@ -54,6 +54,10 @@ pub(crate) enum Command {
         key: TabKey,
         place: Place,
     },
+    /// Opens a new terminal tab whose shell starts in `cwd`, at the end of the active group (⌘T).
+    OpenTerminal {
+        cwd: PathBuf,
+    },
     /// Opens a link clicked in the chat tab `from`: while split, in the other group, moving the
     /// tab there if it is open beside the chat; otherwise in the active group.
     Route {
@@ -274,6 +278,14 @@ impl LayoutStore {
         self.worktrees
             .values_mut()
             .any(|w| w.upgrade_chat(id, &session_file))
+    }
+
+    /// A file or folder of worktree `root` was renamed from `from` to `to`: its file and diff
+    /// tabs follow in place. Returns whether any tab changed.
+    pub(crate) fn rename_path(&mut self, root: &Path, from: &Path, to: &Path) -> bool {
+        self.worktrees
+            .get_mut(root)
+            .is_some_and(|w| w.rename_path(from, to))
     }
 
     /// The chat the composer and other chat-wide code act on (Q62): the focused group's active

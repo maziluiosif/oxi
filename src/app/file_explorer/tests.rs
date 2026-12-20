@@ -601,3 +601,96 @@ fn a_partly_deleted_folder_closes_only_the_tabs_whose_files_are_gone() {
     }
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// An app showing one worktree at `root`, its tabs loaded.
+fn app_with_tabs(root: &std::path::Path) -> crate::app::OxiApp {
+    crate::secrets::use_mock_store();
+    let mut app = crate::app::OxiApp::new();
+    app.conv.workspaces = vec![crate::app::Workspace {
+        root_path: root.to_string_lossy().into_owned(),
+        sessions: vec![crate::app::OxiApp::blank_session("Chat")],
+        active: 0,
+        sidebar_folded: false,
+        pinned: Vec::new(),
+        archived: Vec::new(),
+        folded_groups: Vec::new(),
+        added_at: None,
+        worktree: None,
+    }];
+    app.conv.active_workspace = 0;
+    app.conv.no_workspace = false;
+    app.flow.sessions.clear();
+    app.restore_layouts();
+    app
+}
+
+/// The file tabs of the shown worktree, as paths, in strip order.
+fn file_tabs(app: &crate::app::OxiApp) -> Vec<PathBuf> {
+    app.strip_tabs(app.conv.active_workspace)
+        .unwrap()
+        .into_iter()
+        .filter_map(|tab| match tab {
+            super::StripTab::File { path, .. } => Some(path),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn deleting_a_folder_in_explorer_closes_the_tabs_of_its_files() {
+    use super::super::state::FileOperation;
+    let root = temp_folder("oxi-delete-folder-tabs");
+    std::fs::create_dir_all(root.join("x")).unwrap();
+    for name in ["a.md", "x/one.md", "x/two.md"] {
+        std::fs::write(root.join(name), "original").unwrap();
+    }
+    let mut app = app_with_tabs(&root);
+    for name in ["a.md", "x/one.md", "x/two.md"] {
+        app.open_editor_file(root.join(name));
+    }
+
+    app.apply_file_operation(FileOperation::DeleteFolder(root.join("x")));
+    app.follow_file_tabs(true);
+
+    assert_eq!(file_tabs(&app), [root.join("a.md")]);
+    assert_eq!(
+        app.conv.editor.active_document().map(|d| d.path.clone()),
+        Some(root.join("a.md"))
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn renaming_an_open_file_or_its_folder_in_explorer_keeps_its_tab_in_place() {
+    use super::super::state::FileOperation;
+    let root = temp_folder("oxi-rename-tabs");
+    std::fs::create_dir_all(root.join("x")).unwrap();
+    for name in ["a.md", "x/b.md", "c.md"] {
+        std::fs::write(root.join(name), "original").unwrap();
+    }
+    let mut app = app_with_tabs(&root);
+    for name in ["a.md", "x/b.md", "c.md"] {
+        app.open_editor_file(root.join(name));
+    }
+
+    app.conv.editor.file_operation_name = "renamed.md".into();
+    app.apply_file_operation(FileOperation::Rename(root.join("a.md")));
+    app.conv.editor.file_operation_name = "y".into();
+    app.apply_file_operation(FileOperation::Rename(root.join("x")));
+    app.follow_file_tabs(true);
+
+    assert_eq!(
+        file_tabs(&app),
+        [
+            root.join("renamed.md"),
+            root.join("y/b.md"),
+            root.join("c.md")
+        ]
+    );
+    assert_eq!(
+        app.conv.editor.documents.len(),
+        3,
+        "no document was reopened"
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}

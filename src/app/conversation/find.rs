@@ -104,7 +104,10 @@ pub(super) fn matching_units(
 impl OxiApp {
     /// Open the find bar of the active chat (Cmd/Ctrl+F).
     pub(crate) fn open_chat_find(&mut self) {
-        let key = self.active_session_key();
+        // On the landing view there is no chat to search.
+        let Some(key) = self.current_chat_key() else {
+            return;
+        };
         let find = self
             .transcript_mut(key)
             .find

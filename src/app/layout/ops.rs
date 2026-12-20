@@ -74,6 +74,18 @@ impl Worktree {
         match command {
             Command::Open { key, place } => self.open(key, place, false, facts),
             Command::Preview { key, place } => self.open(key, place, true, facts),
+            Command::OpenTerminal { cwd } => {
+                let outcome = self.open(TabKey::Terminal, Place::Active, false, facts);
+                // A terminal always opens a tab of its own, in front.
+                if let Some(tab) = self
+                    .layout
+                    .active_tab()
+                    .and_then(|t| self.layout.tab_mut(t))
+                {
+                    tab.cwd = Some(cwd);
+                }
+                outcome
+            }
             Command::Route { key, from } => self.route(key, from, facts),
             Command::Promote(tab) => {
                 self.promote(tab);
@@ -584,6 +596,28 @@ impl Worktree {
         true
     }
 
+    /// A file or folder at `from` was renamed to `to`: the tabs of files and diffs under it
+    /// follow, keeping their ids and places. A tab already showing a new path gives way.
+    pub(super) fn rename_path(&mut self, from: &Path, to: &Path) -> bool {
+        let moved: Vec<(TabId, TabKey)> = self
+            .layout
+            .tabs
+            .iter()
+            .filter_map(|(id, tab)| Some((*id, renamed_key(&tab.key, from, to)?)))
+            .collect();
+        for (id, key) in &moved {
+            if let Some(duplicate) = self.layout.find(key)
+                && !moved.iter().any(|(m, _)| *m == duplicate)
+            {
+                self.layout.remove(duplicate);
+            }
+            if let Some(tab) = self.layout.tab_mut(*id) {
+                tab.key = key.clone();
+            }
+        }
+        !moved.is_empty()
+    }
+
     /// Q62: the focused group's active tab if it is a chat, else the most recently focused
     /// chat tab, else none.
     pub(super) fn current_chat(&self) -> Option<&ChatRef> {
@@ -591,5 +625,26 @@ impl Worktree {
         active
             .chain(self.recent_chats.iter().copied())
             .find_map(|tab| self.layout.tab(tab)?.key.chat())
+    }
+}
+
+/// `key` with its path moved from under `from` to under `to`, if it names a path under `from`.
+fn renamed_key(key: &TabKey, from: &Path, to: &Path) -> Option<TabKey> {
+    let moved = |path: &Path| {
+        let rest = path.strip_prefix(from).ok()?;
+        // Joining an empty path would add a trailing separator.
+        Some(if rest.as_os_str().is_empty() {
+            to.to_path_buf()
+        } else {
+            to.join(rest)
+        })
+    };
+    match key {
+        TabKey::File(path) => Some(TabKey::File(moved(path)?)),
+        TabKey::Diff { path, source } => Some(TabKey::Diff {
+            path: moved(path)?,
+            source: source.clone(),
+        }),
+        _ => None,
     }
 }

@@ -8,6 +8,7 @@ use super::OxiApp;
 impl eframe::App for OxiApp {
     fn on_exit(&mut self) {
         self.flush_drafts_now();
+        self.save_terminal_scrollback();
         self.flush_layout_json();
         if let Some(mut host) = self.native_webview.take() {
             host.shutdown();
@@ -62,8 +63,9 @@ impl eframe::App for OxiApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        // The current chat follows the active tab.
+        // The current chat and the shown document follow the active tab.
         self.follow_layout();
+        self.follow_file_tabs(ctx.input(|i| i.focused));
         #[cfg(target_os = "macos")]
         super::macos_dnd::install_for_frame(ctx, frame);
         #[cfg(not(target_os = "macos"))]
@@ -404,7 +406,8 @@ impl OxiApp {
     /// Cmd/Ctrl+Alt+Shift+B the browser, Cmd/Ctrl+E workspace explorer, Cmd/Ctrl+Shift+N opens
     /// the scratchpad, Cmd/Ctrl+P opens any workspace file, Cmd/Ctrl+Shift+P the
     /// command palette, Cmd/Ctrl+, settings,
-    /// Cmd/Ctrl+S saves, Cmd/Ctrl+W closes the editor tab, Cmd/Ctrl+F finds (Cmd+G / F3 next, with Shift previous), F12 goes to the
+    /// Cmd/Ctrl+S saves, Cmd/Ctrl+T opens a terminal tab, Cmd/Ctrl+W closes the editor or terminal
+    /// tab, Cmd/Ctrl+F finds (Cmd+G / F3 next, with Shift previous), F12 goes to the
     /// definition under the caret, Cmd/Ctrl+R lists the file's symbols, Cmd/Ctrl+Shift+R the
     /// project's, Ctrl+G (macOS) goes to a line, Cmd/Ctrl+. stops a run.
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
@@ -413,12 +416,17 @@ impl OxiApp {
         }
         let cmd = Modifiers::COMMAND;
         let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
-        // A focused terminal pane (or its find bar) owns Escape, Find Next/Previous, Cmd/Ctrl+\
-        // and the prompt-stepping arrows: they go to the PTY or the terminal's own find bar.
-        // The panel is not drawn while Settings is open, so its focus flag is stale there.
-        let terminal_focused = self.conv.terminal_panel.open
-            && !self.conv.settings_page.open
-            && self.terminal_ui.had_focus_last_frame;
+        // A focused terminal (a tab, or a pane of the panel or its find bar) owns Escape, Find
+        // Next/Previous, Cmd/Ctrl+\ and the prompt-stepping arrows: they go to the PTY or the
+        // panel's own find bar. Terminals are not drawn while Settings is open, so their focus
+        // flags are stale there.
+        let terminal_focused = matches!(
+            self.key_focus(ctx),
+            super::terminal_tabs::KeyFocus::TerminalTab
+                | super::terminal_tabs::KeyFocus::TerminalPanel
+        );
+        // ⌘T, ⌘W, and off macOS Ctrl+Shift+W in a terminal.
+        self.handle_tab_command_keys(ctx);
         let (
             new_chat,
             toggle_term,
@@ -432,7 +440,7 @@ impl OxiApp {
             open_settings,
             open_scratchpad,
             save_file,
-            close_tab,
+            reopen_tab,
             find_file,
             find_replace,
             find_next,
@@ -463,7 +471,7 @@ impl OxiApp {
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::Comma),
                 i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::N),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::S),
-                i.modifiers.matches_exact(cmd) && i.key_pressed(Key::W),
+                i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::T),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::F),
                 // Sublime's Replace: Cmd+Alt+F on macOS (Cmd+H hides the app), Ctrl+H elsewhere.
                 if cfg!(target_os = "macos") {
@@ -508,8 +516,8 @@ impl OxiApp {
             Some(i.modifiers.shift)
         });
         let chat_step = chat_step.or_else(|| ctx.input_mut(super::tab_strip::take_tab_bracket));
-        // ⌘1–9 (Alt+1–9 elsewhere) picks a tab; while a document shows, an editor tab
-        // (`handle_editor_tab_keys` has taken the key already).
+        // ⌘1–9 (Alt+1–9 elsewhere) picks a tab of the strip (without one, an open document:
+        // `handle_editor_tab_keys` has taken the key already).
         // A pending Cmd/Ctrl+K chord owns the digit (⌘K ⌘1 folds).
         let tab_digit = if self.conv.settings_page.open
             || self.conv.editor.file_picker_open
@@ -594,17 +602,20 @@ impl OxiApp {
         if let Some(back) = chat_step
             && pickers_free
         {
-            // In the editor it walks the open files, as in Sublime; over the chat, the chats.
-            if self.conv.editor.active_document().is_some() {
-                self.cycle_editor_tab(back);
-            } else if !self.step_chat_tab(back) {
-                self.cycle_chat(back);
+            // The strip's tabs, chats and files alike. A worktree without tabs yet walks the
+            // open files in the editor, as in Sublime, and the chats over the chat.
+            if !self.step_tab(back) {
+                if self.conv.editor.active_document().is_some() {
+                    self.cycle_editor_tab(back);
+                } else {
+                    self.cycle_chat(back);
+                }
             }
         }
         if let Some(n) = tab_digit
             && pickers_free
         {
-            self.select_chat_tab(n);
+            self.select_tab(n);
         }
         if let Some(step) = sidebar_step
             && pickers_free
@@ -686,18 +697,19 @@ impl OxiApp {
         {
             self.save_editor_file(ctx);
         }
-        if close_tab
+        if reopen_tab
+            && !terminal_focused
             && !self.conv.settings_page.open
             && !self.conv.editor.file_picker_open
-            && self.conv.editor.prompt.is_none()
         {
-            self.close_active_editor_tab();
+            self.reopen_closed_tab();
         }
         if find_file
             && !self.conv.settings_page.open
             && !self.conv.editor.file_picker_open
             && self.conv.editor.active_document().is_none()
             && !(self.conv.diff_view.open && self.conv.git.diff.is_some())
+            && self.terminal_tab_in_front().is_none()
         {
             self.open_chat_find();
         }

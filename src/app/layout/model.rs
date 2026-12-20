@@ -6,7 +6,7 @@
 //! commands, which keep the invariants listed on [`Layout`].
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::status::Outcome;
 
@@ -139,6 +139,11 @@ impl Tab {
 
     pub(crate) fn view_only(&self) -> bool {
         self.view_only
+    }
+
+    /// The directory a terminal tab's shell starts in.
+    pub(crate) fn cwd(&self) -> Option<&Path> {
+        self.cwd.as_deref()
     }
 
     pub(crate) fn last_outcome(&self) -> Option<Outcome> {

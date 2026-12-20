@@ -360,16 +360,8 @@ impl OxiApp {
             ));
             return;
         }
-        // Writing in an archived chat brings it back to the list.
-        if let Some(file) = self.session_by_key(key).session_file.clone() {
-            let ws = &mut self.conv.workspaces[key.workspace_idx];
-            if ws.archived.contains(&file) {
-                ws.archived.retain(|f| f != &file);
-                self.sync_workspaces_to_settings();
-                // And to the tabs.
-                self.layout_chats_changed(key.workspace_idx);
-            }
-        }
+        // Writing in an archived chat brings it back, as a tab.
+        self.unarchive_chat(key);
         // A turn run from an editor (the headless daemon) a moment ago must not be overwritten.
         self.reload_session_if_changed(key);
         let command = super::compaction::parse_slash_command(&text);

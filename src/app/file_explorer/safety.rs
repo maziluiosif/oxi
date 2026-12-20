@@ -91,7 +91,7 @@ impl OxiApp {
 
     /// Drop a tab and focus the remaining document or the chat composer.
     fn close_editor_document(&mut self, index: usize) {
-        self.conv.editor.remove_document(index);
+        self.drop_document(index);
         if self.conv.editor.active.is_some() {
             self.conv.editor.focus_editor_next_frame = true;
         } else if self.conv.editor.documents.is_empty()
@@ -310,7 +310,7 @@ impl OxiApp {
                 self.close_editor_document(index);
             }
             EditorPrompt::Reload(_) => {
-                self.conv.editor.active = Some(index);
+                self.show_document(index);
                 self.reload_active_editor_file();
                 if self.conv.editor.error.is_some() {
                     return;

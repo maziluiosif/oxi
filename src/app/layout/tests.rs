@@ -534,6 +534,36 @@ fn every_terminal_gets_its_own_tab() {
 }
 
 #[test]
+fn a_new_terminal_opens_in_front_at_the_end_of_the_active_group_in_its_directory() {
+    let (mut f, [a, ..]) = split_fixture();
+    f.apply(Command::Focus(a));
+    let first = Path::new(ROOT).join("first");
+    f.apply(Command::OpenTerminal { cwd: first.clone() });
+    let first_tab = f.layout().active_tab().unwrap();
+
+    let effects = f.apply(Command::OpenTerminal { cwd: root() });
+
+    assert_eq!(effects, vec![]);
+    assert_eq!(
+        f.strips(),
+        vec![
+            vec![
+                file("a.rs"),
+                file("b.rs"),
+                TabKey::Terminal,
+                TabKey::Terminal
+            ],
+            vec![file("c.rs")]
+        ]
+    );
+    let second_tab = f.layout().active_tab().unwrap();
+    assert_ne!(second_tab, first_tab, "a terminal never reuses another");
+    let cwd = |tab| f.layout().tab(tab).unwrap().cwd().map(Path::to_path_buf);
+    assert_eq!(cwd(first_tab), Some(first));
+    assert_eq!(cwd(second_tab), Some(root()));
+}
+
+#[test]
 fn an_owned_chat_opens_as_a_view_only_tab_at_the_end_of_the_active_group() {
     let mut f = Fixture::new();
     f.open(chat_key(1));
@@ -1332,6 +1362,61 @@ fn the_chat_key_upgrades_in_place_once_the_session_file_exists() {
         f.apply(Command::close(tab)),
         vec![Effect::ArchiveChat(chat(1))]
     );
+}
+
+#[test]
+fn renaming_a_file_or_folder_keeps_its_tabs_in_place() {
+    let mut f = Fixture::new();
+    let a = f.open(file("src/a.rs"));
+    let chat_tab = f.open(chat_key(1));
+    let b = f.open(file("src/b.rs"));
+    let diff = f.open(TabKey::Diff {
+        path: Path::new(ROOT).join("src/b.rs"),
+        source: DiffSource::Staged,
+    });
+    let other = f.open(file("srcs/c.rs"));
+
+    let renamed = f.store.rename_path(
+        &root(),
+        &Path::new(ROOT).join("src"),
+        &Path::new(ROOT).join("lib"),
+    );
+
+    assert!(renamed);
+    assert_invariants(f.layout());
+    assert_eq!(f.layout().find(&file("lib/a.rs")), Some(a));
+    assert_eq!(f.layout().find(&file("lib/b.rs")), Some(b));
+    assert_eq!(
+        f.layout().find(&TabKey::Diff {
+            path: Path::new(ROOT).join("lib/b.rs"),
+            source: DiffSource::Staged,
+        }),
+        Some(diff)
+    );
+    assert_eq!(
+        f.layout().find(&file("srcs/c.rs")),
+        Some(other),
+        "not under src"
+    );
+    assert_eq!(f.layout().find(&chat_key(1)), Some(chat_tab));
+    assert_eq!(f.layout().active_tab(), Some(other));
+}
+
+#[test]
+fn renaming_onto_an_open_path_keeps_the_renamed_tab_only() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    f.open(file("b.rs"));
+
+    f.store.rename_path(
+        &root(),
+        &Path::new(ROOT).join("a.rs"),
+        &Path::new(ROOT).join("b.rs"),
+    );
+
+    assert_invariants(f.layout());
+    assert_eq!(f.strips(), vec![vec![file("b.rs")]]);
+    assert_eq!(f.layout().find(&file("b.rs")), Some(a));
 }
 
 #[test]

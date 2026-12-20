@@ -37,6 +37,7 @@ pub(crate) enum AppAction {
     ToggleWordWrap,
     ToggleMinimap,
     NewGeneralChat,
+    NewTerminal,
     ChatSplit,
     WorktreeSplit,
     FocusSplitPane,
@@ -276,6 +277,13 @@ fn build_menus() -> Vec<MenuSpec> {
     // colliding with Show More/Less of Project (⌥⌘↓ / ↑ on macOS) or Add Caret Above/Below.
     let prompt_step = super::conversation::prompt_step_modifiers();
     let bracket = if MAC { ctrl } else { cmd() };
+    // ⌘T. Off macOS, Ctrl+T is Transpose while the editor has focus (and goes to a focused
+    // shell), so the menu runs the action instead of replaying the keys there.
+    let new_terminal = if MAC {
+        keys("New Terminal", cmd(), Key::T)
+    } else {
+        run("New Terminal", NewTerminal)
+    };
     // Ctrl+G is Find Next outside macOS; Go to Line is `:` in the picker there.
     let goto_line = if MAC {
         keys("Go to Line…", ctrl, Key::G)
@@ -304,6 +312,7 @@ fn build_menus() -> Vec<MenuSpec> {
             title: "File",
             entries: vec![
                 c(keys("New Chat", cmd(), Key::N)),
+                c(new_terminal),
                 c(keys("New Scratchpad", cmd_shift(), Key::N)),
                 c(run("New General Chat", NewGeneralChat)),
                 Separator,
@@ -312,7 +321,9 @@ fn build_menus() -> Vec<MenuSpec> {
                     .palette("Remote: Open a Folder on an SSH Host")),
                 Separator,
                 editor(keys("Save", cmd(), Key::S)),
-                editor(keys("Close Tab", cmd(), Key::W).palette("File: Close Editor Tab")),
+                c(keys("Close Tab", cmd(), Key::W).palette("File: Close Tab")),
+                c(keys("Reopen Closed Tab", cmd_shift(), Key::T)
+                    .palette("File: Reopen Closed Tab")),
                 editor(
                     run("Close All Tabs", CloseAllEditorTabs)
                         .palette("File: Close All Editor Tabs"),
@@ -786,6 +797,13 @@ impl OxiApp {
 
     fn run_app_action(&mut self, ctx: &egui::Context, action: AppAction) {
         match action {
+            // The landing view shows no chat to act on.
+            AppAction::ExportChat
+            | AppAction::AttachImage
+            | AppAction::ChatSplit
+            | AppAction::FocusSplitPane
+            | AppAction::ToggleSplitMirror
+                if self.current_chat_key().is_none() => {}
             AppAction::CheckForUpdates => {
                 self.conv.settings_page.tab = SettingsTab::About;
                 self.open_settings_page();
@@ -819,6 +837,7 @@ impl OxiApp {
             AppAction::ToggleWordWrap => self.toggle_word_wrap(),
             AppAction::ToggleMinimap => self.toggle_minimap(),
             AppAction::NewGeneralChat => self.new_general_chat(),
+            AppAction::NewTerminal => self.open_terminal_tab(),
             AppAction::CloseAllEditorTabs => self.request_close_all_editor_tabs(),
             AppAction::ChatSplit => self.new_chat_split(),
             AppAction::WorktreeSplit => self.start_worktree_split(),

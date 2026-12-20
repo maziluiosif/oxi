@@ -1,17 +1,22 @@
-//! The centre's tab strip: the active worktree's chat tabs above the chat.
+//! The centre's tab strip: the active worktree's tabs, chats, files and terminals alike.
 //!
-//! Each tab shows its chat's provider icon, status glyph and title, bold while the chat is
-//! unseen; the open chat's tab is highlighted. The strip scrolls sideways when the tabs
-//! overflow, and "⌄" lists every tab. A tab's menu renames the chat (one name for both), copies
-//! its session file's path, or marks it read or unread. Files, diffs and terminals join the
-//! strip in later tickets.
+//! A chat tab shows its chat's provider icon, status glyph and title, bold while the chat is
+//! unseen; a file tab its file's icon and name (see [`file_tab`]); a terminal tab what runs in
+//! it. The tab in front is highlighted. The strip scrolls sideways when the tabs overflow, "+"
+//! opens a new chat or terminal, and "⌄" lists every tab. A tab's ✕, a middle click or its menu's
+//! Close closes it; a closed chat is stopped and archived. A chat tab's menu also renames the chat
+//! (one name for both), copies its session file's path, or marks it read or unread. Diffs join
+//! the strip in a later ticket.
+
+mod file_tab;
 
 use eframe::egui::{self, CornerRadius, FontId, Sense, Ui};
 
 use super::OxiApp;
 use super::agent_status::{GLYPH, paint_status_glyph};
 use super::chat_tabs::ChatTab;
-use super::layout::ChatStatus;
+use super::file_explorer::{FileTabAction, StripTab};
+use super::layout::{ChatStatus, TabId};
 use crate::theme::*;
 use crate::ui::provider_icon::{IconTone, paint_provider_icon};
 
@@ -21,37 +26,46 @@ const TAB_PAD_X: f32 = 10.0;
 const ICON: f32 = 14.0;
 const GAP: f32 = 6.0;
 const DROPDOWN_W: f32 = 26.0;
+const CLOSE_W: f32 = 16.0;
 
 /// What the strip asks for this frame.
 enum StripAction {
     Show(usize),
+    ShowTerminal(TabId),
+    /// A tab's ✕, middle click or Close.
+    Close(TabId),
     Rename(usize),
     CopyPath(String),
     /// Mark as Read (`false`) or Mark as Unread (`true`).
     MarkUnseen(usize, bool),
+    NewChat,
+    NewTerminal,
+    /// A file or the scratchpad's tab.
+    File(TabId, FileTabAction),
 }
 
 impl OxiApp {
-    /// Draws the active worktree's chat tabs, before its chat list has loaded nothing.
-    pub(super) fn render_chat_tab_strip(&mut self, ui: &mut Ui) {
+    /// Draws the active worktree's tabs, before its chat list has loaded nothing.
+    pub(super) fn render_tab_strip(&mut self, ui: &mut Ui) {
         let wi = self.conv.active_workspace;
-        let Some(tabs) = self.chat_tabs(wi) else {
+        let Some(tabs) = self.strip_tabs(wi) else {
             return;
         };
         if tabs.is_empty() {
             return;
         }
-        let active_si = self.conv.workspaces[wi].active;
-        let shown = self.conv.workspaces[wi].sessions[active_si].chat_id;
-        let reveal = self.layouts.strip_shown != Some(shown);
-        self.layouts.strip_shown = Some(shown);
+        let front = self.front_tab().map(|(tab, _)| tab);
+        let shown = front.map(|tab| (self.layout_root(wi), tab));
+        let reveal = self.layouts.strip_shown != shown;
+        self.layouts.strip_shown = shown;
+        let labels = self.file_tab_labels(&tabs);
         let mut action = None;
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), STRIP_H),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                let strip_w = (ui.available_width() - DROPDOWN_W).max(0.0);
+                let strip_w = (ui.available_width() - 2.0 * DROPDOWN_W).max(0.0);
                 egui::ScrollArea::horizontal()
                     .id_salt("chat_tab_strip")
                     .max_width(strip_w)
@@ -59,17 +73,36 @@ impl OxiApp {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
-                            for tab in &tabs {
-                                let active = tab.si == active_si;
-                                if let Some(a) = self.chat_tab(ui, wi, *tab, active, reveal) {
+                            for (tab, label) in tabs.iter().zip(&labels) {
+                                let active = Some(tab.tab()) == front;
+                                let picked = match (tab, label) {
+                                    (StripTab::Chat(chat), _) => {
+                                        self.chat_tab(ui, wi, *chat, active, reveal)
+                                    }
+                                    (StripTab::Terminal(id, n), _) => {
+                                        self.terminal_tab(ui, wi, *id, *n, active, reveal)
+                                    }
+                                    (_, Some(label)) => self
+                                        .file_tab(ui, tab, label, active, reveal)
+                                        .map(|a| StripAction::File(tab.tab(), a)),
+                                    (_, None) => None,
+                                };
+                                if let Some(a) = picked {
                                     action = Some(a);
                                 }
                             }
                         });
                     });
                 ui.add_space((strip_w - ui.min_rect().width()).max(0.0));
-                if let Some(si) = self.tab_dropdown(ui, wi, &tabs, active_si) {
-                    action = Some(StripAction::Show(si));
+                if let Some(a) = new_tab_menu(ui) {
+                    action = Some(a);
+                }
+                if let Some(picked) = self.tab_dropdown(ui, wi, &tabs, &labels, front) {
+                    action = Some(match picked {
+                        StripTab::Chat(chat) => StripAction::Show(chat.si),
+                        StripTab::Terminal(id, _) => StripAction::ShowTerminal(id),
+                        other => StripAction::File(other.tab(), FileTabAction::Show),
+                    });
                 }
             },
         );
@@ -78,6 +111,8 @@ impl OxiApp {
                 self.select_session_in_workspace(wi, si);
                 self.reveal_chat_view();
             }
+            Some(StripAction::ShowTerminal(tab)) => self.show_terminal_tab(tab),
+            Some(StripAction::Close(tab)) => self.request_close_tab(tab),
             Some(StripAction::Rename(si)) => {
                 let session = &self.conv.workspaces[wi].sessions[si];
                 self.layouts.renaming = Some((session.chat_id, session.title.clone()));
@@ -86,12 +121,119 @@ impl OxiApp {
             Some(StripAction::MarkUnseen(si, unseen)) => {
                 self.set_chat_unseen(self.session_key(wi, si), unseen);
             }
+            Some(StripAction::NewChat) => {
+                self.new_chat();
+                self.reveal_chat_view();
+            }
+            Some(StripAction::NewTerminal) => self.open_terminal_tab(),
+            Some(StripAction::File(tab, action)) => self.file_tab_action(ui.ctx(), tab, action),
             None => {}
         }
     }
 
-    /// One chat tab: provider icon, status glyph and title, its menu, and its inline rename
-    /// field.
+    /// One terminal tab: a terminal glyph, what runs in it, and ✕. A middle click closes it too.
+    fn terminal_tab(
+        &self,
+        ui: &mut Ui,
+        wi: usize,
+        tab: TabId,
+        n: usize,
+        active: bool,
+        reveal: bool,
+    ) -> Option<StripAction> {
+        let title = self.terminal_tab_title(wi, tab, n);
+        let font = FontId::proportional(FS_SMALL);
+        let text_color = if active { c_text() } else { c_text_muted() };
+        let galley = ui.painter().layout(
+            title.clone(),
+            font,
+            text_color,
+            TAB_MAX_W - ICON - GAP - CLOSE_W - TAB_PAD_X * 2.0,
+        );
+        let width = TAB_PAD_X * 2.0 + ICON + GAP + galley.size().x.min(TAB_MAX_W) + CLOSE_W;
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(width, STRIP_H - 4.0), Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), active, &title)
+        });
+        if active && reveal {
+            response.scroll_to_me(None);
+        }
+        let hovered = response.hovered() || response.context_menu_opened();
+        let fill = if active {
+            c_row_active()
+        } else if hovered {
+            c_row_hover()
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS_ROW), fill);
+        if active {
+            let bar = egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 4.0, rect.bottom() - 2.0),
+                egui::vec2(rect.width() - 8.0, 2.0),
+            );
+            ui.painter()
+                .rect_filled(bar, CornerRadius::same(1), c_accent());
+        }
+        let icon = egui::pos2(rect.left() + TAB_PAD_X + ICON / 2.0, rect.center().y);
+        crate::ui::chrome::paint_icon_glyph(
+            ui.painter(),
+            icon,
+            ICON_TERMINAL,
+            FS_SMALL,
+            text_color,
+        );
+        ui.painter().galley(
+            egui::pos2(
+                icon.x + ICON / 2.0 + GAP,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            text_color,
+        );
+        let close_rect = egui::Rect::from_center_size(
+            egui::pos2(
+                rect.right() - TAB_PAD_X / 2.0 - CLOSE_W / 2.0,
+                rect.center().y,
+            ),
+            egui::vec2(CLOSE_W, CLOSE_W),
+        );
+        let close = ui.interact(close_rect, response.id.with("close"), Sense::click());
+        close.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Close")
+        });
+        if active || hovered || close.hovered() {
+            let color = if close.hovered() {
+                c_text()
+            } else {
+                c_text_muted()
+            };
+            crate::ui::chrome::paint_icon_glyph(
+                ui.painter(),
+                close_rect.center(),
+                ICON_CLOSE,
+                FS_SMALL,
+                color,
+            );
+        }
+        let mut action = if close.clicked() || response.middle_clicked() {
+            Some(StripAction::Close(tab))
+        } else {
+            response.clicked().then_some(StripAction::ShowTerminal(tab))
+        };
+        response.context_menu(|ui| {
+            if ui.button("Close").clicked() {
+                action = Some(StripAction::Close(tab));
+                ui.close();
+            }
+        });
+        action
+    }
+
+    /// One chat tab: provider icon, status glyph, title and ✕, its menu, and its inline rename
+    /// field. A middle click closes it too.
     fn chat_tab(
         &mut self,
         ui: &mut Ui,
@@ -129,9 +271,10 @@ impl OxiApp {
             title.clone(),
             font,
             text_color,
-            TAB_MAX_W - ICON - GAP - glyph_w - TAB_PAD_X * 2.0,
+            TAB_MAX_W - ICON - GAP - glyph_w - CLOSE_W - TAB_PAD_X * 2.0,
         );
-        let width = TAB_PAD_X * 2.0 + ICON + GAP + glyph_w + galley.size().x.min(TAB_MAX_W);
+        let width =
+            TAB_PAD_X * 2.0 + ICON + GAP + glyph_w + galley.size().x.min(TAB_MAX_W) + CLOSE_W;
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(width, STRIP_H - 4.0), Sense::click());
         response.widget_info(|| {
@@ -203,9 +346,47 @@ impl OxiApp {
             galley,
             text_color,
         );
-        let mut action = response.clicked().then_some(StripAction::Show(tab.si));
+        let close_rect = egui::Rect::from_center_size(
+            egui::pos2(
+                rect.right() - TAB_PAD_X / 2.0 - CLOSE_W / 2.0,
+                rect.center().y,
+            ),
+            egui::vec2(CLOSE_W, CLOSE_W),
+        );
+        let close = ui.interact(close_rect, response.id.with("close"), Sense::click());
+        close.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                ui.is_enabled(),
+                format!("Close {title}"),
+            )
+        });
+        if active || hovered || close.hovered() {
+            let color = if close.hovered() {
+                c_text()
+            } else {
+                c_text_muted()
+            };
+            crate::ui::chrome::paint_icon_glyph(
+                ui.painter(),
+                close_rect.center(),
+                ICON_CLOSE,
+                FS_SMALL,
+                color,
+            );
+        }
+        let mut action = if close.clicked() || response.middle_clicked() {
+            Some(StripAction::Close(tab.tab))
+        } else {
+            response.clicked().then_some(StripAction::Show(tab.si))
+        };
         let file = session.session_file.clone();
         response.context_menu(|ui| {
+            if ui.button("Close").clicked() {
+                action = Some(StripAction::Close(tab.tab));
+                ui.close();
+            }
+            ui.separator();
             if ui.button("Rename…").clicked() {
                 action = Some(StripAction::Rename(tab.si));
                 ui.close();
@@ -234,14 +415,15 @@ impl OxiApp {
         action
     }
 
-    /// "⌄": every tab of the strip, the open one checked. Returns the row picked.
+    /// "⌄": every tab of the strip, the one in front checked. Returns the tab picked.
     fn tab_dropdown(
         &self,
         ui: &mut Ui,
         wi: usize,
-        tabs: &[ChatTab],
-        active_si: usize,
-    ) -> Option<usize> {
+        tabs: &[StripTab],
+        labels: &[Option<String>],
+        front: Option<TabId>,
+    ) -> Option<StripTab> {
         let mut picked = None;
         let button = egui::Button::new(
             egui::RichText::new("⌄")
@@ -252,14 +434,20 @@ impl OxiApp {
         .min_size(egui::vec2(DROPDOWN_W, STRIP_H - 4.0));
         egui::containers::menu::MenuButton::from_button(button)
             .ui(ui, |ui| {
-                for tab in tabs {
-                    let title = &self.conv.workspaces[wi].sessions[tab.si].title;
-                    let title = sidebar_session_title_display(title);
+                for (tab, label) in tabs.iter().zip(labels) {
+                    let title = match (tab, label) {
+                        (StripTab::Chat(chat), _) => sidebar_session_title_display(
+                            &self.conv.workspaces[wi].sessions[chat.si].title,
+                        ),
+                        (StripTab::Terminal(id, n), _) => self.terminal_tab_title(wi, *id, *n),
+                        (_, Some(label)) => label.clone(),
+                        (_, None) => continue,
+                    };
                     if ui
-                        .add(egui::Button::selectable(tab.si == active_si, title))
+                        .add(egui::Button::selectable(Some(tab.tab()) == front, title))
                         .clicked()
                     {
-                        picked = Some(tab.si);
+                        picked = Some(tab.clone());
                         ui.close();
                     }
                 }
@@ -268,6 +456,35 @@ impl OxiApp {
             .on_hover_text("All tabs");
         picked
     }
+}
+
+/// "+": a new chat or terminal tab.
+fn new_tab_menu(ui: &mut Ui) -> Option<StripAction> {
+    let mut picked = None;
+    let button = egui::Button::new(
+        egui::RichText::new("+")
+            .size(FS_SMALL)
+            .color(c_text_muted()),
+    )
+    .frame(false)
+    .min_size(egui::vec2(DROPDOWN_W, STRIP_H - 4.0));
+    let shortcut = |key| super::commands::shortcut_label(eframe::egui::Modifiers::COMMAND, key);
+    egui::containers::menu::MenuButton::from_button(button)
+        .ui(ui, |ui| {
+            let chat = egui::Button::new("Chat").shortcut_text(shortcut(egui::Key::N));
+            if ui.add(chat).clicked() {
+                picked = Some(StripAction::NewChat);
+                ui.close();
+            }
+            let terminal = egui::Button::new("Terminal").shortcut_text(shortcut(egui::Key::T));
+            if ui.add(terminal).clicked() {
+                picked = Some(StripAction::NewTerminal);
+                ui.close();
+            }
+        })
+        .0
+        .on_hover_text("New tab");
+    picked
 }
 
 /// Takes ⌘⇧] / ⌘⇧[ (macOS) out of this frame's input: `Some(back)` steps the tabs.

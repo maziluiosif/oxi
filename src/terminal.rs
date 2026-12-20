@@ -23,6 +23,7 @@ use vt100::MouseProtocolMode as MMode;
 
 #[path = "terminal/encoding.rs"]
 mod encoding;
+pub(crate) mod scrollback;
 use encoding::{button_base, ctrl_byte, encode_mouse, key_sequence, ordered_selection, vt_color};
 
 /// One text match inside a terminal's scrollback + live grid.
@@ -140,6 +141,26 @@ pub fn wsl_available() -> bool {
 
 /// Monospace font size for the terminal grid.
 const TERM_FONT_SIZE: f32 = crate::theme::FS_CODE;
+
+/// The width and height of one cell of the terminal grid.
+fn cell_size(ui: &Ui) -> (f32, f32) {
+    let font = FontId::monospace(TERM_FONT_SIZE);
+    ui.fonts_mut(|f| {
+        (
+            f.glyph_width(&font, 'M').max(1.0),
+            f.row_height(&font).max(1.0),
+        )
+    })
+}
+
+/// The rows and columns of a terminal drawn in an area of `size`.
+pub fn grid_size(ui: &Ui, size: egui::Vec2) -> (u16, u16) {
+    let (cell_w, cell_h) = cell_size(ui);
+    let cols = ((size.x / cell_w).floor() as i32).clamp(1, 1000) as u16;
+    let rows = ((size.y / cell_h).floor() as i32).clamp(1, 1000) as u16;
+    (rows, cols)
+}
+
 /// Lines of scrollback kept by the parser.
 const SCROLLBACK: usize = 5000;
 
@@ -196,6 +217,19 @@ impl TerminalSession {
         cols: u16,
         windows_terminal: WindowsTerminal,
     ) -> Result<Self, String> {
+        Self::spawn_showing(ctx, cwd, rows, cols, windows_terminal, &[])
+    }
+
+    /// Like [`Self::spawn`], with `earlier` output on screen before the shell writes anything:
+    /// a restored terminal's scrollback.
+    pub(crate) fn spawn_showing(
+        ctx: &egui::Context,
+        cwd: &str,
+        rows: u16,
+        cols: u16,
+        windows_terminal: WindowsTerminal,
+        earlier: &[u8],
+    ) -> Result<Self, String> {
         #[cfg(not(windows))]
         let _ = windows_terminal;
         // A remote workspace's terminal is a login shell on its host, in its folder.
@@ -217,7 +251,8 @@ impl TerminalSession {
                 }
             }
             cmd.env("TERM", "xterm-256color");
-            return Self::spawn_builder(ctx, cmd, rows, cols, None, Some("ssh".to_string()));
+            let shell = Some("ssh".to_string());
+            return Self::spawn_builder(ctx, cmd, (rows, cols), None, shell, earlier);
         }
         let cwd = shell_cwd(cwd);
         #[cfg(windows)]
@@ -269,7 +304,7 @@ impl TerminalSession {
             cmd.env_remove(key);
         }
 
-        Self::spawn_builder(ctx, cmd, rows, cols, None, shell_name)
+        Self::spawn_builder(ctx, cmd, (rows, cols), None, shell_name, earlier)
     }
 
     pub(crate) fn spawn_command(
@@ -278,7 +313,7 @@ impl TerminalSession {
         limit: usize,
     ) -> Result<(Self, TerminalProcess), String> {
         let process = TerminalProcess::new(limit);
-        let terminal = Self::spawn_builder(ctx, cmd, 24, 100, Some(process.clone()), None)?;
+        let terminal = Self::spawn_builder(ctx, cmd, (24, 100), Some(process.clone()), None, &[])?;
         Ok((terminal, process))
     }
 
@@ -304,13 +339,14 @@ impl TerminalSession {
         Self::spawn_command(ctx, cmd, 256 * 1024)
     }
 
+    /// Starts `cmd` in a PTY of `(rows, cols)`. `earlier` is fed to the parser first.
     fn spawn_builder(
         ctx: &egui::Context,
         cmd: CommandBuilder,
-        rows: u16,
-        cols: u16,
+        (rows, cols): (u16, u16),
         process: Option<TerminalProcess>,
         shell_name: Option<String>,
+        earlier: &[u8],
     ) -> Result<Self, String> {
         let rows = rows.max(1);
         let cols = cols.max(1);
@@ -340,12 +376,10 @@ impl TerminalSession {
                 .map_err(|e| format!("pty writer: {e}"))?,
         ));
 
-        let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
-            rows,
-            cols,
-            SCROLLBACK,
-            TerminalCallbacks::default(),
-        )));
+        let mut parser =
+            vt100::Parser::new_with_callbacks(rows, cols, SCROLLBACK, TerminalCallbacks::default());
+        parser.process(earlier);
+        let parser = Arc::new(Mutex::new(parser));
         let output_generation = Arc::new(AtomicU64::new(0));
         let alive = Arc::new(AtomicBool::new(true));
 
@@ -656,6 +690,15 @@ impl TerminalSession {
         extract_recent_output(parser.screen_mut(), max_lines)
     }
 
+    /// The scrollback and visible screen to restore after a restart, as bytes for a new
+    /// parser: the newest rows that fit in [`scrollback::MAX_BYTES`].
+    pub(crate) fn capture_scrollback(&self) -> Vec<u8> {
+        let Ok(mut parser) = self.parser.lock() else {
+            return Vec::new();
+        };
+        scrollback::capture(parser.screen_mut(), scrollback::MAX_BYTES)
+    }
+
     /// Case-insensitively scan all scrollback + live rows for `query`, returning
     /// `(matches, scrollback_len, rows)` so callers can keep an active match anchored as new lines
     /// scroll into scrollback.
@@ -727,15 +770,8 @@ impl TerminalSession {
         find: Option<TerminalFindOverlay<'_>>,
     ) -> TerminalUiResponse {
         let font = FontId::monospace(TERM_FONT_SIZE);
-        let (cell_w, cell_h) = ui.fonts_mut(|f| {
-            (
-                f.glyph_width(&font, 'M').max(1.0),
-                f.row_height(&font).max(1.0),
-            )
-        });
-
-        let cols = ((rect.width() / cell_w).floor() as i32).clamp(1, 1000) as u16;
-        let rows = ((rect.height() / cell_h).floor() as i32).clamp(1, 1000) as u16;
+        let (cell_w, cell_h) = cell_size(ui);
+        let (rows, cols) = grid_size(ui, rect.size());
         self.resize(rows, cols);
 
         let id = ui.id().with("terminal_surface");

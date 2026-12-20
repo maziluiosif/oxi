@@ -147,12 +147,12 @@ impl OxiApp {
     }
 
     /// Every frame, once the agents' events are in: shows each chat tab's status to the
-    /// layout, with whether the user is looking at it (it is the open chat, or the split's
-    /// other pane drawn last frame, in a focused window with nothing covering it). That sets
+    /// layout, with whether the user is looking at it (it is the current chat in front, or the
+    /// split's other pane drawn last frame, in a focused window with nothing covering it). That sets
     /// and clears the tabs' unseen flags ([`super::layout::LayoutStore::watch_chat`]).
     pub(crate) fn watch_unseen(&mut self, ctx: &egui::Context) {
         let shown = self.active_chat_is_visible(ctx);
-        let active = self.active_session_key();
+        let current = self.current_chat_key();
         let partner_drawn = self
             .conv
             .split
@@ -167,7 +167,7 @@ impl OxiApp {
             let root = self.layout_root(wi);
             for tab in tabs {
                 let key = self.session_key(wi, tab.si);
-                let looking = shown && (key == active || partner == Some(key));
+                let looking = shown && (current == Some(key) || partner == Some(key));
                 let status = self.chat_status(wi, tab.si);
                 changed |= self
                     .layouts

@@ -227,6 +227,7 @@ impl OxiApp {
         self.conv.editor.file_picker_selected = 0;
         self.conv.editor.file_picker_preview = None;
         self.conv.editor.file_picker_previous_active = self.conv.editor.active;
+        self.conv.editor.file_tabs.before_picker = self.front_tab().map(|(tab, _)| tab);
         self.conv.editor.file_picker_previous_diff_active = self.conv.editor.diff_tab_active;
         self.conv.editor.file_picker_previous_markdown_active =
             self.conv.editor.markdown_preview_active;
@@ -266,7 +267,7 @@ impl OxiApp {
                 .iter()
                 .position(|document| &document.path == preview)
         {
-            self.conv.editor.documents.remove(index);
+            self.drop_document(index);
         }
 
         let safe_path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -313,7 +314,7 @@ impl OxiApp {
                 .iter()
                 .position(|document| &document.path == preview)
         {
-            self.conv.editor.documents.remove(index);
+            self.drop_document(index);
         }
         self.conv.editor.active = self
             .conv
@@ -325,6 +326,13 @@ impl OxiApp {
             self.conv.editor.file_picker_previous_markdown_active;
         self.conv.editor.file_picker_preview = None;
         self.conv.editor.file_picker_preview_created = false;
+        // The tab that was in front comes back with it.
+        if let Some(tab) = self.conv.editor.file_tabs.before_picker
+            && self.front_tab().is_some_and(|(front, _)| front != tab)
+        {
+            let wi = self.conv.active_workspace;
+            self.apply_layout(wi, super::super::layout::Command::Focus(tab));
+        }
     }
 
     pub(crate) fn cancel_file_picker(&mut self) {

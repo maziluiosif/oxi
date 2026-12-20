@@ -363,6 +363,7 @@ impl OxiApp {
     fn continue_after_settings_exit(&mut self, action: SettingsExitAction) {
         match action {
             SettingsExitAction::NewChat => self.new_chat(),
+            SettingsExitAction::NewTerminal => self.open_terminal_tab(),
             SettingsExitAction::BackToChat => {
                 self.focus_active_view_next_frame();
             }
