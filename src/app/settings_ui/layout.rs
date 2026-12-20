@@ -364,6 +364,7 @@ impl OxiApp {
         match action {
             SettingsExitAction::NewChat => self.new_chat(),
             SettingsExitAction::NewTerminal => self.open_terminal_tab(),
+            SettingsExitAction::NewFile => self.new_untitled_file(),
             SettingsExitAction::BackToChat => {
                 self.focus_active_view_next_frame();
             }

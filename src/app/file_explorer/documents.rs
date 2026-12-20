@@ -35,6 +35,7 @@ impl OxiApp {
             markdown_preview_open: false,
             path,
             is_scratchpad: true,
+            untitled: None,
             saved_content: content.clone(),
             content,
             disk_modified,
@@ -248,6 +249,7 @@ impl OxiApp {
             markdown_preview_open: false,
             path: safe_path,
             is_scratchpad: false,
+            untitled: None,
             saved_content: content.clone(),
             content,
             disk_modified: modified,
@@ -273,6 +275,10 @@ impl OxiApp {
         if self.conv.editor.documents[index].is_scratchpad {
             self.autosave_scratchpad(index);
             self.save_scratchpad_as(index);
+            return;
+        }
+        if let Some(n) = self.conv.editor.documents[index].untitled {
+            self.save_untitled(self.conv.active_workspace, n);
             return;
         }
         if self.conv.editor.documents[index].media.is_some() {
@@ -566,6 +572,10 @@ impl EditorDocument {
 
     /// Like [`Self::sync_from_disk`]; returns the text a reload replaced, if any.
     pub(super) fn sync_from_disk_keeping_old(&mut self) -> Option<String> {
+        // An untitled buffer has no file to follow.
+        if self.untitled.is_some() {
+            return None;
+        }
         if self.is_scratchpad {
             let disk = match crate::scratchpad::read_locked(&self.path) {
                 Ok(disk) => disk,
@@ -671,6 +681,9 @@ impl EditorDocument {
     }
 
     pub(super) fn reload_from_disk(&mut self) -> Result<(), String> {
+        if self.untitled.is_some() {
+            return Err("An untitled buffer has no file to reload.".into());
+        }
         let (content, modified) = self.read_disk_text()?;
         self.replace_content(content.clone());
         self.saved_content = content;
@@ -682,6 +695,10 @@ impl EditorDocument {
 
     /// Compare actual bytes, not only mtimes: another tool can preserve the timestamp.
     pub(super) fn save_to_disk(&mut self, overwrite: bool) -> Result<(), String> {
+        // Its `path` is only its name: it saves through a save dialog.
+        if self.untitled.is_some() {
+            return Err("An untitled buffer needs a path: use Save.".into());
+        }
         if !overwrite && !self.is_scratchpad {
             match crate::vfs::read(&self.path) {
                 Ok(bytes) if bytes == self.saved_content.as_bytes() => {}

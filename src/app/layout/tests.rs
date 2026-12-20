@@ -533,6 +533,51 @@ fn new_chats_terminals_and_files_go_to_the_end_of_the_active_group() {
 }
 
 #[test]
+fn new_file_numbers_untitled_buffers_per_worktree_from_the_lowest_free_number() {
+    let (mut f, [a, ..]) = split_fixture();
+    f.apply(Command::Focus(a));
+
+    f.apply(Command::NewUntitled);
+    f.apply(Command::NewUntitled);
+    assert_eq!(
+        f.strips(),
+        vec![
+            vec![
+                file("a.rs"),
+                file("b.rs"),
+                TabKey::Untitled(1),
+                TabKey::Untitled(2)
+            ],
+            vec![file("c.rs")]
+        ]
+    );
+    assert_eq!(f.active_key(), Some(TabKey::Untitled(2)));
+
+    let first = f.layout().find(&TabKey::Untitled(1)).unwrap();
+    f.apply(Command::close(first));
+    f.apply(Command::NewUntitled);
+    f.apply(Command::NewUntitled);
+    assert_eq!(
+        f.strips()[0][2..],
+        [
+            TabKey::Untitled(2),
+            TabKey::Untitled(1),
+            TabKey::Untitled(3)
+        ]
+    );
+
+    let other = PathBuf::from("/w/other");
+    f.store.insert(other.clone(), Layout::new());
+    f.store.apply(&other, Command::NewUntitled, &f.world);
+    let layout = f.store.layout(&other).unwrap();
+    assert_eq!(
+        layout.tab(layout.active_tab().unwrap()).unwrap().key(),
+        &TabKey::Untitled(1),
+        "each worktree counts its own"
+    );
+}
+
+#[test]
 fn every_terminal_gets_its_own_tab() {
     let mut f = Fixture::new();
 
@@ -1476,6 +1521,48 @@ fn renaming_onto_an_open_path_keeps_the_renamed_tab_only() {
 }
 
 #[test]
+fn saving_an_untitled_buffer_turns_its_tab_into_a_file_tab_in_place() {
+    let mut f = Fixture::new();
+    f.open(chat_key(1));
+    let untitled = f.open(TabKey::Untitled(1));
+    let b = f.open(file("b.rs"));
+    f.apply(Command::Focus(untitled));
+
+    let effects = f.apply(Command::SaveUntitled {
+        n: 1,
+        path: Path::new(ROOT).join("a.rs"),
+    });
+
+    assert_eq!(effects, vec![]);
+    assert_eq!(
+        f.strips(),
+        vec![vec![chat_key(1), file("a.rs"), file("b.rs")]]
+    );
+    assert_eq!(f.layout().find(&file("a.rs")), Some(untitled));
+    assert_eq!(f.layout().active_tab(), Some(untitled));
+    assert_eq!(f.layout().find(&file("b.rs")), Some(b));
+}
+
+#[test]
+fn saving_an_untitled_buffer_as_an_open_file_merges_it_into_that_files_tab() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    f.open(chat_key(1));
+    let untitled = f.open(TabKey::Untitled(1));
+    f.apply(Command::Split(untitled));
+
+    f.apply(Command::SaveUntitled {
+        n: 1,
+        path: Path::new(ROOT).join("a.rs"),
+    });
+
+    assert_eq!(f.strips(), vec![vec![file("a.rs"), chat_key(1)]]);
+    assert_eq!(f.layout().active_tab(), Some(a));
+    assert_eq!(f.apply(Command::Reopen), vec![], "nothing to reopen");
+    assert_eq!(f.strips(), vec![vec![file("a.rs"), chat_key(1)]]);
+}
+
+#[test]
 fn upgrading_an_unknown_new_chat_changes_nothing() {
     let mut f = Fixture::new();
     f.open(chat_key(1));
@@ -1745,7 +1832,7 @@ fn invariants_hold_after_any_sequence_of_commands() {
             let group = groups[rng.below(groups.len())];
             let key = keys[rng.below(keys.len())].clone();
             let place = [Place::Active, Place::Other, Place::After(tab)][rng.below(3)].clone();
-            let command = match rng.below(19) {
+            let command = match rng.below(21) {
                 0 => Command::Open { key, place },
                 1 => Command::Preview { key, place },
                 2 => Command::Route { key, from: tab },
@@ -1769,8 +1856,13 @@ fn invariants_hold_after_any_sequence_of_commands() {
                 },
                 14 => Command::Reopen,
                 15 => Command::DeleteChat(chat(1)),
-                16 => Command::Back,
-                17 => Command::Forward,
+                16 => Command::NewUntitled,
+                17 => Command::SaveUntitled {
+                    n: 1 + rng.below(2) as u32,
+                    path: Path::new(ROOT).join(["a.rs", "b.rs", "c.rs"][rng.below(3)]),
+                },
+                18 => Command::Back,
+                19 => Command::Forward,
                 _ => Command::Open {
                     key,
                     place: Place::Active,

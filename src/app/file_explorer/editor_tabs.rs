@@ -82,9 +82,7 @@ impl OxiApp {
         let chat_needs_approval = self
             .run_state(active_key)
             .is_some_and(|r| r.pending_approval.is_some());
-        let chat_unseen = self
-            .run_state(active_key)
-            .is_some_and(|r| r.completion_unseen);
+        let chat_unseen = self.chat_unseen(active_key.workspace_idx, active_key.session_idx);
         let mut return_to_chat = false;
         let mut set_split_chat: Option<bool> = None;
         let active_index = self.conv.editor.active;
@@ -361,13 +359,17 @@ impl OxiApp {
         }
     }
 
-    /// Cmd/Ctrl+W: close the file, diff or commit tab in front (asking first when it has
-    /// unsaved edits no other tab shows). Without a strip, the active document.
+    /// Cmd/Ctrl+W: close the file, untitled, diff or commit tab in front (asking first when it
+    /// has unsaved edits no other tab shows). Without a strip, the active document.
     pub(crate) fn close_active_editor_tab(&mut self) {
         match self.front_tab() {
             Some((
                 tab,
-                TabKey::File(_) | TabKey::Scratchpad | TabKey::Diff { .. } | TabKey::Commit(_),
+                TabKey::File(_)
+                | TabKey::Untitled(_)
+                | TabKey::Scratchpad
+                | TabKey::Diff { .. }
+                | TabKey::Commit(_),
             )) => {
                 // A file tab closes even before its document has loaded (or when it failed to).
                 self.request_close_tab(tab);
@@ -712,6 +714,7 @@ mod tab_tests {
                     markdown_preview_open: false,
                     path: path.into(),
                     is_scratchpad: false,
+                    untitled: None,
                     content: String::new(),
                     saved_content: String::new(),
                     disk_modified: None,

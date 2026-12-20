@@ -113,7 +113,7 @@ fn terminal_tabs_keep_running_across_tab_and_worktree_switches_past_the_panels_l
         app.select_session_in_workspace(wi, 0);
         app.open_terminal_tab();
         let tab = app.terminal_tab_in_front().unwrap();
-        app.start_terminal_tab_shell(&ctx, wi, tab);
+        app.start_terminal_tab_shell(&ctx, wi, tab, (24, 80));
         tabs.push((wi, tab));
         // Another tab comes to the front.
         app.select_session_in_workspace(wi, 1);
@@ -231,7 +231,7 @@ fn terminal_tabs_come_back_after_a_restart_with_a_fresh_shell_in_their_directory
         },
     );
     let tab = first.terminal_tab_in_front().unwrap();
-    first.start_terminal_tab_shell(&egui::Context::default(), 0, tab);
+    first.start_terminal_tab_shell(&egui::Context::default(), 0, tab, (24, 80));
     first.flush_layout_json();
     drop(first);
 
@@ -328,6 +328,38 @@ fn on_mac_cmd_t_and_cmd_w_work_wherever_focus_is() {
     assert_eq!(key(Modifiers::CTRL, Key::W, KeyFocus::TerminalTab), None);
 }
 
+#[test]
+fn new_file_is_option_cmd_n_on_mac_and_has_no_keys_elsewhere() {
+    use egui::{Key, Modifiers};
+    let cmd = Modifiers::MAC_CMD.plus(Modifiers::COMMAND);
+    let option_cmd = cmd.plus(Modifiers::ALT);
+    let mac = |modifiers, key, focus| tab_command_key(modifiers, key, true, focus);
+
+    for focus in [
+        KeyFocus::Other,
+        KeyFocus::Editor,
+        KeyFocus::TerminalTab,
+        KeyFocus::TerminalPanel,
+    ] {
+        assert_eq!(mac(option_cmd, Key::N, focus), Some(TabCommandKey::NewFile));
+    }
+    assert_eq!(mac(cmd, Key::N, KeyFocus::Other), None, "⌘N is New Chat");
+    assert_eq!(
+        mac(option_cmd.plus(Modifiers::SHIFT), Key::N, KeyFocus::Other),
+        None
+    );
+    assert_eq!(mac(option_cmd, Key::T, KeyFocus::Other), None);
+
+    let ctrl_alt = Modifiers::CTRL
+        .plus(Modifiers::COMMAND)
+        .plus(Modifiers::ALT);
+    assert_eq!(
+        tab_command_key(ctrl_alt, Key::N, false, KeyFocus::Other),
+        None,
+        "AltGr+N types a character on some layouts"
+    );
+}
+
 /// Seam 3: the strip shows terminal tabs after the chats, and "+" opens a chat or a terminal.
 #[test]
 fn the_strip_shows_terminal_tabs_and_plus_opens_one() {
@@ -398,4 +430,190 @@ fn the_centre_draws_the_terminal_in_front_and_its_shell_outlives_a_tab_switch() 
     assert_eq!(harness.state().terminal_tab_in_front(), None);
     assert!(harness.state().terminal_tab_running(0, tab));
     assert!(!harness.state().terminal_tab_focused(&harness.ctx));
+}
+
+/// A fresh folder for test `name`, and a worktree folder in it.
+fn scratch(name: &str) -> (PathBuf, PathBuf) {
+    let dir = crate::app_dirs::test_root().join(format!("terminal-tabs-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let worktree = dir.join("worktree");
+    std::fs::create_dir_all(&worktree).unwrap();
+    (dir, worktree)
+}
+
+/// A launch of the app on one worktree at `root`, its layouts kept in `dir`. Its chats' session
+/// files exist, so reconcile keeps their tabs.
+fn launch(dir: &Path, root: &Path) -> OxiApp {
+    let mut app = unloaded_app(1);
+    app.conv.workspaces[0].root_path = root.to_string_lossy().into_owned();
+    for (i, session) in app.conv.workspaces[0].sessions.iter_mut().enumerate() {
+        let file = dir.join(format!("{i}.jsonl"));
+        std::fs::write(&file, "").unwrap();
+        session.session_file = Some(file.to_string_lossy().into_owned());
+    }
+    app.layouts = crate::app::chat_tabs::Layouts::load_from(dir.join("layout.json"));
+    app.restore_layouts();
+    app
+}
+
+/// Where terminal tab `tab` of workspace `wi` keeps its scrollback between launches.
+fn saved_scrollback(app: &OxiApp, wi: usize, tab: TabId) -> PathBuf {
+    crate::app::layout::persist::scrollback_file(
+        &crate::app_dirs::data_dir(),
+        &app.layout_root(wi),
+        tab,
+    )
+}
+
+/// Gives terminal tab `tab` of workspace `wi` a program that prints `text` (a `printf` format)
+/// and then keeps running, and waits for the text to show.
+#[cfg(unix)]
+fn printed(app: &mut OxiApp, wi: usize, tab: TabId, text: &str) {
+    // A program that ends at once can take its last output with it.
+    let mut program = portable_pty::CommandBuilder::new("sh");
+    for arg in ["-c", "printf \"$1\"; exec sleep 60", "sh", text] {
+        program.arg(arg);
+    }
+    let (session, _) =
+        crate::terminal::TerminalSession::spawn_command(&egui::Context::default(), program, 1024)
+            .expect("sh starts");
+    app.terminal_tabs
+        .insert_for_test(&app.layout_root(wi), tab, session);
+    let last_line = text
+        .split("\\n")
+        .filter(|line| !line.is_empty())
+        .last()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if app
+            .terminal_tab_text(wi, tab)
+            .is_some_and(|shown| shown.contains(last_line))
+        {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("{text:?} never showed");
+}
+
+#[cfg(unix)]
+#[test]
+fn quitting_keeps_a_terminal_tabs_output_and_the_next_launch_shows_it_above_a_fresh_shell() {
+    let (dir, root) = scratch("scrollback-restart");
+    let mut first = launch(&dir, &root);
+    first.apply_layout(0, Command::OpenTerminal { cwd: root.clone() });
+    let tab = first.terminal_tab_in_front().unwrap();
+    printed(&mut first, 0, tab, "cargo build\\nFinished in 3.2s\\n");
+
+    first.save_terminal_scrollback();
+    first.flush_layout_json();
+    assert!(saved_scrollback(&first, 0, tab).is_file());
+    drop(first);
+    let mut second = launch(&dir, &root);
+    second.start_terminal_tab_shell(&egui::Context::default(), 0, tab, (24, 80));
+
+    assert!(second.terminal_tab_running(0, tab), "a fresh shell");
+    let text = second.terminal_tab_text(0, tab).unwrap();
+    assert!(
+        text.starts_with("cargo build\nFinished in 3.2s\n— restored —"),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_terminal_tab_not_shown_since_launch_keeps_its_saved_scrollback_through_the_next_quit() {
+    let (dir, root) = scratch("scrollback-unshown");
+    let mut first = launch(&dir, &root);
+    first.apply_layout(0, Command::OpenTerminal { cwd: root.clone() });
+    let tab = first.terminal_tab_in_front().unwrap();
+    printed(&mut first, 0, tab, "kept\\n");
+    first.save_terminal_scrollback();
+    first.flush_layout_json();
+    let file = saved_scrollback(&first, 0, tab);
+    let saved = std::fs::read(&file).unwrap();
+    drop(first);
+
+    let mut second = launch(&dir, &root);
+    second.save_terminal_scrollback();
+    second.flush_layout_json();
+
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_a_terminal_tab_deletes_its_saved_scrollback() {
+    let (dir, root) = scratch("scrollback-close");
+    let mut app = launch(&dir, &root);
+    app.apply_layout(0, Command::OpenTerminal { cwd: root.clone() });
+    let tab = app.terminal_tab_in_front().unwrap();
+    printed(&mut app, 0, tab, "soon gone\\n");
+    app.save_terminal_scrollback();
+    let file = saved_scrollback(&app, 0, tab);
+    assert!(file.is_file());
+
+    app.close_tabs(0, Command::close(tab));
+    // OK to stopping what runs in it.
+    let Some(crate::app::state::ConfirmAction::CloseTabs { wi, confirm }) =
+        app.conv.confirm_prompt.take()
+    else {
+        panic!("the user is asked first");
+    };
+    assert!(file.is_file(), "nothing closed yet");
+    app.close_tabs(wi, confirm.then);
+
+    assert_eq!(app.terminal_tab_in_front(), None, "closed");
+    assert!(!file.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_bottom_panels_terminals_keep_no_scrollback() {
+    let (dir, root) = scratch("scrollback-panel");
+    let mut app = launch(&dir, &root);
+    let mut program = portable_pty::CommandBuilder::new("sh");
+    for arg in ["-c", "echo in the panel; exec sleep 60"] {
+        program.arg(arg);
+    }
+    let (session, _) =
+        crate::terminal::TerminalSession::spawn_command(&egui::Context::default(), program, 1024)
+            .unwrap();
+    app.terminals.push(session);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline
+        && app.terminals[0].recent_output_snippet(10).is_none()
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(app.terminals[0].recent_output_snippet(10).is_some());
+
+    app.save_terminal_scrollback();
+
+    let state = crate::app::layout::persist::workspace_state_dir(
+        &crate::app_dirs::data_dir(),
+        &app.layout_root(0),
+    );
+    assert!(!state.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_terminal_tab_whose_directory_is_gone_starts_its_shell_in_the_worktree_root() {
+    let (dir, root) = scratch("gone-cwd");
+    let mut app = launch(&dir, &root);
+    app.apply_layout(
+        0,
+        Command::OpenTerminal {
+            cwd: root.join("deleted"),
+        },
+    );
+    let tab = app.terminal_tab_in_front().unwrap();
+
+    assert_eq!(app.terminal_tab_cwd(0, tab), root);
+    let _ = std::fs::remove_dir_all(&dir);
 }

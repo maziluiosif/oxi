@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use super::super::super::OxiApp;
 use super::super::super::state::Workspace;
 use super::StripTab;
+use crate::app::layout::Command;
 
 /// A worktree folder on disk with some files, resolved the way open documents store paths.
 pub(in crate::app::file_explorer) struct Folder(pub(in crate::app::file_explorer) PathBuf);
@@ -37,10 +38,13 @@ impl Drop for Folder {
     }
 }
 
+/// A worktree with one saved chat (a never-sent one has no tab: the landing view shows).
 fn workspace(root: &Path, chat: &str) -> Workspace {
+    let mut session = OxiApp::blank_session(chat);
+    session.session_file = Some(root.join(format!("{chat}.jsonl")).to_string_lossy().into());
     Workspace {
         root_path: root.to_string_lossy().into_owned(),
-        sessions: vec![OxiApp::blank_session(chat)],
+        sessions: vec![session],
         active: 0,
         sidebar_folded: false,
         pinned: Vec::new(),
@@ -68,14 +72,15 @@ pub(in crate::app::file_explorer) fn app(folders: &[&Folder]) -> OxiApp {
     app
 }
 
-/// What a strip tab shows: a chat's title, "Terminal", or a file, diff or commit tab's label.
+/// What a strip tab shows: a chat's title, "Terminal", or a file, untitled, diff or commit tab's
+/// label.
 fn label(app: &OxiApp, wi: usize, tab: &StripTab) -> String {
     match tab {
         StripTab::Chat(chat) => app.conv.workspaces[wi].sessions[chat.si].title.clone(),
         StripTab::Terminal(..) => "Terminal".into(),
         other => app.file_tab_labels(std::slice::from_ref(other))[0]
             .clone()
-            .expect("a file, diff or commit tab has a label"),
+            .expect("a file, untitled, diff or commit tab has a label"),
     }
 }
 
@@ -575,6 +580,435 @@ fn the_close_keys_close_terminal_and_file_tabs_alike() {
     assert_eq!(strip(harness.state()), ["Chat 1"]);
     assert!(harness.state().conv.editor.documents.is_empty());
     assert_eq!(shown(harness.state()), "Chat 1");
+}
+
+/// Types `text` into the shown document, as the editor does.
+fn type_text(app: &mut OxiApp, text: &str) {
+    let document = app
+        .conv
+        .editor
+        .active_document_mut()
+        .expect("a document is shown");
+    document.replace_content(text.into());
+    document.dirty = document.content != document.saved_content;
+}
+
+#[test]
+fn new_file_opens_an_empty_untitled_buffer_numbered_per_worktree() {
+    let (a, b) = (Folder::new(&[]), Folder::new(&[]));
+    let mut app = app(&[&a, &b]);
+    app.restore_layouts();
+
+    app.new_untitled_file();
+    frame(&mut app);
+    type_text(&mut app, "draft one");
+    app.new_untitled_file();
+    frame(&mut app);
+
+    assert_eq!(strip(&app), ["Chat 1", "Untitled-1", "Untitled-2"]);
+    assert_eq!(shown(&app), "Untitled-2");
+    assert_eq!(app.conv.editor.active_document().unwrap().content, "");
+    assert_eq!(app.editor_title(), "Untitled-2");
+
+    app.select_session_in_workspace(1, 0);
+    frame(&mut app);
+    app.new_untitled_file();
+    frame(&mut app);
+    assert_eq!(strip(&app), ["Chat 2", "Untitled-1"], "its own numbers");
+    assert_eq!(app.conv.editor.active_document().unwrap().content, "");
+
+    app.select_session_in_workspace(0, 0);
+    app.show_tab(tab(&app, "Untitled-1").tab());
+    frame(&mut app);
+    assert_eq!(shown(&app), "Untitled-1");
+    assert_eq!(
+        app.conv.editor.active_document().unwrap().content,
+        "draft one",
+        "each worktree keeps its own buffers"
+    );
+}
+
+#[test]
+fn saving_an_untitled_buffer_writes_the_path_picked_and_turns_its_tab_into_the_files() {
+    let folder = Folder::new(&["b.rs"]);
+    let mut app = app(&[&folder]);
+    app.restore_layouts();
+    app.new_untitled_file();
+    frame(&mut app);
+    type_text(&mut app, "fn main() {}\n");
+    app.open_editor_file(folder.join("b.rs"));
+    let untitled = tab(&app, "Untitled-1").tab();
+    app.show_tab(untitled);
+    frame(&mut app);
+
+    app.save_untitled_as(0, 1, &folder.join("a.rs")).unwrap();
+    frame(&mut app);
+
+    assert_eq!(
+        std::fs::read_to_string(folder.join("a.rs")).unwrap(),
+        "fn main() {}\n"
+    );
+    assert_eq!(strip(&app), ["Chat 1", "a.rs", "b.rs"]);
+    assert_eq!(tab(&app, "a.rs").tab(), untitled, "the same tab, in place");
+    assert_eq!(shown(&app), "a.rs");
+    assert_eq!(app.editor_title(), "a.rs");
+    let document = app.conv.editor.active_document().unwrap();
+    assert!(!document.is_dirty());
+    assert_eq!(document.content, "fn main() {}\n");
+    assert_eq!(app.conv.editor.documents.len(), 2);
+
+    // A file now: the next save writes it without asking.
+    type_text(&mut app, "fn main() { run() }\n");
+    let ctx = eframe::egui::Context::default();
+    app.save_editor_file(&ctx);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("a.rs")).unwrap(),
+        "fn main() { run() }\n"
+    );
+}
+
+#[test]
+fn saving_an_untitled_buffer_as_an_open_file_merges_it_into_that_files_tab() {
+    let folder = Folder::new(&["a.rs"]);
+    let mut app = app(&[&folder]);
+    app.restore_layouts();
+    app.open_editor_file(folder.join("a.rs"));
+    app.new_untitled_file();
+    frame(&mut app);
+    type_text(&mut app, "replaced");
+
+    app.save_untitled_as(0, 1, &folder.join("a.rs")).unwrap();
+    frame(&mut app);
+
+    assert_eq!(strip(&app), ["Chat 1", "a.rs"]);
+    assert_eq!(shown(&app), "a.rs");
+    assert_eq!(app.conv.editor.documents.len(), 1, "one document per path");
+    let document = app.conv.editor.active_document().unwrap();
+    assert_eq!(document.content, "replaced");
+    assert!(!document.is_dirty());
+}
+
+/// Runs `app` frame by frame, drawing only the unsaved-changes prompt.
+fn prompt_harness(app: OxiApp) -> egui_kittest::Harness<'static, OxiApp> {
+    egui_kittest::Harness::builder()
+        .with_size(eframe::egui::vec2(800.0, 600.0))
+        .build_ui_state(
+            |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
+                0 => crate::theme::apply_theme(ui.ctx(), "dark"),
+                _ => app.render_editor_prompt(ui.ctx()),
+            },
+            app,
+        )
+}
+
+#[test]
+fn closing_an_unsaved_untitled_buffer_asks_and_dont_save_discards_it() {
+    use crate::app::state::EditorPrompt;
+    use egui_kittest::kittest::Queryable as _;
+
+    let folder = Folder::new(&[]);
+    let mut app = app(&[&folder]);
+    app.restore_layouts();
+    app.new_untitled_file();
+    frame(&mut app);
+    app.new_untitled_file();
+    frame(&mut app);
+    type_text(&mut app, "draft");
+
+    app.request_close_tab(tab(&app, "Untitled-1").tab());
+    frame(&mut app);
+    assert!(
+        app.conv.editor.prompt.is_none(),
+        "an empty buffer just closes"
+    );
+    assert_eq!(strip(&app), ["Chat 1", "Untitled-2"]);
+
+    // ⌘W on the buffer in front.
+    app.close_active_editor_tab();
+    assert!(matches!(
+        app.conv.editor.prompt,
+        Some(EditorPrompt::Close(_))
+    ));
+    let mut harness = prompt_harness(app);
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label("Untitled-2 has unsaved changes.")
+            .is_some()
+    );
+    harness.get_by_label("Don't save").click();
+    harness.run_steps(2);
+    let app = harness.state_mut();
+    frame(app);
+
+    assert_eq!(strip(app), ["Chat 1"]);
+    assert!(app.conv.editor.documents.is_empty());
+    assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 0);
+}
+
+#[test]
+fn save_and_close_on_an_untitled_buffer_asks_for_a_path_and_writes_it() {
+    use crate::app::file_explorer::untitled::answer_save_dialog;
+    use egui_kittest::kittest::Queryable as _;
+
+    let folder = Folder::new(&[]);
+    let mut app = app(&[&folder]);
+    app.restore_layouts();
+    app.new_untitled_file();
+    frame(&mut app);
+    type_text(&mut app, "keep me");
+    app.request_close_tab(tab(&app, "Untitled-1").tab());
+    let mut harness = prompt_harness(app);
+    harness.run_steps(3);
+
+    answer_save_dialog(None);
+    harness.get_by_label("Save & close").click();
+    harness.run_steps(2);
+    assert!(harness.state().conv.editor.prompt.is_none());
+    assert_eq!(
+        strip(harness.state()),
+        ["Chat 1", "Untitled-1"],
+        "cancelling the dialog keeps the tab"
+    );
+
+    let untitled = tab(harness.state(), "Untitled-1").tab();
+    harness.state_mut().request_close_tab(untitled);
+    harness.run_steps(2);
+    answer_save_dialog(Some(folder.join("notes.md")));
+    harness.get_by_label("Save & close").click();
+    harness.run_steps(2);
+    let app = harness.state_mut();
+    frame(app);
+
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.md")).unwrap(),
+        "keep me"
+    );
+    assert_eq!(strip(app), ["Chat 1"]);
+    assert!(app.conv.editor.documents.is_empty());
+    assert!(app.conv.editor.prompt.is_none());
+}
+
+#[test]
+fn save_on_an_untitled_buffer_asks_for_a_path_and_cancel_keeps_it_untitled() {
+    use crate::app::file_explorer::untitled::answer_save_dialog;
+
+    let folder = Folder::new(&[]);
+    let mut app = app(&[&folder]);
+    app.restore_layouts();
+    app.new_untitled_file();
+    frame(&mut app);
+    type_text(&mut app, "first draft");
+    let ctx = eframe::egui::Context::default();
+
+    answer_save_dialog(None);
+    app.save_editor_file(&ctx);
+    frame(&mut app);
+    assert_eq!(strip(&app), ["Chat 1", "Untitled-1"]);
+    assert!(app.conv.editor.active_document().unwrap().is_dirty());
+
+    answer_save_dialog(Some(folder.join("draft.md")));
+    let untitled = tab(&app, "Untitled-1").tab();
+    app.file_tab_action(&ctx, untitled, super::FileTabAction::Save);
+    frame(&mut app);
+    assert_eq!(strip(&app), ["Chat 1", "draft.md"]);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("draft.md")).unwrap(),
+        "first draft"
+    );
+}
+
+/// Until hot exit, quitting asks about unsaved untitled buffers in every worktree, and Save
+/// all asks where each one goes: it comes back as that file's tab.
+#[test]
+fn quitting_lists_untitled_buffers_of_every_worktree_and_save_all_asks_for_their_paths() {
+    use crate::app::file_explorer::untitled::answer_save_dialog;
+    use crate::app::layout::TabKey;
+    use crate::app::state::EditorPrompt;
+    use eframe::egui;
+    use egui_kittest::kittest::Queryable as _;
+
+    let (a, b) = (Folder::new(&[]), Folder::new(&[]));
+    let mut app = app(&[&a, &b]);
+    app.restore_layouts();
+    app.new_untitled_file();
+    frame(&mut app);
+    type_text(&mut app, "in a");
+    app.new_untitled_file();
+    frame(&mut app);
+    app.select_session_in_workspace(1, 0);
+    frame(&mut app);
+    app.new_untitled_file();
+    frame(&mut app);
+    type_text(&mut app, "in b");
+
+    let mut frames = 0;
+    let mut harness = egui_kittest::Harness::builder().build_ui_state(
+        move |ui, app: &mut OxiApp| {
+            frames += 1;
+            match frames {
+                1 => return crate::theme::apply_theme(ui.ctx(), "dark"),
+                2 => ui.ctx().input_mut(|i| {
+                    i.raw
+                        .viewports
+                        .entry(egui::ViewportId::ROOT)
+                        .or_default()
+                        .events
+                        .push(egui::ViewportEvent::Close);
+                }),
+                _ => {}
+            }
+            app.guard_editor_exit(ui.ctx());
+            app.render_editor_prompt(ui.ctx());
+        },
+        app,
+    );
+    harness.run_steps(3);
+    assert!(matches!(
+        harness.state().conv.editor.prompt,
+        Some(EditorPrompt::Exit)
+    ));
+    assert_eq!(
+        harness.query_all_by_label("Untitled-1").count(),
+        2,
+        "one per worktree; the empty Untitled-2 is not listed"
+    );
+
+    answer_save_dialog(None);
+    harness.get_by_label("Save all & quit").click();
+    harness.run_steps(2);
+    assert!(
+        !harness.state().conv.editor.allow_exit,
+        "a dialog was cancelled"
+    );
+
+    answer_save_dialog(Some(a.join("a.md")));
+    answer_save_dialog(Some(b.join("b.md")));
+    // The error banner moved the button down: the pointer gets there first.
+    harness.get_by_label("Save all & quit").hover();
+    harness.run_steps(2);
+    harness.get_by_label("Save all & quit").click();
+    harness.run_steps(2);
+    let app = harness.state();
+    assert!(app.conv.editor.allow_exit);
+    assert_eq!(std::fs::read_to_string(a.join("a.md")).unwrap(), "in a");
+    assert_eq!(std::fs::read_to_string(b.join("b.md")).unwrap(), "in b");
+    let saved = app.layouts.snapshot_for_test();
+    let keys = |folder: &Folder| -> Vec<TabKey> {
+        let layout = &saved.worktrees[&folder.0];
+        let group = layout.group(layout.active_group()).unwrap();
+        group
+            .tabs()
+            .iter()
+            .map(|t| layout.tab(*t).unwrap().key().clone())
+            .filter(|key| key.chat().is_none())
+            .collect()
+    };
+    assert_eq!(
+        keys(&a),
+        [TabKey::File(a.join("a.md")), TabKey::Untitled(2)],
+        "they come back as files"
+    );
+    assert_eq!(keys(&b), [TabKey::File(b.join("b.md"))]);
+}
+
+/// Seam 3: "+" › New File opens an untitled tab, drawn like a file tab, whose menu offers
+/// Save As… and nothing that needs a file.
+#[test]
+fn plus_new_file_opens_an_untitled_tab_in_the_strip() {
+    use egui_kittest::kittest::Queryable as _;
+
+    let folder = Folder::new(&[]);
+    let mut app = app(&[&folder]);
+    app.restore_layouts();
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(eframe::egui::vec2(700.0, 300.0))
+        .build_ui_state(
+            |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
+                0 => crate::theme::apply_theme(ui.ctx(), "dark"),
+                _ => {
+                    frame(app);
+                    app.render_tab_strip(ui);
+                }
+            },
+            app,
+        );
+    harness.run_steps(3);
+
+    harness.get_by_label("+").click();
+    harness.run_steps(2);
+    harness.get_by_label_contains("New File").click();
+    harness.run_steps(3);
+    assert_eq!(strip(harness.state()), ["Chat 1", "Untitled-1"]);
+    assert_eq!(shown(harness.state()), "Untitled-1");
+
+    type_text(harness.state_mut(), "draft");
+    harness.run_steps(2);
+    harness
+        .get_by_label("Untitled-1, unsaved")
+        .click_secondary();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Save As…").is_some());
+    for missing in ["Reveal in Explorer", "Copy Path", "Show Git changes"] {
+        assert!(harness.query_by_label(missing).is_none(), "{missing}");
+    }
+}
+
+/// Until hot exit keeps their text, untitled tabs come back from a restart as empty buffers,
+/// and New File numbers past them.
+#[test]
+fn untitled_tabs_come_back_empty_after_a_restart() {
+    let folder = Folder::new(&["chat.jsonl"]);
+    let layout_json = folder.join("layout.json");
+    let started = || {
+        let mut app = app(&[&folder]);
+        app.conv.workspaces[0].sessions[0].session_file =
+            Some(folder.join("chat.jsonl").to_string_lossy().into_owned());
+        app.layouts = crate::app::chat_tabs::Layouts::load_from(layout_json.clone());
+        app.restore_layouts();
+        frame(&mut app);
+        app
+    };
+    let mut first = started();
+    first.new_untitled_file();
+    frame(&mut first);
+    type_text(&mut first, "lost on quit");
+    first.flush_layout_json();
+
+    let mut second = started();
+    assert_eq!(strip(&second), ["Chat 1", "Untitled-1"]);
+    assert_eq!(shown(&second), "Untitled-1");
+    let document = second.conv.editor.active_document().unwrap();
+    assert_eq!(document.content, "");
+    assert!(!document.is_dirty());
+
+    second.new_untitled_file();
+    frame(&mut second);
+    assert_eq!(strip(&second), ["Chat 1", "Untitled-1", "Untitled-2"]);
+}
+
+#[test]
+fn a_bulk_close_names_its_unsaved_untitled_buffers() {
+    use crate::app::state::ConfirmAction;
+
+    let folder = Folder::new(&[]);
+    let mut app = app(&[&folder]);
+    app.restore_layouts();
+    for text in ["one", "two"] {
+        app.new_untitled_file();
+        frame(&mut app);
+        type_text(&mut app, text);
+    }
+
+    app.close_tabs(0, Command::close_others(tab(&app, "Chat 1").tab()));
+
+    let Some(ConfirmAction::CloseTabs { wi, confirm }) = app.conv.confirm_prompt.clone() else {
+        panic!("asks first");
+    };
+    let (_, body, _, _) = app.close_confirm_texts(wi, &confirm);
+    assert!(body.contains("Untitled-1 has unsaved changes"), "{body}");
+    assert!(body.contains("Untitled-2 has unsaved changes"), "{body}");
+    assert_eq!(strip(&app), ["Chat 1", "Untitled-1", "Untitled-2"]);
 }
 
 /// The Markdown preview is a toggle in the file tab's header, kept per document, not a tab.

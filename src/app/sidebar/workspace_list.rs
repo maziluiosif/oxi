@@ -30,7 +30,13 @@ impl OxiApp {
         let remote_status = self.remote_status(wi);
         // Moved or deleted since it was added: dimmed, and says so on hover.
         let missing_folder = self.missing_workspace_folder(wi);
-        let active_si = self.conv.workspaces[wi].active;
+        // No row is selected while the active worktree shows its landing view.
+        let active_si = if wi == self.conv.active_workspace {
+            self.current_chat_key()
+                .map_or(usize::MAX, |key| key.session_idx)
+        } else {
+            self.conv.workspaces[wi].active
+        };
         let n_sessions = self.conv.workspaces[wi].sessions.len();
         let split_partner = self.split_partner_peek();
         // The main checkout reads as its branch with a "main" badge, or as its folder when
@@ -73,6 +79,12 @@ impl OxiApp {
         } else {
             (0, 0)
         };
+        // Checkout and work tree rows, and a project row once folded, show the most urgent
+        // status of their chats, and are bold while one of them is unseen (Q50).
+        let roll_up = (!project_header || folded)
+            .then(|| self.roll_up_rows(std::iter::once(wi).chain(worktrees.iter().copied())));
+        let rolled_up = roll_up.map_or(ChatStatus::Idle, |r| r.status);
+        let unseen = roll_up.is_some_and(|r| r.unseen);
         ui.add_space(1.0);
 
         const ROW_H: f32 = SIDEBAR_ROW_H;
@@ -186,20 +198,12 @@ impl OxiApp {
             glyph_color,
         );
         let n_actions = 1 + usize::from(can_worktree) + usize::from(project_header);
-        let count_galley = (running_hidden > 1).then(|| {
-            ui.painter().layout_no_wrap(
-                running_hidden.to_string(),
-                FontId::proportional(FS_TINY),
-                c_text_muted(),
-            )
-        });
         // Pinned projects keep a quiet pin at the right edge.
         let badge_w = if pinned { 14.0 } else { 0.0 }
-            + if needs_you > 0 { 12.0 } else { 0.0 }
-            + if running_hidden > 0 {
-                16.0 + count_galley.as_ref().map_or(0.0, |g| g.size().x + 2.0)
-            } else {
+            + if rolled_up == ChatStatus::Idle {
                 0.0
+            } else {
+                GLYPH + 6.0
             };
         let actions_reserve = if show_actions {
             ACTION_W * n_actions as f32 + 2.0
@@ -227,12 +231,14 @@ impl OxiApp {
                 if project_header {
                     let color = if remote_status.is_some() || missing_folder.is_some() {
                         c_text_faint()
-                    } else if active_project {
+                    } else if active_project || unseen {
                         c_text_strong()
                     } else {
                         c_text()
                     };
                     append(strong_rich(name, FS_SMALL, color));
+                } else if unseen {
+                    append(strong_rich(name, FS_TINY, c_text_strong()));
                 } else {
                     // Branches read as code: small monospace, quieter than the project.
                     append(RichText::new(name).font(FontId::monospace(FS_TINY)).color(
@@ -271,8 +277,8 @@ impl OxiApp {
         });
         crate::ui::chrome::keyboard_focus_ring(ui, &response, CornerRadius::same(RADIUS_ROW));
 
-        // Folded summary at the right edge: accent dot for chats that need you, spinner and
-        // count for running ones. The hover actions take its place.
+        // At the right edge: the roll-up's glyph, after a pinned project's pin. The hover
+        // actions take their place.
         if !show_actions && badge_w > 0.0 {
             let cy = rect.center().y;
             let mut x = rect.right() - 6.0;
@@ -286,26 +292,13 @@ impl OxiApp {
                 );
                 x -= 14.0;
             }
-            if needs_you > 0 {
-                ui.painter()
-                    .circle_filled(egui::pos2(x - 3.5, cy), 3.5, c_accent());
-                x -= 12.0;
-            }
-            if running_hidden > 0 {
-                if let Some(galley) = count_galley {
-                    let width = galley.size().x;
-                    ui.painter().galley(
-                        egui::pos2(x - width, cy - galley.size().y * 0.5),
-                        galley,
-                        c_text_muted(),
-                    );
-                    x -= width + 2.0;
-                }
-                paint_spinner(
-                    ui,
-                    egui::Rect::from_center_size(egui::pos2(x - 6.0, cy), egui::vec2(11.0, 11.0)),
-                    c_text_muted(),
+            if rolled_up != ChatStatus::Idle {
+                let glyph = egui::Rect::from_center_size(
+                    egui::pos2(x - GLYPH / 2.0, cy),
+                    egui::vec2(GLYPH, GLYPH),
                 );
+                let id = ui.id().with(("row_status", wi, checkout_row));
+                paint_status_glyph(ui, ui.interact(glyph, id, Sense::hover()), rolled_up);
             }
         }
 
@@ -714,8 +707,8 @@ impl OxiApp {
                                 && (key != self.active_session_key()
                                     || !self.active_chat_is_visible(ui.ctx()))
                         });
-                        let completion_unseen = run_state.is_some_and(|run| run.completion_unseen);
-                        let needs_attention = needs_approval || completion_unseen;
+                        let unseen = self.chat_unseen(wi, si);
+                        let needs_attention = needs_approval || unseen;
                         let title = row_title.clone();
                         const ROW_INNER_H: f32 = 22.0;
                         const ROW_VMARGIN: f32 = 2.0;
@@ -861,16 +854,13 @@ impl OxiApp {
                                         )
                                         .clicked()
                                     {
-                                        let ws = &mut self.conv.workspaces[wi];
+                                        // Archiving is closing: the chat stops and its tab
+                                        // goes. Unarchiving opens one.
                                         if archived {
-                                            ws.archived.retain(|f| f != &file);
+                                            self.unarchive_chat(row_key);
                                         } else {
-                                            ws.pinned.retain(|f| f != &file);
-                                            ws.archived.push(file);
+                                            self.close_chat_row(wi, si);
                                         }
-                                        self.sync_workspaces_to_settings();
-                                        // An archived chat has no tab; an unarchived one gets one.
-                                        self.layout_chats_changed(wi);
                                         sidebar_changed = true;
                                         ui.close();
                                     }
@@ -890,17 +880,11 @@ impl OxiApp {
                                         }
                                     }
                                     ui.separator();
-                                    let del = ui.add_enabled(
-                                        !running,
-                                        egui::Button::new(RichText::new("Delete chat…").color(
-                                            if running { c_text_faint() } else { c_danger() },
-                                        )),
+                                    // Deleting a running chat stops it first (Q64).
+                                    let del = ui.button(
+                                        RichText::new("Delete chat…").color(c_danger()),
                                     );
-                                    if running {
-                                        del.on_disabled_hover_text(
-                                            "Stop this chat before deleting it",
-                                        );
-                                    } else if del.clicked() {
+                                    if del.clicked() {
                                         self.request_confirm(
                                             crate::app::state::ConfirmAction::DeleteSession {
                                                 wi,
@@ -912,13 +896,17 @@ impl OxiApp {
                                     }
                                 }
                             });
-                            // Hover-only delete button, mirroring the context-menu action.
+                            // Hover-only ✕ that closes the chat, as its tab's ✕ does. A
+                            // pinned chat has none (Q57).
                             // `rect_contains_pointer`, not `response.hovered()`: the
-                            // trash button interacted below overlaps this rect and
-                            // would otherwise steal hover from the row response,
-                            // flickering show/hide every other frame.
-                            let can_delete = wi == self.conv.active_workspace && !running;
-                            let show_trash = can_delete && ui.rect_contains_pointer(rect);
+                            // button interacted below overlaps this rect and would
+                            // otherwise steal hover from the row response, flickering
+                            // show/hide every other frame.
+                            let pinned = self.conv.workspaces[wi].sessions[si]
+                                .session_file
+                                .as_ref()
+                                .is_some_and(|file| self.conv.workspaces[wi].pinned.contains(file));
+                            let show_trash = !pinned && ui.rect_contains_pointer(rect);
                             self.render_session_row_inner(
                                 ui,
                                 rect,
@@ -951,31 +939,32 @@ impl OxiApp {
                                 // Painted + interacted in place, never allocated: a
                                 // hover-only widget that allocates nudges the layout
                                 // every time it appears.
-                                let trash_resp = ui
-                                    .interact(trash_rect, ui.id().with("row_trash"), Sense::click())
-                                    .on_hover_text("Delete chat");
-                                ui.painter().text(
+                                let close_resp = ui
+                                    .interact(trash_rect, ui.id().with("row_close"), Sense::click())
+                                    .on_hover_text("Close chat");
+                                close_resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        ui.is_enabled(),
+                                        "Close chat",
+                                    )
+                                });
+                                crate::ui::chrome::paint_close_mark(
+                                    ui.painter(),
                                     trash_rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    ICON_TRASH,
-                                    FontId::new(FS_TINY, icon_font()),
-                                    if trash_resp.hovered() {
-                                        c_danger()
+                                    3.5,
+                                    if close_resp.hovered() {
+                                        c_text_strong()
                                     } else {
                                         c_text_faint()
                                     },
                                 );
-                                if trash_resp.hovered() {
+                                if close_resp.hovered() {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
-                                if trash_resp.clicked() {
-                                    self.request_confirm(
-                                        crate::app::state::ConfirmAction::DeleteSession {
-                                            wi,
-                                            si,
-                                            remove_worktree: false,
-                                        },
-                                    );
+                                if close_resp.clicked() {
+                                    self.close_chat_row(wi, si);
+                                    sidebar_changed = true;
                                 }
                             }
                         } // end else not renaming
@@ -1203,6 +1192,10 @@ impl OxiApp {
                             };
                             let job = search_highlight_job(&title, q, font, color);
                             ui.add(Label::new(job).truncate().halign(Align::LEFT));
+                        } else if self.chat_unseen(wi, si) {
+                            // It finished, failed or needs you while nobody looked.
+                            let title_text = strong_rich(title.as_str(), FS_SMALL, c_text_strong());
+                            ui.add(Label::new(title_text).truncate().halign(Align::LEFT));
                         } else {
                             let title_text =
                                 RichText::new(title.as_str())

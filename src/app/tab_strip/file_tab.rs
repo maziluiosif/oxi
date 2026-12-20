@@ -1,7 +1,7 @@
 //! A file tab of the strip: the file's icon and name, a dot while it has unsaved changes, a ✕
 //! on hover, struck through once the file is gone from disk, in italics while it is a preview
-//! (a double click keeps it). The scratchpad, diffs (`x.rs (Working Tree)`) and commits
-//! (`Commit a1b2c3d`) draw the same way.
+//! (a double click keeps it). The scratchpad, untitled buffers, diffs (`x.rs (Working Tree)`)
+//! and commits (`Commit a1b2c3d`) draw the same way.
 
 use eframe::egui::{self, CornerRadius, FontId, Sense, Ui};
 
@@ -151,6 +151,7 @@ impl OxiApp {
             }
             StripTab::File { path, .. } | StripTab::Diff { path, .. } => path.display().to_string(),
             StripTab::Commit { hash, .. } => format!("Commit {hash}"),
+            StripTab::Untitled(..) => format!("{label}\nNot saved yet"),
             _ => "Scratchpad".to_owned(),
         };
         if look.preview {
@@ -168,7 +169,7 @@ impl OxiApp {
     }
 }
 
-/// A file, diff or commit tab's menu.
+/// A file, untitled buffer, scratchpad, diff or commit tab's menu.
 fn file_tab_menu(ui: &mut Ui, look: &FileTabLook) -> Option<FileTabAction> {
     let mut picked = None;
     let mut item = |ui: &mut Ui, label: &str, action: FileTabAction| {
@@ -189,7 +190,7 @@ fn file_tab_menu(ui: &mut Ui, look: &FileTabLook) -> Option<FileTabAction> {
         if look.open {
             item(
                 ui,
-                if look.scratchpad {
+                if look.scratchpad || look.untitled {
                     "Save As…"
                 } else {
                     "Save"
@@ -197,16 +198,18 @@ fn file_tab_menu(ui: &mut Ui, look: &FileTabLook) -> Option<FileTabAction> {
                 FileTabAction::Save,
             );
         }
-        if !look.scratchpad {
+        // The scratchpad and an untitled buffer have no file of their own.
+        let file = !look.scratchpad && !look.untitled;
+        if file {
             item(ui, "Reveal in Explorer", FileTabAction::Reveal);
         }
-        if look.image || look.text {
+        if file && (look.image || look.text) {
             item(ui, "Show Git changes", FileTabAction::GitChanges);
             if look.text {
                 item(ui, "Compare with saved", FileTabAction::CompareWithSaved);
             }
         }
-        if !look.scratchpad {
+        if file {
             item(ui, "Copy Path", FileTabAction::CopyPath);
         }
     }

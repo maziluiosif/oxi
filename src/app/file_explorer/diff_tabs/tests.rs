@@ -254,11 +254,9 @@ fn the_strip_goes_back_and_forward_and_keeps_a_double_clicked_preview() {
     assert!(harness.query_by_label("Commit a1b2c3d").is_some());
 }
 
-/// ⌘⇧T (the layout's reopen, keyed by ticket 10) brings closed files, diffs and commits back.
+/// ⌘⇧T brings closed files, diffs and commits back.
 #[test]
 fn reopening_brings_back_closed_files_diffs_and_commits() {
-    use crate::app::layout::Command;
-
     let folder = Folder::new(&["a.rs"]);
     let mut app = app(&[&folder]);
     app.restore_layouts();
@@ -274,7 +272,7 @@ fn reopening_brings_back_closed_files_diffs_and_commits() {
     assert!(app.conv.editor.documents.is_empty());
 
     for _ in 0..3 {
-        app.apply_layout(0, Command::Reopen);
+        app.reopen_closed_tab();
         frame(&mut app);
     }
     assert_eq!(

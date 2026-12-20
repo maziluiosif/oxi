@@ -121,6 +121,9 @@ pub(crate) struct Tab {
     pub(super) cwd: Option<PathBuf>,
     /// How a chat tab's last turn ended; `None` before its first turn ends.
     pub(super) last_outcome: Option<Outcome>,
+    /// A chat that finished, failed or started needing the user while nobody looked: its
+    /// title is bold until it is looked at.
+    pub(super) unseen: bool,
 }
 
 impl Tab {
@@ -147,6 +150,10 @@ impl Tab {
 
     pub(crate) fn last_outcome(&self) -> Option<Outcome> {
         self.last_outcome
+    }
+
+    pub(crate) fn unseen(&self) -> bool {
+        self.unseen
     }
 }
 

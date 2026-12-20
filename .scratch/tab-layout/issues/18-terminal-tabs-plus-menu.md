@@ -15,7 +15,7 @@
 - [x] Terminal focus is tracked per terminal; off Mac, Ctrl+T and Ctrl+W go to the shell while a terminal has focus, and Ctrl+Shift+W closes the tab (Q54).
 - [x] Terminal tabs are not listed in the left sidebar, and the bottom panel works exactly as before; its parking limit does not apply to tabs.
 - [x] Terminal tabs are saved and come back after restart with a fresh shell in their saved directory (scrollback comes in ticket 24).
-- [ ] The landing view's New Terminal is enabled.
+- [x] The landing view's New Terminal is enabled.
 
 ## Comments
 
@@ -35,3 +35,5 @@
 
 
 **Merge note:** merged `andreeib/tab-layout` at `0cd5e8d` (ticket 21). Ticket 10 had not landed, so there is no landing view to enable yet. When it lands, its New Terminal should call `open_terminal_tab()`, and its close and confirm path should share `close_tabs` / `ConfirmAction::CloseTabs`. The last acceptance box stays open until then.
+
+**Ticket 10 note:** the landing view (`landing.rs`) now has New Terminal enabled, calling `open_terminal_tab()`; chat closes share `close_tabs` / `ConfirmAction::CloseTabs`, and ⌘W (`handle_tab_command_keys`' `Close` arm) closes the chat in front when no editor or terminal tab is in front.

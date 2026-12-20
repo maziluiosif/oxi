@@ -829,7 +829,7 @@ impl OxiApp {
                     || self.session_row_is_running(wi, si)
                 {
                     Some(("Running", c_accent()))
-                } else if run.is_some_and(|run| run.completion_unseen) {
+                } else if self.chat_unseen(wi, si) {
                     Some(("Done", c_success()))
                 } else {
                     None

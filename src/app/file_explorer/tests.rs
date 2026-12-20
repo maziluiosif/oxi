@@ -9,6 +9,7 @@ fn document(path: PathBuf) -> EditorDocument {
         markdown_preview_open: false,
         path,
         is_scratchpad: false,
+        untitled: None,
         content: "my edits".into(),
         saved_content: "original".into(),
         disk_modified: None,
