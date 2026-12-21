@@ -136,6 +136,54 @@ struct Prompt {
     request: Option<String>,
     /// Agent options picked in the client before this chat's agent was known to it.
     agent_options: Vec<(String, Value)>,
+    origin: Origin,
+}
+
+impl Prompt {
+    /// A prompt of oxi's own, not from a client.
+    fn internal(text: String, origin: Origin) -> Self {
+        Self {
+            text,
+            attachments: Vec::new(),
+            plan: None,
+            evidence: None,
+            request: None,
+            agent_options: Vec::new(),
+            origin,
+        }
+    }
+}
+
+/// Who a prompt comes from: decides whether it survives when the turn before it fails or is
+/// stopped, and what the turn may do without asking.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Origin {
+    /// Sent from a client. The user is there and sees that it was not answered.
+    #[default]
+    User,
+    /// A report or a scheduled run. Nobody would send it again, so it is never dropped.
+    System,
+    /// The prompt of delegated task `id`, kept in the queue until that task is stopped.
+    Task {
+        id: String,
+        /// Started by the assistant: nobody watches the chat to answer approvals.
+        unattended: bool,
+    },
+}
+
+impl Origin {
+    fn is_task(&self, task: &str) -> bool {
+        matches!(self, Self::Task { id, .. } if id == task)
+    }
+}
+
+/// How the turn that answers a delegated task's prompt went.
+struct TaskTurn {
+    task: String,
+    /// Index of the task's prompt in the chat.
+    prompt: usize,
+    /// Set once the turn is over: whether it was stopped rather than ended.
+    ended: Option<bool>,
 }
 
 struct Chat {
@@ -155,6 +203,14 @@ struct Chat {
     disk_mtime: Option<SystemTime>,
     /// What the running turn started, on disk (see `session_store::run_journal`).
     journal: Option<session_store::run_journal::TurnJournal>,
+    /// The last turn was stopped, so what it left is not finished work.
+    stopped: bool,
+    /// The running (or last) turn works for the assistant and asks no approvals.
+    unattended: bool,
+    /// When the agent was last heard from, or the last turn ended.
+    last_event: Instant,
+    /// The latest turn that answered a delegated task's prompt.
+    task_turn: Option<TaskTurn>,
 }
 
 impl Chat {
@@ -172,6 +228,10 @@ impl Chat {
             dirty: false,
             disk_mtime: None,
             journal: None,
+            stopped: false,
+            unattended: false,
+            last_event: Instant::now(),
+            task_turn: None,
         }
     }
 
@@ -391,6 +451,8 @@ struct Server {
     helper_titles: HashMap<String, String>,
     /// Delegated tasks and Orchestrator workers managed by this daemon.
     delegations: Vec<delegation::HeadlessDelegatedTask>,
+    /// What each running task is doing, by task id.
+    task_live: HashMap<String, delegation::TaskLive>,
     /// Lead-chat ownership leases held by this daemon.
     worker_owners: HashMap<String, std::fs::File>,
     /// Whether this server polls delegation mailboxes and runs Orchestrator workers.
@@ -419,7 +481,7 @@ impl Server {
             crate::delegation::set_available();
             crate::delegation::prune_stale();
         }
-        Self {
+        let mut server = Self {
             tx,
             settings_mtime: settings_mtime(),
             secrets_mtime: secrets_mtime(),
@@ -445,6 +507,7 @@ impl Server {
             title_gen: Vec::new(),
             helper_titles: HashMap::new(),
             delegations: Vec::new(),
+            task_live: HashMap::new(),
             worker_owners: HashMap::new(),
             delegation_enabled,
             last_delegation_check: Instant::now(),
@@ -452,7 +515,11 @@ impl Server {
             assistant: assistant::AssistantState::load(),
             #[cfg(test)]
             settings_pinned: false,
+        };
+        if delegation_enabled {
+            server.reconcile_delegated_tasks();
         }
+        server
     }
 
     /// Pick up settings or secrets changed in the local app (keys, providers, approvals,
@@ -517,6 +584,7 @@ impl Server {
             self.drain_title_gen();
             self.drain_assistant_context();
             self.poll_delegations_if_due();
+            self.watch_unattended_assistant();
             self.run_schedules_if_due();
             let working = self.settings.keep_awake_while_working && self.working();
             self.keep_awake.set(working);
@@ -561,6 +629,7 @@ impl Server {
             .delegations
             .iter()
             .any(delegation::HeadlessDelegatedTask::busy)
+            || self.assistant.tool_jobs_running()
     }
 
     /// A turn or a chat's background subagents are running and not stopped on an approval
@@ -698,6 +767,7 @@ impl Server {
             "delegation.merge" => self.rpc_merge_delegation(&params),
             "delegation.discard" => self.rpc_discard_delegation(&params),
             "delegation.dismiss" => self.rpc_dismiss_delegation(&params),
+            "delegation.resume" => self.rpc_resume_delegation(&params),
             "models.list" => match self.list_models(&params, to) {
                 // Answered from a worker thread once the agent is up.
                 Ok(None) => return true,
@@ -1265,6 +1335,7 @@ impl Server {
                         .collect()
                 })
                 .unwrap_or_default(),
+            origin: Origin::User,
         };
         if prompt.text.is_empty() && prompt.attachments.is_empty() {
             return Err("Nothing to send".into());
@@ -1436,6 +1507,18 @@ impl Server {
         let wire_candidate = chat.session.wire_cache.take();
         let mut settings = self.settings.clone();
         config.apply_to_settings(&mut settings);
+        chat.stopped = false;
+        chat.last_event = Instant::now();
+        chat.unattended = matches!(
+            prompt.origin,
+            Origin::Task {
+                unattended: true,
+                ..
+            }
+        );
+        if chat.unattended {
+            crate::assistant::configure_task(&mut settings);
+        }
         let assistant_chat = Self::is_assistant_chat(&chat.root, &config);
         if lead_chat && self.delegation_enabled {
             crate::orchestrator::apply_lead(&mut settings);
@@ -1523,6 +1606,13 @@ impl Server {
             crate::agent::tools::TurnUndoJournal::default(),
         ));
         let len = chat.session.messages.len();
+        if let Origin::Task { id, .. } = &prompt.origin {
+            chat.task_turn = Some(TaskTurn {
+                task: id.clone(),
+                prompt: len - 2,
+                ended: None,
+            });
+        }
         let request = AgentRunRequest {
             settings,
             tunnels: self.tunnels.clone(),
@@ -1753,6 +1843,7 @@ impl Server {
                 && chat.session.delegated.apply(&root, &params)
             {
                 chat.session.delegated.mark_unsaved();
+                chat.last_event = Instant::now();
             }
         }
         for acp_key in crate::agent::acp::pending_autonomous() {
@@ -1783,6 +1874,10 @@ impl Server {
                 config.apply_to_settings(&mut settings);
             }
             crate::orchestrator::apply_lead(&mut settings);
+            if chat.unattended {
+                crate::assistant::configure_task(&mut settings);
+            }
+            chat.last_event = Instant::now();
             let run_id = self.next_run;
             self.next_run += 1;
             let (approval_tx, approval_rx) = mpsc::channel();
@@ -1885,6 +1980,7 @@ impl Server {
         if chat.run.as_ref().is_none_or(|run| run.id != run_id) {
             return;
         }
+        chat.last_event = Instant::now();
         if !matches!(event, AgentEvent::StreamRetry { .. }) && chat.status.take().is_some() {
             self.notify("status", json!({"chat": id, "text": null}));
         }
@@ -2169,7 +2265,20 @@ impl Server {
         if let Some(journal) = chat.journal.take() {
             journal.end(&[]);
         }
-        chat.run = None;
+        chat.stopped = label == "cancelled";
+        chat.last_event = Instant::now();
+        if let Some(turn) = chat.task_turn.as_mut().filter(|t| t.ended.is_none()) {
+            turn.ended = Some(chat.stopped);
+        }
+        // Reports sent into the turn that it ended without reading come next, first in line. What
+        // the user sent into it is the client's to send again.
+        let unread = chat.run.take().map(|run| run.steer.take());
+        for text in unread.into_iter().flatten().rev() {
+            if crate::delegation::is_report_message(&text) {
+                chat.queued
+                    .push_front(Prompt::internal(text, Origin::System));
+            }
+        }
         chat.pending_approval = None;
         chat.status = None;
         chat.dirty = true;
@@ -2181,12 +2290,12 @@ impl Server {
         let Some(chat) = self.chats.get_mut(id) else {
             return;
         };
-        let next = (label == "success")
-            .then(|| chat.queued.pop_front())
-            .flatten();
         if label != "success" {
-            chat.queued.clear();
+            // The user sees that their own messages were not answered; nobody would notice a lost
+            // report, scheduled run or task.
+            chat.queued.retain(|p| p.origin != Origin::User);
         }
+        let next = chat.queued.pop_front();
         self.flush_chat(id);
         self.notify("approval", json!({"chat": id, "approval": null}));
         self.send_turn_state(id, Some((label, error)));
@@ -2279,7 +2388,7 @@ impl Server {
     fn cancel(&mut self, params: &Value) -> Result<Value, String> {
         let id = str_param(params, "chat")?;
         if let Some(chat) = self.chats.get_mut(&id) {
-            chat.queued.clear();
+            chat.queued.retain(|p| p.origin != Origin::User);
             if let Some(run) = &chat.run {
                 run.cancel.store(true, Ordering::SeqCst);
             }

@@ -9,10 +9,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::delegation::AssistantWork;
-use super::{Chat, Prompt, Server, acp_session_key_for, empty_session, str_param};
+use super::{Chat, Origin, Prompt, Server, acp_session_key_for, empty_session, str_param};
 use crate::agent::{CompleteEvent, CompleteRequest, spawn_completion};
 use crate::assistant::context::{self, MetaStore};
 use crate::assistant::memory::{self, Section, Store as MemoryStore};
+use crate::assistant::runs::Runs;
 use crate::assistant::schedule::{self, Change, Schedule, Store};
 use crate::model::{ChatMessage, MsgRole};
 use crate::session_store;
@@ -22,6 +23,22 @@ pub(super) mod routes;
 mod settings;
 mod sync;
 const CHECK_EVERY: Duration = Duration::from_secs(2);
+/// How often the assistant's tasks are moved onto its current chat.
+const FOLLOW_EVERY: Duration = Duration::from_secs(2);
+/// A summarizer for compaction or a new chapter that takes longer is given up on.
+const CONTEXT_JOB_TIMEOUT: Duration = Duration::from_secs(180);
+/// How often an idle conversation is looked at for a new chapter.
+const ROTATE_CHECK_EVERY: Duration = Duration::from_secs(60);
+/// How often turns nobody watches are checked for being stuck.
+const WATCH_EVERY: Duration = Duration::from_secs(5);
+/// A question in a scheduled run or a report's turn waits this long for the user; then the
+/// assistant goes on without an answer, so what comes after it is not held up for hours.
+const QUESTION_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// Such a turn that shows no sign of life for this long is given up on.
+const SILENCE_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// Longest a tool call waits for work on another thread, below what the caller waits
+/// ([`crate::delegation::TAKEN_TIMEOUT`]). The work goes on and reports back when it ends.
+const TOOL_JOB_WAIT: Duration = Duration::from_secs(90);
 /// Projects named in front of each message; `list_projects` has them all.
 const PROJECTS_IN_NOTE: usize = 12;
 const CHATS_DEFAULT: usize = 15;
@@ -52,6 +69,21 @@ struct ContextJob {
     chat: String,
     kind: ContextJobKind,
     rx: std::sync::mpsc::Receiver<CompleteEvent>,
+    started: Instant,
+}
+
+/// The last step of a tool, on the server's thread, once its slow part is over.
+type FinishTool = Box<dyn FnOnce(&mut Server) -> Result<String, String> + Send>;
+
+/// A tool whose slow part (a clone, a merge and its check) runs on a thread of its own: done on
+/// the server's thread, every chat of every client would stand still meanwhile.
+struct ToolJob {
+    dir: PathBuf,
+    /// The call waiting for the answer; `None` once it was told that the work goes on.
+    reply: Option<u64>,
+    what: String,
+    started: Instant,
+    rx: std::sync::mpsc::Receiver<FinishTool>,
 }
 
 pub(super) struct AssistantState {
@@ -63,6 +95,14 @@ pub(super) struct AssistantState {
     context_job: Option<ContextJob>,
     deliveries: Vec<Delivery>,
     last_check: Instant,
+    /// Last time its tasks were checked against its current chat.
+    last_follow: Instant,
+    last_rotate_check: Option<Instant>,
+    last_watch: Instant,
+    /// Scheduled runs not answered yet, and the one that runs now: its chat and its schedule.
+    runs: Runs,
+    running_schedule: Option<(String, String)>,
+    tool_jobs: Vec<ToolJob>,
     /// Provider/model picked for an assistant chat not sent yet. Apart from the picks for other
     /// chats, which it must not change.
     pub(super) config: Option<crate::model::SessionConfig>,
@@ -87,13 +127,29 @@ impl AssistantState {
             context_job: None,
             deliveries,
             last_check: Instant::now(),
+            last_follow: Instant::now(),
+            last_rotate_check: None,
+            last_watch: Instant::now(),
+            runs: Runs::load(runs_path(), Local::now().timestamp()),
+            running_schedule: None,
+            tool_jobs: Vec::new(),
             config: None,
         }
     }
 
+    /// Start with none, whatever another test in this process left in the shared file.
+    #[cfg(test)]
+    pub(super) fn forget_deliveries(&mut self) {
+        self.deliveries.clear();
+    }
+
     /// A schedule still has to run, so the server has to stay up.
     pub(super) fn waiting(&self) -> bool {
-        self.schedules.waiting()
+        self.schedules.waiting() || !self.runs.is_empty()
+    }
+
+    pub(super) fn tool_jobs_running(&self) -> bool {
+        !self.tool_jobs.is_empty()
     }
 
     fn wire_schedules(&self) -> Value {
@@ -101,8 +157,67 @@ impl AssistantState {
             self.schedules
                 .items()
                 .iter()
-                .map(Schedule::to_wire)
+                .map(|s| {
+                    let mut wire = s.to_wire();
+                    wire["retry_at"] = json!(self.runs.retry_at(&s.id));
+                    wire
+                })
                 .collect::<Vec<_>>()
+        )
+    }
+}
+
+#[cfg(not(test))]
+fn runs_path() -> PathBuf {
+    crate::assistant::data_dir().join("runs.json")
+}
+
+/// Tests in one process share the data folder and must not take up each other's runs.
+#[cfg(test)]
+fn runs_path() -> PathBuf {
+    crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), "runs", "json")
+}
+
+/// A project folder to make or register, checked and not touched yet.
+struct ProjectPlan {
+    target: PathBuf,
+    existed: bool,
+    clone_url: Option<String>,
+    git_init: Option<bool>,
+}
+
+impl ProjectPlan {
+    /// Clone it, when it comes from a git URL.
+    fn fetch(&self) -> Result<(), String> {
+        let Some(url) = &self.clone_url else {
+            return Ok(());
+        };
+        if let Some(parent) = self.target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Create {}: {e}", parent.display()))?;
+        }
+        run_git_clone(url, &self.target)
+    }
+}
+
+/// A work tree about to be merged, holding its project's main checkout until it is dropped.
+struct MergePlan {
+    target: OxiWorktree,
+    base: String,
+    _lease: std::fs::File,
+}
+
+impl MergePlan {
+    fn run(
+        &self,
+        check: impl FnOnce(&Path) -> super::delegation::PostMergeCheck,
+    ) -> Result<String, String> {
+        super::delegation::auto_merge_assistant_worktree_with_check(
+            &self.target.branch,
+            &self.target.main_root,
+            &self.target.path,
+            &self.base,
+            check,
         )
     }
 }
@@ -148,6 +263,30 @@ impl Server {
             .filter(|(id, _)| !short_id(id).starts_with("session-sync-"))
             .max_by_key(|(_, modified)| *modified)
             .map(|(file, _)| file)
+    }
+
+    /// The assistant's current conversation, loaded: its chat id and ACP session key.
+    pub(super) fn current_assistant_parent(&mut self) -> Option<(String, String)> {
+        let root = assistant_root().ok()?;
+        let id = self.assistant_chat(&root)?;
+        let chat = self.load_chat(&root, &id).ok()?;
+        let key = acp_session_key_for(&id, chat.session.config.as_ref());
+        Some((id, key))
+    }
+
+    /// Now and then, move the assistant's tasks onto its current chat (a new chapter, a fresh
+    /// conversation), so their tray and reports stay with what the user looks at.
+    pub(super) fn follow_assistant_chapter(&mut self) {
+        if self.assistant.last_follow.elapsed() < FOLLOW_EVERY {
+            return;
+        }
+        self.assistant.last_follow = Instant::now();
+        if !self.delegations.iter().any(|t| t.follows_assistant()) {
+            return;
+        }
+        if let Some((chat, parent)) = self.current_assistant_parent() {
+            self.rehome_assistant_tasks(&chat, &parent);
+        }
     }
 
     /// `assistant.get`: what a client needs to open the assistant.
@@ -323,6 +462,10 @@ impl Server {
                 note.push_str(&format!("- {}\n", activity_line(a)));
             }
         }
+        let interrupted = self.interrupted_assistant_tasks_note();
+        if !interrupted.is_empty() {
+            note.push_str(&interrupted);
+        }
         note.push_str("Your schedules:\n");
         if self.assistant.schedules.items().is_empty() {
             note.push_str("- none\n");
@@ -332,6 +475,189 @@ impl Server {
         }
         note.push_str(&self.assistant.memory.preamble_section());
         note
+    }
+
+    /// A tool call from the mailbox `dir`, answered at `reply`: at once, or once its slow part
+    /// is over (see [`ToolJob`]).
+    pub(super) fn assistant_request(&mut self, dir: &Path, tool: &str, args: &Value, reply: u64) {
+        let started = match tool {
+            _ if !crate::assistant::is_mailbox(dir) => None,
+            crate::assistant::CREATE_PROJECT
+                if crate::delegation::string_arg(args, "clone_url").is_some() =>
+            {
+                Some(self.clone_in_background(args))
+            }
+            crate::assistant::WORKTREE_MERGE => Some(self.merge_in_background(args)),
+            _ => None,
+        };
+        let result = match started {
+            Some(Ok((what, rx))) => {
+                self.assistant.tool_jobs.push(ToolJob {
+                    dir: dir.to_path_buf(),
+                    reply: Some(reply),
+                    what,
+                    started: Instant::now(),
+                    rx,
+                });
+                return;
+            }
+            Some(Err(e)) => Err(e),
+            None => self.assistant_call(dir, tool, args),
+        };
+        crate::orchestrator::reply(dir, reply, &result);
+    }
+
+    fn clone_in_background(
+        &mut self,
+        args: &Value,
+    ) -> Result<(String, std::sync::mpsc::Receiver<FinishTool>), String> {
+        let home = dirs::home_dir();
+        let worktrees = crate::app_dirs::data_dir().join("worktrees");
+        let assistant_dir = crate::assistant::chats_dir();
+        let plan = plan_project(args, home.as_deref(), &worktrees, &assistant_dir)?;
+        let what = format!("Cloning into {}", plan.target.display());
+        Ok((
+            what,
+            tool_job(move || {
+                let fetched = plan.fetch();
+                Box::new(move |server| {
+                    fetched?;
+                    server.finish_project(plan, home.as_deref(), &worktrees, &assistant_dir)
+                })
+            }),
+        ))
+    }
+
+    fn merge_in_background(
+        &mut self,
+        args: &Value,
+    ) -> Result<(String, std::sync::mpsc::Receiver<FinishTool>), String> {
+        let worktrees = crate::git::worktree::worktrees_dir();
+        let plan = self.plan_worktree_merge(args, &worktrees, dirs::home_dir().as_deref())?;
+        let what = format!(
+            "Merging {} into {}",
+            plan.target.branch, plan.target.project
+        );
+        Ok((
+            what,
+            tool_job(move || {
+                let merged = plan.run(|dir| {
+                    super::delegation::run_post_merge_check(dir, Duration::from_secs(60))
+                });
+                Box::new(move |server| {
+                    let message = merged?;
+                    server.finish_worktree_merge(&plan.target.path);
+                    Ok(message)
+                })
+            }),
+        ))
+    }
+
+    /// Answer the tool calls whose work is over, and those that waited long enough.
+    pub(super) fn poll_tool_jobs(&mut self) {
+        let mut i = 0;
+        while i < self.assistant.tool_jobs.len() {
+            let job = &mut self.assistant.tool_jobs[i];
+            let finish: FinishTool = match job.rx.try_recv() {
+                Ok(finish) => finish,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Box::new(|_| Err("It stopped unexpectedly.".into()))
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    if job.started.elapsed() > TOOL_JOB_WAIT
+                        && let Some(reply) = job.reply.take()
+                    {
+                        let text = format!(
+                            "{} takes longer, so it goes on in the background. Its result comes \
+                             back to this chat; do not start it again. Tell the user and end \
+                             your turn.",
+                            job.what
+                        );
+                        crate::orchestrator::reply(&job.dir, reply, &Ok(text));
+                    }
+                    i += 1;
+                    continue;
+                }
+            };
+            let job = self.assistant.tool_jobs.remove(i);
+            let result = finish(self);
+            match job.reply {
+                Some(reply) => crate::orchestrator::reply(&job.dir, reply, &result),
+                None => self.report_tool_job(&job.what, result),
+            }
+        }
+    }
+
+    /// Tell the assistant how work went whose tool call is long over.
+    fn report_tool_job(&mut self, what: &str, result: Result<String, String>) {
+        let failed = result.is_err();
+        let text = result.unwrap_or_else(|e| e);
+        let state = if failed { "failed" } else { "completed" };
+        let report = format!("[Delegated task] {what}: {state}.\n\nReport:\n{text}");
+        let sent = self
+            .current_assistant_parent()
+            .ok_or_else(|| "The assistant has no conversation.".to_string())
+            .and_then(|(chat, _)| self.deliver_to_chat(&chat, &assistant_root()?, report));
+        if let Err(e) = sent {
+            log::warn!("assistant: result of \"{what}\" kept as a notice: {e}");
+            self.deliver(what, &text, failed, "");
+        }
+    }
+
+    /// Get turns nobody watches (a schedule's, a report's) going again when they are stuck: the
+    /// schedules and reports behind them would wait as long.
+    pub(super) fn watch_unattended_assistant(&mut self) {
+        if self.assistant.last_watch.elapsed() < WATCH_EVERY {
+            return;
+        }
+        self.assistant.last_watch = Instant::now();
+        self.unstick_assistant(QUESTION_LIMIT, SILENCE_LIMIT);
+    }
+
+    fn unstick_assistant(&mut self, question_limit: Duration, silence_limit: Duration) {
+        let stuck: Vec<(String, bool)> = self
+            .chats
+            .iter()
+            .filter(|(_, c)| c.run.is_some() && crate::assistant::is_chats_dir(&c.root))
+            .filter(|(_, c)| {
+                let asked = c.session.messages.iter().rev();
+                asked
+                    .clone()
+                    .find(|m| m.role == MsgRole::User)
+                    .is_some_and(ChatMessage::is_system_report)
+            })
+            .filter_map(|(id, c)| {
+                let asks = c.pending_approval.is_some();
+                let limit = if asks { question_limit } else { silence_limit };
+                (c.last_event.elapsed() >= limit).then(|| (id.clone(), asks))
+            })
+            .collect();
+        for (id, asks) in stuck {
+            let Some(chat) = self.chats.get_mut(&id) else {
+                continue;
+            };
+            let Some(run) = &chat.run else {
+                continue;
+            };
+            if asks {
+                log::info!("assistant: nobody answered its question; going on without");
+                let _ = run.approval_tx.send(crate::agent::elicitation::declined());
+                chat.pending_approval = None;
+                chat.last_event = Instant::now();
+                self.notify("approval", json!({"chat": id, "approval": null}));
+            } else {
+                log::warn!("assistant: giving up on a silent turn in {id}");
+                run.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                let key = acp_session_key_for(&id, chat.session.config.as_ref());
+                self.acp.close(&key);
+                self.finish_turn(
+                    &id,
+                    crate::agent::AgentOutcome::Failed {
+                        error: "The agent stopped responding.".into(),
+                    },
+                );
+            }
+        }
     }
 
     /// One of the assistant's tools, from the mailbox `dir`.
@@ -491,62 +817,26 @@ impl Server {
         worktrees: &Path,
         assistant_dir: &Path,
     ) -> Result<String, String> {
-        let opt_str = |key: &str| -> Result<Option<&str>, String> {
-            match args.get(key) {
-                None | Some(Value::Null) => Ok(None),
-                Some(Value::String(s)) => Ok(Some(s.as_str())),
-                Some(_) => Err(format!("`{key}` must be a string.")),
-            }
-        };
-        let name = opt_str("name")?.map(validate_project_name).transpose()?;
-        let raw_path = opt_str("path")?;
-        let clone_url = opt_str("clone_url")?.map(validate_clone_url).transpose()?;
-        let git_init_arg = match args.get("git_init") {
-            None | Some(Value::Null) => None,
-            Some(Value::Bool(b)) => Some(*b),
-            Some(_) => return Err("`git_init` must be a boolean.".into()),
-        };
+        let plan = plan_project(args, home, worktrees, assistant_dir)?;
+        plan.fetch()?;
+        self.finish_project(plan, home, worktrees, assistant_dir)
+    }
 
-        let candidate = match (raw_path, name.as_deref()) {
-            (Some(path), _) => expand_tilde(path, home)?,
-            (None, Some(name)) => {
-                let home = home.ok_or_else(|| {
-                    "Could not determine the home directory for ~/Projects.".to_string()
-                })?;
-                home.join("Projects").join(name)
-            }
-            (None, None) => {
-                return Err("Provide either `name` (for ~/Projects/<name>) or `path`.".into());
-            }
-        };
-        let target = validate_project_path(&candidate, home, worktrees, assistant_dir)?;
-
-        let existed = target.exists();
-        if existed && !target.is_dir() {
-            return Err(format!(
-                "`{}` already exists and is not a directory.",
-                target.display()
-            ));
-        }
-
-        if let Some(url) = &clone_url {
-            if existed
-                && std::fs::read_dir(&target)
-                    .map_err(|e| format!("Read {}: {e}", target.display()))?
-                    .next()
-                    .is_some()
-            {
-                return Err(format!(
-                    "Cannot clone into `{}`: the folder already exists and is not empty.",
-                    target.display()
-                ));
-            }
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Create {}: {e}", parent.display()))?;
-            }
-            run_git_clone(url, &target)?;
-        } else if !existed {
+    /// Make the folder of `plan` if needed (a clone is there by now) and register it.
+    fn finish_project(
+        &mut self,
+        plan: ProjectPlan,
+        home: Option<&Path>,
+        worktrees: &Path,
+        assistant_dir: &Path,
+    ) -> Result<String, String> {
+        let ProjectPlan {
+            target,
+            existed,
+            clone_url,
+            git_init: git_init_arg,
+        } = plan;
+        if !existed && clone_url.is_none() {
             std::fs::create_dir_all(&target)
                 .map_err(|e| format!("Create {}: {e}", target.display()))?;
         }
@@ -708,6 +998,23 @@ impl Server {
         home: Option<&Path>,
         check: impl FnOnce(&Path) -> super::delegation::PostMergeCheck,
     ) -> Result<String, String> {
+        let plan = self.plan_worktree_merge(args, worktrees_root, home)?;
+        let message = plan.run(check)?;
+        self.finish_worktree_merge(&plan.target.path);
+        Ok(message)
+    }
+
+    fn finish_worktree_merge(&mut self, path: &str) {
+        self.close_worktree_sessions(path);
+        self.notify("worktree_removed", json!({"path": path}));
+    }
+
+    fn plan_worktree_merge(
+        &self,
+        args: &Value,
+        worktrees_root: &Path,
+        home: Option<&Path>,
+    ) -> Result<MergePlan, String> {
         let target = resolve_oxi_worktree(args, worktrees_root, home)?;
         if self.worktree_has_active_chat(&target.path) {
             return Err(format!(
@@ -716,7 +1023,7 @@ impl Server {
             ));
         }
         let checkout = crate::app::delegation::team::checkout_path(&target.main_root);
-        let _lease = crate::delegation::reserve_checkout(&checkout)?.ok_or_else(|| {
+        let lease = crate::delegation::reserve_checkout(&checkout)?.ok_or_else(|| {
             format!(
                 "Another task or merge currently holds the main checkout of {}; try again when it ends.",
                 target.project
@@ -726,16 +1033,11 @@ impl Server {
             Some(base) => base,
             None => worktree_merge_base(Path::new(&target.main_root), Path::new(&target.path))?,
         };
-        let msg = super::delegation::auto_merge_assistant_worktree_with_check(
-            &target.branch,
-            &target.main_root,
-            &target.path,
-            &base,
-            check,
-        )?;
-        self.close_worktree_sessions(&target.path);
-        self.notify("worktree_removed", json!({"path": target.path}));
-        Ok(msg)
+        Ok(MergePlan {
+            target,
+            base,
+            _lease: lease,
+        })
     }
 
     /// Titles of the assistant's schedules whose prompt names project `root` or `name`.
@@ -863,8 +1165,17 @@ impl Server {
         if crate::assistant::is_chats_dir(&root) {
             return Err("That is a chat with you, not a project's.".into());
         }
-        if self.chat_is_busy(&file) {
-            return Err("That chat is still working on something. Try again when it ends, or tell the user.".into());
+        if let Some(t) = self.delegations.iter().find(|t| {
+            !t.status.state.ended()
+                && t.status.chat.as_deref() == Some(file.as_str())
+                && t.follows_assistant()
+        }) {
+            // Two reports from one chat would mix; the first comes back on its own.
+            return Err(format!(
+                "Your task {} is still running in that chat. Its report comes back here; send this \
+                 after it, or start_work for something separate.",
+                t.status.task
+            ));
         }
         let chat = self.load_chat(&root, &file)?;
         if chat
@@ -1058,6 +1369,7 @@ impl Server {
             chat: id.to_string(),
             kind: ContextJobKind::Compact { split_len },
             rx,
+            started: Instant::now(),
         });
         log::info!("assistant: started compaction on {id} (split={split_len})");
         Ok(())
@@ -1097,6 +1409,7 @@ impl Server {
             chat: id.to_string(),
             kind: ContextJobKind::Rotate { prev_title },
             rx,
+            started: Instant::now(),
         });
         log::info!("assistant: started chapter rotation from {id}");
         Ok(())
@@ -1111,6 +1424,13 @@ impl Server {
             match job.rx.try_recv() {
                 Ok(CompleteEvent::Delta(_) | CompleteEvent::Reset) => {}
                 Ok(CompleteEvent::Done(r)) => break r,
+                // A summarizer that never answers must not block compaction and new chapters
+                // for good: a rotation goes on with the plain handoff, a compaction is retried.
+                Err(std::sync::mpsc::TryRecvError::Empty)
+                    if job.started.elapsed() > CONTEXT_JOB_TIMEOUT =>
+                {
+                    break Err("summarizer timed out".into());
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => return,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     break Err("summarizer disconnected".into());
@@ -1256,8 +1576,11 @@ impl Server {
         let Some(new_id) = next_chat.id().map(str::to_string) else {
             return;
         };
+        let new_parent = acp_session_key_for(&new_id, next_chat.session.config.as_ref());
         self.chats.insert(new_id.clone(), next_chat);
         self.assistant.context_meta.record_rotation(&new_id, now);
+        // Work still running for the old chapter reports to the new one.
+        self.rehome_assistant_tasks(&new_id, &new_parent);
         self.notify("chats_changed", json!({"root": root}));
         self.notify_assistant_context(root, Some(&new_id));
         log::info!("assistant: rotated chapter {prev_id} -> {new_id}");
@@ -1316,9 +1639,13 @@ impl Server {
     }
 
     fn maybe_rotate_idle_assistant(&mut self) {
-        if self.assistant.context_job.is_some() {
+        if self.assistant.context_job.is_some()
+            || (self.assistant.last_rotate_check)
+                .is_some_and(|at| at.elapsed() < ROTATE_CHECK_EVERY)
+        {
             return;
         }
+        self.assistant.last_rotate_check = Some(Instant::now());
         let Ok(root) = assistant_root() else {
             return;
         };
@@ -1328,16 +1655,18 @@ impl Server {
         if self.chat_is_busy(&id) {
             return;
         }
-        let messages = if let Some(chat) = self.chats.get(&id) {
-            chat.session.messages.clone()
-        } else if let Some((loaded, _)) = session_store::load_session_messages_with_wire(&id) {
-            loaded.messages
-        } else {
-            return;
-        };
         let now = Local::now().timestamp();
         self.assistant.context_meta.sync_active(&id, now);
-        if context::should_rotate(&messages, self.assistant.context_meta.meta(), now) {
+        let meta = self.assistant.context_meta.meta();
+        if !context::rotation_due(meta, now) {
+            return;
+        }
+        let rotate = match self.chats.get(&id) {
+            Some(chat) => context::should_rotate(&chat.session.messages, meta, now),
+            None => session_store::load_session_messages_with_wire(&id)
+                .is_some_and(|(chat, _)| context::should_rotate(&chat.messages, meta, now)),
+        };
+        if rotate {
             if let Err(e) = self.start_assistant_rotation(&root, &id) {
                 log::warn!("assistant: idle rotation skipped: {e}");
             } else {
@@ -1360,9 +1689,11 @@ impl Server {
             return;
         }
         let now = Local::now();
-        let Some((item, due)) = self.assistant.schedules.due(now.timestamp()) else {
+        let next = self.assistant.schedules.due(now.timestamp());
+        let retry = self.assistant.runs.ready(now.timestamp());
+        if next.is_none() && retry.is_none() {
             return;
-        };
+        }
         let busy = assistant_root()
             .ok()
             .and_then(|root| self.assistant_chat(&root))
@@ -1370,15 +1701,83 @@ impl Server {
         if busy {
             return;
         }
+        let Some((item, due)) = next else {
+            if let Some(run) = retry {
+                self.retry_scheduled_run(run);
+            }
+            return;
+        };
         // Noted before it starts, so a run that brings the server down is not repeated forever.
         if let Err(e) = self.assistant.schedules.ran(&item.id, now) {
             log::warn!("assistant: saving schedules: {e}");
             return;
         }
         log::info!("assistant: running schedule {} ({})", item.id, item.title);
-        if let Err(e) = self.send_scheduled(&item, due) {
-            log::warn!("assistant: schedule {} did not start: {e}", item.id);
-            self.deliver(&item.title, &format!("Could not start: {e}"), true, "");
+        self.start_scheduled_run(&item, due);
+        self.notify_schedules();
+    }
+
+    /// Start the run of `item` that was due at `due`, and keep an eye on how it goes.
+    fn start_scheduled_run(&mut self, item: &Schedule, due: i64) {
+        self.assistant.runs.begin(&item.id, &item.title, due);
+        match self.send_scheduled(item, due) {
+            Ok(chat) => self.assistant.running_schedule = Some((chat, item.id.clone())),
+            Err(e) => {
+                log::warn!("assistant: schedule {} did not start: {e}", item.id);
+                self.scheduled_run_failed(
+                    &item.id,
+                    &item.title,
+                    &format!("Could not start: {e}"),
+                    "",
+                );
+            }
+        }
+    }
+
+    /// Another try at a run that failed or that a restart cut short.
+    fn retry_scheduled_run(&mut self, run: crate::assistant::runs::Run) {
+        let item = self.assistant.schedules.get(&run.schedule);
+        // Deleted or paused meanwhile. A one-time schedule is off once it ran.
+        let Some(item) = item.ok().filter(|s| s.enabled || s.cron.is_none()) else {
+            self.assistant.runs.finish(&run.schedule);
+            return;
+        };
+        if run.is_over(Local::now().timestamp()) {
+            self.assistant.runs.finish(&run.schedule);
+            self.deliver(
+                &run.title,
+                "It was interrupted by a restart and did not finish.",
+                true,
+                "",
+            );
+        } else {
+            log::info!(
+                "assistant: schedule {} again, after {} tries",
+                item.id,
+                run.attempts
+            );
+            self.start_scheduled_run(&item, run.due);
+        }
+        self.notify_schedules();
+    }
+
+    /// Try the run again later, or tell the user when that was the last try.
+    fn scheduled_run_failed(&mut self, schedule: &str, title: &str, why: &str, chat: &str) {
+        let now = Local::now().timestamp();
+        match self.assistant.runs.failed(schedule, now) {
+            Some(at) => log::info!(
+                "assistant: schedule {schedule} failed ({why}); again at {}",
+                schedule::local_time(at)
+            ),
+            None => self.deliver(
+                title,
+                &format!(
+                    "Did not work after {} tries. {why}",
+                    crate::assistant::runs::MAX_ATTEMPTS
+                ),
+                true,
+                chat,
+            ),
         }
         self.notify_schedules();
     }
@@ -1387,12 +1786,27 @@ impl Server {
     fn send_scheduled(&mut self, item: &Schedule, due: i64) -> Result<String, String> {
         self.refresh_settings();
         let root = assistant_root()?;
+        let prompt = Prompt {
+            // Nobody is there to go from a plan to doing it.
+            plan: Some(false),
+            ..Prompt::internal(
+                schedule::due_message(item, due, Local::now().timestamp()),
+                Origin::System,
+            )
+        };
         let chat = match self.assistant_chat(&root) {
             Some(id) => {
-                if self.chat_is_busy(&id) {
-                    return Err("The assistant is busy; try again when it is done.".into());
+                let chat = self.load_chat(&root, &id)?;
+                if chat.run.is_some() || !chat.queued.is_empty() {
+                    // "Run now" while it answers: right after, not an error.
+                    chat.queued.push_back(prompt);
+                    let queued = chat.queued.len();
+                    self.notify(
+                        "turn",
+                        json!({"chat": id, "running": true, "queued": queued}),
+                    );
+                    return Ok(id);
                 }
-                self.load_chat(&root, &id)?;
                 self.chats.remove(&id).ok_or("The chat is gone.")?
             }
             None => {
@@ -1400,18 +1814,7 @@ impl Server {
                 Chat::new(root.clone(), empty_session(String::new(), config))
             }
         };
-        let id = self.start_turn(
-            chat,
-            Prompt {
-                text: schedule::due_message(item, due, Local::now().timestamp()),
-                attachments: Vec::new(),
-                // Nobody is there to go from a plan to doing it.
-                plan: Some(false),
-                evidence: None,
-                request: None,
-                agent_options: Vec::new(),
-            },
-        )?;
+        let id = self.start_turn(chat, prompt)?;
         self.notify("chats_changed", json!({"root": root}));
         Ok(id)
     }
@@ -1419,6 +1822,22 @@ impl Server {
     /// A turn of chat `id` ended: when it was the assistant's answer to something nobody just
     /// typed, keep it for the clients.
     pub(super) fn record_delivery(&mut self, id: &str, cancelled: bool) {
+        // "Run now" may put a scheduled run behind another turn: this is about its own.
+        let answered = self.chats.get(id).and_then(|c| {
+            let mut asked = c.session.messages.iter().rev();
+            asked.find(|m| m.role == MsgRole::User)
+        });
+        let of_schedule =
+            answered.is_some_and(|m| crate::assistant::scheduled_title(&m.text).is_some());
+        let scheduled = self
+            .assistant
+            .running_schedule
+            .take_if(|(chat, _)| of_schedule && chat == id)
+            .map(|(_, schedule)| schedule);
+        if cancelled && let Some(schedule) = &scheduled {
+            // The user does not want it; the next one comes at its time.
+            self.assistant.runs.finish(schedule);
+        }
         let Some(chat) = self.chats.get(id) else {
             return;
         };
@@ -1432,16 +1851,41 @@ impl Server {
         if !messages[asked].is_system_report() {
             return;
         }
-        let title = delivery_title(&messages[asked]);
-        let reply = &messages[asked + 1..];
-        let failed = crate::model::reply_failed(reply);
-        let Some(text) = crate::model::last_answer(reply).map(str::to_string) else {
+        let reply_len = messages.len() - asked - 1;
+        let asked = &messages[asked];
+        let title = self.delivery_title(asked);
+        let reply = &messages[messages.len() - reply_len..];
+        let answer = crate::model::last_answer(reply).map(str::to_string);
+        let failed = answer.is_none() || crate::model::reply_failed(reply);
+        if let Some(schedule) = scheduled {
+            if failed {
+                let why = answer.unwrap_or_else(|| "It ended without an answer.".into());
+                self.scheduled_run_failed(&schedule, &title, &why, id);
+                return;
+            }
+            self.assistant.runs.finish(&schedule);
+            self.notify_schedules();
+        } else if failed && let Some(report) = asked.text.strip_prefix(TASK_REPORT_PREFIX) {
+            // The work is done even if the assistant could not say so: pass on what came back.
+            let report = report.to_string();
+            self.deliver(&title, &report, true, id);
             return;
-        };
-        self.deliver(&title, &text, failed, id);
+        }
+        if let Some(text) = answer {
+            self.deliver(&title, &text, failed, id);
+        }
     }
 
-    fn deliver(&mut self, title: &str, text: &str, failed: bool, chat: &str) {
+    /// What a delivery is about: the schedule, or the task that reported.
+    fn delivery_title(&self, asked: &ChatMessage) -> String {
+        if let Some(title) = crate::assistant::scheduled_title(&asked.text) {
+            return title.to_string();
+        }
+        self.reported_task_title(&asked.text)
+            .unwrap_or_else(|| "Work finished".to_string())
+    }
+
+    pub(super) fn deliver(&mut self, title: &str, text: &str, failed: bool, chat: &str) {
         let list = &mut self.assistant.deliveries;
         let mut preview: String = text.trim().chars().take(PREVIEW_CHARS).collect();
         if preview.len() < text.trim().len() {
@@ -1471,10 +1915,80 @@ impl Server {
     }
 }
 
-fn delivery_title(asked: &ChatMessage) -> String {
-    crate::assistant::scheduled_title(&asked.text)
-        .unwrap_or("Work finished")
-        .to_string()
+/// How the report of a task starts (see `crate::app::delegation::team::report_message`).
+const TASK_REPORT_PREFIX: &str = "[Delegated task] ";
+
+/// Run the slow part of a tool on a thread of its own.
+fn tool_job(
+    work: impl FnOnce() -> FinishTool + Send + 'static,
+) -> std::sync::mpsc::Receiver<FinishTool> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    rx
+}
+
+/// Check what `create_project` was asked for, without touching the disk.
+fn plan_project(
+    args: &Value,
+    home: Option<&Path>,
+    worktrees: &Path,
+    assistant_dir: &Path,
+) -> Result<ProjectPlan, String> {
+    let opt_str = |key: &str| -> Result<Option<&str>, String> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.as_str())),
+            Some(_) => Err(format!("`{key}` must be a string.")),
+        }
+    };
+    let name = opt_str("name")?.map(validate_project_name).transpose()?;
+    let raw_path = opt_str("path")?;
+    let clone_url = opt_str("clone_url")?.map(validate_clone_url).transpose()?;
+    let git_init = match args.get("git_init") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err("`git_init` must be a boolean.".into()),
+    };
+    let candidate = match (raw_path, name.as_deref()) {
+        (Some(path), _) => expand_tilde(path, home)?,
+        (None, Some(name)) => {
+            let home = home.ok_or_else(|| {
+                "Could not determine the home directory for ~/Projects.".to_string()
+            })?;
+            home.join("Projects").join(name)
+        }
+        (None, None) => {
+            return Err("Provide either `name` (for ~/Projects/<name>) or `path`.".into());
+        }
+    };
+    let target = validate_project_path(&candidate, home, worktrees, assistant_dir)?;
+    let existed = target.exists();
+    if existed && !target.is_dir() {
+        return Err(format!(
+            "`{}` already exists and is not a directory.",
+            target.display()
+        ));
+    }
+    if clone_url.is_some()
+        && existed
+        && std::fs::read_dir(&target)
+            .map_err(|e| format!("Read {}: {e}", target.display()))?
+            .next()
+            .is_some()
+    {
+        return Err(format!(
+            "Cannot clone into `{}`: the folder already exists and is not empty.",
+            target.display()
+        ));
+    }
+    Ok(ProjectPlan {
+        target,
+        existed,
+        clone_url,
+        git_init,
+    })
 }
 
 fn activity_line(a: &Value) -> String {
@@ -1643,6 +2157,13 @@ fn git_command() -> std::process::Command {
 
 fn run_git_clone(url: &str, dest: &Path) -> Result<(), String> {
     let output = git_command()
+        // A connection that hangs ends the clone instead of keeping it waiting.
+        .args([
+            "-c",
+            "http.lowSpeedLimit=1000",
+            "-c",
+            "http.lowSpeedTime=60",
+        ])
         .args(["clone", "--", url])
         .arg(dest)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -1871,7 +2392,7 @@ fn is_excluded_project_root(root: &str, home: Option<&Path>, worktrees: &Path) -
 }
 
 /// The first prompt of a chat the assistant starts.
-fn work_prompt(prompt: &str) -> String {
+pub(super) fn work_prompt(prompt: &str) -> String {
     format!(
         "{prompt}\n\n(Handed over by the user's oxi assistant. End with a concise summary of \
          what changed, verification results, and any open issues — no long dumps or full file \
@@ -2323,5 +2844,140 @@ mod tests {
 
         let payload = server.assistant_get().unwrap();
         assert_eq!(payload["hub_host"], json!("manus-mac-mini"));
+    }
+
+    /// A scheduled run that fails is tried again before the user hears about it.
+    #[test]
+    fn a_failed_scheduled_run_is_retried_then_reported() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (mut server, _, chat, dir) =
+            crate::headless::tests::assistant_server(tx, &rx, "headless-schedule-retry");
+        let titles = |s: &Server| -> Vec<String> {
+            let list = s.assistant.deliveries.iter();
+            list.map(|d| d.title.clone()).collect()
+        };
+        server.assistant.forget_deliveries();
+        let args = json!({"title": "Flaky", "prompt": "What changed?", "cron": "0 8 * * *"});
+        server
+            .assistant_call(&dir, crate::assistant::SCHEDULE_CREATE, &args)
+            .unwrap();
+        let items = server.assistant.schedules.items();
+        let item = items.iter().find(|s| s.title == "Flaky").unwrap().clone();
+        let due = Local::now().timestamp();
+        server.start_scheduled_run(&item, due);
+        for attempt in 1..=crate::assistant::runs::MAX_ATTEMPTS {
+            assert!(server.chats[&chat].run.is_some(), "try {attempt}");
+            assert!(titles(&server).is_empty(), "try {attempt}");
+            server.finish_turn(
+                &chat,
+                crate::agent::AgentOutcome::Failed {
+                    error: "no network".into(),
+                },
+            );
+            assert!(server.chats[&chat].run.is_none());
+            if let Some(at) = server.assistant.runs.retry_at(&item.id) {
+                server.retry_scheduled_run(server.assistant.runs.ready(at).unwrap());
+            }
+        }
+        assert_eq!(titles(&server), ["Flaky"]);
+        assert!(server.assistant.deliveries[0].text.contains("3 tries"));
+        assert!(server.assistant.runs.is_empty());
+
+        // One that the user stops is not tried again.
+        server.assistant.forget_deliveries();
+        server.start_scheduled_run(&item, due);
+        server.finish_turn(&chat, crate::agent::AgentOutcome::Cancelled);
+        assert!(titles(&server).is_empty() && server.assistant.runs.is_empty());
+        server
+            .schedule_request("schedule.delete", &json!({"id": item.id}))
+            .unwrap();
+    }
+
+    /// Nobody is there to answer in a scheduled run: it goes on without, and one that hangs ends.
+    #[test]
+    fn unattended_turns_do_not_wait_forever() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (mut server, _, chat, _) =
+            crate::headless::tests::assistant_server(tx, &rx, "headless-unstick");
+        let report = "[Delegated task] Task t1 (x): completed.\n\nReport:\nAll good";
+        let start = |server: &mut Server, text: &str, origin: Origin| {
+            let c = server.chats.remove(&chat).unwrap();
+            server
+                .start_turn(c, Prompt::internal(text.into(), origin))
+                .unwrap();
+        };
+        // What the user asked themself waits for them.
+        start(&mut server, "typed", Origin::User);
+        server.unstick_assistant(Duration::ZERO, Duration::ZERO);
+        assert!(server.chats[&chat].run.is_some());
+        server.finish_turn(&chat, crate::agent::AgentOutcome::Cancelled);
+
+        server.assistant.forget_deliveries();
+        start(&mut server, report, Origin::System);
+        server.unstick_assistant(QUESTION_LIMIT, SILENCE_LIMIT);
+        assert!(server.chats[&chat].run.is_some(), "it only just started");
+        server.unstick_assistant(QUESTION_LIMIT, Duration::ZERO);
+        assert!(server.chats[&chat].run.is_none());
+        let delivery = &server.assistant.deliveries[0];
+        assert!(delivery.failed && delivery.text.contains("All good"));
+    }
+
+    /// A slow tool leaves the server free, tells its caller that it goes on, and reports.
+    #[test]
+    fn a_slow_tool_reports_back_to_the_conversation() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (mut server, _, chat, dir) =
+            crate::headless::tests::assistant_server(tx, &rx, "headless-slow-tool");
+        let (done, finished) = std::sync::mpsc::channel::<()>();
+        server.assistant.tool_jobs.push(ToolJob {
+            dir: dir.clone(),
+            reply: Some(7),
+            what: "Cloning into /x".into(),
+            started: Instant::now() - TOOL_JOB_WAIT - Duration::from_secs(1),
+            rx: tool_job(move || {
+                let _ = finished.recv();
+                Box::new(|_| Ok("Cloned.".into()))
+            }),
+        });
+        server.poll_tool_jobs();
+        assert!(server.busy() && server.assistant.tool_jobs[0].reply.is_none());
+        done.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while server.assistant.tool_jobs_running() {
+            assert!(Instant::now() < deadline);
+            server.poll_tool_jobs();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let messages = &server.chats[&chat].session.messages;
+        let asked = messages.iter().rfind(|m| m.role == MsgRole::User).unwrap();
+        assert!(asked.is_system_report() && asked.text.contains("Cloned."));
+    }
+
+    #[test]
+    fn a_summarizer_that_never_answers_is_given_up_on() {
+        let mut server = test_server();
+        // The sender stays alive: nothing is ever sent, nothing disconnects.
+        let (_tx, rx) = std::sync::mpsc::channel();
+        server.assistant.context_job = Some(ContextJob {
+            chat: "/nowhere/session-stuck.json".into(),
+            kind: ContextJobKind::Compact { split_len: 2 },
+            rx,
+            started: Instant::now() - CONTEXT_JOB_TIMEOUT - Duration::from_secs(1),
+        });
+        server.drain_assistant_context();
+        assert!(server.assistant.context_job.is_none());
+
+        let (_tx, rx) = std::sync::mpsc::channel();
+        server.assistant.context_job = Some(ContextJob {
+            chat: "/nowhere/session-fresh.json".into(),
+            kind: ContextJobKind::Compact { split_len: 2 },
+            rx,
+            started: Instant::now(),
+        });
+        server.drain_assistant_context();
+        assert!(
+            server.assistant.context_job.is_some(),
+            "a job within its time keeps running"
+        );
     }
 }

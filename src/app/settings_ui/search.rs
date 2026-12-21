@@ -178,6 +178,12 @@ const ENTRIES: &[Entry] = &[
     (
         SettingsTab::Permissions,
         "Built-in tool permissions",
+        "Assistant's work in projects",
+        "assistant tasks approval permission auto ask project chats start_work",
+    ),
+    (
+        SettingsTab::Permissions,
+        "Built-in tool permissions",
         "Built-in tool permissions",
         "ask before oxi tools confirmation approval permission mcp orchestrator delegation notes chat evidence auto assistant allow all",
     ),

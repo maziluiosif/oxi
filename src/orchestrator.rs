@@ -559,6 +559,7 @@ fn state_word(state: TaskState) -> &'static str {
         TaskState::Running => "running",
         TaskState::Completed => "done",
         TaskState::Failed => "failed",
+        TaskState::Interrupted => "interrupted",
         TaskState::Cancelled => "stopped",
         TaskState::Rejected => "not started",
     }

@@ -4109,7 +4109,7 @@ fn review_assistant(rec: &mut Recorder<'_>) {
         &serde_json::json!({"root": root, "schedules": [
             {"id": "a", "title": "Morning report", "prompt": "Summarize yesterday's work",
              "when": "Every day at 08:00", "cron": "0 8 * * *", "enabled": true,
-             "next_run": 1_798_000_000, "last_run": null},
+             "next_run": 1_798_000_000, "last_run": null, "retry_at": 1_797_920_000},
             {"id": "b", "title": "Watch the release build and say when it is done",
              "prompt": "Check CI", "when": "Every 30 minutes", "cron": "*/30 * * * *",
              "enabled": false, "next_run": null, "last_run": 5},
@@ -4121,12 +4121,52 @@ fn review_assistant(rec: &mut Recorder<'_>) {
         .remote
         .assistants
         .insert(super::remote::LOCAL_MACHINE.into(), info.unwrap());
+    let project = rec.project.to_string_lossy().into_owned();
+    let app = rec.app();
+    let parent = app.acp_session_key(app.active_session_key());
+    let started = crate::settings::unix_now() - 260;
+    let task = |id: &str, state: &str, title: &str, extra: serde_json::Value| {
+        let mut row = serde_json::json!({
+            "parent": parent, "parent_root": root, "work_root": project, "delivered": true,
+            "status": {"task": id, "state": state, "provider": "codexacp", "model": "gpt-5",
+                       "title": title, "chat": format!("/tmp/{id}.jsonl")},
+        });
+        let extra = extra.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(extra);
+        super::remote::DaemonDelegationRow::from_wire(super::remote::LOCAL_MACHINE, &row).unwrap()
+    };
+    app.remote.delegations = vec![
+        task(
+            "t1",
+            "running",
+            "Fix the login redirect",
+            serde_json::json!({"activity": "Running cargo test", "started_at": started}),
+        ),
+        task(
+            "t2",
+            "running",
+            "Update the pricing page copy and its translations",
+            serde_json::json!({"needs_approval": true, "started_at": started}),
+        ),
+        task(
+            "t3",
+            "interrupted",
+            "Import last month's invoices",
+            serde_json::json!({"resumable": true}),
+        ),
+    ];
     let menu = "Assistant schedules and options";
     rec.harness.get_by_label(menu).click();
     rec.harness.run_steps(6);
     rec.still("assistant-schedules");
     rec.harness.key_press(egui::Key::Escape);
     rec.harness.run_steps(3);
+    // The list above the composer belongs to daemon chats; nothing here connects to one.
+    rec.app().conn.local_daemon = true;
+    rec.harness.run_steps(6);
+    rec.still("assistant-tasks");
+    rec.app().conn.local_daemon = false;
+    rec.app().remote.delegations.clear();
     let asked = crate::model::ChatMessage::user(
         "[Scheduled] Morning report\nThe user did not type this.\n\nSummarize yesterday's work",
         &[],

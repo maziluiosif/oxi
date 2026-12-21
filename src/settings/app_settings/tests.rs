@@ -921,6 +921,27 @@ fn image_gen_round_trips_without_its_api_key() {
     assert!(back.image_gen.api_key.is_empty());
 }
 
+/// Settings left out of the file while empty: clearing one must not bring its old value back.
+#[test]
+fn cleared_lists_stay_cleared() {
+    let file = serde_json::json!({
+        "favorite_models": ["openai/x"],
+        "pinned_projects": ["/p"],
+        "assistant_hosts": ["mini"],
+        "from_a_newer_oxi": 1,
+    });
+    let (mut s, _) = AppSettings::from_current_value(file);
+    assert_eq!(s.favorite_models, ["openai/x"]);
+    s.favorite_models.clear();
+    s.pinned_projects.clear();
+    s.set_primary_assistant_host(None);
+    let saved: serde_json::Value = serde_json::from_str(&s.to_json_string().unwrap()).unwrap();
+    for cleared in ["favorite_models", "pinned_projects", "assistant_hosts"] {
+        assert!(saved.get(cleared).is_none(), "{cleared} came back");
+    }
+    assert_eq!(saved["from_a_newer_oxi"], 1, "still kept for the newer oxi");
+}
+
 #[test]
 fn primary_assistant_host_round_trips_and_normalizes_local() {
     let mut s = AppSettings::default();

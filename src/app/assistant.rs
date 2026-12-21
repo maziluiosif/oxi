@@ -186,6 +186,8 @@ struct ScheduleRow {
     /// Ran once and has nothing left to do.
     done: bool,
     next_run: Option<i64>,
+    /// Its last run failed and is tried again then.
+    retry_at: Option<i64>,
 }
 
 impl ScheduleRow {
@@ -200,10 +202,14 @@ impl ScheduleRow {
             enabled: v["enabled"].as_bool().unwrap_or(false),
             done: v["cron"].is_null() && next_run.is_none() && !v["last_run"].is_null(),
             next_run,
+            retry_at: v["retry_at"].as_i64(),
         }
     }
 
     fn state(&self) -> String {
+        if let Some(at) = self.retry_at {
+            return format!("Failed, tries again at {}", clock_time(at));
+        }
         match self.next_run {
             _ if self.done => format!("{} · done", self.when),
             Some(at) if self.enabled => {
@@ -216,11 +222,20 @@ impl ScheduleRow {
 
 /// "Wed 23 Dec 08:00", in local time.
 fn short_time(secs: i64) -> String {
+    format_time(secs, "%a %-d %b %H:%M")
+}
+
+/// "08:12": enough for something minutes away.
+fn clock_time(secs: i64) -> String {
+    format_time(secs, "%H:%M")
+}
+
+fn format_time(secs: i64, format: &str) -> String {
     use chrono::TimeZone as _;
     chrono::Local
         .timestamp_opt(secs, 0)
         .single()
-        .map(|t| t.format("%a %-d %b %H:%M").to_string())
+        .map(|t| t.format(format).to_string())
         .unwrap_or_default()
 }
 
@@ -364,6 +379,26 @@ impl OxiApp {
                  assistant chat or schedule was created."
             )),
         }
+    }
+
+    /// Work the assistant handed to project chats that is still going, or was interrupted and
+    /// waits for the user: what the sidebar row and its menu show from anywhere in the app.
+    fn assistant_tasks(&self) -> Vec<&super::remote::DaemonDelegationRow> {
+        let host = self.assistant_daemon_host();
+        self.remote
+            .delegations
+            .iter()
+            .filter(|t| {
+                t.host == host
+                    && !t.is_worker()
+                    && (!t.status.state.ended()
+                        || t.status.state == crate::delegation::TaskState::Interrupted)
+                    && crate::assistant::is_assistant_workspace(&daemon_location(
+                        &t.host,
+                        &t.parent_root,
+                    ))
+            })
+            .collect()
     }
 
     fn assistant_info(&self) -> Option<&AssistantInfo> {
@@ -847,6 +882,9 @@ impl OxiApp {
     }
 
     fn assistant_row_state(&self) -> RowState {
+        if self.assistant_tasks().iter().any(|t| t.needs_approval) {
+            return RowState::NeedsYou;
+        }
         let Some(wi) = self.assistant_workspace() else {
             return match self.assistant_info() {
                 Some(info) if info.running => RowState::Running,
@@ -891,6 +929,11 @@ impl OxiApp {
         let state = self.assistant_row_state();
         let hub_status = self.assistant_hub_status();
         let hub_name = self.assistant_hub_display_name();
+        let working = self
+            .assistant_tasks()
+            .iter()
+            .filter(|t| !t.status.state.ended())
+            .count();
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), CONTROL_HEIGHT),
             Sense::click(),
@@ -945,6 +988,15 @@ impl OxiApp {
                 (AssistantHubStatus::Connecting | AssistantHubStatus::Loading, _) => {
                     Some(("connecting".to_string(), c_text_faint()))
                 }
+                // What it has going on in projects, so it is clear it did not forget.
+                _ if working > 0 => Some((
+                    if working == 1 {
+                        "1 task running".to_string()
+                    } else {
+                        format!("{working} tasks running")
+                    },
+                    c_accent(),
+                )),
                 (AssistantHubStatus::Ready, Some(name)) => Some((name.clone(), c_text_faint())),
                 _ => None,
             },
@@ -1088,6 +1140,7 @@ impl OxiApp {
                     .color(c_text_muted()),
             );
         }
+        self.render_assistant_tasks(ui);
         ui.separator();
         let mem_count = self.assistant_info().map_or(0, |i| i.memory.len());
         ui.horizontal(|ui| {
@@ -1169,6 +1222,8 @@ impl OxiApp {
         let can_manage = hub_ready;
         egui::ScrollArea::vertical()
             .max_height(360.0)
+            // The tasks and memory above must not squeeze it to a sliver.
+            .min_scrolled_height(200.0)
             .show(ui, |ui| {
                 ui.add_enabled_ui(can_manage, |ui| {
                     for item in &schedules {
@@ -1176,6 +1231,154 @@ impl OxiApp {
                     }
                 });
             });
+    }
+
+    /// "Working for you": each task it handed to a project, with a way to look at it or stop it.
+    fn render_assistant_tasks(&mut self, ui: &mut Ui) {
+        struct TaskRow {
+            parent: String,
+            task: String,
+            title: String,
+            state: crate::delegation::TaskState,
+            chat: Option<String>,
+            root: Option<String>,
+            error: Option<String>,
+            /// What it does now and for how long, or why it stopped.
+            detail: String,
+            needs_you: bool,
+            resumable: bool,
+        }
+        let host = self.assistant_daemon_host().to_string();
+        let rows: Vec<TaskRow> = self
+            .assistant_tasks()
+            .into_iter()
+            .map(|t| TaskRow {
+                parent: t.parent.clone(),
+                task: t.status.task.clone(),
+                title: t.status.title.clone(),
+                state: t.status.state,
+                chat: t.chat_location(),
+                root: t.chat_root(),
+                error: t.status.error.clone(),
+                detail: if t.status.state.ended() {
+                    "Interrupted".to_string()
+                } else {
+                    let state = match &t.activity {
+                        _ if t.needs_approval => "Waits for your answer",
+                        Some(activity) => activity.as_str(),
+                        None if t.status.state == crate::delegation::TaskState::Starting => {
+                            "Starting"
+                        }
+                        None => "Working",
+                    };
+                    let time = t.running_for().map(|t| format!("{t} · "));
+                    format!("{}{state}", time.unwrap_or_default())
+                },
+                needs_you: t.needs_approval,
+                resumable: t.resumable,
+            })
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        ui.separator();
+        ui.label(
+            RichText::new("Working for you")
+                .font(FontId::new(FS_TINY, strong_font()))
+                .color(c_sidebar_section()),
+        );
+        let mut open: Option<&TaskRow> = None;
+        let mut stop: Option<&TaskRow> = None;
+        let mut resume: Option<&TaskRow> = None;
+        let mut dismiss: Option<&TaskRow> = None;
+        for row in &rows {
+            ui.push_id(&row.task, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let ended = row.state.ended();
+                    if ended || row.needs_you {
+                        ui.label(
+                            RichText::new(ICON_WARNING)
+                                .font(FontId::new(FS_SMALL, icon_font()))
+                                .color(c_warning_fg()),
+                        );
+                    } else {
+                        crate::theme::small_spinner(ui);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ended
+                            && chrome::dismiss_button(ui)
+                                .on_hover_text("Dismiss")
+                                .clicked()
+                        {
+                            dismiss = Some(row);
+                        }
+                        if row.resumable
+                            && chrome::mini_button(ui, "Resume")
+                                .on_hover_text("Go on where it was cut short")
+                                .clicked()
+                        {
+                            resume = Some(row);
+                        }
+                        if !ended
+                            && chrome::mini_button(ui, "Stop")
+                                .on_hover_text("Stop this task")
+                                .clicked()
+                        {
+                            stop = Some(row);
+                        }
+                        if row.chat.is_some()
+                            && chrome::mini_button(
+                                ui,
+                                if row.needs_you { "Answer" } else { "Open" },
+                            )
+                            .on_hover_text("Show the task's chat")
+                            .clicked()
+                        {
+                            open = Some(row);
+                        }
+                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&row.title).size(FS_SMALL).color(c_text()),
+                                )
+                                .truncate(),
+                            );
+                            let color = if ended || row.needs_you {
+                                c_warning_fg()
+                            } else {
+                                c_text_muted()
+                            };
+                            let detail = ui.add(
+                                egui::Label::new(
+                                    RichText::new(&row.detail).size(FS_TINY).color(color),
+                                )
+                                .truncate(),
+                            );
+                            if let Some(error) = &row.error {
+                                detail.on_hover_text(error);
+                            }
+                        });
+                    });
+                });
+            });
+        }
+        if let Some(row) = stop {
+            self.remote_cancel_delegation(&host, &row.parent, &row.task);
+        }
+        if let Some(row) = resume {
+            self.remote_resume_delegation(&host, &row.parent, &row.task);
+        }
+        if let Some(row) = dismiss {
+            self.remote_dismiss_delegation(&host, &row.parent, &row.task);
+        }
+        if let Some(row) = open
+            && let Some(chat) = &row.chat
+        {
+            self.open_chat_in(chat, row.root.as_deref());
+            ui.close();
+        }
     }
 
     fn render_schedule(&mut self, ui: &mut Ui, item: &ScheduleRow) {
@@ -1500,6 +1703,50 @@ mod tests {
         assert!(crate::assistant::is_assistant_workspace(&info.root));
         assert_eq!(info.schedules[0].state(), "Every day at 08:00 · paused");
         assert_eq!(info.schedules[1].state(), "Once · done");
+    }
+
+    #[test]
+    fn a_task_that_waits_for_the_user_shows_on_the_assistant_s_row() {
+        let mut app = app_with(&["/tmp/project", &assistant_root()]);
+        let task = |state: &str, waits: bool| {
+            let row = json!({
+                "parent": "/c/a.jsonl", "parent_root": assistant_root(),
+                "work_root": "/tmp/project", "needs_approval": waits, "started_at": 5,
+                "status": {"task": "t1", "state": state, "provider": "codexacp", "model": "m",
+                           "title": "Fix", "chat": "/c/t.jsonl"},
+            });
+            crate::app::remote::DaemonDelegationRow::from_wire(LOCAL_MACHINE, &row).unwrap()
+        };
+        app.remote.delegations = vec![task("running", false)];
+        assert_eq!(app.assistant_tasks().len(), 1);
+        assert!(app.assistant_row_state() == RowState::Idle);
+        app.remote.delegations = vec![task("running", true)];
+        assert!(app.assistant_row_state() == RowState::NeedsYou);
+        let row = &app.remote.delegations[0];
+        assert_eq!(row.chat_root().as_deref(), Some("/tmp/project"));
+        assert!(row.running_for().is_some());
+        app.remote.delegations = vec![task("completed", false)];
+        assert!(app.assistant_tasks().is_empty());
+    }
+
+    /// "Open" on work in a project the sidebar does not have brings the project in and shows the
+    /// chat once it is listed.
+    #[test]
+    fn a_task_s_chat_opens_from_a_project_that_is_not_in_the_sidebar() {
+        crate::app_dirs::isolate_config_dir("open-chat");
+        let mut app = app_with(&[&assistant_root()]);
+        app.open_chat_in("/c/t.jsonl", Some("/nowhere/at/all"));
+        assert_eq!(app.conv.workspaces.len(), 1, "its folder is gone");
+        let dir = crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), "open", "d");
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = crate::session_store::normalize_root(&dir.to_string_lossy());
+        let mut session = OxiApp::blank_session("Fix");
+        session.messages = vec![crate::model::ChatMessage::user("Fix it", &[])];
+        crate::session_store::save_session_messages(&root, &mut session).unwrap();
+        let file = session.session_file.clone().unwrap();
+        app.open_chat_in(&file, Some(&root));
+        assert_eq!(app.active_workspace().root_path, root);
+        assert_eq!(app.active_session().session_file, Some(file));
     }
 
     #[test]

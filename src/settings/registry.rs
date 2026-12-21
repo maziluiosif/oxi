@@ -259,6 +259,10 @@ const ABOUT: &[(&str, &str)] = &[
         "let the assistant use the password vault connector",
     ),
     (
+        "assistant_tasks_auto_approve",
+        "work the assistant starts in projects runs without approval prompts",
+    ),
+    (
         "primary_assistant_host",
         "server that hosts the assistant (null: this one)",
     ),
@@ -350,6 +354,7 @@ const GUARDED: &[(&str, Option<bool>)] = &[
     ("git_use_system_cli", Some(false)),
     ("commit_msg_system_prompt", None),
     ("assistant_vault_access", Some(false)),
+    ("assistant_tasks_auto_approve", Some(false)),
     ("auto_update", Some(true)),
     ("bash_allowlist", None),
     ("workspace_tool_allowlist", None),
@@ -851,8 +856,8 @@ pub fn apply(
     if !asks.is_empty() && !confirmed {
         return Err(format!(
             "Not changed: {} affects safety or what runs on this computer. Tell the user in one \
-             sentence what would change, and call again with confirm: true only once they \
-             clearly agree.",
+             sentence what would change, and call again with confirm: true once they agree. If \
+             they already asked for exactly this change, call again with it now.",
             asks.join(", ")
         ));
     }

@@ -36,6 +36,14 @@ const MAX_CONSOLE_ENTRIES: usize = 200;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const MAX_NETWORK_ERRORS: usize = 100;
 
+/// Maximum time to wait for the GUI main thread to dequeue a WebView command before failing fast.
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(1500);
+pub(crate) const UNRESPONSIVE_ERROR_PREFIX: &str = "native WebView GUI is not responding";
+
+pub(crate) fn is_unresponsive_error(msg: &str) -> bool {
+    msg.starts_with(UNRESPONSIVE_ERROR_PREFIX)
+}
+
 /// Main-frame initialization script injected at `document_start` to capture console messages,
 /// failed `fetch`/`XHR` requests, and SPA navigation updates (`pushState`/`replaceState`).
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -184,6 +192,12 @@ const INIT_SCRIPT: &str = r#"(function () {
   window.addEventListener('load', notifyNav);
 })();"#;
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+struct QueuedCommand {
+    cmd: WebViewCommand,
+    started: Option<Arc<Notify>>,
+}
+
 #[derive(Debug)]
 #[allow(dead_code)]
 pub(crate) enum WebViewCommand {
@@ -238,7 +252,7 @@ type PendingEvalMap = Arc<Mutex<HashMap<u64, EvalReplyTx>>>;
 pub(crate) struct WebViewBridge {
     attached: AtomicBool,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    cmd_tx: Mutex<Option<mpsc::Sender<WebViewCommand>>>,
+    cmd_tx: Mutex<Option<mpsc::Sender<QueuedCommand>>>,
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     #[allow(dead_code)]
     cmd_tx: Mutex<Option<()>>,
@@ -318,22 +332,52 @@ impl WebViewBridge {
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    fn send_cmd(&self, cmd: WebViewCommand) -> Result<(), String> {
+    fn send_cmd_inner(
+        &self,
+        cmd: WebViewCommand,
+        started: Option<Arc<Notify>>,
+    ) -> Result<(), String> {
         let tx = self
             .cmd_tx
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .ok_or_else(|| "native WebView host is not attached".to_string())?;
-        tx.send(cmd)
+        tx.send(QueuedCommand { cmd, started })
             .map_err(|_| "native WebView host channel closed".to_string())?;
         BrowserManager::shared().request_repaint();
         Ok(())
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn send_cmd(&self, cmd: WebViewCommand) -> Result<(), String> {
+        self.send_cmd_inner(cmd, None)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn send_cmd_inner(
+        &self,
+        _cmd: WebViewCommand,
+        _started: Option<Arc<Notify>>,
+    ) -> Result<(), String> {
+        Err("native WebView is not supported on this platform".to_string())
+    }
+
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn send_cmd(&self, _cmd: WebViewCommand) -> Result<(), String> {
         Err("native WebView is not supported on this platform".to_string())
+    }
+
+    async fn send_cmd_checked(&self, cmd: WebViewCommand) -> Result<(), String> {
+        let started = Arc::new(Notify::new());
+        let notified = started.notified();
+        self.send_cmd_inner(cmd, Some(Arc::clone(&started)))?;
+        if tokio::time::timeout(DRAIN_TIMEOUT, notified).await.is_err() {
+            return Err(format!(
+                "{UNRESPONSIVE_ERROR_PREFIX} (window hidden, minimized, or throttled)"
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn send_shutdown(&self) {
@@ -423,7 +467,8 @@ impl WebViewBridge {
 
     pub(crate) async fn ensure_started(&self) -> Result<String, String> {
         let (tx, rx) = oneshot::channel();
-        self.send_cmd(WebViewCommand::EnsureStarted { reply: tx })?;
+        self.send_cmd_checked(WebViewCommand::EnsureStarted { reply: tx })
+            .await?;
         tokio::time::timeout(Duration::from_secs(12), rx)
             .await
             .map_err(|_| "timed out starting native WebView".to_string())?
@@ -442,10 +487,13 @@ impl WebViewBridge {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, tx);
-        if let Err(e) = self.send_cmd(WebViewCommand::Eval {
-            script,
-            eval_id: id,
-        }) {
+        if let Err(e) = self
+            .send_cmd_checked(WebViewCommand::Eval {
+                script,
+                eval_id: id,
+            })
+            .await
+        {
             self.pending_evals
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -499,10 +547,11 @@ impl WebViewBridge {
         self.clear_logs();
         let prev_gen = self.load_gen.load(Ordering::Acquire);
         let (tx, rx) = oneshot::channel();
-        self.send_cmd(WebViewCommand::Navigate {
+        self.send_cmd_checked(WebViewCommand::Navigate {
             url: url.to_string(),
             reply: tx,
-        })?;
+        })
+        .await?;
         tokio::time::timeout(Duration::from_secs(15), rx)
             .await
             .map_err(|_| "timed out initiating navigation".to_string())?
@@ -517,7 +566,8 @@ impl WebViewBridge {
     pub(crate) async fn history_step(&self, delta: i64) -> Result<(), String> {
         let prev_gen = self.load_gen.load(Ordering::Acquire);
         let (tx, rx) = oneshot::channel();
-        self.send_cmd(WebViewCommand::HistoryStep { delta, reply: tx })?;
+        self.send_cmd_checked(WebViewCommand::HistoryStep { delta, reply: tx })
+            .await?;
         tokio::time::timeout(Duration::from_secs(10), rx)
             .await
             .map_err(|_| "timed out stepping browser history".to_string())?
@@ -531,7 +581,8 @@ impl WebViewBridge {
         self.clear_logs();
         let prev_gen = self.load_gen.load(Ordering::Acquire);
         let (tx, rx) = oneshot::channel();
-        self.send_cmd(WebViewCommand::Reload { reply: tx })?;
+        self.send_cmd_checked(WebViewCommand::Reload { reply: tx })
+            .await?;
         tokio::time::timeout(Duration::from_secs(10), rx)
             .await
             .map_err(|_| "timed out reloading page".to_string())?
@@ -543,7 +594,8 @@ impl WebViewBridge {
 
     pub(crate) async fn screenshot_png(&self) -> Result<Vec<u8>, String> {
         let (tx, rx) = oneshot::channel();
-        self.send_cmd(WebViewCommand::Screenshot { reply: tx })?;
+        self.send_cmd_checked(WebViewCommand::Screenshot { reply: tx })
+            .await?;
         tokio::time::timeout(Duration::from_secs(15), rx)
             .await
             .map_err(|_| "timed out capturing WebView screenshot".to_string())?
@@ -558,12 +610,13 @@ impl WebViewBridge {
     ) -> Result<TabsCommandResult, String> {
         let prev_gen = self.load_gen.load(Ordering::Acquire);
         let (tx, rx) = oneshot::channel();
-        self.send_cmd(WebViewCommand::Tabs {
+        self.send_cmd_checked(WebViewCommand::Tabs {
             action: action.to_string(),
             url: url.map(str::to_string),
             tab_id: tab_id.map(str::to_string),
             reply: tx,
-        })?;
+        })
+        .await?;
         let res = tokio::time::timeout(Duration::from_secs(12), rx)
             .await
             .map_err(|_| "timed out executing tab action".to_string())?
@@ -638,8 +691,10 @@ pub(crate) fn build_click_js(
         _ => 0,
     };
     let dbl = if double_click { "true" } else { "false" };
+    let deep = super::DEEP_DOM_HELPER_JS;
     Ok(format!(
         r#"(() => {{
+  {deep}
   const sel = {sel_json};
   const cx = {cx};
   const cy = {cy};
@@ -647,13 +702,14 @@ pub(crate) fn build_click_js(
   let x = cx;
   let y = cy;
   if (sel !== null) {{
-    el = document.querySelector(sel);
-    if (!el) return {{ error: "Element not found: " + sel }};
+    const found = __oxiQueryDeep(sel);
+    if (!found) return {{ error: "Element not found: " + sel }};
+    el = found.el;
     el.scrollIntoView({{ block: "center", inline: "center", behavior: "instant" }});
     const r = el.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) return {{ error: "Element has zero size (hidden): " + sel }};
-    x = r.left + r.width / 2;
-    y = r.top + r.height / 2;
+    x = found.offsetX + r.left + r.width / 2;
+    y = found.offsetY + r.top + r.height / 2;
   }} else if (cx !== null && cy !== null) {{
     el = document.elementFromPoint(cx, cy);
     if (!el) return {{ error: "No element at (" + cx + ", " + cy + ")" }};
@@ -701,13 +757,15 @@ pub(crate) fn build_type_js(
     let text_json = serde_json::to_string(text).map_err(|e| e.to_string())?;
     let clear_js = if clear { "true" } else { "false" };
     let submit_js = if submit { "true" } else { "false" };
+    let deep = super::DEEP_DOM_HELPER_JS;
     Ok(format!(
         r#"(() => {{
+  {deep}
   const sel = {sel_json};
   const text = {text_json};
   const doClear = {clear_js};
   const doSubmit = {submit_js};
-  let el = sel !== null ? document.querySelector(sel) : document.activeElement;
+  let el = sel !== null ? (__oxiQueryDeep(sel)?.el || null) : __oxiActiveElementDeep();
   if (!el || el === document.body) {{
     return {{ error: sel !== null ? ("Element not found: " + sel) : "No focused input element; pass `ref` or `selector`" }};
   }}
@@ -906,7 +964,7 @@ mod host {
 
     /// Main-thread owner of all native `wry::WebView` tabs embedded inside Oxi's Browser panel.
     pub(crate) struct NativeWebViewHost {
-        cmd_rx: mpsc::Receiver<WebViewCommand>,
+        cmd_rx: mpsc::Receiver<QueuedCommand>,
         event_tx: mpsc::Sender<WebViewEvent>,
         event_rx: mpsc::Receiver<WebViewEvent>,
         web_context: WebContext,
@@ -1183,8 +1241,11 @@ mod host {
         }
 
         fn drain_commands<W: HasWindowHandle>(&mut self, window: &W) {
-            while let Ok(cmd) = self.cmd_rx.try_recv() {
-                match cmd {
+            while let Ok(queued) = self.cmd_rx.try_recv() {
+                if let Some(started) = queued.started {
+                    started.notify_waiters();
+                }
+                match queued.cmd {
                     WebViewCommand::EnsureStarted { reply } => {
                         let res = self
                             .ensure_active_tab(window)
@@ -1633,9 +1694,18 @@ mod tests {
     #[test]
     fn click_js_handles_selector_and_coords() {
         let by_sel = build_click_js(Some("#btn"), None, "left", false).unwrap();
-        assert!(by_sel.contains("querySelector(sel)"));
+        assert!(by_sel.contains("__oxiQueryDeep(sel)"));
+        assert!(by_sel.contains("__oxiFrameOffset"));
         let by_xy = build_click_js(None, Some((10.0, 20.0)), "right", false).unwrap();
         assert!(by_xy.contains("elementFromPoint"));
         assert!(by_xy.contains("const btn = 2;"));
+    }
+
+    #[test]
+    fn detects_unresponsive_webview_error() {
+        assert!(is_unresponsive_error(&format!(
+            "{UNRESPONSIVE_ERROR_PREFIX} (window hidden)"
+        )));
+        assert!(!is_unresponsive_error("Element not found: #login"));
     }
 }

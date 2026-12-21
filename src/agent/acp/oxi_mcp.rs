@@ -49,7 +49,9 @@ pub(super) fn server_spec(
             dir.to_string_lossy().into_owned(),
         ));
     }
-    if let Some(ep) = crate::browser::ipc::resolved_endpoint() {
+    // Only pin child MCP servers to a bridge hosted by *this* process (the GUI). Headless/daemon
+    // processes start children in local mode so they do not silently block on a hidden desktop GUI.
+    if let Some(ep) = crate::browser::ipc::active_endpoint() {
         env.push((crate::browser::ipc::BRIDGE_URL_ENV.to_string(), ep.url));
         env.push((crate::browser::ipc::BRIDGE_TOKEN_ENV.to_string(), ep.token));
     } else {
