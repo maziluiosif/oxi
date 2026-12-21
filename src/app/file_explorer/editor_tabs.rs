@@ -68,13 +68,6 @@ impl OxiApp {
         let mut navigate_forward = false;
         let can_go_back = !self.conv.editor.navigation_back.is_empty();
         let can_go_forward = !self.conv.editor.navigation_forward.is_empty();
-        let right_sidebar_open = self.conv.right_sidebar.open;
-        let split_rendered = self.conv.editor.split_rendered;
-        let split_with_chat = self.conv.editor.split_with_chat;
-        let split_fits = self.conv.editor.split_fits;
-        // Beside the chat the row is the top of its column, under the window's right controls;
-        // otherwise the header and the strip sit above it.
-        let under_right_controls = split_rendered && !right_sidebar_open;
         let strip = self.strip_tabs(self.conv.active_workspace).is_some();
         let active_key = self.active_session_key();
         let chat_streaming =
@@ -84,7 +77,6 @@ impl OxiApp {
             .is_some_and(|r| r.pending_approval.is_some());
         let chat_unseen = self.chat_unseen(active_key.workspace_idx, active_key.session_idx);
         let mut return_to_chat = false;
-        let mut set_split_chat: Option<bool> = None;
         let active_index = self.conv.editor.active;
         let active_document = self.conv.editor.active_document();
         // A diff shows the file's changes, not its preview.
@@ -120,19 +112,12 @@ impl OxiApp {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     if !strip {
-                        if !split_rendered {
-                            if editor_chat_pill(
-                                ui,
-                                chat_streaming,
-                                chat_needs_approval,
-                                chat_unseen,
-                            )
+                        if editor_chat_pill(ui, chat_streaming, chat_needs_approval, chat_unseen)
                             .clicked()
-                            {
-                                return_to_chat = true;
-                            }
-                            ui.add_space(4.0);
+                        {
+                            return_to_chat = true;
                         }
+                        ui.add_space(4.0);
                         let back = crate::ui::chrome::icon_button_plain_enabled(
                             ui,
                             ICON_CHEVRON_LEFT,
@@ -154,10 +139,6 @@ impl OxiApp {
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if under_right_controls {
-                            // The title-bar right sidebar toggle sits over the top-right corner.
-                            ui.add_space(crate::ui::window_chrome::RIGHT_CONTROLS_W);
-                        }
                         if markdown.is_some()
                             && text_toggle_button(ui, "Preview", preview_on)
                                 .on_hover_text(if preview_on {
@@ -204,33 +185,6 @@ impl OxiApp {
                             .0
                             .on_hover_text("Open files");
                         }
-                        // Shown on only while the split really is on screen; without room it
-                        // is disabled and says why rather than lighting up with no chat.
-                        let split_on = split_with_chat && split_fits;
-                        let split_label = if split_on {
-                            "Hide side-by-side chat"
-                        } else {
-                            "Show chat next to editor"
-                        };
-                        if ui
-                            .add_enabled_ui(split_fits, |ui| {
-                                crate::ui::chrome::split_pane_button(
-                                    ui,
-                                    split_label,
-                                    split_on,
-                                    true,
-                                )
-                            })
-                            .inner
-                            .on_hover_text(split_label)
-                            .on_disabled_hover_text(
-                                "Needs a wider window: close a side panel to make room",
-                            )
-                            .clicked()
-                            && split_fits
-                        {
-                            set_split_chat = Some(!split_on);
-                        }
                         if crate::ui::chrome::icon_button_plain(ui, ICON_PLUS, 26.0, false)
                             .on_hover_text("New file")
                             .clicked()
@@ -241,12 +195,8 @@ impl OxiApp {
                 });
             });
         if return_to_chat {
-            self.conv.editor.split_with_chat = false;
             self.reveal_chat_view();
             self.conv.composer.focus_next_frame = true;
-        }
-        if let Some(on) = set_split_chat {
-            self.conv.editor.split_with_chat = on;
         }
         if new_file {
             let root = PathBuf::from(&self.active_workspace().root_path);

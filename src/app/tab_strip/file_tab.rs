@@ -20,8 +20,8 @@ impl OxiApp {
         ui: &mut Ui,
         tab: &StripTab,
         label: &str,
-        active: bool,
-        reveal: bool,
+        (active, reveal): (bool, bool),
+        splits: (bool, bool),
     ) -> Option<StripAction> {
         let id = tab.tab();
         let look = self.file_tab_look(tab);
@@ -173,7 +173,7 @@ impl OxiApp {
         let response = response.on_hover_text(hover);
         response.context_menu(|ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            let picked = tab_menu(ui, id, pinned).or_else(|| {
+            let picked = tab_menu(ui, id, pinned, splits).or_else(|| {
                 ui.separator();
                 file_tab_menu(ui, &look).map(|a| StripAction::File(id, a))
             });

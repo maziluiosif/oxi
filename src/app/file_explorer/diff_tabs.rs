@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Ui};
 
 use super::super::OxiApp;
-use super::super::layout::{Command, Place, TabId, TabKey};
+use super::super::layout::{Command, TabId, TabKey};
 use super::{DiffSource, DocumentDiff, MediaKind};
 use crate::git::GitOp;
 use crate::ui::diff_view::{BlockAction, DiffView};
@@ -120,12 +120,7 @@ impl OxiApp {
     }
 
     fn open_editor_tab(&mut self, key: TabKey, preview: bool) {
-        let place = Place::Active;
-        let command = if preview {
-            Command::Preview { key, place }
-        } else {
-            Command::Open { key, place }
-        };
+        let command = self.open_command(key, preview);
         self.apply_layout(self.conv.active_workspace, command);
         let editor = &mut self.conv.editor;
         editor.git_full_highlight_path = None;
@@ -372,7 +367,7 @@ impl OxiApp {
 
     /// The tab in front when it shows Git's patch: a commit, or a diff of a file with no text.
     pub(crate) fn patch_in_front(&self) -> Option<TabKey> {
-        let (_, key) = self.front_tab()?;
+        let (_, key) = self.editor_tab()?;
         let slot = (self.layout_root(self.conv.active_workspace), key.clone());
         match key {
             TabKey::Commit(_) => Some(key.clone()),

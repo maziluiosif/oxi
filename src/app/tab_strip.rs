@@ -9,9 +9,10 @@
 //! tab. A tab's ✕, a middle click or its menu's Close closes it; a closed chat is stopped and
 //! archived. Every tab's menu also has Close Others, Close to the Right and Pin / Unpin. A pinned
 //! tab sits first and shows a pin in place of its ✕ (a click unpins it); no close reaches it,
-//! single or bulk. Dragging a tab moves it among its group's pinned or other tabs. A chat tab's
-//! menu also renames the chat (one name for both), copies its session file's path, or marks it
-//! read or unread.
+//! single or bulk. Dragging a tab moves it among its group's pinned or other tabs, or onto a
+//! tab of the other group's strip. Split Right / Move to Other Group and Merge Groups are in
+//! every tab's menu (see `groups.rs`). A chat tab's menu also renames the chat (one name for
+//! both), copies its session file's path, or marks it read or unread.
 
 mod file_tab;
 
@@ -21,7 +22,7 @@ use super::OxiApp;
 use super::agent_status::{GLYPH, paint_status_glyph};
 use super::chat_tabs::ChatTab;
 use super::file_explorer::{FileTabAction, StripTab};
-use super::layout::{ChatStatus, Command, TabId};
+use super::layout::{ChatStatus, Command, GroupId, TabId};
 use crate::theme::*;
 use crate::ui::provider_icon::{IconTone, paint_provider_icon};
 
@@ -46,6 +47,12 @@ enum StripAction {
     Pin(TabId, bool),
     /// A tab dropped at `index` of its group.
     Reorder(TabId, usize),
+    /// A tab of the other group dropped at `index` of this one.
+    Move(TabId, GroupId, usize),
+    /// Split Right / Move to Other Group.
+    Split(TabId),
+    /// Merge Groups.
+    Merge,
     Rename(usize),
     CopyPath(String),
     /// Mark as Read (`false`) or Mark as Unread (`true`).
@@ -60,19 +67,32 @@ enum StripAction {
 }
 
 impl OxiApp {
-    /// Draws the active worktree's tabs, before its chat list has loaded nothing.
-    pub(super) fn render_tab_strip(&mut self, ui: &mut Ui) {
+    /// Draws the tabs of `group` of the active worktree, before its chat list has loaded
+    /// nothing.
+    pub(super) fn render_tab_strip(&mut self, ui: &mut Ui, group: GroupId) {
         let wi = self.conv.active_workspace;
-        let Some(tabs) = self.strip_tabs(wi) else {
+        let Some(layout) = self.active_layout() else {
             return;
         };
+        let Some(group_tabs) = layout.group(group).map(|g| g.tabs().to_vec()) else {
+            return;
+        };
+        let front = layout.group(group).and_then(|g| g.active());
+        let split = layout.is_split();
+        let Some(mut tabs) = self.strip_tabs(wi) else {
+            return;
+        };
+        tabs.retain(|tab| group_tabs.contains(&tab.tab()));
         if tabs.is_empty() {
             return;
         }
-        let front = self.front_tab().map(|(tab, _)| tab);
+        let can_split = split || tabs.len() > 1;
         let shown = front.map(|tab| (self.layout_root(wi), tab));
-        let reveal = self.layouts.strip_shown != shown;
-        self.layouts.strip_shown = shown;
+        let reveal = self.layouts.strip_shown.get(&group) != shown.as_ref();
+        match shown {
+            Some(shown) => self.layouts.strip_shown.insert(group, shown),
+            None => self.layouts.strip_shown.remove(&group),
+        };
         let labels = self.file_tab_labels(&tabs);
         let root = self.layout_root(wi);
         let can_go = [
@@ -96,7 +116,7 @@ impl OxiApp {
                 }
                 let strip_w = (ui.available_width() - 2.0 * DROPDOWN_W).max(0.0);
                 egui::ScrollArea::horizontal()
-                    .id_salt("chat_tab_strip")
+                    .id_salt(("chat_tab_strip", group))
                     .max_width(strip_w)
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     // Dragging a tab moves it; the strip scrolls near its ends meanwhile.
@@ -110,15 +130,29 @@ impl OxiApp {
                             for (tab, label) in tabs.iter().zip(&labels) {
                                 let active = Some(tab.tab()) == front;
                                 let picked = match (tab, label) {
-                                    (StripTab::Chat(chat), _) => {
-                                        self.chat_tab(ui, wi, *chat, active, reveal)
-                                    }
-                                    (StripTab::Terminal(id, n), _) => {
-                                        self.terminal_tab(ui, wi, *id, *n, active, reveal)
-                                    }
-                                    (_, Some(label)) => {
-                                        self.file_tab(ui, tab, label, active, reveal)
-                                    }
+                                    (StripTab::Chat(chat), _) => self.chat_tab(
+                                        ui,
+                                        wi,
+                                        *chat,
+                                        active,
+                                        reveal,
+                                        (can_split, split),
+                                    ),
+                                    (StripTab::Terminal(id, n), _) => self.terminal_tab(
+                                        ui,
+                                        wi,
+                                        *id,
+                                        *n,
+                                        (active, reveal),
+                                        (can_split, split),
+                                    ),
+                                    (_, Some(label)) => self.file_tab(
+                                        ui,
+                                        tab,
+                                        label,
+                                        (active, reveal),
+                                        (can_split, split),
+                                    ),
                                     (_, None) => None,
                                 };
                                 if let Some(a) = picked {
@@ -158,6 +192,15 @@ impl OxiApp {
             Some(StripAction::Reorder(tab, index)) => {
                 self.apply_layout(wi, Command::Reorder { tab, index });
             }
+            Some(StripAction::Move(tab, group, index)) => {
+                self.apply_layout(wi, Command::Move { tab, group, index });
+                self.show_tab(tab);
+            }
+            Some(StripAction::Split(tab)) => {
+                self.apply_layout(wi, Command::Split(tab));
+                self.show_tab(tab);
+            }
+            Some(StripAction::Merge) => self.merge_groups(),
             Some(StripAction::Rename(si)) => {
                 let session = &self.conv.workspaces[wi].sessions[si];
                 self.layouts.renaming = Some((session.chat_id, session.title.clone()));
@@ -175,6 +218,14 @@ impl OxiApp {
             Some(StripAction::File(tab, action)) => self.file_tab_action(ui.ctx(), tab, action),
             Some(StripAction::Go(back)) => self.go_through_tabs(back),
             None => {}
+        }
+    }
+
+    /// The focused group's strip, for tests that draw a strip alone.
+    #[cfg(test)]
+    pub(super) fn render_focused_tab_strip(&mut self, ui: &mut Ui) {
+        if let Some(group) = self.active_layout().map(|layout| layout.active_group()) {
+            self.render_tab_strip(ui, group);
         }
     }
 
@@ -202,8 +253,8 @@ impl OxiApp {
         wi: usize,
         tab: TabId,
         n: usize,
-        active: bool,
-        reveal: bool,
+        (active, reveal): (bool, bool),
+        splits: (bool, bool),
     ) -> Option<StripAction> {
         let title = self.terminal_tab_title(wi, tab, n);
         let font = FontId::proportional(FS_SMALL);
@@ -297,7 +348,7 @@ impl OxiApp {
             action = Some(dropped);
         }
         response.context_menu(|ui| {
-            if let Some(picked) = tab_menu(ui, tab, pinned) {
+            if let Some(picked) = tab_menu(ui, tab, pinned, splits) {
                 action = Some(picked);
                 ui.close();
             }
@@ -314,6 +365,7 @@ impl OxiApp {
         tab: ChatTab,
         active: bool,
         reveal: bool,
+        splits: (bool, bool),
     ) -> Option<StripAction> {
         let session = &self.conv.workspaces[wi].sessions[tab.si];
         let chat = session.chat_id;
@@ -466,7 +518,7 @@ impl OxiApp {
             .session_file
             .clone();
         response.context_menu(|ui| {
-            if let Some(picked) = tab_menu(ui, tab.tab, pinned) {
+            if let Some(picked) = tab_menu(ui, tab.tab, pinned, splits) {
                 action = Some(picked);
                 ui.close();
             }
@@ -543,26 +595,30 @@ impl OxiApp {
 }
 
 /// What a tab carries while it is dragged.
-struct TabDrag(TabId);
+pub(super) struct TabDrag(pub(super) TabId);
 
 impl OxiApp {
-    /// Dragging tabs: `tab` starts a drag, or takes a dragged tab of its group and section
-    /// (pinned or not) before or after itself, whichever half it is dropped on. While a drop
-    /// would move the tab, a line shows where it goes. Moving between groups is a split's (ticket
-    /// 14).
+    /// Dragging tabs: `tab` starts a drag, or takes a dragged tab before or after itself,
+    /// whichever half it is dropped on: one of its group and section (pinned or not), or any
+    /// tab of the other group, which moves over. While a drop would move the tab, a line shows
+    /// where it goes.
     fn tab_drop(&self, ui: &Ui, response: &egui::Response, tab: TabId) -> Option<StripAction> {
         if response.drag_started_by(egui::PointerButton::Primary) {
             response.dnd_set_drag_payload(TabDrag(tab));
         }
         let root = self.layout_root(self.conv.active_workspace);
         let layout = self.layouts.store.layout(&root)?;
-        let tabs = layout.group(layout.group_of(tab)?)?.tabs();
+        let group = layout.group_of(tab)?;
+        let tabs = layout.group(group)?.tabs();
         let index = tabs.iter().position(|t| *t == tab)?;
         let pinned = layout.tab(tab)?.pinned();
         let pointer = ui.input(|input| input.pointer.interact_pos())?;
         let before = pointer.x < response.rect.center().x;
         let insertion = if before { index } else { index + 1 };
         let destination = |drag: &TabDrag| {
+            if layout.group_of(drag.0).is_some_and(|g| g != group) {
+                return Some(StripAction::Move(drag.0, group, insertion));
+            }
             let from = tabs.iter().position(|t| *t == drag.0)?;
             let to = insertion - usize::from(from < insertion);
             let same_section = layout.tab(drag.0)?.pinned() == pinned;
@@ -654,9 +710,16 @@ fn pin_button(
     pin.on_hover_text("Unpin")
 }
 
-/// The items every tab's menu starts with: the closes, then Pin or Unpin. A pinned tab can't be
-/// closed; the bulk closes leave pinned tabs alone.
-fn tab_menu(ui: &mut Ui, tab: TabId, pinned: bool) -> Option<StripAction> {
+/// The items every tab's menu starts with: the closes, Pin or Unpin, then Split Right (Move to
+/// Other Group while split) and Merge Groups. A pinned tab can't be closed; the bulk closes
+/// leave pinned tabs alone. `(can_split, split)`: whether the tab can go to the other group,
+/// and whether there is one.
+fn tab_menu(
+    ui: &mut Ui,
+    tab: TabId,
+    pinned: bool,
+    (can_split, split): (bool, bool),
+) -> Option<StripAction> {
     let mut picked = None;
     if ui
         .add_enabled(!pinned, egui::Button::new("Close"))
@@ -674,6 +737,22 @@ fn tab_menu(ui: &mut Ui, tab: TabId, pinned: bool) -> Option<StripAction> {
     ui.separator();
     if ui.button(if pinned { "Unpin" } else { "Pin" }).clicked() {
         picked = Some(StripAction::Pin(tab, !pinned));
+    }
+    ui.separator();
+    let label = if split {
+        "Move to Other Group"
+    } else {
+        "Split Right"
+    };
+    if ui
+        .add_enabled(can_split, egui::Button::new(label))
+        .on_disabled_hover_text("The only tab can't leave its group")
+        .clicked()
+    {
+        picked = Some(StripAction::Split(tab));
+    }
+    if split && ui.button("Merge Groups").clicked() {
+        picked = Some(StripAction::Merge);
     }
     picked
 }

@@ -204,6 +204,20 @@ impl Worktree {
                 }
                 Outcome::default()
             }
+            Command::Resize(ratio) => {
+                self.layout.set_ratio(ratio);
+                Outcome::default()
+            }
+            Command::FocusOtherGroup => {
+                let other = self.layout.other_group(self.layout.active_group());
+                match other.and_then(|g| self.layout.group(g)?.active()) {
+                    Some(tab) => Outcome {
+                        effects: Vec::new(),
+                        shown: self.layout.focus(tab),
+                    },
+                    None => Outcome::default(),
+                }
+            }
         }
     }
 

@@ -40,12 +40,12 @@ pub(crate) enum AppAction {
     NewTerminal,
     NewFile,
     ChatSplit,
-    WorktreeSplit,
-    FocusSplitPane,
+    NewWorktreeChat,
+    FocusOtherGroup,
     PreviousUserPrompt,
     NextUserPrompt,
-    ToggleSplitMirror,
-    CloseSplit,
+    ToggleSendToBoth,
+    MergeGroups,
     CloseAllEditorTabs,
     GotoProject,
 }
@@ -601,13 +601,13 @@ fn build_menus() -> Vec<MenuSpec> {
                 }),
                 Separator,
                 c(run("New Chat Side by Side", ChatSplit)),
-                c(run("New Work Tree Chat Side by Side", WorktreeSplit)),
+                c(run("New Work Tree Chat", NewWorktreeChat)),
                 c(Command {
                     shortcut: Some((cmd(), Key::Backslash)),
-                    ..run("Focus Other Split Pane", FocusSplitPane)
+                    ..run("Focus Other Group", FocusOtherGroup)
                 }),
-                c(run("Send to Both Split Panes", ToggleSplitMirror)),
-                c(run("Close Split View", CloseSplit)),
+                c(run("Send to Both Chats", ToggleSendToBoth)),
+                c(run("Merge Groups", MergeGroups)),
                 Separator,
                 c(run("Export as Markdown…", ExportChat)),
             ],
@@ -813,8 +813,7 @@ impl OxiApp {
             AppAction::ExportChat
             | AppAction::AttachImage
             | AppAction::ChatSplit
-            | AppAction::FocusSplitPane
-            | AppAction::ToggleSplitMirror
+            | AppAction::ToggleSendToBoth
                 if self.current_chat_key().is_none() => {}
             AppAction::CheckForUpdates => {
                 self.conv.settings_page.tab = SettingsTab::About;
@@ -856,17 +855,17 @@ impl OxiApp {
             AppAction::NewTerminal => self.open_terminal_tab(),
             AppAction::NewFile => self.new_untitled_file(),
             AppAction::CloseAllEditorTabs => self.request_close_all_editor_tabs(),
-            AppAction::ChatSplit => self.new_chat_split(),
-            AppAction::WorktreeSplit => self.start_worktree_split(),
-            AppAction::FocusSplitPane => self.focus_split_partner(),
+            AppAction::ChatSplit => self.new_chat_beside(),
+            AppAction::NewWorktreeChat => self.new_worktree_chat(),
+            AppAction::FocusOtherGroup => self.focus_other_group(),
             AppAction::PreviousUserPrompt | AppAction::NextUserPrompt => {
                 // Only where the transcript shows; never touches editor carets.
                 if !self.conv.settings_page.open && !self.editor_in_front() {
                     self.request_user_prompt_step(ctx, action == AppAction::PreviousUserPrompt);
                 }
             }
-            AppAction::ToggleSplitMirror => self.toggle_split_mirror(),
-            AppAction::CloseSplit => self.close_split(),
+            AppAction::ToggleSendToBoth => self.toggle_send_to_both(),
+            AppAction::MergeGroups => self.merge_groups(),
             AppAction::GotoProject => self.open_file_picker_with("%"),
         }
     }

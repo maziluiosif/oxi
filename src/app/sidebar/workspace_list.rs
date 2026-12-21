@@ -36,7 +36,8 @@ impl OxiApp {
             self.conv.workspaces[wi].active
         };
         let n_sessions = self.conv.workspaces[wi].sessions.len();
-        let split_partner = self.split_partner_peek();
+        // The chats on screen: the current one and the other group's.
+        let shown_chats = self.shown_chats();
         // The main checkout reads as its branch with a "main" badge, or as its folder when
         // it is not a repository (Q2).
         let checkout_branch = checkout_row
@@ -496,17 +497,6 @@ impl OxiApp {
                         self.edit_worktree_setup(wi);
                         ui.close();
                     }
-                    if wi == self.conv.active_workspace
-                        && ui
-                            .button("New work tree chat side by side")
-                            .on_hover_text(
-                                "Open a work tree chat next to the current chat, e.g. to give the same task to a second agent",
-                            )
-                            .clicked()
-                    {
-                        self.start_worktree_split();
-                        ui.close();
-                    }
                 }
                 Some(info) => {
                     let merge = ui
@@ -655,7 +645,7 @@ impl OxiApp {
                     let row_id = egui::Id::new(("sidebar_session_row", wi, si));
                     ui.scope_builder(egui::UiBuilder::new().id(row_id), |ui| {
                         let selected = (wi == self.conv.active_workspace && si == active_si)
-                            || split_partner == Some(self.session_key(wi, si));
+                            || shown_chats.contains(&self.session_key(wi, si));
                         let running = self.session_row_is_running(wi, si);
                         let key = self.session_key(wi, si);
                         let run_state = self.run_state(key);
@@ -759,22 +749,21 @@ impl OxiApp {
                         } else {
                             if response.clicked() {
                                 self.close_subagent(ui.ctx(), self.active_session_key());
-                                if split_partner == Some(self.session_key(wi, si)) {
-                                    self.focus_split_partner();
-                                } else {
-                                    self.select_session_in_workspace(wi, si);
-                                }
+                                self.select_session_in_workspace(wi, si);
                             }
                             response.context_menu(|ui| {
                                 sidebar_menu_heading(ui, "Chat", &title, &root_label);
                                 let row_key = self.session_key(wi, si);
-                                if row_key != self.active_session_key()
+                                // Only within the worktree in front (Q39).
+                                if wi == self.conv.active_workspace
+                                    && Some(row_key) != self.current_chat_key()
+                                    && self.active_layout().is_some()
                                     && ui
                                         .button("Open in split view")
                                         .on_hover_text("Show this chat next to the current one")
                                         .clicked()
                                 {
-                                    self.open_split_with(row_key);
+                                    self.open_chat_beside(row_key);
                                     ui.close();
                                 }
                                 // Pinning a chat pins its tab (Q7): the only pin there is.
@@ -964,7 +953,7 @@ impl OxiApp {
             return false;
         }
         let key = self.session_key(wi, si);
-        let open = key == self.active_session_key() || self.split_partner_peek() == Some(key);
+        let open = key == self.active_session_key() || self.shown_chats().contains(&key);
         let busy = self
             .run_state(key)
             .is_some_and(|state| state.waiting_response);

@@ -49,9 +49,17 @@ impl OxiApp {
         }
 
         let root = PathBuf::from(&self.active_workspace().root_path);
+        let from_chat = std::mem::take(&mut self.layouts.groups.chat_links);
         for link in files {
             if let Some((path, line)) = workspace_file_link(&link, &root) {
-                self.open_file_at_line(path, line);
+                // A file the chat links to opens beside it while split.
+                if from_chat.contains(&link) {
+                    self.routed_from_chat(|app| {
+                        app.open_file_at_line(path, line);
+                    });
+                } else {
+                    self.open_file_at_line(path, line);
+                }
             } else if let Some((path, line)) = external_preview_file_link(&link) {
                 self.open_external_preview_file(path, line);
             } else {
@@ -69,7 +77,10 @@ impl OxiApp {
         const MAX_VIEW_BYTES: usize = 512 * 1024;
         let root = PathBuf::from(&self.active_workspace().root_path);
         if let Some((path, line)) = workspace_file_link(raw_path, &root) {
-            self.open_file_at_line(path, line);
+            // The chat's link: beside it while split.
+            self.routed_from_chat(|app| {
+                app.open_file_at_line(path, line);
+            });
             return;
         }
         let path = Path::new(raw_path);

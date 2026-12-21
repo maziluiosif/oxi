@@ -379,7 +379,7 @@ impl OxiApp {
     ) -> bool {
         let key = self.session_key(wi, si);
         key == self.active_session_key()
-            || self.split_partner_peek() == Some(key)
+            || self.shown_chats().contains(&key)
             || self.conv.sidebar.renaming_session == Some((wi, si))
             || self.session_row_is_running(wi, si)
             || self.session_row_has_error(wi, si)
@@ -396,7 +396,7 @@ impl OxiApp {
     pub(super) fn sidebar_session_kept_when_folded(&self, wi: usize, si: usize) -> bool {
         let key = self.session_key(wi, si);
         key == self.active_session_key()
-            || self.split_partner_peek() == Some(key)
+            || self.shown_chats().contains(&key)
             || self.conv.sidebar.renaming_session == Some((wi, si))
     }
 

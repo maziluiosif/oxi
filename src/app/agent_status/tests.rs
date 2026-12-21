@@ -589,7 +589,7 @@ fn the_tab_strip_shows_each_status_glyph() {
         .build_ui_state(
             |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
                 0 => crate::theme::apply_theme(ui.ctx(), "dark"),
-                _ => app.render_tab_strip(ui),
+                _ => app.render_focused_tab_strip(ui),
             },
             app,
         );
@@ -658,12 +658,13 @@ fn a_sidebar_chat_row_shows_its_status_glyph() {
 fn a_tabs_menu_marks_its_chat_unread_and_read() {
     use egui_kittest::kittest::Queryable as _;
     let app = app();
+    // Tall enough for the whole tab menu.
     let mut harness = egui_kittest::Harness::builder()
-        .with_size(egui::vec2(800.0, 200.0))
+        .with_size(egui::vec2(800.0, 400.0))
         .build_ui_state(
             |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
                 0 => crate::theme::apply_theme(ui.ctx(), "dark"),
-                _ => app.render_tab_strip(ui),
+                _ => app.render_focused_tab_strip(ui),
             },
             app,
         );

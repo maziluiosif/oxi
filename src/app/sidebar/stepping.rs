@@ -294,15 +294,10 @@ impl OxiApp {
     }
 
     /// Open the stop after (or before) the open chat, wrapping: the next chat, or the next
-    /// row that shows none, at the chat last used there (as clicking the row does). The
-    /// chat beside the open one in split view is skipped: opening it would close the split.
+    /// row that shows none, at the chat last used there (as clicking the row does). A chat in
+    /// the other group comes to the front there.
     pub(crate) fn step_sidebar(&mut self, ctx: &egui::Context, back: bool) {
-        let partner = self.split_partner_peek().map(SidebarStop::Chat);
-        let stops: Vec<SidebarStop> = self
-            .sidebar_stops(ctx)
-            .into_iter()
-            .filter(|&stop| Some(stop) != partner)
-            .collect();
+        let stops: Vec<SidebarStop> = self.sidebar_stops(ctx);
         let wi = self.conv.active_workspace;
         let current = [
             SidebarStop::Chat(self.active_session_key()),

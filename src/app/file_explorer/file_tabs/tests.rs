@@ -450,7 +450,7 @@ fn the_tab_strip_shows_file_tabs_with_their_state_beside_the_chats() {
                 _ => {
                     // The window gains focus on the first frame: deleted files are noticed.
                     app.follow_file_tabs(true);
-                    app.render_tab_strip(ui);
+                    app.render_focused_tab_strip(ui);
                 }
             },
             app,
@@ -902,7 +902,7 @@ fn plus_new_file_opens_an_untitled_tab_in_the_strip() {
                 0 => crate::theme::apply_theme(ui.ctx(), "dark"),
                 _ => {
                     frame(app);
-                    app.render_tab_strip(ui);
+                    app.render_focused_tab_strip(ui);
                 }
             },
             app,

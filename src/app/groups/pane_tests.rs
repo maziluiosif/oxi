@@ -1,5 +1,6 @@
-//! Two chats side by side, drawn the way the window draws them: each pane shows its own chat
-//! from that chat's own state, and nothing the other pane does reaches the focused chat.
+//! Two chats side by side in two groups, drawn the way the window draws them: each group shows
+//! its own chat from that chat's own state, and nothing the other group does reaches the
+//! current chat.
 
 use eframe::egui;
 use egui_kittest::Harness;
@@ -31,8 +32,16 @@ fn config(app: &OxiApp, provider: LlmProviderKind, model: &str) -> SessionConfig
 }
 
 /// "Left" (about alpha, on Claude with `opus-left`) is focused, with "left draft" in the
-/// composer; "Right" (about beta, on Codex with `gpt-right`) is in the other pane.
+/// composer; "Right" (about beta, on Codex with `gpt-right`) is in the other group.
 fn app() -> (OxiApp, SessionKey, SessionKey) {
+    let (mut app, left, right) = one_group();
+    app.open_chat_beside(right);
+    app.conv.composer.input = "left draft".into();
+    (app, left, right)
+}
+
+/// "Left" and "Right" as tabs of one group, Left in front.
+fn one_group() -> (OxiApp, SessionKey, SessionKey) {
     crate::secrets::use_mock_store();
     let dir = std::env::temp_dir().join(format!("oxi-split-panes-{}", rand::random::<u64>()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -55,15 +64,54 @@ fn app() -> (OxiApp, SessionKey, SessionKey) {
     }];
     app.conv.active_workspace = 0;
     app.conv.no_workspace = false;
+    app.conv.settings.last_active_session_file = None;
     app.flow.sessions.clear();
+    app.layout_chats_changed(0);
+    app.select_session_in_workspace(0, 0);
     app.restore_active_session_config();
-    app.conv.composer.input = "left draft".into();
     let (left, right) = (app.session_key(0, 0), app.session_key(0, 1));
-    app.open_split_with(right);
     (app, left, right)
 }
 
-/// The chat area as the window draws it in split mode, its fonts installed first.
+/// The chat titles of each group, left to right.
+fn groups(app: &OxiApp) -> Vec<Vec<String>> {
+    let layout = app.active_layout().expect("loaded");
+    layout
+        .groups()
+        .into_iter()
+        .map(|group| {
+            layout
+                .group(group)
+                .unwrap()
+                .tabs()
+                .iter()
+                .map(|tab| {
+                    let crate::app::layout::TabKey::Chat(chat) = layout.tab(*tab).unwrap().key()
+                    else {
+                        panic!("only chats here")
+                    };
+                    let si = app.session_of_chat(0, chat).unwrap();
+                    app.conv.workspaces[0].sessions[si].title.clone()
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Drags the tab labelled `tab` to `onto` and drops it there.
+fn drag_tab(harness: &mut Harness<'_, OxiApp>, tab: &str, onto: egui::Pos2) {
+    let from = harness.get_by_label(tab).rect().center();
+    harness.hover_at(from);
+    harness.run_steps(1);
+    harness.drag_at(from);
+    harness.run_steps(1);
+    harness.hover_at(onto);
+    harness.run_steps(2);
+    harness.drop_at(onto);
+    harness.run_steps(3);
+}
+
+/// The centre's groups as the window draws them, its fonts installed first.
 fn render(app: OxiApp) -> Harness<'static, OxiApp> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 720.0))
@@ -72,7 +120,7 @@ fn render(app: OxiApp) -> Harness<'static, OxiApp> {
                 0 => crate::theme::apply_theme(ui.ctx(), "dark"),
                 1 | 2 => {}
                 _ => {
-                    assert!(app.render_split_chat(ui), "both panes fit");
+                    assert!(app.render_groups(ui), "the worktree's tabs have loaded");
                 }
             },
             app,
@@ -214,4 +262,33 @@ fn a_chat_never_opened_shows_the_agent_and_model_it_will_run_with_in_the_other_p
     // New chats run with the agent and model last picked in the composer: Left's.
     let label = harness.state().pane_label(right);
     assert!(label.ends_with("· Claude · opus-left"), "{label}");
+}
+
+#[test]
+fn each_group_has_its_own_strip_and_a_tab_dragged_onto_the_other_strip_moves_there() {
+    let (app, _, _) = app();
+    let mut harness = render(app);
+    assert!(x_of(&harness, "Close Left") < MIDDLE, "Left's tab, left");
+    assert!(x_of(&harness, "Close Right") > MIDDLE, "Right's tab, right");
+
+    let onto = harness.get_by_label("Right").rect().right_center() - egui::vec2(4.0, 0.0);
+    drag_tab(&mut harness, "Left", onto);
+
+    let app = harness.state();
+    assert_eq!(
+        groups(app),
+        [vec!["Right", "Left"]],
+        "the left group closed"
+    );
+}
+
+#[test]
+fn dropping_a_tab_on_the_right_quarter_of_the_centre_splits_the_view() {
+    let (app, _, _) = one_group();
+    let mut harness = render(app);
+    assert_eq!(groups(harness.state()), [vec!["Left", "Right"]]);
+
+    drag_tab(&mut harness, "Right", egui::pos2(1200.0, 400.0));
+
+    assert_eq!(groups(harness.state()), [vec!["Left"], vec!["Right"]]);
 }

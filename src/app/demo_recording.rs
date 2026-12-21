@@ -843,8 +843,16 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.still("editor-prefs");
         rec.app().conv.settings.editor = crate::settings::EditorSettings::default();
         rec.harness.run_steps(2);
-        // Chat beside the editor, git panel open and closed.
-        rec.app().conv.editor.split_with_chat = true;
+        // Chat beside the editor (the file's tab in a group of its own), right sidebar open and
+        // closed.
+        {
+            let app = rec.app();
+            let wi = app.conv.active_workspace;
+            if let Some(tab) = app.front_tab().map(|(tab, _)| tab) {
+                app.apply_layout(wi, super::layout::Command::Split(tab));
+                app.focus_other_group();
+            }
+        }
         rec.harness.run_steps(4);
         rec.still("editor-split-chat");
         let git_was_open = rec.app().conv.right_sidebar.open;
@@ -852,7 +860,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.harness.run_steps(4);
         rec.still("editor-split-chat-wide");
         rec.app().conv.right_sidebar.open = git_was_open;
-        rec.app().conv.editor.split_with_chat = false;
+        rec.app().merge_groups();
         rec.harness.run_steps(2);
         rec.check_sublime_keys();
         // Scroll past end: the last line can reach the top of the view.
@@ -3978,23 +3986,23 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
 }
 
 /// Real sidebar rendering with linked checkouts, in the isolated gallery process.
-/// Split view: two chats side by side, "Send to both", swapping focus by clicking the other
-/// pane, and a general chat.
+/// Two groups: two chats side by side, "Send to both", swapping focus by clicking the other
+/// group, a narrow window, and a general chat.
 fn review_split_view(rec: &mut Recorder<'_>) {
     rec.harness.set_size(egui::vec2(1500.0, 900.0));
     rec.harness.run_steps(4);
     let chats = rec.app().active_workspace().sessions.len();
     println!("SPLIT chats in workspace: {chats}");
-    {
+    let partner = {
         let app = rec.app();
         // The newest seeded chat next to the blank one `setup` opened.
         let partner = app.session_key(app.conv.active_workspace, 1);
-        app.ensure_session_loaded(partner);
-        app.open_split_with(partner);
-    }
+        app.open_chat_beside(partner);
+        partner
+    };
     rec.harness.run_steps(6);
     rec.still("split-view");
-    rec.app().toggle_split_mirror();
+    rec.app().toggle_send_to_both();
     rec.harness.run_steps(3);
     rec.still("split-mirror");
     // "Send to both": one prompt lands in both chats.
@@ -4007,7 +4015,6 @@ fn review_split_view(rec: &mut Recorder<'_>) {
             .count()
     };
     let active = rec.app().active_session_key();
-    let partner = rec.app().split_partner_key().unwrap();
     let before = (count(rec, active), count(rec, partner));
     rec.app().conv.composer.input = "Summarize the README".into();
     rec.app().send_message();
@@ -4029,7 +4036,7 @@ fn review_split_view(rec: &mut Recorder<'_>) {
         }
     }
     rec.harness.run_steps(3);
-    // Click the unfocused (right) pane: it becomes the active chat, the left one the preview.
+    // Click the other (right) group: its chat becomes the current one, the left one the preview.
     let before = rec.app().active_session_key();
     let click = |pos, pressed| egui::Event::PointerButton {
         pos,
@@ -4047,13 +4054,13 @@ fn review_split_view(rec: &mut Recorder<'_>) {
     rec.harness.run_steps(6);
     let after = rec.app().active_session_key();
     println!("SPLIT focus {before:?} -> {after:?}");
-    assert_ne!(before, after, "clicking the other pane focuses it");
+    assert_ne!(before, after, "clicking the other group focuses it");
     rec.still("split-focus-swapped");
     rec.harness.set_size(egui::vec2(900.0, 700.0));
     rec.harness.run_steps(4);
     rec.still("split-narrow");
     rec.harness.set_size(egui::vec2(1500.0, 900.0));
-    rec.app().close_split();
+    rec.app().merge_groups();
     rec.app().new_general_chat();
     rec.harness.run_steps(6);
     println!(

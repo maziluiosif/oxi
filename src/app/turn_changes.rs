@@ -540,7 +540,8 @@ impl OxiApp {
                     base,
                     old_path: None,
                 };
-                self.open_diff_tab(&path, source, None, false);
+                // Beside the chat while split.
+                self.routed_from_chat(|app| app.open_diff_tab(&path, source, None, false));
             }
             Some(CardAction::RevertFile(path)) => {
                 self.revert_chat_changes(ui.ctx(), chat, changes, &key, Some(path));

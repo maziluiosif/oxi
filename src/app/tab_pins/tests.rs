@@ -473,7 +473,7 @@ fn harness(
 
 fn strip_harness(app: OxiApp) -> egui_kittest::Harness<'static, OxiApp> {
     harness(app, egui::vec2(900.0, 200.0), |app, ui| {
-        app.render_tab_strip(ui)
+        app.render_focused_tab_strip(ui)
     })
 }
 
