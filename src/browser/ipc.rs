@@ -134,8 +134,12 @@ pub(crate) fn publish_gui_visibility(gui_window_visible: bool) {
     #[cfg(not(test))]
     if (first || prev != gui_window_visible)
         && let Some(ep) = ENDPOINT.get()
-        && let Err(e) =
-            write_endpoint_file_at(&endpoint_file_path(), ep, std::process::id(), gui_window_visible)
+        && let Err(e) = write_endpoint_file_at(
+            &endpoint_file_path(),
+            ep,
+            std::process::id(),
+            gui_window_visible,
+        )
     {
         log::warn!("browser ipc: failed updating endpoint visibility: {e}");
     }
@@ -176,9 +180,12 @@ pub(crate) fn ensure_started() -> Option<BridgeEndpoint> {
         let visible = super::BrowserManager::shared().gui_window_visible();
         LAST_ADVERTISED_GUI_VISIBLE.store(visible, Ordering::Release);
         HAS_ADVERTISED_GUI_VISIBLE.store(true, Ordering::Release);
-        if let Err(e) =
-            write_endpoint_file_at(&endpoint_file_path(), &endpoint, std::process::id(), visible)
-        {
+        if let Err(e) = write_endpoint_file_at(
+            &endpoint_file_path(),
+            &endpoint,
+            std::process::id(),
+            visible,
+        ) {
             log::warn!("browser ipc: failed writing endpoint file: {e}");
         }
     }

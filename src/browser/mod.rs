@@ -1236,7 +1236,8 @@ impl BrowserManager {
             let deadline = Instant::now() + timeout;
             while Instant::now() < deadline {
                 let matched = if let Some(sel) = selector {
-                    let sel_json = serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string());
+                    let sel_json =
+                        serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string());
                     let js = format!(
                         "(() => {{ {DEEP_DOM_HELPER_JS} return Boolean(__oxiQueryDeep({sel_json})); }})()"
                     );

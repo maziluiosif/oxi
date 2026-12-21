@@ -106,7 +106,8 @@ impl OxiApp {
             host.is_running() && (clicked_outside_webview || ctx.egui_wants_keyboard_input());
 
         let window_visible = !ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        let visible = window_visible && !obstructed && mgr.use_native_webview() && bounds_px.is_some();
+        let visible =
+            window_visible && !obstructed && mgr.use_native_webview() && bounds_px.is_some();
         mgr.set_gui_visibility(window_visible, visible);
         host.sync(frame, bounds_px, visible, reclaim_focus);
     }

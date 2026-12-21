@@ -371,10 +371,7 @@ impl WebViewBridge {
         let started = Arc::new(Notify::new());
         let notified = started.notified();
         self.send_cmd_inner(cmd, Some(Arc::clone(&started)))?;
-        if tokio::time::timeout(DRAIN_TIMEOUT, notified)
-            .await
-            .is_err()
-        {
+        if tokio::time::timeout(DRAIN_TIMEOUT, notified).await.is_err() {
             return Err(format!(
                 "{UNRESPONSIVE_ERROR_PREFIX} (window hidden, minimized, or throttled)"
             ));
