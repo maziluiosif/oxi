@@ -1,5 +1,6 @@
 //! Settings → Voice: speech-to-text dictation (see [`crate::voice_engine`],
-//! [`crate::voice_models`], [`crate::voice_stream`]). Local Whisper (the default) or Claude.
+//! [`crate::voice_models`], [`crate::voice_stream`], [`crate::voice_codex`]). Local Whisper
+//! (the default), Claude, or Codex.
 //! Unlike the local-LLM HF panel there's a small fixed Whisper model catalog instead of a
 //! HuggingFace search UI, since there's one canonical upstream repo.
 
@@ -40,14 +41,18 @@ impl OxiApp {
         settings_section_title(
             ui,
             "Voice",
-            Some("Dictate into the composer, with Whisper on this machine or with Claude."),
+            Some("Dictate into the composer, with Whisper on this machine, Claude, or Codex."),
         );
 
         settings_section(ui, "Dictation", None, |ui| {
-            let enable_help = if self.conv.settings.dictation.backend == DictationBackend::Claude {
-                "Shows the mic button in the composer. Hold Space in the composer to talk."
-            } else {
-                "Shows the mic button in the composer. No model is loaded until you dictate."
+            let backend = self.conv.settings.dictation.backend;
+            let enable_help = match backend {
+                DictationBackend::Local => {
+                    "Shows the mic button in the composer. No model is loaded until you dictate."
+                }
+                DictationBackend::Claude | DictationBackend::Codex => {
+                    "Shows the mic button in the composer. Hold Space in the composer to talk."
+                }
             };
             setting_switch(
                 ui,
@@ -58,68 +63,81 @@ impl OxiApp {
             if !self.conv.settings.dictation.enabled {
                 return;
             }
-            let claude = self.conv.settings.dictation.backend == DictationBackend::Claude;
-            let engine_label = if claude { "Claude" } else { "Whisper (local)" };
+            let engine_label = match backend {
+                DictationBackend::Local => "Whisper (local)",
+                DictationBackend::Claude => "Claude",
+                DictationBackend::Codex => "Codex",
+            };
+            let engine_help = match backend {
+                DictationBackend::Local => "Private and offline: speech never leaves this machine.",
+                DictationBackend::Claude => {
+                    "Live text as you speak, no model download. Uses Claude Code's Claude subscription sign-in on this machine and sends the audio to Anthropic."
+                }
+                DictationBackend::Codex => {
+                    "Transcribes when you stop, no model download. Uses your ChatGPT/Codex sign-in (oxi OAuth or ~/.codex/auth.json) and auto-detects the language."
+                }
+            };
             if let Some(i) = setting_select(
                 ui,
                 "dictation_backend",
                 "Engine",
-                Some(if claude {
-                    "Live text as you speak, no model download. Uses Claude Code's Claude subscription sign-in on this machine and sends the audio to Anthropic."
-                } else {
-                    "Private and offline: speech never leaves this machine."
-                }),
+                Some(engine_help),
                 engine_label,
                 || {
                     vec![
-                        SelectOption::new("Whisper (local)", !claude)
+                        SelectOption::new("Whisper (local)", backend == DictationBackend::Local)
                             .detail("Offline, on this machine"),
-                        SelectOption::new("Claude", claude)
+                        SelectOption::new("Claude", backend == DictationBackend::Claude)
                             .detail("Live text, with Claude Code's sign-in"),
+                        SelectOption::new("Codex", backend == DictationBackend::Codex)
+                            .detail("With your ChatGPT/Codex sign-in"),
                     ]
                 },
             ) {
-                self.conv.settings.dictation.backend = if i == 1 {
-                    DictationBackend::Claude
-                } else {
-                    DictationBackend::Local
+                self.conv.settings.dictation.backend = match i {
+                    1 => DictationBackend::Claude,
+                    2 => DictationBackend::Codex,
+                    _ => DictationBackend::Local,
                 };
             }
-            let cur_lang = self.conv.settings.dictation.language.trim().to_lowercase();
-            let cur_code = if cur_lang.is_empty() {
-                "auto"
-            } else {
-                cur_lang.as_str()
-            };
-            let current_label = DICTATION_LANGUAGES
-                .iter()
-                .find(|(code, _)| *code == cur_code)
-                .map(|(_, name)| (*name).to_owned())
-                .unwrap_or_else(|| cur_code.to_owned());
-            if let Some(i) = setting_select(
-                ui,
-                "dictation_language",
-                "Language",
-                Some("Auto-detect works across languages; picking yours can improve accuracy."),
-                &current_label,
-                || {
-                    DICTATION_LANGUAGES
-                        .iter()
-                        .map(|(code, name)| {
-                            let opt = SelectOption::new(*name, *code == cur_code);
-                            if *code == "auto" {
-                                opt
-                            } else {
-                                opt.badge(*code)
-                            }
-                        })
-                        .collect()
-                },
-            ) && let Some((code, _)) = DICTATION_LANGUAGES.get(i)
-            {
-                self.conv.settings.dictation.language = (*code).to_owned();
+            let backend = self.conv.settings.dictation.backend;
+            if backend != DictationBackend::Codex {
+                let cur_lang = self.conv.settings.dictation.language.trim().to_lowercase();
+                let cur_code = if cur_lang.is_empty() {
+                    "auto"
+                } else {
+                    cur_lang.as_str()
+                };
+                let current_label = DICTATION_LANGUAGES
+                    .iter()
+                    .find(|(code, _)| *code == cur_code)
+                    .map(|(_, name)| (*name).to_owned())
+                    .unwrap_or_else(|| cur_code.to_owned());
+                if let Some(i) = setting_select(
+                    ui,
+                    "dictation_language",
+                    "Language",
+                    Some("Auto-detect works across languages; picking yours can improve accuracy."),
+                    &current_label,
+                    || {
+                        DICTATION_LANGUAGES
+                            .iter()
+                            .map(|(code, name)| {
+                                let opt = SelectOption::new(*name, *code == cur_code);
+                                if *code == "auto" {
+                                    opt
+                                } else {
+                                    opt.badge(*code)
+                                }
+                            })
+                            .collect()
+                    },
+                ) && let Some((code, _)) = DICTATION_LANGUAGES.get(i)
+                {
+                    self.conv.settings.dictation.language = (*code).to_owned();
+                }
             }
-            if claude {
+            if backend != DictationBackend::Local {
                 return;
             }
             setting_row(
@@ -149,10 +167,14 @@ impl OxiApp {
         if !self.conv.settings.dictation.enabled {
             return;
         }
-        let whisper_help = if self.conv.settings.dictation.backend == DictationBackend::Claude {
-            "Optional: used when Claude can't be reached. Larger models are more accurate and slower."
-        } else {
-            "Larger models are more accurate and slower."
+        let whisper_help = match self.conv.settings.dictation.backend {
+            DictationBackend::Local => "Larger models are more accurate and slower.",
+            DictationBackend::Claude => {
+                "Optional: used when Claude can't be reached. Larger models are more accurate and slower."
+            }
+            DictationBackend::Codex => {
+                "Optional: used when Codex can't be reached. Larger models are more accurate and slower."
+            }
         };
         settings_section(ui, "Whisper model", Some(whisper_help), |ui| {
             for entry in VOICE_MODEL_CATALOG.iter() {

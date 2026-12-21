@@ -246,6 +246,12 @@ const ENTRIES: &[Entry] = &[
     (
         SettingsTab::Voice,
         "Dictation",
+        "Engine",
+        "whisper claude codex chatgpt dictation voice",
+    ),
+    (
+        SettingsTab::Voice,
+        "Dictation",
         "Keep model loaded after use",
         "memory whisper",
     ),

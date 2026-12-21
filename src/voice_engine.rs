@@ -1,8 +1,9 @@
 //! Voice dictation: microphone capture (`cpal`) + transcription, either local Whisper
 //! (`whisper-rs`, in-process bindings over whisper.cpp — see [`crate::voice_models`] for why
-//! this isn't a downloaded subprocess like [`crate::local_models`]) or Claude, streamed live
-//! while recording ([`crate::voice_stream`]). With Claude, a selected Whisper model is the
-//! fallback when the stream fails.
+//! this isn't a downloaded subprocess like [`crate::local_models`]), Claude streamed live while
+//! recording ([`crate::voice_stream`]), or Codex / ChatGPT uploaded on stop
+//! ([`crate::voice_codex`]). With Claude or Codex, a selected Whisper model is the fallback
+//! when the remote service fails.
 //!
 //! [`VoiceManager`] is cheap to clone; every clone talks to the same dedicated background
 //! thread (mirrors [`crate::compute::TunnelManager`]). The thread is plain `std::thread`, not
@@ -20,6 +21,8 @@ use std::sync::{Arc, Mutex, Weak};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
+use crate::settings::DictationBackend;
+
 const TARGET_SAMPLE_RATE: u32 = 16_000;
 
 /// A downloaded Whisper model to transcribe with.
@@ -30,12 +33,12 @@ pub struct LocalModel {
 }
 
 pub enum VoiceCmd {
-    /// `claude_language`: stream to Claude while recording (with this language hint).
     StartRecording {
-        claude_language: Option<String>,
+        backend: DictationBackend,
+        language: String,
         result_tx: mpsc::Sender<VoiceMsg>,
     },
-    /// `local`: the Whisper model to use (the fallback when the recording streams to Claude).
+    /// `local`: the Whisper model to use (the fallback when recording with Claude or Codex).
     StopAndTranscribe {
         local: Option<LocalModel>,
         language: String,
@@ -116,10 +119,15 @@ impl VoiceManager {
 
     /// Each segment owns its results. Dropping its receiver discards even in-flight
     /// transcripts and errors without racing a subsequent recording.
-    pub fn start_recording(&self, claude_language: Option<String>) -> mpsc::Receiver<VoiceMsg> {
+    pub fn start_recording(
+        &self,
+        backend: DictationBackend,
+        language: String,
+    ) -> mpsc::Receiver<VoiceMsg> {
         let (result_tx, rx) = mpsc::channel();
         let _ = self.tx.send(VoiceCmd::StartRecording {
-            claude_language,
+            backend,
+            language,
             result_tx,
         });
         rx
@@ -145,6 +153,7 @@ struct ActiveRecording {
     samples: Arc<Mutex<Vec<f32>>>,
     channels: usize,
     sample_rate: u32,
+    backend: DictationBackend,
     claude: Option<crate::voice_stream::ClaudeStream>,
     segment_start: usize,
 }
@@ -156,13 +165,15 @@ fn run(rx: mpsc::Receiver<VoiceCmd>) {
     while let Ok(cmd) = rx.recv() {
         match cmd {
             VoiceCmd::StartRecording {
-                claude_language,
+                backend,
+                language,
                 result_tx,
             } => {
                 // A manual edit starts a new transcript without reopening the audio device.
                 // Neither the new stream nor its local fallback may replay pre-edit audio.
                 let result = if let Some((mut active, _)) = recording.take() {
                     active.claude = None;
+                    active.backend = backend;
                     active.segment_start = active
                         .samples
                         .lock()
@@ -170,7 +181,7 @@ fn run(rx: mpsc::Receiver<VoiceCmd>) {
                         .len();
                     Ok(active)
                 } else {
-                    start_recording()
+                    start_recording(backend)
                 };
                 match result {
                     Ok(mut active) => {
@@ -180,22 +191,30 @@ fn run(rx: mpsc::Receiver<VoiceCmd>) {
                             last_end: active.segment_start,
                         };
                         let _ = result_tx.send(VoiceMsg::RecordingStarted(Ok(meter)));
-                        if let Some(language) = claude_language {
-                            let live_tx = result_tx.clone();
-                            let failed_tx = result_tx.clone();
-                            active.claude = Some(crate::voice_stream::ClaudeStream::start(
-                                active.samples.clone(),
-                                active.segment_start,
-                                active.channels,
-                                active.sample_rate,
-                                language,
-                                move |text| {
-                                    let _ = live_tx.send(VoiceMsg::LiveTranscript(text));
-                                },
-                                move |e| {
-                                    let _ = failed_tx.send(VoiceMsg::StreamFailed(e));
-                                },
-                            ));
+                        match backend {
+                            DictationBackend::Claude => {
+                                let live_tx = result_tx.clone();
+                                let failed_tx = result_tx.clone();
+                                active.claude = Some(crate::voice_stream::ClaudeStream::start(
+                                    active.samples.clone(),
+                                    active.segment_start,
+                                    active.channels,
+                                    active.sample_rate,
+                                    language,
+                                    move |text| {
+                                        let _ = live_tx.send(VoiceMsg::LiveTranscript(text));
+                                    },
+                                    move |e| {
+                                        let _ = failed_tx.send(VoiceMsg::StreamFailed(e));
+                                    },
+                                ));
+                            }
+                            DictationBackend::Codex if !crate::voice_codex::has_credentials() => {
+                                let _ = result_tx.send(VoiceMsg::StreamFailed(
+                                    crate::voice_codex::NOT_SIGNED_IN_MSG.to_string(),
+                                ));
+                            }
+                            DictationBackend::Local | DictationBackend::Codex => {}
                         }
                         recording = Some((active, result_tx));
                     }
@@ -210,9 +229,9 @@ fn run(rx: mpsc::Receiver<VoiceCmd>) {
                     // Start already reported the device error to this receiver.
                     continue;
                 };
-                // Stop the microphone first so the Claude stream sees the complete capture.
+                // Stop the microphone first so the stream/upload sees the complete capture.
                 drop(active.stream);
-                let mut claude_error = None;
+                let mut remote_error = None;
                 if let Some(claude) = active.claude.take() {
                     match claude.finish() {
                         Ok(text) => {
@@ -221,25 +240,47 @@ fn run(rx: mpsc::Receiver<VoiceCmd>) {
                         }
                         Err(e) => {
                             log::warn!("Claude dictation failed: {e}");
-                            claude_error = Some(e);
+                            remote_error = Some(e);
                         }
                     }
+                }
+                let mut resampled = None;
+                if active.backend == DictationBackend::Codex {
+                    let samples = resample_mono_16k(
+                        &active.samples.lock().unwrap_or_else(|e| e.into_inner())
+                            [active.segment_start..],
+                        active.channels,
+                        active.sample_rate,
+                    );
+                    match crate::voice_codex::transcribe(&samples) {
+                        Ok(text) => {
+                            let _ = result_tx.send(VoiceMsg::TranscriptionDone(Ok(text)));
+                            continue;
+                        }
+                        Err(e) => {
+                            log::warn!("Codex dictation failed: {e}");
+                            remote_error = Some(e);
+                        }
+                    }
+                    resampled = Some(samples);
                 }
                 let Some(LocalModel {
                     path: model_path,
                     keep_loaded,
                 }) = local
                 else {
-                    let e = claude_error.unwrap_or_else(|| "No Whisper model selected".into());
+                    let e = remote_error.unwrap_or_else(|| "No Whisper model selected".into());
                     let _ = result_tx.send(VoiceMsg::TranscriptionDone(Err(e)));
                     continue;
                 };
-                let samples = resample_mono_16k(
-                    &active.samples.lock().unwrap_or_else(|e| e.into_inner())
-                        [active.segment_start..],
-                    active.channels,
-                    active.sample_rate,
-                );
+                let samples = resampled.unwrap_or_else(|| {
+                    resample_mono_16k(
+                        &active.samples.lock().unwrap_or_else(|e| e.into_inner())
+                            [active.segment_start..],
+                        active.channels,
+                        active.sample_rate,
+                    )
+                });
 
                 if loaded.as_ref().map(|(p, _)| p) != Some(&model_path) {
                     loaded = None;
@@ -278,7 +319,7 @@ fn run(rx: mpsc::Receiver<VoiceCmd>) {
     }
 }
 
-fn start_recording() -> Result<ActiveRecording, String> {
+fn start_recording(backend: DictationBackend) -> Result<ActiveRecording, String> {
     #[cfg(target_os = "macos")]
     macos_mic::ensure_permission()?;
 
@@ -343,6 +384,7 @@ fn start_recording() -> Result<ActiveRecording, String> {
         samples,
         channels,
         sample_rate,
+        backend,
         claude: None,
         segment_start: 0,
     })
