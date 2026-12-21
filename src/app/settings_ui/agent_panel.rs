@@ -1,18 +1,14 @@
-//! Settings → Tools & MCP: built-in agent tools, computer use, web search, and MCP servers.
+//! Settings → Tools: built-in agent tools, browser, computer use, and web search.
 
 use super::super::OxiApp;
 use super::layout::{active_pill, inactive_pill, success_pill, tool_chip, warning_pill};
-use crate::agent::mcp::McpServerStatus;
 use crate::app::remote::LOCAL_MACHINE;
-use crate::settings::{ALL_TOOL_NAMES, DEFAULT_MCP_TIMEOUT_SECS, McpServerConfig, McpTransport};
-use crate::theme::*;
+use crate::settings::ALL_TOOL_NAMES;
 use crate::ui::chrome::{
-    alert_banner, card_divider_color, field_hint, field_label, ghost_button, ghost_button_icon,
-    segmented_control, setting_block, setting_item, setting_row, setting_segmented, setting_switch,
-    settings_disclosure_badge, settings_password_field, settings_section, settings_section_title,
-    settings_text_area, settings_text_field, settings_text_field_width,
+    field_hint, ghost_button, setting_block, setting_row, setting_segmented, setting_switch,
+    settings_disclosure_badge, settings_section, settings_section_title, settings_text_field,
 };
-use eframe::egui::{self, Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Ui};
+use eframe::egui::{self, Ui};
 use serde_json::{Value, json};
 
 /// Tool chips grouped by intent. Keep this list in sync with `ALL_TOOL_NAMES`.
@@ -57,8 +53,8 @@ impl OxiApp {
     pub(super) fn render_settings_agent_panel(&mut self, ui: &mut Ui) {
         settings_section_title(
             ui,
-            "Tools & MCP",
-            Some("Capabilities, desktop automation, web search, and external MCP servers."),
+            "Tools",
+            Some("Built-in capabilities, browser, desktop automation, and web search. External apps and MCP servers live in Connectors."),
         );
 
         // ── Built-in tools ─────────────────────────────────────────────────
@@ -174,245 +170,6 @@ impl OxiApp {
                             field_hint(ui, "No URL set: web_search reports a configuration error.");
                         }
                     });
-                }
-            },
-        );
-
-        // ── MCP servers ────────────────────────────────────────────────────
-        settings_section(
-            ui,
-            "MCP servers",
-            Some(
-                "Local commands or remote HTTP servers. Their tools appear as `mcp_<name>_<tool>`.",
-            ),
-            |ui| {
-                let remote = self
-                    .remote_settings_host()
-                    .map(|h| (h.to_string(), self.conv.servers.display_name(h)));
-                // This computer's MCP client only knows its own servers.
-                let statuses = if remote.is_some() {
-                    Vec::new()
-                } else {
-                    self.mcp.statuses()
-                };
-                let meta = self.remote_settings_meta().cloned();
-                let mut drafts = std::mem::take(&mut self.conv.settings_page.remote_secret_drafts);
-                let mut secret_update: Option<(String, &'static str, String)> = None;
-                let mut remove_idx: Option<usize> = None;
-                if self.conv.settings.mcp_servers.is_empty() {
-                    setting_item(ui, |ui| {
-                        ui.label(
-                            RichText::new(
-                                "No MCP servers configured yet. Add one below to connect extra tools.",
-                            )
-                            .size(FS_SMALL)
-                            .color(c_text_muted()),
-                        );
-                    });
-                }
-                for (i, server) in self.conv.settings.mcp_servers.iter_mut().enumerate() {
-                    let status = statuses.iter().find(|s| s.name == server.name);
-                    setting_item(ui, |ui| {
-                        Frame::new()
-                            .fill(c_bg_main())
-                            .stroke(Stroke::new(1.0, card_divider_color()))
-                            .corner_radius(CornerRadius::same(RADIUS_BUTTON))
-                            .inner_margin(Margin::symmetric(12, 10))
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-                                    crate::ui::chrome::toggle(ui, &mut server.enabled, "");
-                                    settings_text_field_width(ui, &mut server.name, "name", 130.0);
-                                    let transport_idx =
-                                        usize::from(server.transport == McpTransport::Http);
-                                    if let Some(picked) = segmented_control(
-                                        ui,
-                                        ("mcp_transport", i),
-                                        &["Command", "HTTP"],
-                                        transport_idx,
-                                        None,
-                                    ) {
-                                        server.transport = if picked == 0 {
-                                            McpTransport::Stdio
-                                        } else {
-                                            McpTransport::Http
-                                        };
-                                    }
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ghost_button(ui, "Remove", true).clicked() {
-                                            remove_idx = Some(i);
-                                        }
-                                        mcp_status_pill(ui, server, status);
-                                    });
-                                });
-                                if let Some(err) = status
-                                    .filter(|s| server.enabled && !s.connected && !s.connecting)
-                                    .and_then(|s| s.error.as_deref())
-                                {
-                                    ui.add_space(6.0);
-                                    alert_banner(ui, err, true);
-                                }
-                                ui.add_space(6.0);
-                                match server.transport {
-                                    McpTransport::Stdio => {
-                                        ui.horizontal(|ui| {
-                                            settings_text_field_width(
-                                                ui,
-                                                &mut server.command,
-                                                "command (npx, uvx, …)",
-                                                160.0,
-                                            );
-                                            let mut args = server.args.join(" ");
-                                            if settings_text_field(ui, &mut args, "args…").changed()
-                                            {
-                                                server.args = args
-                                                    .split_whitespace()
-                                                    .map(str::to_string)
-                                                    .collect();
-                                            }
-                                        });
-                                        if let Some((host, host_name)) = &remote {
-                                            remote_mcp_secret(
-                                                ui,
-                                                RemoteSecretField {
-                                                    host,
-                                                    host_name,
-                                                    server: &server.name,
-                                                    key: "env",
-                                                    label: "Environment (KEY=VALUE per line)",
-                                                    saved: meta.as_ref().and_then(|m| {
-                                                        m["mcp_secrets"][&server.name]["has_env"]
-                                                            .as_bool()
-                                                    }) == Some(true),
-                                                },
-                                                &mut drafts,
-                                                &mut secret_update,
-                                            );
-                                        } else {
-                                            field_label(
-                                                ui,
-                                                "Environment (KEY=VALUE per line, stored in the OS keychain)",
-                                            );
-                                            settings_text_area(
-                                                ui,
-                                                &mut server.env,
-                                                "GITHUB_TOKEN=…",
-                                                2,
-                                            );
-                                        }
-                                    }
-                                    McpTransport::Http => {
-                                        settings_text_field(
-                                            ui,
-                                            &mut server.url,
-                                            "https://example.com/mcp",
-                                        );
-                                        if let Some((host, host_name)) = &remote {
-                                            remote_mcp_secret(
-                                                ui,
-                                                RemoteSecretField {
-                                                    host,
-                                                    host_name,
-                                                    server: &server.name,
-                                                    key: "bearer_token",
-                                                    label: "Bearer token (optional)",
-                                                    saved: meta.as_ref().and_then(|m| {
-                                                        m["mcp_secrets"][&server.name]["has_bearer"]
-                                                            .as_bool()
-                                                    }) == Some(true),
-                                                },
-                                                &mut drafts,
-                                                &mut secret_update,
-                                            );
-                                        } else {
-                                            field_label(
-                                                ui,
-                                                "Bearer token (optional, stored in the OS keychain)",
-                                            );
-                                            settings_password_field(
-                                                ui,
-                                                &mut server.bearer_token,
-                                                "token",
-                                            );
-                                        }
-                                    }
-                                }
-                                field_label(ui, "Call timeout (seconds)");
-                                let mut timeout = server
-                                    .timeout_secs
-                                    .map(|t| t.to_string())
-                                    .unwrap_or_default();
-                                if settings_text_field_width(
-                                    ui,
-                                    &mut timeout,
-                                    &DEFAULT_MCP_TIMEOUT_SECS.to_string(),
-                                    110.0,
-                                )
-                                .changed()
-                                {
-                                    server.timeout_secs =
-                                        timeout.trim().parse::<u32>().ok().filter(|t| *t > 0);
-                                }
-                            });
-                    });
-                }
-                self.conv.settings_page.remote_secret_drafts = drafts;
-                if let Some(i) = remove_idx {
-                    self.conv.settings.mcp_servers.remove(i);
-                }
-                if let (Some((host, _)), Some((server, key, value))) = (&remote, secret_update) {
-                    // The server has to exist there before it can hold a secret.
-                    if self.save_settings_page() {
-                        self.remote_set_secret(
-                            host,
-                            json!({"mcp_server": server, key: value}),
-                            &format!(
-                                "{server} {}",
-                                if key == "env" { "environment" } else { "token" }
-                            ),
-                        );
-                    }
-                }
-                setting_item(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if ghost_button_icon(ui, ICON_PLUS, "Add MCP server", false).clicked() {
-                            self.conv
-                                .settings
-                                .mcp_servers
-                                .push(crate::settings::McpServerConfig::default());
-                        }
-                        if ghost_button_icon(ui, ICON_PLUG, "Browse connectors", false)
-                            .on_hover_text("Add ready-made servers for popular apps.")
-                            .clicked()
-                        {
-                            self.conv.settings_page.tab =
-                                super::super::state::SettingsTab::Connectors;
-                        }
-                        // Testing would start a remote server's commands on this computer.
-                        if remote.is_none()
-                            && !self.conv.settings.mcp_servers.is_empty()
-                            && ghost_button(ui, "Connect / test", false)
-                                .on_hover_text(
-                                    "Restart every server with the settings above and list its tools.",
-                                )
-                                .clicked()
-                        {
-                            let mcp = self.mcp.clone();
-                            let servers = self.conv.settings.effective_mcp_servers();
-                            let ctx = ui.ctx().clone();
-                            std::thread::spawn(move || {
-                                mcp.reconnect_all(&servers);
-                                ctx.request_repaint();
-                            });
-                            ui.ctx()
-                                .request_repaint_after(std::time::Duration::from_millis(200));
-                        }
-                    })
-                });
-                if statuses.iter().any(|s| s.connecting) {
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(250));
                 }
             },
         );
@@ -574,74 +331,6 @@ impl OxiApp {
     }
 }
 
-/// One MCP secret kept in a remote server's keychain.
-struct RemoteSecretField<'a> {
-    host: &'a str,
-    host_name: &'a str,
-    server: &'a str,
-    /// `env` or `bearer_token` in `settings.set_secret`.
-    key: &'static str,
-    label: &'a str,
-    saved: bool,
-}
-
-/// A write-only field for `field`: the value never comes back from the server, so the field
-/// starts empty and "Save" or "Clear" sends `(server, key, value)` through `update`.
-fn remote_mcp_secret(
-    ui: &mut Ui,
-    field: RemoteSecretField<'_>,
-    drafts: &mut std::collections::HashMap<String, String>,
-    update: &mut Option<(String, &'static str, String)>,
-) {
-    let draft_key = format!("{}:mcp:{}:{}", field.host, field.server, field.key);
-    let draft = drafts.entry(draft_key.clone()).or_default();
-    field_label(
-        ui,
-        &format!("{} — stored in {}'s keychain", field.label, field.host_name),
-    );
-    if field.key == "env" {
-        settings_text_area(ui, draft, "GITHUB_TOKEN=…", 2);
-    } else {
-        settings_password_field(
-            ui,
-            draft,
-            if field.saved {
-                "Paste a new token to replace…"
-            } else {
-                "token"
-            },
-        );
-    }
-    ui.horizontal(|ui| {
-        let named = !field.server.trim().is_empty();
-        if ui
-            .add_enabled(
-                named && !draft.trim().is_empty(),
-                crate::ui::chrome::primary_button_widget("Save"),
-            )
-            .clicked()
-        {
-            *update = Some((
-                field.server.trim().to_string(),
-                field.key,
-                draft.trim().to_string(),
-            ));
-        }
-        if field.saved {
-            success_pill(ui, &format!("Saved on {}", field.host_name));
-            if ghost_button(ui, "Clear", true).clicked() {
-                *update = Some((field.server.trim().to_string(), field.key, String::new()));
-            }
-        }
-    });
-    if update
-        .as_ref()
-        .is_some_and(|(s, k, _)| s == field.server.trim() && *k == field.key)
-    {
-        drafts.remove(&draft_key);
-    }
-}
-
 fn computer_use_pill(ui: &mut Ui, state: &Result<Value, String>) {
     match state {
         Err(_) => warning_pill(ui, "Error"),
@@ -667,29 +356,5 @@ fn computer_use_summary(state: &Result<Value, String>) -> String {
             }
             (Some(version), None) => format!("agent-desktop {version}."),
         },
-    }
-}
-
-fn mcp_status_pill(ui: &mut Ui, server: &McpServerConfig, status: Option<&McpServerStatus>) {
-    if !server.enabled {
-        inactive_pill(ui, "Disabled");
-        return;
-    }
-    match status {
-        Some(s) if s.connecting => inactive_pill(ui, "Connecting\u{2026}"),
-        Some(s) if s.connected => {
-            let mut text = format!("{} tools", s.tools);
-            if s.resources {
-                text.push_str(" \u{00b7} resources");
-            }
-            success_pill(ui, &text);
-        }
-        Some(McpServerStatus {
-            error: Some(err), ..
-        }) => {
-            warning_pill(ui, "Error");
-            let _ = err; // Full error is shown in the alert_banner right below the header row.
-        }
-        _ => active_pill(ui, "Idle"),
     }
 }
