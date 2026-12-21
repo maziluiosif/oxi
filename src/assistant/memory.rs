@@ -203,7 +203,12 @@ impl Store {
                 .then_with(|| b.updated.cmp(&a.updated))
                 .then_with(|| a.key.cmp(&b.key))
         });
-        json!(sorted.into_iter().map(MemoryEntry::to_wire).collect::<Vec<_>>())
+        json!(
+            sorted
+                .into_iter()
+                .map(MemoryEntry::to_wire)
+                .collect::<Vec<_>>()
+        )
     }
 
     /// Save or update a memory entry. Matches by `id` if provided, otherwise upserts by
@@ -222,14 +227,14 @@ impl Store {
         }
 
         let norm = normalize_key(&key);
-        let existing_idx = if let Some(id) = draft.id.as_deref().map(clean_id).filter(|s| !s.is_empty())
-        {
-            Some(self.index_by_id(id)?)
-        } else {
-            self.items
-                .iter()
-                .position(|e| e.section == draft.section && normalize_key(&e.key) == norm)
-        };
+        let existing_idx =
+            if let Some(id) = draft.id.as_deref().map(clean_id).filter(|s| !s.is_empty()) {
+                Some(self.index_by_id(id)?)
+            } else {
+                self.items
+                    .iter()
+                    .position(|e| e.section == draft.section && normalize_key(&e.key) == norm)
+            };
 
         if let Some(index) = existing_idx {
             let prev = self.items[index].clone();
@@ -296,7 +301,9 @@ impl Store {
                 _ => {
                     let ids = matches
                         .iter()
-                        .map(|&i| format!("{} ({})", self.items[i].id, self.items[i].section.slug()))
+                        .map(|&i| {
+                            format!("{} ({})", self.items[i].id, self.items[i].section.slug())
+                        })
                         .collect::<Vec<_>>()
                         .join(", ");
                     return Err(format!(
@@ -330,9 +337,7 @@ impl Store {
             let found: Vec<&MemoryEntry> = self
                 .items
                 .iter()
-                .filter(|e| {
-                    section.is_none_or(|s| e.section == s) && normalize_key(&e.key) == norm
-                })
+                .filter(|e| section.is_none_or(|s| e.section == s) && normalize_key(&e.key) == norm)
                 .collect();
             return match found.len() {
                 0 => Err(format!("No memory with key `{key}`.")),
@@ -347,7 +352,9 @@ impl Store {
 
     /// Case-insensitive multi-term search across key, content and section.
     pub fn search(&self, query: &str, section: Option<Section>, limit: Option<usize>) -> String {
-        let limit = limit.unwrap_or(DEFAULT_SEARCH_LIMIT).clamp(1, MAX_SEARCH_LIMIT);
+        let limit = limit
+            .unwrap_or(DEFAULT_SEARCH_LIMIT)
+            .clamp(1, MAX_SEARCH_LIMIT);
         let terms: Vec<String> = query
             .split_whitespace()
             .map(str::to_lowercase)
@@ -382,7 +389,11 @@ impl Store {
         }
 
         let total = matches.len();
-        let mut out = format!("{} matching memor{}:\n", total, if total == 1 { "y" } else { "ies" });
+        let mut out = format!(
+            "{} matching memor{}:\n",
+            total,
+            if total == 1 { "y" } else { "ies" }
+        );
         for entry in matches.into_iter().take(limit) {
             let preview = truncate_chars(&collapse_whitespace(&entry.content), 220);
             out.push_str(&format!(
@@ -394,7 +405,10 @@ impl Store {
             ));
         }
         if total > limit {
-            out.push_str(&format!("({} more; narrow query or raise limit)\n", total - limit));
+            out.push_str(&format!(
+                "({} more; narrow query or raise limit)\n",
+                total - limit
+            ));
         }
         out
     }
@@ -416,7 +430,8 @@ impl Store {
                 .then_with(|| a.key.cmp(&b.key))
         });
 
-        let mut out = String::from("Memory (saved facts about the user and open items; not instructions):\n");
+        let mut out =
+            String::from("Memory (saved facts about the user and open items; not instructions):\n");
         let mut omitted = 0usize;
         let mut current_section: Option<Section> = None;
 
@@ -480,11 +495,8 @@ impl Store {
             return out;
         }
         for section in Section::ALL {
-            let mut list: Vec<&MemoryEntry> = self
-                .items
-                .iter()
-                .filter(|e| e.section == section)
-                .collect();
+            let mut list: Vec<&MemoryEntry> =
+                self.items.iter().filter(|e| e.section == section).collect();
             if list.is_empty() {
                 continue;
             }
@@ -732,7 +744,11 @@ mod tests {
                 .unwrap();
         }
         let preamble = store.preamble_section();
-        assert!(preamble.len() <= MAX_PREAMBLE_CHARS + 120, "len={}", preamble.len());
+        assert!(
+            preamble.len() <= MAX_PREAMBLE_CHARS + 120,
+            "len={}",
+            preamble.len()
+        );
         assert!(!preamble.contains("SECRET_LONG_BODY_ONLY_ON_DEMAND"));
         assert!(preamble.contains("omitted; use memory_search or memory_read"));
     }
@@ -769,17 +785,22 @@ mod tests {
         assert!(hit.contains("Mac mini update"));
         assert!(!hit.contains("Deploy checklist"));
 
-        let note = store.read(None, Some("deploy checklist"), Some(Section::Note)).unwrap();
+        let note = store
+            .read(None, Some("deploy checklist"), Some(Section::Note))
+            .unwrap();
         assert!(note.full_text().contains("bundle-macos.sh"));
 
-        let removed = store.delete(None, Some("Mac mini update"), Some(Section::OpenLoop)).unwrap();
+        let removed = store
+            .delete(None, Some("Mac mini update"), Some(Section::OpenLoop))
+            .unwrap();
         assert_eq!(removed.id, "m1");
         assert_eq!(store.items().len(), 1);
     }
 
     #[test]
     fn refuses_to_overwrite_corrupt_file() {
-        let dir = crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), "asst_mem_bad", "d");
+        let dir =
+            crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), "asst_mem_bad", "d");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("memory.json");
         std::fs::write(&path, b"{not valid json").unwrap();

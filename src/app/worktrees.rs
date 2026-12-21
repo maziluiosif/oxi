@@ -294,7 +294,12 @@ impl OxiApp {
             }
             let root = self.conv.workspaces[wi].root_path.clone();
             self.delete_workspace(wi);
-            if self.conv.workspaces.get(wi).is_some_and(|w| w.root_path == root) {
+            if self
+                .conv
+                .workspaces
+                .get(wi)
+                .is_some_and(|w| w.root_path == root)
+            {
                 hidden.insert(root);
             }
         }
@@ -311,7 +316,6 @@ pub(crate) fn worktree_label(info: &crate::git::worktree::WorktreeInfo) -> Strin
         .unwrap_or_default();
     format!("{repo} · {}", info.branch)
 }
-
 
 #[cfg(test)]
 mod vanished_tests {
@@ -383,7 +387,11 @@ mod vanished_tests {
         app.conv.workspaces = vec![
             workspace(&main, None, &["Main 1", "Main 2"]),
             workspace(&dirs.path("worktrees/kept"), Some(&main), &["Kept"]),
-            workspace(&dirs.path("worktrees/gone"), Some(&main), &["Gone 1", "Gone 2"]),
+            workspace(
+                &dirs.path("worktrees/gone"),
+                Some(&main),
+                &["Gone 1", "Gone 2"],
+            ),
         ];
         app.conv.active_workspace = 0;
         app.conv.no_workspace = false;
@@ -403,7 +411,11 @@ mod vanished_tests {
     fn a_work_tree_removed_from_disk_leaves_the_sidebar_and_the_rest_stay() {
         let dirs = Dirs::new("vanished-worktree");
         let mut app = app(&dirs);
-        assert_eq!(app.sidebar_worktrees(0).len(), 2, "both listed before the check");
+        assert_eq!(
+            app.sidebar_worktrees(0).len(),
+            2,
+            "both listed before the check"
+        );
 
         app.drop_vanished_worktrees(&dirs.worktrees());
 
@@ -411,7 +423,11 @@ mod vanished_tests {
         assert!(app.conv.workspaces.iter().all(|w| w.root_path != gone));
         assert!(app.conv.sidebar.vanished_worktrees.is_empty());
         assert!(
-            app.conv.settings.workspaces.iter().all(|e| e.root_path != gone),
+            app.conv
+                .settings
+                .workspaces
+                .iter()
+                .all(|e| e.root_path != gone),
             "nor is it saved to come back on restart"
         );
         assert_eq!(roots(&app, &app.sidebar_projects()), [dirs.path("main")]);
@@ -427,7 +443,11 @@ mod vanished_tests {
                 .map(|s| s.title.clone())
                 .collect()
         };
-        assert_eq!(titles(0), ["Main 1", "Main 2"], "the project's chats are untouched");
+        assert_eq!(
+            titles(0),
+            ["Main 1", "Main 2"],
+            "the project's chats are untouched"
+        );
         assert_eq!(titles(1), ["Kept"]);
     }
 
@@ -443,7 +463,10 @@ mod vanished_tests {
 
         app.drop_vanished_worktrees(&dirs.worktrees());
         let gone = dirs.path("worktrees/gone");
-        assert_eq!(app.conv.workspaces[2].root_path, gone, "kept while its chat runs");
+        assert_eq!(
+            app.conv.workspaces[2].root_path, gone,
+            "kept while its chat runs"
+        );
         assert_eq!(
             roots(&app, &app.sidebar_worktrees(0)),
             [dirs.path("worktrees/kept")],
@@ -481,7 +504,10 @@ mod vanished_tests {
             &worktrees
         ));
         // Opened after its folder was gone, so git couldn't say it's a work tree.
-        assert!(super::is_vanished_worktree(&workspace(&gone, None, &[]), &worktrees));
+        assert!(super::is_vanished_worktree(
+            &workspace(&gone, None, &[]),
+            &worktrees
+        ));
         // A remote one lives on another machine.
         assert!(!super::is_vanished_worktree(
             &workspace("ssh://host/no/such/tree", Some("/x"), &[]),
@@ -500,12 +526,14 @@ mod vanished_tests {
             folded_groups: Vec::new(),
             added_at: Some(1),
         };
-        let mut settings = crate::settings::AppSettings::default();
-        settings.workspaces = vec![
-            entry(dirs.path("main")),
-            entry(dirs.path("worktrees/kept")),
-            entry(dirs.path("worktrees/gone")),
-        ];
+        let mut settings = crate::settings::AppSettings {
+            workspaces: vec![
+                entry(dirs.path("main")),
+                entry(dirs.path("worktrees/kept")),
+                entry(dirs.path("worktrees/gone")),
+            ],
+            ..Default::default()
+        };
         settings.normalize();
         let saved: Vec<&str> = settings
             .workspaces

@@ -307,7 +307,10 @@ fn has_visible_assistant_content(blocks: &[AssistantBlock], streaming: bool) -> 
 }
 
 fn summary_card_title(text: &str) -> &'static str {
-    if text.trim_start().starts_with("Continued from previous chapter") {
+    if text
+        .trim_start()
+        .starts_with("Continued from previous chapter")
+    {
         "Previous chapter"
     } else {
         "Conversation summary"

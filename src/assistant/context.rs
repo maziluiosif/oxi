@@ -150,7 +150,10 @@ impl MetaStore {
 
     pub fn save(&self) -> Result<(), String> {
         if self.broken {
-            return Err(format!("{} could not be read, leaving it untouched.", self.path.display()));
+            return Err(format!(
+                "{} could not be read, leaving it untouched.",
+                self.path.display()
+            ));
         }
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -161,11 +164,7 @@ impl MetaStore {
 }
 
 /// Snapshot sent to clients in `assistant.get` and `assistant_context` notifications.
-pub fn stats_wire(
-    messages: &[ChatMessage],
-    meta: &ContextMeta,
-    compacting: bool,
-) -> Value {
+pub fn stats_wire(messages: &[ChatMessage], meta: &ContextMeta, compacting: bool) -> Value {
     let chars = estimate_chars(messages);
     let tokens = ((chars as f32) / crate::agent::DEFAULT_CHARS_PER_TOKEN).round() as usize;
     let turns = user_turn_starts(messages).len();
@@ -226,9 +225,9 @@ pub fn should_auto_compact(messages: &[ChatMessage], context_window_tokens: Opti
         return true;
     }
     if let Some(window) = context_window_tokens.filter(|&w| w > 0) {
-        let budget_chars =
-            (window as f32 * AUTO_COMPACT_CONTEXT_FRAC * crate::agent::DEFAULT_CHARS_PER_TOKEN)
-                as usize;
+        let budget_chars = (window as f32
+            * AUTO_COMPACT_CONTEXT_FRAC
+            * crate::agent::DEFAULT_CHARS_PER_TOKEN) as usize;
         if chars >= budget_chars.max(16_000) {
             return true;
         }
@@ -238,11 +237,7 @@ pub fn should_auto_compact(messages: &[ChatMessage], context_window_tokens: Opti
 
 /// Whether the active chapter should rotate into a fresh searchable chapter.
 /// Avoids cutting off an active conversation by requiring an idle window for time-based rotation.
-pub fn should_rotate(
-    messages: &[ChatMessage],
-    meta: &ContextMeta,
-    now: i64,
-) -> bool {
+pub fn should_rotate(messages: &[ChatMessage], meta: &ContextMeta, now: i64) -> bool {
     if messages.len() < ROTATE_MIN_MESSAGES {
         return false;
     }
@@ -313,7 +308,11 @@ pub fn render_transcript(messages: &[ChatMessage], saved_memory_keys: &str) -> S
 }
 
 /// Format a summary message header for a newly rotated chapter.
-pub fn chapter_handoff_message(previous_title: &str, previous_short_id: &str, body: &str) -> String {
+pub fn chapter_handoff_message(
+    previous_title: &str,
+    previous_short_id: &str,
+    body: &str,
+) -> String {
     format!(
         "Continued from previous chapter \u{201c}{}\u{201d} (chat id `{}` — searchable via chat_search / chat_read).\n\n{}",
         previous_title.trim(),
@@ -337,7 +336,11 @@ pub fn fallback_handoff(messages: &[ChatMessage]) -> String {
         .into_iter()
         .rev()
         .map(|m| {
-            let one_line: String = m.user_prompt_text().split_whitespace().collect::<Vec<_>>().join(" ");
+            let one_line: String = m
+                .user_prompt_text()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             format!("- {}", trim_chars(&one_line, 180))
         })
         .collect();
@@ -482,7 +485,11 @@ mod tests {
         let rendered = render_transcript(&msgs, "- Profile & preferences: Language");
         assert!(rendered.contains("Already saved in persistent memory"));
         assert!(rendered.contains("Language"));
-        assert!(rendered.len() < 3_000, "expected trimming, got {}", rendered.len());
+        assert!(
+            rendered.len() < 3_000,
+            "expected trimming, got {}",
+            rendered.len()
+        );
     }
 
     #[test]

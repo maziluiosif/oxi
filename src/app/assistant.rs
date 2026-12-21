@@ -519,7 +519,12 @@ impl OxiApp {
 
     fn context_action(&mut self, method: &str) {
         let host = self.active_daemon_host().to_string();
-        self.remote_action(&host, method, json!({}), "Could not update assistant context");
+        self.remote_action(
+            &host,
+            method,
+            json!({}),
+            "Could not update assistant context",
+        );
     }
 
     // ---- sidebar -----------------------------------------------------------------------------
@@ -706,8 +711,8 @@ impl OxiApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.small_button("Manage\u{2026}").clicked() {
                     ui.ctx().data_mut(|d| {
-                        let state = d
-                            .get_temp_mut_or_default::<MemoryEditorState>(MemoryEditorState::id());
+                        let state =
+                            d.get_temp_mut_or_default::<MemoryEditorState>(MemoryEditorState::id());
                         state.open = true;
                     });
                     ui.close();
@@ -720,9 +725,11 @@ impl OxiApp {
             .unwrap_or_default();
         if memories.is_empty() {
             ui.label(
-                RichText::new("Nothing saved yet. The assistant remembers preferences and open loops here.")
-                    .size(FS_SMALL)
-                    .color(c_text_muted()),
+                RichText::new(
+                    "Nothing saved yet. The assistant remembers preferences and open loops here.",
+                )
+                .size(FS_SMALL)
+                .color(c_text_muted()),
             );
         } else {
             for entry in memories.iter().take(3) {
@@ -733,10 +740,8 @@ impl OxiApp {
                             .color(c_accent()),
                     );
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(&entry.key).size(FS_SMALL).color(c_text()),
-                        )
-                        .truncate(),
+                        egui::Label::new(RichText::new(&entry.key).size(FS_SMALL).color(c_text()))
+                            .truncate(),
                     )
                     .on_hover_text(&entry.content);
                 });
@@ -1256,7 +1261,11 @@ mod tests {
         assert_eq!(app.conv.workspaces[1].active, 1);
         app.try_switch_assistant_chapter(LOCAL_MACHINE);
         assert_eq!(app.conv.workspaces[1].active, 0);
-        assert!(app.remote.assistants[LOCAL_MACHINE].pending_chapter.is_none());
+        assert!(
+            app.remote.assistants[LOCAL_MACHINE]
+                .pending_chapter
+                .is_none()
+        );
 
         // If the user has an unsent draft, do not yank them off their current session.
         let mut third_session = OxiApp::blank_session("Assistant · 2026-12-22");
@@ -1272,6 +1281,10 @@ mod tests {
             }),
         );
         assert_eq!(app.conv.workspaces[1].active, 1);
-        assert!(app.remote.assistants[LOCAL_MACHINE].pending_chapter.is_none());
+        assert!(
+            app.remote.assistants[LOCAL_MACHINE]
+                .pending_chapter
+                .is_none()
+        );
     }
 }
