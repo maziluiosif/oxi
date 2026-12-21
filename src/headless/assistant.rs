@@ -474,9 +474,7 @@ impl Server {
         };
         let name = opt_str("name")?.map(validate_project_name).transpose()?;
         let raw_path = opt_str("path")?;
-        let clone_url = opt_str("clone_url")?
-            .map(validate_clone_url)
-            .transpose()?;
+        let clone_url = opt_str("clone_url")?.map(validate_clone_url).transpose()?;
         let git_init_arg = match args.get("git_init") {
             None | Some(Value::Null) => None,
             Some(Value::Bool(b)) => Some(*b),
@@ -623,9 +621,7 @@ impl Server {
                     let dirty = risk.modified.len() + risk.untracked.len();
                     let commits = risk.unmerged.len();
                     let more = if risk.more_unmerged { "+" } else { "" };
-                    format!(
-                        "{dirty} uncommitted change(s), {commits}{more} commit(s) ahead"
-                    )
+                    format!("{dirty} uncommitted change(s), {commits}{more} commit(s) ahead")
                 }
                 Err(e) => format!("status unavailable: {e}"),
             };
@@ -875,11 +871,7 @@ impl Server {
     }
 
     /// `memory.save` and `memory.delete` from a client (desktop / mobile UI).
-    pub(super) fn memory_request(
-        &mut self,
-        method: &str,
-        params: &Value,
-    ) -> Result<Value, String> {
+    pub(super) fn memory_request(&mut self, method: &str, params: &Value) -> Result<Value, String> {
         let result = match method {
             "memory.save" => {
                 let draft = memory::draft_from_rpc_args(params)?;
@@ -1114,8 +1106,10 @@ impl Server {
         if split == 0 {
             return;
         }
-        let summary =
-            crate::router::preference::preserve_in_summary(summary, &chat.session.messages[..split]);
+        let summary = crate::router::preference::preserve_in_summary(
+            summary,
+            &chat.session.messages[..split],
+        );
         chat.session.messages.drain(..split);
         chat.session.messages.insert(
             0,
@@ -1720,7 +1714,9 @@ fn resolve_oxi_worktree(
             .filter(|wt| wt.branch == branch)
             .collect();
         return match matches.len() {
-            0 => Err(format!("No oxi-managed worktree found for branch `{branch}`.")),
+            0 => Err(format!(
+                "No oxi-managed worktree found for branch `{branch}`."
+            )),
             1 => Ok(matches.into_iter().next().expect("checked len == 1")),
             _ => Err(format!(
                 "Multiple worktrees match branch `{branch}`; pass `path` or `project`."
@@ -1800,7 +1796,11 @@ mod tests {
         std::fs::create_dir_all(&worktrees).unwrap();
 
         assert!(is_excluded_project_root("/", Some(&real_home), &worktrees));
-        assert!(is_excluded_project_root("///", Some(&real_home), &worktrees));
+        assert!(is_excluded_project_root(
+            "///",
+            Some(&real_home),
+            &worktrees
+        ));
         assert!(is_excluded_project_root(
             &real_home.to_string_lossy(),
             Some(&real_home),
@@ -1858,7 +1858,16 @@ mod tests {
 
     #[test]
     fn validates_project_names() {
-        for bad in ["", "   ", ".", "..", "a/b", "a\\b", "bad\0name", "bad\nname"] {
+        for bad in [
+            "",
+            "   ",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "bad\0name",
+            "bad\nname",
+        ] {
             assert!(
                 validate_project_name(bad).is_err(),
                 "expected err for {bad:?}"
@@ -1932,7 +1941,8 @@ mod tests {
 
     #[test]
     fn creates_new_project_with_git_init_and_avoids_duplicates() {
-        let dir = crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), "asst_create", "d");
+        let dir =
+            crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), "asst_create", "d");
         let home = dir.join("home");
         let worktrees = dir.join("worktrees");
         let assistant_dir = home.join("oxi-assistant");
@@ -2087,14 +2097,18 @@ mod tests {
     fn create_linked_wt(repo: &Path, worktrees_root: &Path, branch: &str) -> PathBuf {
         std::fs::create_dir_all(worktrees_root).unwrap();
         let wt = worktrees_root.join(branch.replace('/', "-"));
-        git_run(repo, &["worktree", "add", "-b", branch, &wt.to_string_lossy()]);
+        git_run(
+            repo,
+            &["worktree", "add", "-b", branch, &wt.to_string_lossy()],
+        );
         wt.canonicalize().unwrap()
     }
 
     #[test]
     fn worktree_list_and_discard_enforce_oxi_boundaries() {
         let repo = init_wt_repo("wt_tool_list");
-        let worktrees = crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), "wt_root", "d");
+        let worktrees =
+            crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), "wt_root", "d");
         let wt = create_linked_wt(&repo, &worktrees, "oxi/test-one");
         std::fs::write(wt.join("extra.txt"), "dirty\n").unwrap();
 
@@ -2113,7 +2127,11 @@ mod tests {
         std::fs::create_dir_all(&claude_wt).unwrap();
         assert!(
             server
-                .worktree_discard_in(&json!({"path": claude_wt.to_string_lossy()}), &worktrees, None)
+                .worktree_discard_in(
+                    &json!({"path": claude_wt.to_string_lossy()}),
+                    &worktrees,
+                    None
+                )
                 .is_err()
         );
 
@@ -2121,14 +2139,18 @@ mod tests {
         let discarded = server
             .worktree_discard_in(&json!({"branch": "oxi/test-one"}), &worktrees, None)
             .unwrap();
-        assert!(discarded.contains("Discarded worktree `oxi/test-one`"), "{discarded}");
+        assert!(
+            discarded.contains("Discarded worktree `oxi/test-one`"),
+            "{discarded}"
+        );
         assert!(!wt.exists());
     }
 
     #[test]
     fn worktree_merge_handles_clean_and_conflict() {
         let repo = init_wt_repo("wt_tool_merge");
-        let worktrees = crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), "wt_mroot", "d");
+        let worktrees =
+            crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), "wt_mroot", "d");
         let wt_clean = create_linked_wt(&repo, &worktrees, "oxi/clean-one");
         std::fs::write(wt_clean.join("file.txt"), "base\nclean\n").unwrap();
 
@@ -2143,7 +2165,10 @@ mod tests {
             .unwrap();
         assert!(merged.contains("Merged"), "{merged}");
         assert!(!wt_clean.exists());
-        assert_eq!(std::fs::read_to_string(repo.join("file.txt")).unwrap(), "base\nclean\n");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("file.txt")).unwrap(),
+            "base\nclean\n"
+        );
 
         // Reset main checkout and test conflict keeps worktree intact.
         std::fs::write(repo.join("file.txt"), "base\n").unwrap();
@@ -2159,8 +2184,14 @@ mod tests {
                 |_| super::super::delegation::PostMergeCheck::Passed,
             )
             .unwrap_err();
-        assert!(err.contains("conflict") && err.contains("file.txt"), "{err}");
-        assert!(wt_conflict.exists(), "conflicting worktree must stay intact");
+        assert!(
+            err.contains("conflict") && err.contains("file.txt"),
+            "{err}"
+        );
+        assert!(
+            wt_conflict.exists(),
+            "conflicting worktree must stay intact"
+        );
         let _ = crate::orchestrator::remove_worker_tree(&wt_conflict);
     }
 }

@@ -994,7 +994,10 @@ fn the_assistant_schedules_itself_and_hands_work_to_other_projects() {
             &json!({"key": "Language", "section": "profile"}),
         )
         .unwrap();
-    assert!(read_back.contains("Reply concisely in Romanian."), "{read_back}");
+    assert!(
+        read_back.contains("Reply concisely in Romanian."),
+        "{read_back}"
+    );
     let info = server.assistant_get().unwrap();
     assert_eq!(info["memory"].as_array().unwrap().len(), 1);
     assert!(info["context"]["turns"].as_u64().unwrap() >= 1);
@@ -1008,7 +1011,10 @@ fn the_assistant_schedules_itself_and_hands_work_to_other_projects() {
         .unwrap();
     let rpc_id = rpc_saved["id"].as_str().unwrap().to_string();
     assert_eq!(
-        server.assistant_get().unwrap()["memory"].as_array().unwrap().len(),
+        server.assistant_get().unwrap()["memory"]
+            .as_array()
+            .unwrap()
+            .len(),
         2
     );
     server
@@ -1022,9 +1028,7 @@ fn the_assistant_schedules_itself_and_hands_work_to_other_projects() {
         )
         .unwrap();
     assert!(
-        server
-            .assistant_get()
-            .unwrap()["memory"]
+        server.assistant_get().unwrap()["memory"]
             .as_array()
             .unwrap()
             .is_empty()
@@ -1032,12 +1036,7 @@ fn the_assistant_schedules_itself_and_hands_work_to_other_projects() {
 
     // Chapter rotation archives the old chat and starts a new one with a handoff summary.
     let prev_chat = chat.clone();
-    server.finish_assistant_rotation(
-        &root,
-        &prev_chat,
-        "Old chapter",
-        Err("offline".into()),
-    );
+    server.finish_assistant_rotation(&root, &prev_chat, "Old chapter", Err("offline".into()));
     let info = server.assistant_get().unwrap();
     let next_chat = info["chat"].as_str().unwrap().to_string();
     assert_ne!(next_chat, prev_chat);

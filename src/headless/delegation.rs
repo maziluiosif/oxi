@@ -1217,9 +1217,8 @@ impl Server {
                     // Serialized behind an active direct task or another merge on this project.
                 }
                 Err(e) => {
-                    let msg = format!(
-                        "Auto-merge skipped for task {id}; worktree kept at {wt}: {e}"
-                    );
+                    let msg =
+                        format!("Auto-merge skipped for task {id}; worktree kept at {wt}: {e}");
                     let t = &mut self.delegations[i];
                     t.auto_merge = false;
                     t.merge_note = Some(msg.clone());
@@ -1627,7 +1626,11 @@ impl Server {
         self.delegations.iter().rev().find_map(|t| {
             let task_wt = t.status.worktree.as_deref()?;
             (crate::session_store::normalize_root(task_wt) == wt_norm)
-                .then(|| t.base.clone().or_else(|| t.status.worker.as_ref()?.base.clone()))
+                .then(|| {
+                    t.base
+                        .clone()
+                        .or_else(|| t.status.worker.as_ref()?.base.clone())
+                })
                 .flatten()
         })
     }
@@ -1645,9 +1648,10 @@ impl Server {
                         .is_some_and(|rc| rc == wc)
                 })
         };
-        let active_chat = self.chats.iter().any(|(_, c)| {
-            same(&c.root) && (c.run.is_some() || c.pending_approval.is_some())
-        });
+        let active_chat = self
+            .chats
+            .iter()
+            .any(|(_, c)| same(&c.root) && (c.run.is_some() || c.pending_approval.is_some()));
         let active_task = self.delegations.iter().any(|t| {
             t.status.worktree.as_deref().is_some_and(same)
                 && (!t.status.state.ended() || t.cleanup.is_some())
@@ -1817,7 +1821,11 @@ pub(super) fn run_post_merge_check(root: &Path, timeout: Duration) -> PostMergeC
 
 fn git_has_commits(root: &Path) -> bool {
     git2::Repository::discover(root)
-        .and_then(|repo| repo.head().and_then(|head| head.peel_to_commit()).map(|_| ()))
+        .and_then(|repo| {
+            repo.head()
+                .and_then(|head| head.peel_to_commit())
+                .map(|_| ())
+        })
         .is_ok()
 }
 
@@ -1938,7 +1946,12 @@ mod tests {
 
     fn branch_exists(repo: &Path, branch: &str) -> bool {
         Command::new("git")
-            .args(["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+            .args([
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ])
             .current_dir(repo)
             .status()
             .is_ok_and(|s| s.success())
@@ -1979,7 +1992,10 @@ mod tests {
     fn pump_until(server: &mut Server, mut done: impl FnMut(&Server) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !done(server) {
-            assert!(Instant::now() < deadline, "timed out waiting for delegation");
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for delegation"
+            );
             server.follow_delegations();
             std::thread::sleep(Duration::from_millis(25));
         }
@@ -2048,7 +2064,8 @@ mod tests {
         let lease = crate::delegation::reserve_checkout(&checkout_path(&repo_str))
             .unwrap()
             .expect("first lease must succeed");
-        let parent_acp = acp_session_key_for(&_chat_id, server.chats[&_chat_id].session.config.as_ref());
+        let parent_acp =
+            acp_session_key_for(&_chat_id, server.chats[&_chat_id].session.config.as_ref());
         server.delegations.push(HeadlessDelegatedTask {
             dir: mailbox.clone(),
             parent: parent_acp,
@@ -2123,8 +2140,7 @@ mod tests {
     #[test]
     fn assistant_auto_merge_clean_merges_and_removes_worktree() {
         let repo = init_repo("asst_wt_clean");
-        let (mut server, chat_id, asst_root, mailbox) =
-            test_server_with_assistant("asst_wt_clean");
+        let (mut server, chat_id, asst_root, mailbox) = test_server_with_assistant("asst_wt_clean");
         let (task, wt, branch) = make_worktree_task(&server, &chat_id, &asst_root, &mailbox, &repo);
         std::fs::write(wt.join("a.txt"), "line1\nline2\n").unwrap();
         std::fs::write(wt.join("added.txt"), "new file\n").unwrap();
@@ -2141,10 +2157,14 @@ mod tests {
             "new file\n"
         );
         assert!(!wt.exists(), "worktree should be removed");
-        assert!(!branch_exists(&repo, &branch), "oxi branch should be removed");
+        assert!(
+            !branch_exists(&repo, &branch),
+            "oxi branch should be removed"
+        );
         let note = server.delegations[0].merge_note.as_deref().unwrap_or("");
         assert!(
-            note.contains("Merged") && note.contains("Removed")
+            note.contains("Merged")
+                && note.contains("Removed")
                 && note.contains("integrat fără conflicte, netestat combinat"),
             "{note}"
         );
@@ -2154,15 +2174,17 @@ mod tests {
     #[test]
     fn assistant_auto_merge_no_changes_removes_worktree() {
         let repo = init_repo("asst_wt_empty");
-        let (mut server, chat_id, asst_root, mailbox) =
-            test_server_with_assistant("asst_wt_empty");
+        let (mut server, chat_id, asst_root, mailbox) = test_server_with_assistant("asst_wt_empty");
         let (task, wt, branch) = make_worktree_task(&server, &chat_id, &asst_root, &mailbox, &repo);
         server.delegations.push(task);
 
         pump_until(&mut server, |s| s.delegations[0].delivered);
 
         assert!(!wt.exists(), "empty worktree should be removed");
-        assert!(!branch_exists(&repo, &branch), "oxi branch should be removed");
+        assert!(
+            !branch_exists(&repo, &branch),
+            "oxi branch should be removed"
+        );
         let note = server.delegations[0].merge_note.as_deref().unwrap_or("");
         assert!(note.contains("No file changes"), "{note}");
     }
@@ -2180,16 +2202,16 @@ mod tests {
         pump_until(&mut server, |s| s.delegations[0].delivered);
 
         assert!(wt.exists(), "conflicting worktree must be kept");
-        assert!(branch_exists(&repo, &branch), "conflicting branch must be kept");
+        assert!(
+            branch_exists(&repo, &branch),
+            "conflicting branch must be kept"
+        );
         let note = server.delegations[0].merge_note.as_deref().unwrap_or("");
         assert!(
             note.contains("a.txt") && note.contains("conflict"),
             "expected conflict report with filename: {note}"
         );
-        assert_eq!(
-            server.delegations[0].status.error.as_deref(),
-            Some(note)
-        );
+        assert_eq!(server.delegations[0].status.error.as_deref(), Some(note));
         let _ = crate::orchestrator::remove_worker_tree(&wt);
     }
 
@@ -2335,6 +2357,10 @@ mod tests {
         assert!(out.contains("Task d2"));
         assert!(out.contains("chat_read on \"session-abc123\""), "{out}");
         assert!(out.contains("Worktree: Merged 2 file(s)."), "{out}");
-        assert!(out.chars().count() < 1900, "unexpected length: {}", out.chars().count());
+        assert!(
+            out.chars().count() < 1900,
+            "unexpected length: {}",
+            out.chars().count()
+        );
     }
 }
