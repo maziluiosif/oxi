@@ -11,6 +11,7 @@ impl eframe::App for OxiApp {
         // Unsaved buffers and scrollback first: `layout.json` records them.
         self.save_file_drafts();
         self.save_terminal_scrollback();
+        self.save_terminal_titles();
         self.flush_layout_json();
         if let Some(mut host) = self.native_webview.take() {
             host.shutdown();

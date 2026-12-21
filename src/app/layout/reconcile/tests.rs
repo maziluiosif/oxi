@@ -66,6 +66,7 @@ fn tab(key: TabKey) -> Tab {
         view_only: false,
         draft: None,
         cwd: None,
+        title: None,
         last_outcome: None,
         unseen: false,
     }

@@ -339,6 +339,22 @@ impl LayoutStore {
         changed
     }
 
+    /// Keeps `title` as terminal tab `tab`'s last title, for after a restart. Other tabs keep
+    /// nothing. Returns whether that changed anything to save.
+    pub(crate) fn set_terminal_title(&mut self, root: &Path, tab: TabId, title: String) -> bool {
+        let Some(tab) = self
+            .worktrees
+            .get_mut(root)
+            .and_then(|w| w.layout.tab_mut(tab))
+            .filter(|t| t.key == TabKey::Terminal)
+        else {
+            return false;
+        };
+        let changed = tab.title.as_deref() != Some(title.as_str());
+        tab.title = Some(title);
+        changed
+    }
+
     /// Whether [`Command::Back`] would show something.
     pub(crate) fn can_go_back(&self, root: &Path) -> bool {
         self.worktrees.get(root).is_some_and(|w| w.can_go(true))

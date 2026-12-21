@@ -402,6 +402,9 @@ enum KindDto {
         /// Where its shell starts after a restart.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<PathBuf>,
+        /// What it is called until its shell starts again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
     },
     Scratchpad,
     /// A kind from a newer oxi: the tab is skipped.
@@ -632,6 +635,7 @@ fn encode_tab(tab: &Tab) -> Option<TabDto> {
         },
         TabKey::Terminal => KindDto::Terminal {
             cwd: tab.cwd.clone().filter(|cwd| is_text(cwd)),
+            title: tab.title.clone(),
         },
         TabKey::Scratchpad => KindDto::Scratchpad,
         TabKey::Chat(_) | TabKey::File(_) | TabKey::Diff { .. } | TabKey::Commit(_) => {
@@ -714,7 +718,7 @@ fn decode_node(dto: NodeDto, seen: &mut impl FnMut(u32)) -> SplitNode {
 }
 
 fn decode_tab(dto: TabDto) -> Option<Tab> {
-    let (mut cwd, mut draft) = (None, None);
+    let (mut cwd, mut title, mut draft) = (None, None, None);
     let (mut last_outcome, mut unseen) = (None, false);
     let key = match dto.kind {
         KindDto::Chat {
@@ -734,8 +738,12 @@ fn decode_tab(dto: TabDto) -> Option<Tab> {
             draft = kept.map(DraftDto::draft);
             TabKey::Untitled(n)
         }
-        KindDto::Terminal { cwd: dir } => {
+        KindDto::Terminal {
+            cwd: dir,
+            title: name,
+        } => {
             cwd = dir;
+            title = name;
             TabKey::Terminal
         }
         KindDto::Scratchpad => TabKey::Scratchpad,
@@ -748,6 +756,7 @@ fn decode_tab(dto: TabDto) -> Option<Tab> {
         view_only: false,
         draft,
         cwd,
+        title,
         last_outcome,
         unseen,
     })
@@ -960,12 +969,17 @@ mod tests {
     }
 
     #[test]
-    fn terminal_tabs_keep_their_directory_across_a_save_and_load() {
+    fn terminal_tabs_keep_their_directory_and_title_across_a_save_and_load() {
         let dir = TempDir::new("terminal-cwd");
         let mut fx = Fixture::new();
         let cwd = root().join("server");
         fx.apply(Command::OpenTerminal { cwd: cwd.clone() });
         let tab = fx.layout().active_tab().unwrap();
+        assert!(fx.store.set_terminal_title(&root(), tab, "zsh".into()));
+        assert!(
+            !fx.store.set_terminal_title(&root(), tab, "zsh".into()),
+            "the same title is no change"
+        );
 
         save(&dir.json(), &fx.file());
 
@@ -973,11 +987,12 @@ mod tests {
             serde_json::from_slice(&fs::read(dir.json()).unwrap()).unwrap();
         assert_eq!(
             written["worktrees"][ROOT]["tabs"]["t1"],
-            serde_json::json!({ "kind": "terminal", "cwd": "/w/proj/server" })
+            serde_json::json!({ "kind": "terminal", "cwd": "/w/proj/server", "title": "zsh" })
         );
         let loaded = load(&dir.json()).file;
         let layout = &loaded.worktrees[&root()];
         assert_eq!(layout.tab(tab).unwrap().cwd(), Some(cwd.as_path()));
+        assert_eq!(layout.tab(tab).unwrap().title(), Some("zsh"));
     }
 
     #[test]
@@ -1213,6 +1228,7 @@ mod tests {
             ]
         );
         assert_eq!(left.active(), Some(left.tabs()[0]));
+        assert_eq!(layout.tab(left.tabs()[1]).unwrap().title(), Some("zsh"));
         assert!(layout.tab(left.tabs()[0]).unwrap().pinned());
         assert_eq!(
             layout.tab(left.tabs()[0]).unwrap().draft(),

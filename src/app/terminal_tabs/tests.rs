@@ -432,6 +432,39 @@ fn the_centre_draws_the_terminal_in_front_and_its_shell_outlives_a_tab_switch() 
     assert!(!harness.state().terminal_tab_focused(&harness.ctx));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_terminal_tabs_title_comes_back_after_a_restart_until_its_shell_starts() {
+    let (dir, worktree) = scratch("title");
+    let mut first = launch(&dir, &worktree);
+    first.open_terminal_tab();
+    let tab = first.terminal_tab_in_front().unwrap();
+    let mut shell = portable_pty::CommandBuilder::new("sleep");
+    shell.arg("30");
+    let (mut session, _) =
+        crate::terminal::TerminalSession::spawn_command(&egui::Context::default(), shell, 1024)
+            .expect("sleep starts");
+    session.custom_title = Some("build server".into());
+    first
+        .terminal_tabs
+        .insert_for_test(&first.layout_root(0), tab, session);
+    assert_eq!(first.terminal_tab_title(0, tab, 0), "build server");
+    // What quitting does.
+    first.save_terminal_titles();
+    first.flush_layout_json();
+    drop(first);
+
+    let second = launch(&dir, &worktree);
+
+    assert!(!second.terminal_tab_running(0, tab));
+    assert_eq!(
+        second.terminal_tab_title(0, tab, 0),
+        "build server",
+        "its last title until its shell starts"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A fresh folder for test `name`, and a worktree folder in it.
 fn scratch(name: &str) -> (PathBuf, PathBuf) {
     let dir = crate::app_dirs::test_root().join(format!("terminal-tabs-{name}"));

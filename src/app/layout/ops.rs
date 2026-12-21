@@ -389,6 +389,7 @@ impl Worktree {
             view_only,
             draft: None,
             cwd: None,
+            title: None,
             last_outcome: None,
             unseen: false,
         };
@@ -439,6 +440,7 @@ impl Worktree {
                     view_only: false,
                     draft: None,
                     cwd: None,
+                    title: None,
                     last_outcome: None,
                     unseen: false,
                 },

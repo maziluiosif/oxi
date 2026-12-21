@@ -10,7 +10,8 @@
 //!
 //! At quit each started shell's output is saved to its tab's scrollback file
 //! ([`persist::scrollback_file`]). A restored tab shows it above a dim separator when its fresh
-//! shell starts. Closing the tab deletes the file. The bottom panel keeps no scrollback.
+//! shell starts. Closing the tab deletes the file. The bottom panel keeps no scrollback. The
+//! shell's title is kept in the tab too (`layout.json`), and names it until its shell starts.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -91,6 +92,17 @@ impl TerminalTabs {
                 log::warn!("Could not save a terminal's scrollback: {e}");
             }
         }
+    }
+
+    /// Each started shell's title, where something names it ([`TerminalSession::known_title`]).
+    fn titles(&self) -> Vec<(PathBuf, TabId, String)> {
+        self.shells
+            .iter()
+            .filter_map(|((root, tab), shell)| {
+                let title = shell.session.as_ref()?.known_title()?;
+                Some((root.clone(), *tab, title))
+            })
+            .collect()
     }
 
     /// Kills the shells of worktrees that were removed.
@@ -192,6 +204,17 @@ impl OxiApp {
             .save_scrollback(&crate::app_dirs::data_dir());
     }
 
+    /// At quit: keeps each started shell's title in its tab, so the tab is named the same after
+    /// a restart until its shell starts again. A tab whose shell hasn't started keeps the title
+    /// it has.
+    pub(crate) fn save_terminal_titles(&mut self) {
+        for (root, tab, title) in self.terminal_tabs.titles() {
+            if self.layouts.store.set_terminal_title(&root, tab, title) {
+                self.layouts.changed();
+            }
+        }
+    }
+
     /// Deletes the saved scrollback of terminal tab `tab` of workspace `wi`, which closed.
     pub(crate) fn delete_terminal_scrollback(&self, wi: usize, tab: TabId) {
         let file =
@@ -218,17 +241,24 @@ impl OxiApp {
         shell.session.as_ref()?.recent_output_snippet(usize::MAX)
     }
 
-    /// What terminal tab `tab` of workspace `wi` is called in the strip: what runs in it, or
-    /// "Shell n" (`n` counting from 0 among the strip's terminals).
+    /// What terminal tab `tab` of workspace `wi` is called in the strip: what runs in it; before
+    /// its shell starts, its title from before a restart; else "Shell n" (`n` counting from 0
+    /// among the strip's terminals).
     pub(crate) fn terminal_tab_title(&self, wi: usize, tab: TabId, n: usize) -> String {
+        let root = self.layout_root(wi);
         let session = self
             .terminal_tabs
-            .get(&self.layout_root(wi), tab)
+            .get(&root, tab)
             .and_then(|shell| shell.session.as_ref());
         match session {
             Some(session) if session.is_alive() => session.display_title(n),
             Some(session) => format!("{} (exited)", session.display_title(n)),
-            None => format!("Shell {}", n + 1),
+            None => self
+                .layouts
+                .store
+                .layout(&root)
+                .and_then(|layout| layout.tab(tab)?.title())
+                .map_or_else(|| format!("Shell {}", n + 1), str::to_owned),
         }
     }
 

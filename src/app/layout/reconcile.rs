@@ -443,6 +443,7 @@ pub(super) fn chat_tab(session: &SessionInfo) -> Tab {
         view_only: false,
         draft: None,
         cwd: None,
+        title: None,
         last_outcome: None,
         unseen: false,
     }

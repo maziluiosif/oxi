@@ -521,6 +521,32 @@ impl TerminalSession {
     /// 5. Spawned shell basename (`zsh`, `bash`, `ssh`, …),
     /// 6. Fallback `Shell {fallback_index + 1}`.
     pub fn display_title(&self, fallback_index: usize) -> String {
+        let (osc_title, fg_process) = self.title_sources();
+        format_display_title(
+            self.custom_title.as_deref(),
+            osc_title.as_deref(),
+            fg_process.as_deref(),
+            self.shell_name.as_deref(),
+            self.process.is_some(),
+            fallback_index,
+        )
+    }
+
+    /// [`Self::display_title`] when something names the terminal; `None` where it falls back
+    /// to a number (`Agent n`, `Shell n`). A terminal tab keeps it across a restart.
+    pub fn known_title(&self) -> Option<String> {
+        let (osc_title, fg_process) = self.title_sources();
+        known_display_title(
+            self.custom_title.as_deref(),
+            osc_title.as_deref(),
+            fg_process.as_deref(),
+            self.shell_name.as_deref(),
+            self.process.is_some(),
+        )
+    }
+
+    /// The OSC window title, and the foreground process name when the title would use it.
+    fn title_sources(&self) -> (Option<String>, Option<String>) {
         let osc_title = self
             .parser
             .lock()
@@ -537,14 +563,7 @@ impl TerminalSession {
         } else {
             self.foreground_process_name()
         };
-        format_display_title(
-            self.custom_title.as_deref(),
-            osc_title.as_deref(),
-            fg_process.as_deref(),
-            self.shell_name.as_deref(),
-            self.process.is_some(),
-            fallback_index,
-        )
+        (osc_title, fg_process)
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1575,22 +1594,32 @@ pub(crate) fn format_display_title(
     is_agent: bool,
     fallback_index: usize,
 ) -> String {
+    known_display_title(custom_title, osc_title, fg_process, shell_name, is_agent).unwrap_or_else(
+        || {
+            let kind = if is_agent { "Agent" } else { "Shell" };
+            format!("{kind} {}", fallback_index + 1)
+        },
+    )
+}
+
+/// [`format_display_title`] without its numbered fallback.
+fn known_display_title(
+    custom_title: Option<&str>,
+    osc_title: Option<&str>,
+    fg_process: Option<&str>,
+    shell_name: Option<&str>,
+    is_agent: bool,
+) -> Option<String> {
     if let Some(custom) = custom_title.map(str::trim).filter(|t| !t.is_empty()) {
-        return truncate_title(custom, 32);
+        return Some(truncate_title(custom, 32));
     }
     if is_agent {
-        return format!("Agent {}", fallback_index + 1);
+        return None;
     }
-    if let Some(osc) = osc_title.and_then(concise_osc_title) {
-        return osc;
-    }
-    if let Some(fg) = fg_process.and_then(normalize_process_name) {
-        return fg;
-    }
-    if let Some(shell) = shell_name.and_then(normalize_process_name) {
-        return shell;
-    }
-    format!("Shell {}", fallback_index + 1)
+    osc_title
+        .and_then(concise_osc_title)
+        .or_else(|| fg_process.and_then(normalize_process_name))
+        .or_else(|| shell_name.and_then(normalize_process_name))
 }
 
 fn read_screen_row(screen: &vt100::Screen, visible_row: u16, cols: u16) -> String {

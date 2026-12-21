@@ -147,6 +147,9 @@ pub(crate) struct Tab {
     pub(super) draft: Option<Draft>,
     /// A terminal's working directory, when known.
     pub(super) cwd: Option<PathBuf>,
+    /// A terminal's last title (what ran in it), kept so a restored tab is named the same until
+    /// its shell starts again.
+    pub(super) title: Option<String>,
     /// How a chat tab's last turn ended; `None` before its first turn ends.
     pub(super) last_outcome: Option<Outcome>,
     /// A chat that finished, failed or started needing the user while nobody looked: its
@@ -179,6 +182,11 @@ impl Tab {
     /// The directory a terminal tab's shell starts in.
     pub(crate) fn cwd(&self) -> Option<&Path> {
         self.cwd.as_deref()
+    }
+
+    /// A terminal tab's last title, kept across restarts.
+    pub(crate) fn title(&self) -> Option<&str> {
+        self.title.as_deref()
     }
 
     pub(crate) fn last_outcome(&self) -> Option<Outcome> {
