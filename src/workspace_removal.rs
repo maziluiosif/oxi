@@ -342,7 +342,9 @@ fn trash_impl(path: &Path) -> Result<(), String> {
         } else { \
           [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin') \
         }";
+    use std::os::windows::process::CommandExt;
     let out = std::process::Command::new("powershell")
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .args(["-NoProfile", "-NonInteractive", "-Command"])
         .arg(format!(
             "& {{ {script} }} '{}'",
