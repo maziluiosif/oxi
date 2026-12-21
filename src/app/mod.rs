@@ -87,6 +87,7 @@ pub(crate) mod title_gen;
 mod transcripts;
 mod turn_changes;
 mod update_check;
+mod workspace_removal;
 pub(crate) mod worktree_setup;
 mod worktrees;
 

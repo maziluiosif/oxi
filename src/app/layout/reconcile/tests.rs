@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use super::super::model::{Group, GroupId, SplitNode, Tab, TabId};
+use super::super::model::{Draft, Group, GroupId, SplitNode, Tab, TabId};
 use super::super::tests::assert_invariants;
 use super::super::{ChatRef, Effect, Layout, LayoutStore, TabKey};
 use super::*;
@@ -64,7 +64,7 @@ fn tab(key: TabKey) -> Tab {
         pinned: false,
         preview: false,
         view_only: false,
-        draft: false,
+        draft: None,
         cwd: None,
         last_outcome: None,
         unseen: false,
@@ -240,7 +240,7 @@ fn a_missing_file_with_a_draft_is_kept_as_an_unsaved_buffer() {
     let mut layout = loaded(vec![vec![(
         1,
         Tab {
-            draft: true,
+            draft: Some(Draft::default()),
             ..tab(file("a.rs"))
         },
     )]]);
@@ -255,7 +255,7 @@ fn a_missing_file_with_a_draft_is_kept_as_an_unsaved_buffer() {
     );
 
     assert_eq!(strips(&layout), vec![vec![file("a.rs")]]);
-    assert!(layout.tab(TabId(1)).is_some_and(|t| t.draft));
+    assert!(layout.tab(TabId(1)).is_some_and(|t| t.draft.is_some()));
 }
 
 #[test]

@@ -614,9 +614,9 @@ impl OxiApp {
         true
     }
 
-    /// Removes a workspace from the sidebar. Doesn't touch its files on disk (chats
-    /// live under the project's own root, so they'll reappear if it's re-added).
-    /// Removing the last one swaps in the hidden scratch workspace (see `no_workspace`).
+    /// Removes a workspace from the sidebar unless one of its chats is running; see
+    /// [`OxiApp::drop_workspace`]. The removal prompt's OK uses
+    /// [`OxiApp::remove_workspace`], which stops them first.
     pub(crate) fn delete_workspace(&mut self, wi: usize) {
         if (self.conv.no_workspace && wi == 0) || wi >= self.conv.workspaces.len() {
             return;
@@ -628,7 +628,17 @@ impl OxiApp {
         if running {
             return;
         }
+        self.drop_workspace(wi);
+    }
 
+    /// Removes a workspace from the sidebar. Its chats' session files stay (they'll reappear if
+    /// it's re-added); its layout and side folder go (`workspace_removal.rs`). Removing the
+    /// shown one shows the most recently visited one left; removing the last one swaps in the
+    /// hidden scratch workspace (see `no_workspace`).
+    pub(crate) fn drop_workspace(&mut self, wi: usize) {
+        if (self.conv.no_workspace && wi == 0) || wi >= self.conv.workspaces.len() {
+            return;
+        }
         let deleting_active = wi == self.conv.active_workspace;
         if deleting_active {
             self.cancel_dictation();
@@ -671,7 +681,7 @@ impl OxiApp {
         if self.conv.active_workspace > wi {
             self.conv.active_workspace -= 1;
         } else if deleting_active {
-            self.conv.active_workspace = 0;
+            self.conv.active_workspace = self.workspace_after_removal();
             self.flow.pending_session_idx = None;
             self.flow.pending_load_session_idx = None;
             let new_si = self.active_workspace().active;
@@ -691,8 +701,11 @@ impl OxiApp {
             self.ensure_active_session_loaded();
             self.refresh_git_cwd();
         }
+        // History's per-row cache is keyed by workspace index, which shifted.
+        self.conv.history.search_cache.clear();
         self.forget_gone_chat_transcripts();
         self.forget_removed_layouts();
+        self.forget_workspace_state(&removed);
 
         self.sync_workspaces_to_settings();
     }

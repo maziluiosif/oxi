@@ -104,6 +104,34 @@ impl TabKey {
     }
 }
 
+/// A file tab's file as it was on disk: its modification time (Unix seconds) and length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DiskStamp {
+    pub(crate) mtime: u64,
+    pub(crate) len: u64,
+}
+
+/// An unsaved buffer kept in a side file while oxi is closed (hot exit).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Draft {
+    /// The file the buffer's unsaved changes are against, as it was on disk. `None` for an
+    /// untitled buffer, and for a file that was not on disk.
+    pub(crate) disk: Option<DiskStamp>,
+}
+
+impl Draft {
+    /// Whether the file on disk, as it is `now` (`None`: not there), is no longer the one the
+    /// buffer's changes are against: someone changed it while oxi was closed. A file that is
+    /// gone is no change: its buffer is kept, unsaved, with a missing file.
+    pub(crate) fn changed_on_disk(&self, now: Option<DiskStamp>) -> bool {
+        match (self.disk, now) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(then), Some(now)) => then != now,
+        }
+    }
+}
+
 /// A tab of a group.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Tab {
@@ -114,9 +142,9 @@ pub(crate) struct Tab {
     /// An owned chat (orchestrator worker, delegated task) shown from its lead: closing the tab
     /// closes only the view, and the tab is never saved.
     pub(super) view_only: bool,
-    /// A file or untitled tab whose unsaved buffer is kept in a side file: reconcile keeps it
-    /// even when its file is gone.
-    pub(super) draft: bool,
+    /// A file or untitled tab whose unsaved buffer is kept in a side file (hot exit): reconcile
+    /// keeps it even when its file is gone, and closing it deletes the side file.
+    pub(super) draft: Option<Draft>,
     /// A terminal's working directory, when known.
     pub(super) cwd: Option<PathBuf>,
     /// How a chat tab's last turn ended; `None` before its first turn ends.
@@ -141,6 +169,11 @@ impl Tab {
 
     pub(crate) fn view_only(&self) -> bool {
         self.view_only
+    }
+
+    /// The unsaved buffer kept for this tab across restarts, if any.
+    pub(crate) fn draft(&self) -> Option<Draft> {
+        self.draft
     }
 
     /// The directory a terminal tab's shell starts in.

@@ -196,7 +196,7 @@ impl Probe for InRoot<'_> {
 /// kept: those stay, as unsaved buffers whose file is gone.
 fn drop_gone_files(layout: &mut Layout, probe: &dyn Probe) {
     layout.tabs.retain(|_, tab| match &tab.key {
-        TabKey::File(path) => tab.draft || probe.presence(path) != Presence::Missing,
+        TabKey::File(path) => tab.draft.is_some() || probe.presence(path) != Presence::Missing,
         _ => true,
     });
 }
@@ -426,7 +426,7 @@ pub(super) fn chat_tab(session: &SessionInfo) -> Tab {
         pinned: false,
         preview: false,
         view_only: false,
-        draft: false,
+        draft: None,
         cwd: None,
         last_outcome: None,
         unseen: false,
