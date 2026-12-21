@@ -304,14 +304,21 @@ async fn probe_auth(kind: LlmProviderKind, bin: &Path) -> CliAuthState {
             parse_codex_login_status(out.success, &combined)
         }
         LlmProviderKind::AntigravityAcp if is_antigravity_cli_binary(bin) => {
-            let Ok(out) = run_capture(bin, &["login", "--status"], PROBE_TIMEOUT).await else {
-                return CliAuthState::Unknown;
-            };
-            let combined = format!("{}\n{}", out.stdout.trim(), out.stderr.trim());
-            parse_antigravity_login_status(out.success, &combined)
+            antigravity_cli_auth(bin)
+                .await
+                .unwrap_or(CliAuthState::Unknown)
         }
         _ => CliAuthState::Unknown,
     }
+}
+
+/// Whether the Antigravity CLI is signed in. Never opens a browser, unlike `agy --print`.
+pub(crate) async fn antigravity_cli_auth(bin: &Path) -> Result<CliAuthState, String> {
+    let out = run_capture(bin, &["login", "--status"], PROBE_TIMEOUT)
+        .await
+        .map_err(|e| format!("agy login --status: {e}"))?;
+    let combined = format!("{}\n{}", out.stdout.trim(), out.stderr.trim());
+    Ok(parse_antigravity_login_status(out.success, &combined))
 }
 
 /// Detect the safest non-interactive update strategy for an installed CLI binary.
@@ -702,6 +709,7 @@ async fn run_program_capture(
 }
 
 async fn run_capture(bin: &Path, args: &[&str], timeout: Duration) -> Result<CmdOutput, String> {
+    super::refuse_real_agent_cli_in_tests(bin)?;
     let mut cmd = Command::new(bin);
     cmd.args(args)
         .stdin(Stdio::null())

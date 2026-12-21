@@ -166,6 +166,10 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         review_split_view(rec);
         return;
     }
+    if std::env::var_os("OXI_ASSISTANT_REVIEW").is_some() {
+        review_assistant(rec);
+        return;
+    }
     if std::env::var_os("OXI_WORKTREE_REVIEW").is_some() {
         review_worktree_sidebar(rec);
         return;
@@ -384,6 +388,15 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         }
         rec.harness.run_steps(3);
         rec.still("settings-providers-overview");
+        for (kind, model) in [
+            (LlmProviderKind::ClaudeCodeAcp, "opus"),
+            (LlmProviderKind::CodexAcp, "gpt-6.3-astra"),
+        ] {
+            rec.app().conv.settings.toggle_star(kind, model);
+        }
+        for kind in [LlmProviderKind::LlamaCpp, LlmProviderKind::LocalHf] {
+            rec.app().conv.settings.router.prefs_mut(kind).enabled = false;
+        }
         for provider in [
             LlmProviderKind::Orchestrator,
             LlmProviderKind::Router,
@@ -494,9 +507,10 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             model: "sonnet".into(),
             effort: "medium".into(),
             tier: "standard".into(),
+            task: "debug".into(),
             strategy: "Balanced".into(),
             reason: "Standard task (fix, test). Claude Code (ACP) · sonnet because: right size \
-                     for the task; your standard-task model; subscription, 5h 32% used, 7d 61% \
+                     for the task; subscription, 5h 32% used, 7d 61% \
                      used. Next best: OpenRouter · anthropic/claude-sonnet-4.5 (pay per use, ~$0.17)."
                 .into(),
             alternatives: vec![
@@ -4077,6 +4091,57 @@ fn review_split_view(rec: &mut Recorder<'_>) {
         rec.app().active_workspace().root_path
     );
     rec.still("general-chat");
+}
+
+/// The assistant's row, its empty conversation, its schedules and a scheduled answer.
+fn review_assistant(rec: &mut Recorder<'_>) {
+    rec.harness.set_pixels_per_point(1.0);
+    rec.harness.run_steps(4);
+    rec.still("assistant-row");
+    rec.harness.get_by_label("Assistant").click();
+    rec.harness.run_steps(6);
+    let wi = rec.app().conv.active_workspace;
+    assert!(rec.app().is_assistant_workspace(wi));
+    rec.still("assistant-empty");
+    let root = rec.app().active_workspace().root_path.clone();
+    let info = super::assistant::AssistantInfo::from_wire(
+        super::remote::LOCAL_MACHINE,
+        &serde_json::json!({"root": root, "schedules": [
+            {"id": "a", "title": "Morning report", "prompt": "Summarize yesterday's work",
+             "when": "Every day at 08:00", "cron": "0 8 * * *", "enabled": true,
+             "next_run": 1_798_000_000, "last_run": null},
+            {"id": "b", "title": "Watch the release build and say when it is done",
+             "prompt": "Check CI", "when": "Every 30 minutes", "cron": "*/30 * * * *",
+             "enabled": false, "next_run": null, "last_run": 5},
+            {"id": "c", "title": "Call the dentist", "prompt": "Remind me",
+             "when": "Once", "cron": null, "enabled": false, "next_run": null, "last_run": 5}
+        ]}),
+    );
+    rec.app()
+        .remote
+        .assistants
+        .insert(super::remote::LOCAL_MACHINE.into(), info.unwrap());
+    let menu = "Assistant schedules and options";
+    rec.harness.get_by_label(menu).click();
+    rec.harness.run_steps(6);
+    rec.still("assistant-schedules");
+    rec.harness.key_press(egui::Key::Escape);
+    rec.harness.run_steps(3);
+    let asked = crate::model::ChatMessage::user(
+        "[Scheduled] Morning report\nThe user did not type this.\n\nSummarize yesterday's work",
+        &[],
+    );
+    let mut answer = crate::model::ChatMessage::streaming_assistant(None);
+    answer.blocks = vec![crate::model::AssistantBlock::Answer(
+        "**oxi**: the assistant branch builds; two tests are left.\n\n**website**: nothing new."
+            .into(),
+    )];
+    answer.finish_streaming();
+    let app = rec.app();
+    let key = app.active_session_key();
+    app.session_mut_by_key(key).messages = vec![asked, answer];
+    rec.harness.run_steps(6);
+    rec.still("assistant-scheduled-answer");
 }
 
 fn review_worktree_sidebar(rec: &mut Recorder) {

@@ -1,0 +1,89 @@
+package dev.oxi.android
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AssistantTest {
+    private fun delivery(seq: Long) = Delivery(seq, "t$seq", "", false, "c")
+
+    /** The shape of `assistant.get` (src/headless/assistant.rs). */
+    @Test
+    fun readsTheAnswer() {
+        val info = parseAssistant(
+            JSONObject(
+                """
+                {"root": "/home/me/oxi-assistant", "chat": null, "running": true, "approval": {"tool": "bash", "summary": "ls"},
+                 "schedules": [
+                   {"id": "a", "title": "Report", "prompt": "Write it", "when": "Every day at 08:00", "cron": "0 8 * * *",
+                    "enabled": true, "next_run": 200, "last_run": null},
+                   {"id": "b", "title": "Off", "prompt": "", "when": "Once", "cron": null,
+                    "enabled": false, "next_run": 100, "last_run": 50}],
+                 "activity": [{"chat": "x", "root": "/p", "project": "p", "title": "Fix", "approval": true, "mine": true}],
+                 "deliveries": [{"seq": 3, "at": 1, "title": "Report", "text": "All good", "failed": false, "chat": "c"}]}
+                """
+            )
+        )
+        assertNull(info.chat)
+        assertTrue(info.running)
+        assertEquals("ls", info.approval?.optString("summary"))
+        assertTrue(info.schedules[0].repeats)
+        assertFalse(info.schedules[1].repeats)
+        assertEquals("a paused schedule does not count", 200L, info.nextRun)
+        assertTrue(info.activity.single().approval)
+        assertEquals(3L, info.deliveries.single().seq)
+        assertFalse(info.memorySupported)
+        assertTrue(info.memory.isEmpty())
+        assertNull(info.context)
+    }
+
+    @Test
+    fun readsMemoryAndContextAndSummaryTitles() {
+        val info = parseAssistant(
+            JSONObject(
+                """
+                {"root": "/home/me/oxi-assistant", "chat": "/c/s.jsonl",
+                 "memory": [
+                   {"id": "m1", "section": "open_loop", "key": "Deploy", "content": "Mac mini",
+                    "created": 10, "updated": 20, "source": "user"}
+                 ],
+                 "context": {
+                   "estimated_tokens": 4200, "turns": 12, "messages": 24,
+                   "compact_at_turns": 24, "compactions": 1, "chapters_rotated": 2,
+                   "compacting": false
+                 }}
+                """
+            )
+        )
+        assertTrue(info.memorySupported)
+        assertEquals(1, info.memory.size)
+        assertEquals("Open loop", info.memory[0].sectionLabel)
+        assertEquals("user", info.memory[0].source)
+        assertEquals("12 turns · 4.2k tok · 1x compact · 2 ch.", info.context?.summaryLine())
+        assertEquals(
+            "Compacting context…",
+            info.context?.copy(compacting = true)?.summaryLine(),
+        )
+        assertEquals("Previous chapter", summaryCardTitle("Continued from previous chapter \u201cOld\u201d\n\nBody"))
+        assertEquals("Conversation summary", summaryCardTitle("## Active context\nBody"))
+    }
+
+    @Test
+    fun onlyNewDeliveriesAreShown() {
+        val all = listOf(delivery(4), delivery(5), delivery(6))
+        assertEquals(emptyList<Delivery>(), unseen(all, null))
+        assertEquals(listOf(6L), unseen(all, 5).map { it.seq })
+        assertEquals(emptyList<Delivery>(), unseen(all, 6))
+        assertEquals("the server's list started over", listOf(1L), unseen(listOf(delivery(1)), 6).map { it.seq })
+    }
+
+    @Test
+    fun looksLessAndLessOften() {
+        assertEquals(180L, AssistantStore.lookDelay(0))
+        assertEquals(360L, AssistantStore.lookDelay(1))
+        assertEquals(3600L, AssistantStore.lookDelay(50))
+    }
+}

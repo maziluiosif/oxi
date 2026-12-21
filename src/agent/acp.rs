@@ -92,9 +92,21 @@ pub(crate) fn refuse_real_agent_cli_in_tests(program: &std::path::Path) -> Resul
     backend::refuse_real_program_in_tests(&program.to_string_lossy())
 }
 
+/// Lift [`refuse_real_agent_cli_in_tests`] in an `#[ignore]`d live test.
+#[cfg(test)]
+pub(crate) fn allow_real_agent_clis() {
+    backend::allow_real_agents();
+}
+
 /// Whether oxi's managed standalone Antigravity ACP server is already downloaded on disk.
 pub(crate) fn antigravity_installed() -> bool {
     antigravity::is_managed_installed()
+}
+
+/// Native turns have a terminal result even when a tool never reports its own result.
+pub(crate) fn uses_native_protocol(cfg: &crate::settings::ProviderConfig) -> bool {
+    cfg.is_acp()
+        && backend::BackendKind::detect(&cfg.effective_acp_command()) != backend::BackendKind::Acp
 }
 
 /// Whether `cfg`'s agent can start without installing anything first, i.e. it is set up on this

@@ -847,6 +847,12 @@ pub struct SidebarState {
     /// sidebar or a project is dragged, so rows don't move under the pointer. `None` follows
     /// the sort live.
     pub held_order: Option<HeldSidebarOrder>,
+    /// When the sidebar last looked for work trees whose folder is gone
+    /// (`OxiApp::prune_vanished_worktrees`); `None` checks on the next frame.
+    pub vanished_check: Option<Instant>,
+    /// Roots of work trees whose folder is gone but that couldn't be removed yet (a chat in
+    /// them still runs). The sidebar doesn't list them.
+    pub vanished_worktrees: HashSet<String>,
     /// Stops the last sidebar frame drew, top to bottom, so tests can check that
     /// `sidebar_stops` walks the same rows.
     #[cfg(test)]
@@ -1114,6 +1120,8 @@ pub struct ConversationState {
     /// The only entry in `workspaces` is the hidden scratch one: the sidebar shows an empty
     /// state and nothing is persisted until the user opens a folder.
     pub no_workspace: bool,
+    /// What new project chats use, kept while the assistant's chat is open.
+    pub project_config: Option<crate::model::SessionConfig>,
     pub composer: ComposerState,
     pub sidebar: SidebarState,
     pub explorer: ExplorerState,

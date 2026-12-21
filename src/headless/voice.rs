@@ -45,7 +45,7 @@ struct ActiveVoice {
 
 /// What dictation backends are configured and ready on this server.
 pub(super) fn info(settings: &AppSettings) -> Value {
-    let claude = crate::claude_code_auth::access_token().is_ok();
+    let claude = crate::claude_code_auth::check_signed_in().is_ok();
     let codex = crate::voice_codex::has_credentials();
     let local = local_model_path(settings).is_some();
     let available = available_slugs(claude, codex, local);
@@ -143,7 +143,8 @@ impl VoiceSessions {
 
         match backend {
             DictationBackend::Claude => {
-                crate::claude_code_auth::access_token()?;
+                // The stream refreshes an expired token itself, off the server's main loop.
+                crate::claude_code_auth::check_signed_in()?;
             }
             DictationBackend::Codex => {
                 if !crate::voice_codex::has_credentials() {

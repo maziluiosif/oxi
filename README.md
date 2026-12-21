@@ -225,7 +225,7 @@ Pick a provider in **Settings → Providers** or from the model picker in the co
 | **Local HF / Remote HF** | Managed `llama-server` locally or on another machine over SSH |
 | **LM Studio, Ollama, llama.cpp** | Your own local or LAN/Tailscale server, optionally over SSH |
 
-With Router you can also override it naturally in chat: *"use Codex for this"* or *"from now on use Claude Code"*.
+Star the models you like and Router prefers them whenever they suit the task and have quota left. You can also override it naturally in chat: *"use Codex for this"* or *"from now on use Claude Code"*.
 
 <details>
 <summary>Default URLs and environment variables</summary>

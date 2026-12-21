@@ -10,6 +10,7 @@ use crate::settings::AppSettings;
 
 mod activity_window;
 mod agent_handlers;
+mod assistant;
 mod attachments;
 pub(crate) mod browser_panel;
 pub(crate) mod chat_search;
@@ -291,6 +292,7 @@ impl OxiApp {
                 workspaces,
                 active_workspace,
                 no_workspace,
+                project_config: None,
                 composer: state::ComposerState {
                     focus_next_frame: true,
                     stash: stash::load(),
@@ -657,6 +659,7 @@ impl OxiApp {
             return;
         }
         self.capture_active_session_config();
+        self.keep_project_config(workspace_idx);
         self.remember_project_checkout();
         self.conv.sidebar.notice = None;
         self.conv
@@ -711,6 +714,7 @@ impl OxiApp {
             return;
         }
         self.capture_active_session_config();
+        self.keep_project_config(workspace_idx);
         self.conv.sidebar.notice = None;
         if workspace_changed {
             self.remember_project_checkout();
@@ -939,6 +943,10 @@ impl OxiApp {
             return config;
         }
         let root_path = &self.conv.workspaces[key.workspace_idx].root_path;
+        if let Some(config) = self.assistant_default_config(root_path) {
+            self.session_mut_by_key(key).config = Some(config.clone());
+            return config;
+        }
         let config = if let Some((host, remote_path)) = crate::remote::split(root_path)
             && let Some(cache) = self.remote.settings.get(host)
             && cache.status == remote::RemoteSettingsStatus::Ready

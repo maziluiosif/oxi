@@ -133,10 +133,14 @@ impl ClaudeTurnCtx {
         if raw_name == "ToolSearch" {
             return;
         }
-        if (raw_name == "TodoWrite" || oxi_mcp::names_todo_tool(raw_name))
-            && let Some(todos) = input.as_ref().and_then(|v| v["todos"].as_array())
-        {
-            self.emit_checklist(todos);
+        if raw_name == "TodoWrite" || oxi_mcp::names_todo_tool(raw_name) {
+            // Keep a buffer for streamed arguments, but only publish the single checklist.
+            // A second card under the tool-use id would never receive a result.
+            if let Some(todos) = input.as_ref().and_then(|v| v["todos"].as_array()) {
+                self.emit_checklist(todos);
+            } else {
+                self.tools.entry(id.to_owned()).or_default().raw_name = raw_name.to_owned();
+            }
             return;
         }
         let (name, kind, _) = map_claude_tool_name(raw_name);

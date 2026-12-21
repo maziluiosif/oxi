@@ -1,0 +1,1277 @@
+//! The assistant's place in the app (see [`crate::assistant`]): a fixed row above the projects
+//! that opens its chat on the active server, and the list of what it does on a schedule.
+//!
+//! The chat itself is an ordinary one in a workspace of its own, which the project list leaves
+//! out. The server knows the rest (`assistant.get`).
+
+use eframe::egui::{self, Align, CornerRadius, FontId, Layout, RichText, Sense, Ui};
+use serde_json::{Value, json};
+
+use super::remote::{LOCAL_MACHINE, daemon_location};
+use super::{OxiApp, SessionKey};
+use crate::model::SessionConfig;
+use crate::theme::*;
+use crate::ui::chrome;
+
+/// What a server said about its assistant.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct AssistantInfo {
+    /// Its workspace, as the app names it (`ssh://…` on another machine).
+    pub root: String,
+    /// The conversation to go on with, as the app names it.
+    chat: Option<String>,
+    running: bool,
+    schedules: Vec<ScheduleRow>,
+    memory: Vec<MemoryRow>,
+    context: Option<AssistantContextInfo>,
+    /// It answered something on its own and the conversation was not looked at since.
+    unseen: bool,
+    /// A newly rotated chapter waiting to be shown once `chats.list` includes it.
+    pending_chapter: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct MemoryRow {
+    id: String,
+    section: String,
+    key: String,
+    content: String,
+    source: String,
+}
+
+impl MemoryRow {
+    fn from_wire(v: &Value) -> Self {
+        let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();
+        Self {
+            id: text("id"),
+            section: text("section"),
+            key: text("key"),
+            content: text("content"),
+            source: text("source"),
+        }
+    }
+
+    fn section_label(&self) -> &str {
+        match self.section.as_str() {
+            "profile" => "Profile",
+            "open_loop" => "Open loop",
+            "project" => "Project",
+            "note" => "Note",
+            other => other,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct AssistantContextInfo {
+    estimated_tokens: usize,
+    turns: usize,
+    compact_at_turns: usize,
+    compactions: u32,
+    chapters_rotated: u32,
+    compacting: bool,
+}
+
+impl AssistantContextInfo {
+    fn from_wire(v: &Value) -> Option<Self> {
+        v.as_object()?;
+        Some(Self {
+            estimated_tokens: v["estimated_tokens"].as_u64().unwrap_or(0) as usize,
+            turns: v["turns"].as_u64().unwrap_or(0) as usize,
+            compact_at_turns: v["compact_at_turns"].as_u64().unwrap_or(0) as usize,
+            compactions: v["compactions"].as_u64().unwrap_or(0) as u32,
+            chapters_rotated: v["chapters_rotated"].as_u64().unwrap_or(0) as u32,
+            compacting: v["compacting"].as_bool().unwrap_or(false),
+        })
+    }
+
+    fn summary_line(&self) -> String {
+        if self.compacting {
+            return "Compacting context\u{2026}".to_string();
+        }
+        let tokens = if self.estimated_tokens >= 1_000 {
+            format!("{:.1}k tok", self.estimated_tokens as f32 / 1_000.0)
+        } else {
+            format!("{} tok", self.estimated_tokens)
+        };
+        let mut parts = vec![format!("{} turns", self.turns), tokens];
+        if self.compactions > 0 {
+            parts.push(format!("{}x compact", self.compactions));
+        }
+        if self.chapters_rotated > 0 {
+            parts.push(format!("{} ch.", self.chapters_rotated));
+        }
+        parts.join(" \u{00b7} ")
+    }
+}
+
+#[derive(Clone, Debug)]
+struct MemoryEditorState {
+    open: bool,
+    search: String,
+    editing_id: Option<String>,
+    section: String,
+    key: String,
+    content: String,
+}
+
+impl Default for MemoryEditorState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            search: String::new(),
+            editing_id: None,
+            section: "profile".to_string(),
+            key: String::new(),
+            content: String::new(),
+        }
+    }
+}
+
+impl MemoryEditorState {
+    fn id() -> egui::Id {
+        egui::Id::new("oxi_assistant_memory_editor")
+    }
+
+    fn reset_form(&mut self) {
+        self.editing_id = None;
+        self.section = "profile".to_string();
+        self.key.clear();
+        self.content.clear();
+    }
+}
+
+fn memory_from_wire(list: &Value) -> Vec<MemoryRow> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .map(MemoryRow::from_wire)
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ScheduleRow {
+    id: String,
+    title: String,
+    prompt: String,
+    /// "Every day at 08:00".
+    when: String,
+    enabled: bool,
+    /// Ran once and has nothing left to do.
+    done: bool,
+    next_run: Option<i64>,
+}
+
+impl ScheduleRow {
+    fn from_wire(v: &Value) -> Self {
+        let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();
+        let next_run = v["next_run"].as_i64();
+        Self {
+            id: text("id"),
+            title: text("title"),
+            prompt: text("prompt"),
+            when: text("when"),
+            enabled: v["enabled"].as_bool().unwrap_or(false),
+            done: v["cron"].is_null() && next_run.is_none() && !v["last_run"].is_null(),
+            next_run,
+        }
+    }
+
+    fn state(&self) -> String {
+        match self.next_run {
+            _ if self.done => format!("{} · done", self.when),
+            Some(at) if self.enabled => {
+                format!("{} · next {}", self.when, short_time(at))
+            }
+            _ => format!("{} · paused", self.when),
+        }
+    }
+}
+
+/// "Wed 23 Dec 08:00", in local time.
+fn short_time(secs: i64) -> String {
+    use chrono::TimeZone as _;
+    chrono::Local
+        .timestamp_opt(secs, 0)
+        .single()
+        .map(|t| t.format("%a %-d %b %H:%M").to_string())
+        .unwrap_or_default()
+}
+
+fn schedules_from_wire(list: &Value) -> Vec<ScheduleRow> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .map(ScheduleRow::from_wire)
+        .collect()
+}
+
+impl AssistantInfo {
+    pub(crate) fn from_wire(host: &str, v: &Value) -> Option<Self> {
+        Some(Self {
+            root: daemon_location(host, v["root"].as_str()?),
+            chat: v["chat"].as_str().map(|c| daemon_location(host, c)),
+            running: v["running"].as_bool().unwrap_or(false),
+            schedules: schedules_from_wire(&v["schedules"]),
+            memory: memory_from_wire(&v["memory"]),
+            context: AssistantContextInfo::from_wire(&v["context"]),
+            unseen: false,
+            pending_chapter: None,
+        })
+    }
+}
+
+/// What the row shows about the conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowState {
+    Idle,
+    Running,
+    NeedsYou,
+    Unread,
+}
+
+impl OxiApp {
+    fn active_daemon_host(&self) -> &str {
+        self.conv.servers.active.host().unwrap_or(LOCAL_MACHINE)
+    }
+
+    fn assistant_info(&self) -> Option<&AssistantInfo> {
+        self.remote.assistants.get(self.active_daemon_host())
+    }
+
+    /// Whether the active server has an assistant to show. This computer always does; another
+    /// one only once it said so (its oxi may be older).
+    fn assistant_available(&self) -> bool {
+        self.conv.servers.active.host().is_none() || self.assistant_info().is_some()
+    }
+
+    /// Workspace `wi` belongs to an assistant, here or on a server.
+    pub(crate) fn is_assistant_workspace(&self, wi: usize) -> bool {
+        self.conv
+            .workspaces
+            .get(wi)
+            .is_some_and(|w| crate::assistant::is_assistant_workspace(&w.root_path))
+    }
+
+    /// The active server's assistant workspace, when it is open in the app.
+    pub(crate) fn assistant_workspace(&self) -> Option<usize> {
+        (0..self.conv.workspaces.len())
+            .find(|&wi| self.is_assistant_workspace(wi) && self.workspace_on_active_server(wi))
+    }
+
+    /// The assistant workspace belonging to daemon `host`, when open in the app.
+    pub(super) fn assistant_workspace_on(&self, host: &str) -> Option<usize> {
+        (0..self.conv.workspaces.len()).find(|&wi| {
+            self.is_assistant_workspace(wi)
+                && if host == LOCAL_MACHINE {
+                    !crate::remote::is_remote(&self.conv.workspaces[wi].root_path)
+                } else {
+                    crate::remote::host_of(&self.conv.workspaces[wi].root_path) == Some(host)
+                }
+        })
+    }
+
+    /// Switch the open assistant view to a newly rotated chapter once its session is listed,
+    /// unless the user is busy on the old turn or actively typing a draft.
+    pub(super) fn try_switch_assistant_chapter(&mut self, host: &str) {
+        let Some(target) = self
+            .remote
+            .assistants
+            .get(host)
+            .and_then(|info| info.pending_chapter.clone())
+        else {
+            return;
+        };
+        let Some(wi) = self.assistant_workspace_on(host) else {
+            return;
+        };
+        let Some(si) = self.conv.workspaces[wi]
+            .sessions
+            .iter()
+            .position(|s| s.session_file.as_deref() == Some(target.as_str()))
+        else {
+            return;
+        };
+        if let Some(info) = self.remote.assistants.get_mut(host) {
+            info.pending_chapter = None;
+        }
+        let active_si = self.conv.workspaces[wi].active;
+        let active_key = self.session_key(wi, active_si);
+        let active_is_saved = self.conv.workspaces[wi].sessions[active_si]
+            .session_file
+            .is_some();
+        if self.conv.active_workspace == wi
+            && self.active_daemon_host() == host
+            && active_si != si
+            && active_is_saved
+            && !self.chat_is_busy(active_key)
+            && self.conv.composer.input.trim().is_empty()
+        {
+            self.select_session_in_workspace(wi, si);
+        }
+    }
+
+    /// Go to the assistant's conversation: its most recent chat, or a new one.
+    pub(crate) fn open_assistant(&mut self) {
+        if self.assistant_workspace().is_none() {
+            let root = match self.conv.servers.active.host() {
+                Some(_) => self.assistant_info().map(|info| info.root.clone()),
+                None => {
+                    let dir = crate::assistant::chats_dir();
+                    if let Err(e) = std::fs::create_dir_all(&dir) {
+                        self.notify_composer(format!("Could not create {}: {e}", dir.display()));
+                        return;
+                    }
+                    Some(dir.to_string_lossy().to_string())
+                }
+            };
+            let Some(root) = root else {
+                self.notify_composer("Update oxi on this server to use its assistant.");
+                return;
+            };
+            self.open_workspace_path(root);
+        }
+        // Opening may have been blocked, e.g. by an unsaved file.
+        let Some(wi) = self.assistant_workspace() else {
+            return;
+        };
+        let workspace = &self.conv.workspaces[wi];
+        let blank = |si: usize| {
+            let s = &workspace.sessions[si];
+            s.session_file.is_none() && s.messages.is_empty()
+        };
+        // "Start fresh" and a look elsewhere: still a new conversation.
+        let si = if workspace.sessions.len() > 1 && blank(workspace.active) {
+            workspace.active
+        } else {
+            (0..workspace.sessions.len())
+                .filter(|&si| !blank(si))
+                .max_by_key(|&si| workspace.sessions[si].modified)
+                .unwrap_or(workspace.active)
+        };
+        self.select_session_in_workspace(wi, si);
+        self.reveal_chat_view();
+        self.conv.composer.focus_next_frame = true;
+        // It runs on after an update until its chats are done; an older one answers this chat
+        // like any other.
+        if self.local_daemon_connected()
+            && self.conv.servers.active.host().is_none()
+            && self.assistant_info().is_none()
+        {
+            self.notify_composer(
+                "The oxi server in the background is an older version, without the assistant's \
+                 tools. Restart it in Settings > Server.",
+            );
+        }
+    }
+
+    /// A new conversation with the assistant; the old one stays in History.
+    pub(crate) fn start_fresh_assistant(&mut self) {
+        self.open_assistant();
+        if !self.is_assistant_workspace(self.conv.active_workspace) {
+            return;
+        }
+        let session = self.active_session();
+        if session.session_file.is_some() || !session.messages.is_empty() {
+            self.new_chat();
+        }
+    }
+
+    /// What a new conversation in `root` talks to when that is the assistant's folder: the agent
+    /// picked there before, else the Router. `None` leaves it to the usual defaults.
+    pub(super) fn assistant_default_config(&self, root: &str) -> Option<SessionConfig> {
+        if !crate::assistant::is_assistant_workspace(root) {
+            return None;
+        }
+        let (settings, path) = match crate::remote::split(root) {
+            Some((host, path)) => {
+                let cache = self.remote.settings.get(host)?;
+                if cache.status != super::remote::RemoteSettingsStatus::Ready {
+                    return None;
+                }
+                (&cache.current, path)
+            }
+            None => (&self.conv.settings, root.into()),
+        };
+        settings
+            .acp_workspace_preferences
+            .get(path.as_ref())
+            .filter(|preference| preference.config.provider.is_acp())
+            .map(|preference| preference.config.clone())
+            .or_else(|| crate::assistant::default_config(settings))
+    }
+
+    /// The chat about to be shown is in workspace `next`. The assistant's model (the Router,
+    /// unless changed there) is its own: what new project chats use must not follow it.
+    pub(super) fn keep_project_config(&mut self, next: usize) {
+        let from = self.is_assistant_workspace(self.conv.active_workspace);
+        let to = self.is_assistant_workspace(next);
+        if !from && to {
+            self.conv.project_config = Some(SessionConfig::from_provider(
+                self.conv.settings.active_config(),
+            ));
+        } else if from
+            && !to
+            && let Some(config) = self.conv.project_config.take()
+        {
+            config.apply_to_settings(&mut self.conv.settings);
+        }
+    }
+
+    // ---- what the server says ----------------------------------------------------------------
+
+    pub(super) fn on_assistant_answer(&mut self, host: String, result: Result<Value, String>) {
+        match result {
+            Ok(value) => {
+                if let Some(mut info) = AssistantInfo::from_wire(&host, &value) {
+                    if let Some(prev) = self.remote.assistants.get(&host) {
+                        info.unseen = prev.unseen;
+                        info.pending_chapter = prev.pending_chapter.clone();
+                    }
+                    self.remote.assistants.insert(host, info);
+                }
+            }
+            // An older server: no assistant there.
+            Err(e) => log::info!("assistant.get on `{host}`: {e}"),
+        }
+    }
+
+    /// Returns whether the state should be read again.
+    pub(super) fn on_assistant_notification(
+        &mut self,
+        host: &str,
+        method: &str,
+        params: &Value,
+    ) -> bool {
+        match method {
+            "schedules" => {
+                if let Some(info) = self.remote.assistants.get_mut(host) {
+                    info.schedules = schedules_from_wire(&params["schedules"]);
+                }
+                false
+            }
+            "assistant_memory" => {
+                if let Some(info) = self.remote.assistants.get_mut(host) {
+                    info.memory = memory_from_wire(&params["memory"]);
+                }
+                false
+            }
+            "assistant_context" => {
+                let mut reload_chat = false;
+                if let Some(info) = self.remote.assistants.get_mut(host) {
+                    if let Some(ctx) = AssistantContextInfo::from_wire(&params["context"]) {
+                        info.context = Some(ctx);
+                    }
+                    if let Some(chat) = params["chat"].as_str() {
+                        let full = daemon_location(host, chat);
+                        if info.chat.as_deref() != Some(full.as_str()) {
+                            let had_previous = info.chat.is_some();
+                            info.chat = Some(full.clone());
+                            reload_chat = true;
+                            if had_previous {
+                                info.pending_chapter = Some(full);
+                            }
+                        }
+                    }
+                }
+                if reload_chat {
+                    self.try_switch_assistant_chapter(host);
+                }
+                reload_chat
+            }
+            "turn" => {
+                let chat = daemon_location(host, params["chat"].as_str().unwrap_or_default());
+                if let Some(info) = self.remote.assistants.get_mut(host)
+                    && info.chat.as_deref() == Some(chat.as_str())
+                {
+                    info.running = params["running"].as_bool().unwrap_or(false);
+                }
+                false
+            }
+            "assistant_delivery" => {
+                let shown = self.assistant_shown();
+                if let Some(info) = self.remote.assistants.get_mut(host) {
+                    info.unseen = !shown;
+                }
+                self.notify_assistant_delivery(host, params);
+                true
+            }
+            "chats_changed" => {
+                let root = daemon_location(host, params["root"].as_str().unwrap_or_default());
+                self.remote
+                    .assistants
+                    .get(host)
+                    .is_some_and(|info| info.root == root)
+            }
+            _ => false,
+        }
+    }
+
+    fn schedule_action(&mut self, method: &str, params: Value) {
+        let host = self.active_daemon_host().to_string();
+        self.remote_action(&host, method, params, "Could not change the schedule");
+    }
+
+    fn memory_action(&mut self, method: &str, params: Value) {
+        let host = self.active_daemon_host().to_string();
+        self.remote_action(&host, method, params, "Could not update assistant memory");
+    }
+
+    fn context_action(&mut self, method: &str) {
+        let host = self.active_daemon_host().to_string();
+        self.remote_action(&host, method, json!({}), "Could not update assistant context");
+    }
+
+    // ---- sidebar -----------------------------------------------------------------------------
+
+    /// Its conversation is what the user looks at.
+    fn assistant_shown(&self) -> bool {
+        self.is_assistant_workspace(self.conv.active_workspace)
+    }
+
+    fn assistant_row_state(&self) -> RowState {
+        let Some(wi) = self.assistant_workspace() else {
+            return match self.assistant_info() {
+                Some(info) if info.running => RowState::Running,
+                Some(info) if info.unseen => RowState::Unread,
+                _ => RowState::Idle,
+            };
+        };
+        let mut state = RowState::Idle;
+        for si in 0..self.conv.workspaces[wi].sessions.len() {
+            let key: SessionKey = self.session_key(wi, si);
+            let run = self.run_state(key);
+            if run.is_some_and(|run| run.pending_approval.is_some()) {
+                return RowState::NeedsYou;
+            }
+            if self.session_row_is_running(wi, si) {
+                state = RowState::Running;
+            } else if state == RowState::Idle && run.is_some_and(|run| run.completion_unseen) {
+                state = RowState::Unread;
+            }
+        }
+        match self.assistant_info() {
+            Some(info) if state == RowState::Idle && info.running => RowState::Running,
+            Some(info) if state == RowState::Idle && info.unseen => RowState::Unread,
+            _ => state,
+        }
+    }
+
+    /// The fixed row above the projects.
+    pub(super) fn render_assistant_row(&mut self, ui: &mut Ui) {
+        if !self.assistant_available() {
+            return;
+        }
+        const MENU_W: f32 = 24.0;
+        let active = self.assistant_shown();
+        if active {
+            let host = self.active_daemon_host().to_string();
+            if let Some(info) = self.remote.assistants.get_mut(&host) {
+                info.unseen = false;
+            }
+        }
+        let state = self.assistant_row_state();
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), CONTROL_HEIGHT),
+            Sense::click(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::Button,
+                ui.is_enabled(),
+                active,
+                "Assistant",
+            )
+        });
+        let radius = CornerRadius::same(RADIUS_ROW);
+        if active {
+            ui.painter().rect_filled(rect, radius, c_row_active());
+        } else if ui.rect_contains_pointer(rect) || response.has_focus() {
+            ui.painter().rect_filled(rect, radius, c_row_hover());
+        }
+        chrome::keyboard_focus_ring(ui, &response, radius);
+        let glyph = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 15.0, rect.center().y),
+            egui::Vec2::splat(12.0),
+        );
+        if state == RowState::Running {
+            paint_spinner(ui, glyph, c_accent());
+        } else {
+            ui.painter().text(
+                glyph.center(),
+                egui::Align2::CENTER_CENTER,
+                ICON_MAGIC,
+                FontId::new(FS_SMALL, icon_font()),
+                c_accent(),
+            );
+        }
+        let title = ui.painter().text(
+            egui::pos2(rect.left() + 28.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            "Assistant",
+            FontId::new(FS_SMALL, strong_font()),
+            c_text_strong(),
+        );
+        let status = match state {
+            RowState::NeedsYou => Some(("needs you", c_accent())),
+            RowState::Unread => Some(("new answer", c_accent())),
+            RowState::Idle | RowState::Running => None,
+        };
+        if let Some((text, color)) = status {
+            let right = rect.right() - MENU_W - 6.0;
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(text.into(), FontId::proportional(FS_TINY), color);
+            if right - galley.size().x > title.right() + 6.0 {
+                let pos = egui::pos2(
+                    right - galley.size().x,
+                    rect.center().y - galley.size().y * 0.5,
+                );
+                ui.painter().galley(pos, galley, color);
+            }
+        }
+        let response = response.on_hover_text(
+            "One chat that knows all your projects, starts work in them and does things on a schedule",
+        );
+        let menu_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.right() - MENU_W, rect.top()),
+            rect.right_bottom(),
+        );
+        let mut menu_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("assistant_menu")
+                .max_rect(menu_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let more = super::sidebar::menu_toggle(
+            &mut menu_ui,
+            menu_rect.size(),
+            ICON_ANGLE_DOWN,
+            "Assistant schedules and options",
+        );
+        egui::Popup::from_toggle_button_response(&more)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| self.render_assistant_menu(ui));
+        response.context_menu(|ui| self.render_assistant_menu(ui));
+        if response.clicked() {
+            self.close_subagent(ui.ctx());
+            self.open_assistant();
+        }
+        self.render_assistant_memory_window(ui.ctx());
+    }
+
+    fn render_assistant_menu(&mut self, ui: &mut Ui) {
+        ui.set_width(360.0);
+        ui.horizontal(|ui| {
+            if ui
+                .button("Start fresh")
+                .on_hover_text("A blank conversation; this one stays in History")
+                .clicked()
+            {
+                self.start_fresh_assistant();
+                ui.close();
+            }
+            if ui
+                .button("New chapter")
+                .on_hover_text("Archive this chat and continue in a new one with a handoff summary")
+                .clicked()
+            {
+                self.context_action("assistant.rotate");
+                ui.close();
+            }
+            if ui
+                .button("Compact now")
+                .on_hover_text("Summarize older turns while keeping recent messages intact")
+                .clicked()
+            {
+                self.context_action("assistant.compact");
+                ui.close();
+            }
+        });
+        if let Some(ctx_info) = self.assistant_info().and_then(|i| i.context.clone()) {
+            ui.label(
+                RichText::new(ctx_info.summary_line())
+                    .size(FS_TINY)
+                    .color(c_text_muted()),
+            );
+        }
+        ui.separator();
+        let mem_count = self.assistant_info().map_or(0, |i| i.memory.len());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("Memory ({mem_count})"))
+                    .font(FontId::new(FS_TINY, strong_font()))
+                    .color(c_sidebar_section()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("Manage\u{2026}").clicked() {
+                    ui.ctx().data_mut(|d| {
+                        let state = d
+                            .get_temp_mut_or_default::<MemoryEditorState>(MemoryEditorState::id());
+                        state.open = true;
+                    });
+                    ui.close();
+                }
+            });
+        });
+        let memories = self
+            .assistant_info()
+            .map(|i| i.memory.clone())
+            .unwrap_or_default();
+        if memories.is_empty() {
+            ui.label(
+                RichText::new("Nothing saved yet. The assistant remembers preferences and open loops here.")
+                    .size(FS_SMALL)
+                    .color(c_text_muted()),
+            );
+        } else {
+            for entry in memories.iter().take(3) {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(entry.section_label())
+                            .size(FS_TINY)
+                            .color(c_accent()),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&entry.key).size(FS_SMALL).color(c_text()),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(&entry.content);
+                });
+            }
+            if memories.len() > 3 {
+                ui.label(
+                    RichText::new(format!("+{} more in Manage\u{2026}", memories.len() - 3))
+                        .size(FS_TINY)
+                        .color(c_text_muted()),
+                );
+            }
+        }
+        ui.separator();
+        ui.label(
+            RichText::new("Scheduled")
+                .font(FontId::new(FS_TINY, strong_font()))
+                .color(c_sidebar_section()),
+        );
+        let schedules = self
+            .assistant_info()
+            .map(|info| info.schedules.clone())
+            .unwrap_or_default();
+        if schedules.is_empty() {
+            ui.label(
+                RichText::new(
+                    "Nothing yet. Tell the assistant what you want and when, like \u{201c}every \
+                     morning, send me a report\u{201d}.",
+                )
+                .size(FS_SMALL)
+                .color(c_text_muted()),
+            );
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .max_height(360.0)
+            .show(ui, |ui| {
+                for item in &schedules {
+                    self.render_schedule(ui, item);
+                }
+            });
+    }
+
+    fn render_schedule(&mut self, ui: &mut Ui, item: &ScheduleRow) {
+        ui.push_id(&item.id, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let label = |what: &str| format!("{what} \u{201c}{}\u{201d}", item.title);
+                    let delete = chrome::icon_button_plain(ui, ICON_TRASH, 22.0, false)
+                        .on_hover_text("Delete");
+                    delete.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label("Delete"))
+                    });
+                    if delete.clicked() {
+                        self.schedule_action("schedule.delete", json!({"id": item.id}));
+                    }
+                    let run = chrome::icon_button_plain(ui, ICON_PLAY, 22.0, false)
+                        .on_hover_text("Run now");
+                    run.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label("Run"))
+                    });
+                    if run.clicked() {
+                        self.schedule_action("schedule.run", json!({"id": item.id}));
+                    }
+                    if !item.done {
+                        let mut on = item.enabled;
+                        let toggle = chrome::toggle(ui, &mut on, "").on_hover_text(if on {
+                            "Pause"
+                        } else {
+                            "Resume"
+                        });
+                        toggle.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::Checkbox,
+                                true,
+                                item.enabled,
+                                label("Enable"),
+                            )
+                        });
+                        if on != item.enabled {
+                            self.schedule_action(
+                                "schedule.update",
+                                json!({"id": item.id, "enabled": on}),
+                            );
+                        }
+                    }
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&item.title).size(FS_SMALL).color(c_text()),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&item.prompt);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(item.state())
+                                    .size(FS_TINY)
+                                    .color(c_text_muted()),
+                            )
+                            .truncate(),
+                        );
+                    });
+                });
+            });
+        });
+    }
+
+    fn render_assistant_memory_window(&mut self, ctx: &egui::Context) {
+        let mut state = ctx
+            .data(|d| d.get_temp::<MemoryEditorState>(MemoryEditorState::id()))
+            .unwrap_or_default();
+        if !state.open {
+            return;
+        }
+        let memories = self
+            .assistant_info()
+            .map(|info| info.memory.clone())
+            .unwrap_or_default();
+        let mut open = state.open;
+        let mut save_payload: Option<Value> = None;
+        let mut delete_id: Option<String> = None;
+
+        egui::Window::new("Assistant memory")
+            .open(&mut open)
+            .resizable(true)
+            .default_width(520.0)
+            .default_height(460.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(
+                        "Saved facts, preferences, open loops and on-demand notes injected into the assistant's context.",
+                    )
+                    .size(FS_SMALL)
+                    .color(c_text_muted()),
+                );
+                ui.add_space(6.0);
+                // Add / Edit form
+                ui.group(|ui| {
+                    ui.horizontal(|ui| {
+                        let heading = if state.editing_id.is_some() {
+                            "Edit entry"
+                        } else {
+                            "Add memory"
+                        };
+                        ui.label(
+                            RichText::new(heading)
+                                .font(FontId::new(FS_SMALL, strong_font()))
+                                .color(c_text_strong()),
+                        );
+                        egui::ComboBox::from_id_salt("assistant_mem_section")
+                            .selected_text(match state.section.as_str() {
+                                "profile" => "Profile",
+                                "open_loop" => "Open loop",
+                                "project" => "Project",
+                                "note" => "Note (on-demand)",
+                                _ => "Profile",
+                            })
+                            .show_ui(ui, |ui| {
+                                for (slug, label) in [
+                                    ("profile", "Profile"),
+                                    ("open_loop", "Open loop"),
+                                    ("project", "Project"),
+                                    ("note", "Note (on-demand)"),
+                                ] {
+                                    ui.selectable_value(&mut state.section, slug.into(), label);
+                                }
+                            });
+                    });
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.key)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Short key, e.g. Language or Morning report style"),
+                    );
+                    ui.add(
+                        egui::TextEdit::multiline(&mut state.content)
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Concise factual note…"),
+                    );
+                    ui.horizontal(|ui| {
+                        let can_save =
+                            !state.key.trim().is_empty() && !state.content.trim().is_empty();
+                        if ui
+                            .add_enabled(
+                                can_save,
+                                egui::Button::new(if state.editing_id.is_some() {
+                                    "Update"
+                                } else {
+                                    "Save"
+                                }),
+                            )
+                            .clicked()
+                        {
+                            let mut payload = json!({
+                                "section": state.section,
+                                "key": state.key.trim(),
+                                "content": state.content.trim(),
+                            });
+                            if let Some(id) = &state.editing_id {
+                                payload["id"] = json!(id);
+                            }
+                            save_payload = Some(payload);
+                            state.reset_form();
+                        }
+                        if state.editing_id.is_some() && ui.button("Cancel").clicked() {
+                            state.reset_form();
+                        }
+                    });
+                });
+
+                ui.add_space(6.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.search)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Filter memory…"),
+                );
+                ui.add_space(4.0);
+                let needle = state.search.trim().to_lowercase();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let mut shown = 0usize;
+                        for entry in &memories {
+                            if !needle.is_empty() {
+                                let hay = format!(
+                                    "{} {} {}",
+                                    entry.section, entry.key, entry.content
+                                )
+                                .to_lowercase();
+                                if !hay.contains(&needle) {
+                                    continue;
+                                }
+                            }
+                            shown += 1;
+                            ui.push_id(&entry.id, |ui| {
+                                ui.group(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(entry.section_label())
+                                                .size(FS_TINY)
+                                                .color(c_accent()),
+                                        );
+                                        ui.label(
+                                            RichText::new(&entry.key)
+                                                .font(FontId::new(FS_SMALL, strong_font()))
+                                                .color(c_text_strong()),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if chrome::icon_button_plain(
+                                                    ui,
+                                                    ICON_TRASH,
+                                                    20.0,
+                                                    false,
+                                                )
+                                                .on_hover_text("Delete memory")
+                                                .clicked()
+                                                {
+                                                    delete_id = Some(entry.id.clone());
+                                                }
+                                                if ui.small_button("Edit").clicked() {
+                                                    state.editing_id = Some(entry.id.clone());
+                                                    state.section = entry.section.clone();
+                                                    state.key = entry.key.clone();
+                                                    state.content = entry.content.clone();
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.label(
+                                        RichText::new(&entry.content)
+                                            .size(FS_SMALL)
+                                            .color(c_text()),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} \u{00b7} {}",
+                                            entry.id, entry.source
+                                        ))
+                                        .size(FS_TINY)
+                                        .color(c_text_muted()),
+                                    );
+                                });
+                            });
+                        }
+                        if shown == 0 {
+                            ui.label(
+                                RichText::new(if memories.is_empty() {
+                                    "No memories saved yet."
+                                } else {
+                                    "No entries match the filter."
+                                })
+                                .size(FS_SMALL)
+                                .color(c_text_muted()),
+                            );
+                        }
+                    });
+            });
+
+        state.open = open;
+        ctx.data_mut(|d| d.insert_temp(MemoryEditorState::id(), state));
+
+        if let Some(payload) = save_payload {
+            self.memory_action("memory.save", payload);
+        }
+        if let Some(id) = delete_id {
+            self.memory_action("memory.delete", json!({"id": id}));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::LlmProviderKind;
+
+    fn app_with(roots: &[&str]) -> OxiApp {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.conv.no_workspace = false;
+        app.active_workspace_mut().root_path = roots[0].into();
+        for root in &roots[1..] {
+            app.conv.workspaces.push(crate::app::state::Workspace {
+                root_path: (*root).into(),
+                sessions: vec![OxiApp::blank_session("New chat")],
+                active: 0,
+                sidebar_folded: false,
+                pinned: Vec::new(),
+                archived: Vec::new(),
+                folded_groups: Vec::new(),
+                worktree: None,
+                added_at: None,
+            });
+        }
+        app
+    }
+
+    fn assistant_root() -> String {
+        crate::assistant::chats_dir().to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn reads_what_the_server_says() {
+        let info = AssistantInfo::from_wire(
+            "box",
+            &json!({
+                "root": "/home/me/oxi-assistant", "chat": "/c/s.jsonl", "running": true,
+                "schedules": [
+                    {"id": "a", "title": "Report", "when": "Every day at 08:00",
+                     "cron": "0 8 * * *", "enabled": false, "next_run": null, "last_run": 5},
+                    {"id": "b", "title": "Once", "when": "Once", "cron": null,
+                     "enabled": false, "next_run": null, "last_run": 5},
+                ],
+            }),
+        )
+        .unwrap();
+        assert_eq!(info.root, "ssh://box/home/me/oxi-assistant");
+        assert!(crate::assistant::is_assistant_workspace(&info.root));
+        assert_eq!(info.schedules[0].state(), "Every day at 08:00 · paused");
+        assert_eq!(info.schedules[1].state(), "Once · done");
+    }
+
+    #[test]
+    fn the_project_list_leaves_the_assistant_out() {
+        let mut app = app_with(&["/tmp/project", &assistant_root()]);
+        assert_eq!(app.sidebar_projects(), [0]);
+        assert_eq!(app.assistant_workspace(), Some(1));
+        app.conv.workspaces[1].sessions[0].title = "hello".into();
+        app.conv.sidebar.history = true;
+        assert_eq!(
+            app.conv.sidebar.search, "",
+            "History lists its past conversations"
+        );
+        assert_eq!(app.assistant_row_state(), RowState::Idle);
+    }
+
+    #[test]
+    fn its_model_does_not_follow_the_user_back_to_a_project() {
+        let mut app = app_with(&["/tmp/project", &assistant_root()]);
+        app.conv.settings.active_provider = LlmProviderKind::ClaudeCodeAcp;
+        app.keep_project_config(1);
+        app.conv.active_workspace = 1;
+        app.conv.settings.active_provider = LlmProviderKind::Router;
+        app.keep_project_config(0);
+        assert_eq!(
+            app.conv.settings.active_provider,
+            LlmProviderKind::ClaudeCodeAcp
+        );
+        assert!(app.conv.project_config.is_none());
+    }
+
+    #[test]
+    fn a_delivery_marks_the_row_until_it_is_looked_at() {
+        let mut app = app_with(&["/tmp/project"]);
+        let info = AssistantInfo::from_wire(LOCAL_MACHINE, &json!({"root": assistant_root()}));
+        app.remote
+            .assistants
+            .insert(LOCAL_MACHINE.into(), info.unwrap());
+        assert_eq!(app.assistant_row_state(), RowState::Idle);
+        let again = app.on_assistant_notification(
+            LOCAL_MACHINE,
+            "assistant_delivery",
+            &json!({"seq": 1, "title": "Report", "text": "All good", "chat": "/c/s.jsonl"}),
+        );
+        assert!(again, "read the state again");
+        assert_eq!(app.assistant_row_state(), RowState::Unread);
+        // Reading the state again keeps the mark.
+        app.on_assistant_answer(
+            LOCAL_MACHINE.into(),
+            Ok(json!({"root": assistant_root(), "running": false})),
+        );
+        assert_eq!(app.assistant_row_state(), RowState::Unread);
+    }
+
+    #[test]
+    fn parses_memory_and_context_and_handles_notifications() {
+        let mut app = app_with(&["/tmp/project"]);
+        let info = AssistantInfo::from_wire(
+            LOCAL_MACHINE,
+            &json!({
+                "root": assistant_root(),
+                "memory": [
+                    {"id": "m1", "section": "profile", "key": "Language", "content": "Romanian", "source": "user"}
+                ],
+                "context": {
+                    "estimated_tokens": 4200,
+                    "turns": 12,
+                    "compact_at_turns": 24,
+                    "compactions": 1,
+                    "chapters_rotated": 2,
+                    "compacting": false
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(info.memory.len(), 1);
+        assert_eq!(info.memory[0].section_label(), "Profile");
+        assert_eq!(
+            info.context.as_ref().unwrap().summary_line(),
+            "12 turns · 4.2k tok · 1x compact · 2 ch."
+        );
+        app.remote.assistants.insert(LOCAL_MACHINE.into(), info);
+
+        let reload = app.on_assistant_notification(
+            LOCAL_MACHINE,
+            "assistant_memory",
+            &json!({"memory": [
+                {"id": "m1", "section": "open_loop", "key": "Deploy", "content": "Mac mini", "source": "assistant"}
+            ]}),
+        );
+        assert!(!reload);
+        assert_eq!(
+            app.remote.assistants[LOCAL_MACHINE].memory[0].section_label(),
+            "Open loop"
+        );
+
+        let reload = app.on_assistant_notification(
+            LOCAL_MACHINE,
+            "assistant_context",
+            &json!({
+                "chat": "/c/new-chapter.jsonl",
+                "context": {"estimated_tokens": 500, "turns": 1, "compacting": false}
+            }),
+        );
+        assert!(reload, "switching to a rotated chapter reloads chats");
+        assert_eq!(
+            app.remote.assistants[LOCAL_MACHINE].chat.as_deref(),
+            Some("/c/new-chapter.jsonl")
+        );
+    }
+
+    #[test]
+    fn chapter_rotation_switches_active_assistant_session_when_idle() {
+        let mut app = app_with(&["/tmp/project", &assistant_root()]);
+        app.conv.active_workspace = 1;
+        let mut old_session = OxiApp::blank_session("Old chapter");
+        old_session.session_file = Some("/c/old-chapter.jsonl".into());
+        app.conv.workspaces[1].sessions = vec![old_session];
+        app.conv.workspaces[1].active = 0;
+
+        let info = AssistantInfo::from_wire(
+            LOCAL_MACHINE,
+            &json!({
+                "root": assistant_root(),
+                "chat": "/c/old-chapter.jsonl",
+            }),
+        )
+        .unwrap();
+        app.remote.assistants.insert(LOCAL_MACHINE.into(), info);
+
+        // Notification arrives before `chats.list` includes the new chapter -> pending until listed.
+        let reload = app.on_assistant_notification(
+            LOCAL_MACHINE,
+            "assistant_context",
+            &json!({
+                "chat": "/c/new-chapter.jsonl",
+                "context": {"estimated_tokens": 300, "turns": 1, "compacting": false}
+            }),
+        );
+        assert!(reload);
+        assert_eq!(
+            app.remote.assistants[LOCAL_MACHINE]
+                .pending_chapter
+                .as_deref(),
+            Some("/c/new-chapter.jsonl")
+        );
+        assert_eq!(app.conv.workspaces[1].active, 0);
+
+        // Once the new chapter is inserted at index 0 (shifting active to 1), switch cleanly to it.
+        let mut new_session = OxiApp::blank_session("Assistant · 2026-12-21");
+        new_session.session_file = Some("/c/new-chapter.jsonl".into());
+        app.insert_session_row(1, new_session);
+        assert_eq!(app.conv.workspaces[1].active, 1);
+        app.try_switch_assistant_chapter(LOCAL_MACHINE);
+        assert_eq!(app.conv.workspaces[1].active, 0);
+        assert!(app.remote.assistants[LOCAL_MACHINE].pending_chapter.is_none());
+
+        // If the user has an unsent draft, do not yank them off their current session.
+        let mut third_session = OxiApp::blank_session("Assistant · 2026-12-22");
+        third_session.session_file = Some("/c/third-chapter.jsonl".into());
+        app.insert_session_row(1, third_session);
+        app.conv.composer.input = "Work in progress".into();
+        app.on_assistant_notification(
+            LOCAL_MACHINE,
+            "assistant_context",
+            &json!({
+                "chat": "/c/third-chapter.jsonl",
+                "context": {"estimated_tokens": 200, "turns": 1, "compacting": false}
+            }),
+        );
+        assert_eq!(app.conv.workspaces[1].active, 1);
+        assert!(app.remote.assistants[LOCAL_MACHINE].pending_chapter.is_none());
+    }
+}

@@ -217,6 +217,7 @@ const REAL_AGENT_PROGRAMS: &[&str] = &[
     "agent",
     "cursor-agent",
     "agy",
+    "antigravity",
     "agy_acp_server",
     "agy_acp_server.par",
     "copilot",

@@ -44,12 +44,22 @@ pub fn approval_summary(name: &str, args: &Option<Value>) -> String {
     let Some(args) = args else {
         return name.to_string();
     };
+    // Where the work goes matters as much as what it is.
+    if name == crate::assistant::START_WORK {
+        let text = |key: &str| args[key].as_str().unwrap_or_default().trim();
+        return format!("{}: {}", text("project"), text("prompt"));
+    }
     let fields: &[&str] = match name {
         "bash" => &["command", "CommandLine"],
         "write" | "edit" | "delete" | "mkdir" => &["path", "Path", "file_path", "filePath"],
         "move" => &["from", "From"],
         "scratchpad" => &["mode"],
         "generate_image" => &["prompt"],
+        "message_chat" => &["text"],
+        "create_project" => &["name", "path", "clone_url"],
+        "worktree_list" => &["project"],
+        "worktree_discard" | "worktree_merge" => &["branch", "path", "project"],
+        "schedule_create" | "schedule_update" => &["title", "prompt"],
         "browser_navigate" => &["url", "action"],
         "browser_click" => &["ref", "selector"],
         "browser_type" => &["text", "ref", "selector"],
@@ -140,13 +150,70 @@ impl ApprovalPolicy {
     }
 }
 
+/// Allowlist entry for every command that only reads ([`bash_command_is_read_only`]), for a run
+/// that may look around with nobody there to ask. Never a prefix a command could start with.
+pub const READ_ONLY_COMMANDS: &str = "<read-only commands>";
+
+/// The script of `zsh -lc "…"`, as Codex reports its commands. `None` unless that is all there
+/// is and its quoting leaves no doubt about what the inner shell gets.
+fn shell_script(command: &str) -> Option<String> {
+    let (shell, rest) = command.trim().split_once(' ')?;
+    let name = ["/bin/", "/usr/bin/"]
+        .iter()
+        .find_map(|dir| shell.strip_prefix(dir))
+        .unwrap_or(shell);
+    if !matches!(name, "sh" | "bash" | "zsh") {
+        return None;
+    }
+    let word = rest
+        .strip_prefix("-lc ")
+        .or_else(|| rest.strip_prefix("-c "))?;
+    let mut script = String::new();
+    let mut chars = word.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => loop {
+                match chars.next()? {
+                    '\'' => break,
+                    c => script.push(c),
+                }
+            },
+            '"' => loop {
+                match chars.next()? {
+                    '"' => break,
+                    // The outer shell would put something else here.
+                    '$' | '`' => return None,
+                    '\\' => match chars.next()? {
+                        c @ ('$' | '`' | '"' | '\\') => script.push(c),
+                        // Any other backslash stays for the inner shell.
+                        c => script.extend(['\\', c]),
+                    },
+                    c => script.push(c),
+                }
+            },
+            c if c.is_ascii_alphanumeric() || "_-./:=,@%+".contains(c) => script.push(c),
+            // A second word, or syntax of the outer shell.
+            _ => return None,
+        }
+    }
+    Some(script)
+}
+
 /// Whether `command` may skip the `bash` prompt because it starts with an allowlisted prefix.
 ///
 /// Prefixes match whole words (`git status` matches `git status -s`, not `git statusx`). Only
 /// simple commands qualify: anything with shell operators, redirection, substitution, globbing
 /// or escapes (`git status; rm -rf ~`, `ls $(…)`, `cat a > b`) always asks, so an allowed prefix
 /// can't smuggle a second command.
+///
+/// [`READ_ONLY_COMMANDS`] in the list lets through whatever only looks.
 pub fn bash_command_allowlisted(command: &str, allowlist: &[String]) -> bool {
+    if allowlist.iter().any(|entry| entry == READ_ONLY_COMMANDS) {
+        let script = shell_script(command);
+        if bash_command_is_read_only(script.as_deref().unwrap_or(command)) {
+            return true;
+        }
+    }
     let Some(words) = simple_command_words(command) else {
         return false;
     };
@@ -1194,6 +1261,40 @@ mod tests {
                 !bash_command_is_read_only(unsafe_cmd),
                 "should reject: {unsafe_cmd}"
             );
+        }
+    }
+
+    #[test]
+    fn a_run_that_may_look_around_is_not_asked_about_reading() {
+        let allowed = [READ_ONLY_COMMANDS.to_string()];
+        for safe in [
+            "rg --files",
+            // As Codex reports it.
+            r#"/bin/zsh -lc "rg --files --hidden -g '"'!.git'"' -g '"'!node_modules'"'""#,
+            "/bin/bash -lc 'git status -s && git log --oneline -5'",
+            "zsh -c ls",
+            r#"/bin/zsh -lc "sed -n '1,80p' README.md""#,
+        ] {
+            assert!(bash_command_allowlisted(safe, &allowed), "{safe}");
+            assert!(!bash_command_allowlisted(safe, &[]), "{safe}");
+        }
+        for asks in [
+            "rm -rf src",
+            "/bin/zsh -lc 'rm -rf src'",
+            "/bin/zsh -lc 'ls; rm x'",
+            "/bin/zsh -lc 'ls' ; rm x",
+            "/bin/zsh -lc ls x",
+            // The outer shell keeps this backslash, so the inner one sees no quotes.
+            r#"/bin/zsh -lc "echo \'; rm -rf x; echo \'""#,
+            r#"/bin/zsh -lc "ls $X""#,
+            r#"/bin/zsh -lc "ls $(rm x)""#,
+            r#"/bin/zsh -lc "ls \$(rm x)""#,
+            "/bin/zsh -lc 'ls",
+            "/tmp/zsh -lc 'ls'",
+            "/bin/zsh -lc \"/bin/zsh -lc 'rm x'\"",
+            "python3 -c 'print(1)'",
+        ] {
+            assert!(!bash_command_allowlisted(asks, &allowed), "{asks}");
         }
     }
 

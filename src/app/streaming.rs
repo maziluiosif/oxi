@@ -22,6 +22,7 @@ impl OxiApp {
         if ws.root_path.is_empty()
             || self.is_remote_workspace(workspace_idx)
             || crate::app_dirs::is_general_chats_dir(&ws.root_path)
+            || crate::assistant::is_chats_dir(&ws.root_path)
         {
             return None;
         }
@@ -802,6 +803,22 @@ impl OxiApp {
         let session_file = self.conv.workspaces[key.workspace_idx].sessions[key.session_idx]
             .session_file
             .clone();
+        if !lead_chat && !session_config.provider.is_pseudo() && session_config.lead.is_none() {
+            let text = chat
+                .iter()
+                .rev()
+                .find(|m| m.role == crate::model::MsgRole::User)
+                .map(|m| m.text.as_str())
+                .unwrap_or_default();
+            crate::router::habits::record(
+                session_config.provider,
+                &session_config.model_id,
+                &session_file
+                    .clone()
+                    .unwrap_or_else(|| self.acp_session_key(key)),
+                text,
+            );
+        }
         let chars_per_token = self.calibrated_chars_per_token(key);
         // Stable key for the per-session ACP subprocess: prefer the session file, falling back
         // to a synthetic id for an as-yet-unsaved chat. Once a chat has been saved it switches

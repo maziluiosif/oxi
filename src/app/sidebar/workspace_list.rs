@@ -24,6 +24,7 @@ impl OxiApp {
         let can_worktree = project_header
             && is_main
             && !crate::app_dirs::is_general_chats_dir(&root_path)
+            && !self.is_assistant_workspace(wi)
             && !self.is_remote_workspace(wi);
         let remote_status = self.remote_status(wi);
         // Moved or deleted since it was added: dimmed, and says so on hover.

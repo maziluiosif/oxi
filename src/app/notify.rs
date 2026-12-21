@@ -47,6 +47,29 @@ impl OxiApp {
     }
 }
 
+impl OxiApp {
+    /// The assistant answered a schedule, or reported on work it started. A chat open here
+    /// already notifies when its response finishes ([`Self::notify_attention`]).
+    pub(super) fn notify_assistant_delivery(&self, host: &str, delivery: &serde_json::Value) {
+        let text = |key: &str| delivery[key].as_str().unwrap_or_default();
+        let file = super::remote::daemon_location(host, text("chat"));
+        let open_here = self
+            .key_for_file(&file)
+            .is_some_and(|key| self.session_by_key(key).messages_loaded);
+        let Some(ctx) = self.remote.ui_context() else {
+            return;
+        };
+        if open_here || !self.conv.settings.notify_in_background || ctx.input(|i| i.focused) {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+            egui::UserAttentionType::Informational,
+        ));
+        let body: String = text("text").chars().take(200).collect();
+        show_desktop_notification(text("title").to_string(), body);
+    }
+}
+
 /// Fire-and-forget: a missing notifier must never block or break the UI thread.
 fn show_desktop_notification(title: String, body: String) {
     // Unit tests drive whole chats with a test context that reports the window as unfocused;

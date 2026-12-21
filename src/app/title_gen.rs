@@ -22,15 +22,9 @@ impl OxiApp {
         if !self.conv.settings.auto_title_chats || self.is_daemon_key(key) {
             return;
         }
-        let config = crate::router::helper_config(
-            &self.conv.settings,
-            self.conv.settings.commit_msg_config(),
-            TITLE_PROMPT_CHARS,
-        );
+        let config = self.conv.settings.commit_msg_config();
         // Agents other than Claude Code and Codex have no one-shot CLI to title with.
-        if (config.is_acp() && !crate::agent::cli_complete::supports(config.provider))
-            || config.provider == crate::settings::LlmProviderKind::Router
-        {
+        if config.is_acp() && !crate::agent::cli_complete::supports(config.provider) {
             return;
         }
         let root = self.conv.workspaces[key.workspace_idx].root_path.clone();
@@ -67,13 +61,16 @@ impl OxiApp {
             return;
         }
         let excerpt: String = prompt.chars().take(TITLE_PROMPT_CHARS).collect();
-        let (rx, _handle) = crate::agent::spawn_completion(crate::agent::CompleteRequest {
-            config,
-            system_prompt: TITLE_SYSTEM_PROMPT.to_string(),
-            user_prompt: format!("Title this request:\n\n{excerpt}"),
-            max_chars: Some(120),
-            effort_override: Some("low".to_string()),
-        });
+        let (rx, _handle) = crate::agent::spawn_completion(
+            &self.conv.settings,
+            crate::agent::CompleteRequest {
+                config,
+                system_prompt: TITLE_SYSTEM_PROMPT.to_string(),
+                user_prompt: format!("Title this request:\n\n{excerpt}"),
+                max_chars: Some(120),
+                effort_override: Some("low".to_string()),
+            },
+        );
         self.conv.title_gen.push((root, file, auto_title, rx));
     }
 
@@ -86,7 +83,9 @@ impl OxiApp {
         for (index, (_, _, _, rx)) in self.conv.title_gen.iter().enumerate() {
             loop {
                 match rx.try_recv() {
-                    Ok(crate::agent::CompleteEvent::Delta(_)) => {}
+                    Ok(
+                        crate::agent::CompleteEvent::Delta(_) | crate::agent::CompleteEvent::Reset,
+                    ) => {}
                     Ok(crate::agent::CompleteEvent::Done(result)) => {
                         finished.push((index, result.ok()));
                         break;

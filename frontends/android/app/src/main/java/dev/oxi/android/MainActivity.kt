@@ -87,8 +87,13 @@ class MainActivity : ComponentActivity() {
                     state.root != null -> 2
                     else -> 1
                 }
-                BackHandler(enabled = screen >= 2) {
-                    if (screen == 3) vm.closeChat() else vm.openWorkspace(null)
+                // The assistant is the first screen; Back leaves the app from there.
+                BackHandler(enabled = screen >= 2 && !state.onAssistant || screen == 1 && state.assistant != null) {
+                    when (screen) {
+                        3 -> vm.closeChat()
+                        2 -> vm.openWorkspace(null)
+                        else -> vm.openAssistant()
+                    }
                 }
                 Box(Modifier.fillMaxSize().background(Oxi.bg)) {
                     AnimatedContent(

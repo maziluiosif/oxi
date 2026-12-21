@@ -116,6 +116,7 @@ pub(super) fn oxi_tool_name(s: &str) -> Option<&'static str> {
         .chain(crate::evidence::tools::NAMES)
         .chain(crate::delegation::NAMES)
         .chain(crate::orchestrator::NAMES)
+        .chain(crate::assistant::NAMES)
         .chain(crate::browser::tools::NAMES)
         .find(|tool| {
             s.strip_suffix(tool)
@@ -204,6 +205,11 @@ fn offers_delegation() -> bool {
     delegation_dir().is_some() && orchestrator_role().is_none()
 }
 
+/// The chat is oxi's assistant: `start_work` takes the place of `delegate_task`.
+fn offers_assistant() -> bool {
+    delegation_dir().is_some_and(|dir| crate::assistant::is_mailbox(&dir))
+}
+
 fn offers_orchestration() -> bool {
     orchestrator_role() == Some(crate::orchestrator::Role::Lead)
 }
@@ -270,7 +276,13 @@ fn instructions() -> String {
         text.push(' ');
         text.push_str(crate::evidence::tools::INSTRUCTIONS);
     }
-    if offers_delegation() {
+    if offers_assistant() {
+        text.push_str(
+            " list_projects, create_project, worktree_*, list_chats, start_work, message_chat, schedule_* and memory_* tools \
+             reach the user's projects, chats, schedules and persistent memory: you are oxi's \
+             assistant.",
+        );
+    } else if offers_delegation() {
         text.push_str(
             " delegate_task hands a task to another agent (another provider or model) through \
              oxi; its report comes back to this chat.",
@@ -363,7 +375,16 @@ fn handle(msg: &Value) -> Option<Value> {
                 })
             };
             if offers_delegation() {
-                tools.extend(crate::delegation::tool_definitions().iter().map(as_mcp));
+                let assistant = offers_assistant();
+                tools.extend(
+                    crate::delegation::tool_definitions()
+                        .iter()
+                        .map(as_mcp)
+                        .filter(|def| !assistant || def["name"] != crate::delegation::DELEGATE),
+                );
+                if assistant {
+                    tools.extend(crate::assistant::tool_definitions().iter().map(as_mcp));
+                }
             }
             if offers_orchestration() {
                 tools.extend(crate::orchestrator::tool_definitions().iter().map(as_mcp));
@@ -411,6 +432,22 @@ fn handle(msg: &Value) -> Option<Value> {
                     Ok(text) => (text, false),
                     Err(e) => (e, true),
                 }
+            };
+            json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
+        }
+        "tools/call"
+            if msg["params"]["name"]
+                .as_str()
+                .is_some_and(|name| crate::assistant::NAMES.contains(&name)) =>
+        {
+            let name = msg["params"]["name"].as_str().unwrap_or_default();
+            let (text, is_error) = match crate::assistant::call(
+                delegation_dir().as_deref(),
+                name,
+                &msg["params"]["arguments"],
+            ) {
+                Ok(text) => (text, false),
+                Err(e) => (e, true),
             };
             json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
         }

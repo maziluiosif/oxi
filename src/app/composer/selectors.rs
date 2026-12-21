@@ -635,10 +635,7 @@ impl OxiApp {
                     let current = (*kind == active).then(|| self.picker_current_id(*kind, options));
                     for (id, name, detail, can_favorite) in self.picker_models_for(*kind, options) {
                         let favorite = can_favorite
-                            && self
-                                .effective_provider_settings()
-                                .favorite_models
-                                .contains(&favorite_key(*kind, &id));
+                            && self.effective_provider_settings().is_starred(*kind, &id);
                         models.push(PickerModel {
                             provider: p,
                             name,
@@ -661,18 +658,12 @@ impl OxiApp {
                 }
                 PickerEvent::ToggleFavorite(i) => {
                     if let Some((kind, id)) = entries.get(i) {
-                        let key = favorite_key(*kind, id);
                         if let Some(host) = self.active_remote_host().map(str::to_string)
                             && let Some(cache) = self.remote.settings.get_mut(&host)
                             && cache.status == crate::app::remote::RemoteSettingsStatus::Ready
                         {
                             let before = cache.original.clone();
-                            let favorites = &mut cache.current.favorite_models;
-                            if let Some(at) = favorites.iter().position(|f| *f == key) {
-                                favorites.remove(at);
-                            } else {
-                                favorites.push(key);
-                            }
+                            cache.current.toggle_star(*kind, id);
                             let updated = cache.current.favorite_models.clone();
                             cache.original.favorite_models = updated.clone();
                             let _ = self.remote_save_settings_patch(
@@ -681,12 +672,7 @@ impl OxiApp {
                                 before,
                             );
                         } else {
-                            let favorites = &mut self.conv.settings.favorite_models;
-                            if let Some(at) = favorites.iter().position(|f| *f == key) {
-                                favorites.remove(at);
-                            } else {
-                                favorites.push(key);
-                            }
+                            self.conv.settings.toggle_star(*kind, id);
                             self.save_settings_quietly();
                         }
                     }
@@ -939,12 +925,25 @@ impl OxiApp {
 
     // ── Permissions ──────────────────────────────────────────────────────────────────────
 
+    fn assistant_permissions(&self) -> bool {
+        self.is_assistant_workspace(self.conv.active_workspace)
+            && self.conv.settings.active_provider != LlmProviderKind::Orchestrator
+            && self
+                .active_session()
+                .config
+                .as_ref()
+                .is_none_or(|cfg| cfg.lead.is_none())
+    }
+
     /// (label, glyph, agent option) of the permission level in force; `None` where there is
     /// no level to pick (Router, Orchestrator).
     fn permission_state(
         &self,
         options: &[AcpConfigOption],
     ) -> Option<(String, &'static str, Option<AcpConfigOption>)> {
+        if self.assistant_permissions() {
+            return Some(("Allow all".to_string(), ICON_LOCK_OPEN, None));
+        }
         let kind = self.conv.settings.active_provider;
         if kind.is_pseudo() {
             return None;
@@ -1026,6 +1025,19 @@ impl OxiApp {
         let Some((label, icon, option)) = self.permission_state(options) else {
             return;
         };
+        if self.assistant_permissions() {
+            let label = if compact { short_level(&label) } else { label };
+            ui.label(crate::ui::chrome::icon_label_job(
+                icon,
+                &label,
+                crate::theme::FS_SMALL,
+                crate::theme::c_text_muted(),
+            ))
+            .on_hover_text(
+                "The assistant always runs tools without approval, including scheduled tasks.",
+            );
+            return;
+        }
         let kind = self.conv.settings.active_provider;
         let is_acp = self.conv.settings.active_config().is_acp();
         let allow_all = self
@@ -1337,11 +1349,6 @@ impl OxiApp {
     }
 }
 
-/// The favorites key of model `id` of `kind`.
-fn favorite_key(kind: LlmProviderKind, id: &str) -> String {
-    format!("{}/{id}", kind.slug())
-}
-
 /// "Xhigh" and "xhigh" read as "Extra high"; the agent's "Default" reads as "Auto".
 fn level_name(value: &str, name: &str) -> String {
     match value {
@@ -1430,6 +1437,23 @@ mod tests {
                 assert_eq!(ids(CodexAcp), ["gpt-test"]);
                 assert_eq!(ids(ClaudeCodeAcp), ["sonnet"]);
             }
+        }
+    }
+
+    #[test]
+    fn assistant_permissions_are_fixed_across_providers() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.active_workspace_mut().root_path =
+            crate::assistant::chats_dir().to_string_lossy().into_owned();
+        for kind in [
+            LlmProviderKind::Router,
+            ClaudeCodeAcp,
+            LlmProviderKind::OpenAi,
+        ] {
+            app.conv.settings.active_provider = kind;
+            assert_eq!(app.permission_state(&[]).unwrap().0, "Allow all");
+            assert!(!app.conv.settings.provider(kind).allow_all_permissions);
         }
     }
 

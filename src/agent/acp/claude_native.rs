@@ -1767,7 +1767,10 @@ async fn read_loop(
     {
         let _ = done.send(ClaudeTurnResult {
             ok: false,
-            error: Some("Claude Code closed the connection.".into()),
+            error: crate::router::quota::turn_error(
+                ctx.last_error.take(),
+                Some("Claude Code closed the connection.".into()),
+            ),
             stop_notice: None,
         });
     }

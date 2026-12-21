@@ -41,6 +41,10 @@ impl OxiApp {
             self.render_sidebar_toolbar(ui);
         }
         ui.add_space(SPACE_SM);
+        if self.conv.sidebar.search.is_empty() && !self.conv.sidebar.history {
+            self.render_assistant_row(ui);
+            ui.add_space(SPACE_SM);
+        }
 
         if let Some(notice) = self.conv.sidebar.notice.clone() {
             use crate::ui::chrome::NoticeOutcome;
@@ -320,7 +324,12 @@ impl OxiApp {
         self.conv.sidebar.drawn_stops.clear();
 
         let active_remote = self.conv.servers.active.host().map(str::to_string);
-        if active_remote.is_none() && self.conv.no_workspace && self.conv.workspaces.len() == 1 {
+        // Only the hidden scratch workspace, or nothing but the assistant's.
+        let no_projects = (self.conv.no_workspace && self.conv.workspaces.len() == 1)
+            || (q.is_empty()
+                && !self.conv.sidebar.history
+                && (0..self.conv.workspaces.len()).all(|wi| self.is_assistant_workspace(wi)));
+        if active_remote.is_none() && no_projects {
             ui.add_space(12.0);
             ui.label(
                 egui::RichText::new("No projects yet. Open a folder to start.")
@@ -687,7 +696,12 @@ impl OxiApp {
 }
 
 /// A narrow icon button that opens a menu, highlighted while its menu is open.
-fn menu_toggle(ui: &mut Ui, size: egui::Vec2, icon: &str, label: &str) -> egui::Response {
+pub(super) fn menu_toggle(
+    ui: &mut Ui,
+    size: egui::Vec2,
+    icon: &str,
+    label: &str,
+) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)

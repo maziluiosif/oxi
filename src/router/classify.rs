@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::bench::TaskKind;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
@@ -43,6 +45,7 @@ impl Tier {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaskProfile {
     pub tier: Tier,
+    pub kind: TaskKind,
     /// Prompt size the next request will carry (history + new message), in tokens.
     pub est_input_tokens: u64,
     /// Expected output for the whole turn, in tokens.
@@ -63,6 +66,145 @@ pub struct ClassifyInput<'a> {
     pub prior_tool_calls: usize,
     /// Tier the router picked for the previous turn of this chat.
     pub previous_tier: Option<Tier>,
+    /// Kind of task the router saw in the previous turn of this chat.
+    pub previous_kind: Option<TaskKind>,
+}
+
+const UI_WORDS: &[&str] = &[
+    "css",
+    "frontend",
+    "front-end",
+    "layout",
+    "button",
+    "website",
+    "landing page",
+    "animation",
+    "responsive",
+    "redesign",
+    "user interface",
+    "color scheme",
+    "sidebar",
+    "pixel",
+    // Romanian
+    "interfaț",
+    "interfat",
+    "buton",
+    "meniu",
+    "animaț",
+    "animat",
+    "culori",
+    "pagina web",
+];
+
+const DEBUG_WORDS: &[&str] = &[
+    "bug",
+    "debug",
+    "crash",
+    "error",
+    "failing",
+    "fails",
+    "broken",
+    "doesn't work",
+    "not working",
+    "panic",
+    "race condition",
+    "deadlock",
+    "memory leak",
+    "root cause",
+    "stack trace",
+    "regression",
+    // Romanian
+    "eroare",
+    "erori",
+    "nu merge",
+    "nu mai merge",
+    "nu funcț",
+    "nu funct",
+    "se blochează",
+    "se blocheaza",
+    "repar",
+    "crapă",
+    "crapa",
+];
+
+const CODE_WORDS: &[&str] = &[
+    "implement",
+    "refactor",
+    "migrat",
+    "rewrite",
+    "feature",
+    "function",
+    "code",
+    "script",
+    "test",
+    "commit",
+    "compile",
+    "build",
+    "deploy",
+    "database",
+    "endpoint",
+    "api",
+    "rename",
+    "fix",
+    // Romanian
+    "codul",
+    "funcți",
+    "functi",
+    "rescrie",
+    "adaug",
+    "modific",
+    "schimb",
+];
+
+const RESEARCH_WORDS: &[&str] = &[
+    "how does",
+    "where is",
+    "find out",
+    "look into",
+    "investigat",
+    "research",
+    "compare",
+    "analyze",
+    "analyse",
+    "review",
+    "documentation",
+    // Romanian
+    "cum funcț",
+    "cum funct",
+    "unde este",
+    "unde e ",
+    "verific",
+    "analiz",
+    "compar",
+    "cercet",
+    "investigh",
+    "document",
+];
+
+/// Whether `word` starts a word of `text` ("api" is in "the API" but not in "rapid").
+fn has_word(text: &str, word: &str) -> bool {
+    text.match_indices(word)
+        .any(|(i, _)| !text[..i].ends_with(|c: char| c.is_alphanumeric()))
+}
+
+/// What a message asks for, from its words alone. Without any hint a short message is
+/// conversation, unless it goes on with earlier work.
+pub fn kind_of(text: &str, previous: Option<TaskKind>) -> TaskKind {
+    let lower = text.to_lowercase();
+    let any = |words: &[&str]| words.iter().any(|w| has_word(&lower, w));
+    if lower.contains("panicked at") || lower.contains("traceback") || lower.contains("error[e") {
+        TaskKind::Debug
+    } else if any(UI_WORDS) {
+        TaskKind::Ui
+    } else if any(DEBUG_WORDS) {
+        TaskKind::Debug
+    } else if any(CODE_WORDS) || lower.contains("```") {
+        TaskKind::Code
+    } else if any(RESEARCH_WORDS) {
+        TaskKind::Research
+    } else {
+        previous.unwrap_or(TaskKind::Chat)
+    }
 }
 
 const HEAVY_WORDS: &[&str] = &[
@@ -171,6 +313,8 @@ pub fn classify(input: &ClassifyInput<'_>) -> TaskProfile {
     let chars = text.chars().count();
     let est_input_tokens = estimate_input(input);
 
+    let kind = kind_of(text, input.previous_kind);
+
     let mut signals: Vec<String> = Vec::new();
     let mut heavy = 0i32;
 
@@ -191,6 +335,7 @@ pub fn classify(input: &ClassifyInput<'_>) -> TaskProfile {
     {
         return TaskProfile {
             tier: prev,
+            kind: input.previous_kind.unwrap_or(kind),
             est_input_tokens,
             est_output_tokens: output_estimate(prev),
             has_images: input.has_images,
@@ -287,6 +432,7 @@ pub fn classify(input: &ClassifyInput<'_>) -> TaskProfile {
 
     TaskProfile {
         tier,
+        kind,
         est_input_tokens,
         est_output_tokens: output_estimate(tier),
         has_images: input.has_images,
@@ -316,6 +462,7 @@ mod tests {
             chars_per_token: 4.0,
             prior_tool_calls: 0,
             previous_tier: None,
+            previous_kind: None,
         })
     }
 
@@ -338,6 +485,22 @@ mod tests {
     }
 
     #[test]
+    fn kinds_follow_the_words() {
+        for (text, kind) in [
+            ("ce părere ai despre filmul ăsta?", TaskKind::Chat),
+            ("give me rapid advice", TaskKind::Chat),
+            ("fix the failing test in parser.rs", TaskKind::Debug),
+            ("nu mai merge conexiunea", TaskKind::Debug),
+            ("implement OAuth for the server", TaskKind::Code),
+            ("refă meniul din setări, e urât", TaskKind::Ui),
+            ("how does the session store work?", TaskKind::Research),
+        ] {
+            assert_eq!(kind_of(text, None), kind, "{text}");
+        }
+        assert_eq!(kind_of("da, hai", Some(TaskKind::Ui)), TaskKind::Ui);
+    }
+
+    #[test]
     fn short_image_continuations_and_large_context_are_not_light() {
         let mut input = ClassifyInput {
             text: "yes",
@@ -347,6 +510,7 @@ mod tests {
             chars_per_token: 4.0,
             prior_tool_calls: 0,
             previous_tier: Some(Tier::Light),
+            previous_kind: None,
         };
         assert!(classify(&input).tier >= Tier::Standard);
         input.has_images = false;
@@ -367,6 +531,7 @@ mod tests {
             chars_per_token: 4.0,
             prior_tool_calls: 0,
             previous_tier: Some(Tier::Heavy),
+            previous_kind: None,
         });
         assert_eq!(p.tier, Tier::Heavy);
     }
@@ -381,6 +546,7 @@ mod tests {
             chars_per_token: 4.0,
             prior_tool_calls: 0,
             previous_tier: None,
+            previous_kind: None,
         });
         assert_eq!(p.tier, Tier::Heavy);
         assert!(p.signals.iter().any(|s| s == "plan mode"));
