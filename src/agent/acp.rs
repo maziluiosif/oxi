@@ -92,6 +92,12 @@ pub(crate) fn refuse_real_agent_cli_in_tests(program: &std::path::Path) -> Resul
     backend::refuse_real_program_in_tests(&program.to_string_lossy())
 }
 
+/// Lift [`refuse_real_agent_cli_in_tests`] in an `#[ignore]`d live test.
+#[cfg(test)]
+pub(crate) fn allow_real_agent_clis() {
+    backend::allow_real_agents();
+}
+
 /// Whether oxi's managed standalone Antigravity ACP server is already downloaded on disk.
 pub(crate) fn antigravity_installed() -> bool {
     antigravity::is_managed_installed()
