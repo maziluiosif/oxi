@@ -1,5 +1,5 @@
 //! Persistent bottom status bar: thin strip below the terminal panel with quick
-//! toggles for Settings and the terminal, browser and git panels, the active chat's context and
+//! toggles for Settings, the command palette, and the terminal, browser and git panels, the active chat's context and
 //! usage limits, and the current git branch.
 
 use eframe::egui::{self, Align, Layout, Stroke};
@@ -85,6 +85,12 @@ impl OxiApp {
                                 ui.close();
                             }
                         });
+                    }
+
+                    if palette_button(ui).clicked() {
+                        self.request_settings_exit(
+                            crate::app::state::SettingsExitAction::CommandPalette,
+                        );
                     }
 
                     if file_shown || !settings_on {
@@ -299,4 +305,23 @@ fn status_bar_divider(ui: &mut egui::Ui) {
         rect.y_range(),
         Stroke::new(1.0, c_border_subtle()),
     );
+}
+
+/// The command palette, beside the settings gear: VS Code's ⌘⇧P, reachable from every view.
+fn palette_button(ui: &mut egui::Ui) -> egui::Response {
+    // macOS's ⌘ glyph; elsewhere a prompt.
+    let glyph = if cfg!(target_os = "macos") {
+        "\u{f0633}"
+    } else {
+        ICON_TERMINAL
+    };
+    let response = crate::ui::chrome::icon_button_plain(ui, glyph, 20.0, false);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Command palette")
+    });
+    response.on_hover_text(if cfg!(target_os = "macos") {
+        "Command palette (\u{2318}\u{21e7}P)"
+    } else {
+        "Command palette (Ctrl+Shift+P)"
+    })
 }

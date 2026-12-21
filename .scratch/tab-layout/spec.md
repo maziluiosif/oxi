@@ -201,6 +201,7 @@ oxi adopts a layout modelled on Orca:
 131. As an oxi user, I want ⌘N, ⌘T and ⌥⌘N to create chat, terminal and file tabs, so that each tab kind has a shortcut.
 132. As an oxi user, I want ⌘W to close any tab kind and ⌘⇧T to reopen, so that closing works the same everywhere.
 133. As an oxi user, I want Ctrl+Tab / Ctrl+⇧Tab (and ⌘⇧]/[ on Mac) to step tabs in strip order, and ⌘1–9 (Alt+1–9 off Mac) to select a tab, so that I can move through tabs from the keyboard.
+134. As an oxi user, I want no header over the chat: the tab strip sits in the title bar, the command palette beside Settings in the status bar, "Find in chat" floating over the chat's top right, and "Send to both" beside send, so that the centre carries no row that repeats the tabs (ticket 29).
 134. As a Windows or Linux user, I want the new shortcuts not to break Fold/Unfold, sidebar stepping, nth-project or server shortcuts, so that existing bindings keep working.
 
 ## Implementation Decisions
@@ -264,6 +265,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
 | Q63 | No lock on `layout.json`; the last writer wins, as with settings.json. | A known limitation, not worth solving in v1. |
 | Q64 | Deleting a chat stops it, closes its tab without pushing it onto the reopen stack, removes it from that stack and deletes its draft. | Nothing should point at a deleted chat. |
 | Q65 | "Send to both" needs two chats you can send to; view-only owned chats don't count. | — |
+| Q66 | **No chat header.** The tab strip takes the title-bar band, clear of the window controls. The breadcrumb, project switcher, title and the "New chat side by side" / "Merge groups" button are dropped; the palette, find and Send to both move (story 134). | With tabs, the header only repeated the strip. |
 
 ### Scope and rollout
 

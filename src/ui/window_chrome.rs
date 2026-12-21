@@ -8,10 +8,6 @@ use eframe::egui::{self, Id, Rect, Sense, Ui, ViewportBuilder, ViewportCommand};
 /// and the matching top-corner toggle band on Windows and Linux).
 pub const TITLEBAR_H: f32 = 38.0;
 
-/// Height of the chat header strip (matches [`TITLEBAR_H`] so top-corner toggles,
-/// breadcrumb and quick actions share one crisp horizontal band).
-pub const CHAT_HEADER_H: f32 = TITLEBAR_H;
-
 /// Horizontal room the macOS traffic lights occupy at the window's left edge.
 const MACOS_TRAFFIC_LIGHTS_W: f32 = 76.0;
 
@@ -307,7 +303,6 @@ mod tests {
             assert!(TOGGLE_SIZE < TITLEBAR_H);
             assert!(RIGHT_CONTROLS_W > RIGHT_TOGGLE_MARGIN + TOGGLE_SIZE);
         }
-        assert_eq!(TITLEBAR_H, CHAT_HEADER_H);
 
         // macOS leaves room for the traffic lights, the sidebar toggle and back / forward.
         assert_eq!(sidebar_toggle_x(true), 80.0);

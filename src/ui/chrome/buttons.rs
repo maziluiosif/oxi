@@ -210,51 +210,6 @@ pub fn icon_button_plain_enabled(
     )
 }
 
-/// Shared dual-pane split icon button for top toolbars (chat header and editor tab strip).
-/// Matches [`icon_button_plain`]'s rounding, hover surface, accent ink, and focus ring.
-pub fn split_pane_button(ui: &mut Ui, label: &str, active: bool, fill_left: bool) -> Response {
-    let size = egui::vec2(26.0, 26.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), active, label)
-    });
-    let hovered = ui.is_enabled() && (resp.hovered() || resp.has_focus());
-    let radius = CornerRadius::same(RADIUS_CHIP);
-    if active {
-        ui.painter().rect_filled(rect, radius, c_row_active());
-    } else if hovered {
-        ui.painter().rect_filled(rect, radius, c_row_hover());
-    }
-    let icon = rect.shrink2(egui::vec2(6.5, 7.5));
-    let color = if active || hovered {
-        c_accent()
-    } else {
-        c_sidebar_section()
-    };
-    ui.painter()
-        .rect_stroke(icon, 2, Stroke::new(1.15, color), egui::StrokeKind::Inside);
-    if active && fill_left {
-        let left_half = egui::Rect::from_min_max(
-            icon.min + egui::vec2(1.5, 1.5),
-            egui::pos2(icon.center().x, icon.bottom() - 1.5),
-        );
-        ui.painter()
-            .rect_filled(left_half, 0, c_accent().gamma_multiply(0.35));
-    }
-    ui.painter().line_segment(
-        [
-            egui::pos2(icon.center().x, icon.top()),
-            egui::pos2(icon.center().x, icon.bottom()),
-        ],
-        Stroke::new(1.0, color),
-    );
-    keyboard_focus_ring(ui, &resp, radius);
-    if ui.is_enabled() && resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    resp
-}
-
 /// Subtle hover pill and keyboard focus ring for clickable status-bar items so text chips
 /// share the same interactive feedback as the neighboring status-bar icon buttons.
 /// `bg_slot` should be reserved via `ui.painter().add(egui::Shape::Noop)` before laying out

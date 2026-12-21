@@ -185,6 +185,34 @@ impl OxiApp {
         matches
     }
 
+    /// The floating "Find in chat" button of the chat at `key`, its top-left corner at `pos`:
+    /// round like "Jump to latest", in line with it.
+    pub(super) fn render_chat_find_button(
+        &mut self,
+        ctx: &egui::Context,
+        key: SessionKey,
+        pos: egui::Pos2,
+    ) {
+        let ids = self.transcript_mut(key).scroll_id;
+        let shortcut = if cfg!(target_os = "macos") {
+            "\u{2318}F"
+        } else {
+            "Ctrl+F"
+        };
+        let clicked = egui::Area::new(ids.with("chat_find_button"))
+            .order(egui::Order::Middle)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                super::floating_round_button(ui, ICON_SEARCH, "Find in chat")
+                    .on_hover_text(format!("Find in chat ({shortcut})"))
+                    .clicked()
+            })
+            .inner;
+        if clicked {
+            self.open_chat_find();
+        }
+    }
+
     /// The floating find bar of the chat at `key`, at the top right of its column.
     pub(super) fn render_chat_find_bar(
         &mut self,

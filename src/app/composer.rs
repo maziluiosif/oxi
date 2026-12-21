@@ -1051,6 +1051,18 @@ impl OxiApp {
         if show_mic {
             budget -= mic_width + 6.0;
         }
+        // "Send to both" while two chats sit side by side, right of everything but send / mic.
+        let send_to_both = self
+            .send_to_both_offered()
+            .then(|| self.sending_to_both())
+            .filter(|&on| {
+                let w = send_to_both_galley(ui, on).size().x + SEND_TO_BOTH_PAD.x;
+                let fits = budget >= w + 6.0;
+                if fits {
+                    budget -= w + 6.0;
+                }
+                fits
+            });
         let show_attach = budget >= ATTACH_DIAM + 6.0;
         if show_attach {
             budget -= ATTACH_DIAM + 6.0;
@@ -1104,6 +1116,12 @@ impl OxiApp {
                 } else {
                     self.send_message();
                 }
+            }
+
+            if let Some(on) = send_to_both
+                && send_to_both_toggle(ui, on).clicked()
+            {
+                self.toggle_send_to_both();
             }
 
             // ── Mic (dictation) button, only when configured in Settings ──
@@ -1217,6 +1235,49 @@ impl OxiApp {
             self.remove_pending_image_at(i);
         }
     }
+}
+
+/// Room around the "Send to both" label.
+const SEND_TO_BOTH_PAD: egui::Vec2 = egui::vec2(10.0, 6.0);
+
+fn send_to_both_galley(ui: &Ui, on: bool) -> std::sync::Arc<egui::Galley> {
+    let text = if on {
+        "\u{2713} Send to both"
+    } else {
+        "Send to both"
+    };
+    ui.painter().layout_no_wrap(
+        text.to_owned(),
+        egui::FontId::proportional(FS_TINY),
+        if on { c_accent() } else { c_text_muted() },
+    )
+}
+
+/// "Send to both" beside send while both groups show a chat you can send to: a checkbox-like
+/// text toggle, accented while on.
+fn send_to_both_toggle(ui: &mut Ui, on: bool) -> egui::Response {
+    let galley = send_to_both_galley(ui, on);
+    let (rect, resp) =
+        ui.allocate_exact_size(galley.size() + SEND_TO_BOTH_PAD, egui::Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Checkbox,
+            ui.is_enabled(),
+            on,
+            "Send to both",
+        )
+    });
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(RADIUS_ROW), c_row_hover());
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    ui.painter().galley(
+        rect.center() - galley.size() * 0.5,
+        galley,
+        egui::Color32::PLACEHOLDER,
+    );
+    resp.on_hover_text("Send each prompt to both chats, each with its own agent and model")
 }
 
 #[cfg(test)]

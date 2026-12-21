@@ -107,7 +107,7 @@ impl OxiApp {
             .fill(c_bg_elevated_2())
             .inner_margin(Margin::symmetric(6, 0))
             .show(ui, |ui| {
-                ui.set_height(crate::ui::window_chrome::CHAT_HEADER_H);
+                ui.set_height(crate::ui::window_chrome::TITLEBAR_H);
                 // Not `ui.horizontal`: that caps the row at `interact_size.y`.
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -490,7 +490,7 @@ fn editor_chat_pill(
     } else if hovered {
         (c_row_hover(), egui::Color32::TRANSPARENT, c_text_strong())
     } else {
-        // Frameless at rest, like the chat header's buttons: only an approval request earns
+        // Frameless at rest, like the status bar's buttons: only an approval request earns
         // the box, so it stands out when it shows.
         (
             egui::Color32::TRANSPARENT,

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, CornerRadius, FontId, Galley, Rect, Response, Sense, Ui};
 
-use super::{GAP, ICON, STRIP_H, TAB_MAX_W, TAB_PAD_X, TabState, pin_button};
+use super::{GAP, ICON, TAB_H, TAB_MAX_W, TAB_PAD_X, TabState, pin_button};
 use crate::theme::*;
 
 /// Room for the corner (✕, pin or unsaved dot) at the right of a tab.
@@ -51,7 +51,7 @@ impl TabShell {
         let TabState { active, reveal } = state;
         let width = TAB_PAD_X * 2.0 + ICON + GAP + after_icon + CORNER_SLOT;
         let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(width, STRIP_H - 4.0), Sense::click_and_drag());
+            ui.allocate_exact_size(egui::vec2(width, TAB_H), Sense::click_and_drag());
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), active, announced)
         });

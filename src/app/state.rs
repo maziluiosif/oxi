@@ -86,6 +86,8 @@ pub enum SettingsExitAction {
     /// The status bar's branch: Source Control's Branches tab, or hide it.
     ToggleGitBranches,
     ToggleBrowserPanel,
+    /// The status bar's command palette button (⌘⇧P).
+    CommandPalette,
 }
 
 /// A destructive action waiting on the shared confirmation modal (see `app::confirm`).

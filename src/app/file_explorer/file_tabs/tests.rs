@@ -608,7 +608,6 @@ fn new_file_opens_an_empty_untitled_buffer_numbered_per_worktree() {
     assert_eq!(strip(&app), ["Chat 1", "Untitled-1", "Untitled-2"]);
     assert_eq!(shown(&app), "Untitled-2");
     assert_eq!(app.conv.editor.active_document().unwrap().content, "");
-    assert_eq!(app.editor_title(), "Untitled-2");
 
     app.select_session_in_workspace(1, 0);
     frame(&mut app);
@@ -651,7 +650,6 @@ fn saving_an_untitled_buffer_writes_the_path_picked_and_turns_its_tab_into_the_f
     assert_eq!(strip(&app), ["Chat 1", "a.rs", "b.rs"]);
     assert_eq!(tab(&app, "a.rs").tab(), untitled, "the same tab, in place");
     assert_eq!(shown(&app), "a.rs");
-    assert_eq!(app.editor_title(), "a.rs");
     let document = app.conv.editor.active_document().unwrap();
     assert!(!document.is_dirty());
     assert_eq!(document.content, "fn main() {}\n");

@@ -209,8 +209,8 @@ impl OxiApp {
                 ui.set_min_width(ui.available_width());
                 ui.set_min_height(ui.available_height());
 
-                // 1. Header bar aligned with the chat header / window title bar.
-                let header_h = crate::ui::window_chrome::CHAT_HEADER_H;
+                // 1. Header bar aligned with the tab strip / window title bar.
+                let header_h = crate::ui::window_chrome::TITLEBAR_H;
                 let (h_rect, _) = ui
                     .allocate_exact_size(Vec2::new(ui.available_width(), header_h), Sense::hover());
                 ui.painter().rect_filled(h_rect, 0.0, c_bg_sidebar());

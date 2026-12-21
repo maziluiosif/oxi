@@ -436,7 +436,7 @@ fn new_tab_follows_the_last_tab_and_all_tabs_keeps_to_the_right() {
     let mut app = app();
     app.restore_layouts();
     let mut harness = egui_kittest::Harness::builder()
-        .with_size(egui::vec2(700.0, 60.0))
+        .with_size(egui::vec2(900.0, 60.0))
         .build_ui_state(
             |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
                 0 => crate::theme::apply_theme(ui.ctx(), "dark"),
@@ -455,5 +455,17 @@ fn new_tab_follows_the_last_tab_and_all_tabs_keeps_to_the_right() {
         all_tabs.left() - new_tab.right() > 300.0,
         "{all_tabs:?} {new_tab:?}"
     );
-    assert!(harness.ctx.content_rect().right() - all_tabs.right() < 20.0);
+    // The strip fills the title-bar band, clear of the window controls at either edge.
+    let window = harness.ctx.content_rect();
+    let first = harness.get_by_label("A1").rect();
+    assert!(
+        first.left() >= window.left() + crate::ui::window_chrome::WINDOW_CONTROLS_W,
+        "{first:?}"
+    );
+    let right_room = window.right() - all_tabs.right();
+    let controls = crate::ui::window_chrome::RIGHT_CONTROLS_W;
+    assert!(
+        (controls..controls + 20.0).contains(&right_room),
+        "{right_room}"
+    );
 }

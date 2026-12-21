@@ -1355,14 +1355,26 @@ impl OxiApp {
             ui.ctx().request_discard("transcript scroll changed");
         }
 
+        // Find in chat floats at the top right of the column: the bar while open, else (on the
+        // current chat only, once it has something to find) the button that opens it.
+        let col_w = column_center_w.min(crate::theme::chat_column_max_width(ui.ctx()));
+        let pad = ((column_center_w - col_w) * 0.5).max(0.0);
+        let col_right = scroll_output.inner_rect.left() + pad + col_w;
+        let find_anchor = egui::pos2(col_right, scroll_output.inner_rect.top() + SPACE_SM);
         if self.conv.transcripts.chat_mut(chat).find.is_some() {
-            let col_w = column_center_w.min(crate::theme::chat_column_max_width(ui.ctx()));
-            let pad = ((column_center_w - col_w) * 0.5).max(0.0);
-            let anchor = egui::pos2(
-                scroll_output.inner_rect.left() + pad + col_w,
-                scroll_output.inner_rect.top() + SPACE_SM,
-            );
-            self.render_chat_find_bar(ui.ctx(), key, anchor, find_count);
+            self.render_chat_find_bar(ui.ctx(), key, find_anchor, find_count);
+        } else if self.current_chat_key() == Some(key)
+            && !self.session_by_key(key).messages.is_empty()
+        {
+            // In the right gutter, in line with "Jump to latest" below it; inside the column's
+            // top-right corner when there is no gutter.
+            let left = if scroll_output.inner_rect.right() - col_right >= FLOATING_BTN + 20.0 {
+                col_right + 12.0
+            } else {
+                col_right - FLOATING_BTN
+            };
+            let pos = egui::pos2(left, find_anchor.y);
+            self.render_chat_find_button(ui.ctx(), key, pos);
         }
 
         // Floating "scroll to bottom" jump button and left-edge turn rail.
@@ -1405,7 +1417,7 @@ impl OxiApp {
             })
         });
         if from_bottom > 80.0 {
-            const BTN: f32 = 32.0;
+            const BTN: f32 = FLOATING_BTN;
             // Sit the button docked just above the composer's top edge. Mirror the real composer
             // height (see `render_composer` in sidebar.rs).
             let composer_h = self.conv.composer.measured_full_h.max(80.0);
@@ -1497,42 +1509,9 @@ impl OxiApp {
                     .order(egui::Order::Foreground)
                     .fixed_pos(pos)
                     .show(ui.ctx(), |ui| {
-                        let look = crate::ui::chrome::IconButtonLook {
-                            fill: c_bg_elevated_2(),
-                            hover_fill: crate::theme::c_row_hover(),
-                            stroke: c_border(),
-                            hover_stroke: c_text_faint(),
-                            rounding: CornerRadius::same((BTN * 0.5) as u8),
-                            glyph: c_text(),
-                        };
-                        // Opaque backdrop + soft shadow so the button separates crisply from
-                        // whatever text, tables or code scroll underneath it.
-                        let shadow_rect = egui::Rect::from_min_size(pos, egui::vec2(BTN, BTN));
-                        ui.painter().add(
-                            egui::epaint::Shadow {
-                                offset: [0, 3],
-                                blur: 14,
-                                spread: 1,
-                                color: egui::Color32::from_black_alpha(135),
-                            }
-                            .as_shape(shadow_rect, CornerRadius::same((BTN * 0.5) as u8)),
-                        );
-                        ui.painter().rect_filled(
-                            shadow_rect.expand(1.5),
-                            CornerRadius::same(((BTN + 3.0) * 0.5) as u8),
-                            c_bg_main().gamma_multiply(0.92),
-                        );
-                        let resp = crate::ui::chrome::icon_button_core(
-                            ui,
-                            ICON_ARROW_DOWN,
-                            egui::vec2(BTN, BTN),
-                            FS_SMALL,
-                            false,
-                            &look,
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Jump to latest");
-                        jump = resp.clicked();
+                        jump = floating_round_button(ui, ICON_ARROW_DOWN, "Jump to latest")
+                            .on_hover_text("Jump to latest")
+                            .clicked();
                     });
             }
             if jump {
@@ -1555,6 +1534,46 @@ impl OxiApp {
             ui.ctx().request_repaint();
         }
     }
+}
+
+/// Size of the round buttons floating over the transcript.
+pub(super) const FLOATING_BTN: f32 = 32.0;
+
+/// A round button floating over the transcript ("Jump to latest", "Find in chat"), at the
+/// cursor of `ui` (an `Area`'s). An opaque backdrop and soft shadow separate it crisply from
+/// whatever text, tables or code scroll underneath it.
+pub(super) fn floating_round_button(ui: &mut Ui, icon: &str, label: &str) -> egui::Response {
+    let size = egui::vec2(FLOATING_BTN, FLOATING_BTN);
+    let rounding = CornerRadius::same((FLOATING_BTN * 0.5) as u8);
+    let look = crate::ui::chrome::IconButtonLook {
+        fill: c_bg_elevated_2(),
+        hover_fill: crate::theme::c_row_hover(),
+        stroke: c_border(),
+        hover_stroke: c_text_faint(),
+        rounding,
+        glyph: c_text(),
+    };
+    let rect = egui::Rect::from_min_size(ui.cursor().min, size);
+    ui.painter().add(
+        egui::epaint::Shadow {
+            offset: [0, 3],
+            blur: 14,
+            spread: 1,
+            color: egui::Color32::from_black_alpha(135),
+        }
+        .as_shape(rect, rounding),
+    );
+    ui.painter().rect_filled(
+        rect.expand(1.5),
+        CornerRadius::same(((FLOATING_BTN + 3.0) * 0.5) as u8),
+        c_bg_main().gamma_multiply(0.92),
+    );
+    let response = crate::ui::chrome::icon_button_core(ui, icon, size, FS_SMALL, false, &look)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    response
 }
 
 /// Room kept above a prompt reached by a jump, for the overlays at the transcript's top.

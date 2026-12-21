@@ -293,37 +293,6 @@ impl OxiApp {
         self.follow_file_tabs(focused);
     }
 
-    /// What the header names while the editor is in front: the file, relative to the worktree,
-    /// and what a diff compares; a commit.
-    pub(crate) fn editor_title(&self) -> String {
-        let root = PathBuf::from(&self.active_workspace().root_path);
-        match self.editor_tab() {
-            Some((_, TabKey::Diff { path, source })) => {
-                return format!(
-                    "{} ({})",
-                    super::support::display_path(&root, path),
-                    super::diff_tabs::source_label(source)
-                );
-            }
-            Some((_, TabKey::Commit(hash))) => return super::diff_tabs::commit_label(hash),
-            _ => {}
-        }
-        let path = match self.conv.editor.active_document() {
-            Some(document) if document.is_scratchpad => return "Scratchpad".into(),
-            Some(document) => match document.untitled {
-                Some(n) => return untitled_name(n),
-                None => document.path.clone(),
-            },
-            None => match self.editor_tab() {
-                Some((_, TabKey::File(path))) => path.clone(),
-                Some((_, TabKey::Scratchpad)) => return "Scratchpad".into(),
-                Some((_, TabKey::Untitled(n))) => return untitled_name(*n),
-                _ => return "Changes".into(),
-            },
-        };
-        super::support::display_path(&root, &path)
-    }
-
     /// The editor for a file tab whose file could not be opened (or is still on its way from a
     /// remote host): why, in place of the text.
     pub(super) fn render_unopened_file_tab(&mut self, ui: &mut eframe::egui::Ui) {

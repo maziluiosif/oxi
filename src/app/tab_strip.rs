@@ -1,5 +1,6 @@
 //! The centre's tab strip: the active worktree's tabs, chats, files, diffs, commits and
-//! terminals alike.
+//! terminals alike. It fills the window's title-bar band (there is no chat header above it),
+//! clear of the window controls at either edge; its empty space still drags the window.
 //!
 //! A chat tab shows its chat's provider icon, status glyph and title, bold while the chat is
 //! unseen; a file, untitled buffer, diff or commit tab its icon and label (see [`file_tab`]); a
@@ -29,11 +30,37 @@ use crate::ui::provider_icon::{IconTone, paint_provider_icon};
 pub(crate) use strip_tabs::StripTab;
 use tab_shell::{CornerClick, TabShell, label_job};
 
-const STRIP_H: f32 = 30.0;
+/// The strip fills the window's title-bar band, beside the window controls.
+const STRIP_H: f32 = crate::ui::window_chrome::TITLEBAR_H;
+/// A tab's height, centred in the strip.
+const TAB_H: f32 = 26.0;
 const TAB_MAX_W: f32 = 200.0;
 const TAB_PAD_X: f32 = 10.0;
 const ICON: f32 = 14.0;
 const GAP: f32 = 6.0;
+/// Allocates the title-bar band at the top of a group (or of the chat column before its tabs
+/// load), draws its bottom line, and returns the part of it clear of the window controls: the
+/// traffic lights, sidebar toggle and back / forward at the window's left edge, the right
+/// sidebar's toggle at its right edge. Empty band space stays a title bar on macOS.
+pub(super) fn title_band(ui: &mut Ui) -> egui::Rect {
+    use crate::ui::window_chrome::{RIGHT_CONTROLS_W, WINDOW_CONTROLS_W};
+    let (_, band) = ui.allocate_space(egui::vec2(ui.available_width(), STRIP_H));
+    ui.painter().hline(
+        band.x_range(),
+        band.bottom() - 0.5,
+        egui::Stroke::new(1.0, c_border_subtle()),
+    );
+    let window = ui.ctx().content_rect();
+    let left = band
+        .left()
+        .max(window.left() + WINDOW_CONTROLS_W + STRIP_GAP);
+    let right = band.right().min(window.right() - RIGHT_CONTROLS_W);
+    egui::Rect::from_min_max(
+        egui::pos2(left, band.top()),
+        egui::pos2(right.max(left), band.bottom()),
+    )
+}
+
 /// The "+" button after the last tab and the all-tabs one at the right of the strip.
 const MENU_BUTTON: egui::Vec2 = egui::vec2(24.0, 22.0);
 /// The room between two tabs, between the strip's buttons, and at both ends of the strip.
@@ -106,6 +133,7 @@ impl OxiApp {
     /// Draws the tabs of `group` of the active worktree, before its chat list has loaded
     /// nothing.
     pub(super) fn render_tab_strip(&mut self, ui: &mut Ui, group: GroupId) {
+        let strip = title_band(ui);
         let wi = self.conv.active_workspace;
         let Some(layout) = self.active_layout() else {
             return;
@@ -134,75 +162,69 @@ impl OxiApp {
         };
         let labels = self.file_tab_labels(&tabs);
         let mut action = None;
-        let strip =
-            egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), STRIP_H));
-        ui.allocate_ui_with_layout(
-            strip.size(),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.add_space(STRIP_GAP);
-                // "+" and "⌄", with room before, between and after them.
-                let buttons_w = 2.0 * MENU_BUTTON.x + 3.0 * STRIP_GAP;
-                // As wide as its tabs, so "+" follows the last; when they overflow, it scrolls.
-                let strip_w = (ui.available_width() - buttons_w).max(0.0);
-                egui::ScrollArea::horizontal()
-                    .id_salt(("chat_tab_strip", group))
-                    .max_width(strip_w)
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                    // Dragging a tab moves it; the strip scrolls near its ends meanwhile.
-                    .scroll_source(egui::scroll_area::ScrollSource {
-                        drag: egui::scroll_area::DragScroll::Never,
-                        ..Default::default()
-                    })
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = STRIP_GAP;
-                            for (tab, label) in tabs.iter().zip(&labels) {
-                                let state = TabState {
-                                    active: Some(tab.tab()) == front,
-                                    reveal,
-                                };
-                                let picked = match (tab, label) {
-                                    (StripTab::Chat(chat), _) => {
-                                        self.chat_tab(ui, wi, *chat, state, splits)
-                                    }
-                                    (StripTab::Terminal(id, n), _) => {
-                                        self.terminal_tab(ui, wi, *id, *n, state, splits)
-                                    }
-                                    (_, Some(label)) => {
-                                        self.file_tab(ui, tab, label, state, splits)
-                                    }
-                                    (_, None) => None,
-                                };
-                                if let Some(a) = picked {
-                                    action = Some(a);
+        let mut strip_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("chat_tab_strip_band", group))
+                .max_rect(strip)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        {
+            let ui = &mut strip_ui;
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(STRIP_GAP);
+            // "+" and "⌄", with room before, between and after them.
+            let buttons_w = 2.0 * MENU_BUTTON.x + 3.0 * STRIP_GAP;
+            // As wide as its tabs, so "+" follows the last; when they overflow, it scrolls.
+            let strip_w = (ui.available_width() - buttons_w).max(0.0);
+            egui::ScrollArea::horizontal()
+                .id_salt(("chat_tab_strip", group))
+                .max_width(strip_w)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                // Dragging a tab moves it; the strip scrolls near its ends meanwhile.
+                .scroll_source(egui::scroll_area::ScrollSource {
+                    drag: egui::scroll_area::DragScroll::Never,
+                    ..Default::default()
+                })
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = STRIP_GAP;
+                        for (tab, label) in tabs.iter().zip(&labels) {
+                            let state = TabState {
+                                active: Some(tab.tab()) == front,
+                                reveal,
+                            };
+                            let picked = match (tab, label) {
+                                (StripTab::Chat(chat), _) => {
+                                    self.chat_tab(ui, wi, *chat, state, splits)
                                 }
+                                (StripTab::Terminal(id, n), _) => {
+                                    self.terminal_tab(ui, wi, *id, *n, state, splits)
+                                }
+                                (_, Some(label)) => self.file_tab(ui, tab, label, state, splits),
+                                (_, None) => None,
+                            };
+                            if let Some(a) = picked {
+                                action = Some(a);
                             }
-                            scroll_while_dragging_tabs(ui);
-                        });
+                        }
+                        scroll_while_dragging_tabs(ui);
                     });
-                ui.add_space(STRIP_GAP);
-                if let Some(a) = new_tab_menu(ui) {
-                    action = Some(a);
-                }
-                let dropdown_left = strip.right() - MENU_BUTTON.x - STRIP_GAP;
-                ui.add_space((dropdown_left - ui.cursor().left()).max(0.0));
-                if let Some(picked) = self.tab_dropdown(ui, wi, &tabs, &labels, front) {
-                    action = Some(match picked {
-                        StripTab::Chat(chat) => StripAction::Show(chat.si),
-                        StripTab::Terminal(id, _) => StripAction::ShowTerminal(id),
-                        other => StripAction::File(other.tab(), FileTabAction::Show),
-                    });
-                }
-            },
-        );
-        // The line the chat header above ends with.
-        ui.painter().hline(
-            strip.x_range(),
-            strip.bottom() - 0.5,
-            egui::Stroke::new(1.0, c_border_subtle()),
-        );
+                });
+            ui.add_space(STRIP_GAP);
+            if let Some(a) = new_tab_menu(ui) {
+                action = Some(a);
+            }
+            let dropdown_left = strip.right() - MENU_BUTTON.x - STRIP_GAP;
+            ui.add_space((dropdown_left - ui.cursor().left()).max(0.0));
+            if let Some(picked) = self.tab_dropdown(ui, wi, &tabs, &labels, front) {
+                action = Some(match picked {
+                    StripTab::Chat(chat) => StripAction::Show(chat.si),
+                    StripTab::Terminal(id, _) => StripAction::ShowTerminal(id),
+                    other => StripAction::File(other.tab(), FileTabAction::Show),
+                });
+            }
+        }
+        drop(strip_ui);
         match action {
             Some(StripAction::Show(si)) => {
                 self.select_session_in_workspace(wi, si);
