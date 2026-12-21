@@ -72,6 +72,9 @@ pub struct ApprovalPolicy {
     pub bash: bool,
     /// Settings > Agent > "Ask before oxi tools".
     pub oxi_tools: crate::settings::OxiToolConfirm,
+    /// Per-provider "Allow all" override: skips all tool, shell, MCP (`UnknownExternal`), and
+    /// built-in oxi tool approvals while leaving interactive questions and plan mode intact.
+    pub allow_all: bool,
 }
 
 impl ApprovalPolicy {
@@ -82,14 +85,19 @@ impl ApprovalPolicy {
             write_edit,
             bash,
             oxi_tools: crate::settings::OxiToolConfirm::defaults(write_edit),
+            allow_all: false,
         }
     }
 
     pub fn from_settings(settings: &crate::settings::AppSettings) -> Self {
+        if settings.active_config().allow_all_permissions {
+            return Self::allow_all();
+        }
         Self {
             write_edit: settings.require_write_edit_approval,
             bash: settings.require_bash_approval,
             oxi_tools: settings.oxi_tool_confirm(),
+            allow_all: false,
         }
     }
 
@@ -98,10 +106,24 @@ impl ApprovalPolicy {
             write_edit: false,
             bash: false,
             oxi_tools: crate::settings::OxiToolConfirm::none(),
+            allow_all: false,
+        }
+    }
+
+    /// Auto-approve every tool call, including unknown external/MCP and built-in oxi tools.
+    pub fn allow_all() -> Self {
+        Self {
+            write_edit: false,
+            bash: false,
+            oxi_tools: crate::settings::OxiToolConfirm::none(),
+            allow_all: true,
         }
     }
 
     pub fn requires_approval(self, name: &str) -> bool {
+        if self.allow_all {
+            return false;
+        }
         // Only there when the user switched computer use on, which is the approval.
         if crate::computer_use::is_tool(name) {
             return false;
@@ -1229,5 +1251,38 @@ mod tests {
         assert!(gate.request(&etx, &cancel, "team", &args).is_err());
         assert!(gate.request(&etx, &cancel, "todo_write", &args).is_err());
         assert!(gate.request(&etx, &cancel, "worker_status", &args).is_err());
+    }
+
+    #[test]
+    fn allow_all_is_per_provider_and_keeps_plan_mode_read_only() {
+        let mut settings = crate::settings::AppSettings::default();
+        settings.active_provider = crate::settings::LlmProviderKind::OpenAi;
+        settings.require_write_edit_approval = true;
+        settings.require_bash_approval = true;
+        settings.oxi_tool_confirmation.insert("team".into(), true);
+        settings
+            .provider_mut(crate::settings::LlmProviderKind::OpenAi)
+            .allow_all_permissions = true;
+
+        let policy = ApprovalPolicy::from_settings(&settings);
+        assert!(policy.allow_all);
+        for tool in ["write", "bash", "team", "spawn_workers", "mcp_custom_tool"] {
+            assert!(!policy.requires_approval(tool), "{tool}");
+        }
+
+        // Another provider without the flag keeps normal approval rules.
+        settings.active_provider = crate::settings::LlmProviderKind::OpenRouter;
+        let other = ApprovalPolicy::from_settings(&settings);
+        assert!(!other.allow_all);
+        assert!(other.requires_approval("bash"));
+        assert!(other.requires_approval("team"));
+        assert!(other.requires_approval("mcp_custom_tool"));
+
+        // Plan mode still refuses mutating tools even under allow_all.
+        let (_dtx, drx) = channel();
+        let mut gate = ApprovalGate::new(ApprovalPolicy::allow_all(), drx).with_plan_mode(true);
+        let (etx, cancel, args) = ctx();
+        assert!(gate.request(&etx, &cancel, "bash", &args).is_err());
+        assert!(gate.request(&etx, &cancel, "write", &args).is_err());
     }
 }

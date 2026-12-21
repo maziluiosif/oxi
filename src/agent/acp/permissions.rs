@@ -63,6 +63,9 @@ pub(super) fn effective_policy_for_mode(
     base: ApprovalPolicy,
     mode: Option<&str>,
 ) -> (ApprovalPolicy, bool) {
+    if base.allow_all {
+        return (base, true);
+    }
     let Some(raw) = mode.map(str::trim).filter(|m| !m.is_empty()) else {
         return (base, false);
     };
@@ -73,6 +76,7 @@ pub(super) fn effective_policy_for_mode(
                 write_edit: true,
                 bash: true,
                 oxi_tools: base.oxi_tools,
+                allow_all: false,
             },
             false,
         ),
@@ -81,6 +85,7 @@ pub(super) fn effective_policy_for_mode(
                 write_edit: false,
                 bash: true,
                 oxi_tools: base.oxi_tools,
+                allow_all: false,
             },
             false,
         ),
@@ -89,6 +94,7 @@ pub(super) fn effective_policy_for_mode(
                 write_edit: false,
                 bash: false,
                 oxi_tools: base.oxi_tools,
+                allow_all: false,
             },
             true,
         ),
@@ -137,6 +143,9 @@ pub(super) async fn handle_permission(
         Some(ApprovalDecision::Approve)
     } else if plan_mode && !acp_kind_is_read_only(kind) && !oxi_read_only {
         Some(ApprovalDecision::Deny)
+    } else if effective_policy.allow_all {
+        // Answer with `allow_always` when offered so the agent stops asking too.
+        Some(ApprovalDecision::ApproveRest)
     } else if *auto_approve
         || (bypass_external && !is_oxi_tool)
         || crate::computer_use::is_acp_tool(&pr.params["toolCall"])
@@ -381,5 +390,16 @@ mod tests {
         let (unknown, bypass) = effective_policy_for_mode(base, Some("custom_mode"));
         assert_eq!(unknown, base);
         assert!(!bypass);
+
+        // allow_all overrides every mode and covers built-in oxi and unknown MCP tools too.
+        let allow_all = ApprovalPolicy::allow_all();
+        for mode in [None, Some("default"), Some("ask"), Some("custom_mode")] {
+            let (p, bypass) = effective_policy_for_mode(allow_all, mode);
+            assert!(p.allow_all && bypass, "{mode:?} must bypass everything");
+            assert!(!p.requires_approval("bash"));
+            assert!(!p.requires_approval("edit"));
+            assert!(!p.requires_approval("team"));
+            assert!(!p.requires_approval("mcp_custom_tool"));
+        }
     }
 }

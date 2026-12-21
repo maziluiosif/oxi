@@ -2569,3 +2569,172 @@ async fn handle_permission_follows_active_composer_mode() {
     drop(stdin);
     let _ = child.wait().await;
 }
+
+#[tokio::test]
+async fn handle_permission_allow_all_skips_prompts_but_keeps_plan_and_elicitations() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let mut child = Command::new(crate::agent::test_python_executable())
+        .args([
+            "-u",
+            "-c",
+            "import sys\nfor line in sys.stdin:\n sys.stdout.write(line)\n sys.stdout.flush()\n",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdin = Arc::new(AsyncMutex::new(child.stdin.take().unwrap()));
+    let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+
+    let (ev_tx, ev_rx) = channel();
+    let (appr_tx, mut appr_rx) = channel();
+    let mut bash_allowlist = Vec::new();
+    let mut allowed_tools = Vec::new();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut auto_approve = false;
+
+    // Built-in oxi tool in manual `default` mode: allow_all auto-approves with allow_always.
+    let oxi_req = PermReq {
+        id: json!(1),
+        params: json!({
+            "sessionId": "s1",
+            "toolCall": {
+                "toolCallId": "call-oxi",
+                "title": "mcp__oxi__spawn_workers",
+                "name": "mcp__oxi__spawn_workers",
+                "kind": "other",
+                "rawInput": {}
+            },
+            "options": [
+                {"optionId": "allow-always", "kind": "allow_always", "name": "Always"},
+                {"optionId": "allow-once", "kind": "allow_once", "name": "Allow"},
+                {"optionId": "reject-once", "kind": "reject_once", "name": "Reject"}
+            ]
+        }),
+        child_cancel: None,
+        withdrawn: None,
+    };
+    handle_permission(
+        &stdin,
+        ev_tx.clone(),
+        &mut appr_rx,
+        ApprovalPolicy::allow_all(),
+        &mut bash_allowlist,
+        &mut allowed_tools,
+        false,
+        Some("default"),
+        &cancel,
+        &mut auto_approve,
+        oxi_req,
+    )
+    .await;
+    let events = drain(&ev_rx);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ApprovalRequest { .. })),
+        "allow_all must not prompt for oxi tools: {events:?}"
+    );
+    let line = tokio::time::timeout(Duration::from_secs(5), stdout.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["result"]["outcome"]["optionId"], "allow-always");
+
+    // Plan mode still denies mutating calls under allow_all.
+    let edit_req = PermReq {
+        id: json!(2),
+        params: json!({
+            "sessionId": "s1",
+            "toolCall": {
+                "toolCallId": "call-edit",
+                "title": "edit file",
+                "kind": "edit",
+                "rawInput": {"file_path": "/tmp/foo.rs"}
+            },
+            "options": [
+                {"optionId": "allow-once", "kind": "allow_once", "name": "Allow"},
+                {"optionId": "reject-once", "kind": "reject_once", "name": "Reject"}
+            ]
+        }),
+        child_cancel: None,
+        withdrawn: None,
+    };
+    handle_permission(
+        &stdin,
+        ev_tx.clone(),
+        &mut appr_rx,
+        ApprovalPolicy::allow_all(),
+        &mut bash_allowlist,
+        &mut allowed_tools,
+        true,
+        Some("default"),
+        &cancel,
+        &mut auto_approve,
+        edit_req,
+    )
+    .await;
+    let line = tokio::time::timeout(Duration::from_secs(5), stdout.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["result"]["outcome"]["optionId"], "reject-once");
+
+    // Interactive questions (elicitation) still reach the user under allow_all.
+    appr_tx
+        .send(ApprovalDecision::Elicitation(
+            json!({"action": "accept", "content": {"choice": "a"}}),
+        ))
+        .unwrap();
+    let elicit_req = PermReq {
+        id: json!(3),
+        params: json!({
+            "sessionId": "s1",
+            "mode": "form",
+            "message": "Pick an option",
+            "requestedSchema": {
+                "type": "object",
+                "properties": { "choice": { "type": "string" } }
+            }
+        }),
+        child_cancel: None,
+        withdrawn: None,
+    };
+    handle_permission(
+        &stdin,
+        ev_tx,
+        &mut appr_rx,
+        ApprovalPolicy::allow_all(),
+        &mut bash_allowlist,
+        &mut allowed_tools,
+        false,
+        Some("default"),
+        &cancel,
+        &mut auto_approve,
+        elicit_req,
+    )
+    .await;
+    let events = drain(&ev_rx);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ElicitationRequest { .. })),
+        "allow_all must keep interactive questions: {events:?}"
+    );
+    let line = tokio::time::timeout(Duration::from_secs(5), stdout.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["result"]["action"], "accept");
+
+    drop(stdin);
+    let _ = child.wait().await;
+}
