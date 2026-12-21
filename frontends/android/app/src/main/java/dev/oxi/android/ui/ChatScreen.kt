@@ -422,10 +422,11 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
             voiceSupported = "voice" in state.features,
             onDraft = { draft = it; vm.setDraft(chat, it) },
             onSend = {
-                vm.setDraft(chat, "")
-                vm.send(draft)
-                draft = ""
-                (context as? MainActivity)?.askForNotifications()
+                // BasicTextField includes composing text in onValueChange. The server
+                // acknowledgement refreshes draftSeed, ending that composition.
+                if (vm.send(draft)) {
+                    (context as? MainActivity)?.askForNotifications()
+                }
             },
             onStop = { vm.cancel() },
             onPicker = { picker = true },
@@ -915,6 +916,7 @@ private fun Composer(
         }
         BasicTextField(
             value = draft,
+            readOnly = chat.sending,
             onValueChange = onDraft,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = Oxi.text),
             cursorBrush = SolidColor(Oxi.copper),

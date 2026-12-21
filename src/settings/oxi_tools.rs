@@ -91,6 +91,14 @@ pub const OXI_TOOLS: &[OxiToolInfo] = &[
         "Creates, clones, or registers a project folder in oxi.",
     ),
     tool(
+        "remove_project",
+        "Remove project",
+        Assistant,
+        true,
+        false,
+        "Removes a project from oxi; moves its folder to the Trash only when asked and safe.",
+    ),
+    tool(
         "worktree_list",
         "List worktrees",
         Assistant,

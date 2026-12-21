@@ -578,7 +578,6 @@ impl OxiApp {
             })
             .collect();
         user_attachments.append(&mut self.conv.composer.pending_texts);
-        self.conv.composer.input.clear();
         self.conv.transcript.scroll_to_bottom_once = true;
 
         // Expand @path mentions into attached file/folder context for the agent.
@@ -590,7 +589,56 @@ impl OxiApp {
         } else {
             super::mentions::expand_at_mentions(&text, &cwd)
         };
-        self.start_prompt(key, &text, &expanded, &user_attachments);
+        if self.start_prompt(key, &text, &expanded, &user_attachments) {
+            self.conv.composer.input.clear();
+        } else {
+            // Synchronous dispatch failure. Keep the original text (before @ expansion)
+            // and attachments. For a deferred send, send_queued puts them back in the queue.
+            self.conv.composer.pending_images = pending;
+            self.conv.composer.pending_texts = user_attachments
+                .into_iter()
+                .skip(self.conv.composer.pending_images.len())
+                .collect();
+            self.notify_composer("Message not sent. Your draft was kept.");
+        }
+    }
+
+    /// A prompt its server never took (refused, or the connection went first): back into the
+    /// chat's composer when that is empty, so nothing typed is lost, with the reason.
+    pub(crate) fn restore_unsent_prompt(&mut self, key: SessionKey, text: &str, error: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+        let Some(session) = self
+            .conv
+            .workspaces
+            .get(key.workspace_idx)
+            .and_then(|w| w.sessions.get(key.session_idx))
+        else {
+            return;
+        };
+        // Only into the chat that sent it: rows may have moved since.
+        if !session
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == MsgRole::User)
+            .is_some_and(|m| m.text == text)
+        {
+            return;
+        }
+        if key == self.active_session_key() {
+            if self.conv.composer.input.trim().is_empty() {
+                self.conv.composer.input = text.to_string();
+                self.conv.composer.focus_next_frame = true;
+                self.notify_composer(format!(
+                    "Message not sent ({error}). Your text is back in the composer."
+                ));
+            }
+        } else if session.input_text.trim().is_empty() {
+            self.conv.workspaces[key.workspace_idx].sessions[key.session_idx].input_text =
+                text.to_string();
+        }
     }
 
     /// Submit a worker report or lead follow-up directly, without interpreting composer commands or attaching files.
@@ -606,7 +654,7 @@ impl OxiApp {
         text: &str,
         expanded: &str,
         user_attachments: &[UserAttachment],
-    ) {
+    ) -> bool {
         let run = self.run_state_mut(key);
         run.begin_waiting_response();
         run.stream_error = None;
@@ -650,7 +698,9 @@ impl OxiApp {
             }
             let run = self.run_state_mut(key);
             run.end_waiting_response();
+            return false;
         }
+        true
     }
 
     pub(crate) fn materialize_prompt(
@@ -1266,6 +1316,30 @@ mod relay_tests {
 #[cfg(test)]
 mod missing_folder_tests {
     use super::*;
+
+    #[test]
+    fn a_prompt_the_server_never_took_goes_back_to_the_composer() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        let key = app.active_session_key();
+        app.materialize_prompt(key, "deploy the fix", &[]);
+        app.restore_unsent_prompt(key, "something else", "Not connected to mini");
+        assert!(
+            app.conv.composer.input.is_empty(),
+            "only the prompt that chat sent"
+        );
+        app.conv.composer.input = "new draft".into();
+        app.restore_unsent_prompt(key, "deploy the fix", "Not connected to mini");
+        assert_eq!(
+            app.conv.composer.input, "new draft",
+            "a new draft is never overwritten"
+        );
+        app.conv.composer.input.clear();
+        app.restore_unsent_prompt(key, "deploy the fix", "Not connected to mini");
+        assert_eq!(app.conv.composer.input, "deploy the fix");
+        let (notice, _) = app.conv.composer.notice.clone().expect("a notice");
+        assert!(notice.contains("Not connected to mini"), "{notice}");
+    }
 
     #[test]
     fn a_project_whose_folder_is_gone_keeps_the_draft_and_says_why() {

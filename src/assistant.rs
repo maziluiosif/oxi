@@ -26,6 +26,7 @@ pub mod schedule;
 
 pub const LIST_PROJECTS: &str = "list_projects";
 pub const CREATE_PROJECT: &str = "create_project";
+pub const REMOVE_PROJECT: &str = "remove_project";
 pub const WORKTREE_LIST: &str = "worktree_list";
 pub const WORKTREE_DISCARD: &str = "worktree_discard";
 pub const WORKTREE_MERGE: &str = "worktree_merge";
@@ -39,9 +40,10 @@ pub const MEMORY_SAVE: &str = "memory_save";
 pub const MEMORY_FORGET: &str = "memory_forget";
 pub const MEMORY_SEARCH: &str = "memory_search";
 pub const MEMORY_READ: &str = "memory_read";
-pub const NAMES: [&str; 15] = [
+pub const NAMES: [&str; 16] = [
     LIST_PROJECTS,
     CREATE_PROJECT,
+    REMOVE_PROJECT,
     WORKTREE_LIST,
     WORKTREE_DISCARD,
     WORKTREE_MERGE,
@@ -125,7 +127,7 @@ tools. Do not read, investigate or change a project's code from this chat — de
 this conversation stays short and focused. Use message_chat when an existing chat is already about it (list_chats \
 finds it), else start_work; the project agent reads files, investigates and implements. If the user asks for a \
 new project that is not in list_projects, create or register it with create_project first, then use start_work \
-in it. Write a self-contained prompt with the user's goal and constraints, since that agent sees nothing of this \
+in it. When the user asks to remove or delete a project, use remove_project: by default it only removes the project from oxi and leaves its folder alone; set delete_from_disk only when the user explicitly asked to delete the files too (it moves the folder to the Trash and refuses when anything is uncommitted or unpushed — tell the user why, never work around it). Write a self-contained prompt with the user's goal and constraints, since that agent sees nothing of this \
 conversation. Ask the user only when it is not clear which project is meant; never guess. The report comes back to \
 this chat as a message when the work ends, so say what you started and end your turn instead of waiting. \
 Use worktree_list, worktree_merge and worktree_discard to inspect, merge or clean up oxi-managed git worktrees.\n\
@@ -204,6 +206,15 @@ pub fn tool_definitions() -> Vec<Value> {
                 "clone_url": { "type": "string", "description": "Optional git URL to clone into the target folder." }
             }),
             &[],
+        ),
+        define(
+            REMOVE_PROJECT,
+            "Remove a project from oxi: it leaves the sidebar and list_projects; its folder and chats stay (adding the folder again brings them back). With delete_from_disk the folder is also moved to the Trash, but only if it is a git repository with no uncommitted changes, stashes, work trees or commits missing from its remote; otherwise nothing is changed and the reason is returned. Refuses while a chat in the project runs.".into(),
+            json!({
+                "project": { "type": "string", "description": "Project name or folder, from list_projects" },
+                "delete_from_disk": { "type": "boolean", "description": "Also move the project's folder to the Trash. Only when the user explicitly asked to delete the files; default false" }
+            }),
+            &["project"],
         ),
         define(
             WORKTREE_LIST,

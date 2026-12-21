@@ -49,3 +49,38 @@ class VoiceTest {
         assertTrue(rmsLevel(loud, loud.size) > 0.7f)
     }
 }
+
+class ComposerSendTest {
+    @Test
+    fun anEmptyFinalPassKeepsTheLiveText() {
+        assertEquals("Final", dictatedText("  Final ", "live"))
+        assertEquals("trimite asta", dictatedText("", " trimite asta "))
+        assertEquals("trimite asta", dictatedText(null, "trimite asta"))
+        assertNull(dictatedText("  ", "   "))
+        assertNull(dictatedText(null, ""))
+    }
+
+    @Test
+    fun aMessageThatCannotGoNowIsRefusedNotDropped() {
+        assertNull(sendRefusal("salut", 0, 0, false))
+        assertNull(sendRefusal("", 1, 0, false))
+        assertEquals("", sendRefusal("  ", 0, 0, false))
+        assertTrue(sendRefusal("salut", 0, 1, false)!!.isNotEmpty())
+        assertTrue(sendRefusal("salut", 0, 0, true)!!.isNotEmpty())
+    }
+}
+
+class RemovalCheckTest {
+    @Test
+    fun parsesWhatDeletingAProjectFolderWouldLose() {
+        val clean = parseRemovalCheck(JSONObject("""{"git": true, "unversioned": false, "blockers": [], "busy": false}"""))
+        assertTrue(clean.allowsTrash(false))
+        val dirty = parseRemovalCheck(JSONObject("""{"blockers": ["2 uncommitted changes (a, b)"], "busy": false}"""))
+        assertEquals(listOf("2 uncommitted changes (a, b)"), dirty.blockers)
+        assertTrue(!dirty.allowsTrash(true))
+        val plain = parseRemovalCheck(JSONObject("""{"unversioned": true, "blockers": []}"""))
+        assertTrue(!plain.allowsTrash(false))
+        assertTrue(plain.allowsTrash(true))
+        assertTrue(!parseRemovalCheck(JSONObject("""{"busy": true}""")).allowsTrash(true))
+    }
+}

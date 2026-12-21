@@ -78,6 +78,7 @@ import dev.oxi.android.Endpoint
 import dev.oxi.android.OxiViewModel
 import dev.oxi.android.R
 import dev.oxi.android.UiState
+import dev.oxi.android.RemovalCheck
 import dev.oxi.android.Workspace
 
 fun ago(secs: Long?): String {
@@ -137,9 +138,12 @@ fun TopBar(
 
 // ---- workspaces -----------------------------------------------------------------------------
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WorkspacesScreen(vm: OxiViewModel, state: UiState) {
     var servers by remember { mutableStateOf(false) }
+    var removing by remember(state.activeId) { mutableStateOf<Workspace?>(null) }
+    val canRemove = "workspace_remove" in state.features
     var browse by remember { mutableStateOf(false) }
     Scaffold(
         containerColor = Oxi.bg,
@@ -198,7 +202,9 @@ fun WorkspacesScreen(vm: OxiViewModel, state: UiState) {
                 item { UpdateBanner(vm, state) }
                 item { ShareBanner(vm, state, "Pick a project, then a chat") }
                 item { SectionLabel("Projects") }
-                items(projects, key = { it.path }) { ws -> WorkspaceRow(ws, state.home) { vm.openWorkspace(ws.path) } }
+                items(projects, key = { it.path }) { ws ->
+                    WorkspaceRow(ws, state.home, onLongClick = if (canRemove) ({ removing = ws }) else null) { vm.openWorkspace(ws.path) }
+                }
                 if (projects.isEmpty()) {
                     item { Text("No projects with chats yet. Open a folder to start.", color = Oxi.muted, modifier = Modifier.padding(8.dp)) }
                 }
@@ -206,10 +212,11 @@ fun WorkspacesScreen(vm: OxiViewModel, state: UiState) {
         }
     }
     if (servers) ServersSheet(vm, state) { servers = false }
+    removing?.let { ws -> RemoveProjectDialog(vm, ws, state.active?.name) { removing = null } }
     if (browse) {
         FolderPicker(vm, start = state.home ?: "~", onDismiss = { browse = false }) { path ->
             browse = false
-            vm.openWorkspace(path)
+            vm.openWorkspace(path, fromPicker = true)
         }
     }
 }
@@ -250,14 +257,79 @@ fun SectionLabel(text: String) {
     )
 }
 
+/**
+ * Remove a project from oxi on the server. Its folder stays unless the user ticks the box, and
+ * then only goes (to the Trash) when the server finds nothing that exists only there.
+ */
 @Composable
-private fun WorkspaceRow(ws: Workspace, home: String?, onClick: () -> Unit) {
+private fun RemoveProjectDialog(vm: OxiViewModel, ws: Workspace, server: String?, onDismiss: () -> Unit) {
+    var deleteFolder by remember { mutableStateOf(false) }
+    var allowUnversioned by remember { mutableStateOf(false) }
+    var check by remember { mutableStateOf<Result<RemovalCheck>?>(null) }
+    LaunchedEffect(deleteFolder) {
+        if (deleteFolder && check == null) check = vm.removalCheck(ws.path)
+    }
+    val found = check?.getOrNull()
+    val canConfirm = !deleteFolder || found?.allowsTrash(allowUnversioned) == true
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Oxi.surface,
+        title = { Text(if (deleteFolder) "Delete project?" else "Remove project?") },
+        text = {
+            Column {
+                Text(
+                    if (deleteFolder) "\u201c${ws.name}\u201d will be removed from oxi and its folder moved to the Trash${server?.let { " on $it" } ?: ""}."
+                    else "\u201c${ws.name}\u201d will be removed from oxi. Its folder and chats are kept; open the folder again to see them.",
+                    color = Oxi.muted,
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 12.dp).clickable { deleteFolder = !deleteFolder },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    androidx.compose.material3.Checkbox(checked = deleteFolder, onCheckedChange = { deleteFolder = it })
+                    Text("Also move its folder to the Trash", style = MaterialTheme.typography.bodyMedium)
+                }
+                if (deleteFolder) {
+                    val failure = check?.exceptionOrNull()
+                    when {
+                        check == null -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Oxi.copper)
+                        failure != null -> Text("Could not check the folder: ${failure.message}", color = Oxi.red, style = MaterialTheme.typography.bodySmall)
+                        found!!.busy -> Text("A chat in this project is still running; stop it first.", color = Oxi.red, style = MaterialTheme.typography.bodySmall)
+                        found.blockers.isNotEmpty() -> Column {
+                            Text("The folder can't be deleted:", color = Oxi.red, style = MaterialTheme.typography.bodySmall)
+                            found.blockers.forEach { Text("\u2022 $it", color = Oxi.red, style = MaterialTheme.typography.bodySmall) }
+                        }
+                        found.unversioned -> Column {
+                            Text("Not a git repository: nothing else keeps a copy of its files.", color = Oxi.yellow, style = MaterialTheme.typography.bodySmall)
+                            Row(Modifier.clickable { allowUnversioned = !allowUnversioned }, verticalAlignment = Alignment.CenterVertically) {
+                                androidx.compose.material3.Checkbox(checked = allowUnversioned, onCheckedChange = { allowUnversioned = it })
+                                Text("Move it to the Trash anyway", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        else -> Text("Git reports no pending changes or unpushed branch commits. Ignored files will move too.", color = Oxi.muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = canConfirm,
+                onClick = { vm.removeWorkspace(ws.path, deleteFolder, allowUnversioned); onDismiss() },
+            ) { Text(if (deleteFolder) "Move to Trash" else "Remove", color = if (canConfirm) Oxi.red else Oxi.faint) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun WorkspaceRow(ws: Workspace, home: String?, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(Oxi.surface)
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

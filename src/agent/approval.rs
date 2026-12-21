@@ -57,6 +57,7 @@ pub fn approval_summary(name: &str, args: &Option<Value>) -> String {
         "generate_image" => &["prompt"],
         "message_chat" => &["text"],
         "create_project" => &["name", "path", "clone_url"],
+        "remove_project" => &["project", "delete_from_disk"],
         "worktree_list" => &["project"],
         "worktree_discard" | "worktree_merge" => &["branch", "path", "project"],
         "schedule_create" | "schedule_update" => &["title", "prompt"],
