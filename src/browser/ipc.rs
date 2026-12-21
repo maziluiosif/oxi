@@ -11,6 +11,7 @@ use std::path::Path;
 #[cfg(not(test))]
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rand::Rng as _;
@@ -34,6 +35,8 @@ pub(crate) struct BridgeEndpoint {
 }
 
 static ENDPOINT: OnceLock<BridgeEndpoint> = OnceLock::new();
+static LAST_ADVERTISED_GUI_VISIBLE: AtomicBool = AtomicBool::new(false);
+static HAS_ADVERTISED_GUI_VISIBLE: AtomicBool = AtomicBool::new(false);
 
 #[cfg(not(test))]
 fn endpoint_file_path() -> PathBuf {
@@ -46,7 +49,19 @@ fn is_loopback_url(url: &str) -> bool {
     url.starts_with("http://127.0.0.1:") || url.starts_with("http://[::1]:")
 }
 
-fn write_endpoint_file_at(path: &Path, ep: &BridgeEndpoint, pid: u32) -> Result<(), String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PersistedEndpoint {
+    endpoint: BridgeEndpoint,
+    pid: Option<u32>,
+    gui_window_visible: Option<bool>,
+}
+
+fn write_endpoint_file_at(
+    path: &Path,
+    ep: &BridgeEndpoint,
+    pid: u32,
+    gui_window_visible: bool,
+) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         #[cfg(unix)]
@@ -59,6 +74,7 @@ fn write_endpoint_file_at(path: &Path, ep: &BridgeEndpoint, pid: u32) -> Result<
         "url": ep.url,
         "token": ep.token,
         "pid": pid,
+        "gui_window_visible": gui_window_visible,
     })
     .to_string();
     crate::fsutil::write_atomic(path, payload.as_bytes())?;
@@ -70,7 +86,7 @@ fn write_endpoint_file_at(path: &Path, ep: &BridgeEndpoint, pid: u32) -> Result<
     Ok(())
 }
 
-fn read_endpoint_file_at(path: &Path) -> Option<(BridgeEndpoint, Option<u32>)> {
+fn read_endpoint_file_at(path: &Path) -> Option<PersistedEndpoint> {
     let raw = fs::read_to_string(path).ok()?;
     let val: Value = serde_json::from_str(&raw).ok()?;
     let url = val["url"].as_str()?.trim().to_string();
@@ -79,26 +95,52 @@ fn read_endpoint_file_at(path: &Path) -> Option<(BridgeEndpoint, Option<u32>)> {
         return None;
     }
     let pid = val["pid"].as_u64().and_then(|p| u32::try_from(p).ok());
-    Some((BridgeEndpoint { url, token }, pid))
+    let gui_window_visible = val["gui_window_visible"].as_bool();
+    Some(PersistedEndpoint {
+        endpoint: BridgeEndpoint { url, token },
+        pid,
+        gui_window_visible,
+    })
 }
 
 fn cleanup_endpoint_file_at(path: &Path, pid: u32) {
-    if let Some((_, Some(file_pid))) = read_endpoint_file_at(path)
-        && file_pid == pid
+    if let Some(entry) = read_endpoint_file_at(path)
+        && entry.pid == Some(pid)
     {
         let _ = fs::remove_file(path);
     }
 }
 
-pub(crate) fn read_persisted_endpoint() -> Option<BridgeEndpoint> {
+fn read_persisted_entry() -> Option<PersistedEndpoint> {
     #[cfg(test)]
     {
         None
     }
     #[cfg(not(test))]
     {
-        read_endpoint_file_at(&endpoint_file_path()).map(|(ep, _)| ep)
+        read_endpoint_file_at(&endpoint_file_path())
     }
+}
+
+pub(crate) fn read_persisted_endpoint() -> Option<BridgeEndpoint> {
+    read_persisted_entry().map(|e| e.endpoint)
+}
+
+/// Update the persisted endpoint's `gui_window_visible` hint whenever visibility changes so
+/// standalone/headless MCP processes can skip hidden or minimized GUI instances immediately.
+pub(crate) fn publish_gui_visibility(gui_window_visible: bool) {
+    let prev = LAST_ADVERTISED_GUI_VISIBLE.swap(gui_window_visible, Ordering::AcqRel);
+    let first = !HAS_ADVERTISED_GUI_VISIBLE.swap(true, Ordering::AcqRel);
+    #[cfg(not(test))]
+    if (first || prev != gui_window_visible)
+        && let Some(ep) = ENDPOINT.get()
+        && let Err(e) =
+            write_endpoint_file_at(&endpoint_file_path(), ep, std::process::id(), gui_window_visible)
+    {
+        log::warn!("browser ipc: failed updating endpoint visibility: {e}");
+    }
+    #[cfg(test)]
+    let _ = (prev, first);
 }
 
 /// Remove the persisted GUI browser bridge file on clean GUI shutdown if it belongs to this PID.
@@ -131,7 +173,11 @@ pub(crate) fn ensure_started() -> Option<BridgeEndpoint> {
 
     #[cfg(not(test))]
     {
-        if let Err(e) = write_endpoint_file_at(&endpoint_file_path(), &endpoint, std::process::id())
+        let visible = super::BrowserManager::shared().gui_window_visible();
+        LAST_ADVERTISED_GUI_VISIBLE.store(visible, Ordering::Release);
+        HAS_ADVERTISED_GUI_VISIBLE.store(true, Ordering::Release);
+        if let Err(e) =
+            write_endpoint_file_at(&endpoint_file_path(), &endpoint, std::process::id(), visible)
         {
             log::warn!("browser ipc: failed writing endpoint file: {e}");
         }
@@ -179,6 +225,8 @@ pub(crate) fn resolved_endpoint() -> Option<BridgeEndpoint> {
 enum ForwardError {
     /// Could not connect to the bridge (e.g. GUI closed or restarted on a new port).
     Unreachable,
+    /// Bridge is reachable, but asked the caller to run locally (e.g. hidden/unresponsive GUI).
+    FallbackLocal,
     /// Connected, but the bridge returned an HTTP/protocol error.
     Protocol(String),
 }
@@ -187,6 +235,7 @@ fn post_tool(
     ep: &BridgeEndpoint,
     name: &str,
     args: &Value,
+    require_visible_gui: bool,
 ) -> Result<Result<String, String>, ForwardError> {
     if !is_loopback_url(&ep.url) {
         return Err(ForwardError::Protocol(
@@ -198,10 +247,13 @@ fn post_tool(
 
     let url = ep.url.clone();
     let token = ep.token.clone();
-    let body = json!({
+    let mut body = json!({
         "name": name,
         "arguments": args,
     });
+    if require_visible_gui {
+        body["require_visible_gui"] = json!(true);
+    }
 
     rt.block_on(async move {
         let client = reqwest::Client::builder()
@@ -237,6 +289,8 @@ fn post_tool(
         }
         if val["ok"].as_bool() == Some(true) {
             Ok(Ok(val["output"].as_str().unwrap_or_default().to_string()))
+        } else if val["fallback_local"].as_bool() == Some(true) {
+            Err(ForwardError::FallbackLocal)
         } else {
             Ok(Err(val["error"]
                 .as_str()
@@ -246,12 +300,16 @@ fn post_tool(
     })
 }
 
+fn should_forward_in_local_mode(entry: &PersistedEndpoint) -> bool {
+    entry.gui_window_visible == Some(true)
+}
+
 /// Forward a browser tool call from an external `oxi acp-todo-mcp` process or `oxi headless --daemon`
 /// to a running Oxi GUI bridge so the live Browser panel updates in real time.
-/// Returns `None` when this process hosts the bridge itself or when no live GUI bridge is reachable
-/// (allowing a clean fallback to in-process headless Chromium).
+/// Returns `None` when this process hosts the bridge itself, when no live visible GUI bridge is
+/// suitable, or when the bridge asks to fall back to in-process headless Chromium.
 pub(crate) fn try_call_remote(name: &str, args: &Value) -> Option<Result<String, String>> {
-    // 1. Explicit env bridge (passed to `oxi acp-todo-mcp` at spawn).
+    // 1. Explicit env bridge (passed to `oxi acp-todo-mcp` by a running GUI process).
     if let (Ok(url), Ok(token)) = (
         std::env::var(BRIDGE_URL_ENV),
         std::env::var(BRIDGE_TOKEN_ENV),
@@ -260,16 +318,18 @@ pub(crate) fn try_call_remote(name: &str, args: &Value) -> Option<Result<String,
         let token = token.trim().to_string();
         if !url.is_empty() && !token.is_empty() {
             let env_ep = BridgeEndpoint { url, token };
-            match post_tool(&env_ep, name, args) {
+            match post_tool(&env_ep, name, args, false) {
                 Ok(res) => return Some(res),
+                Err(ForwardError::FallbackLocal) => return None,
                 Err(ForwardError::Protocol(e)) => return Some(Err(e)),
                 Err(ForwardError::Unreachable) => {
                     // The GUI may have restarted on a new ephemeral port; check the fresh endpoint file.
                     if let Some(fresh) = read_persisted_endpoint()
                         && fresh != env_ep
                     {
-                        match post_tool(&fresh, name, args) {
+                        match post_tool(&fresh, name, args, false) {
                             Ok(res) => return Some(res),
+                            Err(ForwardError::FallbackLocal) => return None,
                             Err(ForwardError::Protocol(e)) => return Some(Err(e)),
                             Err(ForwardError::Unreachable) => {}
                         }
@@ -286,13 +346,18 @@ pub(crate) fn try_call_remote(name: &str, args: &Value) -> Option<Result<String,
         return None;
     }
 
-    // 3. Separate process (e.g. `oxi headless --daemon` or `oxi acp-todo-mcp` started before GUI):
-    //    discover a running Oxi GUI bridge dynamically.
-    let persisted = read_persisted_endpoint()?;
-    match post_tool(&persisted, name, args) {
+    // 3. Separate process (e.g. `oxi headless --daemon` or `oxi acp-todo-mcp` started without GUI):
+    //    when LOCAL_MODE_ENV is set, only route to a persisted GUI endpoint that explicitly
+    //    advertises a visible window, and ask the bridge to confirm before executing.
+    let local_mode = std::env::var_os(LOCAL_MODE_ENV).is_some();
+    let entry = read_persisted_entry()?;
+    if local_mode && !should_forward_in_local_mode(&entry) {
+        return None;
+    }
+    match post_tool(&entry.endpoint, name, args, local_mode) {
         Ok(res) => Some(res),
+        Err(ForwardError::FallbackLocal | ForwardError::Unreachable) => None,
         Err(ForwardError::Protocol(e)) => Some(Err(e)),
-        Err(ForwardError::Unreachable) => None,
     }
 }
 
@@ -411,6 +476,17 @@ async fn handle_connection(
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
+    let require_visible_gui = parsed["require_visible_gui"].as_bool().unwrap_or(false);
+
+    if let Some(reason) = reject_for_hidden_gui(require_visible_gui) {
+        write_http_json(
+            stream,
+            200,
+            &json!({"ok": false, "fallback_local": true, "error": reason}),
+        )
+        .await;
+        return Ok(());
+    }
 
     let result = tokio::task::spawn_blocking(move || super::tools::call_local(&name, &args))
         .await
@@ -420,11 +496,35 @@ async fn handle_connection(
         Ok(output) => {
             write_http_json(stream, 200, &json!({"ok": true, "output": output})).await;
         }
+        Err(error) if super::webview::is_unresponsive_error(&error) => {
+            write_http_json(
+                stream,
+                200,
+                &json!({"ok": false, "fallback_local": true, "error": error}),
+            )
+            .await;
+        }
         Err(error) => {
             write_http_json(stream, 200, &json!({"ok": false, "error": error})).await;
         }
     }
     Ok(())
+}
+
+fn reject_for_hidden_gui(require_visible_gui: bool) -> Option<&'static str> {
+    if !require_visible_gui {
+        return None;
+    }
+    let mgr = super::BrowserManager::shared();
+    if !mgr.gui_window_visible() {
+        return Some("GUI window is hidden or minimized; falling back to local headless Chromium");
+    }
+    if mgr.use_native_webview() && !mgr.gui_browser_visible() {
+        return Some(
+            "Native WebView panel is hidden or obstructed; falling back to local headless Chromium",
+        );
+    }
+    None
 }
 
 async fn write_http_json(stream: &mut tokio::net::TcpStream, status: u16, body: &Value) {
@@ -461,10 +561,17 @@ mod tests {
             url: "http://127.0.0.1:45678/tool".into(),
             token: "deadbeef".into(),
         };
-        write_endpoint_file_at(&path, &ep, 4242).unwrap();
-        let (loaded, pid) = read_endpoint_file_at(&path).expect("endpoint file should parse");
-        assert_eq!(loaded, ep);
-        assert_eq!(pid, Some(4242));
+        write_endpoint_file_at(&path, &ep, 4242, true).unwrap();
+        let entry = read_endpoint_file_at(&path).expect("endpoint file should parse");
+        assert_eq!(entry.endpoint, ep);
+        assert_eq!(entry.pid, Some(4242));
+        assert_eq!(entry.gui_window_visible, Some(true));
+        assert!(should_forward_in_local_mode(&entry));
+
+        write_endpoint_file_at(&path, &ep, 4242, false).unwrap();
+        let hidden = read_endpoint_file_at(&path).expect("endpoint file should parse");
+        assert_eq!(hidden.gui_window_visible, Some(false));
+        assert!(!should_forward_in_local_mode(&hidden));
 
         // Cleanup by another PID must leave the file intact.
         cleanup_endpoint_file_at(&path, 9999);
@@ -475,6 +582,54 @@ mod tests {
         assert!(!path.exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_endpoint_without_visibility_skips_forwarding_in_local_mode() {
+        let dir =
+            crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-browser-ipc-legacy", "d");
+        let path = dir.join("browser.endpoint");
+        fs::create_dir_all(&dir).unwrap();
+        crate::fsutil::write_atomic(
+            &path,
+            br#"{"url":"http://127.0.0.1:45678/tool","token":"secret","pid":1}"#,
+        )
+        .unwrap();
+        let entry = read_endpoint_file_at(&path).expect("legacy endpoint should parse");
+        assert_eq!(entry.gui_window_visible, None);
+        assert!(!should_forward_in_local_mode(&entry));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn post_tool_reports_fallback_local_from_bridge() {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let body = r#"{"ok":false,"fallback_local":true,"error":"GUI hidden"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+
+        let ep = BridgeEndpoint {
+            url: format!("http://{addr}/tool"),
+            token: "tok".into(),
+        };
+        let res = tokio::task::spawn_blocking(move || {
+            post_tool(&ep, "browser_snapshot", &json!({}), true)
+        })
+        .await
+        .unwrap();
+        assert!(matches!(res, Err(ForwardError::FallbackLocal)));
+        server.await.unwrap();
     }
 
     #[test]

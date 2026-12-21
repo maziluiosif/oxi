@@ -214,6 +214,7 @@ pub fn call(name: &str, args: &Value) -> Result<String, String> {
 /// Execute a browser tool directly against this process's [`super::BrowserManager`].
 pub(crate) fn call_local(name: &str, args: &Value) -> Result<String, String> {
     let mgr = super::BrowserManager::shared();
+    mgr.load_settings_if_headless();
     let rt = crate::runtime::runtime()?;
 
     let activity_label = describe_activity(name, args);

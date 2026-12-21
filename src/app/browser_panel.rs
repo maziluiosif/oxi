@@ -105,7 +105,9 @@ impl OxiApp {
         let reclaim_focus =
             host.is_running() && (clicked_outside_webview || ctx.egui_wants_keyboard_input());
 
-        let visible = !obstructed && mgr.use_native_webview() && bounds_px.is_some();
+        let window_visible = !ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let visible = window_visible && !obstructed && mgr.use_native_webview() && bounds_px.is_some();
+        mgr.set_gui_visibility(window_visible, visible);
         host.sync(frame, bounds_px, visible, reclaim_focus);
     }
     pub(crate) fn toggle_browser_panel(&mut self) {
@@ -135,6 +137,12 @@ impl OxiApp {
         mgr.set_repaint_ctx(ctx.clone());
         mgr.set_backend(self.conv.settings.browser_backend);
         mgr.set_custom_binary_path(&self.conv.settings.browser_binary_path);
+        let window_visible = !ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let browser_visible =
+            window_visible && self.right_sidebar_browser_shown() && !self.conv.settings_page.open;
+        if self.native_webview.is_none() {
+            mgr.set_gui_visibility(window_visible, browser_visible);
+        }
         if self.conv.settings.browser_auto_open
             && !self.conv.settings_page.open
             && mgr.take_auto_open_request()

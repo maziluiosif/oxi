@@ -92,3 +92,66 @@ async fn legacy_chat_discovers_gui_and_only_offers_enabled_browser_tools() {
     assert_eq!(names, ["browser_snapshot"]);
     assert_eq!(replies[2]["result"]["content"][0]["text"], "live tab");
 }
+
+#[tokio::test]
+async fn local_mode_skips_hidden_gui_endpoint() {
+    let home = unique_temp_path(&std::env::temp_dir(), "oxi-mcp-hidden-gui", "d");
+    let config = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        home.join(".config")
+    };
+    let dir = config.join("oxi");
+    std::fs::create_dir_all(dir.join("run")).unwrap();
+    let gui = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/tool"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok":true,"output":"gui"})))
+        .expect(0)
+        .mount(&gui)
+        .await;
+    let ep = json!({
+        "url": format!("{}/tool", gui.uri()),
+        "token": "test-token",
+        "gui_window_visible": false,
+    });
+    write_atomic(&dir.join("run/browser.endpoint"), ep.to_string().as_bytes()).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oxi"))
+        .arg("acp-todo-mcp")
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &config)
+        .env("OXI_EVIDENCE_DIR", &home)
+        .env("OXI_BROWSER_LOCAL", "1")
+        .env_remove("OXI_BROWSER_BRIDGE_URL")
+        .env_remove("OXI_BROWSER_BRIDGE_TOKEN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    // Unsafe scheme fails locally in sanitize_url without launching Chromium while proving the
+    // request was never forwarded to the hidden GUI bridge.
+    let call = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "browser_navigate", "arguments": {"url": "javascript:void(0)"}}
+    });
+    writeln!(input, "{call}").unwrap();
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    std::fs::remove_dir_all(&home).unwrap();
+    assert!(output.status.success());
+    let reply: Value = serde_json::from_str(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(reply["result"]["isError"], true);
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("blocked URL scheme"), "{text}");
+}

@@ -82,6 +82,7 @@ pub struct BrowserUiSnapshot {
 
 struct ManagedEngine {
     child: Option<Child>,
+    _profile_guard: Option<discovery::ProfileGuard>,
     port: u16,
     binary_name: String,
     active_tab_id: Option<String>,
@@ -111,6 +112,8 @@ pub struct BrowserManager {
     stream_gen: AtomicU64,
     refresh_in_flight: AtomicBool,
     auto_open_pending: AtomicBool,
+    gui_window_visible: AtomicBool,
+    gui_browser_visible: AtomicBool,
     repaint_ctx: Mutex<Option<eframe::egui::Context>>,
 }
 
@@ -135,6 +138,8 @@ impl BrowserManager {
                 stream_gen: AtomicU64::new(0),
                 refresh_in_flight: AtomicBool::new(false),
                 auto_open_pending: AtomicBool::new(false),
+                gui_window_visible: AtomicBool::new(false),
+                gui_browser_visible: AtomicBool::new(false),
                 repaint_ctx: Mutex::new(None),
             })
         }))
@@ -142,6 +147,54 @@ impl BrowserManager {
 
     pub fn set_repaint_ctx(&self, ctx: eframe::egui::Context) {
         *self.repaint_ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+    }
+
+    pub(crate) fn has_ui(&self) -> bool {
+        self.repaint_ctx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    pub(crate) fn set_gui_visibility(&self, window_visible: bool, browser_visible: bool) {
+        self.gui_window_visible
+            .store(window_visible, Ordering::Release);
+        self.gui_browser_visible
+            .store(browser_visible, Ordering::Release);
+        ipc::publish_gui_visibility(window_visible);
+    }
+
+    pub(crate) fn gui_window_visible(&self) -> bool {
+        self.gui_window_visible.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn gui_browser_visible(&self) -> bool {
+        self.gui_browser_visible.load(Ordering::Acquire)
+    }
+
+    /// Apply `browser_backend` and `browser_binary_path` from a `settings.json` payload.
+    pub(crate) fn apply_settings_json(&self, val: &Value) {
+        if let Some(raw_backend) = val.get("browser_backend").and_then(Value::as_str)
+            && let Ok(backend) =
+                serde_json::from_value::<BrowserBackend>(Value::String(raw_backend.to_string()))
+        {
+            self.set_backend(backend);
+        }
+        if let Some(path) = val.get("browser_binary_path").and_then(Value::as_str) {
+            self.set_custom_binary_path(path);
+        }
+    }
+
+    /// In standalone MCP / headless processes (where `OxiApp` never runs), pick up
+    /// `browser_binary_path` and `browser_backend` directly from `settings.json`.
+    pub(crate) fn load_settings_if_headless(&self) {
+        #[cfg(not(test))]
+        if !self.has_ui()
+            && let Ok(bytes) = std::fs::read(crate::settings::AppSettings::config_path())
+            && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
+        {
+            self.apply_settings_json(&val);
+        }
     }
 
     pub(crate) fn request_repaint(&self) {
@@ -412,6 +465,7 @@ impl BrowserManager {
 
             let mut eng = ManagedEngine {
                 child: Some(launched.child),
+                _profile_guard: Some(launched.profile_guard),
                 port: launched.port,
                 binary_name: launched.binary_name.clone(),
                 active_tab_id: None,
@@ -473,14 +527,16 @@ impl BrowserManager {
                 }),
             )
             .await;
-        let gen_id = self.stream_gen.fetch_add(1, Ordering::AcqRel) + 1;
-        Self::spawn_frame_pump(session.frames(), gen_id);
-        if let Err(e) = session
-            .start_screencast(eng.viewport_w, eng.viewport_h)
-            .await
-        {
-            // Not fatal: the periodic refresh falls back to screenshots.
-            log::warn!("browser: screencast unavailable, using screenshots: {e}");
+        if self.has_ui() {
+            let gen_id = self.stream_gen.fetch_add(1, Ordering::AcqRel) + 1;
+            Self::spawn_frame_pump(session.frames(), gen_id);
+            if let Err(e) = session
+                .start_screencast(eng.viewport_w, eng.viewport_h)
+                .await
+            {
+                // Not fatal: the periodic refresh falls back to screenshots.
+                log::warn!("browser: screencast unavailable, using screenshots: {e}");
+            }
         }
         eng.active_tab_id = Some(tab_id.to_string());
         eng.session = Some(session);
@@ -540,6 +596,9 @@ impl BrowserManager {
         eng: &mut ManagedEngine,
         capture_frame: bool,
     ) -> Result<(), String> {
+        if !self.has_ui() {
+            return Ok(());
+        }
         let tabs_raw = fetch_cdp_tabs(eng.port).await.unwrap_or_default();
         let active_id = eng.active_tab_id.clone();
         let tabs: Vec<TabInfo> = tabs_raw
@@ -1177,9 +1236,9 @@ impl BrowserManager {
             let deadline = Instant::now() + timeout;
             while Instant::now() < deadline {
                 let matched = if let Some(sel) = selector {
+                    let sel_json = serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string());
                     let js = format!(
-                        "Boolean(document.querySelector({}))",
-                        serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string())
+                        "(() => {{ {DEEP_DOM_HELPER_JS} return Boolean(__oxiQueryDeep({sel_json})); }})()"
                     );
                     self.webview
                         .eval_raw(&js, Duration::from_secs(3))
@@ -1188,9 +1247,10 @@ impl BrowserManager {
                         .and_then(|v| v.as_bool())
                         == Some(true)
                 } else if let Some(needle) = text {
+                    let needle_json =
+                        serde_json::to_string(needle).unwrap_or_else(|_| "\"\"".to_string());
                     let js = format!(
-                        "(document.body && document.body.innerText || '').includes({})",
-                        serde_json::to_string(needle).unwrap_or_else(|_| "\"\"".to_string())
+                        "(() => {{ {DEEP_DOM_HELPER_JS} return __oxiTextDeep().includes({needle_json}); }})()"
                     );
                     self.webview
                         .eval_raw(&js, Duration::from_secs(3))
@@ -1232,15 +1292,16 @@ impl BrowserManager {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             let matched = if let Some(sel) = selector {
+                let sel_json = serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string());
                 let js = format!(
-                    "Boolean(document.querySelector({}))",
-                    serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string())
+                    "(() => {{ {DEEP_DOM_HELPER_JS} return Boolean(__oxiQueryDeep({sel_json})); }})()"
                 );
                 eval_raw(sess, &js).await.ok().and_then(|v| v.as_bool()) == Some(true)
             } else if let Some(needle) = text {
+                let needle_json =
+                    serde_json::to_string(needle).unwrap_or_else(|_| "\"\"".to_string());
                 let js = format!(
-                    "(document.body && document.body.innerText || '').includes({})",
-                    serde_json::to_string(needle).unwrap_or_else(|_| "\"\"".to_string())
+                    "(() => {{ {DEEP_DOM_HELPER_JS} return __oxiTextDeep().includes({needle_json}); }})()"
                 );
                 eval_raw(sess, &js).await.ok().and_then(|v| v.as_bool()) == Some(true)
             } else {
@@ -1291,7 +1352,9 @@ impl BrowserManager {
                         }),
                     )
                     .await;
-                let _ = sess.start_screencast(w, h).await;
+                if self.has_ui() {
+                    let _ = sess.start_screencast(w, h).await;
+                }
             }
             let _ = self.sync_ui_from_engine(eng, true).await;
         }
@@ -1540,6 +1603,99 @@ fn resolve_target_selector(
     )
 }
 
+/// Shared JS helpers for traversing open Shadow DOM roots and same-origin iframes so
+/// login/2FA widgets embedded in custom elements or frames stay discoverable and clickable.
+pub(crate) const DEEP_DOM_HELPER_JS: &str = r#"
+const __oxiCollectRoots = (rootDoc, out, crossOriginFrames) => {
+  const stack = [{ root: rootDoc, doc: rootDoc }];
+  const seen = new Set();
+  while (stack.length > 0) {
+    const item = stack.shift();
+    if (!item || !item.root || seen.has(item.root)) continue;
+    seen.add(item.root);
+    out.push(item);
+    let nodes = [];
+    try { nodes = item.root.querySelectorAll('*'); } catch (_) {}
+    for (const el of nodes) {
+      if (el.shadowRoot) {
+        stack.push({ root: el.shadowRoot, doc: item.doc });
+      }
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let childDoc = null;
+        try { childDoc = el.contentDocument; } catch (_) {}
+        if (childDoc) {
+          stack.push({ root: childDoc, doc: childDoc });
+        } else if (crossOriginFrames) {
+          const src = el.getAttribute('src') || '(blank/sandboxed)';
+          crossOriginFrames.push(String(src).slice(0, 120));
+        }
+      }
+    }
+  }
+};
+const __oxiFrameOffset = (el) => {
+  let ox = 0, oy = 0;
+  let win = el && el.ownerDocument && el.ownerDocument.defaultView;
+  for (let i = 0; i < 12 && win && win !== window; i++) {
+    let fe = null;
+    try { fe = win.frameElement; } catch (_) { break; }
+    if (!fe) break;
+    const fr = fe.getBoundingClientRect();
+    ox += fr.left + (fe.clientLeft || 0);
+    oy += fr.top + (fe.clientTop || 0);
+    win = fe.ownerDocument && fe.ownerDocument.defaultView;
+  }
+  return { x: ox, y: oy };
+};
+const __oxiQueryDeep = (sel) => {
+  const roots = [];
+  __oxiCollectRoots(document, roots, null);
+  for (const entry of roots) {
+    let el = null;
+    try { el = entry.root.querySelector(sel); } catch (_) {}
+    if (el) {
+      const off = __oxiFrameOffset(el);
+      return { el, offsetX: off.x, offsetY: off.y };
+    }
+  }
+  return null;
+};
+const __oxiActiveElementDeep = () => {
+  let el = document.activeElement;
+  for (let i = 0; i < 12 && el; i++) {
+    if (el.shadowRoot && el.shadowRoot.activeElement) {
+      el = el.shadowRoot.activeElement;
+      continue;
+    }
+    if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+      try {
+        const inner = el.contentDocument && el.contentDocument.activeElement;
+        if (inner && inner !== el.contentDocument.body) {
+          el = inner;
+          continue;
+        }
+      } catch (_) {}
+    }
+    break;
+  }
+  return el;
+};
+const __oxiTextDeep = () => {
+  const roots = [];
+  __oxiCollectRoots(document, roots, null);
+  const parts = [];
+  const seenDocs = new Set();
+  for (const entry of roots) {
+    if (entry.doc && !seenDocs.has(entry.doc)) {
+      seenDocs.add(entry.doc);
+      const t = (entry.doc.body && entry.doc.body.innerText) || '';
+      if (t.trim()) parts.push(t.trim());
+    }
+  }
+  return parts.join('\n\n');
+};
+"#;
+
 async fn resolve_element_center(
     sess: &cdp::CdpSession,
     css_selector: &str,
@@ -1547,13 +1703,16 @@ async fn resolve_element_center(
     let sel_json = serde_json::to_string(css_selector).map_err(|e| e.to_string())?;
     let js = format!(
         r#"(() => {{
-            const el = document.querySelector({sel_json});
-            if (!el) return {{ error: "Element not found: " + {sel_json} }};
+            {DEEP_DOM_HELPER_JS}
+            const found = __oxiQueryDeep({sel_json});
+            if (!found) return {{ error: "Element not found: " + {sel_json} }};
+            const el = found.el;
             el.scrollIntoView({{ block: "center", inline: "center", behavior: "instant" }});
+            const off = __oxiFrameOffset(el);
             const r = el.getBoundingClientRect();
             if (r.width === 0 && r.height === 0) return {{ error: "Element has zero size (hidden): " + {sel_json} }};
             const label = (el.getAttribute("aria-label") || el.innerText || el.value || el.tagName).trim().slice(0, 60);
-            return {{ x: r.left + r.width / 2, y: r.top + r.height / 2, label }};
+            return {{ x: off.x + r.left + r.width / 2, y: off.y + r.top + r.height / 2, label }};
         }})()"#
     );
     let val = eval_raw(sess, &js).await?;
@@ -1573,33 +1732,36 @@ async fn resolve_element_center(
 async fn focus_selector(sess: &cdp::CdpSession, css_selector: &str) -> Result<(), String> {
     let sel_json = serde_json::to_string(css_selector).map_err(|e| e.to_string())?;
     let js = format!(
-        r#"(() => {{ const el = document.querySelector({sel_json}); if (el && el.focus) el.focus(); }})()"#
+        r#"(() => {{ {DEEP_DOM_HELPER_JS} const found = __oxiQueryDeep({sel_json}); if (found && found.el && found.el.focus) found.el.focus(); }})()"#
     );
     let _ = eval_raw(sess, &js).await;
     Ok(())
 }
 
 async fn clear_focused_input(sess: &cdp::CdpSession) -> Result<(), String> {
-    let js = r#"(() => {
-        const el = document.activeElement;
+    let js = format!(
+        r#"(() => {{
+        {DEEP_DOM_HELPER_JS}
+        const el = __oxiActiveElementDeep();
         if (!el) return;
-        if (el.isContentEditable) {
+        if (el.isContentEditable) {{
             el.textContent = '';
-            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('input', {{ bubbles: true }}));
             return;
-        }
-        if ('value' in el) {
+        }}
+        if ('value' in el) {{
             const proto = el.tagName === 'TEXTAREA'
                 ? HTMLTextAreaElement.prototype
                 : HTMLInputElement.prototype;
             const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
             if (setter) setter.call(el, '');
             else el.value = '';
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-    })()"#;
-    let _ = eval_raw(sess, js).await;
+            el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+            el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+        }}
+    }})()"#
+    );
+    let _ = eval_raw(sess, &js).await;
     Ok(())
 }
 
@@ -1748,9 +1910,17 @@ fn format_console_logs(logs: &[ConsoleEntry], net_errs: &[NetworkError]) -> Stri
 fn build_snapshot_js() -> String {
     format!(
         r#"(() => {{
+            {DEEP_DOM_HELPER_JS}
             const MAX_EL = {SNAPSHOT_MAX_ELEMENTS};
             const MAX_TEXT = {SNAPSHOT_MAX_TEXT_CHARS};
-            document.querySelectorAll('[data-oxi-ref]').forEach(el => el.removeAttribute('data-oxi-ref'));
+            const roots = [];
+            const crossOriginFrames = [];
+            __oxiCollectRoots(document, roots, crossOriginFrames);
+            for (const entry of roots) {{
+                try {{
+                    entry.root.querySelectorAll('[data-oxi-ref]').forEach(el => el.removeAttribute('data-oxi-ref'));
+                }} catch (_) {{}}
+            }}
 
             const selector = [
                 'a[href]', 'button', 'input', 'textarea', 'select', 'summary',
@@ -1762,48 +1932,58 @@ fn build_snapshot_js() -> String {
             const items = [];
             const seen = new Set();
             let idx = 1;
-            for (const el of document.querySelectorAll(selector)) {{
+            for (const entry of roots) {{
                 if (items.length >= MAX_EL) break;
-                if (seen.has(el)) continue;
-                seen.add(el);
-                const style = window.getComputedStyle(el);
-                if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
-                const r = el.getBoundingClientRect();
-                if (r.width < 2 || r.height < 2) continue;
+                let matches = [];
+                try {{ matches = entry.root.querySelectorAll(selector); }} catch (_) {{}}
+                const win = (entry.doc && entry.doc.defaultView) || window;
+                const inSubframe = entry.doc && entry.doc !== document;
+                const inShadow = typeof ShadowRoot !== 'undefined' && entry.root instanceof ShadowRoot;
+                for (const el of matches) {{
+                    if (items.length >= MAX_EL) break;
+                    if (seen.has(el)) continue;
+                    seen.add(el);
+                    const style = win.getComputedStyle(el);
+                    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
+                    const r = el.getBoundingClientRect();
+                    if (r.width < 2 || r.height < 2) continue;
 
-                const ref = 'e' + (idx++);
-                el.setAttribute('data-oxi-ref', ref);
+                    const ref = 'e' + (idx++);
+                    el.setAttribute('data-oxi-ref', ref);
 
-                const tag = el.tagName.toLowerCase();
-                const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'input' ? (el.type || 'input') : tag);
-                const label = (
-                    el.getAttribute('aria-label') ||
-                    el.getAttribute('placeholder') ||
-                    el.getAttribute('title') ||
-                    (el.labels && el.labels[0] && el.labels[0].innerText) ||
-                    el.innerText ||
-                    el.value ||
-                    ''
-                ).replace(/\s+/g, ' ').trim().slice(0, 80);
+                    const tag = el.tagName.toLowerCase();
+                    const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'input' ? (el.type || 'input') : tag);
+                    const label = (
+                        el.getAttribute('aria-label') ||
+                        el.getAttribute('placeholder') ||
+                        el.getAttribute('title') ||
+                        (el.labels && el.labels[0] && el.labels[0].innerText) ||
+                        el.innerText ||
+                        el.value ||
+                        ''
+                    ).replace(/\s+/g, ' ').trim().slice(0, 80);
 
-                let extra = '';
-                if (tag === 'input' || tag === 'textarea' || tag === 'select') {{
-                    if (el.type === 'password') {{
-                        extra = el.value ? ' value="***"' : '';
-                    }} else if (el.type === 'checkbox' || el.type === 'radio') {{
-                        extra = el.checked ? ' [checked]' : ' [unchecked]';
-                    }} else if (el.value) {{
-                        extra = ' value="' + String(el.value).slice(0, 60).replace(/"/g, '\\"') + '"';
+                    let extra = '';
+                    if (tag === 'input' || tag === 'textarea' || tag === 'select') {{
+                        if (el.type === 'password') {{
+                            extra = el.value ? ' value="***"' : '';
+                        }} else if (el.type === 'checkbox' || el.type === 'radio') {{
+                            extra = el.checked ? ' [checked]' : ' [unchecked]';
+                        }} else if (el.value) {{
+                            extra = ' value="' + String(el.value).slice(0, 60).replace(/"/g, '\\"') + '"';
+                        }}
+                    }} else if (tag === 'a' && el.getAttribute('href')) {{
+                        extra = ' -> ' + el.getAttribute('href').slice(0, 80);
                     }}
-                }} else if (tag === 'a' && el.getAttribute('href')) {{
-                    extra = ' -> ' + el.getAttribute('href').slice(0, 80);
-                }}
-                if (el.disabled) extra += ' [disabled]';
+                    if (el.disabled) extra += ' [disabled]';
+                    if (inSubframe) extra += ' [iframe]';
+                    if (inShadow) extra += ' [shadow]';
 
-                items.push(`[${{ref}}] ${{role}} "${{label}}"${{extra}}`);
+                    items.push(`[${{ref}}] ${{role}} "${{label}}"${{extra}}`);
+                }}
             }}
 
-            const bodyText = ((document.body && document.body.innerText) || '')
+            const bodyText = __oxiTextDeep()
                 .replace(/\n{{3,}}/g, '\n\n')
                 .trim()
                 .slice(0, MAX_TEXT);
@@ -1815,6 +1995,7 @@ fn build_snapshot_js() -> String {
                 scrollHeight: Math.round(document.documentElement ? document.documentElement.scrollHeight : 0),
                 viewportHeight: window.innerHeight,
                 elements: items,
+                crossOriginFrames,
                 text: bodyText,
             }};
         }})()"#
@@ -1844,6 +2025,17 @@ fn format_page_snapshot(val: &Value, err_count: usize) -> String {
             if let Some(line) = e.as_str() {
                 out.push_str(line);
                 out.push('\n');
+            }
+        }
+    }
+
+    if let Some(frames) = val["crossOriginFrames"].as_array()
+        && !frames.is_empty()
+    {
+        out.push_str("\nCross-origin iframes (not directly inspectable):\n");
+        for f in frames {
+            if let Some(src) = f.as_str() {
+                out.push_str(&format!("- {src}\n"));
             }
         }
     }
@@ -1886,6 +2078,54 @@ mod tests {
         );
         assert!(resolve_target_selector(Some("e1; drop"), None).is_err());
         assert!(resolve_target_selector(None, None).is_err());
+    }
+
+    #[test]
+    fn snapshot_js_pierces_shadow_dom_and_iframes_and_reports_cross_origin() {
+        let js = build_snapshot_js();
+        assert!(js.contains("__oxiCollectRoots"));
+        assert!(js.contains("shadowRoot"));
+        assert!(js.contains("contentDocument"));
+        assert!(js.contains("crossOriginFrames"));
+
+        let formatted = format_page_snapshot(
+            &json!({
+                "url": "https://example.com/login",
+                "title": "Login",
+                "scrollY": 0,
+                "scrollHeight": 900,
+                "viewportHeight": 800,
+                "elements": ["[e1] email \"Email\" [iframe]", "[e2] button \"Continue\" [shadow]"],
+                "crossOriginFrames": ["https://auth.example.net/2fa"],
+                "text": "Sign in",
+            }),
+            0,
+        );
+        assert!(formatted.contains("[iframe]"));
+        assert!(formatted.contains("[shadow]"));
+        assert!(formatted.contains("Cross-origin iframes"));
+        assert!(formatted.contains("https://auth.example.net/2fa"));
+    }
+
+    #[test]
+    fn apply_settings_json_updates_custom_binary_path() {
+        let mgr = BrowserManager::shared();
+        let prev = mgr
+            .custom_binary_path
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        mgr.apply_settings_json(&json!({
+            "browser_backend": "chromium_cdp",
+            "browser_binary_path": "/nonexistent/custom-chrome",
+        }));
+        assert_eq!(
+            *mgr.custom_binary_path
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+            "/nonexistent/custom-chrome"
+        );
+        mgr.set_custom_binary_path(&prev);
     }
 
     #[tokio::test]
