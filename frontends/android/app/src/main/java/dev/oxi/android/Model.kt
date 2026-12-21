@@ -156,6 +156,21 @@ fun parseVoiceInfo(init: JSONObject): VoiceInfo? = init.optJSONObject("voice")?.
     )
 }
 
+/** What deleting a project's folder would lose (`workspaces.removal_check`). */
+data class RemovalCheck(val blockers: List<String>, val unversioned: Boolean, val busy: Boolean) {
+    /** The folder may go to the Trash; a folder outside git only once the user agreed. */
+    fun allowsTrash(allowUnversioned: Boolean) = blockers.isEmpty() && !busy && (!unversioned || allowUnversioned)
+}
+
+fun parseRemovalCheck(obj: JSONObject): RemovalCheck {
+    val blockers = obj.optJSONArray("blockers")
+    return RemovalCheck(
+        blockers = List(blockers?.length() ?: 0) { blockers!!.optString(it) }.filter { it.isNotBlank() },
+        unversioned = obj.optBoolean("unversioned"),
+        busy = obj.optBoolean("busy"),
+    )
+}
+
 fun parseWorkspaces(arr: JSONArray?): List<Workspace> =
     arr.objects().map {
         Workspace(

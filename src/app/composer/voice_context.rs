@@ -321,9 +321,14 @@ impl OxiApp {
                     match result {
                         Ok(text) => {
                             let input = &mut self.conv.composer.input;
-                            let final_text =
-                                join_dictation(base.as_deref().unwrap_or(input), text.trim());
-                            replace_transcript(ctx, input, &final_text);
+                            // An empty final pass after live text heard nothing new: keep (and
+                            // send) what the user saw instead of falling back to the text from
+                            // before the dictation, which lost whole messages.
+                            if !(text.trim().is_empty() && base.is_some()) {
+                                let final_text =
+                                    join_dictation(base.as_deref().unwrap_or(input), text.trim());
+                                replace_transcript(ctx, input, &final_text);
+                            }
                             self.conv.voice_ui.error = None;
                         }
                         Err(e) => {
@@ -612,6 +617,26 @@ mod dictation_tests {
         );
         assert_eq!(app.run_state(key).unwrap().queued.len(), 1);
         assert_eq!(app.conv.composer.input, "ciornă corectată");
+    }
+
+    #[test]
+    fn an_empty_final_pass_sends_the_live_text_instead_of_dropping_it() {
+        let (mut app, commands) = test_app();
+        let key = app.active_session_key();
+        app.run_state_mut(key).begin_waiting_response();
+        app.conv.composer.input = "Context:".into();
+        app.toggle_dictation();
+        let tx = segment(&commands);
+        live(&mut app, &tx, "trimite asta");
+        assert_eq!(app.conv.composer.input, "Context: trimite asta");
+        app.send_message();
+        tx.send(VoiceMsg::TranscriptionDone(Ok("  ".into())))
+            .unwrap();
+        app.drain_voice(&egui::Context::default());
+        let queued = &app.run_state(key).unwrap().queued;
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].text, "Context: trimite asta");
+        assert!(app.conv.composer.input.is_empty());
     }
 
     #[test]

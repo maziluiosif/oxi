@@ -15,6 +15,7 @@ mod app_dirs;
 mod askpass;
 mod assistant;
 mod browser;
+mod chat_files;
 mod child_env;
 mod claude_code_auth;
 mod code_nav;
@@ -59,6 +60,7 @@ mod voice_codex;
 mod voice_engine;
 mod voice_models;
 mod voice_stream;
+mod workspace_removal;
 
 use app::OxiApp;
 use eframe::egui::IconData;

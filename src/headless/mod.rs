@@ -652,6 +652,8 @@ impl Server {
             "initialize" => Ok(self.initialize()),
             "chats.list" => self.list_chats(&params),
             "workspaces.list" => Ok(self.list_workspaces()),
+            "workspaces.removal_check" => self.rpc_removal_check(&params),
+            "workspaces.remove" => self.rpc_remove_workspace(&params),
             // Phones check their connection with it; switching networks leaves dead sockets.
             "ping" => Ok(Value::Null),
             "chat.open" => self.open_chat(&params),
@@ -703,6 +705,26 @@ impl Server {
                 Err(e) => Err(e),
             },
             "chat.image" => self.chat_image(&params),
+            "chat.file" => {
+                let tx = self.tx.clone();
+                let _ = std::thread::Builder::new()
+                    .name("oxi-headless-chat-file".into())
+                    .spawn(move || {
+                        let home = crate::app_dirs::home_dir();
+                        let extra = crate::chat_files::default_oxi_artifact_roots();
+                        let cfg = crate::app_dirs::config_dir();
+                        let result = crate::chat_files::read_chat_file_chunk(
+                            &params,
+                            home.as_deref(),
+                            &extra,
+                            Some(&cfg),
+                        );
+                        if !id.is_null() {
+                            let _ = tx.send(Input::Reply { to, result });
+                        }
+                    });
+                return true;
+            }
             "clipboard.image" => clipboard_image(),
             "voice.status" => {
                 self.refresh_settings();
@@ -833,7 +855,14 @@ impl Server {
             "version": env!("CARGO_PKG_VERSION"),
             "providers": providers,
             // `prompt.send` takes `{"name", "file"}` attachments (any file, as base64).
-            "features": ["file_attachments", "voice", "assistant"],
+            // `workspace_remove`: `workspaces.removal_check` and `workspaces.remove`.
+            "features": [
+                "file_attachments",
+                "voice",
+                "assistant",
+                "workspace_remove",
+                crate::chat_files::CHAT_FILES_FEATURE,
+            ],
             "voice": voice::info(&self.settings),
         })
     }
@@ -844,8 +873,13 @@ impl Server {
         self.refresh_settings();
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
+        let settings = &self.settings;
         let mut push = |path: &str, modified: Option<SystemTime>, chats: usize| {
             if path.contains("://") || !seen.insert(path.to_string()) || !Path::new(path).is_dir() {
+                return;
+            }
+            // Removed from oxi by the user; its chats are only kept for when it comes back.
+            if crate::workspace_removal::is_removed(settings, path) {
                 return;
             }
             let name = Path::new(path)
@@ -869,6 +903,14 @@ impl Server {
 
     fn list_chats(&mut self, params: &Value) -> Result<Value, String> {
         let root = root_param(params)?;
+        // Only a deliberate selection in the folder picker may undo removal. Background
+        // refreshes (including a reconnect with a previously open chat) must stay read-only.
+        if params["reopen_removed"] == true {
+            self.refresh_settings();
+            if crate::workspace_removal::is_removed(&self.settings, &root) {
+                self.create_project(&json!({"path": root, "git_init": false}))?;
+            }
+        }
         let chats: Vec<Value> = session_store::load_workspace_sessions(&root)
             .into_iter()
             .filter_map(|session| {
@@ -998,14 +1040,12 @@ impl Server {
         {
             return config;
         }
-        if let Some(config) = &self.last_config {
-            return config.clone();
-        }
         self.settings
             .acp_workspace_preferences
             .get(root)
             .filter(|preference| preference.config.provider.is_acp())
             .map(|preference| preference.config.clone())
+            .or_else(|| self.last_config.clone())
             .unwrap_or_else(|| SessionConfig::from_provider(self.settings.active_config()))
     }
 
@@ -1059,6 +1099,10 @@ impl Server {
     }
 
     fn set_config(&mut self, params: &Value) -> Result<Value, String> {
+        self.set_config_scoped(params, true)
+    }
+
+    fn set_config_scoped(&mut self, params: &Value, remember: bool) -> Result<Value, String> {
         let root = root_param(params)?;
         let Some(id) = params["chat"].as_str().map(str::to_string) else {
             // A chat not sent yet: remember the pick for when it is.
@@ -1069,8 +1113,11 @@ impl Server {
         };
         self.load_chat(&root, &id)?;
         let base = self.ensure_config(&id);
-        let config = self.apply_config_params(&root, base.clone(), params)?;
-        self.remember_config(&root, &config);
+        let mut config = self.apply_config_params(&root, base.clone(), params)?;
+        config.keep_worker_role(Some(&base));
+        if remember {
+            self.remember_config(&root, &config);
+        }
         let chat = self.chats.get_mut(&id).expect("chat loaded");
         if config != base {
             chat.session.config = Some(config.clone());
@@ -1080,7 +1127,7 @@ impl Server {
             }
             self.notify(
                 "config",
-                json!({"chat": id, "config": config_json(&config)}),
+                json!({"chat": id, "config": config_json(&config), "session_config": config}),
             );
         }
         Ok(config_json(&config))
@@ -2571,6 +2618,7 @@ mod tests;
 
 mod json;
 mod params;
+mod projects;
 pub(crate) use json::quota_from_json;
 use json::*;
 use params::*;

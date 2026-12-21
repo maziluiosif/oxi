@@ -278,7 +278,7 @@ fn instructions() -> String {
     }
     if offers_assistant() {
         text.push_str(
-            " list_projects, create_project, worktree_*, list_chats, start_work, message_chat, schedule_* and memory_* tools \
+            " list_projects, create_project, remove_project, worktree_*, list_chats, start_work, message_chat, schedule_* and memory_* tools \
              reach the user's projects, chats, schedules and persistent memory: you are oxi's \
              assistant.",
         );

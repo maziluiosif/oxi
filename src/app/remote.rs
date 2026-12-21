@@ -34,10 +34,15 @@ pub(super) enum Asked {
         file: String,
         rx: Receiver<AgentEvent>,
     },
+    RemoveProject(String),
     /// `prompt.send` of the run whose cancel flag this is.
     Turn {
         cancel: Arc<AtomicBool>,
         host: String,
+        /// The chat and the prompt it sent: given back to the composer if the server never
+        /// took it.
+        key: SessionKey,
+        text: String,
     },
     /// The finished turn's messages as the server stored them, from `from` on.
     Reconcile {
@@ -1150,6 +1155,9 @@ impl OxiApp {
     fn on_remote_notification(&mut self, host: &str, method: &str, params: &Value) {
         let chat = params["chat"].as_str().unwrap_or_default();
         let file = daemon_location(host, chat);
+        if method == "settings_changed" {
+            self.adopt_assistant_settings(host, params);
+        }
         if self.on_assistant_notification(host, method, params) {
             self.remote.assistant_errors.remove(host);
             self.remote_fetch_assistant(host);
@@ -1164,6 +1172,18 @@ impl OxiApp {
                 let root = str_of(params, "root");
                 for wi in self.workspaces_at(host, &root) {
                     self.remote_list_chats(wi);
+                }
+            }
+            "config" => {
+                if let Some(key) = self.key_for_file(&file)
+                    && let Ok(config) = serde_json::from_value(params["session_config"].clone())
+                {
+                    let session = self.session_mut_by_key(key);
+                    session.config = Some(config);
+                    session.wire_cache = None;
+                    if key == self.active_session_key() {
+                        self.restore_active_session_config();
+                    }
                 }
             }
             "agent_options" => self.show_remote_agent_options(&file, &params["options"]),
@@ -1262,6 +1282,21 @@ impl OxiApp {
                     self.conv.sidebar.vanished_check = None;
                     self.request(crate::git::GitOp::Refresh);
                     self.conv.explorer.cache.invalidate();
+                }
+            }
+            // The assistant or a phone removed a project on that server.
+            "workspace_removed" => {
+                let path = str_of(params, "path");
+                if !path.is_empty() {
+                    let loc = daemon_location(host, &path);
+                    self.on_workspace_removed(&loc, host == LOCAL_MACHINE);
+                }
+            }
+            // The assistant registered a project here (`create_project`).
+            "workspace_added" if host == LOCAL_MACHINE => {
+                let path = str_of(params, "path");
+                if !path.is_empty() {
+                    self.on_workspace_added(&path);
                 }
             }
             "delegation_notice" => {
@@ -1519,10 +1554,21 @@ impl OxiApp {
                     }
                 }
             }
-            Asked::Turn { cancel, host } => {
-                let Ok(value) = result else {
-                    // The run got a failed `Finished` from the client already.
-                    return;
+            Asked::Turn {
+                cancel,
+                host,
+                key,
+                text,
+            } => {
+                let value = match result {
+                    Ok(value) => value,
+                    Err(e) => {
+                        // The run got a failed `Finished` from the client already. The server
+                        // never took the prompt: put it back so nothing typed is lost (a resend
+                        // reuses the request id, so it cannot run twice).
+                        self.restore_unsent_prompt(key, &text, &e);
+                        return;
+                    }
                 };
                 let Some(key) = self.flow.sessions.iter().find_map(|(key, run)| {
                     run.cancel_agent
@@ -1648,6 +1694,10 @@ impl OxiApp {
                     }
                 }
             }
+            Asked::RemoveProject(root) => match result {
+                Ok(_) => self.on_workspace_removed(&root, false),
+                Err(e) => self.conv.sidebar.notice = Some(format!("Could not remove project: {e}")),
+            },
             Asked::Action(what) => {
                 if let Err(e) = result {
                     self.conv.sidebar.notice = Some(format!("{what}: {e}"));
@@ -2045,6 +2095,7 @@ impl OxiApp {
             _ => format!("{:016x}", rand::random::<u64>()),
         };
         let user_text = user.text.clone();
+        let user_text_for_composer = user_text.clone();
         let mut params = json!({
             "requestId": request,
             "root": root_path,
@@ -2079,9 +2130,15 @@ impl OxiApp {
         run.remote_steer_available = steer_immediately;
         run.cancel_agent = Some(Arc::clone(&cancel));
         run.undo_journal = None;
-        self.remote
-            .asked
-            .push((Asked::Turn { cancel, host }, pending));
+        self.remote.asked.push((
+            Asked::Turn {
+                cancel,
+                host,
+                key,
+                text: user_text_for_composer,
+            },
+            pending,
+        ));
         Ok(())
     }
 

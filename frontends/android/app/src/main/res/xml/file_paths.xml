@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Photos taken from the composer wait here until they are read into the prompt. -->
+<!-- Photos taken from the composer and downloaded remote chat files wait here. -->
 <paths>
     <cache-path name="camera" path="camera/" />
+    <cache-path name="chat_files" path="chat-files/" />
 </paths>

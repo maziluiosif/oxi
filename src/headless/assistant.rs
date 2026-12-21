@@ -19,6 +19,7 @@ use crate::session_store;
 use crate::settings::ProviderConfig;
 
 pub(super) mod routes;
+mod settings;
 mod sync;
 const CHECK_EVERY: Duration = Duration::from_secs(2);
 /// Projects named in front of each message; `list_projects` has them all.
@@ -352,6 +353,7 @@ impl Server {
         match tool {
             crate::assistant::LIST_PROJECTS => Ok(self.list_projects_text()),
             crate::assistant::CREATE_PROJECT => self.create_project(args),
+            crate::assistant::REMOVE_PROJECT => self.remove_project(args),
             crate::assistant::WORKTREE_LIST => self.worktree_list(args),
             crate::assistant::WORKTREE_DISCARD => self.worktree_discard(args),
             crate::assistant::WORKTREE_MERGE => self.worktree_merge(args),
@@ -467,11 +469,15 @@ impl Server {
                 )?;
                 Ok(entry.full_text())
             }
+            crate::assistant::SETTINGS_LIST
+            | crate::assistant::SETTINGS_SET
+            | crate::assistant::MODELS_LIST
+            | crate::assistant::MODEL_SET => self.assistant_settings_call(tool, args),
             other => Err(format!("unknown tool {other}")),
         }
     }
 
-    fn create_project(&mut self, args: &Value) -> Result<String, String> {
+    pub(super) fn create_project(&mut self, args: &Value) -> Result<String, String> {
         let home = dirs::home_dir();
         let worktrees = crate::app_dirs::data_dir().join("worktrees");
         let assistant_dir = crate::assistant::chats_dir();
@@ -567,6 +573,7 @@ impl Server {
         }
 
         let added = self.try_update_settings(|settings| {
+            let was_removed = crate::workspace_removal::forget_removed(settings, &root);
             let already_registered = settings.workspaces.iter().any(|entry| {
                 let entry_norm = session_store::normalize_root(&entry.root_path);
                 if entry_norm == root {
@@ -578,7 +585,7 @@ impl Server {
                     .is_some_and(|c| c == canonical)
             });
             if already_registered {
-                return false;
+                return was_removed;
             }
             settings.workspaces.push(crate::settings::WorkspaceEntry {
                 root_path: root.clone(),
@@ -592,6 +599,8 @@ impl Server {
         })?;
         if added {
             self.notify("settings_changed", Value::Null);
+            // The app shows it in the sidebar right away (and stops hiding it if it was removed).
+            self.notify("workspace_added", json!({"path": root}));
         }
 
         let project_name = crate::theme::workspace_short_label(&root);
@@ -729,6 +738,50 @@ impl Server {
         Ok(msg)
     }
 
+    /// Titles of the assistant's schedules whose prompt names project `root` or `name`.
+    pub(super) fn schedules_mentioning(&self, root: &str, name: &str) -> Vec<String> {
+        let name = name.to_lowercase();
+        self.assistant
+            .schedules
+            .items()
+            .iter()
+            .filter(|s| {
+                let text = format!("{}\n{}", s.title, s.prompt).to_lowercase();
+                text.contains(&root.to_lowercase()) || (name.len() >= 3 && text.contains(&name))
+            })
+            .map(|s| format!("\"{}\" ({})", s.title, s.id))
+            .collect()
+    }
+
+    fn remove_project(&mut self, args: &Value) -> Result<String, String> {
+        let query = crate::delegation::string_arg(args, "project")
+            .ok_or("project is required: its name or folder, from list_projects")?;
+        let delete = match args.get("delete_from_disk") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err("`delete_from_disk` must be a boolean.".into()),
+        };
+        let project = self.find_project(query)?;
+        if project.root != session_store::normalize_root(query.trim())
+            && !project.name.eq_ignore_ascii_case(query.trim())
+        {
+            return Err(
+                "Use the exact project name or folder from list_projects to remove a project."
+                    .into(),
+            );
+        }
+        if delete && args["confirm"].as_bool() != Some(true) {
+            return Err(format!(
+                "Ask the user before moving {} to the Trash. Pass confirm: true only after they agree.",
+                project.root
+            ));
+        }
+        // Never on the assistant's own say: a folder outside git has no other copy.
+        Ok(self
+            .remove_project_root(&project.root, delete, false)?
+            .message)
+    }
+
     fn list_projects_text(&mut self) -> String {
         let projects = self.projects();
         if projects.is_empty() {
@@ -806,26 +859,7 @@ impl Server {
     }
 
     fn message_chat(&mut self, dir: &Path, id: &str, text: String) -> Result<String, String> {
-        let id = id.trim().trim_matches(['[', ']']);
-        let file = session_store::all_session_files(None)
-            .into_iter()
-            .map(|(file, _)| file)
-            .find(|file| file == id || short_id(file) == id)
-            .ok_or_else(|| format!("No chat with id `{id}`."))?;
-        let folder = Path::new(&file).parent();
-        // Session files are kept per project; the project's folder is needed to run there.
-        let root = match self.chats.get(&file) {
-            Some(chat) => chat.root.clone(),
-            None => self
-                .list_workspaces()
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|w| w["path"].as_str())
-                .find(|root| Some(session_store::workspace_session_dir(root).as_path()) == folder)
-                .map(str::to_string)
-                .ok_or("The folder of that chat's project is gone.")?,
-        };
+        let (file, root) = self.chat_location(id)?;
         if crate::assistant::is_chats_dir(&root) {
             return Err("That is a chat with you, not a project's.".into());
         }
@@ -2039,6 +2073,11 @@ mod tests {
         // `find_project` and `list_projects_text` see it immediately.
         let found = server.find_project("my-cli").unwrap();
         assert_eq!(found.root, server.settings.workspaces[0].root_path);
+        let err = server
+            .remove_project(&json!({"project":"my-cli", "delete_from_disk":true, "confirm":"true"}))
+            .unwrap_err();
+        assert!(err.contains("confirm: true"));
+        assert!(created.is_dir());
         assert!(server.list_projects_text().contains("my-cli"));
 
         // Registering again (even via explicit path) does not duplicate.

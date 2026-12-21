@@ -587,7 +587,12 @@ impl OxiApp {
             let resp = ui.add_enabled(
                 !ws_running,
                 egui::Button::new(
-                    RichText::new("Remove from sidebar…").color(if ws_running {
+                    RichText::new(if worktree.is_some() {
+                        "Remove from sidebar…"
+                    } else {
+                        "Remove project…"
+                    })
+                    .color(if ws_running {
                         c_text_faint()
                     } else {
                         c_danger()
@@ -599,7 +604,7 @@ impl OxiApp {
             } else if resp.clicked() {
                 self.request_confirm(crate::app::state::ConfirmAction::DeleteWorkspace {
                     wi,
-                    remove_worktree: false,
+                    remove_folder: false,
                 });
                 ui.close();
             }
