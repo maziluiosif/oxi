@@ -200,6 +200,7 @@ fn unloaded_session(session: LoadedSession) -> Session {
         agent_context: None,
         wire_cache: None,
         disk_mtime: Some(session.modified),
+        previous_chapter: None,
     }
 }
 
@@ -222,6 +223,7 @@ pub fn load_session(path: &str) -> Option<Session> {
         agent_context: None,
         wire_cache,
         disk_mtime: Some(summary.modified),
+        previous_chapter: loaded.previous_chapter,
     })
 }
 
@@ -356,6 +358,7 @@ mod tests {
             wire_cache: None,
             modified: SystemTime::now(),
             disk_mtime: None,
+            previous_chapter: None,
         };
         save_session_messages(&slashed, &mut session).unwrap();
 
@@ -560,6 +563,7 @@ mod tests {
             }),
             modified: SystemTime::now(),
             disk_mtime: None,
+            previous_chapter: None,
         };
 
         save_session_messages(root.to_str().unwrap(), &mut session).unwrap();
@@ -599,6 +603,7 @@ mod tests {
             wire_cache: None,
             disk_mtime: None,
             modified: SystemTime::now(),
+            previous_chapter: None,
         };
 
         save_session_messages(root.to_str().unwrap(), &mut session).unwrap();
@@ -633,6 +638,7 @@ mod tests {
             wire_cache: None,
             disk_mtime: None,
             modified: SystemTime::now(),
+            previous_chapter: None,
         };
 
         save_session_messages(root.to_str().unwrap(), &mut session).unwrap();
@@ -668,6 +674,7 @@ mod tests {
             wire_cache: None,
             disk_mtime: None,
             modified: SystemTime::now(),
+            previous_chapter: None,
         };
         let mut ours = session_with(&["one"]);
         save_session_messages(root.to_str().unwrap(), &mut ours).unwrap();
@@ -712,6 +719,7 @@ mod tests {
             wire_cache: None,
             disk_mtime: None,
             modified: SystemTime::now(),
+            previous_chapter: None,
         };
         let mut first = session_for("seed");
         save_session_messages(root.to_str().unwrap(), &mut first).unwrap();
@@ -813,6 +821,7 @@ mod tests {
             wire_cache: None,
             disk_mtime: None,
             modified: SystemTime::now(),
+            previous_chapter: None,
         };
 
         save_session_messages(root.to_str().unwrap(), &mut session).unwrap();
@@ -870,6 +879,7 @@ mod tests {
             wire_cache: None,
             disk_mtime: None,
             modified: SystemTime::now(),
+            previous_chapter: None,
         };
 
         save_session_messages(root.to_str().unwrap(), &mut session).unwrap();

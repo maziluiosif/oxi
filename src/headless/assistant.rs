@@ -1168,6 +1168,11 @@ impl Server {
         let handoff = context::chapter_handoff_message(prev_title, &prev_short, &body);
         let now = Local::now().timestamp();
         let mut session = empty_session(context::chapter_title(now), config);
+        session.previous_chapter = Some(crate::model::ChapterLink {
+            id: prev_id.to_string(),
+            title: prev_title.to_string(),
+            rotated_at: now,
+        });
         session.messages.push(ChatMessage {
             role: MsgRole::User,
             text: handoff,

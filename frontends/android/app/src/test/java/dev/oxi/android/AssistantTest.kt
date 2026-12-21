@@ -86,4 +86,49 @@ class AssistantTest {
         assertEquals(360L, AssistantStore.lookDelay(1))
         assertEquals(3600L, AssistantStore.lookDelay(50))
     }
+
+    @Test
+    fun parsesChapterLinkAndDividerHelpers() {
+        val link = parseChapterLink(
+            JSONObject("""{"id": "/c/old.jsonl", "title": "Old chapter", "rotated_at": 1766300000}""")
+        )
+        assertEquals("/c/old.jsonl", link?.id)
+        assertEquals("Old chapter", link?.title)
+        assertEquals(1766300000L, link?.rotatedAt)
+        assertNull(parseChapterLink(JSONObject("""{"id": "", "title": "Empty"}""")))
+        assertNull(parseChapterLink(null))
+
+        val handoff = Message.User(
+            text = "Continued from previous chapter \u201cOld\u201d\n\nSummary",
+            attachments = emptyList(),
+            summary = true,
+        )
+        val compaction = Message.User(
+            text = "## Active context\nSummary",
+            attachments = emptyList(),
+            summary = true,
+        )
+        assertTrue(isPreviousChapterHandoff(handoff))
+        assertFalse(isPreviousChapterHandoff(compaction))
+        assertTrue(chapterDividerLabel(1766300000L).startsWith("New chapter · "))
+        assertTrue(chapterDividerLabel(1766300000L).endsWith(" · Context reset"))
+        assertEquals("New chapter · Context reset", chapterDividerLabel(0L))
+
+        val activeLink = ChapterLink("/c/ch2.jsonl", "Ch 2", 200L)
+        val olderLink = ChapterLink("/c/ch1.jsonl", "Ch 1", 100L)
+        val chat = OpenChat(
+            root = "/r",
+            id = "/c/ch3.jsonl",
+            title = "Assistant",
+            config = null,
+            previousChapter = activeLink,
+        )
+        assertEquals(activeLink, chat.oldestPreviousChapter)
+        val withArchived = chat.copy(
+            archivedChapters = listOf(
+                ArchivedChapter("/c/ch2.jsonl", "Ch 2", 200L, emptyList(), olderLink)
+            )
+        )
+        assertEquals(olderLink, withArchived.oldestPreviousChapter)
+    }
 }

@@ -1044,4 +1044,24 @@ fn the_assistant_schedules_itself_and_hands_work_to_other_projects() {
     let first_msg = &server.chats[&next_chat].session.messages[0];
     assert!(first_msg.is_summary);
     assert!(first_msg.text.contains("Old chapter"));
+    let link = server.chats[&next_chat]
+        .session
+        .previous_chapter
+        .as_ref()
+        .expect("previous_chapter stored on rotated session");
+    assert_eq!(link.id, prev_chat);
+    assert_eq!(link.title, "Old chapter");
+    assert!(link.rotated_at > 0);
+
+    let opened = server
+        .open_chat(&json!({"root": root, "chat": next_chat}))
+        .unwrap();
+    assert_eq!(opened["previous_chapter"]["id"], prev_chat);
+    assert_eq!(opened["previous_chapter"]["title"], "Old chapter");
+
+    let fetched = server
+        .get_chat(&json!({"root": root, "chat": next_chat}))
+        .unwrap();
+    assert_eq!(fetched["previous_chapter"]["id"], prev_chat);
+    assert_eq!(fetched["previous_chapter"]["title"], "Old chapter");
 }

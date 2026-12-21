@@ -129,6 +129,21 @@ fun summaryCardTitle(text: String): String =
     if (text.trimStart().startsWith("Continued from previous chapter")) "Previous chapter"
     else "Conversation summary"
 
+/** Whether [message] is the synthetic index-0 handoff summary created on chapter rotation. */
+fun isPreviousChapterHandoff(message: Message): Boolean =
+    message is Message.User && message.summary &&
+        message.text.trimStart().startsWith("Continued from previous chapter")
+
+/** Short non-interactive label for the chapter rotation divider bar. */
+fun chapterDividerLabel(rotatedAt: Long): String {
+    if (rotatedAt > 0L) {
+        val fmt = java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault())
+        val date = fmt.format(java.util.Date(rotatedAt * 1000L))
+        return "New chapter \u00b7 $date \u00b7 Context reset"
+    }
+    return "New chapter \u00b7 Context reset"
+}
+
 fun parseSchedules(arr: JSONArray?): List<Schedule> = arr.objects().map {
     Schedule(
         id = it.optString("id"),

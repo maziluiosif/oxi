@@ -307,7 +307,151 @@ impl OxiApp {
             && !self.chat_is_busy(active_key)
             && self.conv.composer.input.trim().is_empty()
         {
+            self.snapshot_outgoing_chapter(wi, active_si, si, &target);
             self.select_session_in_workspace(wi, si);
+        }
+    }
+
+    /// Snapshot the outgoing chapter's loaded messages into `chapter_history` before switching
+    /// to a newly rotated chapter, so the transcript stays continuous with zero flash.
+    fn snapshot_outgoing_chapter(
+        &mut self,
+        wi: usize,
+        outgoing_si: usize,
+        incoming_si: usize,
+        incoming_file: &str,
+    ) {
+        let outgoing = &self.conv.workspaces[wi].sessions[outgoing_si];
+        let Some(outgoing_id) = outgoing.session_file.clone() else {
+            return;
+        };
+        if !outgoing.messages_loaded || outgoing.messages.is_empty() {
+            return;
+        }
+        let rotated_at = self.conv.workspaces[wi].sessions[incoming_si]
+            .previous_chapter
+            .as_ref()
+            .map(|l| l.rotated_at)
+            .filter(|&t| t > 0)
+            .unwrap_or_else(|| chrono::Local::now().timestamp());
+        let archived = super::state::ArchivedChapter {
+            id: outgoing_id.clone(),
+            rotated_at,
+            messages: outgoing.messages.clone(),
+            previous_chapter: outgoing.previous_chapter.clone(),
+        };
+        let history = &mut self.conv.transcript.chapter_history;
+        if history.active_file.as_deref() != Some(outgoing_id.as_str()) {
+            history.reset(Some(incoming_file.to_string()));
+        } else {
+            history.active_file = Some(incoming_file.to_string());
+            history.loading_prev = None;
+            history.failed.clear();
+            history.awaiting_prepend_delta = false;
+        }
+        if !history.chapters.iter().any(|c| c.id == archived.id) {
+            history.chapters.push(archived);
+        }
+    }
+
+    /// Ensure `chapter_history` targets the currently active assistant session file.
+    pub(super) fn sync_chapter_history_for_active(&mut self) {
+        let key = self.active_session_key();
+        if !self.is_assistant_workspace(key.workspace_idx) {
+            return;
+        }
+        let active_file = self.session_by_key(key).session_file.clone();
+        if self.conv.transcript.chapter_history.active_file != active_file {
+            self.conv.transcript.chapter_history.reset(active_file);
+        }
+    }
+
+    /// Auto-preload only the immediately preceding chapter (`N-1`) when opening an assistant
+    /// chapter that has no archived chapters loaded yet.
+    pub(super) fn maybe_preload_previous_chapter(&mut self) {
+        self.sync_chapter_history_for_active();
+        if !self.conv.transcript.chapter_history.chapters.is_empty()
+            || self.conv.transcript.chapter_history.loading_prev.is_some()
+        {
+            return;
+        }
+        self.load_previous_chapter();
+    }
+
+    /// Fetch the next older chapter in the active assistant session's chain into
+    /// `chapter_history` without attaching or adding it as a live session.
+    pub(super) fn load_previous_chapter(&mut self) {
+        let key = self.active_session_key();
+        if !self.is_assistant_workspace(key.workspace_idx) {
+            return;
+        }
+        let Some(active_file) = self.session_by_key(key).session_file.clone() else {
+            return;
+        };
+        self.sync_chapter_history_for_active();
+        let next_link = {
+            let history = &self.conv.transcript.chapter_history;
+            if history.loading_prev.is_some() {
+                return;
+            }
+            history
+                .chapters
+                .first()
+                .map(|c| c.previous_chapter.clone())
+                .unwrap_or_else(|| self.session_by_key(key).previous_chapter.clone())
+        };
+        let Some(link) = next_link else {
+            return;
+        };
+        if self
+            .conv
+            .transcript
+            .chapter_history
+            .chapters
+            .iter()
+            .any(|c| c.id == link.id)
+            || self.conv.transcript.chapter_history.failed.contains(&link.id)
+        {
+            return;
+        }
+        if let Some((host, raw_chat)) = self.daemon_split_path(&link.id)
+            && (self.is_remote_key(key) || (self.is_daemon_key(key) && self.local_daemon_connected()))
+        {
+            let root = self.conv.workspaces[key.workspace_idx].root_path.clone();
+            let root_path = crate::remote::path_of(&root).to_string();
+            let Some(client) = self.remote.connected(&host) else {
+                return;
+            };
+            let pending = client.request(
+                "chat.get",
+                json!({ "root": root_path, "chat": raw_chat, "from": 0 }),
+            );
+            self.conv.transcript.chapter_history.loading_prev = Some(link.id.clone());
+            self.remote.asked.push((
+                super::remote::Asked::ArchivedChapter {
+                    active_file,
+                    link,
+                    host,
+                },
+                pending,
+            ));
+            return;
+        }
+        match crate::session_store::load_session_messages_with_wire(&link.id) {
+            Some((loaded, _)) => {
+                self.conv
+                    .transcript
+                    .chapter_history
+                    .prepend(super::state::ArchivedChapter {
+                        id: link.id,
+                        rotated_at: link.rotated_at,
+                        messages: loaded.messages,
+                        previous_chapter: loaded.previous_chapter,
+                    });
+            }
+            None => {
+                self.conv.transcript.chapter_history.failed.insert(link.id);
+            }
         }
     }
 
@@ -1223,6 +1367,9 @@ mod tests {
         app.conv.active_workspace = 1;
         let mut old_session = OxiApp::blank_session("Old chapter");
         old_session.session_file = Some("/c/old-chapter.jsonl".into());
+        old_session
+            .messages
+            .push(crate::model::ChatMessage::user("Earlier question", &[]));
         app.conv.workspaces[1].sessions = vec![old_session];
         app.conv.workspaces[1].active = 0;
 
@@ -1266,6 +1413,12 @@ mod tests {
                 .pending_chapter
                 .is_none()
         );
+        let history = &app.conv.transcript.chapter_history;
+        assert_eq!(history.active_file.as_deref(), Some("/c/new-chapter.jsonl"));
+        assert_eq!(history.chapters.len(), 1);
+        assert_eq!(history.chapters[0].id, "/c/old-chapter.jsonl");
+        assert_eq!(history.chapters[0].messages.len(), 1);
+        assert_eq!(history.chapters[0].messages[0].text, "Earlier question");
 
         // If the user has an unsent draft, do not yank them off their current session.
         let mut third_session = OxiApp::blank_session("Assistant · 2026-12-22");

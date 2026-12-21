@@ -247,6 +247,7 @@ fn empty_session(title: String, config: SessionConfig) -> Session {
         agent_context: None,
         wire_cache: None,
         disk_mtime: None,
+        previous_chapter: None,
     }
 }
 
@@ -973,6 +974,7 @@ impl Server {
             "approval": chat.pending_approval,
             "status": chat.status,
             "context": chat.session.agent_context.map(|(_, used, size)| json!({"used": used, "size": size})),
+            "previous_chapter": chat.session.previous_chapter,
             "messages": chat.session.messages.iter().map(message_json).collect::<Vec<_>>(),
         }))
     }

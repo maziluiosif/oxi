@@ -18,6 +18,27 @@ data class ChatSummary(
 
 data class ChatConfig(val provider: String, val label: String, val model: String, val effort: String)
 
+/** Link from an Assistant chapter to the chapter that preceded it after a rotation. */
+data class ChapterLink(val id: String, val title: String, val rotatedAt: Long)
+
+/** An earlier Assistant chapter fetched strictly for UI-only display above the active chapter. */
+data class ArchivedChapter(
+    val id: String,
+    val title: String,
+    val rotatedAt: Long,
+    val messages: List<Message>,
+    val previousChapter: ChapterLink? = null,
+)
+
+fun parseChapterLink(obj: JSONObject?): ChapterLink? = obj?.let {
+    val id = it.str("id") ?: return@let null
+    ChapterLink(
+        id = id,
+        title = it.optString("title"),
+        rotatedAt = it.optLong("rotated_at", 0L),
+    )
+}
+
 /** [question]: the agent asks something (an ACP elicitation) instead of wanting a tool allowed. */
 data class Approval(val tool: String, val summary: String, val allowPrefix: String?, val question: Question? = null)
 

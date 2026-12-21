@@ -489,6 +489,14 @@ impl ChatMessage {
     }
 }
 
+/// Link from an Assistant chapter to the chapter that preceded it after a rotation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChapterLink {
+    pub id: String,
+    pub title: String,
+    pub rotated_at: i64,
+}
+
 pub struct Session {
     /// Provider-owned child conversations, saved with their parent rather than independent agents.
     pub delegated: delegated::DelegatedChats,
@@ -523,6 +531,9 @@ pub struct Session {
     /// The session file's mtime when this process last read or wrote it. A different mtime
     /// on disk means another oxi process (the `oxi headless` daemon editors share) changed it.
     pub disk_mtime: Option<std::time::SystemTime>,
+    /// Previous Assistant chapter metadata after a chapter rotation (UI-only continuity;
+    /// never concatenated into `messages`).
+    pub previous_chapter: Option<ChapterLink>,
 }
 
 pub fn make_session_title(text: &str) -> String {

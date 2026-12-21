@@ -85,6 +85,7 @@ impl Server {
             "plan": chat.plan_mode,
             "evidence": chat.evidence_mode.enabled(),
             "context": chat.session.agent_context.map(|(_, used, size)| json!({"used": used, "size": size})),
+            "previous_chapter": chat.session.previous_chapter,
         }))
     }
 

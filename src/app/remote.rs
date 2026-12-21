@@ -25,7 +25,7 @@ use crate::remote::client::{Client, ConnState, Note, Pending};
 use crate::remote::protocol;
 
 /// What an answer is for.
-enum Asked {
+pub(super) enum Asked {
     List {
         root: String,
     },
@@ -90,6 +90,12 @@ enum Asked {
     },
     /// `assistant.get`: the server's assistant (`super::assistant`).
     Assistant {
+        host: String,
+    },
+    /// `chat.get` for an archived Assistant chapter (UI-only history, never attached live).
+    ArchivedChapter {
+        active_file: String,
+        link: crate::model::ChapterLink,
         host: String,
     },
     /// Shown as a sidebar notice when it fails.
@@ -239,7 +245,7 @@ pub(crate) struct RemoteState {
     notes_rx: Receiver<Note>,
     /// Set on the first frame; the connection threads wake the UI through it.
     ctx: Arc<Mutex<Option<egui::Context>>>,
-    asked: Vec<(Asked, Pending)>,
+    pub(super) asked: Vec<(Asked, Pending)>,
     /// Chat files being loaded, and those whose load failed (tried again on reconnect).
     loading: HashSet<String>,
     load_failed: HashSet<String>,
@@ -271,6 +277,15 @@ pub(crate) const LOCAL_MACHINE: &str = crate::remote::client::LOCAL_HOST;
 
 /// Turn a daemon-side path on `host` into the app's workspace/session path (`ssh://host/...` for
 /// remote servers, or the plain local path for [`LOCAL_MACHINE`]).
+pub(super) fn parse_chapter_link(value: &Value, host: &str) -> Option<crate::model::ChapterLink> {
+    let mut link: crate::model::ChapterLink = serde_json::from_value(value.clone()).ok()?;
+    if link.id.is_empty() {
+        return None;
+    }
+    link.id = daemon_location(host, &link.id);
+    Some(link)
+}
+
 pub(crate) fn daemon_location(host: &str, path: &str) -> String {
     if host == LOCAL_MACHINE {
         path.to_string()
@@ -1479,6 +1494,11 @@ impl OxiApp {
                         if snapshot["running"].as_bool() == Some(true) {
                             self.follow_remote_turn(key, &snapshot, rx);
                         }
+                        if key == self.active_session_key()
+                            && self.is_assistant_workspace(key.workspace_idx)
+                        {
+                            self.maybe_preload_previous_chapter();
+                        }
                     }
                     Err(e) => {
                         self.remote.load_failed.insert(file);
@@ -1583,6 +1603,35 @@ impl OxiApp {
                     }
                 }
             }
+            Asked::ArchivedChapter {
+                active_file,
+                link,
+                host,
+            } => {
+                let history = &mut self.conv.transcript.chapter_history;
+                if history.loading_prev.as_deref() == Some(link.id.as_str()) {
+                    history.loading_prev = None;
+                }
+                if history.active_file.as_deref() != Some(active_file.as_str()) {
+                    return;
+                }
+                match result {
+                    Ok(snapshot) => {
+                        let previous_chapter = parse_chapter_link(&snapshot["previous_chapter"], &host);
+                        let messages = protocol::messages_from_json(&snapshot["messages"]);
+                        history.prepend(super::state::ArchivedChapter {
+                            id: link.id,
+                            rotated_at: link.rotated_at,
+                            messages,
+                            previous_chapter,
+                        });
+                    }
+                    Err(e) => {
+                        log::warn!("assistant: could not load archived chapter {}: {e}", link.id);
+                        history.failed.insert(link.id);
+                    }
+                }
+            }
             Asked::Action(what) => {
                 if let Err(e) = result {
                     self.conv.sidebar.notice = Some(format!("{what}: {e}"));
@@ -1633,6 +1682,7 @@ impl OxiApp {
                 | Asked::ComputerUse { host }
                 | Asked::DelegationsList { host }
                 | Asked::Assistant { host }
+                | Asked::ArchivedChapter { host, .. }
                 | Asked::Turn { host, .. } => {
                     in_use.insert(host.as_str());
                 }
@@ -1864,11 +1914,19 @@ impl OxiApp {
             )
         });
         let (wi, si) = (key.workspace_idx, key.session_idx);
+        let session_host = self
+            .session_by_key(key)
+            .session_file
+            .as_deref()
+            .and_then(|file| self.daemon_split_path(file).map(|(host, _)| host));
         let session = self.session_mut_by_key(key);
         session.delegated =
             serde_json::from_value(snapshot["delegated"].clone()).unwrap_or_default();
         session.messages = messages;
         session.messages_loaded = true;
+        session.previous_chapter = session_host
+            .as_deref()
+            .and_then(|host| parse_chapter_link(&snapshot["previous_chapter"], host));
         if let Some(title) = snapshot["title"].as_str().filter(|t| !t.is_empty()) {
             session.title = title.to_string();
         }

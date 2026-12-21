@@ -127,6 +127,7 @@ import dev.oxi.android.OxiViewModel
 import dev.oxi.android.PendingAttachment
 import dev.oxi.android.UiState
 import dev.oxi.android.VoiceState
+import dev.oxi.android.isPreviousChapterHandoff
 
 @Composable
 fun ChatScreen(vm: OxiViewModel, state: UiState) {
@@ -169,15 +170,90 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress to atBottom }.collect { (scrolling, bottom) -> if (scrolling) follow = bottom }
     }
+    val hasArchived = assistant != null && chat.archivedChapters.isNotEmpty()
+    val hideActiveHandoff = hasArchived && chat.messages.firstOrNull()?.let(::isPreviousChapterHandoff) == true
+    val activeVisibleStart = if (hideActiveHandoff) 1 else 0
+    val prefixItemCount = if (assistant == null) 0 else {
+        var count = 0
+        if (chat.loadingPreviousChapter || chat.oldestPreviousChapter != null) count += 1
+        chat.archivedChapters.forEachIndexed { ci, ch ->
+            if (ci > 0) count += 1
+            val start = if (ci > 0 && ch.messages.firstOrNull()?.let(::isPreviousChapterHandoff) == true) 1 else 0
+            count += (ch.messages.size - start).coerceAtLeast(0)
+        }
+        if (hasArchived) count += 1
+        count
+    }
+    val lastActiveListIndex = (prefixItemCount + (chat.messages.size - activeVisibleStart) - 1).coerceAtLeast(0)
     val contentKey = chat.messages.size to (chat.messages.lastOrNull()?.let(::contentSize) ?: 0)
     LaunchedEffect(contentKey, chat.approval, chat.messages.lastOrNull()?.let(::latestTodoArgsOf)) {
         if ((follow || !opened) && chat.messages.isNotEmpty()) {
-            list.scrollToItem(chat.messages.lastIndex, Int.MAX_VALUE / 2)
+            list.scrollToItem(lastActiveListIndex, Int.MAX_VALUE / 2)
             opened = true
         }
     }
+    // Preserve scroll position when older chapters are prepended above the viewport.
+    var prevArchivedCount by remember(chat.id) { mutableStateOf(chat.archivedChapters.size) }
+    var prevFirstVisibleKey by remember(chat.id) { mutableStateOf<Any?>(null) }
+    var prevFirstVisibleOffset by remember(chat.id) { mutableStateOf(0) }
+    LaunchedEffect(list) {
+        snapshotFlow { list.layoutInfo.visibleItemsInfo.firstOrNull()?.let { it.key to it.offset } }
+            .collect { pair ->
+                if (pair != null) {
+                    prevFirstVisibleKey = pair.first
+                    prevFirstVisibleOffset = pair.second
+                }
+            }
+    }
+    LaunchedEffect(chat.archivedChapters.size) {
+        val grew = chat.archivedChapters.size > prevArchivedCount
+        prevArchivedCount = chat.archivedChapters.size
+        val anchorKey = prevFirstVisibleKey
+        val anchorOffset = (-prevFirstVisibleOffset).coerceAtLeast(0)
+        if (grew && !follow && anchorKey != null) {
+            val idx = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == anchorKey }?.index
+                ?: run {
+                    // Locate the previously visible key in the flat item sequence.
+                    var pos = 0
+                    var found = -1
+                    if (assistant != null && (chat.loadingPreviousChapter || chat.oldestPreviousChapter != null)) pos += 1
+                    for ((ci, ch) in chat.archivedChapters.withIndex()) {
+                        if (ci > 0) {
+                            if ("div:${ch.id}" == anchorKey) { found = pos; break }
+                            pos += 1
+                        }
+                        val start = if (ci > 0 && ch.messages.firstOrNull()?.let(::isPreviousChapterHandoff) == true) 1 else 0
+                        for (mi in start until ch.messages.size) {
+                            if ("${ch.id}:$mi" == anchorKey) { found = pos; break }
+                            pos += 1
+                        }
+                        if (found >= 0) break
+                    }
+                    if (found < 0 && hasArchived) {
+                        if ("div:active" == anchorKey) found = pos
+                        pos += 1
+                    }
+                    if (found < 0) {
+                        for (mi in activeVisibleStart until chat.messages.size) {
+                            if ("active:$mi" == anchorKey) { found = pos; break }
+                            pos += 1
+                        }
+                    }
+                    found
+                }
+            if (idx >= 0) list.scrollToItem(idx, anchorOffset)
+        }
+    }
+    LaunchedEffect(list, opened, chat.oldestPreviousChapter, chat.loadingPreviousChapter) {
+        if (assistant == null || !opened || chat.loadingPreviousChapter || chat.oldestPreviousChapter == null) return@LaunchedEffect
+        snapshotFlow { list.firstVisibleItemIndex }.collect { idx ->
+            if (idx <= 1 && !chat.loadingPreviousChapter && chat.oldestPreviousChapter != null) {
+                vm.loadPreviousChapter()
+            }
+        }
+    }
     LaunchedEffect(chat.id == null) {
-        if (chat.id == null && chat.messages.isEmpty()) list.scrollToItem(0)
+        if (chat.id == null && chat.messages.isEmpty() && !hasArchived) list.scrollToItem(0)
     }
 
     Column(Modifier.fillMaxSize().background(Oxi.bg).imePadding()) {
@@ -225,11 +301,11 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
             },
         )
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (chat.loading && chat.messages.isEmpty()) {
+            if (chat.loading && chat.messages.isEmpty() && !hasArchived) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center), color = Oxi.copper)
-            } else if (chat.messages.isEmpty() && assistant != null) {
+            } else if (chat.messages.isEmpty() && !hasArchived && assistant != null) {
                 EmptyAssistant(Modifier.align(Alignment.Center)) { draft = it; vm.setDraft(chat, it) }
-            } else if (chat.messages.isEmpty()) {
+            } else if (chat.messages.isEmpty() && !hasArchived) {
                 EmptyChat(chat, Modifier.align(Alignment.Center))
             }
             LazyColumn(
@@ -238,7 +314,65 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                itemsIndexed(chat.messages) { index, message ->
+                if (assistant != null) {
+                    if (chat.loadingPreviousChapter || chat.oldestPreviousChapter != null) {
+                        item(key = "load_prev_chapter") {
+                            Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                                if (chat.loadingPreviousChapter) {
+                                    Text("Loading earlier chapter…", style = MaterialTheme.typography.labelSmall, color = Oxi.muted)
+                                } else {
+                                    Text(
+                                        "Load earlier chapter",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Oxi.muted,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable { vm.loadPreviousChapter() }
+                                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    chat.archivedChapters.forEachIndexed { ci, chapter ->
+                        if (ci > 0) {
+                            val prevAt = chat.archivedChapters[ci - 1].rotatedAt
+                            val dividerAt = chapter.previousChapter?.rotatedAt?.takeIf { it > 0L } ?: prevAt
+                            item(key = "div:${chapter.id}") {
+                                ChapterDividerRow(dividerAt)
+                            }
+                        }
+                        val startIdx = if (ci > 0 && chapter.messages.firstOrNull()?.let(::isPreviousChapterHandoff) == true) 1 else 0
+                        val visible = chapter.messages.drop(startIdx)
+                        itemsIndexed(
+                            visible,
+                            key = { offset, _ -> "${chapter.id}:${startIdx + offset}" },
+                        ) { offset, message ->
+                            val index = startIdx + offset
+                            when (message) {
+                                is Message.User -> when {
+                                    message.report -> ReportRow(message)
+                                    message.summary -> SummaryRow(message)
+                                    else -> UserBubble(message, index, chapter.id, vm, images) { zoom = it }
+                                }
+                                is Message.Assistant -> AssistantMessage(message, live = false, vm, images) { zoom = it }
+                            }
+                        }
+                    }
+                    if (hasArchived) {
+                        val fallbackAt = chat.archivedChapters.lastOrNull()?.rotatedAt ?: 0L
+                        val activeDividerAt = chat.previousChapter?.rotatedAt?.takeIf { it > 0L } ?: fallbackAt
+                        item(key = "div:active") {
+                            ChapterDividerRow(activeDividerAt)
+                        }
+                    }
+                }
+                val activeMessages = chat.messages.drop(activeVisibleStart)
+                itemsIndexed(
+                    activeMessages,
+                    key = { offset, _ -> "active:${activeVisibleStart + offset}" },
+                ) { offset, message ->
+                    val index = activeVisibleStart + offset
                     when (message) {
                         is Message.User -> when {
                             message.report -> ReportRow(message)
@@ -249,7 +383,7 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
                     }
                 }
                 if (chat.status != null || chat.error != null) {
-                    item {
+                    item(key = "status_error") {
                         Text(
                             chat.error ?: chat.status ?: "",
                             color = if (chat.error != null) Oxi.red else Oxi.yellow,
@@ -267,7 +401,7 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
                         .clip(CircleShape)
                         .background(Oxi.raised)
                         .border(1.dp, Oxi.line, CircleShape)
-                        .clickable { follow = true; scope.launch { list.scrollToItem(chat.messages.lastIndex, Int.MAX_VALUE / 2) } },
+                        .clickable { follow = true; scope.launch { list.scrollToItem(lastActiveListIndex, Int.MAX_VALUE / 2) } },
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.Rounded.ArrowDownward, "Jump to the end", tint = Oxi.text, modifier = Modifier.size(18.dp)) }
             }

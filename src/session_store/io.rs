@@ -5,7 +5,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::hydrate;
-use crate::model::{ChatMessage, Session, SessionConfig, WireCache};
+use crate::model::{ChapterLink, ChatMessage, MsgRole, Session, SessionConfig, WireCache};
 
 use super::dedupe::dedupe_trailing_duplicate_messages;
 use super::format::{chat_message_to_json_entries, session_file_stem_or_generated};
@@ -22,6 +22,7 @@ pub struct LoadedSessionMessages {
     pub delegated: crate::model::delegated::DelegatedChats,
     pub messages: Vec<ChatMessage>,
     pub config: Option<SessionConfig>,
+    pub previous_chapter: Option<ChapterLink>,
 }
 
 type SessionMessagesWithWire = (LoadedSessionMessages, Option<WireCache>);
@@ -34,6 +35,7 @@ pub fn load_session_messages_with_wire(session_file: &str) -> Option<SessionMess
     let mut saw_header = false;
     let mut messages = Vec::new();
     let mut config: Option<SessionConfig> = None;
+    let mut previous_chapter: Option<ChapterLink> = None;
     let mut wire: Option<WireCache> = None;
 
     for (line_idx, line) in reader.lines().enumerate() {
@@ -85,6 +87,11 @@ pub fn load_session_messages_with_wire(session_file: &str) -> Option<SessionMess
             Some("session_config") => {
                 config = serde_json::from_value(value.clone()).ok();
             }
+            Some("chapter_link") => {
+                previous_chapter = value
+                    .get("previous_chapter")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+            }
             Some("wire_history") => {
                 // Legacy numeric fingerprints deliberately never match the stable v1 key.
                 let fingerprint = value.get("fingerprint").and_then(|v| match v {
@@ -112,14 +119,58 @@ pub fn load_session_messages_with_wire(session_file: &str) -> Option<SessionMess
     let chat = hydrate::messages_from_get_messages(&json!({
         "messages": messages,
     }));
+    let previous_chapter =
+        previous_chapter.or_else(|| infer_legacy_previous_chapter(session_file, &chat));
     Some((
         LoadedSessionMessages {
             delegated,
             messages: chat,
             config,
+            previous_chapter,
         },
         wire,
     ))
+}
+
+/// Resolve a `ChapterLink` from the legacy index-0 handoff message written before
+/// `chapter_link` JSONL records existed, matching `<parent>/<short_id>.jsonl` in the same
+/// session directory.
+fn infer_legacy_previous_chapter(
+    session_file: &str,
+    messages: &[ChatMessage],
+) -> Option<ChapterLink> {
+    let first = messages.first()?;
+    if first.role != MsgRole::User || !first.is_summary {
+        return None;
+    }
+    let text = first.text.trim_start();
+    let rest = text.strip_prefix("Continued from previous chapter \u{201c}")?;
+    let (title, after_title) = rest.split_once("\u{201d}")?;
+    let marker = "(chat id `";
+    let id_start = after_title.find(marker)? + marker.len();
+    let short_id = after_title[id_start..].split('`').next()?.trim();
+    if short_id.is_empty()
+        || short_id.contains('/')
+        || short_id.contains('\\')
+        || short_id.contains("..")
+    {
+        return None;
+    }
+    let parent = Path::new(session_file).parent()?;
+    let candidate = parent.join(format!("{short_id}.jsonl"));
+    if !candidate.is_file() {
+        return None;
+    }
+    let rotated_at = fs::metadata(&candidate)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64);
+    Some(ChapterLink {
+        id: candidate.to_string_lossy().to_string(),
+        title: title.trim().to_string(),
+        rotated_at,
+    })
 }
 
 /// A chat that loaded only up to a damaged line is rewritten without the rest on its next
@@ -242,6 +293,19 @@ pub fn save_session_messages(root_path: &str, session: &mut Session) -> Result<(
             serde_json::to_string(&json!({
                 "type": "session_info",
                 "name": session.title,
+            }))
+            .map_err(|e| e.to_string())?
+        )
+        .map_err(io)?;
+    }
+
+    if let Some(link) = session.previous_chapter.as_ref() {
+        writeln!(
+            file,
+            "{}",
+            serde_json::to_string(&json!({
+                "type": "chapter_link",
+                "previous_chapter": link,
             }))
             .map_err(|e| e.to_string())?
         )
@@ -648,5 +712,99 @@ mod tests {
         let config = scan_session_summary(&path).unwrap().config.unwrap();
         assert_eq!(config.model_id, "m");
         assert_eq!(config.context_window, Some(1234));
+    }
+
+    #[test]
+    fn chapter_link_round_trips_through_jsonl() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_else(|_| Duration::from_secs(0))
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("oxi-chapter-link-rt-{nanos}"));
+        fs::create_dir_all(root.join(".pi")).unwrap();
+        fs::write(
+            root.join(".pi/settings.json"),
+            r#"{"sessionDir": "sessions"}"#,
+        )
+        .unwrap();
+        let link = ChapterLink {
+            id: "/chats/prev.jsonl".into(),
+            title: "Earlier chapter".into(),
+            rotated_at: 1_766_300_000,
+        };
+        let mut session = Session {
+            delegated: Default::default(),
+            title: "New chapter".into(),
+            messages: vec![ChatMessage::user("hi", &[])],
+            config: None,
+            session_file: None,
+            messages_loaded: true,
+            input_text: String::new(),
+            pending_images: Vec::new(),
+            pending_texts: Vec::new(),
+            modified: SystemTime::now(),
+            chars_per_token: None,
+            agent_context: None,
+            wire_cache: None,
+            disk_mtime: None,
+            previous_chapter: Some(link.clone()),
+        };
+        save_session_messages(root.to_str().unwrap(), &mut session).unwrap();
+        let file = session.session_file.as_deref().unwrap();
+        let (loaded, _) = load_session_messages_with_wire(file).unwrap();
+        assert_eq!(loaded.previous_chapter, Some(link));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn legacy_handoff_message_infers_previous_chapter_in_same_dir() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_else(|_| Duration::from_secs(0))
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("oxi-chapter-link-legacy-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let prev_path = dir.join("old-123.jsonl");
+        fs::write(
+            &prev_path,
+            "{\"type\":\"session\",\"id\":\"old-123\"}\n\
+             {\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"first\"}}\n",
+        )
+        .unwrap();
+        let handoff = crate::assistant::context::chapter_handoff_message(
+            "Old title",
+            "old-123",
+            "Summary body",
+        );
+        let cur_path = dir.join("new-456.jsonl");
+        let cur_content = format!(
+            "{}\n{}\n",
+            json!({"type": "session", "id": "new-456"}),
+            json!({"type": "message", "message": {"role": "user", "summary": true, "content": handoff}})
+        );
+        fs::write(&cur_path, cur_content).unwrap();
+
+        let (loaded, _) = load_session_messages_with_wire(cur_path.to_str().unwrap()).unwrap();
+        let inferred = loaded.previous_chapter.expect("legacy link inferred");
+        assert_eq!(inferred.id, prev_path.to_string_lossy());
+        assert_eq!(inferred.title, "Old title");
+
+        // Missing or traversal ids are ignored safely.
+        let bad_handoff = crate::assistant::context::chapter_handoff_message(
+            "Evil",
+            "../secret",
+            "Summary body",
+        );
+        let bad_path = dir.join("bad-789.jsonl");
+        let bad_content = format!(
+            "{}\n{}\n",
+            json!({"type": "session", "id": "bad-789"}),
+            json!({"type": "message", "message": {"role": "user", "summary": true, "content": bad_handoff}})
+        );
+        fs::write(&bad_path, bad_content).unwrap();
+        let (bad_loaded, _) = load_session_messages_with_wire(bad_path.to_str().unwrap()).unwrap();
+        assert!(bad_loaded.previous_chapter.is_none());
+
+        let _ = fs::remove_dir_all(dir);
     }
 }
