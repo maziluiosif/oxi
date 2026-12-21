@@ -578,7 +578,10 @@ impl OxiApp {
                     });
                 });
             }
-            let trees = self.sidebar_row_worktrees(worktrees, folded, ui.ctx());
+            let trees = self.sidebar_row_worktrees(wi, worktrees, folded, ui.ctx());
+            let fewer = !folded
+                && worktrees.len() > super::stepping::ROW_LIMIT
+                && self.sidebar_lists_every_worktree(wi);
             for child in trees.rows {
                 if self.render_sidebar_worktree_child(ui, child, wi, folded) {
                     return true;
@@ -586,10 +589,13 @@ impl OxiApp {
             }
             if trees.more > 0
                 && sidebar_quiet_link(ui, &more_link_label(trees.more, "work tree"))
-                    .on_hover_text("Open the project in History")
+                    .on_hover_text("List every work tree of this project")
                     .clicked()
             {
-                self.show_project_history(wi);
+                self.show_more_worktrees(wi);
+            }
+            if fewer && sidebar_quiet_link(ui, "Show fewer work trees").clicked() {
+                self.show_fewer_worktrees(wi);
             }
             return sidebar_changed;
         }

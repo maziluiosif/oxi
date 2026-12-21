@@ -60,8 +60,8 @@ impl OxiApp {
         self.conv.history.focus_search = true;
     }
 
-    /// "Show N more…" under project `wi`: History showing only that project's chats, of any
-    /// age.
+    /// "Show N more chats…" under a checkout of project `wi`: History showing only that
+    /// project's chats, of any age.
     pub(crate) fn show_project_history(&mut self, wi: usize) {
         let project = self.sidebar_top_project(wi);
         self.conv.history.project = Some(self.conv.workspaces[project].root_path.clone());

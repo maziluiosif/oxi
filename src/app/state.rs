@@ -750,6 +750,9 @@ pub struct SidebarState {
     /// Per project root, the checkout root (the project itself or one of its work trees) last
     /// open in it, so opening the project returns there. Noted on leaving; not saved.
     pub last_checkout: std::collections::HashMap<String, String>,
+    /// Project roots whose "Show N more work trees…" was clicked: they list every work tree
+    /// until "Show fewer work trees". Not saved.
+    pub expanded_worktrees: std::collections::HashSet<String>,
     /// Per workspace, chats its folded row hides this frame: (need you, running). Filled once
     /// per frame with the "Needs you" / "Running" lists, read by the folded rows' badges.
     pub hidden_activity: std::collections::HashMap<usize, (usize, usize)>,
