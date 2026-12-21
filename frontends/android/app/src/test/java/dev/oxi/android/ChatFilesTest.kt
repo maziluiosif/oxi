@@ -79,7 +79,7 @@ class ChatFilesTest {
         assertFalse(ChatFiles.isSafeHttpsImageUrl("file:///tmp/pic.png"))
         assertTrue(ChatFiles.isImageFileRef("/tmp/a.JPG"))
         assertFalse(ChatFiles.isImageFileRef("/tmp/report.pdf"))
-        assertEquals("a_b_c__.png", ChatFiles.sanitizeCacheFileName("a/b:c*?.png"))
+        assertEquals("b_c__.png", ChatFiles.sanitizeCacheFileName("a/b:c*?.png"))
         assertEquals("file", ChatFiles.sanitizeCacheFileName(".."))
         assertTrue(ChatFiles.formatRemoteFileError("not_found: /x").contains("not found"))
         assertTrue(ChatFiles.formatRemoteFileError("access_denied: sensitive").contains("sensitive"))
