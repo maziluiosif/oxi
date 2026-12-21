@@ -18,6 +18,8 @@ use crate::model::{ChatMessage, MsgRole};
 use crate::session_store;
 use crate::settings::ProviderConfig;
 
+pub(super) mod routes;
+mod sync;
 const CHECK_EVERY: Duration = Duration::from_secs(2);
 /// Projects named in front of each message; `list_projects` has them all.
 const PROJECTS_IN_NOTE: usize = 12;
@@ -52,6 +54,8 @@ struct ContextJob {
 }
 
 pub(super) struct AssistantState {
+    hub: sync::Hub,
+    routes: routes::Routes,
     schedules: Store,
     memory: MemoryStore,
     context_meta: MetaStore,
@@ -74,6 +78,8 @@ impl AssistantState {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         Self {
+            hub: sync::Hub::load(),
+            routes: Default::default(),
             schedules: Store::load(Store::default_path()),
             memory: MemoryStore::load(MemoryStore::default_path()),
             context_meta: MetaStore::load(MetaStore::default_path()),
@@ -138,6 +144,7 @@ impl Server {
     fn assistant_chat(&self, root: &str) -> Option<String> {
         session_store::list_session_files(&session_store::workspace_session_dir(root))?
             .into_iter()
+            .filter(|(id, _)| !short_id(id).starts_with("session-sync-"))
             .max_by_key(|(_, modified)| *modified)
             .map(|(file, _)| file)
     }
@@ -158,6 +165,12 @@ impl Server {
             "context": context,
             "activity": self.activity(),
             "deliveries": self.assistant.deliveries,
+            "hub_host": self.assistant_hosts().first(),
+            "assistant_hosts": self.assistant_hosts(),
+            "fallback_mode":self.fallback_mode(),
+            "host_id":self.assistant.hub.host_id,
+            "assistant_host":self.assistant.hub.alias(),
+            "sync_version":1,
         }))
     }
 
@@ -282,10 +295,14 @@ impl Server {
     /// How things stand, for the note in front of the user's message.
     pub(super) fn assistant_note(&mut self) -> String {
         let mut note = format!(
-            "Now: {}.\n",
+            "Host: {}.\nNow: {}.\n",
+            super::remote_app::host_name(),
             Local::now().format("%A %Y-%m-%d %H:%M (UTC%:z)")
         );
         let projects = self.projects();
+        if let Some(target) = self.assistant.routes.target() {
+            note.push_str(&format!("The user selected {target} for start_work on the desktop. Tasks run there. Use the project name on that server. Listed projects below are local.\n"));
+        }
         note.push_str("Projects, most recently used first:\n");
         for p in projects.iter().take(PROJECTS_IN_NOTE) {
             note.push_str(&format!("- {}: {}\n", p.name, p.root));
@@ -344,6 +361,9 @@ impl Server {
                 self.list_chats_text(&project, limit.clamp(1, CHATS_MAX))
             }
             crate::assistant::START_WORK => {
+                if self.fallback_mode() && self.assistant.routes.target().is_some() {
+                    return self.assistant.routes.enqueue(args);
+                }
                 let project = self.find_project(&text("project")?)?;
                 let prompt = text("prompt")?;
                 let config = self.work_config(&project.root, args)?;
@@ -927,6 +947,9 @@ impl Server {
     /// Called after an assistant turn finishes successfully: records activity and starts
     /// background compaction or chapter rotation when thresholds are crossed.
     pub(super) fn maybe_maintain_assistant_context(&mut self, id: &str) {
+        if self.fallback_mode() {
+            return;
+        }
         let Some((root, messages, window)) = self.chats.get(id).map(|c| {
             let window = c
                 .session
@@ -1114,6 +1137,8 @@ impl Server {
         chat.session.messages.insert(
             0,
             ChatMessage {
+                msg_id: crate::model::new_message_id(),
+                created_at: chrono::Utc::now().timestamp_micros(),
                 role: MsgRole::User,
                 text: summary,
                 is_summary: true,
@@ -1174,6 +1199,8 @@ impl Server {
             rotated_at: now,
         });
         session.messages.push(ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: handoff,
             is_summary: true,
@@ -1208,6 +1235,7 @@ impl Server {
         method: &str,
         params: &Value,
     ) -> Result<Value, String> {
+        self.refresh_settings();
         let now = Local::now();
         let result = match method {
             "schedule.create" => {
@@ -1243,9 +1271,14 @@ impl Server {
         if !self.daemon || self.assistant.last_check.elapsed() < CHECK_EVERY {
             return;
         }
+        let gap = self.assistant.last_check.elapsed();
         self.assistant.last_check = Instant::now();
-        self.run_due_schedule();
-        self.maybe_rotate_idle_assistant();
+        if self.fallback_mode() || self.assistant.hub.primary_ready(gap) {
+            self.run_due_schedule();
+        }
+        if !self.fallback_mode() {
+            self.maybe_rotate_idle_assistant();
+        }
     }
 
     fn maybe_rotate_idle_assistant(&mut self) {
@@ -1280,6 +1313,18 @@ impl Server {
     }
 
     pub(super) fn run_due_schedule(&mut self) {
+        self.refresh_settings();
+        if self.fallback_mode()
+            && !self.assistant.hub.allow_cron(
+                self.assistant
+                    .schedules
+                    .due(Local::now().timestamp())
+                    .is_some(),
+            )
+        {
+            // A remote primary assistant hub owns schedules; never fire local copies here.
+            return;
+        }
         let now = Local::now();
         let Some((item, due)) = self.assistant.schedules.due(now.timestamp()) else {
             return;
@@ -1294,6 +1339,7 @@ impl Server {
         // Noted before it starts, so a run that brings the server down is not repeated forever.
         if let Err(e) = self.assistant.schedules.ran(&item.id, now) {
             log::warn!("assistant: saving schedules: {e}");
+            return;
         }
         log::info!("assistant: running schedule {} ({})", item.id, item.title);
         if let Err(e) = self.send_scheduled(&item, due) {
@@ -1864,7 +1910,7 @@ mod tests {
         ));
     }
 
-    fn test_server() -> Server {
+    pub(super) fn test_server() -> Server {
         crate::secrets::use_mock_store();
         let (tx, _rx) = std::sync::mpsc::channel();
         let mut server = Server::new(tx, crate::headless::AgentExecutor::new().unwrap(), false);
@@ -2211,5 +2257,32 @@ mod tests {
             "conflicting worktree must stay intact"
         );
         let _ = crate::orchestrator::remove_worker_tree(&wt_conflict);
+    }
+
+    #[test]
+    fn fallback_allows_manual_schedule_changes() {
+        let mut server = test_server();
+        server.assistant.schedules =
+            Store::load(crate::app_dirs::test_root().join("manual-only.json"));
+        server
+            .settings
+            .set_primary_assistant_host(Some("manus-mac-mini".into()));
+
+        server
+            .schedule_request(
+                "schedule.create",
+                &json!({"title": "Morning", "prompt": "hi", "cron": "0 8 * * *"}),
+            )
+            .unwrap();
+        assert!(server.fallback_mode());
+
+        let note = server.assistant_note();
+        assert!(
+            note.starts_with("Host: "),
+            "note should identify host: {note}"
+        );
+
+        let payload = server.assistant_get().unwrap();
+        assert_eq!(payload["hub_host"], json!("manus-mac-mini"));
     }
 }

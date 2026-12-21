@@ -217,25 +217,45 @@ pub fn call(host: &str, method: &str, params: Value, timeout: Duration) -> Resul
         .and_then(|clients| clients.get(host))
         .and_then(std::sync::Weak::upgrade)
         .ok_or_else(|| format!("Not connected to {host}"))?;
-    if *shared.state.lock().unwrap_or_else(|e| e.into_inner()) != ConnState::Connected {
-        return Err(format!("Not connected to {host}"));
+    Rpc(shared).call(method, params, timeout)
+}
+
+/// A background request handle, including the local transport. Dropping
+/// the owning Client still ends the connection.
+pub(crate) struct Rpc(Arc<Shared>);
+impl Client {
+    pub(crate) fn rpc(&self) -> Rpc {
+        Rpc(self.shared.clone())
     }
-    let (tx, rx) = mpsc::channel();
-    let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
-    shared.send(id, method, &params, Waiting::Plain(tx));
-    match rx.recv_timeout(timeout) {
-        Ok(result) => result,
-        Err(_) => {
-            shared
-                .waiting
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
-            Err(format!("{host} did not answer in time"))
+}
+impl Rpc {
+    pub(crate) fn call(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        let shared = &self.0;
+        let host = shared.host_label();
+        if *shared.state.lock().unwrap_or_else(|e| e.into_inner()) != ConnState::Connected {
+            return Err(format!("Not connected to {host}"));
+        }
+        let (tx, rx) = mpsc::channel();
+        let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
+        shared.send(id, method, &params, Waiting::Plain(tx));
+        match rx.recv_timeout(timeout) {
+            Ok(result) => result,
+            Err(_) => {
+                shared
+                    .waiting
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+                Err(format!("{host} did not answer in time"))
+            }
         }
     }
 }
-
 impl Drop for Client {
     fn drop(&mut self) {
         self.shared.closed.store(true, Ordering::SeqCst);

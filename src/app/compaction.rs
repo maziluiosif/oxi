@@ -363,6 +363,8 @@ impl OxiApp {
                     sess.messages.insert(
                         0,
                         ChatMessage {
+                            msg_id: crate::model::new_message_id(),
+                            created_at: chrono::Utc::now().timestamp_micros(),
                             role: MsgRole::User,
                             text: summary,
                             is_summary: true,
@@ -415,6 +417,8 @@ mod tests {
 
     fn user(text: &str) -> ChatMessage {
         ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: text.to_string(),
             is_summary: false,
@@ -431,6 +435,8 @@ mod tests {
 
     fn assistant(answer: &str) -> ChatMessage {
         ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::Assistant,
             text: String::new(),
             is_summary: false,

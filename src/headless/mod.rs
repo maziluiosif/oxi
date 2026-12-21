@@ -678,6 +678,13 @@ impl Server {
                 Err(e) => Err(e),
             },
             "assistant.get" => self.assistant_get(),
+            "assistant.route_task" | "assistant.route_report" => {
+                self.assistant_route(&method, &params)
+            }
+            "assistant.cron_disable"
+            | "assistant.sync_configure"
+            | "assistant.sync_export"
+            | "assistant.sync_import" => self.assistant_sync(&method, &params),
             "assistant.compact" => self.assistant_compact_request(),
             "assistant.rotate" => self.assistant_rotate_request(),
             "memory.save" | "memory.delete" => self.memory_request(&method, &params),
@@ -1232,6 +1239,18 @@ impl Server {
             Some(id) => {
                 self.load_chat(&root, id)?;
                 let chat = self.chats.get_mut(id).expect("chat loaded");
+                if crate::assistant::is_chats_dir(&root)
+                    && !self.assistant.hub_hosts_empty()
+                    && params["history_hash"].as_str().is_some_and(|hash| {
+                        hash != crate::remote::protocol::messages_hash(&chat.session.messages)
+                    })
+                {
+                    // Never automatically replay a stale client transcript over a synced one.
+                    self.notify("chat_reloaded", json!({"chat":id}));
+                    return Err(
+                        "Assistant history changed. Reloading before sending. Please retry.".into(),
+                    );
+                }
                 remote_app::check_app_history(chat, params)?;
                 if chat.run.is_some() {
                     let request = prompt.request.clone();

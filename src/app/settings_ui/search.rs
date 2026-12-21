@@ -386,6 +386,12 @@ const ENTRIES: &[Entry] = &[
         "Send follow-ups into the running response",
         "steer queue follow up interrupt mid-turn",
     ),
+    (
+        SettingsTab::Appearance,
+        "Assistant hub",
+        "Primary assistant host",
+        "assistant hub primary fallback standby failover cron global shared remote server mac mini schedule memory sync",
+    ),
     // Storage
     (
         SettingsTab::Storage,

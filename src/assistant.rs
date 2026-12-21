@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 pub mod context;
 pub mod memory;
+pub mod replica;
 pub mod schedule;
 
 pub const LIST_PROJECTS: &str = "list_projects";

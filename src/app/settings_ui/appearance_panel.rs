@@ -219,5 +219,90 @@ impl OxiApp {
                 ),
             );
         });
+
+        self.render_assistant_hub_section(ui);
+    }
+
+    fn render_assistant_hub_section(&mut self, ui: &mut Ui) {
+        settings_section(
+            ui,
+            "Assistant hub",
+            Some(
+                "First host is primary. Each standby receives a copy of chat, memory and schedules. Add only trusted machines. An empty list follows the current server.",
+            ),
+            |ui| {
+                let mut hosts = self.conv.settings.assistant_hosts.clone();
+                for (index, host) in self.conv.settings.assistant_hosts.iter().enumerate() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!(
+                            "{} · {host}",
+                            if index == 0 { "Primary" } else { "Standby" }
+                        ));
+                        if index > 0 && ui.small_button("↑").clicked() {
+                            hosts.swap(index, index - 1);
+                        }
+                        if index + 1 < hosts.len() && ui.small_button("↓").clicked() {
+                            hosts.swap(index, index + 1);
+                        }
+                        if ui.small_button("Remove").clicked() {
+                            hosts.remove(index);
+                        }
+                    });
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for host in std::iter::once("local")
+                        .chain(self.conv.servers.servers.iter().map(|s| s.host.as_str()))
+                    {
+                        if !hosts.iter().any(|h| h == host)
+                            && ui.small_button(format!("+ {host}")).clicked()
+                        {
+                            hosts.push(host.into());
+                        }
+                    }
+                });
+                let settings = &mut self.conv.settings;
+                let previous = settings.assistant_cron_secondary.clone();
+                if hosts != settings.assistant_hosts {
+                    settings.set_primary_assistant_host(hosts.first().cloned());
+                    settings.assistant_hosts = hosts;
+                    settings.assistant_cron_secondary = None;
+                }
+                if settings.assistant_hosts.len() > 1 {
+                    ui.checkbox(
+                        &mut settings.assistant_manual_failover,
+                        "Manual failover only (automatic after 28 s by default)",
+                    );
+                    ui.collapsing("Secondary schedules · opt in", |ui| {
+                        ui.label(concat!(
+                            "Choose one always-on server. It must first reach the primary TCP endpoint. ",
+                            "After 15 minutes of timeouts it can run schedules. ",
+                            "Network partitions can still cause duplicate actions."
+                        ));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(&mut settings.assistant_cron_secondary,None,"Off");
+                            for host in settings.assistant_hosts.iter().skip(1).filter(|h|*h!="local"){
+                                ui.selectable_value(&mut settings.assistant_cron_secondary,Some(host.clone()),host);
+                            }
+                        });
+                        if settings.assistant_cron_secondary.is_some(){
+                            ui.label("Primary IP and TCP port (as seen by secondary)");
+                            ui.text_edit_singleline(&mut settings.assistant_primary_probe);
+                            if settings.assistant_primary_probe.parse::<std::net::SocketAddr>().is_err(){
+                                ui.colored_label(c_warning_fg(),"Disabled until a valid IP:port is provided");
+                            }
+                        }
+                    });
+                }
+                if previous != settings.assistant_cron_secondary
+                    && settings.assistant_cron_retiring.is_none()
+                {
+                    settings.assistant_cron_retiring = previous;
+                }
+                if let Some(host) = &settings.assistant_cron_retiring {
+                    ui.colored_label(c_warning_fg(),format!("Waiting for {host} to confirm schedules are off before arming another server."));
+                }
+                self.hub_banner(ui, true);
+            },
+        );
     }
 }

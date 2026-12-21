@@ -287,6 +287,15 @@ impl OxiApp {
         if self.workspace_on_active_server(wi) {
             return;
         }
+        // Opening the pinned primary assistant hub must not switch the sidebar's
+        // project list away from the server the user is currently browsing.
+        if self.is_assistant_workspace(wi)
+            && (!self.conv.settings.assistant_hosts.is_empty()
+                || self.conv.settings.assistant_hub_host().is_some())
+            && self.assistant_workspace() == Some(wi)
+        {
+            return;
+        }
         let target = match crate::remote::host_of(&self.conv.workspaces[wi].root_path) {
             Some(host) => ServerScope::remote(host),
             None => ServerScope::Local,

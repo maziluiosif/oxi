@@ -431,6 +431,8 @@ mod tests {
     #[test]
     fn dedupe_trailing_duplicate_messages_removes_repeated_history() {
         let user = ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: "hello".into(),
             is_summary: false,
@@ -447,6 +449,8 @@ mod tests {
             evidence: None,
         };
         let assistant = ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::Assistant,
             text: String::new(),
             is_summary: false,
@@ -484,6 +488,8 @@ mod tests {
     fn dedupe_trailing_duplicate_messages_keeps_distinct_history() {
         let mut messages = vec![
             ChatMessage {
+                msg_id: crate::model::new_message_id(),
+                created_at: chrono::Utc::now().timestamp_micros(),
                 role: MsgRole::User,
                 text: "hello".into(),
                 is_summary: false,
@@ -497,6 +503,8 @@ mod tests {
                 evidence: None,
             },
             ChatMessage {
+                msg_id: crate::model::new_message_id(),
+                created_at: chrono::Utc::now().timestamp_micros(),
                 role: MsgRole::Assistant,
                 text: String::new(),
                 is_summary: false,
@@ -510,6 +518,8 @@ mod tests {
                 evidence: None,
             },
             ChatMessage {
+                msg_id: crate::model::new_message_id(),
+                created_at: chrono::Utc::now().timestamp_micros(),
                 role: MsgRole::User,
                 text: "hello".into(),
                 is_summary: false,
@@ -523,6 +533,8 @@ mod tests {
                 evidence: None,
             },
             ChatMessage {
+                msg_id: crate::model::new_message_id(),
+                created_at: chrono::Utc::now().timestamp_micros(),
                 role: MsgRole::Assistant,
                 text: String::new(),
                 is_summary: false,
@@ -768,6 +780,8 @@ mod tests {
             config: None,
             messages: vec![
                 ChatMessage {
+                    msg_id: crate::model::new_message_id(),
+                    created_at: chrono::Utc::now().timestamp_micros(),
                     role: MsgRole::User,
                     text: "look".into(),
                     is_summary: false,
@@ -784,6 +798,8 @@ mod tests {
                     evidence: None,
                 },
                 ChatMessage {
+                    msg_id: crate::model::new_message_id(),
+                    created_at: chrono::Utc::now().timestamp_micros(),
                     role: MsgRole::Assistant,
                     text: String::new(),
                     is_summary: false,
@@ -843,6 +859,8 @@ mod tests {
             config: None,
             messages: vec![
                 ChatMessage {
+                    msg_id: crate::model::new_message_id(),
+                    created_at: chrono::Utc::now().timestamp_micros(),
                     role: MsgRole::User,
                     text: "hello".into(),
                     is_summary: false,
@@ -856,6 +874,8 @@ mod tests {
                     evidence: None,
                 },
                 ChatMessage {
+                    msg_id: crate::model::new_message_id(),
+                    created_at: chrono::Utc::now().timestamp_micros(),
                     role: MsgRole::Assistant,
                     text: String::new(),
                     is_summary: false,

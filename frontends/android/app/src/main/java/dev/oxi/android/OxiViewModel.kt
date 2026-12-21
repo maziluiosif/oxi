@@ -97,6 +97,7 @@ data class UiState(
     val update: UpdateState = UpdateState.None,
     val servers: List<Server> = emptyList(),
     val activeId: String? = null,
+    val hubStatus: String? = null,
     /** The add-server screen is open (it is the only screen while no server is paired). */
     val adding: Boolean = false,
     val conn: ConnState = ConnState.Idle,
@@ -184,6 +185,63 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         _ui.update { it.copy(servers = servers, voiceBackend = savedVoiceBackend) }
         loadDrafts()
         active?.let { switchServer(it, restore = true) }
+        viewModelScope.launch {
+            var missing: Long? = null
+            var discoveredAt = -60_000L
+            while (true) {
+                kotlinx.coroutines.delay(4000)
+                val state = _ui.value
+                if (!state.onAssistant || state.adding) { missing = null; continue }
+                if (android.os.SystemClock.elapsedRealtime() - discoveredAt >= 60_000) {
+                    discoveredAt = android.os.SystemClock.elapsedRealtime()
+                    AssistantHub.discover(oxi)
+                }
+                val order = AssistantHub.order(oxi)
+                val primary = order.firstOrNull() ?: continue
+                val activeServer = state.active ?: continue
+                if (order.size < 2 && activeServer == primary) continue
+                fun safe(): Boolean {
+                    val current = _ui.value
+                    val chat = current.chat ?: return false
+                    return current.activeId == activeServer.id && current.onAssistant && !chat.running &&
+                        !chat.sending && chat.approval == null && chat.attachments.isEmpty() && chat.attaching == 0 &&
+                        current.voice is VoiceState.Idle && draftFor(chat).isBlank()
+                }
+                if (state.conn is ConnState.Connected) {
+                    missing = null
+                    if (primary == activeServer || !safe()) continue
+                    val primaryInfo = AssistantHub.read(primary) ?: continue
+                    if (primaryInfo.fallback || primaryInfo.running) continue
+                    if (state.assistant?.fallback == true) {
+                        _ui.update { it.copy(hubStatus = "Syncing…") }
+                        val result = runCatching { AssistantHub.reconcile(primary, activeServer) }
+                        if (result.isFailure) {
+                            _ui.update { it.copy(hubStatus = "Sync error · retrying") }
+                            continue
+                        }
+                    }
+                    if (safe()) {
+                        AssistantStore.save(oxi, primary.id, primaryInfo)
+                        switchServer(primary.id)
+                        _ui.update { it.copy(hubStatus = "Synced") }
+                    }
+                } else {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val since = missing ?: now.also { missing = it }
+                    if (!canFailOver(now - since, !safe())) continue
+                    for (candidate in order) {
+                        if (candidate == activeServer || (candidate == primary && state.assistant?.fallback == true)) continue
+                        val remote = AssistantHub.read(candidate) ?: continue
+                        if (!remote.fallback || remote.running || !safe() || _ui.value.conn is ConnState.Connected) continue
+                        AssistantStore.save(oxi, candidate.id, remote)
+                        switchServer(candidate.id)
+                        _ui.update { it.copy(hubStatus = "Sync pending", assistant = remote) }
+                        missing = null
+                        break
+                    }
+                }
+            }
+        }
     }
 
     // ---- servers ---------------------------------------------------------------------------
@@ -394,6 +452,7 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         val info = runCatching { parseAssistant(client.request("assistant.get") as JSONObject) }.getOrNull() ?: return
         if (_ui.value.activeId != server) return
         AssistantStore.save(getApplication(), server, info)
+        if (info.fallback) AssistantStore.lookAgain(oxi, server)
         val app = getApplication<Application>()
         if (AssistantStore.seen(app, server) == null || _ui.value.onAssistant) AssistantStore.markSeen(app, server, info.deliveries)
         // What it handed over may need an answer while the app is away.

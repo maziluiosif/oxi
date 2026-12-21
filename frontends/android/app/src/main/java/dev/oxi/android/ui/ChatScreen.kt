@@ -300,6 +300,10 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
                 ServerSwitchButton(vm, state)
             },
         )
+        if (assistant != null && (assistant.fallback || state.hubStatus != null)) {
+            val label = if (assistant.fallback) "Running on fallback · ${state.active?.name} → ${assistant.hosts.firstOrNull().orEmpty()} · " else ""
+            Text(label + (state.hubStatus ?: "Sync pending"), color = Oxi.copper, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (chat.loading && chat.messages.isEmpty() && !hasArchived) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center), color = Oxi.copper)

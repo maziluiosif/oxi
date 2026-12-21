@@ -5,6 +5,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -63,6 +65,9 @@ class OxiClient(private val scope: CoroutineScope) {
     private val nextId = AtomicLong(1)
     private val pending = ConcurrentHashMap<Long, CompletableDeferred<Any?>>()
     private val writeLock = Mutex()
+    // A previous reader may still be unwinding after stop(). Let it clean
+    // up its socket before installing the next host's transport.
+    private val connectionLock = Mutex()
     @Volatile private var socket: Socket? = null
     @Volatile private var out: OutputStream? = null
     private var loop: Job? = null
@@ -75,7 +80,7 @@ class OxiClient(private val scope: CoroutineScope) {
         if (this.endpoint == endpoint && loop?.isActive == true) return
         stop()
         this.endpoint = endpoint
-        loop = scope.launch(Dispatchers.IO) { runLoop(endpoint) }
+        loop = scope.launch(Dispatchers.IO) { connectionLock.withLock { runLoop(endpoint) } }
     }
 
     fun stop() {
@@ -133,24 +138,28 @@ class OxiClient(private val scope: CoroutineScope) {
 
     private suspend fun runLoop(endpoint: Endpoint) {
         var backoff = 500L
-        while (scope.isActive) {
+        while (currentCoroutineContext().isActive) {
+            var heartbeat: Job? = null
+            var hello: Job? = null
             _state.value = ConnState.Connecting
             try {
                 var greeted = false
                 val s = Socket()
                 s.tcpNoDelay = true
                 s.keepAlive = true
-                s.connect(InetSocketAddress(endpoint.host, endpoint.port), 8000)
                 socket = s
+                currentCoroutineContext().ensureActive()
+                s.connect(InetSocketAddress(endpoint.host, endpoint.port), 8000)
+                currentCoroutineContext().ensureActive()
                 out = s.getOutputStream()
                 val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
-                val heartbeat = scope.launch(Dispatchers.IO) {
+                heartbeat = CoroutineScope(currentCoroutineContext()).launch {
                     while (true) {
                         delay(PING_EVERY)
                         if (_state.value is ConnState.Connected) ping()
                     }
                 }
-                val hello = scope.launch(Dispatchers.IO) {
+                hello = CoroutineScope(currentCoroutineContext()).launch {
                     try {
                         val result = withTimeout(10_000) {
                             request("daemon.hello", JSONObject().put("token", endpoint.token).put("client", "android"))
@@ -159,6 +168,7 @@ class OxiClient(private val scope: CoroutineScope) {
                         _state.value = ConnState.Connected(result.optString("version"))
                         _connected.tryEmit(Unit)
                     } catch (e: Exception) {
+                        if (!isActive) return@launch
                         _state.value = ConnState.Failed("Handshake failed: ${e.message}")
                         runCatching { s.close() }
                     }
@@ -167,16 +177,19 @@ class OxiClient(private val scope: CoroutineScope) {
                 while (true) {
                     val line = reader.readLine() ?: break
                     if (line.isBlank()) continue
+                    currentCoroutineContext().ensureActive()
                     dispatch(line)
                 }
-                hello.cancel()
-                heartbeat.cancel()
+                currentCoroutineContext().ensureActive()
                 _state.value = ConnState.Failed(
                     if (greeted) "Connection lost" else "Connection closed (wrong token?)"
                 )
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 _state.value = ConnState.Failed(e.message ?: e.javaClass.simpleName)
             } finally {
+                hello?.cancel()
+                heartbeat?.cancel()
                 closeSocket()
             }
             // Wait before trying again, unless a network change says to try now.

@@ -1141,7 +1141,15 @@ impl Server {
                         tasks[i].merge_note.as_deref(),
                         kept_note.as_deref(),
                     );
-                    self.deliver_to_chat(&chat_id, &root, text);
+                    if let Some(token) = crate::headless::assistant::routes::token_for(&chat_id) {
+                        // This request has its parent on another host. Return only the report.
+                        if let Err(e) = crate::headless::assistant::routes::finish(token, &text) {
+                            log::warn!("Saving routed report: {e}");
+                            tasks[i].delivered = false;
+                        }
+                    } else {
+                        self.deliver_to_chat(&chat_id, &root, text);
+                    }
                 }
                 mark_dirty(&tasks[i].parent);
                 continue;

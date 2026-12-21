@@ -227,8 +227,15 @@ pub struct TurnChanges {
     pub files: Option<Vec<crate::git::CompareFile>>,
 }
 
+pub fn new_message_id() -> String {
+    format!("{:032x}", rand::random::<u128>())
+}
+
 #[derive(Clone)]
 pub struct ChatMessage {
+    pub msg_id: String,
+    /// UTC Unix microseconds. Legacy messages use their ordinal near the epoch.
+    pub created_at: i64,
     pub role: MsgRole,
     /// User message only.
     pub text: String,
@@ -292,6 +299,8 @@ impl ChatMessage {
     /// A sent prompt.
     pub fn user(text: &str, attachments: &[UserAttachment]) -> Self {
         Self {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: text.to_string(),
             is_summary: false,
@@ -309,6 +318,8 @@ impl ChatMessage {
     /// The empty reply a turn streams into.
     pub fn streaming_assistant(route: Option<Box<RouteNote>>) -> Self {
         Self {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::Assistant,
             text: String::new(),
             is_summary: false,
