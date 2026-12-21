@@ -40,6 +40,13 @@ pub(crate) struct FileDrafts {
     seen: Option<u64>,
 }
 
+impl FileDrafts {
+    /// Worktree `root` was removed and its state folder deleted: none of its drafts is written.
+    pub(crate) fn forget_root(&mut self, root: &std::path::Path) {
+        self.written.retain(|(r, _), _| r != root);
+    }
+}
+
 impl OxiApp {
     /// The tab whose draft can keep `document` of workspace `wi`: an unsaved-able file or
     /// untitled buffer that is a tab of the worktree's layout, once that has loaded.

@@ -148,12 +148,14 @@ impl OxiApp {
             return;
         }
         let root = PathBuf::from(&workspace.root_path);
-        for si in 0..workspace.sessions.len() {
+        // Its running chats and terminal programs stop first: the prompt named them.
+        self.stop_workspace(wi);
+        for si in 0..self.conv.workspaces[wi].sessions.len() {
             let key = self.session_key(wi, si);
             let acp_key = self.acp_session_key(key);
             self.acp.close(&acp_key);
         }
-        self.delete_workspace(wi);
+        self.drop_workspace(wi);
         // Deleting the folder can take seconds (build output, node_modules).
         self.spawn_chore("Could not remove the work tree", move || {
             crate::git::worktree::remove(&root, opts)
