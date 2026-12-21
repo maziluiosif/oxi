@@ -893,6 +893,11 @@ async fn probe_claude_cli() -> Result<QuotaSnapshot, String> {
     Ok(snap)
 }
 
+/// Have Claude Code refresh its own expired access token: it does so before the usage request.
+pub(crate) async fn refresh_claude_code_login() -> Result<(), String> {
+    probe_claude_cli().await.map(|_| ())
+}
+
 /// `/api/oauth/usage`: `{ five_hour: { utilization, resets_at }, seven_day: {…},
 /// seven_day_opus: {…} | null, seven_day_sonnet: {…} | null, extra_usage: {…} }` with
 /// `utilization` in percent and `resets_at` as RFC 3339.

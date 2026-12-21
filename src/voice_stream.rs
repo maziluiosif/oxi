@@ -94,7 +94,12 @@ impl ClaudeStream {
             let _ = tx.send(());
         }
         self.done_rx
-            .recv_timeout(CONNECT_TIMEOUT + FINAL_TIMEOUT + Duration::from_secs(2))
+            .recv_timeout(
+                crate::claude_code_auth::REFRESH_TIMEOUT
+                    + CONNECT_TIMEOUT
+                    + FINAL_TIMEOUT
+                    + Duration::from_secs(2),
+            )
             .unwrap_or_else(|_| Err("Claude dictation timed out".to_string()))
     }
 }
@@ -123,7 +128,9 @@ impl Session {
             message,
             finishing: false,
         };
-        let token = crate::claude_code_auth::access_token().map_err(early)?;
+        let token = crate::claude_code_auth::fresh_access_token()
+            .await
+            .map_err(early)?;
         let mut request = stream_url(&language)
             .into_client_request()
             .map_err(|e| early(e.to_string()))?;
