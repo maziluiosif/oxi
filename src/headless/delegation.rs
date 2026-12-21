@@ -1758,13 +1758,18 @@ pub(super) fn run_post_merge_check(root: &Path, timeout: Duration) -> PostMergeC
     if !root.join("Cargo.toml").is_file() {
         return PostMergeCheck::NotApplicable;
     }
-    let mut child = match std::process::Command::new("cargo")
-        .args(["check", "--lib", "--message-format=short"])
+    let mut cmd = std::process::Command::new("cargo");
+    cmd.args(["check", "--lib", "--message-format=short"])
         .current_dir(root)
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return PostMergeCheck::Unavailable(format!("could not run cargo check: {e}")),
     };
@@ -1936,6 +1941,7 @@ mod tests {
         let dir = crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), name, "d");
         std::fs::create_dir_all(&dir).unwrap();
         git(&dir, &["init"]);
+        git(&dir, &["config", "core.autocrlf", "false"]);
         git(&dir, &["config", "user.name", "Test"]);
         git(&dir, &["config", "user.email", "test@example.com"]);
         std::fs::write(dir.join("a.txt"), "line1\n").unwrap();
