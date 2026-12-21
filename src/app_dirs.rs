@@ -7,6 +7,10 @@ use std::path::PathBuf;
 
 /// `<platform config dir>/oxi`: settings, themes, the usage ledger and the logs.
 pub fn config_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_CONFIG_DIR.with_borrow(Clone::clone) {
+        return dir;
+    }
     root(Kind::Config).join("oxi")
 }
 
@@ -50,6 +54,8 @@ pub fn assistant_chats_dir() -> PathBuf {
 thread_local! {
     static TEST_ASSISTANT_DIR: std::cell::RefCell<Option<PathBuf>> =
         const { std::cell::RefCell::new(None) };
+    static TEST_CONFIG_DIR: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Give this test's thread an assistant folder of its own: the newest chat in it is the
@@ -58,6 +64,14 @@ thread_local! {
 pub fn isolate_assistant_dir(name: &str) {
     let dir = crate::fsutil::unique_temp_path(&test_root(), name, "asst").join("oxi-assistant");
     TEST_ASSISTANT_DIR.set(Some(dir));
+}
+
+/// Give this test's thread a settings folder of its own: a project it opens is saved there, and
+/// another test's app would start with it.
+#[cfg(test)]
+pub fn isolate_config_dir(name: &str) {
+    let dir = crate::fsutil::unique_temp_path(&test_root(), name, "config");
+    TEST_CONFIG_DIR.set(Some(dir));
 }
 
 /// The user's home folder: `$HOME` when set, else the platform's profile folder. Windows rarely

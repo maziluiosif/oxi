@@ -1733,6 +1733,7 @@ mod tests {
     /// chat once it is listed.
     #[test]
     fn a_task_s_chat_opens_from_a_project_that_is_not_in_the_sidebar() {
+        crate::app_dirs::isolate_config_dir("open-chat");
         let mut app = app_with(&[&assistant_root()]);
         app.open_chat_in("/c/t.jsonl", Some("/nowhere/at/all"));
         assert_eq!(app.conv.workspaces.len(), 1, "its folder is gone");
