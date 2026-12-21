@@ -61,15 +61,20 @@ fn render_gallery() {
     run_gallery(&mut rec);
 }
 
-/// Renders the extra staged README screenshots (Orchestrator and Evidence mode) into
-/// `OXI_DEMO_STILLS` in the exact same stage style as `record_demo`.
+/// Renders the extra staged README & website screenshots (Orchestrator, Evidence, Browser,
+/// Connectors, Document viewers, and Multi-server / Server picker) into `OXI_DEMO_STILLS`
+/// in the exact same stage style as `record_demo`.
 #[test]
-#[ignore = "renders staged Orchestrator and Evidence screenshots; set OXI_DEMO_STILLS"]
+#[ignore = "renders staged README and website feature screenshots; set OXI_DEMO_STILLS"]
 fn render_readme_extras() {
     let stills = PathBuf::from(std::env::var("OXI_DEMO_STILLS").expect("OXI_DEMO_STILLS"));
     let mut rec = setup(Some(stills), None, Vec::new());
     render_orchestrator_stage(&mut rec);
     render_evidence_stage(&mut rec);
+    render_browser_stage(&mut rec);
+    render_connectors_stage(&mut rec);
+    render_documents_stage(&mut rec);
+    render_servers_stage(&mut rec);
 }
 
 /// A fresh sample project, throwaway home and seeded app. With `video`, frames are composed on
@@ -1727,7 +1732,7 @@ fn tour(rec: &mut Recorder<'_>) {
     {
         let app = rec.app();
         app.conv.editor.diff_inline = false;
-        app.conv.git_ui.open = true;
+        app.set_right_sidebar_mode(super::state::RightSidebarMode::Git);
     }
 
     // 5. Stage and commit from the Git panel.
@@ -1828,7 +1833,7 @@ fn tour(rec: &mut Recorder<'_>) {
     rec.chapter(
         6,
         "Make it yours",
-        "Seven themes, your own MCP servers, keyless web search and local voice dictation.",
+        "Seven themes, 55+ MCP connectors, built-in browser and live voice dictation.",
     );
     for theme in [
         "light",
@@ -5528,6 +5533,7 @@ fn render_orchestrator_stage(rec: &mut Recorder<'_>) {
         );
     }
     rec.harness.run_steps(6);
+    rec.still("orchestrator");
     rec.staged_still(
         "orchestrator",
         "Orchestrate a team of agents",
@@ -5535,50 +5541,90 @@ fn render_orchestrator_stage(rec: &mut Recorder<'_>) {
     );
 }
 
-/// Synthetic fallback UI mockup for Evidence mode captures when headless Chrome is unavailable.
-fn write_synthetic_login_mockup(path: &Path, show_error: bool) {
-    let mut img = image::RgbaImage::from_pixel(640, 360, image::Rgba([250, 250, 247, 255]));
-    let fill_rect = |img: &mut image::RgbaImage, x0: u32, y0: u32, w: u32, h: u32, c: [u8; 4]| {
-        for y in y0..(y0 + h).min(img.height()) {
-            for x in x0..(x0 + w).min(img.width()) {
-                img.put_pixel(x, y, image::Rgba(c));
-            }
-        }
-    };
-    let stroke_rect = |img: &mut image::RgbaImage, x0: u32, y0: u32, w: u32, h: u32, c: [u8; 4]| {
-        fill_rect(img, x0, y0, w, 2, c);
-        fill_rect(img, x0, y0 + h.saturating_sub(2), w, 2, c);
-        fill_rect(img, x0, y0, 2, h, c);
-        fill_rect(img, x0 + w.saturating_sub(2), y0, 2, h, c);
-    };
-    // Title bar block
-    fill_rect(&mut img, 48, 44, 108, 20, [34, 38, 46, 255]);
-    // Email input
-    fill_rect(&mut img, 48, 88, 280, 38, [255, 255, 255, 255]);
-    stroke_rect(&mut img, 48, 88, 280, 38, [204, 204, 204, 255]);
-    fill_rect(&mut img, 60, 103, 140, 8, [96, 104, 118, 255]);
-    // Password input
-    fill_rect(&mut img, 48, 138, 280, 38, [255, 255, 255, 255]);
-    let pw_border = if show_error {
-        [221, 51, 51, 255]
-    } else {
-        [204, 204, 204, 255]
-    };
-    stroke_rect(&mut img, 48, 138, 280, 38, pw_border);
-    for i in 0..7 {
-        fill_rect(&mut img, 62 + i * 14, 154, 6, 6, [55, 62, 74, 255]);
-    }
-    // Optional inline error bar
-    let btn_y = if show_error {
-        fill_rect(&mut img, 48, 188, 240, 12, [221, 51, 51, 255]);
-        214
-    } else {
-        190
-    };
-    // Sign in button
-    fill_rect(&mut img, 48, btn_y, 96, 36, [226, 106, 44, 255]);
-    fill_rect(&mut img, 70, btn_y + 14, 52, 8, [255, 255, 255, 255]);
-    img.save(path).expect("save synthetic mockup");
+/// Render a crisp 2× Retina "Sign in" web page mockup using egui (instant, deterministic,
+/// never hangs on headless browser prompts).
+fn write_login_mockup(path: &Path, show_error: bool) {
+    use eframe::egui::{Color32, CornerRadius, FontId, Frame, Margin, RichText, Stroke, vec2};
+    let mut harness = Harness::builder()
+        .with_size(vec2(520.0, 300.0))
+        .with_pixels_per_point(2.0)
+        .wgpu()
+        .build_ui(|ui| {
+            let bg = Color32::from_rgb(250, 250, 247);
+            let ink = Color32::from_rgb(24, 27, 33);
+            let border = Color32::from_rgb(206, 210, 218);
+            let red = Color32::from_rgb(212, 46, 46);
+            let rust = Color32::from_rgb(226, 106, 44);
+            ui.painter().rect_filled(ui.max_rect(), 0.0, bg);
+            Frame::NONE.inner_margin(Margin::same(38)).show(ui, |ui| {
+                ui.label(
+                    RichText::new("Sign in")
+                        .font(FontId::proportional(21.0))
+                        .strong()
+                        .color(ink),
+                );
+                ui.add_space(16.0);
+                // Email field
+                Frame::NONE
+                    .fill(Color32::WHITE)
+                    .stroke(Stroke::new(1.0, border))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(12, 9))
+                    .show(ui, |ui| {
+                        ui.set_width(280.0);
+                        ui.label(
+                            RichText::new("ana@example.com")
+                                .font(FontId::proportional(13.0))
+                                .color(ink),
+                        );
+                    });
+                ui.add_space(10.0);
+                // Password field
+                Frame::NONE
+                    .fill(Color32::WHITE)
+                    .stroke(Stroke::new(
+                        if show_error { 1.5 } else { 1.0 },
+                        if show_error { red } else { border },
+                    ))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(12, 9))
+                    .show(ui, |ui| {
+                        ui.set_width(280.0);
+                        ui.label(
+                            RichText::new("••••••••••")
+                                .font(FontId::proportional(13.0))
+                                .color(ink),
+                        );
+                    });
+                if show_error {
+                    ui.add_space(7.0);
+                    ui.label(
+                        RichText::new("Wrong password. Try again or reset it.")
+                            .font(FontId::proportional(12.5))
+                            .color(red),
+                    );
+                }
+                ui.add_space(14.0);
+                Frame::NONE
+                    .fill(rust)
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(18, 9))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("Sign in")
+                                .font(FontId::proportional(13.0))
+                                .strong()
+                                .color(Color32::WHITE),
+                        );
+                    });
+            });
+        });
+    harness.ctx.set_fonts(crate::theme::font_definitions(
+        &crate::theme::FontSelection::default(),
+    ));
+    harness.run_steps(2);
+    let img = harness.render().expect("render login mockup");
+    img.save(path).expect("save login mockup");
 }
 
 /// Staged README screenshot of Evidence mode: before/after captures, a passing check, and
@@ -5587,43 +5633,10 @@ fn render_evidence_stage(rec: &mut Recorder<'_>) {
     use crate::evidence::{Claim, EvidenceItem, EvidenceReport, ItemKind, Origin, Phase};
     let dir = rec.project.join(".evidence-stage");
     std::fs::create_dir_all(&dir).unwrap();
-    let page = |error: &str| {
-        format!(
-            "<html><body style=\"font-family:-apple-system,sans-serif;background:#fafaf7;margin:0;padding:48px\">\
-             <h2 style=\"margin:0 0 20px\">Sign in</h2>\
-             <input placeholder=\"Email\" value=\"ana@example.com\" style=\"display:block;width:280px;padding:10px;margin-bottom:10px;border:1px solid #ccc;border-radius:8px\">\
-             <input type=password value=\"hunter2\" style=\"display:block;width:280px;padding:10px;margin-bottom:10px;border:1px solid {};border-radius:8px\">{}\
-             <button style=\"padding:10px 20px;border:0;border-radius:8px;background:#e26a2c;color:white\">Sign in</button></body></html>",
-            if error.is_empty() { "#ccc" } else { "#d33" },
-            error
-        )
-    };
-    let shoot = |name: &str, html: String, show_error: bool| -> PathBuf {
-        let file = dir.join(format!("{name}.html"));
-        std::fs::write(&file, html).unwrap();
-        let out = dir.join(format!("{name}.png"));
-        match crate::evidence::capture::url(
-            &format!("file://{}", file.display()),
-            &out,
-            640,
-            360,
-            500,
-        ) {
-            Ok(captured) => captured.file,
-            Err(_) => {
-                write_synthetic_login_mockup(&out, show_error);
-                out
-            }
-        }
-    };
-    let before = shoot("before", page(""), false);
-    let after = shoot(
-        "after",
-        page(
-            "<p style=\"color:#d33;margin:0 0 12px;font-size:14px\">Wrong password. Try again or reset it.</p>",
-        ),
-        true,
-    );
+    let before = dir.join("before.png");
+    let after = dir.join("after.png");
+    write_login_mockup(&before, false);
+    write_login_mockup(&after, true);
     let item = |id: &str, kind, phase, label: &str, file: Option<&Path>| EvidenceItem {
         workspace: None,
         id: id.into(),
@@ -5731,9 +5744,568 @@ fn render_evidence_stage(rec: &mut Recorder<'_>) {
         std::thread::sleep(Duration::from_millis(50));
     }
     rec.harness.run_steps(6);
+    rec.still("evidence");
     rec.staged_still(
         "evidence",
         "Verify every change with Evidence mode",
         "Before/after captures and checks run by oxi, cited in a proof report.",
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Render a crisp 2× Retina web dashboard viewport for the Browser panel stage (instant,
+/// deterministic, real typography).
+fn render_browser_dashboard_frame() -> crate::browser::FrameImage {
+    use eframe::egui::{Color32, CornerRadius, FontId, Frame, Margin, RichText, Stroke, vec2};
+    let mut harness = Harness::builder()
+        .with_size(vec2(520.0, 620.0))
+        .with_pixels_per_point(2.0)
+        .wgpu()
+        .build_ui(|ui| {
+            let bg = Color32::from_rgb(16, 19, 25);
+            let card = Color32::from_rgb(23, 27, 35);
+            let border = Color32::from_rgb(40, 47, 59);
+            let text = Color32::from_rgb(236, 239, 244);
+            let muted = Color32::from_rgb(142, 153, 170);
+            let rust = Color32::from_rgb(226, 106, 44);
+            let rust_hi = Color32::from_rgb(244, 146, 63);
+            let ok = Color32::from_rgb(63, 185, 122);
+            ui.painter().rect_filled(ui.max_rect(), 0.0, bg);
+            Frame::NONE.inner_margin(Margin::same(20)).show(ui, |ui| {
+                // Header row
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("STATS KIT")
+                                .font(FontId::proportional(10.0))
+                                .strong()
+                                .color(rust_hi),
+                        );
+                        ui.label(
+                            RichText::new("Weekly Report")
+                                .font(FontId::proportional(20.0))
+                                .strong()
+                                .color(text),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        Frame::NONE
+                            .fill(rust)
+                            .stroke(Stroke::new(2.0, rust_hi.gamma_multiply(0.55)))
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(Margin::symmetric(14, 7))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("Export CSV")
+                                        .font(FontId::proportional(12.0))
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                );
+                            });
+                    });
+                });
+                ui.add_space(16.0);
+                // KPI cards
+                ui.columns(3, |cols| {
+                    let kpis = [
+                        ("Mean latency", "38.4 ms", "-11.2% vs last wk"),
+                        ("Median (p50)", "24.5 ms", "Even-length fixed"),
+                        ("p95 latency", "81.0 ms", "Within SLA"),
+                    ];
+                    for (col, (label, val, sub)) in cols.iter_mut().zip(kpis) {
+                        Frame::NONE
+                            .fill(card)
+                            .stroke(Stroke::new(1.0, border))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::same(11))
+                            .show(col, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(label)
+                                        .font(FontId::proportional(10.5))
+                                        .color(muted),
+                                );
+                                ui.add_space(3.0);
+                                ui.label(
+                                    RichText::new(val)
+                                        .font(FontId::proportional(17.0))
+                                        .strong()
+                                        .color(text),
+                                );
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new(sub)
+                                        .font(FontId::proportional(10.0))
+                                        .color(ok),
+                                );
+                            });
+                    }
+                });
+                ui.add_space(16.0);
+                // Table
+                Frame::NONE
+                    .fill(card)
+                    .stroke(Stroke::new(1.0, border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::Grid::new("browser_demo_table")
+                            .num_columns(4)
+                            .spacing([18.0, 10.0])
+                            .show(ui, |ui| {
+                                for h in ["Endpoint", "Samples", "p50", "Status"] {
+                                    ui.label(
+                                        RichText::new(h)
+                                            .font(FontId::proportional(11.0))
+                                            .strong()
+                                            .color(muted),
+                                    );
+                                }
+                                ui.end_row();
+                                for (ep, samples, p50, st) in [
+                                    ("/api/v2/reports", "14,820", "22 ms", "200 OK"),
+                                    ("/api/v2/export.csv", "1,940", "31 ms", "200 OK"),
+                                    ("/api/v2/metrics", "42,110", "19 ms", "200 OK"),
+                                    ("/api/v2/health", "96,000", "4 ms", "200 OK"),
+                                    ("/api/v2/ingest", "8,430", "28 ms", "200 OK"),
+                                ] {
+                                    ui.label(
+                                        RichText::new(ep).font(FontId::monospace(11.5)).color(text),
+                                    );
+                                    ui.label(
+                                        RichText::new(samples)
+                                            .font(FontId::proportional(11.5))
+                                            .color(muted),
+                                    );
+                                    ui.label(
+                                        RichText::new(p50)
+                                            .font(FontId::proportional(11.5))
+                                            .color(muted),
+                                    );
+                                    ui.label(
+                                        RichText::new(st)
+                                            .font(FontId::proportional(11.5))
+                                            .color(ok),
+                                    );
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                ui.add_space(14.0);
+                // Success toast
+                Frame::NONE
+                    .fill(Color32::from_rgb(20, 48, 35))
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(46, 125, 84)))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(
+                                "✓  Exported weekly-report.csv (5 rows · 0 console errors)",
+                            )
+                            .font(FontId::proportional(11.5))
+                            .color(Color32::from_rgb(184, 240, 208)),
+                        );
+                    });
+            });
+        });
+    harness.ctx.set_fonts(crate::theme::font_definitions(
+        &crate::theme::FontSelection::default(),
+    ));
+    harness.run_steps(2);
+    let rgba = harness.render().expect("render browser dashboard frame");
+    crate::browser::FrameImage {
+        width: rgba.width() as usize,
+        height: rgba.height() as usize,
+        rgba: rgba.into_raw(),
+    }
+}
+
+/// Staged screenshot of the built-in Browser panel in the unified right sidebar alongside an
+/// agent inspecting and clicking controls on a live local web app.
+fn render_browser_stage(rec: &mut Recorder<'_>) {
+    use crate::browser::{AgentBrowserActivity, BrowserManager, TabInfo};
+    use std::sync::Arc;
+
+    let frame = render_browser_dashboard_frame();
+
+    crate::router::quota::set_snapshot_for_tests(
+        LlmProviderKind::ClaudeCodeAcp,
+        crate::router::quota::QuotaSnapshot {
+            windows: vec![crate::router::quota::UsageWindow {
+                label: "5h".into(),
+                used_pct: 28.0,
+                resets_at: Some(crate::router::quota::now_secs() + 6_200),
+                model_scope: None,
+            }],
+            plan: Some("max".into()),
+            source: "Claude Code".into(),
+            updated_at: crate::router::quota::now_secs(),
+            ..Default::default()
+        },
+    );
+    crate::router::quota::set_snapshot_for_tests(
+        LlmProviderKind::CodexAcp,
+        crate::router::quota::QuotaSnapshot {
+            windows: vec![crate::router::quota::UsageWindow {
+                label: "5h".into(),
+                used_pct: 14.0,
+                resets_at: Some(crate::router::quota::now_secs() + 11_000),
+                model_scope: None,
+            }],
+            plan: Some("pro".into()),
+            source: "Codex".into(),
+            updated_at: crate::router::quota::now_secs(),
+            ..Default::default()
+        },
+    );
+
+    {
+        let mgr = BrowserManager::shared();
+        let mut ui = mgr.ui.lock().unwrap_or_else(|e| e.into_inner());
+        ui.running = true;
+        ui.starting = false;
+        ui.using_native_webview = false;
+        ui.url = "http://localhost:5173/reports".into();
+        ui.title = "Stats Kit · Weekly Report".into();
+        ui.can_go_back = true;
+        ui.can_go_forward = false;
+        ui.tabs = vec![
+            TabInfo {
+                id: "tab-1".into(),
+                title: "Stats Kit · Weekly Report".into(),
+                url: "http://localhost:5173/reports".into(),
+                active: true,
+            },
+            TabInfo {
+                id: "tab-2".into(),
+                title: "API Docs".into(),
+                url: "http://localhost:5173/docs".into(),
+                active: false,
+            },
+        ];
+        ui.active_tab_id = Some("tab-1".into());
+        ui.frame_seq = 1;
+        ui.frame = Some(Arc::new(frame));
+        ui.agent_activity = Some(AgentBrowserActivity {
+            label: "browser_click [e12] Export CSV".into(),
+            updated_at: Instant::now(),
+        });
+        ui.error_count = 0;
+        ui.last_error = None;
+    }
+
+    {
+        let app = rec.app();
+        app.conv.settings_page.open = false;
+        app.conv.settings_page.original = None;
+        app.conv.editor.documents.clear();
+        app.conv.editor.active = None;
+        app.conv.editor.split_with_chat = false;
+        app.new_chat();
+        app.conv.sidebar.open = true;
+        app.conv.sidebar.width = 225.0;
+        app.set_active_session_provider(LlmProviderKind::ClaudeCodeAcp);
+        app.active_session_mut().title = "Verify CSV export in browser".into();
+        let answer = "Tested **Export CSV** on `/reports`:\n\n\
+            - Clicked `[e12] Export CSV` and verified `weekly-report.csv` (5 rows)\n\
+            - **0** console errors and **0** failed network requests";
+        app.active_session_mut().messages = vec![
+            message(
+                MsgRole::User,
+                "Open http://localhost:5173/reports, click Export CSV, and check for console errors",
+                vec![],
+            ),
+            message(
+                MsgRole::Assistant,
+                answer,
+                vec![
+                    AssistantBlock::Tool {
+                        tool_call_id: "b1".into(),
+                        name: "browser_navigate".into(),
+                        args_summary: Some(r#"{"url":"http://localhost:5173/reports"}"#.into()),
+                        output: "Navigated to http://localhost:5173/reports".into(),
+                        diff: None,
+                        is_error: Some(false),
+                        full_output_path: None,
+                        output_truncated: false,
+                        metadata: None,
+                    },
+                    AssistantBlock::Tool {
+                        tool_call_id: "b2".into(),
+                        name: "browser_snapshot".into(),
+                        args_summary: Some("{}".into()),
+                        output: "[e12] button Export CSV · [e14] table weekly_metrics (4 rows)"
+                            .into(),
+                        diff: None,
+                        is_error: Some(false),
+                        full_output_path: None,
+                        output_truncated: false,
+                        metadata: None,
+                    },
+                    AssistantBlock::Tool {
+                        tool_call_id: "b3".into(),
+                        name: "browser_click".into(),
+                        args_summary: Some(r#"{"ref":"e12"}"#.into()),
+                        output: "Clicked [e12] Export CSV — 0 console errors".into(),
+                        diff: None,
+                        is_error: Some(false),
+                        full_output_path: None,
+                        output_truncated: false,
+                        metadata: None,
+                    },
+                    AssistantBlock::Answer(answer.into()),
+                ],
+            ),
+        ];
+        app.conv.browser_ui.width = 470.0;
+        app.conv.browser_ui.url_draft = "http://localhost:5173/reports".into();
+        app.conv.browser_ui.last_synced_url = "http://localhost:5173/reports".into();
+        app.conv.browser_ui.last_refresh = Some(Instant::now());
+        app.set_right_sidebar_mode(super::state::RightSidebarMode::Browser);
+    }
+
+    rec.harness.run_steps(6);
+    rec.still("browser-panel");
+    rec.staged_still(
+        "browser",
+        "Browse and test live, together",
+        "Built-in WebView & Chromium browser shared by you and your agents.",
+    );
+
+    // Clean up browser state for subsequent stages.
+    {
+        let mgr = BrowserManager::shared();
+        let mut ui = mgr.ui.lock().unwrap_or_else(|e| e.into_inner());
+        *ui = Default::default();
+    }
+    let app = rec.app();
+    app.conv.git_ui.open = false;
+    app.conv.browser_ui.texture = None;
+    app.conv.browser_ui.uploaded_frame_seq = 0;
+}
+
+/// Staged screenshot of Settings → Connectors (55+ MCP connectors with 1-click sign-in).
+fn render_connectors_stage(rec: &mut Recorder<'_>) {
+    {
+        let app = rec.app();
+        app.conv.git_ui.open = false;
+        app.conv.editor.documents.clear();
+        app.conv.editor.active = None;
+        app.conv.editor.split_with_chat = false;
+        app.conv.settings.mcp_servers = vec![
+            crate::settings::McpServerConfig {
+                name: "github".into(),
+                catalog_id: "io.github.github/github-mcp-server".into(),
+                transport: crate::settings::McpTransport::Http,
+                url: "https://api.githubcopilot.com/mcp/".into(),
+                oauth: true,
+                enabled: true,
+                ..Default::default()
+            },
+            crate::settings::McpServerConfig {
+                name: "composio".into(),
+                catalog_id: crate::connectors::COMPOSIO_CATALOG_ID.into(),
+                transport: crate::settings::McpTransport::Http,
+                url: "https://connect.composio.dev/mcp".into(),
+                oauth: true,
+                enabled: true,
+                ..Default::default()
+            },
+        ];
+        let tokens = serde_json::json!({
+            "github": {
+                "url": "https://api.githubcopilot.com/mcp/",
+                "token_endpoint": "",
+                "client_id": "demo",
+                "access_token": "demo-token",
+                "refresh_token": ""
+            },
+            "composio": {
+                "url": "https://connect.composio.dev/mcp",
+                "token_endpoint": "",
+                "client_id": "demo",
+                "access_token": "demo-token",
+                "refresh_token": ""
+            }
+        });
+        let tokens_path = crate::app_dirs::config_dir().join("mcp-tokens.json");
+        if let Some(parent) = tokens_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&tokens_path, serde_json::to_string_pretty(&tokens).unwrap());
+        app.open_settings_page();
+        app.conv.settings_page.tab = super::state::SettingsTab::Connectors;
+    }
+    rec.harness.run_steps(6);
+    rec.still("connectors");
+    rec.staged_still(
+        "connectors",
+        "Connect your tools in one click",
+        "55+ MCP connectors with browser sign-in — Gmail, Slack, GitHub, Linear, Bitwarden and more.",
+    );
+}
+
+/// Write a tiny valid OpenDocument Spreadsheet (`.ods`) for the in-app document viewer stage.
+fn write_demo_spreadsheet(path: &Path) {
+    use std::io::Write as _;
+    let content_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.2">
+  <office:body><office:spreadsheet>
+    <table:table table:name="Q4 Summary">
+      <table:table-row><table:table-cell><text:p>Metric</text:p></table:table-cell><table:table-cell><text:p>Q3 2026</text:p></table:table-cell><table:table-cell><text:p>Q4 2026</text:p></table:table-cell><table:table-cell><text:p>Change</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>Enterprise ARR</text:p></table:table-cell><table:table-cell><text:p>$412,000</text:p></table:table-cell><table:table-cell><text:p>$553,000</text:p></table:table-cell><table:table-cell><text:p>+34.2%</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>Active Workspaces</text:p></table:table-cell><table:table-cell><text:p>3,840</text:p></table:table-cell><table:table-cell><text:p>4,915</text:p></table:table-cell><table:table-cell><text:p>+28.0%</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>API Requests / day</text:p></table:table-cell><table:table-cell><text:p>1.42M</text:p></table:table-cell><table:table-cell><text:p>1.83M</text:p></table:table-cell><table:table-cell><text:p>+28.9%</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>Median Latency (p50)</text:p></table:table-cell><table:table-cell><text:p>29 ms</text:p></table:table-cell><table:table-cell><text:p>24 ms</text:p></table:table-cell><table:table-cell><text:p>-17.2%</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>p95 Latency</text:p></table:table-cell><table:table-cell><text:p>54 ms</text:p></table:table-cell><table:table-cell><text:p>42 ms</text:p></table:table-cell><table:table-cell><text:p>-22.2%</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>Self-Serve Churn</text:p></table:table-cell><table:table-cell><text:p>3.1%</text:p></table:table-cell><table:table-cell><text:p>2.2%</text:p></table:table-cell><table:table-cell><text:p>-0.9 pp</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>Net Dollar Retention</text:p></table:table-cell><table:table-cell><text:p>114%</text:p></table:table-cell><table:table-cell><text:p>121%</text:p></table:table-cell><table:table-cell><text:p>+7.0 pp</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>Support Median Reply</text:p></table:table-cell><table:table-cell><text:p>18 min</text:p></table:table-cell><table:table-cell><text:p>11 min</text:p></table:table-cell><table:table-cell><text:p>-38.9%</text:p></table:table-cell></table:table-row>
+    </table:table>
+    <table:table table:name="By Region">
+      <table:table-row><table:table-cell><text:p>Region</text:p></table:table-cell><table:table-cell><text:p>ARR</text:p></table:table-cell><table:table-cell><text:p>Growth</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>North America</text:p></table:table-cell><table:table-cell><text:p>$298,000</text:p></table:table-cell><table:table-cell><text:p>+31.4%</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>Europe</text:p></table:table-cell><table:table-cell><text:p>$176,000</text:p></table:table-cell><table:table-cell><text:p>+39.8%</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>APAC</text:p></table:table-cell><table:table-cell><text:p>$79,000</text:p></table:table-cell><table:table-cell><text:p>+33.1%</text:p></table:table-cell></table:table-row>
+    </table:table>
+  </office:spreadsheet></office:body>
+</office:document-content>"#;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let file = std::fs::File::create(path).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    writer
+        .start_file("content.xml", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    writer.write_all(content_xml.as_bytes()).unwrap();
+    writer.finish().unwrap();
+}
+
+/// Staged screenshot of the in-app Document & Spreadsheet viewer opened beside Chat in Split View.
+fn render_documents_stage(rec: &mut Recorder<'_>) {
+    let ods_path = rec.project.join("reports").join("q4-metrics.ods");
+    write_demo_spreadsheet(&ods_path);
+    {
+        let app = rec.app();
+        app.conv.settings_page.open = false;
+        app.conv.settings_page.original = None;
+        app.conv.git_ui.open = false;
+        app.conv.editor.documents.clear();
+        app.conv.editor.active = None;
+        app.new_chat();
+        app.conv.sidebar.open = false;
+        app.set_active_session_provider(LlmProviderKind::ClaudeCodeAcp);
+        app.active_session_mut().title = "Analyze Q4 metrics".into();
+        let answer = "Highlights from **Q4 Summary** (`reports/q4-metrics.ods`):\n\n\
+            - **Enterprise ARR** led growth at **+34.2%** QoQ (`$412k` → `$553k`)\n\
+            - **p95 latency** dropped **22.2%** down to `42 ms` while daily API requests rose **+28.9%**\n\
+            - **Europe** was the fastest-growing region at **+39.8%**";
+        app.active_session_mut().messages = vec![
+            message(
+                MsgRole::User,
+                "Summarize the biggest movers in @reports/q4-metrics.ods",
+                vec![],
+            ),
+            message(
+                MsgRole::Assistant,
+                answer,
+                vec![AssistantBlock::Answer(answer.into())],
+            ),
+        ];
+        app.open_editor_file_only(ods_path);
+        app.conv.sidebar.open = false;
+        app.conv.editor.split_with_chat = true;
+        app.conv.editor.split_ratio = 0.41;
+    }
+    // Let the background spreadsheet parser finish and paint the grid.
+    for _ in 0..25 {
+        rec.harness.run_steps(2);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    rec.harness.run_steps(6);
+    rec.still("document-viewer");
+    rec.staged_still(
+        "documents",
+        "Read PDFs, spreadsheets and docs in-app",
+        "Preview PDFs, Word, Excel, PowerPoint and GIFs right beside your chat.",
+    );
+}
+
+/// Staged screenshot of multi-server management: status bar Server Picker showing Local + saved
+/// SSH hosts alongside live subscription usage badges.
+fn render_servers_stage(rec: &mut Recorder<'_>) {
+    use super::servers::SavedServer;
+    {
+        let app = rec.app();
+        app.conv.settings_page.open = false;
+        app.conv.settings_page.original = None;
+        app.conv.git_ui.open = false;
+        app.conv.editor.documents.clear();
+        app.conv.editor.active = None;
+        app.conv.editor.split_with_chat = false;
+        app.conv.sidebar.open = true;
+        app.conv.sidebar.width = 240.0;
+        app.conv.sidebar.mode = super::state::SidebarMode::Chats;
+        app.new_chat();
+        app.set_active_session_provider(LlmProviderKind::ClaudeCodeAcp);
+        app.active_session_mut().title = "Run benchmark on GPU box".into();
+        let answer = "Benchmark finished on **GPU Workstation** (`gpu-box`):\n\n\
+            - `qwen3-coder-32b-q4_k_m.gguf` served via `llama-server` at **94.2 tok/s**\n\
+            - All 18 integration tests passed in **6.4 s**";
+        app.active_session_mut().messages = vec![
+            message(
+                MsgRole::User,
+                "Run the model throughput benchmark on gpu-box and check integration tests",
+                vec![],
+            ),
+            message(
+                MsgRole::Assistant,
+                answer,
+                vec![AssistantBlock::Answer(answer.into())],
+            ),
+        ];
+        app.conv.servers.servers = vec![
+            SavedServer {
+                host: "gpu-box".into(),
+                label: Some("GPU Workstation".into()),
+                color: Some(1),
+            },
+            SavedServer {
+                host: "staging-eu".into(),
+                label: Some("Staging EU".into()),
+                color: Some(0),
+            },
+            SavedServer {
+                host: "mac-studio".into(),
+                label: Some("Mac Studio".into()),
+                color: Some(3),
+            },
+        ];
+    }
+    rec.harness.run_steps(4);
+    let scale = rec.harness.ctx.pixels_per_point();
+    let server_pos = rec
+        .harness
+        .query_all_by_label_contains("Switch server")
+        .next()
+        .map(|node| (node.rect().center().to_vec2() / scale).to_pos2());
+    if let Some(pos) = server_pos {
+        rec.harness.event(Event::PointerMoved(pos));
+        rec.primary_button(pos, true);
+        rec.harness.run_steps(2);
+        rec.primary_button(pos, false);
+    }
+    rec.harness.run_steps(6);
+    rec.still("servers");
+    rec.staged_still(
+        "servers",
+        "Local and remote servers, one window",
+        "Switch SSH hosts from the status bar, manage remote agents, and pair your phone.",
+    );
+    egui::Popup::close_all(&rec.harness.ctx);
 }

@@ -34,7 +34,7 @@ GIF_FILTER="fps=12,scale=1100:-1:flags=lanczos,split[a][b];[a]palettegen=max_col
 if [ "${1:-}" = "switch" ]; then
   echo "Rendering the agent switch…"
   OXI_DEMO_VIDEO="$WORK/switch.mkv" \
-    cargo test --release record_switch -- --ignored --nocapture
+    cargo test --release --lib record_switch -- --ignored --nocapture
   ffmpeg -v error -y -i "$WORK/switch.mkv" \
     -vf "scale=1920:-2:flags=lanczos,format=yuv420p" \
     -c:v libx264 -preset slow -crf 24 -tune animation -movflags +faststart \
@@ -49,7 +49,11 @@ fi
 
 echo "Rendering the tour…"
 OXI_DEMO_VIDEO="$WORK/tour.mkv" OXI_DEMO_STILLS="$WORK/stills" \
-  cargo test --release record_demo -- --ignored --nocapture
+  cargo test --release --lib record_demo -- --ignored --nocapture
+
+echo "Rendering extra feature screenshots…"
+OXI_DEMO_STILLS="$WORK/stills" \
+  cargo test --release --lib render_readme_extras -- --ignored --nocapture
 
 echo "Encoding video…"
 ffmpeg -v error -y -i "$WORK/tour.mkv" \
