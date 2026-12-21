@@ -4,7 +4,7 @@
 
 **Blocked by:** 08 (Per-chat transcript: contract); 13 (Diff and commit tabs with preview)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 5, 15 (Open in split view), 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 88, 91. Decisions Q5, Q17, Q23, Q24/Q45, Q39, Q51, Q65.
 
@@ -28,3 +28,5 @@
 - "Agent open file": no separate path exists today; chat links, the tool-output link and the turn-change card are routed.
 
 - Review fix (S1): the divider now keeps the ratio in 0.2–0.8, the same bounds reconcile step 10 applies on load (`layout::MIN_SPLIT_RATIO`, `clamp_split_ratio` in `model.rs`; `split_ratio_bounds` in `groups.rs` respects it too), so a dragged ratio survives a restart unchanged (`a_dragged_split_ratio_survives_a_restart_unchanged`).
+
+- Resolved: merged into `andreeib/tab-layout` in `94bfcd1`; code review fixes in `3487445`.

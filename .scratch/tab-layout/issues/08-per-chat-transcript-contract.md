@@ -4,7 +4,7 @@
 
 **Blocked by:** 06 (Per-chat transcript: move the switch, send and card call sites); 07 (Per-chat transcript: move rendering, find and the message menu)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 61 (two chats side by side). Decisions Q5, Q17.
 
@@ -40,3 +40,5 @@
 - forking from the other pane's message menu forks that chat and leaves the focused chat's draft and agent alone. This test failed before the change.
 
 The split, transcript, chat-view and card tests now read chats by key. The full suite passes, the split view and delegation tests included.
+
+- Resolved: merged into `andreeib/tab-layout` in `e060cc3`; code review fixes in `3487445`.

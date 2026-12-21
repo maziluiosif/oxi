@@ -4,7 +4,7 @@
 
 **Blocked by:** 15 (Right sidebar with Source Control)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 1, 27, 130 (⌘E, ⌘⇧F). Decisions Q10, Q15.
 
@@ -28,3 +28,5 @@
 - *Opening a file no longer opens the Explorer.* Go to Definition, back/forward, a drop and the Explorer's own click used to flip the left sidebar into Explorer mode. They now only reveal the file in the tree: the folders expand, and the tree scrolls to the file the next time Files shows. This way opening a file never switches the right sidebar away from Source Control or History, and never opens it. Explicit reveals still show Files: "Reveal in Explorer", the header switcher's reveal, and new file / new folder / rename.
 - *⌘E no longer brings back a hidden editor tab.* The Explorer used to replace the chat list, so showing it also restored the editor. It now sits beside the work and leaves the centre alone.
 - *Closing the last editor tab no longer switches the sidebar.* That switch to Chats existed only because of the modes.
+
+- Resolved: merged into `andreeib/tab-layout` in `4039d4d`; code review fixes in `3487445`.

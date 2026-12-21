@@ -4,7 +4,7 @@
 
 **Blocked by:** 21 (Chat status and outcome)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 18, 45 (bold), 58 (Mark Read/Unread), 106, 107, 108, 109, 110. Decisions Q31/Q42, Q50, Q58.
 
@@ -24,3 +24,5 @@
 - **Choice:** a crash journal found at start (`mark_crashed_turns_failed`) also marks the chat unseen, because it failed while nobody looked. The open chat clears on the first focused frame.
 - **Choice:** worktree and folded project rows draw the roll-up glyph at their right edge. It replaces the folded summary's needs-you dot and running spinner with its count. The tooltip keeps the "N need you · M running" counts. A row goes bold while a chat under it is unseen: a worktree's branch switches from monospace to the semibold face, and a project title brightens because it is already semibold.
 - **Choice:** a chat without a tab (archived, or in a worktree whose chat list hasn't loaded) is never unseen. Sidebar tests that marked such chats now give the worktree its tabs first. The test of the pre-load "Show N more" listing uses an approval instead, and so does the ignored worktree-sidebar demo. The project-sidebar demo loads the blog's tabs before marking its chat unseen. Both demos need re-rendering.
+
+- Resolved: merged into `andreeib/tab-layout` in `46ffca5`; code review fixes in `3487445`.

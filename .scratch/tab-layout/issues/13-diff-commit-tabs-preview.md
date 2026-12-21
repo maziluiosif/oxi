@@ -4,7 +4,7 @@
 
 **Blocked by:** 12 (File tabs in the unified strip)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 28 (single/double click), 29, 30, 42, 43, 44, 48, 49, 50, 51, 59, 79 (files and diffs). Decisions Q4, Q13, Q18, Q51.
 
@@ -35,3 +35,5 @@
 - "Document diff mode" survives as the renderer of a diff tab: `EditorDocument.diff` only ever holds the diff of the tab in front. Worktrees without a loaded layout (no strip) keep diff mode on the document and have no patch or commit tabs.
 - Without a strip, the editor header keeps its Chat pill and back/forward through editor locations; with a strip, back/forward is the strip's (tabs) and Jump Back / Forward keys stay editor locations.
 - The turn-change card opens its diff in the active group; routing it to the other group is ticket 20.
+
+- Resolved: merged into `andreeib/tab-layout` in `6d4910d`; code review fixes in `3487445`.

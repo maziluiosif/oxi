@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 23, 24, 25, 26, 31, 32, 39, 129, 130 (⌘B, ⌥⌘B, ⌘⇧B). Decisions Q10, Q35.
 
@@ -32,3 +32,4 @@
 - *⌘B keeps today's behaviour.* It toggles the left sidebar, switching it to Chats first if it was in Explorer or Search. Ticket 16 removes the modes, which leaves ⌘B as a plain toggle.
 - *⌘⇧B shows Source Control and keeps it shown when pressed again.* The status bar's branch button still toggles Source Control on its Branches sub-tab.
 
+- Resolved: merged into `andreeib/tab-layout` in `1f4564f`; code review fixes in `3487445`.

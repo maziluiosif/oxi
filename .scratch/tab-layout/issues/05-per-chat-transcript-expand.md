@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories: none directly (groundwork for 61). Decisions Q5, Q17 (model: per-chat transcript and composer state).
 
@@ -33,3 +33,4 @@
 
 **Tests.** `src/app/transcripts.rs`: switching chats, switching projects, a new chat, rows moving around a chat, and chats going away. `split_view.rs`: each pane keeps its own chat's state through focus swaps. `turn_changes.rs`: a diff started in one chat finishes while another is open.
 
+- Resolved: merged into `andreeib/tab-layout` in `38fd309`; code review fixes in `3487445`.

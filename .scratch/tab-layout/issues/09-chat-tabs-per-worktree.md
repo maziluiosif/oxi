@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (Layout module core); 02 (Reconcile and migration functions); 03 (layout.json persistence)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 1–4, 6–11, 15 (except Open in split view), 16, 17, 19, 20, 21, 22, 40, 45 (icon and title), 46, 54, 58 (Close, Rename, Copy Path), 86, 88, 90, 115, 119, 120, 121, 122, 124–128, 131 (⌘N), 133, 134. Decisions Q2, Q3, Q8, Q15, Q19, Q26, Q28, Q41, Q43, Q49, Q60, Q62.
 
@@ -39,3 +39,5 @@ Deviations and what is left:
 
 **Ticket 10 note (AC4):** the stopgap that gave the active worktree a chat tab is gone. `current_chat_key()` (`chat_close.rs`) is the layout's current chat, `None` on the landing view; `Workspace.active` / `active_session_key()` stay the row cache. The readers that act on the chat in front (chat find, prompt stepping, the chat menu actions, `active_chat_is_visible`, the header, the sidebar's selected row, the main area) ask `current_chat_key` instead. See ticket 10's comments.
 - Review fix (S3): probes now run off the UI thread, as the spec says. `layout_chats_loaded` reconciles a saved layout at once with every path unknown (so its tabs stay), then `start_layout_probe` checks `paths_to_probe` on a thread of its own (`try_exists`; an error is unknown). `apply_layout_probes`, at the top of `logic`, reconciles the worktree again with the answers when they arrive (`LayoutStore::probe_answered`), so tabs of missing chats, files and directories go then. A migrated worktree is not probed (its tabs come from the chat list). Tests use `wait_for_layout_probes`. The crash-journal check in `session_infos` (migration's input) still stats on the UI thread; it is metadata for migration, not a reconcile probe.
+
+- Resolved: merged into `andreeib/tab-layout` in `7873d3a`; code review fixes in `3487445`.

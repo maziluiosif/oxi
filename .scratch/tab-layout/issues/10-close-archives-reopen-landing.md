@@ -4,7 +4,7 @@
 
 **Blocked by:** 09 (Chat tabs per worktree)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 12, 14, 73, 74, 77, 78, 79, 83, 84, 85, 89, 132. Decisions Q3, Q7, Q26, Q44, Q46, Q53, Q55, Q56, Q61, Q64; landing view moved here from phase 3.
 
@@ -35,3 +35,5 @@ Deviations:
 - Q55 only sees what changed while oxi runs: a chat archived in an earlier run gets its first look at the first refresh, so a message another client added while oxi was closed is not noticed. Remote worktrees are not checked.
 - The sidebar row's ✕ is hidden on pinned chats; the pin glyph itself (Q57) is ticket 11's.
 - With the stopgap gone, a worktree whose only chat was never sent opens on the landing view. Ticket 12's file-tab tests relied on that chat having a tab; their helper now gives it a session file.
+
+- Resolved: merged into `andreeib/tab-layout` in `15b5762`; code review fixes in `3487445`.

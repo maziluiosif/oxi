@@ -4,7 +4,7 @@
 
 **Blocked by:** 09 (Chat tabs per worktree)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 55, 82, 94, 95, 96, 97, 98, 99, 100, 131 (⌘T). Decisions Q11, Q12, Q20, Q54.
 
@@ -38,3 +38,5 @@
 
 **Ticket 10 note:** the landing view (`landing.rs`) now has New Terminal enabled, calling `open_terminal_tab()`; chat closes share `close_tabs` / `ConfirmAction::CloseTabs`, and ⌘W (`handle_tab_command_keys`' `Close` arm) closes the chat in front when no editor or terminal tab is in front.
 - Review fix (S5): the terminal's `title` is saved, as in the spec's schema. `Tab.title` (`Tab::title`, `LayoutStore::set_terminal_title`) is written as the terminal kind's `title`. At quit `save_terminal_titles` (in `on_exit`, before `flush_layout_json`) keeps each started shell's `TerminalSession::known_title()` (its display title without the numbered `Shell n` fallback); a tab whose shell never started keeps the title it had. After a restart `terminal_tab_title` shows the saved title until the tab's shell starts. The spec's `"scrollback": true` field is still not written: the scrollback file's presence says it.
+
+- Resolved: merged into `andreeib/tab-layout` in `43682b0`; code review fixes in `3487445`.

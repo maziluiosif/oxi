@@ -4,7 +4,7 @@
 
 **Blocked by:** 23 (Hot exit); 24 (Terminal scrollback restore)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 92, 123. Decisions Q33/Q34, Q59.
 
@@ -23,3 +23,5 @@
 - The shown worktree is replaced by the most recently visited remaining one on the server the sidebar shows (then any server, then the first workspace).
 - Deviation (Storage): "Clear" on the "Workspace state" row deletes terminal scrollback and the side folders of worktrees no longer in oxi. It keeps the unsaved-buffer drafts of the projects and work trees in the sidebar. Those drafts are the user's unsaved work, and a running oxi believes they are already written. Saving or discarding a buffer deletes its draft.
 - The vanished-folder rule already held (reconcile step 1 and `InRoot`); a test now covers it end to end, including removal afterwards.
+
+- Resolved: merged into `andreeib/tab-layout` in `06e1a01`; code review fixes in `3487445`.

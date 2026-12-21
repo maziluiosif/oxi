@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (Layout module core)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 115, 120. Decisions Q22/Q32, Q33/Q34, Q55, Q63.
 
@@ -34,3 +34,5 @@
 - `pinned`/`preview` are written only when true. `active_worktree` is left out when none.
 
 - Review fix (S4): `active_worktree` is now read. `OxiApp::new` loads `layout.json` before it picks the workspace to open, and `startup_workspace` prefers the file's `active_worktree` when oxi still has that worktree, then the settings' `last_active_workspace_root_path`, then the launch folder, then the first. The setting is still written, as a fallback and for older builds.
+
+- Resolved: merged into `andreeib/tab-layout` in `3ef44d6`; code review fixes in `3487445`.

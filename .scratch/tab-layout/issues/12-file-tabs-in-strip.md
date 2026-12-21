@@ -4,7 +4,7 @@
 
 **Blocked by:** 04 (Open files kept per worktree); 09 (Chat tabs per worktree)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 40, 41, 47, 49 (one document per path), 60, 81, 87, 88. Decisions Q13, Q14, Q18, Q40.
 
@@ -27,3 +27,5 @@ Deviations:
 - Pinning and Close Others / Close to the Right for file tabs are left to ticket 11; the old editor-tab pin, drag-reorder and bulk-close code was removed. The palette's Close All Tabs still closes documents.
 - Worktrees without a loaded layout (the no-workspace stand-in, a remote before its chat list loads) keep the old editor header, with a Chat pill and a ⌄ list of open files.
 - Over a file, the chat header shows the file's path, not the chat title, and hides chat-only buttons.
+
+- Resolved: merged into `andreeib/tab-layout` in `8e081e8`; code review fixes in `3487445`.

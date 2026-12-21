@@ -4,7 +4,7 @@
 
 **Blocked by:** 03 (layout.json persistence); 12 (File tabs in the unified strip); 19 (Untitled buffers)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 116, 117. Decisions Q22/Q32, Q33/Q34.
 
@@ -24,3 +24,5 @@
 - Restore is eager, not lazy in `load_tab_document` as 19's note suggested: `restore_file_drafts(wi)` runs at the end of `layout_chats_loaded` and puts each kept buffer in its worktree's documents (shown or parked), dirty, so the strip's dirty dot, close prompts and the removal warning all see it without special cases. A mismatch puts the path in `FileDrafts.changed_on_disk`; `render_changed_on_disk` (above the editor) offers Compare (`DiffSource::Unsaved`: disk vs buffer), Keep mine, Reload from disk (no second prompt: the banner is the question). Until the user picks, the draft keeps its old stamp, so the banner survives another restart. A draft equal to the file comes back clean and is dropped.
 - Deviation: quitting still asks about unsaved documents no draft can keep — those of a worktree whose tabs never loaded (a remote before its chat list, the no-workspace stand-in), ones only a diff tab shows, and a scratchpad whose autosave failed — and about settings that failed to save. The phase-1 prompt is otherwise gone (`lost_on_quit`, `save_documents_lost_on_quit`; `save_parked_documents` removed).
 - Limitation: restoring a drafted file of a remote worktree reads it on the UI thread (`load_document` over vfs) once, when that worktree's chat list arrives.
+
+- Resolved: merged into `andreeib/tab-layout` in `b91bfc6`; code review fixes in `3487445`.

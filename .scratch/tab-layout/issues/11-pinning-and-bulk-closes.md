@@ -4,7 +4,7 @@
 
 **Blocked by:** 10 (Close archives, reopen, landing view)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 13, 52, 53, 57, 58 (Close Others, Close to the Right, Pin/Unpin), 75, 76, 80. Decisions Q7, Q52, Q57.
 
@@ -30,3 +30,5 @@ Beyond the boxes:
 - Drag-reorder within a group is back (`tab_drop`, `Command::Reorder`). A tab moves only among the pinned tabs or among the others, and the strip scrolls near its ends while dragging. Dragging between groups is still ticket 14's.
 
 Deviations: none from the boxes. `EditorDocument.pinned` stays for worktrees without a strip; nothing sets it in production.
+
+- Resolved: merged into `andreeib/tab-layout` in `c7c546d`; code review fixes in `3487445`.

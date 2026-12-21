@@ -4,7 +4,7 @@
 
 **Blocked by:** 05 (Per-chat transcript state: expand)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories: none directly (groundwork for 61). Decisions Q5.
 
@@ -29,3 +29,5 @@
 - A menu now closes when its chat wasn't drawn in the previous pass (`MessageMenu.shown_pass`). Since 05 the menu stays with its chat, so without this a menu left open across a chat switch would reappear when you came back.
 - The approval card and its "Approval needed" pill, the error banner, the empty state, the subagent views, the stall and background-wait notices' buttons and the review follow-up still act on the active chat. The partner pane is still drawn inside `with_partner_active`, so they are right today. 08 passes them the chat when it removes the swap. The cards are 06's.
 - `heights`/`rendered` keep their `(wi, si, unit)` keys: re-keying them would collide with 06's per-row cache drops.
+
+- Resolved: merged into `andreeib/tab-layout` in `32cf69b`; code review fixes in `3487445`.

@@ -4,7 +4,7 @@
 
 **Blocked by:** 09 (Chat tabs per worktree)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 45 (status glyph), 101, 102, 103, 104, 105, 111, 112, 113, 114. Decisions Q31/Q42.
 
@@ -26,3 +26,5 @@
 - The stream-error bullet on sidebar rows is gone (stream_error is not a status input). The silent-agent warning dot still replaces the spinner. The Inbox, `session_row_has_error` in the sidebar listing, and the unseen row highlight are unchanged (ticket 22).
 - Each glyph is an accessibility node labelled `Status: <name>` with a hover text; the smoke tests query those. Monitoring in the strip test uses a remote worktree, whose background tools are a run-state flag.
 - `AppFacts.busy` (chat_tabs.rs) still reads run state its own way and never reports Monitoring; ticket 10 owns it and could use `chat_status`.
+
+- Resolved: merged into `andreeib/tab-layout` in `0cd5e8d`; code review fixes in `3487445`.

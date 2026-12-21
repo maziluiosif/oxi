@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 87, 92 (unsaved-buffer warning only). Decisions Q14, Q40.
 
@@ -28,3 +28,5 @@
 - Remove: the confirm modal for removing a project/work tree (also delete-chat-with-work-tree and remove-server) lists that workspace's unsaved files. `delete_workspace` drops its files, and when it was shown, it brings back the next workspace's files.
 - Tests: `worktree_files.rs` (switch and return, chat-row switch, scratchpad, background agent write, quit, remove), `open_buffers.rs` (per-worktree scoping). The import and sidebar-stepping tests that asserted the old refusal now assert the new rule.
 - Not covered: a remote (SSH) save that finishes after its worktree was parked doesn't update the parked tab. It self-heals on return via the external-change merge.
+
+- Resolved: merged into `andreeib/tab-layout` in `995d968`; code review fixes in `3487445`.

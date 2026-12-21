@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 41, 42, 43, 44, 52, 61, 64, 65, 66, 79, 80. Decisions Q5, Q7, Q23, Q37, Q39, Q48, Q52.
 
@@ -40,3 +40,4 @@
 
 **Related moves.** `DiffSource` now lives in `layout/model.rs` (re-exported from `diff_editor.rs`, whose `impl DiffSource` stays there), so the module does not reach into `file_explorer`. The keyboard enum in `editor_tabs.rs` that was also named `TabKey` is now `TabShortcut`, so there is one `TabKey`. No serde derives yet: ticket 03 owns the on-disk shape.
 
+- Resolved: merged into `andreeib/tab-layout` in `88e1b75`; code review fixes in `3487445`.

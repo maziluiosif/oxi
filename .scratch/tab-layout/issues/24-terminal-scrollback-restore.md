@@ -4,7 +4,7 @@
 
 **Blocked by:** 03 (layout.json persistence); 18 (Terminal tabs and the "+" menu)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 118. Decisions Q22/Q32, Q33/Q34.
 
@@ -33,3 +33,5 @@
 - When the worktree is removed, its side folder is not cleaned up here. That is ticket 25.
 
 **Merge note:** merged `andreeib/tab-layout` at `15b5762` (tickets 10 and 12) with no conflicts. Every close path, including ticket 10's `request_close_tab` and ⌘W on a chat, still reaches `carry_out_layout_effects`, so `DeleteScrollback` is handled.
+
+- Resolved: merged into `andreeib/tab-layout` in `db3fd5f`; code review fixes in `3487445`.

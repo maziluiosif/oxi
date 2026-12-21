@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (Layout module core)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories 93, 119, 120, 122, 124, 125, 126, 127, 84. Decisions Q41, Q43, Q49, Q55, Q61.
 
@@ -35,3 +35,4 @@
 - *Model.* `Tab` gained `draft: bool` and `cwd: Option<PathBuf>`, which steps 3 and 4 need. `persist.rs` (03) loads them as `false`/`None` for now; terminal tabs (18) and hot exit (23) should save them.
 - The new types are not re-exported from `layout` yet: unused `pub(crate) use` lines warn outside tests. Ticket 09 adds them when it calls in.
 
+- Resolved: merged into `andreeib/tab-layout` in `44c85a6`; code review fixes in `3487445`.

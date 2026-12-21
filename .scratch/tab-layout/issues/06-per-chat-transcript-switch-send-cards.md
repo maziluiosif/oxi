@@ -4,7 +4,7 @@
 
 **Blocked by:** 05 (Per-chat transcript state: expand)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. User stories: none directly (groundwork for 61). Decisions Q5.
 
@@ -30,3 +30,4 @@
 
 **Not done here.** Test-only reads of `conv.transcript.turn_changes` in `turn_changes.rs` tests and the `conversation.rs` reads are 07's. The ignored demo scenes that switch chats (`demo_recording.rs` ~4219, ~4366) may now show a kept scroll position instead of the newest message. They are 07's to check when the stills are re-rendered.
 
+- Resolved: merged into `andreeib/tab-layout` in `852344e`; code review fixes in `3487445`.

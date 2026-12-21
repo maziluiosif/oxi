@@ -1,6 +1,6 @@
 # Spec: Tabbed workspace layout (projects / worktrees / chats)
 
-Status: ready-for-agent
+Status: resolved
 
 This spec is the single source of truth for the design.
 - The **Decision log** (under Implementation Decisions) records why each decision was made. An implementation must not reopen those decisions silently.
