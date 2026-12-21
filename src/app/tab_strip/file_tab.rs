@@ -71,7 +71,7 @@ impl OxiApp {
         } else if action.is_none() && response.clicked() {
             action = Some(StripAction::File(id, FileTabAction::Show));
         }
-        if let Some(dropped) = self.tab_drop(ui, &response, id) {
+        if let Some(dropped) = self.tab_drop(ui, &response, id, label) {
             action = Some(dropped);
         }
         let mut hover = match tab {

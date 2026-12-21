@@ -354,8 +354,11 @@ impl OxiApp {
         let area = ui.available_rect_before_wrap();
         self.layouts.groups.narrow = area.width() < SPLIT_MIN_W;
         let groups = self.shown_groups();
-        match groups[..] {
-            [group] => self.render_group(ui, group, area, false),
+        let shown = match groups[..] {
+            [group] => {
+                self.render_group(ui, group, area, false);
+                vec![(group, area)]
+            }
             [left, right] => {
                 let stored = self
                     .active_layout()
@@ -368,10 +371,11 @@ impl OxiApp {
                 self.render_divider(ui, area, left_rect, right_rect, stored);
                 self.render_group(ui, left, left_rect, true);
                 self.render_group(ui, right, right_rect, true);
+                vec![(left, left_rect), (right, right_rect)]
             }
-            _ => {}
-        }
-        self.drop_tab_on_the_right(ui, area);
+            _ => Vec::new(),
+        };
+        self.drop_tab_on_a_group(ui, area, &shown);
         ui.advance_cursor_after_rect(area);
         true
     }
@@ -547,40 +551,73 @@ impl OxiApp {
         ui.advance_cursor_after_rect(rect);
     }
 
-    /// While a tab is dragged over the right quarter of the centre, that quarter lights up;
-    /// dropping it there moves the tab to the right group, splitting the view if needed.
-    fn drop_tab_on_the_right(&mut self, ui: &Ui, area: Rect) {
+    /// While a tab is dragged over the content of a group it can move to, that content lights
+    /// up, and a drop moves the tab there, last among its section (pinned or not). In a split
+    /// that is the other group's content, never the tab's own; with one group, the right
+    /// quarter of the centre, which splits the view (never for the only tab). `shown` holds
+    /// each shown group and its rect, strip included.
+    fn drop_tab_on_a_group(&mut self, ui: &Ui, area: Rect, shown: &[(GroupId, Rect)]) {
         let Some(drag) = egui::DragAndDrop::payload::<super::tab_strip::TabDrag>(ui.ctx()) else {
             return;
         };
         let tab = drag.0;
+        let Some(pointer) = ui.input(|input| input.pointer.hover_pos()) else {
+            return;
+        };
         let wi = self.conv.active_workspace;
         let Some(layout) = self.active_layout() else {
             return;
         };
-        let groups = layout.groups();
-        // Only a tab of the left (or only) group can go right, and never the only tab there is.
-        let movable = layout.group_of(tab) == groups.first().copied()
-            && (groups.len() > 1 || layout.group(groups[0]).is_some_and(|g| g.tabs().len() > 1));
-        let zone = Rect::from_min_max(
-            egui::pos2(area.right() - area.width() * 0.25, area.top() + 40.0),
-            area.max,
-        );
-        let over = ui
-            .input(|input| input.pointer.hover_pos())
-            .is_some_and(|pos| zone.contains(pos));
-        if !movable || !over {
+        let Some(from) = layout.group_of(tab) else {
             return;
-        }
-        let target = Rect::from_min_max(egui::pos2(area.center().x, area.top()), area.max);
+        };
+        let content = |rect: Rect| {
+            Rect::from_min_max(
+                egui::pos2(
+                    rect.left(),
+                    rect.top() + crate::ui::window_chrome::TITLEBAR_H,
+                ),
+                rect.max,
+            )
+        };
+        let target = match shown {
+            [(only, _)] => {
+                let quarter = Rect::from_min_max(
+                    egui::pos2(area.right() - area.width() * 0.25, area.top()),
+                    area.max,
+                );
+                let movable = layout.group(*only).is_some_and(|g| g.tabs().len() > 1);
+                (movable && content(quarter).contains(pointer)).then(|| {
+                    let right_half =
+                        Rect::from_min_max(egui::pos2(area.center().x, area.top()), area.max);
+                    (None, right_half)
+                })
+            }
+            _ => shown
+                .iter()
+                .map(|(group, rect)| (*group, content(*rect)))
+                .find(|(group, body)| *group != from && body.contains(pointer))
+                .map(|(group, body)| (Some(group), body)),
+        };
+        let Some((group, lit)) = target else {
+            return;
+        };
         ui.painter().rect_filled(
-            target,
+            lit,
             CornerRadius::same(RADIUS_ROW),
             c_accent().gamma_multiply(0.12),
         );
         if ui.input(|input| input.pointer.any_released()) {
             egui::DragAndDrop::clear_payload(ui.ctx());
-            self.apply_layout(wi, Command::Split(tab));
+            let command = match group {
+                Some(group) => Command::Move {
+                    tab,
+                    group,
+                    index: usize::MAX,
+                },
+                None => Command::Split(tab),
+            };
+            self.apply_layout(wi, command);
             self.show_tab(tab);
         }
     }

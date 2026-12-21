@@ -55,6 +55,8 @@ mod layouts;
 mod links;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_dnd;
+#[cfg(target_os = "macos")]
+mod macos_title_bar;
 mod main_area;
 pub(crate) mod mentions;
 #[cfg(target_os = "macos")]

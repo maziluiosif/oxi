@@ -74,6 +74,8 @@ impl eframe::App for OxiApp {
         self.follow_file_tabs(ctx.input(|i| i.focused));
         #[cfg(target_os = "macos")]
         super::macos_dnd::install_for_frame(ctx, frame);
+        #[cfg(target_os = "macos")]
+        super::macos_title_bar::keep_title_bar_drags(frame);
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
         self.bind_git_ctx(ctx);

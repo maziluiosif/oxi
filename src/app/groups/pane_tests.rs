@@ -111,7 +111,8 @@ fn drag_tab(harness: &mut Harness<'_, OxiApp>, tab: &str, onto: egui::Pos2) {
     harness.run_steps(3);
 }
 
-/// The centre's groups as the window draws them, its fonts installed first.
+/// The centre's groups as the window draws them, its fonts installed first, over the title
+/// band's window-drag strip (macOS only) as in the window.
 fn render(app: OxiApp) -> Harness<'static, OxiApp> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 720.0))
@@ -120,6 +121,7 @@ fn render(app: OxiApp) -> Harness<'static, OxiApp> {
                 0 => crate::theme::apply_theme(ui.ctx(), "dark"),
                 1 | 2 => {}
                 _ => {
+                    crate::ui::window_chrome::title_bar_drag_strip(ui);
                     assert!(app.render_groups(ui), "the worktree's tabs have loaded");
                 }
             },
@@ -291,4 +293,209 @@ fn dropping_a_tab_on_the_right_quarter_of_the_centre_splits_the_view() {
     drag_tab(&mut harness, "Right", egui::pos2(1200.0, 400.0));
 
     assert_eq!(groups(harness.state()), [vec!["Left"], vec!["Right"]]);
+}
+
+/// Halfway down the tab strips.
+fn strip_y(harness: &Harness<'_, OxiApp>) -> f32 {
+    harness.get_by_label("Left").rect().center().y
+}
+
+#[test]
+fn a_tab_dropped_after_the_last_tab_goes_last_in_its_strip() {
+    let (app, _, _) = one_group();
+    let mut harness = render(app);
+    let onto = egui::pos2(700.0, strip_y(&harness));
+
+    drag_tab(&mut harness, "Left", onto);
+
+    assert_eq!(groups(harness.state()), [vec!["Right", "Left"]]);
+}
+
+#[test]
+fn a_tab_dropped_after_the_other_strips_last_tab_moves_there_and_the_split_closes() {
+    let (app, _, _) = app();
+    let mut harness = render(app);
+    let onto = egui::pos2(1100.0, strip_y(&harness));
+
+    drag_tab(&mut harness, "Left", onto);
+
+    assert_eq!(groups(harness.state()), [vec!["Right", "Left"]]);
+}
+
+#[test]
+fn a_tab_dropped_on_the_other_groups_content_moves_there_but_not_on_its_own() {
+    let (app, _, _) = app();
+    let mut harness = render(app);
+    drag_tab(&mut harness, "Left", egui::pos2(300.0, 400.0));
+    assert_eq!(
+        groups(harness.state()),
+        [vec!["Left"], vec!["Right"]],
+        "its own group's content takes nothing"
+    );
+
+    drag_tab(&mut harness, "Right", egui::pos2(300.0, 400.0));
+
+    assert_eq!(groups(harness.state()), [vec!["Left", "Right"]]);
+}
+
+#[test]
+fn a_dragged_tab_follows_the_pointer_with_a_grabbing_hand() {
+    let (app, _, _) = one_group();
+    let mut harness = render(app);
+    let from = harness.get_by_label("Left").rect().center();
+    let painted = |harness: &Harness<'_, OxiApp>| {
+        harness
+            .output()
+            .shapes
+            .iter()
+            .filter(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "Left")
+            })
+            .count()
+    };
+    let before = painted(&harness);
+    harness.hover_at(from);
+    harness.run_steps(1);
+    harness.drag_at(from);
+    harness.run_steps(1);
+    harness.hover_at(egui::pos2(500.0, 300.0));
+    harness.run_steps(2);
+
+    assert_eq!(painted(&harness), before + 1, "a copy of the tab");
+    assert_eq!(
+        harness.output().platform_output.cursor_icon,
+        egui::CursorIcon::Grabbing
+    );
+    harness.drop_at(egui::pos2(500.0, 300.0));
+    harness.run_steps(2);
+    assert_eq!(painted(&harness), before, "gone once dropped");
+}
+
+/// Where the accent insertion line shows while `tab` is held over `onto`, mid-drag.
+fn insertion_line_x(harness: &mut Harness<'_, OxiApp>, tab: &str, onto: egui::Pos2) -> f32 {
+    let from = harness.get_by_label(tab).rect().center();
+    harness.hover_at(from);
+    harness.run_steps(1);
+    harness.drag_at(from);
+    harness.run_steps(1);
+    harness.hover_at(onto);
+    harness.run_steps(2);
+    let accent = crate::theme::c_accent();
+    let lines: Vec<f32> = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            // Only one that shows: inside the rect it is clipped to.
+            egui::Shape::LineSegment { points, stroke }
+                if stroke.color == accent
+                    && points[0].x == points[1].x
+                    && clipped.clip_rect.x_range().contains(points[0].x) =>
+            {
+                Some(points[0].x)
+            }
+            _ => None,
+        })
+        .collect();
+    harness.drop_at(egui::pos2(640.0, 700.0));
+    harness.run_steps(2);
+    assert_eq!(lines.len(), 1, "one insertion line: {lines:?}");
+    lines[0]
+}
+
+#[test]
+fn the_insertion_line_sits_in_the_gap_between_tabs() {
+    let (app, _, _) = one_group();
+    let mut harness = render(app);
+    let left = harness.get_by_label("Left").rect();
+    let right = harness.get_by_label("Right").rect();
+
+    let before_left = insertion_line_x(
+        &mut harness,
+        "Right",
+        left.left_center() + egui::vec2(3.0, 0.0),
+    );
+    assert!(
+        before_left < left.left() && before_left > left.left() - 4.0,
+        "before Left, outside it: {before_left} vs {left:?}"
+    );
+
+    let after_right = insertion_line_x(
+        &mut harness,
+        "Left",
+        right.right_center() - egui::vec2(3.0, 0.0),
+    );
+    assert!(
+        after_right > right.right() && after_right < right.right() + 4.0,
+        "after Right, outside it: {after_right} vs {right:?}"
+    );
+
+    let past_the_end = insertion_line_x(&mut harness, "Left", egui::pos2(700.0, right.center().y));
+    assert_eq!(past_the_end, after_right, "past the last tab, the same gap");
+    assert_eq!(groups(harness.state()), [vec!["Left", "Right"]]);
+}
+
+#[test]
+fn the_gap_beside_a_tab_takes_a_drop_as_that_tab_would() {
+    let (app, _, _) = one_group();
+    let mut harness = render(app);
+    let left = harness.get_by_label("Left").rect();
+    let in_the_gap = egui::pos2(left.left() - 1.0, left.center().y);
+
+    let line = insertion_line_x(&mut harness, "Right", in_the_gap);
+    assert!(line < left.left(), "the line shows in the gap: {line}");
+
+    drag_tab(&mut harness, "Right", in_the_gap);
+    assert_eq!(groups(harness.state()), [vec!["Right", "Left"]]);
+}
+
+/// On macOS empty space in the title band moves and zooms the window; a tab there drags itself.
+#[cfg(target_os = "macos")]
+#[test]
+fn empty_strip_space_moves_the_window_and_a_tab_does_not() {
+    let (app, _, _) = one_group();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 720.0))
+        .build_ui_state(
+            |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
+                0 => crate::theme::apply_theme(ui.ctx(), "dark"),
+                1 | 2 => {}
+                _ => {
+                    crate::ui::window_chrome::title_bar_drag_strip(ui);
+                    app.render_groups(ui);
+                }
+            },
+            app,
+        );
+    harness.run_steps(6);
+    let sent = |harness: &Harness<'_, OxiApp>, want: fn(&egui::ViewportCommand) -> bool| {
+        harness
+            .output()
+            .viewport_output
+            .values()
+            .any(|v| v.commands.iter().any(want))
+    };
+    let start_drag = |c: &egui::ViewportCommand| matches!(c, egui::ViewportCommand::StartDrag);
+    let drag_from = |harness: &mut Harness<'_, OxiApp>, from: egui::Pos2| {
+        let mut moved = false;
+        harness.hover_at(from);
+        harness.run_steps(1);
+        harness.drag_at(from);
+        for dx in [4.0, 12.0, 40.0] {
+            harness.hover_at(from + egui::vec2(dx, 0.0));
+            harness.step();
+            moved |= sent(harness, start_drag);
+        }
+        harness.drop_at(from + egui::vec2(40.0, 0.0));
+        harness.run_steps(2);
+        moved
+    };
+
+    let tab = harness.get_by_label("Left").rect().center();
+    assert!(!drag_from(&mut harness, tab), "a tab drags itself");
+    let empty = egui::pos2(700.0, strip_y(&harness));
+    assert!(
+        drag_from(&mut harness, empty),
+        "empty band space moves the window"
+    );
 }

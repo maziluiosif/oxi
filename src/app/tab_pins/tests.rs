@@ -573,6 +573,35 @@ fn dragging_a_tab_reorders_it_among_the_pinned_or_the_other_tabs() {
 }
 
 #[test]
+fn a_tab_dropped_after_the_last_tab_goes_last_among_its_own_section() {
+    let folder = Folder::new(&[]);
+    let mut app = folder_app(&folder, &["A1", "A2", "A3", "A4"]);
+    app.restore_layouts();
+    app.pin_tab(0, tab(&app, "A1"), true);
+    app.pin_tab(0, tab(&app, "A2"), true);
+    let mut harness = strip_harness(app);
+    let mut drop_at_end = |from: &str| {
+        let from = harness.get_by_label(from).rect().center();
+        let end = egui::pos2(600.0, from.y);
+        harness.hover_at(from);
+        harness.run_steps(1);
+        harness.drag_at(from);
+        harness.run_steps(1);
+        harness.hover_at(end);
+        harness.run_steps(2);
+        harness.drop_at(end);
+        harness.run_steps(3);
+        strip(harness.state())
+    };
+    assert_eq!(drop_at_end("A3"), ["A1*", "A2*", "A4", "A3"]);
+    assert_eq!(
+        drop_at_end("A1"),
+        ["A2*", "A1*", "A4", "A3"],
+        "a pinned tab goes last among the pinned"
+    );
+}
+
+#[test]
 fn a_pinned_chats_sidebar_row_shows_a_pin_in_place_of_its_close_button() {
     let mut app = app();
     app.restore_layouts();

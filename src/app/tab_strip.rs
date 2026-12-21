@@ -176,7 +176,7 @@ impl OxiApp {
             let buttons_w = 2.0 * MENU_BUTTON.x + 3.0 * STRIP_GAP;
             // As wide as its tabs, so "+" follows the last; when they overflow, it scrolls.
             let strip_w = (ui.available_width() - buttons_w).max(0.0);
-            egui::ScrollArea::horizontal()
+            let scrolled = egui::ScrollArea::horizontal()
                 .id_salt(("chat_tab_strip", group))
                 .max_width(strip_w)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -188,6 +188,7 @@ impl OxiApp {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = STRIP_GAP;
+                        let mut last_right = ui.cursor().left();
                         for (tab, label) in tabs.iter().zip(&labels) {
                             let state = TabState {
                                 active: Some(tab.tab()) == front,
@@ -206,10 +207,15 @@ impl OxiApp {
                             if let Some(a) = picked {
                                 action = Some(a);
                             }
+                            last_right = ui.min_rect().right();
                         }
                         scroll_while_dragging_tabs(ui);
-                    });
+                        last_right
+                    })
+                    .inner
                 });
+            // Past the last tab, or past the strip's visible end once the tabs overflow.
+            let tabs_end = scrolled.inner.min(scrolled.inner_rect.right());
             ui.add_space(STRIP_GAP);
             if let Some(a) = new_tab_menu(ui) {
                 action = Some(a);
@@ -222,6 +228,14 @@ impl OxiApp {
                     StripTab::Terminal(id, _) => StripAction::ShowTerminal(id),
                     other => StripAction::File(other.tab(), FileTabAction::Show),
                 });
+            }
+            // Half the gap after the last tab is that tab's own drop zone.
+            let after_tabs = egui::Rect::from_min_max(
+                egui::pos2(tabs_end + STRIP_GAP / 2.0, strip.top()),
+                strip.max,
+            );
+            if let Some(dropped) = self.drop_after_last_tab(ui, group, after_tabs) {
+                action = Some(dropped);
             }
         }
         drop(strip_ui);
@@ -361,7 +375,7 @@ impl OxiApp {
         if action.is_none() && response.clicked() {
             action = Some(StripAction::ShowTerminal(tab));
         }
-        if let Some(dropped) = self.tab_drop(ui, &response, tab) {
+        if let Some(dropped) = self.tab_drop(ui, &response, tab, &title) {
             action = Some(dropped);
         }
         response.context_menu(|ui| {
@@ -463,7 +477,7 @@ impl OxiApp {
         if action.is_none() && response.clicked() {
             action = Some(StripAction::Show(tab.si));
         }
-        if let Some(dropped) = self.tab_drop(ui, &response, tab.tab) {
+        if let Some(dropped) = self.tab_drop(ui, &response, tab.tab, &title) {
             action = Some(dropped);
         }
         let file = self.conv.workspaces[wi].sessions[tab.si]
@@ -536,6 +550,77 @@ impl OxiApp {
         });
         picked
     }
+
+    /// A tab dropped on `zone`, `group`'s strip past its last tab, goes last in that strip
+    /// among its own section (pinned or not): a reorder in its own strip, a move from the other
+    /// group's. While it would move the tab, a line shows after the last tab.
+    fn drop_after_last_tab(
+        &self,
+        ui: &Ui,
+        group: GroupId,
+        zone: egui::Rect,
+    ) -> Option<StripAction> {
+        let drag = egui::DragAndDrop::payload::<TabDrag>(ui.ctx())?;
+        let pointer = ui.input(|input| input.pointer.hover_pos())?;
+        if !zone.contains(pointer) {
+            return None;
+        }
+        let tab = drag.0;
+        let layout = self.active_layout()?;
+        let action = if layout.group_of(tab)? == group {
+            let pinned = layout.tab(tab)?.pinned();
+            let last_of_section = layout
+                .group(group)?
+                .tabs()
+                .iter()
+                .rev()
+                .find(|t| layout.tab(**t).is_some_and(|t| t.pinned() == pinned));
+            (last_of_section != Some(&tab)).then_some(StripAction::Reorder(tab, usize::MAX))?
+        } else {
+            StripAction::Move(tab, group, usize::MAX)
+        };
+        if ui.input(|input| input.pointer.any_released()) {
+            egui::DragAndDrop::clear_payload(ui.ctx());
+            return Some(action);
+        }
+        ui.painter().vline(
+            zone.left(),
+            zone.y_range().shrink((zone.height() - TAB_H) / 2.0 + 7.0),
+            egui::Stroke::new(2.0, c_accent()),
+        );
+        None
+    }
+}
+
+/// A semi-transparent copy of the tab at `rect`, named `label`, kept under the pointer where it
+/// was grabbed, over everything else; the pointer is a grabbing hand meanwhile.
+fn paint_dragged_tab(ui: &Ui, rect: egui::Rect, label: &str) {
+    let Some(pointer) = ui.input(|input| input.pointer.hover_pos()) else {
+        return;
+    };
+    let grabbed = ui
+        .input(|input| input.pointer.press_origin())
+        .unwrap_or(rect.center());
+    let ghost = rect.translate(pointer - grabbed);
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::new("dragged_tab"),
+    ));
+    painter.rect(
+        ghost,
+        egui::CornerRadius::same(RADIUS_CHIP),
+        c_bg_elevated().gamma_multiply(0.85),
+        egui::Stroke::new(1.0, c_border_subtle()),
+        egui::StrokeKind::Inside,
+    );
+    let color = c_text().gamma_multiply(0.85);
+    let galley = painter.layout_job(label_job(label, FontId::proportional(FS_SMALL), color, 0.0));
+    let at = egui::pos2(
+        ghost.left() + TAB_PAD_X,
+        ghost.center().y - galley.size().y / 2.0,
+    );
+    painter.galley(at, galley, color);
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
 }
 
 /// What a tab carries while it is dragged.
@@ -545,10 +630,19 @@ impl OxiApp {
     /// Dragging tabs: `tab` starts a drag, or takes a dragged tab before or after itself,
     /// whichever half it is dropped on: one of its group and section (pinned or not), or any
     /// tab of the other group, which moves over. While a drop would move the tab, a line shows
-    /// where it goes.
-    fn tab_drop(&self, ui: &Ui, response: &egui::Response, tab: TabId) -> Option<StripAction> {
+    /// where it goes. A copy of the dragged tab, named `label`, follows the pointer.
+    fn tab_drop(
+        &self,
+        ui: &Ui,
+        response: &egui::Response,
+        tab: TabId,
+        label: &str,
+    ) -> Option<StripAction> {
         if response.drag_started_by(egui::PointerButton::Primary) {
             response.dnd_set_drag_payload(TabDrag(tab));
+        }
+        if egui::DragAndDrop::payload::<TabDrag>(ui.ctx()).is_some_and(|drag| drag.0 == tab) {
+            paint_dragged_tab(ui, response.rect, label);
         }
         let root = self.layout_root(self.conv.active_workspace);
         let layout = self.layouts.store.layout(&root)?;
@@ -556,7 +650,20 @@ impl OxiApp {
         let tabs = layout.group(group)?.tabs();
         let index = tabs.iter().position(|t| *t == tab)?;
         let pinned = layout.tab(tab)?.pinned();
-        let pointer = ui.input(|input| input.pointer.interact_pos())?;
+        // A tab takes drops over itself and half the gap on either side, so the strip has no
+        // dead space between tabs; never where the scrolled strip hides it.
+        let drag = egui::DragAndDrop::payload::<TabDrag>(ui.ctx())?;
+        let pointer = ui.input(|input| input.pointer.hover_pos())?;
+        let half_gap = STRIP_GAP / 2.0;
+        let view = ui.clip_rect();
+        let zone = response
+            .rect
+            .expand2(egui::vec2(half_gap, 0.0))
+            .intersect(view.expand2(egui::vec2(half_gap, 0.0)));
+        // Half-open, so the point midway between two tabs belongs to one of them.
+        if !zone.contains(pointer) || pointer.x >= zone.right() {
+            return None;
+        }
         let before = pointer.x < response.rect.center().x;
         let insertion = if before { index } else { index + 1 };
         let destination = |drag: &TabDrag| {
@@ -568,26 +675,26 @@ impl OxiApp {
             let same_section = layout.tab(drag.0)?.pinned() == pinned;
             (from != to && same_section).then_some(StripAction::Reorder(drag.0, to))
         };
-        if let Some(drag) = response.dnd_release_payload::<TabDrag>() {
+        if ui.input(|input| input.pointer.any_released()) {
+            egui::DragAndDrop::clear_payload(ui.ctx());
             return destination(&drag);
         }
-        if response
-            .dnd_hover_payload::<TabDrag>()
-            .is_some_and(|drag| destination(&drag).is_some())
-        {
-            let clip = ui.clip_rect();
+        if destination(&drag).is_some() {
+            // In the middle of the gap the tab would land in, reaching into the strip's end
+            // gaps when the tab sits at the scrolled view's edge.
             let x = if before {
-                response.rect.left() + 1.0
+                response.rect.left() - half_gap
             } else {
-                response.rect.right() - 1.0
+                response.rect.right() + half_gap
             };
-            if clip.width() >= 2.0 {
-                ui.painter().vline(
-                    x.clamp(clip.left() + 1.0, clip.right() - 1.0),
-                    response.rect.y_range().shrink(7.0),
-                    egui::Stroke::new(2.0, c_accent()),
-                );
-            }
+            // Set, not narrowed: `with_clip_rect` would keep it inside the scrolled view.
+            let mut painter = ui.painter().clone();
+            painter.set_clip_rect(view.expand2(egui::vec2(STRIP_GAP, 0.0)));
+            painter.vline(
+                x.clamp(view.left() - half_gap, view.right() + half_gap),
+                response.rect.y_range().shrink(7.0),
+                egui::Stroke::new(2.0, c_accent()),
+            );
         }
         None
     }
