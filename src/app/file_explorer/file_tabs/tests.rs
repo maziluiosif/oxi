@@ -826,15 +826,12 @@ fn save_on_an_untitled_buffer_asks_for_a_path_and_cancel_keeps_it_untitled() {
     );
 }
 
-/// Until hot exit, quitting asks about unsaved untitled buffers in every worktree, and Save
-/// all asks where each one goes: it comes back as that file's tab.
+/// Hot exit: quitting does not ask about unsaved untitled buffers in any worktree; each is kept
+/// as its tab's draft.
 #[test]
-fn quitting_lists_untitled_buffers_of_every_worktree_and_save_all_asks_for_their_paths() {
-    use crate::app::file_explorer::untitled::answer_save_dialog;
-    use crate::app::layout::TabKey;
-    use crate::app::state::EditorPrompt;
+fn quitting_keeps_untitled_buffers_of_every_worktree_without_asking() {
+    use crate::app::layout::persist;
     use eframe::egui;
-    use egui_kittest::kittest::Queryable as _;
 
     let (a, b) = (Folder::new(&[]), Folder::new(&[]));
     let mut app = app(&[&a, &b]);
@@ -872,52 +869,29 @@ fn quitting_lists_untitled_buffers_of_every_worktree_and_save_all_asks_for_their
         app,
     );
     harness.run_steps(3);
-    assert!(matches!(
-        harness.state().conv.editor.prompt,
-        Some(EditorPrompt::Exit)
-    ));
-    assert_eq!(
-        harness.query_all_by_label("Untitled-1").count(),
-        2,
-        "one per worktree; the empty Untitled-2 is not listed"
-    );
+    assert!(harness.state().conv.editor.prompt.is_none());
 
-    answer_save_dialog(None);
-    harness.get_by_label("Save all & quit").click();
-    harness.run_steps(2);
-    assert!(
-        !harness.state().conv.editor.allow_exit,
-        "a dialog was cancelled"
-    );
-
-    answer_save_dialog(Some(a.join("a.md")));
-    answer_save_dialog(Some(b.join("b.md")));
-    // The error banner moved the button down: the pointer gets there first.
-    harness.get_by_label("Save all & quit").hover();
-    harness.run_steps(2);
-    harness.get_by_label("Save all & quit").click();
-    harness.run_steps(2);
-    let app = harness.state();
-    assert!(app.conv.editor.allow_exit);
-    assert_eq!(std::fs::read_to_string(a.join("a.md")).unwrap(), "in a");
-    assert_eq!(std::fs::read_to_string(b.join("b.md")).unwrap(), "in b");
-    let saved = app.layouts.snapshot_for_test();
-    let keys = |folder: &Folder| -> Vec<TabKey> {
-        let layout = &saved.worktrees[&folder.0];
+    let app = harness.state_mut();
+    app.save_file_drafts();
+    let kept = |folder: &Folder| -> Vec<String> {
+        let layout = app.layouts.store.layout(&folder.0).unwrap();
         let group = layout.group(layout.active_group()).unwrap();
         group
             .tabs()
             .iter()
-            .map(|t| layout.tab(*t).unwrap().key().clone())
-            .filter(|key| key.chat().is_none())
+            .filter(|t| layout.tab(**t).unwrap().draft().is_some())
+            .map(|t| {
+                let file = persist::draft_file(&crate::app_dirs::data_dir(), &folder.0, *t);
+                std::fs::read_to_string(file).unwrap()
+            })
             .collect()
     };
-    assert_eq!(
-        keys(&a),
-        [TabKey::File(a.join("a.md")), TabKey::Untitled(2)],
-        "they come back as files"
-    );
-    assert_eq!(keys(&b), [TabKey::File(b.join("b.md"))]);
+    assert_eq!(kept(&a), ["in a"], "the empty Untitled-2 keeps nothing");
+    assert_eq!(kept(&b), ["in b"]);
+    for folder in [&a, &b] {
+        let state = persist::workspace_state_dir(&crate::app_dirs::data_dir(), &folder.0);
+        let _ = std::fs::remove_dir_all(state);
+    }
 }
 
 /// Seam 3: "+" › New File opens an untitled tab, drawn like a file tab, whose menu offers
@@ -962,10 +936,10 @@ fn plus_new_file_opens_an_untitled_tab_in_the_strip() {
     }
 }
 
-/// Until hot exit keeps their text, untitled tabs come back from a restart as empty buffers,
-/// and New File numbers past them.
+/// Untitled tabs come back from a restart with the text they had at quit (hot exit), and New
+/// File numbers past them.
 #[test]
-fn untitled_tabs_come_back_empty_after_a_restart() {
+fn untitled_tabs_come_back_with_their_text_after_a_restart() {
     let folder = Folder::new(&["chat.jsonl"]);
     let layout_json = folder.join("layout.json");
     let started = || {
@@ -980,19 +954,23 @@ fn untitled_tabs_come_back_empty_after_a_restart() {
     let mut first = started();
     first.new_untitled_file();
     frame(&mut first);
-    type_text(&mut first, "lost on quit");
+    type_text(&mut first, "kept on quit");
+    first.save_file_drafts();
     first.flush_layout_json();
 
     let mut second = started();
     assert_eq!(strip(&second), ["Chat 1", "Untitled-1"]);
     assert_eq!(shown(&second), "Untitled-1");
     let document = second.conv.editor.active_document().unwrap();
-    assert_eq!(document.content, "");
-    assert!(!document.is_dirty());
+    assert_eq!(document.content, "kept on quit");
+    assert!(document.is_dirty());
 
     second.new_untitled_file();
     frame(&mut second);
     assert_eq!(strip(&second), ["Chat 1", "Untitled-1", "Untitled-2"]);
+    let state =
+        crate::app::layout::persist::workspace_state_dir(&crate::app_dirs::data_dir(), &folder.0);
+    let _ = std::fs::remove_dir_all(state);
 }
 
 #[test]

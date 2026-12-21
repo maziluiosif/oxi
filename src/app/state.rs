@@ -175,6 +175,8 @@ pub struct EditorState {
     pub documents: Vec<EditorDocument>,
     /// The file tabs' runtime state: files found gone, loads that failed.
     pub(crate) file_tabs: super::file_explorer::FileTabState,
+    /// Unsaved buffers kept as drafts across restarts (see `file_explorer::hot_exit`).
+    pub(crate) file_drafts: super::file_explorer::FileDrafts,
     /// The other worktrees' open files, unsaved buffers included, by workspace root (see
     /// `file_explorer::worktree_files`).
     pub parked_documents: std::collections::BTreeMap<String, super::file_explorer::ParkedDocuments>,

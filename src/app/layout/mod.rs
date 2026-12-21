@@ -24,7 +24,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub(crate) use migrate::ChatList;
-pub(crate) use model::{ChatRef, DiffSource, DocRef, GroupId, Layout, TabId, TabKey};
+pub(crate) use model::{
+    ChatRef, DiffSource, DiskStamp, DocRef, Draft, GroupId, Layout, TabId, TabKey,
+};
 use ops::Worktree;
 pub(crate) use reconcile::{Presence, SessionInfo, paths_to_probe};
 pub(crate) use status::{ChatSignals, ChatStatus, Outcome, RollUp, roll_up};
@@ -295,6 +297,23 @@ impl LayoutStore {
         self.worktrees
             .get_mut(root)
             .is_some_and(|w| w.rename_path(from, to))
+    }
+
+    /// Records that file or untitled tab `tab` of `root` has its unsaved buffer kept in a side
+    /// file (`Some`), or no longer has (`None`). Other tabs keep nothing. Returns whether that
+    /// changed anything to save.
+    pub(crate) fn set_draft(&mut self, root: &Path, tab: TabId, draft: Option<Draft>) -> bool {
+        let Some(tab) = self
+            .worktrees
+            .get_mut(root)
+            .and_then(|w| w.layout.tab_mut(tab))
+            .filter(|t| matches!(t.key, TabKey::File(_) | TabKey::Untitled(_)))
+        else {
+            return false;
+        };
+        let changed = tab.draft != draft;
+        tab.draft = draft;
+        changed
     }
 
     /// The chat the composer and other chat-wide code act on (Q62): the focused group's active

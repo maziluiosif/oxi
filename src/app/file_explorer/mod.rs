@@ -22,6 +22,7 @@ mod file_picker;
 mod file_tabs;
 mod find_replace;
 mod folding;
+mod hot_exit;
 mod image_diff;
 mod layout_cache;
 mod line_layout;
@@ -49,6 +50,7 @@ pub(crate) use editor_tabs::digit;
 pub(crate) use file_picker::{PickerCache, PickerOutline, workspace_file_list};
 pub(crate) use file_tabs::{FileTabAction, FileTabLook, FileTabState, StripTab};
 pub(crate) use find_replace::{FIND_FIELD_ID, FindCache};
+pub(crate) use hot_exit::FileDrafts;
 pub(crate) use line_layout::hanging_paragraph;
 pub(crate) use minimap::MinimapGeometry;
 pub(crate) use multi_cursor::DocumentView;
@@ -86,6 +88,8 @@ impl OxiApp {
             return;
         }
 
+        // A restored buffer whose file changed while oxi was closed (hot exit).
+        self.render_changed_on_disk(ui);
         // Changes to other lines merge in on their own (see `take_in_disk_text`); this is the
         // rest: a removed or unreadable file, or edits to the same lines on both sides.
         let external = self

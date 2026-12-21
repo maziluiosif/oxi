@@ -221,15 +221,29 @@ impl Worktree {
         let Some(untitled) = self.layout.find(&TabKey::Untitled(n)) else {
             return Outcome::default();
         };
+        // Its text is in the file now: a kept draft of it goes.
+        let had_draft = self
+            .layout
+            .tab_mut(untitled)
+            .is_some_and(|tab| tab.draft.take().is_some());
+        let effects: Vec<Effect> = had_draft
+            .then_some(Effect::DeleteDraft(untitled))
+            .into_iter()
+            .collect();
         let key = TabKey::File(path);
         if let Some(existing) = self.layout.find(&key) {
             self.layout.remove(untitled);
-            return self.show_existing(existing, false);
+            let mut outcome = self.show_existing(existing, false);
+            outcome.effects.extend(effects);
+            return outcome;
         }
         if let Some(tab) = self.layout.tab_mut(untitled) {
             tab.key = key;
         }
-        Outcome::default()
+        Outcome {
+            effects,
+            shown: false,
+        }
     }
 
     /// The tab already showing `key`, unless every open makes a new tab for it.
@@ -272,7 +286,7 @@ impl Worktree {
             pinned: false,
             preview,
             view_only,
-            draft: false,
+            draft: None,
             cwd: None,
             last_outcome: None,
             unseen: false,
@@ -318,7 +332,7 @@ impl Worktree {
                     pinned: false,
                     preview: false,
                     view_only: false,
-                    draft: false,
+                    draft: None,
                     cwd: None,
                     last_outcome: None,
                     unseen: false,
@@ -480,7 +494,9 @@ impl Worktree {
                 return;
             }
             key => {
-                if key.document().is_some_and(|doc| discarded.contains(&doc)) {
+                // Its kept buffer goes with it: the user discarded it, or it was saved.
+                if tab.draft.is_some() || key.document().is_some_and(|doc| discarded.contains(&doc))
+                {
                     effects.push(Effect::DeleteDraft(id));
                 }
                 // An untitled buffer's text is gone once it closes.
