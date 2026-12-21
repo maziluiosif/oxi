@@ -1,9 +1,9 @@
-//! Closing chat tabs (Q3): a chat tab is a chat being worked on, so closing it stops the chat
+//! Closing chat tabs: a chat tab is a chat being worked on, so closing it stops the chat
 //! and archives it, asking first when it is busy. ⌘⇧T brings the last closed chat back where it
 //! was. The rules are the layout module's (`Command::Close`, `Command::Reopen`); this is the app
 //! carrying out the effects they return.
 //!
-//! A worktree whose last chat tab closed has no current chat (Q62): [`OxiApp::current_chat_key`]
+//! A worktree whose last chat tab closed has no current chat: [`OxiApp::current_chat_key`]
 //! is `None` and the centre shows the landing view (`landing.rs`). The row cache
 //! (`Workspace.active`) keeps pointing at a real row, so indexing never fails; code that acts on
 //! "the chat in front" asks `current_chat_key` instead.
@@ -19,10 +19,11 @@ use super::{OxiApp, SessionKey};
 /// What closing keeps track of between frames.
 #[derive(Default)]
 pub(crate) struct Closing {
-    /// Chats archived here whose archive time waits for their stop to finish (Q61).
+    /// Chats archived here whose archive time waits for their stop to finish, so what the stop
+    /// still writes doesn't look newer than the archiving.
     archiving: Vec<PathBuf>,
     /// Archived chats' session files as last looked at, to tell a new user message from
-    /// another client apart from a rename or a late turn record (Q55).
+    /// another client, which brings the chat back, apart from a rename or a late turn record.
     user_messages: HashMap<PathBuf, LastLook>,
 }
 
@@ -41,14 +42,14 @@ struct LastLook {
 }
 
 impl Closing {
-    /// When archived chat `file` was first seen with a new user message (Q55).
+    /// When archived chat `file` was first seen with a new user message.
     pub(crate) fn user_message_at(&self, file: &Path) -> Option<u64> {
         self.user_messages.get(file)?.user_message_at
     }
 }
 
 impl OxiApp {
-    /// The chat in front of the active worktree (Q62): its focused group's active tab if that is
+    /// The chat in front of the active worktree: its focused group's active tab if that is
     /// a chat, else its most recently focused chat tab. `None` when the worktree has no chat tab
     /// (the landing view): there is no composer, and actions on "the current chat" do nothing.
     /// Before the worktree's chat list has loaded, the chat its row cache points at.
@@ -119,7 +120,7 @@ impl OxiApp {
     }
 
     /// Brings archived chat `key` back as a tab at the end of its worktree's active group: a
-    /// message sent to it from any path (Q55's live path), or "Unarchive chat".
+    /// message sent to it from any path, or "Unarchive chat".
     pub(crate) fn unarchive_chat(&mut self, key: SessionKey) {
         let wi = key.workspace_idx;
         let Some(file) = self.session_by_key(key).session_file.clone() else {
@@ -290,8 +291,8 @@ impl OxiApp {
         }
     }
 
-    /// Moves chat `si`'s unsent text and attachments to the stash (Q56). An empty composer is
-    /// discarded.
+    /// Moves chat `si`'s unsent text and attachments to the stash, so closing loses nothing
+    /// typed. An empty composer is discarded.
     fn stash_chat_composer(&mut self, wi: usize, si: usize) {
         let draft = if self.active_session_key() == self.session_key(wi, si) {
             self.take_composer_payload()
@@ -347,8 +348,8 @@ impl OxiApp {
     }
 
     /// An `ArchiveChat` effect: the chat is archived now, so no refresh can bring its tab back;
-    /// its archive time is recorded once its stop has finished (Q61). A pending title for it is
-    /// dropped.
+    /// its archive time is recorded once its stop has finished. A pending title for it is
+    /// dropped, since writing it later would touch the file.
     pub(super) fn chat_archived(&mut self, file: PathBuf) {
         let file_str = file.to_string_lossy();
         self.conv.title_gen.retain(|(_, f, _, _)| *f != file_str);
@@ -364,12 +365,13 @@ impl OxiApp {
     }
 
     /// Records the archive time of each chat archived here whose stop has finished: it no
-    /// longer runs (Q61). Late writes of the stop then come before the archive time.
+    /// longer runs. Late writes of the stop then come before the archive time, so they don't
+    /// bring the chat back.
     pub(crate) fn settle_archive_times(&mut self) {
         if self.layouts.closing.archiving.is_empty() {
             return;
         }
-        let now = super::chat_tabs::unix_secs(SystemTime::now());
+        let now = super::layouts::unix_secs(SystemTime::now());
         let pending = std::mem::take(&mut self.layouts.closing.archiving);
         for file in pending {
             let chat = ChatRef::SessionFile(file.clone());
@@ -397,7 +399,7 @@ impl OxiApp {
 
     /// On a session-list refresh of worktree `wi`: looks again at the session files of chats
     /// archived here. One that grew a user message since the last look dates it with the file's
-    /// mtime; reconcile then brings the chat back if that is after its archive time (Q55). Only
+    /// mtime; reconcile then brings the chat back if that is after its archive time. Only
     /// what was added at the end is read, and only when the file changed. A chat archived in an
     /// earlier run is first looked at here, so what another client added meanwhile goes unseen.
     pub(crate) fn date_user_messages(&mut self, wi: usize) {
@@ -425,7 +427,7 @@ impl OxiApp {
                 continue;
             }
             let user_message_at = if user_message_added(&file, &before.end) {
-                Some(super::chat_tabs::unix_secs(now.modified))
+                Some(super::layouts::unix_secs(now.modified))
             } else {
                 before.user_message_at
             };

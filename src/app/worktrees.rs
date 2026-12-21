@@ -50,7 +50,7 @@ pub(crate) enum WorktreeResult {
 
 impl OxiApp {
     /// "New work tree chat": a work tree off the active project's main checkout, then a chat in
-    /// it, which becomes the active worktree. Splits stay within one worktree (Q39).
+    /// it, which becomes the active worktree. Splits stay within one worktree.
     pub(crate) fn new_worktree_chat(&mut self) {
         let workspace = self.active_workspace();
         let root = match &workspace.worktree {

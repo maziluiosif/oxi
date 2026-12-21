@@ -9,9 +9,9 @@ use eframe::egui;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
 use crate::app::OxiApp;
-use crate::app::file_explorer::StripTab;
 use crate::app::layout::{Busy, ChatRef, Command, Confirm, ConfirmItem, DiffSource, DocRef, TabId};
 use crate::app::state::{ConfirmAction, Workspace};
+use crate::app::tab_strip::StripTab;
 
 const HOUR: u64 = 3600;
 const WEEK: u64 = 7 * 24 * HOUR;
@@ -429,7 +429,7 @@ fn pins_survive_a_restart() {
     let layout_json = folder.join("layout.json");
     let started = || {
         let mut app = folder_app(&folder, &["A1", "A2"]);
-        app.layouts = crate::app::chat_tabs::Layouts::load_from(layout_json.clone());
+        app.layouts = crate::app::layouts::Layouts::load_from(layout_json.clone());
         app.restore_layouts();
         frame(&mut app);
         app

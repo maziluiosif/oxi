@@ -243,7 +243,7 @@ fn tabs_are_pinned_chats_first_then_newest_first_and_the_newest_is_active() {
     assert_eq!(active_key(&migration.layout), Some(chat_key(3)));
 }
 
-// Q49: which worktrees migrate
+// Which worktrees migrate
 
 /// What the app passes once `root`'s chat list has loaded; nothing is probed.
 fn load(store: &mut LayoutStore, sessions: &[SessionInfo]) -> ChatsLoaded {

@@ -41,16 +41,17 @@ mod focus_mode;
 mod fork;
 mod frame_stats;
 mod git_panel;
+mod groups;
 mod image_gen_chat;
 mod import_sessions;
 mod input_history;
 mod key_guard;
 mod landing;
-// The app uses the chat tab commands so far (ticket 09); closing, pinning, splits and the other
-// tab kinds (tickets 10–19) use the rest.
-mod groups;
+// Tests drive commands the app doesn't issue itself (`FocusOtherGroup`: ⌘\ goes through
+// `focus_group`; `close_editor_tabs`: Close All builds its confirmed command).
 #[cfg_attr(not(test), allow(dead_code))]
 mod layout;
+mod layouts;
 mod links;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_dnd;
@@ -159,7 +160,7 @@ pub struct OxiApp {
     /// Connections to the hosts of remote workspaces (see [`remote`]).
     pub(crate) remote: remote::RemoteState,
     /// Each worktree's tabs and `layout.json` (see [`chat_tabs`]).
-    pub(crate) layouts: chat_tabs::Layouts,
+    pub(crate) layouts: layouts::Layouts,
     /// Finished notifications waiting to be sent (see [`notify`]).
     finished_notices: notify::FinishedNotices,
 }
@@ -271,11 +272,18 @@ impl OxiApp {
         if no_workspace {
             workspaces.push(Self::scratch_workspace());
         }
-        let active_workspace = last_active_workspace_root_path
-            .as_deref()
-            .and_then(|root| workspaces.iter().position(|w| w.root_path == root))
-            .or_else(|| workspaces.iter().position(|w| w.root_path == root_path))
-            .unwrap_or(0);
+        // Tests never read or write the real file; they set layouts up themselves.
+        let layouts = if cfg!(test) {
+            layouts::Layouts::default()
+        } else {
+            layouts::Layouts::load()
+        };
+        let active_workspace = layouts::startup_workspace(
+            &workspaces,
+            layouts.store.active_worktree(),
+            last_active_workspace_root_path.as_deref(),
+            &root_path,
+        );
         if let Some(session_file) = last_active_session_file.as_deref()
             && let Some(active) = workspaces[active_workspace]
                 .sessions
@@ -433,12 +441,7 @@ impl OxiApp {
             distraction_free: None,
             context_overhead_cache: Default::default(),
             remote: Default::default(),
-            // Tests never read or write the real file; they set layouts up themselves.
-            layouts: if cfg!(test) {
-                Default::default()
-            } else {
-                chat_tabs::Layouts::load()
-            },
+            layouts,
             finished_notices: Default::default(),
         };
         app.connect_remote_workspaces();

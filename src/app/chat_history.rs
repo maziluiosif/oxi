@@ -1,4 +1,4 @@
-//! History: the right sidebar's list of every chat (Q9), archived ones included and marked,
+//! History: the right sidebar's list of every chat, archived ones included and marked,
 //! with project and period filters and a search over titles and what was said.
 
 use eframe::egui::scroll_area::ScrollBarVisibility;
@@ -60,8 +60,8 @@ impl OxiApp {
         self.conv.history.focus_search = true;
     }
 
-    /// "Show N more…" under project `wi`: History showing only that project's chats, of any
-    /// age.
+    /// "Show N more chats…" under a checkout of project `wi`: History showing only that
+    /// project's chats, of any age.
     pub(crate) fn show_project_history(&mut self, wi: usize) {
         let project = self.sidebar_top_project(wi);
         self.conv.history.project = Some(self.conv.workspaces[project].root_path.clone());
@@ -523,7 +523,7 @@ impl OxiApp {
                 ui.close();
             }
             ui.separator();
-            // Deleting a running chat stops it first (Q64).
+            // Deleting a running chat stops it first.
             if ui
                 .button(RichText::new("Delete chat…").color(c_danger()))
                 .clicked()

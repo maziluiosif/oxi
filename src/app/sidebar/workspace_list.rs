@@ -39,7 +39,7 @@ impl OxiApp {
         // The chats on screen: the current one and the other group's.
         let shown_chats = self.shown_chats();
         // The main checkout reads as its branch with a "main" badge, or as its folder when
-        // it is not a repository (Q2).
+        // it is not a repository.
         let checkout_branch = checkout_row
             .then(|| self.sidebar_branch_label(wi))
             .filter(|label| label != "Checkout");
@@ -78,7 +78,7 @@ impl OxiApp {
             (0, 0)
         };
         // Checkout and work tree rows, and a project row once folded, show the most urgent
-        // status of their chats, and are bold while one of them is unseen (Q50).
+        // status of their chats, and are bold while one of them is unseen.
         let roll_up = (!project_header || folded)
             .then(|| self.roll_up_rows(std::iter::once(wi).chain(worktrees.iter().copied())));
         let rolled_up = roll_up.map_or(ChatStatus::Idle, |r| r.status);
@@ -564,7 +564,8 @@ impl OxiApp {
         if sidebar_changed {
             return true;
         }
-        // A project lists its main checkout and its linked checkouts at one level (Q2).
+        // A project lists its main checkout and its linked checkouts at one level, so every
+        // project reads and steps the same way.
         if project_header && is_main {
             // Folding keeps only checkouts with the open chat.
             if !folded || self.sidebar_workspace_has_kept_chats(wi) {
@@ -578,7 +579,10 @@ impl OxiApp {
                     });
                 });
             }
-            let trees = self.sidebar_row_worktrees(worktrees, folded, ui.ctx());
+            let trees = self.sidebar_row_worktrees(wi, worktrees, folded, ui.ctx());
+            let fewer = !folded
+                && worktrees.len() > super::stepping::ROW_LIMIT
+                && self.sidebar_lists_every_worktree(wi);
             for child in trees.rows {
                 if self.render_sidebar_worktree_child(ui, child, wi, folded) {
                     return true;
@@ -586,10 +590,13 @@ impl OxiApp {
             }
             if trees.more > 0
                 && sidebar_quiet_link(ui, &more_link_label(trees.more, "work tree"))
-                    .on_hover_text("Open the project in History")
+                    .on_hover_text("List every work tree of this project")
                     .clicked()
             {
-                self.show_project_history(wi);
+                self.show_more_worktrees(wi);
+            }
+            if fewer && sidebar_quiet_link(ui, "Show fewer work trees").clicked() {
+                self.show_fewer_worktrees(wi);
             }
             return sidebar_changed;
         }
@@ -754,7 +761,8 @@ impl OxiApp {
                             response.context_menu(|ui| {
                                 sidebar_menu_heading(ui, "Chat", &title, &root_label);
                                 let row_key = self.session_key(wi, si);
-                                // Only within the worktree in front (Q39).
+                                // Only within the worktree in front: a split never mixes
+                                // worktrees.
                                 if wi == self.conv.active_workspace
                                     && Some(row_key) != self.current_chat_key()
                                     && self.active_layout().is_some()
@@ -766,7 +774,7 @@ impl OxiApp {
                                     self.open_chat_beside(row_key);
                                     ui.close();
                                 }
-                                // Pinning a chat pins its tab (Q7): the only pin there is.
+                                // Pinning a chat pins its tab: the only pin there is.
                                 let pinned = self.chat_pinned(wi, si);
                                 if let Some(tab) = self.chat_tab_of(wi, si) {
                                     let label = if pinned { "Unpin chat" } else { "Pin chat" };
@@ -785,7 +793,7 @@ impl OxiApp {
                                     } else {
                                         "Archive chat"
                                     };
-                                    // Archiving closes the tab, which a pin forbids (Q57).
+                                    // Archiving closes the tab, which a pin forbids.
                                     if ui
                                         .add_enabled(archived || !pinned, egui::Button::new(label))
                                         .on_hover_text(
@@ -819,7 +827,7 @@ impl OxiApp {
                                         }
                                     }
                                     ui.separator();
-                                    // Deleting a running chat stops it first (Q64).
+                                    // Deleting a running chat stops it first.
                                     let del = ui.button(
                                         RichText::new("Delete chat…").color(c_danger()),
                                     );
@@ -836,8 +844,9 @@ impl OxiApp {
                                 }
                             });
                             // Hover-only ✕ that closes the chat, as its tab's ✕ does. A
-                            // pinned chat shows its pin there instead (Q57), and in place of
-                            // its age ("328d" is only noise for a chat kept on purpose).
+                            // pinned chat shows its pin there instead (the sidebar is no
+                            // back door around pinning), and in place of its age ("328d"
+                            // is only noise for a chat kept on purpose).
                             // `rect_contains_pointer`, not `response.hovered()`: the
                             // button interacted below overlaps this rect and would
                             // otherwise steal hover from the row response, flickering
@@ -960,7 +969,7 @@ impl OxiApp {
         !open && !busy
     }
 
-    /// A pinned chat row's pin, in `slot` where an unpinned row shows ✕ on hover (Q57): a click
+    /// A pinned chat row's pin, in `slot` where an unpinned row shows ✕ on hover: a click
     /// unpins the chat's tab. Before the worktree has tabs, the old pin only shows.
     fn sidebar_row_pin(
         &mut self,

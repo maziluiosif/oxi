@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use super::super::super::OxiApp;
 use super::super::super::state::Workspace;
-use super::StripTab;
 use crate::app::layout::Command;
+use crate::app::tab_strip::{StripTab, TabStep};
 
 /// A worktree folder on disk with some files, resolved the way open documents store paths.
 pub(in crate::app::file_explorer) struct Folder(pub(in crate::app::file_explorer) PathBuf);
@@ -324,7 +324,7 @@ fn file_tabs_survive_a_restart_and_load_from_disk_when_shown() {
         let mut app = app(&[&folder]);
         app.conv.workspaces[0].sessions[0].session_file =
             Some(folder.join("chat.jsonl").to_string_lossy().into_owned());
-        app.layouts = crate::app::chat_tabs::Layouts::load_from(layout_json.clone());
+        app.layouts = crate::app::layouts::Layouts::load_from(layout_json.clone());
         app.restore_layouts();
         frame(&mut app);
         app
@@ -404,13 +404,13 @@ fn tab_keys_step_and_pick_chats_and_files_in_strip_order() {
     app.open_editor_file(folder.join("a.rs"));
     app.open_editor_file(folder.join("b.rs"));
 
-    assert!(app.step_tab(false));
+    assert!(app.step_tab(TabStep::Next));
     frame(&mut app);
     assert_eq!(shown(&app), "Chat 1", "wraps around");
-    app.step_tab(false);
+    app.step_tab(TabStep::Next);
     frame(&mut app);
     assert_eq!(shown(&app), "a.rs");
-    app.step_tab(true);
+    app.step_tab(TabStep::Previous);
     frame(&mut app);
     assert_eq!(shown(&app), "Chat 1");
 
@@ -938,7 +938,7 @@ fn untitled_tabs_come_back_with_their_text_after_a_restart() {
         let mut app = app(&[&folder]);
         app.conv.workspaces[0].sessions[0].session_file =
             Some(folder.join("chat.jsonl").to_string_lossy().into_owned());
-        app.layouts = crate::app::chat_tabs::Layouts::load_from(layout_json.clone());
+        app.layouts = crate::app::layouts::Layouts::load_from(layout_json.clone());
         app.restore_layouts();
         frame(&mut app);
         app

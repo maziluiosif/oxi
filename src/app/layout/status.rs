@@ -72,7 +72,8 @@ impl ChatStatus {
 pub(crate) struct RollUp {
     /// The glyph of its most urgent chat: NeedsYou > Failed and unseen > Working > Monitoring >
     /// Done and unseen > Stopped or Failed seen > Idle or Done seen. A failure counts only
-    /// while unseen (Q50): a seen one shows as Stopped, and a seen Done as Idle.
+    /// while unseen, so a failure already looked at doesn't stay on top: a seen one shows as
+    /// Stopped, and a seen Done as Idle.
     pub(crate) status: ChatStatus,
     /// Some chat is unseen: the row is bold.
     pub(crate) unseen: bool,
@@ -161,7 +162,7 @@ impl LayoutStore {
     /// - Entering Done, Failed or NeedsYou while nobody looks makes the chat unseen; Stopped and
     ///   owned (view-only) chats never do. The status a tab shows when first watched (at start,
     ///   or once opened) is not "entering" it.
-    /// - Starting to look clears it: showing the tab, or focusing the window it shows in (Q58),
+    /// - Starting to look clears it: showing the tab, or focusing the window it shows in,
     ///   with no dwell time. Clearing on the start of a look, not during it, lets Mark Unread
     ///   on the tab in front stick until the user looks at it again.
     pub(crate) fn watch_chat(

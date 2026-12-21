@@ -10,6 +10,7 @@ use egui_kittest::kittest::Queryable as _;
 use super::*;
 use crate::app::SessionKey;
 use crate::app::state::Workspace;
+use crate::app::tab_strip::TabStep;
 
 const HOUR: u64 = 3600;
 const WEEK: u64 = 7 * 24 * HOUR;
@@ -23,7 +24,7 @@ fn chat(title: &str, file: &str, age_secs: u64) -> crate::model::Session {
     session
 }
 
-fn workspace(root: &str, sessions: Vec<crate::model::Session>) -> Workspace {
+pub(in crate::app) fn workspace(root: &str, sessions: Vec<crate::model::Session>) -> Workspace {
     Workspace {
         root_path: root.into(),
         sessions,
@@ -46,7 +47,7 @@ fn key(workspace_idx: usize, session_idx: usize) -> SessionKey {
 
 /// `/a` with chats from an hour ago (A1), two hours ago (A2) and last week (Old); `/b` with one
 /// chat from today. Nothing loaded yet.
-fn app() -> OxiApp {
+pub(in crate::app) fn app() -> OxiApp {
     crate::secrets::use_mock_store();
     let mut app = OxiApp::new();
     app.conv.workspaces = vec![
@@ -70,7 +71,7 @@ fn app() -> OxiApp {
 }
 
 /// The titles of worktree `wi`'s chat tabs, in strip order.
-fn tab_titles(app: &OxiApp, wi: usize) -> Vec<String> {
+pub(in crate::app) fn tab_titles(app: &OxiApp, wi: usize) -> Vec<String> {
     app.chat_tabs(wi)
         .expect("the chat list has loaded")
         .iter()
@@ -78,12 +79,12 @@ fn tab_titles(app: &OxiApp, wi: usize) -> Vec<String> {
         .collect()
 }
 
-fn active_title(app: &OxiApp) -> String {
+pub(in crate::app) fn active_title(app: &OxiApp) -> String {
     app.active_session().title.clone()
 }
 
 /// The row of the chat titled `title` in workspace `wi`.
-fn row(app: &OxiApp, wi: usize, title: &str) -> usize {
+pub(in crate::app) fn row(app: &OxiApp, wi: usize, title: &str) -> usize {
     app.conv.workspaces[wi]
         .sessions
         .iter()
@@ -229,13 +230,13 @@ fn tab_keys_step_and_pick_tabs_in_strip_order() {
     app.restore_layouts();
     app.new_chat();
     app.select_session_in_workspace(0, row(&app, 0, "A1"));
-    assert!(app.step_tab(false));
+    assert!(app.step_tab(TabStep::Next));
     assert_eq!(active_title(&app), "A2");
-    app.step_tab(false);
+    app.step_tab(TabStep::Next);
     assert_eq!(active_title(&app), "New chat");
-    app.step_tab(false);
+    app.step_tab(TabStep::Next);
     assert_eq!(active_title(&app), "A1", "wraps around");
-    app.step_tab(true);
+    app.step_tab(TabStep::Previous);
     assert_eq!(active_title(&app), "New chat");
 
     app.select_tab(2);
@@ -310,98 +311,6 @@ fn creating_a_worktree_switches_to_it_with_one_chat_tab() {
     app.follow_layout();
     assert_eq!(tab_titles(&app, 2), ["New chat"]);
     assert_eq!(app.active_session_key(), key(2, 0));
-}
-
-#[test]
-fn tabs_and_active_tabs_survive_a_restart_without_loading_messages() {
-    let dir = crate::app_dirs::test_root().join(format!(
-        "chat-tabs-restart-{:?}",
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("layout.json");
-
-    // Reconcile drops tabs whose session file is gone, so these exist.
-    let with_files = |mut app: OxiApp| {
-        for session in &mut app.conv.workspaces[0].sessions {
-            let name = Path::new(session.session_file.as_deref().unwrap())
-                .file_name()
-                .unwrap()
-                .to_owned();
-            let file = dir.join(name);
-            std::fs::write(&file, "").unwrap();
-            session.session_file = Some(file.to_string_lossy().into_owned());
-        }
-        app
-    };
-    let mut first = with_files(app());
-    first.layouts = Layouts::load_from(path.clone());
-    first.restore_layouts();
-    let a2 = first.chat_tab_of(0, row(&first, 0, "A2")).unwrap();
-    first.apply_layout(0, Command::Reorder { tab: a2, index: 0 });
-    first.select_session_in_workspace(1, 0);
-    first.select_session_in_workspace(0, row(&first, 0, "A1"));
-    first.flush_layout_json();
-
-    let mut second = with_files(app());
-    // The archive from the first launch is in settings by now.
-    second.conv.workspaces[0].archived = first.conv.workspaces[0].archived.clone();
-    second.layouts = Layouts::load_from(path);
-    second.restore_layouts();
-    assert_eq!(tab_titles(&second, 0), ["A2", "A1"]);
-    assert_eq!(active_title(&second), "A1");
-    assert_eq!(second.conv.sidebar.notice, None, "the notice was handled");
-    let loaded: Vec<bool> = second.conv.workspaces[0]
-        .sessions
-        .iter()
-        .map(|s| s.messages_loaded)
-        .collect();
-    assert_eq!(loaded, [false, false, false], "messages load when shown");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn an_unreachable_remote_keeps_its_saved_tabs() {
-    let mut app = app();
-    let root = "ssh://devbox/home/me/proj";
-    app.conv.workspaces.push(workspace(root, Vec::new()));
-    app.conv.workspaces[2]
-        .sessions
-        .push(OxiApp::blank_session("New chat"));
-    let mut saved = Layout::new();
-    let mut store = LayoutStore::default();
-    store.insert(PathBuf::from(root), saved.clone());
-    let remote_chat = TabKey::Chat(ChatRef::SessionFile(PathBuf::from(
-        "ssh://devbox/chats/r1.jsonl",
-    )));
-    struct NoFacts;
-    impl Facts for NoFacts {
-        fn chat(&self, _: &ChatRef) -> ChatFacts {
-            ChatFacts::default()
-        }
-        fn unsaved(&self, _: &DocRef) -> bool {
-            false
-        }
-        fn terminal_busy(&self, _: TabId) -> bool {
-            false
-        }
-    }
-    store.apply(
-        Path::new(root),
-        Command::Open {
-            key: remote_chat.clone(),
-            place: Place::Active,
-        },
-        &NoFacts,
-    );
-    saved = store.layout(Path::new(root)).unwrap().clone();
-    app.layouts.store = store;
-
-    app.restore_layouts();
-    assert!(app.chat_tabs(2).is_none(), "not listed yet");
-    let file = app.layouts.snapshot_for_test();
-    assert_eq!(file.worktrees[Path::new(root)], saved, "kept as saved");
 }
 
 /// Seam 3: the sidebar lists a worktree's chat tabs, in strip order.

@@ -1,4 +1,4 @@
-//! Pinned tabs and bulk closes (ticket 11).
+//! Pinned tabs and bulk closes.
 //!
 //! A pinned tab sits first in its group, has a pin glyph instead of ✕, and no close reaches it:
 //! ✕, a middle click, ⌘W and the bulk closes all leave it (the layout's Close skips pinned

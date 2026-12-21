@@ -301,7 +301,7 @@ pub enum RightSidebarTab {
     Explorer,
     /// Changes, Branches, Git History and Compare for the active worktree.
     SourceControl,
-    /// Every chat of the worktrees in oxi, archived ones included (Q9).
+    /// Every chat of the worktrees in oxi, archived ones included.
     History,
 }
 

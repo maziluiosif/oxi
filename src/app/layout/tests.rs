@@ -497,11 +497,13 @@ fn resizing_a_split_sets_the_left_groups_share_within_bounds() {
     assert_eq!(f.layout().split_ratio(), Some(0.7));
 
     f.apply(Command::Resize(1.5));
-    assert_eq!(f.layout().split_ratio(), Some(0.9));
+    assert_eq!(f.layout().split_ratio(), Some(0.8));
+    f.apply(Command::Resize(0.05));
+    assert_eq!(f.layout().split_ratio(), Some(0.2));
     f.apply(Command::Resize(f32::NAN));
     assert_eq!(
         f.layout().split_ratio(),
-        Some(0.9),
+        Some(0.2),
         "an unusable ratio is ignored"
     );
 }
@@ -1416,7 +1418,7 @@ fn close_all_editor_tabs_leaves_pinned_tabs_chats_and_terminals_and_asks_once() 
     );
 }
 
-// Two-step confirmation (Q52)
+// Two-step confirmation
 
 #[test]
 fn a_confirmed_close_asks_again_only_about_items_that_became_busy_or_unsaved() {
@@ -1594,7 +1596,7 @@ fn reopening_a_tab_that_is_open_again_focuses_it() {
     assert_eq!(f.active_key(), Some(file("a.rs")));
 }
 
-// Deleting a chat (Q64)
+// Deleting a chat
 
 #[test]
 fn deleting_a_chat_stops_it_and_closes_its_tab_even_if_pinned_without_a_reopen_entry() {
@@ -1872,7 +1874,7 @@ fn a_worktree_without_a_layout_is_left_alone() {
     assert!(f.store.layout(&unknown).is_none());
 }
 
-// The current chat (Q62)
+// The current chat
 
 #[test]
 fn the_current_chat_is_the_focused_groups_active_chat() {

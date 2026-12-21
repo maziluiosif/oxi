@@ -3,7 +3,9 @@
 //! The daily list shows every project, the first five work trees of each and the first five
 //! chats of each checkout, in `settings.sidebar_sort` order. Rows that need you (pinned,
 //! open, running, waiting) are listed past the five, in their place; the rest wait behind a
-//! "Show N more…" link that opens the project in History (the right sidebar's).
+//! "Show N more…" link. Under a project it lists every work tree in place (History lists only
+//! chats, so a work tree without chats is reachable only here) until "Show fewer work trees";
+//! under a checkout not loaded yet it opens the project in History (the right sidebar's).
 //!
 //! ⌥⌘→ / ⌥⌘← (Ctrl+PgDn / PgUp elsewhere) open the next or previous row the sidebar shows, top
 //! to bottom across projects: each chat, and a project, checkout or work tree row that lists
@@ -118,7 +120,7 @@ impl OxiApp {
         }
     }
 
-    /// The chats row `wi` lists, in order: the worktree's chat tabs in strip order (Q8), owned
+    /// The chats row `wi` lists, in order: the worktree's chat tabs in strip order, owned
     /// chats left out; folded, only the open one. Before its chat list has loaded, its chats in
     /// sidebar order: the first five, plus any past them that are pinned, open, running or need
     /// you.
@@ -151,15 +153,22 @@ impl OxiApp {
         within_limit(rows, ROW_LIMIT)
     }
 
-    /// The work trees a project lists of its `worktrees` (sorted): the first five, plus any
-    /// past them that are open or hold a chat that runs or needs you; with the project
-    /// `folded`, only those with the open chat.
+    /// The work trees `project` lists of its `worktrees` (sorted): the first five, plus any
+    /// past them that are open or hold a chat that runs or needs you, or all of them after
+    /// "Show N more work trees…"; with the project `folded`, only those with the open chat.
     pub(super) fn sidebar_row_worktrees(
         &self,
+        project: usize,
         worktrees: &[usize],
         folded: bool,
         ctx: &egui::Context,
     ) -> Listed {
+        if !folded && self.sidebar_lists_every_worktree(project) {
+            return Listed {
+                rows: worktrees.to_vec(),
+                more: 0,
+            };
+        }
         let rows = worktrees
             .iter()
             .filter(|&&child| !folded || self.sidebar_workspace_has_kept_chats(child))
@@ -171,6 +180,26 @@ impl OxiApp {
             })
             .collect();
         within_limit(rows, ROW_LIMIT)
+    }
+
+    /// Whether `project`'s "Show N more work trees…" was clicked.
+    pub(super) fn sidebar_lists_every_worktree(&self, project: usize) -> bool {
+        self.conv
+            .sidebar
+            .expanded_worktrees
+            .contains(&self.conv.workspaces[project].root_path)
+    }
+
+    /// "Show N more work trees…" under `project`: list all its work trees in the sidebar.
+    pub(crate) fn show_more_worktrees(&mut self, project: usize) {
+        let root = self.conv.workspaces[project].root_path.clone();
+        self.conv.sidebar.expanded_worktrees.insert(root);
+    }
+
+    /// "Show fewer work trees" under `project`: back to the first five and the busy ones.
+    pub(crate) fn show_fewer_worktrees(&mut self, project: usize) {
+        let root = &self.conv.workspaces[project].root_path;
+        self.conv.sidebar.expanded_worktrees.remove(root);
     }
 
     /// The stops ⌥⌘← / → walk, top to bottom: the "Needs you" and "Running" chats, then each
@@ -215,12 +244,12 @@ impl OxiApp {
         let checkout_row = parent == Some(wi);
         let folded = self.sidebar_row_own_folded(wi, checkout_row) || parent_folded;
         let is_main = self.conv.workspaces[wi].worktree.is_none();
-        // The main checkout is always a row of its own under its project (Q2).
+        // The main checkout is always a row of its own under its project.
         if parent.is_none() && is_main {
             if !folded || self.sidebar_workspace_has_kept_chats(wi) {
                 self.list_row_chats(ctx, wi, Some(wi), folded, &[], out);
             }
-            for child in self.sidebar_row_worktrees(worktrees, folded, ctx).rows {
+            for child in self.sidebar_row_worktrees(wi, worktrees, folded, ctx).rows {
                 self.list_row_chats(ctx, child, Some(wi), folded, &[], out);
             }
             return;
@@ -774,7 +803,7 @@ mod tests {
             (0..12).rev().map(tree).collect::<Vec<_>>(),
             "newest made first"
         );
-        let listed = app.sidebar_row_worktrees(&worktrees, false, &ctx);
+        let listed = app.sidebar_row_worktrees(0, &worktrees, false, &ctx);
         assert_eq!(
             listed.rows,
             (8..12).rev().chain([0]).map(tree).collect::<Vec<_>>(),
@@ -787,17 +816,75 @@ mod tests {
 
         // The open checkout is listed too.
         app.select_session_in_workspace(tree(1), 0);
-        let listed = app.sidebar_row_worktrees(&worktrees, false, &ctx);
+        let listed = app.sidebar_row_worktrees(0, &worktrees, false, &ctx);
         assert!(listed.rows.contains(&tree(1)));
         assert_eq!((listed.rows.len(), listed.more), (5, 7));
         assert_eq!(
-            app.sidebar_row_worktrees(&worktrees, true, &ctx),
+            app.sidebar_row_worktrees(0, &worktrees, true, &ctx),
             Listed {
                 rows: vec![tree(1)],
                 more: 0
             },
             "folded: only the one with the open chat"
         );
+    }
+
+    #[test]
+    fn show_more_work_trees_lists_every_work_tree_in_the_sidebar_until_show_fewer() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        crate::theme::apply_theme(&ctx, "dark");
+        // `/a` gets eight work trees with no chats yet: History lists chats only, so the
+        // sidebar is the one place they show.
+        for n in 0..8 {
+            let mut tree = worktree_of(
+                &format!("/tmp/oxi-step-a-tree-{n}"),
+                "/tmp/oxi-step-a",
+                vec![OxiApp::blank_session("New chat")],
+            );
+            tree.added_at = Some(1000 + n as i64);
+            app.conv.workspaces.push(tree);
+        }
+        let worktrees = app.sidebar_worktrees(0);
+        let listed = app.sidebar_row_worktrees(0, &worktrees, false, &ctx);
+        assert_eq!((listed.rows.len(), listed.more), (5, 3));
+
+        app.show_more_worktrees(0);
+
+        assert_eq!(
+            app.sidebar_row_worktrees(0, &worktrees, false, &ctx),
+            Listed {
+                rows: worktrees.clone(),
+                more: 0
+            },
+            "every work tree, in order"
+        );
+        let stops = app.sidebar_stops(&ctx);
+        for tree in &worktrees {
+            assert!(
+                stops.contains(&SidebarStop::Row(*tree)),
+                "row {tree} is a stop"
+            );
+        }
+        assert_walk_matches_drawing(&mut app, &ctx, "a project showing every work tree");
+        assert_eq!(
+            app.sidebar_row_worktrees(0, &worktrees, true, &ctx).rows,
+            Vec::<usize>::new(),
+            "folded: still only those with the open chat"
+        );
+        assert_eq!(
+            app.sidebar_row_worktrees(2, &app.sidebar_worktrees(2), false, &ctx),
+            Listed {
+                rows: vec![],
+                more: 0
+            },
+            "other projects keep their limit"
+        );
+
+        app.show_fewer_worktrees(0);
+
+        let listed = app.sidebar_row_worktrees(0, &worktrees, false, &ctx);
+        assert_eq!((listed.rows.len(), listed.more), (5, 3));
     }
 
     #[test]
@@ -965,7 +1052,7 @@ mod tests {
             !app.conv.workspaces[2].sidebar_folded,
             "nothing more to show"
         );
-        // The main checkout is a row of its own (Q2): it folds first, then the project.
+        // The main checkout is a row of its own: it folds first, then the project.
         app.sidebar_show_less();
         assert!(app.sidebar_row_own_folded(2, true), "the checkout folds");
         assert!(!app.conv.workspaces[2].sidebar_folded);

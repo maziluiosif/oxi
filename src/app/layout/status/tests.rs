@@ -367,7 +367,7 @@ const UNSEEN: bool = true;
 
 #[test]
 fn a_roll_up_shows_its_most_urgent_chat() {
-    // Each row of Q50's priority, most urgent first, with what the row shows for it.
+    // Each row of the roll-up priority, most urgent first, with what the row shows for it.
     let ladder = [
         ((ChatStatus::NeedsYou, SEEN), ChatStatus::NeedsYou),
         ((ChatStatus::Failed, UNSEEN), ChatStatus::Failed),

@@ -1,4 +1,4 @@
-//! Migration: the first layout of a worktree that has none (Q41, Q49).
+//! Migration: the first layout of a worktree that has none.
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -41,7 +41,7 @@ pub(crate) struct ChatsLoaded {
 
 impl LayoutStore {
     /// Once `root`'s chat list has loaded: reconciles its layout, or migrates it if it has none
-    /// yet (Q49). The entry is the per-worktree marker, so a worktree is migrated at most once.
+    /// yet. The entry is the per-worktree marker, so a worktree is migrated at most once.
     ///
     /// After a `layout.json` that could not be parsed, insert an empty layout for each
     /// workspace first: reconcile alone then rebuilds them from their chats, archiving nothing.

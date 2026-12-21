@@ -2,97 +2,21 @@
 //!
 //! The layout says which chats are open as tabs, in what order, and which one is in front.
 //! `conv.active_workspace` and each `Workspace.active` stay as a cache of the current chat
-//! (Q62) for the code that works on "the current chat" (composer, drafts, remote, headless,
-//! find). The chat switches (`select_session_in_workspace`, `new_chat`) open or focus the
-//! chat's tab as they switch, and [`OxiApp::follow_layout`] brings the cache in line with the
-//! layout every frame.
-//!
-//! A worktree gets its layout once its chat list has loaded (Q49): the saved one is reconciled,
-//! or a first one is migrated. Until then it has none, and the sidebar lists its chats as it
-//! always did.
+//! ([`OxiApp::current_chat_key`]) for the code that works on "the current chat" (composer,
+//! drafts, remote, headless, find). The chat switches (`select_session_in_workspace`,
+//! `new_chat`) open or focus the chat's tab as they switch, and [`OxiApp::follow_layout`]
+//! brings the cache in line with the layout every frame. The layouts themselves, their file and
+//! restoring them are in [`super::layouts`].
 
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
-
-use eframe::egui;
+use std::time::SystemTime;
 
 use super::OxiApp;
-use super::layout::persist::{LayoutFile, LayoutJson};
 use super::layout::{
-    Busy, ChatFacts, ChatList, ChatRef, ChatStatus, Command, DocRef, Effect, Facts, Layout,
-    LayoutStore, Place, Presence, SessionInfo, TabId, TabKey, paths_to_probe,
+    Busy, ChatFacts, ChatRef, ChatStatus, Command, DocRef, Effect, Facts, Place, SessionInfo,
+    TabId, TabKey,
 };
-use crate::model::ChatId;
-
-/// The app's side of the layouts: the store, `layout.json` and what the file keeps beside them.
-#[derive(Default)]
-pub(crate) struct Layouts {
-    pub(crate) store: LayoutStore,
-    /// `layout.json`. Tests run without one, so they never read or write the file.
-    json: Option<LayoutJson>,
-    /// The file's other fields: the notice flag, archive times and visit times.
-    pub(super) meta: LayoutFile,
-    /// Worktrees whose chat list has loaded, and whose layout was reconciled or migrated since.
-    loaded: HashSet<PathBuf>,
-    /// `layout.json` could not be read: every worktree is rebuilt from its chats, not migrated.
-    rebuild: bool,
-    /// The chat tab being renamed in the strip, and its draft title.
-    pub(crate) renaming: Option<(ChatId, String)>,
-    /// The tab each group's strip last scrolled into view, and its worktree.
-    pub(crate) strip_shown: HashMap<super::layout::GroupId, (PathBuf, TabId)>,
-    /// The groups' state beside the layout (`groups.rs`).
-    pub(crate) groups: super::groups::GroupsView,
-    /// Closed chats waiting for their archive time (ticket 10, `chat_close.rs`).
-    pub(crate) closing: super::chat_close::Closing,
-}
-
-impl Layouts {
-    /// Reads `layout.json` from the config directory.
-    pub(crate) fn load() -> Self {
-        Self::load_from(crate::app_dirs::config_dir().join(super::layout::persist::FILE_NAME))
-    }
-
-    /// Reads the layouts kept at `path`.
-    pub(crate) fn load_from(path: PathBuf) -> Self {
-        let (json, loaded) = LayoutJson::load(path, SystemTime::now());
-        let store = LayoutStore::from_file(&loaded.file);
-        let mut meta = loaded.file;
-        meta.worktrees.clear();
-        Self {
-            store,
-            json: Some(json),
-            meta,
-            rebuild: loaded.rebuild,
-            ..Self::default()
-        }
-    }
-
-    /// Notes a change to save.
-    pub(crate) fn changed(&mut self) {
-        if let Some(json) = &mut self.json {
-            json.changed(Instant::now());
-        }
-    }
-
-    /// What `layout.json` would hold now.
-    #[cfg(test)]
-    pub(crate) fn snapshot_for_test(&self) -> LayoutFile {
-        snapshot(&self.store, &self.meta)
-    }
-
-    /// Whether worktree `root`'s chat list has loaded, so its layout is the one to show.
-    pub(crate) fn is_loaded(&self, root: &Path) -> bool {
-        self.loaded.contains(root)
-    }
-}
-
-/// What the file holds now.
-fn snapshot(store: &LayoutStore, meta: &LayoutFile) -> LayoutFile {
-    let mut file = meta.clone();
-    store.save_into(&mut file);
-    file
-}
+use super::layouts::unix_secs;
 
 /// A chat tab of a worktree, with the row of the chat it shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,11 +26,6 @@ pub(crate) struct ChatTab {
     pub(crate) si: usize,
     /// An owned chat shown from its lead: never listed in the sidebar.
     pub(crate) view_only: bool,
-}
-
-/// Unix seconds.
-pub(super) fn unix_secs(time: SystemTime) -> u64 {
-    time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// What the layout commands ask the app about worktree `wi`.
@@ -127,7 +46,8 @@ impl Facts for AppFacts<'_> {
         let ws = &app.conv.workspaces[self.wi];
         let session = &ws.sessions[si];
         let key = app.session_key(self.wi, si);
-        // What the tab's status glyph shows (ticket 21) decides whether closing asks.
+        // What the tab's status glyph shows decides whether closing asks, so the prompt
+        // matches what the user sees.
         let busy = match app.chat_status(self.wi, si) {
             ChatStatus::NeedsYou => Some(Busy::NeedsYou),
             ChatStatus::Working => Some(Busy::Working),
@@ -177,11 +97,6 @@ impl Facts for AppFacts<'_> {
 }
 
 impl OxiApp {
-    /// The root a workspace's layout is kept under.
-    pub(crate) fn layout_root(&self, wi: usize) -> PathBuf {
-        PathBuf::from(&self.conv.workspaces[wi].root_path)
-    }
-
     /// How a tab names chat `si` of workspace `wi`: its session file, or its in-memory id while
     /// it has none.
     pub(crate) fn tab_chat_ref(&self, wi: usize, si: usize) -> ChatRef {
@@ -227,7 +142,7 @@ impl OxiApp {
         Some(
             tabs.into_iter()
                 .filter_map(|tab| match tab {
-                    super::file_explorer::StripTab::Chat(chat) => Some(chat),
+                    super::tab_strip::StripTab::Chat(chat) => Some(chat),
                     _ => None,
                 })
                 .collect(),
@@ -268,7 +183,7 @@ impl OxiApp {
 
     /// Runs a close command on worktree `wi` (Close, Close Others, Close to the Right, or what
     /// the user agreed to), asking first when it would lose something it hasn't asked about.
-    /// The current chat follows what is left (ticket 10: possibly none, the landing view), and
+    /// The current chat follows what is left (possibly none: the landing view), and
     /// what shows afterwards takes focus. Every way of closing tabs ends here, so chats, files
     /// and terminals share one path: a lone unsaved file asks Save / Don't Save / Cancel, the
     /// rest the generic prompt, whose OK comes back here with the command it carries.
@@ -320,7 +235,7 @@ impl OxiApp {
 
     /// Carries out what a layout command or migration says to, in order: archives and
     /// unarchives here, the rest (stopping chats, stashing drafts, asking) in `chat_close.rs`.
-    fn carry_out_layout_effects(&mut self, wi: usize, effects: &[Effect]) {
+    pub(super) fn carry_out_layout_effects(&mut self, wi: usize, effects: &[Effect]) {
         let mut archive_changed = false;
         for effect in effects {
             match effect {
@@ -360,7 +275,7 @@ impl OxiApp {
 
     /// What reconcile and migration know about worktree `wi`'s chats: headers and file
     /// metadata only.
-    fn session_infos(&self, wi: usize) -> Vec<SessionInfo> {
+    pub(super) fn session_infos(&self, wi: usize) -> Vec<SessionInfo> {
         let ws = &self.conv.workspaces[wi];
         let remote = crate::remote::is_remote(&ws.root_path);
         ws.sessions
@@ -384,132 +299,10 @@ impl OxiApp {
             .collect()
     }
 
-    /// Whether the paths a layout names exist. A remote worktree's are unknown, so its tabs
-    /// stay until it can answer.
-    fn probe_layout(&self, root: &Path) -> HashMap<PathBuf, Presence> {
-        let Some(layout) = self.layouts.store.layout(root) else {
-            return HashMap::new();
-        };
-        if crate::remote::is_remote(&root.to_string_lossy()) {
-            return HashMap::new();
-        }
-        paths_to_probe(layout, root)
-            .into_iter()
-            .map(|path| {
-                let presence = if path.exists() {
-                    Presence::Present
-                } else {
-                    Presence::Missing
-                };
-                (path, presence)
-            })
-            .collect()
-    }
-
-    /// Once worktree `wi`'s chat list has loaded: reconciles its saved layout, or migrates it
-    /// if it has none (Q49). Returns how many chats migration archived.
-    pub(crate) fn layout_chats_loaded(&mut self, wi: usize) -> Option<usize> {
-        let root = self.layout_root(wi);
-        let sessions = self.session_infos(wi);
-        let probe = self.probe_layout(&root);
-        let last_active = self
-            .conv
-            .settings
-            .last_active_session_file
-            .as_deref()
-            .map(PathBuf::from);
-        let list = ChatList {
-            sessions: &sessions,
-            last_active: last_active.as_deref(),
-            now: unix_secs(SystemTime::now()),
-        };
-        let loaded = self.layouts.store.chats_loaded(&root, &list, &probe);
-        self.layouts.loaded.insert(root);
-        self.layouts.changed();
-        self.carry_out_layout_effects(wi, &loaded.effects);
-        self.restore_file_drafts(wi);
-        loaded.migrated
-    }
-
-    /// Worktree `wi`'s chat list changed: a chat was added or removed by another client, or
-    /// archived or unarchived here. Drops archived chats' tabs and adds tabs for new chats; a
-    /// worktree whose list had not loaded yet is reconciled or migrated now.
-    pub(crate) fn layout_chats_changed(&mut self, wi: usize) {
-        let root = self.layout_root(wi);
-        if !self.layouts.is_loaded(&root) {
-            self.layout_chats_loaded(wi);
-            return;
-        }
-        self.date_user_messages(wi);
-        let sessions = self.session_infos(wi);
-        let effects = self.layouts.store.chats_refreshed(&root, &sessions);
-        self.layouts.changed();
-        self.carry_out_layout_effects(wi, &effects);
-    }
-
-    /// A worktree oxi just created gets its layout at once, with its one chat as a tab (Q26),
-    /// so it is never migrated.
-    pub(crate) fn new_worktree_layout(&mut self, wi: usize) {
-        let root = self.layout_root(wi);
-        self.layouts.store.insert(root.clone(), Layout::new());
-        self.layouts.loaded.insert(root);
-        let si = self.conv.workspaces[wi].active;
-        self.open_chat_tab(wi, si, Place::Active);
-    }
-
-    /// Drops the layouts of workspaces that were removed.
-    pub(crate) fn forget_removed_layouts(&mut self) {
-        let roots: Vec<PathBuf> = (0..self.conv.workspaces.len())
-            .map(|wi| self.layout_root(wi))
-            .collect();
-        self.layouts.store.retain_workspaces(&roots);
-        self.layouts.loaded.retain(|root| roots.contains(root));
-        self.terminal_tabs.retain_roots(&roots);
-        self.layouts.changed();
-    }
-
-    /// At start: drops the layouts of roots that are no longer workspaces, then reconciles or
-    /// migrates every local worktree (remote ones follow once their server lists their chats).
-    /// On the first launch with tabs, says how many older chats moved to History.
-    pub(crate) fn restore_layouts(&mut self) {
-        let skip = usize::from(self.conv.no_workspace);
-        let roots: Vec<PathBuf> = (skip..self.conv.workspaces.len())
-            .map(|wi| self.layout_root(wi))
-            .collect();
-        self.layouts.store.retain_workspaces(&roots);
-        if std::mem::take(&mut self.layouts.rebuild) {
-            for root in &roots {
-                if self.layouts.store.layout(root).is_none() {
-                    self.layouts.store.insert(root.clone(), Layout::new());
-                }
-            }
-        }
-        let mut moved = 0;
-        for wi in skip..self.conv.workspaces.len() {
-            if !crate::remote::is_remote(&self.conv.workspaces[wi].root_path) {
-                moved += self.layout_chats_loaded(wi).unwrap_or(0);
-            }
-        }
-        if !self.layouts.meta.migrated_v1 {
-            if moved > 0 {
-                let notice = moved_to_history_notice(moved);
-                self.conv.sidebar.notice_action = Some(super::state::NoticeAction {
-                    for_text: notice.clone(),
-                    label: "Open History",
-                    does: super::state::NoticeDoes::ShowHistory,
-                });
-                self.conv.sidebar.notice = Some(notice);
-            }
-            self.layouts.meta.migrated_v1 = true;
-            self.layouts.changed();
-        }
-        self.follow_layout();
-    }
-
     /// Every frame: keeps the tabs and the current-chat cache in step.
     /// - A new chat's tab takes its session file once it has one; a tab whose new chat is gone
     ///   goes.
-    /// - Each worktree's current chat (Q62) is the one its row cache points at; the active
+    /// - Each worktree's current chat is the one its row cache points at; the active
     ///   worktree switches chats the usual way when its tab changed. A worktree with no chat tab
     ///   has no current chat (`current_chat_key`): its row cache stays where it was.
     /// - Closed chats get their archive time once their stop has finished.
@@ -577,47 +370,7 @@ impl OxiApp {
             }
         }
     }
-
-    /// Writes `layout.json` when a write is due, and asks for a frame when the next one is.
-    pub(crate) fn poll_layout_json(&mut self, ctx: &egui::Context) {
-        // Unsaved buffers ride the layout's debounce (hot exit): an edit is a change to save,
-        // and their drafts are written just before the layout that records them.
-        self.watch_file_drafts();
-        let now = Instant::now();
-        let due = self.layouts.json.as_ref().and_then(LayoutJson::due_at);
-        if due.is_some_and(|due| due <= now) {
-            self.write_file_drafts();
-        }
-        let Layouts {
-            store, json, meta, ..
-        } = &mut self.layouts;
-        let Some(json) = json.as_mut() else {
-            return;
-        };
-        if let Err(e) = json.poll(now, || snapshot(store, meta)) {
-            log::warn!("Could not save the tab layout: {e}");
-        }
-        if let Some(due) = json.due_at() {
-            ctx.request_repaint_after(due.saturating_duration_since(now));
-        }
-    }
-
-    /// At quit: writes `layout.json` now if anything changed.
-    pub(crate) fn flush_layout_json(&mut self) {
-        let file = snapshot(&self.layouts.store, &self.layouts.meta);
-        if let Some(json) = &mut self.layouts.json
-            && let Err(e) = json.flush(&file)
-        {
-            log::warn!("Could not save the tab layout: {e}");
-        }
-    }
-}
-
-/// The one-time notice after the first launch with tabs.
-pub(crate) fn moved_to_history_notice(moved: usize) -> String {
-    let plural = if moved == 1 { "" } else { "s" };
-    format!("{moved} older chat{plural} moved to History")
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -49,7 +49,7 @@ pub(crate) use document_view::DocumentPreview;
 pub(crate) use editor_commands::chord_pending;
 pub(crate) use editor_tabs::digit;
 pub(crate) use file_picker::{PickerCache, PickerOutline, workspace_file_list};
-pub(crate) use file_tabs::{FileTabAction, FileTabLook, FileTabState, StripTab};
+pub(crate) use file_tabs::{FileTabAction, FileTabLook, FileTabState};
 pub(crate) use find_replace::{FIND_FIELD_ID, FindCache};
 pub(crate) use hot_exit::FileDrafts;
 pub(crate) use line_layout::hanging_paragraph;

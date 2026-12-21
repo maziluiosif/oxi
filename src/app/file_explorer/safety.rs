@@ -86,7 +86,7 @@ impl OxiApp {
 
     /// Closes every unpinned editor tab, the user having answered for the unsaved ones. With a
     /// strip, that is the layout's Close All, which also closes the tabs whose file has not
-    /// loaded yet and asks again about files that got unsaved changes meanwhile (Q52).
+    /// loaded yet and asks again about files that got unsaved changes meanwhile.
     fn close_all_editor_documents(&mut self) {
         let wi = self.conv.active_workspace;
         if self.layouts.is_loaded(&self.layout_root(wi)) {

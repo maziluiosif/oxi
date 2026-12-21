@@ -82,18 +82,45 @@ impl TabKey {
         }
     }
 
-    /// The document whose unsaved changes closing this tab could lose. A file tab and every
-    /// diff whose right side is the file's editable buffer (Working Tree, Compare and turn
-    /// diffs, unsaved vs disk) share one document; a Staged diff compares the index with
-    /// `HEAD` and edits nothing.
-    pub(crate) fn document(&self) -> Option<DocRef> {
+    /// Whether the editor shows this tab: a file, untitled buffer, the scratchpad, a diff or a
+    /// commit. Chats and terminals have views of their own.
+    pub(crate) fn in_editor(&self) -> bool {
         match self {
-            Self::Diff {
-                source: DiffSource::Staged,
-                ..
-            } => None,
-            Self::File(path) | Self::Diff { path, .. } => Some(DocRef::Path(path.clone())),
-            Self::Untitled(n) => Some(DocRef::Untitled(*n)),
+            Self::File(_)
+            | Self::Untitled(_)
+            | Self::Scratchpad
+            | Self::Diff { .. }
+            | Self::Commit(_) => true,
+            Self::Chat(_) | Self::Terminal => false,
+        }
+    }
+
+    /// The document this tab shows, as the key of the document's own tab: a diff, Staged
+    /// included, shows its file's.
+    pub(crate) fn shown_document(&self) -> Option<TabKey> {
+        match self {
+            Self::File(path) | Self::Diff { path, .. } => Some(Self::File(path.clone())),
+            Self::Untitled(_) | Self::Scratchpad => Some(self.clone()),
+            Self::Chat(_) | Self::Commit(_) | Self::Terminal => None,
+        }
+    }
+
+    /// The document whose unsaved changes closing this tab could lose: the one it shows
+    /// ([`Self::shown_document`]), except that a Staged diff compares the index with `HEAD`
+    /// and edits nothing, and the scratchpad saves itself. A file tab and every diff whose
+    /// right side is the file's editable buffer (Working Tree, Compare and turn diffs, unsaved
+    /// vs disk) share one document.
+    pub(crate) fn document(&self) -> Option<DocRef> {
+        if let Self::Diff {
+            source: DiffSource::Staged,
+            ..
+        } = self
+        {
+            return None;
+        }
+        match self.shown_document()? {
+            Self::File(path) => Some(DocRef::Path(path)),
+            Self::Untitled(n) => Some(DocRef::Untitled(n)),
             _ => None,
         }
     }
@@ -147,6 +174,9 @@ pub(crate) struct Tab {
     pub(super) draft: Option<Draft>,
     /// A terminal's working directory, when known.
     pub(super) cwd: Option<PathBuf>,
+    /// A terminal's last title (what ran in it), kept so a restored tab is named the same until
+    /// its shell starts again.
+    pub(super) title: Option<String>,
     /// How a chat tab's last turn ended; `None` before its first turn ends.
     pub(super) last_outcome: Option<Outcome>,
     /// A chat that finished, failed or started needing the user while nobody looked: its
@@ -179,6 +209,11 @@ impl Tab {
     /// The directory a terminal tab's shell starts in.
     pub(crate) fn cwd(&self) -> Option<&Path> {
         self.cwd.as_deref()
+    }
+
+    /// A terminal tab's last title, kept across restarts.
+    pub(crate) fn title(&self) -> Option<&str> {
+        self.title.as_deref()
     }
 
     pub(crate) fn last_outcome(&self) -> Option<Outcome> {
@@ -252,6 +287,16 @@ impl SplitNode {
 
 /// The share of the width the left group gets in a new split.
 const EVEN_SPLIT: f32 = 0.5;
+
+/// The narrowest share of the width either group of a split keeps. Dragging the divider and
+/// loading `layout.json` (reconcile step 10) both keep the ratio within
+/// [`MIN_SPLIT_RATIO`, 1 − `MIN_SPLIT_RATIO`], so a dragged ratio survives a restart unchanged.
+pub(crate) const MIN_SPLIT_RATIO: f32 = 0.2;
+
+/// `ratio` kept within the split ratio bounds.
+pub(super) fn clamp_split_ratio(ratio: f32) -> f32 {
+    ratio.clamp(MIN_SPLIT_RATIO, 1.0 - MIN_SPLIT_RATIO)
+}
 
 /// One worktree's tabs and groups.
 ///
@@ -342,13 +387,13 @@ impl Layout {
 
     // Building blocks for the commands. Each keeps the invariants.
 
-    /// Sets the left group's share of a split, between 0.1 and 0.9. An unusable ratio, or no
-    /// split, changes nothing.
+    /// Sets the left group's share of a split, kept within the split ratio bounds
+    /// ([`MIN_SPLIT_RATIO`]). An unusable ratio, or no split, changes nothing.
     pub(super) fn set_ratio(&mut self, share: f32) {
         if let SplitNode::Split { ratio, .. } = &mut self.root
             && share.is_finite()
         {
-            *ratio = share.clamp(0.1, 0.9);
+            *ratio = clamp_split_ratio(share);
         }
     }
 

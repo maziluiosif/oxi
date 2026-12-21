@@ -4,6 +4,7 @@ use crate::model::MsgRole;
 use crate::theme::*;
 
 use super::OxiApp;
+use super::tab_strip::TabStep;
 
 impl eframe::App for OxiApp {
     fn on_exit(&mut self) {
@@ -11,6 +12,7 @@ impl eframe::App for OxiApp {
         // Unsaved buffers and scrollback first: `layout.json` records them.
         self.save_file_drafts();
         self.save_terminal_scrollback();
+        self.save_terminal_titles();
         self.flush_layout_json();
         if let Some(mut host) = self.native_webview.take() {
             host.shutdown();
@@ -65,6 +67,8 @@ impl eframe::App for OxiApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // Restored tabs whose chat, file or directory the probe found missing go.
+        self.apply_layout_probes(ctx);
         // The current chat and the shown document follow the active tab.
         self.follow_layout();
         self.follow_file_tabs(ctx.input(|i| i.focused));
@@ -517,7 +521,11 @@ impl OxiApp {
             }
             i.events
                 .retain(|event| !matches!(event, egui::Event::Key { key: Key::Tab, .. }));
-            Some(i.modifiers.shift)
+            Some(if i.modifiers.shift {
+                TabStep::Previous
+            } else {
+                TabStep::Next
+            })
         });
         let chat_step = chat_step.or_else(|| ctx.input_mut(super::tab_strip::take_tab_bracket));
         // ⌘1–9 (Alt+1–9 elsewhere) picks a tab of the strip (without one, an open document:
@@ -605,16 +613,16 @@ impl OxiApp {
         // egui's exact match lets an extra Ctrl through, so ⌃⇧⌘F also reads as ⇧⌘F.
         let find_in_files = find_in_files && !distraction_free;
         let pickers_free = !self.conv.settings_page.open && !self.conv.editor.file_picker_open;
-        if let Some(back) = chat_step
+        if let Some(step) = chat_step
             && pickers_free
         {
             // The strip's tabs, chats and files alike. A worktree without tabs yet walks the
             // open files in the editor, as in Sublime, and the chats over the chat.
-            if !self.step_tab(back) {
+            if !self.step_tab(step) {
                 if self.conv.editor.active_document().is_some() {
-                    self.cycle_editor_tab(back);
+                    self.cycle_editor_tab(step.back());
                 } else {
-                    self.cycle_chat(back);
+                    self.cycle_chat(step.back());
                 }
             }
         }

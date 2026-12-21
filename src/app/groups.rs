@@ -1,9 +1,9 @@
 //! The centre's groups: one or two side by side, each with its own tab strip, all within the
-//! active worktree (Q5, Q23, Q39). The layout module keeps which tabs are in which group, which
-//! group has focus and the split ratio; this file draws them and turns clicks, drags and keys
-//! into layout commands.
+//! active worktree: a tab is open in one group of one worktree. The layout module keeps which
+//! tabs are in which group, which group has focus and the split ratio; this file draws them and
+//! turns clicks, drags and keys into layout commands.
 //!
-//! - **What a group shows.** Its active tab. A chat that is the current chat (Q62) shows with
+//! - **What a group shows.** Its active tab. A chat that is the current chat shows with
 //!   the composer, wherever it is; another chat shows its transcript under a header naming its
 //!   agent and model, and a click focuses it. A file, diff or commit shows in the editor. The
 //!   editor follows the focused group's tab, or the other group's when the focused one shows no
@@ -11,20 +11,20 @@
 //! - **Focus.** A press anywhere in a group focuses it; ⌘\ focuses the other group.
 //! - **Narrow.** Below [`SPLIT_MIN_W`] of centre width only the focused group shows. The other
 //!   is kept, ⌘\ switches between them, and routing into it reveals it, since routing focuses.
-//! - **Links from a chat** open in the other group while split (Q24/Q45): see
+//! - **Links from a chat** open in the other group while split, so the chat stays in view: see
 //!   [`OxiApp::routed_from_chat`].
 //! - **⌥-click** on a file in Explorer or a change in Source Control previews it in the other
 //!   group, splitting the view if there is one group; a tab open in the focused group moves
 //!   there ([`OxiApp::preview_editor_file_beside`], [`OxiApp::preview_diff_beside`]).
 //! - **Send to both** mirrors each prompt into the other group's chat while both groups' active
-//!   tabs are chats you can send to (Q17, Q65).
+//!   tabs are chats you can send to.
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, Ui};
 
 use crate::theme::*;
 
 use super::OxiApp;
-use super::layout::{Command, GroupId, Layout, Place, TabId, TabKey};
+use super::layout::{Command, GroupId, Layout, MIN_SPLIT_RATIO, Place, TabId, TabKey};
 use super::state::SessionKey;
 
 /// Below this centre width only the focused group shows; the other is hidden, not removed.
@@ -71,10 +71,11 @@ fn effective_split_ratio(total: f32, stored: f32) -> f32 {
     ratio.clamp(lo, hi)
 }
 
-/// The ratios that keep both groups at least `PANE_MIN_W` wide in `total`.
+/// The ratios that keep both groups at least `PANE_MIN_W` wide in `total`, within the ratios
+/// the layout keeps ([`MIN_SPLIT_RATIO`]), so a drag stores what it draws.
 fn split_ratio_bounds(total: f32) -> (f32, f32) {
     let usable = (total - GAP).max(1.0);
-    let lo = (PANE_MIN_W / usable).min(0.5);
+    let lo = (PANE_MIN_W / usable).clamp(MIN_SPLIT_RATIO, 0.5);
     (lo, 1.0 - lo)
 }
 
@@ -91,19 +92,6 @@ enum Body {
     Editor,
     /// A file, diff or commit while the editor shows the other group's: a click shows it.
     OtherEditor(TabId),
-}
-
-/// Whether `key` is shown by the editor: a file, untitled buffer, the scratchpad, a diff or a
-/// commit.
-pub(crate) fn is_editor_key(key: &TabKey) -> bool {
-    matches!(
-        key,
-        TabKey::File(_)
-            | TabKey::Untitled(_)
-            | TabKey::Scratchpad
-            | TabKey::Diff { .. }
-            | TabKey::Commit(_)
-    )
 }
 
 impl OxiApp {
@@ -158,17 +146,14 @@ impl OxiApp {
     /// group's tab, which hides the editor.
     pub(crate) fn editor_tab(&self) -> Option<(TabId, &TabKey)> {
         let front = self.front_tab()?;
-        if is_editor_key(front.1) {
+        if front.1.in_editor() {
             return Some(front);
         }
         let active = self.active_layout()?.active_group();
         self.shown_groups()
             .into_iter()
             .filter(|group| *group != active)
-            .find_map(|group| {
-                self.group_front(group)
-                    .filter(|(_, key)| is_editor_key(key))
-            })
+            .find_map(|group| self.group_front(group).filter(|(_, key)| key.in_editor()))
             .or(Some(front))
     }
 
@@ -203,7 +188,8 @@ impl OxiApp {
     }
 
     /// "Open in split view": chat `key` of the active worktree in the other group, next to the
-    /// tab in front, which keeps focus. A chat of another worktree is never split in (Q39).
+    /// tab in front, which keeps focus. A chat of another worktree is never split in: every tab
+    /// belongs to the worktree of its group.
     pub(crate) fn open_chat_beside(&mut self, key: SessionKey) {
         let wi = self.conv.active_workspace;
         if key.workspace_idx != wi || Some(key) == self.current_chat_key() {
@@ -251,7 +237,7 @@ impl OxiApp {
     }
 
     /// The two chats Send to both would reach: both groups' active tabs, each a chat you can
-    /// send to (not a view-only owned chat, Q65).
+    /// send to (not a view-only owned chat, which its lead drives).
     fn send_to_both_chats(&self) -> Option<[SessionKey; 2]> {
         let layout = self.active_layout()?;
         let [a, b] = layout.groups()[..] else {
@@ -337,7 +323,8 @@ impl OxiApp {
     }
 
     /// Runs `open` as a link clicked in the current chat: what it opens goes to the other group
-    /// while split, moving there if it is open beside the chat (Q24/Q45).
+    /// while split, moving there if it is open beside the chat, so the chat stays in view next
+    /// to what it points at.
     pub(crate) fn routed_from_chat(&mut self, open: impl FnOnce(&mut Self)) {
         let tab = self
             .current_chat_key()

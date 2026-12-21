@@ -27,3 +27,4 @@
 - Deviation: the non-current chat beside keeps 08's click catcher (a preview until focused; right-click menus and approval keys still reach it). Only the current chat's transcript takes clicks, so 08's per-frame egui data (`open_subagent`, `subagent_links`, Fork/Rewind takes) needs no per-chat keying yet.
 - "Agent open file": no separate path exists today; chat links, the tool-output link and the turn-change card are routed.
 
+- Review fix (S1): the divider now keeps the ratio in 0.2–0.8, the same bounds reconcile step 10 applies on load (`layout::MIN_SPLIT_RATIO`, `clamp_split_ratio` in `model.rs`; `split_ratio_bounds` in `groups.rs` respects it too), so a dragged ratio survives a restart unchanged (`a_dragged_split_ratio_survives_a_restart_unchanged`).

@@ -389,6 +389,7 @@ impl Worktree {
             view_only,
             draft: None,
             cwd: None,
+            title: None,
             last_outcome: None,
             unseen: false,
         };
@@ -439,6 +440,7 @@ impl Worktree {
                     view_only: false,
                     draft: None,
                     cwd: None,
+                    title: None,
                     last_outcome: None,
                     unseen: false,
                 },
@@ -843,7 +845,7 @@ impl Worktree {
         !moved.is_empty()
     }
 
-    /// Q62: the focused group's active tab if it is a chat, else the most recently focused
+    /// The focused group's active tab if it is a chat, else the most recently focused
     /// chat tab, else none.
     pub(super) fn current_chat(&self) -> Option<&ChatRef> {
         let active = self.layout.active_tab().into_iter();

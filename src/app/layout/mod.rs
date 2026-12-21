@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 pub(crate) use migrate::ChatList;
 pub(crate) use model::{
-    ChatRef, DiffSource, DiskStamp, DocRef, Draft, GroupId, Layout, TabId, TabKey,
+    ChatRef, DiffSource, DiskStamp, DocRef, Draft, GroupId, Layout, MIN_SPLIT_RATIO, TabId, TabKey,
 };
 use ops::Worktree;
 pub(crate) use reconcile::{Presence, SessionInfo, paths_to_probe};
@@ -110,8 +110,9 @@ pub(crate) enum Command {
     Split(TabId),
     /// Moves the second group's tabs to the end of the first.
     Merge,
-    /// Drags the divider of a split: the left group's share of the width, kept between 0.1 and
-    /// 0.9. An unusable ratio, or no split, changes nothing.
+    /// Drags the divider of a split: the left group's share of the width, kept between
+    /// [`MIN_SPLIT_RATIO`] and 1 − [`MIN_SPLIT_RATIO`]. An unusable ratio, or no split, changes
+    /// nothing.
     Resize(f32),
     /// ⌘\: the other group's active tab comes to the front. Nothing without a split.
     FocusOtherGroup,
@@ -338,6 +339,22 @@ impl LayoutStore {
         changed
     }
 
+    /// Keeps `title` as terminal tab `tab`'s last title, for after a restart. Other tabs keep
+    /// nothing. Returns whether that changed anything to save.
+    pub(crate) fn set_terminal_title(&mut self, root: &Path, tab: TabId, title: String) -> bool {
+        let Some(tab) = self
+            .worktrees
+            .get_mut(root)
+            .and_then(|w| w.layout.tab_mut(tab))
+            .filter(|t| t.key == TabKey::Terminal)
+        else {
+            return false;
+        };
+        let changed = tab.title.as_deref() != Some(title.as_str());
+        tab.title = Some(title);
+        changed
+    }
+
     /// Whether [`Command::Back`] would show something.
     pub(crate) fn can_go_back(&self, root: &Path) -> bool {
         self.worktrees.get(root).is_some_and(|w| w.can_go(true))
@@ -348,7 +365,7 @@ impl LayoutStore {
         self.worktrees.get(root).is_some_and(|w| w.can_go(false))
     }
 
-    /// The chat the composer and other chat-wide code act on (Q62): the focused group's active
+    /// The chat the composer and other chat-wide code act on: the focused group's active
     /// tab if it is a chat, else the worktree's most recently focused chat tab, else none.
     pub(crate) fn current_chat(&self, root: &Path) -> Option<&ChatRef> {
         self.worktrees.get(root)?.current_chat()

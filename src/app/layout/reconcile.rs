@@ -4,11 +4,10 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use super::model::{ChatRef, Group, GroupId, Layout, SplitNode, Tab, TabId, TabKey};
+use super::model::{
+    ChatRef, Group, GroupId, Layout, SplitNode, Tab, TabId, TabKey, clamp_split_ratio,
+};
 use super::{Effect, LayoutStore};
-
-/// The narrowest share of the width a group keeps (step 10).
-const MIN_RATIO: f32 = 0.2;
 
 /// The split ratio of a split whose ratio is unusable.
 const EVEN: f32 = 0.5;
@@ -21,7 +20,8 @@ pub(crate) struct SessionInfo {
     /// The session file's last change.
     pub(crate) modified: u64,
     pub(crate) archived: bool,
-    /// When this app archived it (`archived_at` in `layout.json`), if it did (Q55).
+    /// When this app archived it (`archived_at` in `layout.json`), if it did. Only a chat
+    /// archived here comes back when another client continues it.
     pub(crate) archived_at: Option<u64>,
     /// When its newest user message was written, as far as the app can tell. The app reads the
     /// end of a session file only when its mtime changed, and dates a user message it had not
@@ -71,6 +71,22 @@ impl LayoutStore {
         }
     }
 
+    /// The probe's answers about `root`'s layout arrived (probes run off the UI thread, so a
+    /// layout is first reconciled with every path unknown): reconciles it again with them, so
+    /// the tabs of chats, files and directories found missing go. A worktree with no layout is
+    /// left alone.
+    pub(crate) fn probe_answered(
+        &mut self,
+        root: &Path,
+        sessions: &[SessionInfo],
+        probe: &dyn Probe,
+    ) -> Vec<Effect> {
+        match self.worktrees.get_mut(root) {
+            Some(worktree) => reconcile(&mut worktree.layout, root, sessions, probe),
+            None => Vec::new(),
+        }
+    }
+
     /// The live part of reconcile on `root`'s session-list refresh; see [`refresh`]. A worktree
     /// with no layout yet is left alone: migration builds it once its chat list has loaded.
     pub(crate) fn chats_refreshed(&mut self, root: &Path, sessions: &[SessionInfo]) -> Vec<Effect> {
@@ -103,8 +119,9 @@ pub(crate) fn paths_to_probe(layout: &Layout, root: &Path) -> Vec<PathBuf> {
 
 /// Repairs `root`'s loaded layout against its chat list and the probe: spec "Reconcile", steps
 /// 2 to 10 in order (step 1 is [`LayoutStore::retain_workspaces`]). An unknown answer keeps
-/// what it is about. Returns the chats to unarchive (Q55); it never archives, so reconciling an
-/// empty layout rebuilds one from the chats alone.
+/// what it is about. Returns the chats to unarchive (continued elsewhere since this app
+/// archived them); it never archives, so reconciling an empty layout rebuilds one from the
+/// chats alone.
 pub(crate) fn reconcile(
     layout: &mut Layout,
     root: &Path,
@@ -131,7 +148,7 @@ fn listed<'a>(sessions: &'a [SessionInfo], file: &Path) -> Option<&'a SessionInf
     sessions.iter().find(|s| s.file == file)
 }
 
-/// Q55, Q61: an archived chat comes back if this app archived it and its session gained a user
+/// Whether an archived chat comes back: this app archived it and its session gained a user
 /// message after that. A rename, a header rewrite or a late turn record changes the file but
 /// adds no user message, so it does not count.
 fn continued(session: &SessionInfo) -> bool {
@@ -402,13 +419,13 @@ fn add_missing_chats(layout: &mut Layout, sessions: &[SessionInfo]) {
     }
 }
 
-/// Step 10: keeps every split ratio within [0.2, 0.8].
+/// Step 10: keeps every split ratio within [0.2, 0.8], the bounds dragging keeps too.
 fn clamp_ratios(node: &mut SplitNode) {
     if let SplitNode::Split { ratio, a, b } = node {
         *ratio = if ratio.is_nan() {
             EVEN
         } else {
-            ratio.clamp(MIN_RATIO, 1.0 - MIN_RATIO)
+            clamp_split_ratio(*ratio)
         };
         clamp_ratios(a);
         clamp_ratios(b);
@@ -428,15 +445,16 @@ pub(super) fn chat_tab(session: &SessionInfo) -> Tab {
         view_only: false,
         draft: None,
         cwd: None,
+        title: None,
         last_outcome: None,
         unseen: false,
     }
 }
 
-/// The live part of reconcile, for a session-list refresh (steps 2 and 9, and Q55): drops the
-/// tabs of archived chats, brings back chats continued elsewhere and adds new chats. It probes
-/// nothing, and keeps the layout's invariants as the commands do. Returns the chats to
-/// unarchive.
+/// The live part of reconcile, for a session-list refresh (steps 2 and 9): drops the tabs of
+/// archived chats, brings back chats continued elsewhere since this app archived them and adds
+/// new chats. It probes nothing, and keeps the layout's invariants as the commands do. Returns
+/// the chats to unarchive.
 pub(crate) fn refresh(layout: &mut Layout, sessions: &[SessionInfo]) -> Vec<Effect> {
     let archived: Vec<TabId> = layout
         .tabs
