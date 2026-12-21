@@ -382,7 +382,7 @@ impl BrowserManager {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
             let binary = discovery::discover_browser(&custom).ok_or_else(|| {
-                let msg = "No Chromium-based browser found (Chrome, Brave, Edge, Chromium, or Arc). Install one or set a custom browser path in Settings → Tools & MCP.".to_string();
+                let msg = "No Chromium-based browser found (Chrome, Brave, Edge, Chromium, or Arc). Install one or set a custom browser path in Settings → Tools.".to_string();
                 let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
                 ui.starting = false;
                 ui.last_error = Some(msg.clone());

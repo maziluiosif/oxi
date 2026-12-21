@@ -118,18 +118,12 @@ const ENTRIES: &[Entry] = &[
         "Helper model provider",
         "commit message title provider model",
     ),
-    // Tools & MCP
+    // Tools
     (
         SettingsTab::Agent,
         "Built-in tools",
         "Enabled tools",
         "read grep find ls bash edit write delete move mkdir diagnostics web_search web_fetch codebase_search task todo_write scratchpad git_status git_diff delegate_task task_status task_cancel generate_image",
-    ),
-    (
-        SettingsTab::Agent,
-        "MCP servers",
-        "MCP servers",
-        "model context protocol stdio http server",
     ),
     (
         SettingsTab::Agent,
@@ -144,6 +138,12 @@ const ENTRIES: &[Entry] = &[
         "searxng duckduckgo bing internet",
     ),
     // Connectors
+    (
+        SettingsTab::Connectors,
+        "Your connectors",
+        "MCP servers",
+        "model context protocol stdio http server custom configure edit env token bw_session",
+    ),
     (
         SettingsTab::Connectors,
         "Browse",
@@ -590,7 +590,7 @@ pub(super) fn tab_title(tab: SettingsTab) -> &'static str {
         SettingsTab::Providers => "Providers",
         SettingsTab::ImageGen => "Image generation",
         SettingsTab::Prompts => "Prompts",
-        SettingsTab::Agent => "Tools & MCP",
+        SettingsTab::Agent => "Tools",
         SettingsTab::Connectors => "Connectors",
         SettingsTab::Permissions => "Permissions",
         SettingsTab::GitHub => "Git & GitHub",
