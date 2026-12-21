@@ -108,6 +108,11 @@ pub(crate) enum Command {
     Split(TabId),
     /// Moves the second group's tabs to the end of the first.
     Merge,
+    /// Drags the divider of a split: the left group's share of the width, kept between 0.1 and
+    /// 0.9. An unusable ratio, or no split, changes nothing.
+    Resize(f32),
+    /// ⌘\: the other group's active tab comes to the front. Nothing without a split.
+    FocusOtherGroup,
     /// Drags `tab` to `index` within its group.
     Reorder {
         tab: TabId,

@@ -185,16 +185,6 @@ pub struct EditorState {
     pub active: Option<usize>,
     /// Active tab remembered while the chat/agent view is shown.
     pub hidden_active: Option<usize>,
-    /// Show the active chat side by side with the editor/diff pane.
-    pub split_with_chat: bool,
-    /// Fraction of the central column given to Chat in Chat+Editor split mode (`0.0` = default 0.46).
-    pub split_ratio: f32,
-    /// True during frames where Chat+Editor split actually fit on screen (chat is on the left,
-    /// editor on the right).
-    pub split_rendered: bool,
-    /// The centre column is wide enough for Chat+Editor split this frame. Without room the
-    /// split button is disabled and says why, instead of lighting up and showing nothing.
-    pub split_fits: bool,
     pub error: Option<String>,
     pub find_open: bool,
     /// Whether the bottom search panel also shows replacement controls.
@@ -396,23 +386,6 @@ impl EditorState {
     pub fn active_document_mut(&mut self) -> Option<&mut EditorDocument> {
         self.active.and_then(|index| self.documents.get_mut(index))
     }
-
-    /// Choose which widget should own keyboard focus given the current view: the editor
-    /// when a document is showing, the chat composer otherwise. Callers then set the
-    /// matching `focus_*_next_frame` flag instead of assuming the chat is visible.
-    pub fn focus_target(&self) -> EditorFocusTarget {
-        if self.active.is_some() {
-            EditorFocusTarget::Editor
-        } else {
-            EditorFocusTarget::ChatInput
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum EditorFocusTarget {
-    Editor,
-    ChatInput,
 }
 
 /// One project root and its chat tabs.
@@ -1083,10 +1056,6 @@ pub struct ConversationState {
     pub worktree_setups: Vec<super::worktree_setup::WorktreeSetup>,
     /// The work tree setup script being edited: (main checkout root, draft).
     pub setup_script_editor: Option<(String, String)>,
-    /// A second chat shown next to the active one (see [`super::split_view`]).
-    pub split: Option<super::split_view::SplitView>,
-    /// The chat to show next to the work tree chat being created.
-    pub pending_split: Option<super::split_view::ChatRef>,
     /// Background filesystem chores (see [`super::chores`]).
     pub chores: Vec<super::chores::Chore>,
     pub right_sidebar: super::right_sidebar::RightSidebarState,

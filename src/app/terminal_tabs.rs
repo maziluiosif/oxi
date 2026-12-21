@@ -270,12 +270,9 @@ impl OxiApp {
         KeyFocus::Other
     }
 
-    /// Draws the terminal tab in front, if there is one, into the rest of `ui`, starting its
-    /// shell the first time. Returns whether it drew one.
-    pub(crate) fn render_terminal_tab_in_front(&mut self, ui: &mut Ui) -> bool {
-        let Some(tab) = self.terminal_tab_in_front() else {
-            return false;
-        };
+    /// Draws terminal tab `tab` of the active worktree into the rest of `ui`, starting its
+    /// shell the first time.
+    pub(crate) fn render_terminal_tab(&mut self, ui: &mut Ui, tab: TabId) {
         let wi = self.conv.active_workspace;
         let root = self.layout_root(wi);
         let (_, rect) = ui.allocate_space(ui.available_size());
@@ -291,10 +288,10 @@ impl OxiApp {
                 FontId::monospace(FS_TINY),
                 c_danger(),
             );
-            return true;
+            return;
         }
         let Some(session) = shell.session.as_mut() else {
-            return true;
+            return;
         };
         let mut focus = shell.focus_next_frame;
         // Each terminal has its own id, so egui keeps focus per terminal.
@@ -319,7 +316,6 @@ impl OxiApp {
                 }
             });
         }
-        true
     }
 
     /// Carries out ⌘T / Ctrl+T, ⌘W / Ctrl+W, Ctrl+Shift+W and ⌥⌘N, taking the key out of the

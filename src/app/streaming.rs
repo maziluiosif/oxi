@@ -80,10 +80,10 @@ impl OxiApp {
             // Open once, before split-view mirroring or steering into a running agent.
             self.run_browser_command(url);
         } else {
-            let mirror = self.split_mirror_payload();
+            let mirror = self.mirror_payload();
             self.send_message_opts(false);
             if let Some(payload) = mirror {
-                self.send_to_split_partner(payload);
+                self.send_to_other_chat(payload);
             }
         }
     }

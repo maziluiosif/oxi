@@ -592,7 +592,7 @@ fn a_tabs_close_button_and_cmd_w_close_chats() {
             |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
                 0 => crate::theme::apply_theme(ui.ctx(), "dark"),
                 1 | 2 => {}
-                _ => app.render_tab_strip(ui),
+                _ => app.render_focused_tab_strip(ui),
             },
             app,
         );

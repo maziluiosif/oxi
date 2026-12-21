@@ -489,6 +489,63 @@ fn merge_moves_the_second_groups_tabs_to_the_end_of_the_first() {
 }
 
 #[test]
+fn resizing_a_split_sets_the_left_groups_share_within_bounds() {
+    let (mut f, _) = split_fixture();
+
+    let effects = f.apply(Command::Resize(0.7));
+    assert_eq!(effects, vec![]);
+    assert_eq!(f.layout().split_ratio(), Some(0.7));
+
+    f.apply(Command::Resize(1.5));
+    assert_eq!(f.layout().split_ratio(), Some(0.9));
+    f.apply(Command::Resize(f32::NAN));
+    assert_eq!(
+        f.layout().split_ratio(),
+        Some(0.9),
+        "an unusable ratio is ignored"
+    );
+}
+
+#[test]
+fn resizing_without_a_split_changes_nothing() {
+    let mut f = Fixture::new();
+    f.open(file("a.rs"));
+    let before = f.layout().clone();
+
+    f.apply(Command::Resize(0.3));
+
+    assert_eq!(f.layout(), &before);
+}
+
+#[test]
+fn focusing_the_other_group_shows_its_active_tab() {
+    let (mut f, [_, b, c]) = split_fixture();
+    let [left, right] = f.layout().groups()[..] else {
+        panic!("two groups")
+    };
+
+    f.apply(Command::FocusOtherGroup);
+    assert_eq!(f.layout().active_group(), left);
+    assert_eq!(f.layout().active_tab(), Some(b));
+
+    f.apply(Command::FocusOtherGroup);
+    assert_eq!(f.layout().active_group(), right);
+    assert_eq!(f.layout().active_tab(), Some(c));
+}
+
+#[test]
+fn focusing_the_other_group_without_a_split_changes_nothing() {
+    let mut f = Fixture::new();
+    f.open(file("a.rs"));
+    let before = f.layout().clone();
+
+    let effects = f.apply(Command::FocusOtherGroup);
+
+    assert_eq!(effects, vec![]);
+    assert_eq!(f.layout(), &before);
+}
+
+#[test]
 fn merging_keeps_one_preview() {
     let (mut f, _) = split_fixture();
     let right_preview = f.preview(file("r.rs"));

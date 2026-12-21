@@ -49,6 +49,17 @@ pub(crate) enum WorktreeResult {
 }
 
 impl OxiApp {
+    /// "New work tree chat": a work tree off the active project's main checkout, then a chat in
+    /// it, which becomes the active worktree. Splits stay within one worktree (Q39).
+    pub(crate) fn new_worktree_chat(&mut self) {
+        let workspace = self.active_workspace();
+        let root = match &workspace.worktree {
+            Some(info) => info.main_root.clone(),
+            None => PathBuf::from(&workspace.root_path),
+        };
+        self.start_worktree_chat_at(root);
+    }
+
     /// Create a work tree off workspace `wi`'s repository in the background, then open a chat
     /// in it.
     pub(crate) fn start_worktree_chat(&mut self, wi: usize) {
@@ -187,7 +198,6 @@ impl OxiApp {
             match result {
                 WorktreeResult::Created(Ok(path)) => self.open_worktree_workspace(path),
                 WorktreeResult::Created(Err(e)) => {
-                    self.conv.pending_split = None;
                     self.notify_composer(format!("Could not create a work tree: {e}"));
                 }
                 WorktreeResult::Merged(Ok(summary)) => {
@@ -238,10 +248,6 @@ impl OxiApp {
         if self.conv.active_workspace == wi {
             self.reveal_chat_view();
             self.conv.composer.focus_next_frame = true;
-            self.finish_pending_split();
-        } else {
-            // Switching can be blocked by an unsaved editor document.
-            self.conv.pending_split = None;
         }
     }
 }

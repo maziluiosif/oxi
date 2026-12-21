@@ -147,18 +147,17 @@ impl OxiApp {
     }
 
     /// Every frame, once the agents' events are in: shows each chat tab's status to the
-    /// layout, with whether the user is looking at it (it is the current chat in front, or the
-    /// split's other pane drawn last frame, in a focused window with nothing covering it). That sets
-    /// and clears the tabs' unseen flags ([`super::layout::LayoutStore::watch_chat`]).
+    /// layout, with whether the user is looking at it (it is a shown group's active tab, in a
+    /// focused window with Settings closed; a group hidden on a narrow window doesn't count).
+    /// That sets and clears the tabs' unseen flags
+    /// ([`super::layout::LayoutStore::watch_chat`]).
     pub(crate) fn watch_unseen(&mut self, ctx: &egui::Context) {
-        let shown = self.active_chat_is_visible(ctx);
-        let current = self.current_chat_key();
-        let partner_drawn = self
-            .conv
-            .split
-            .as_mut()
-            .is_some_and(|split| std::mem::take(&mut split.partner_drawn));
-        let partner = self.split_partner_peek().filter(|_| partner_drawn);
+        let app_focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
+        let shown = if app_focused && !self.conv.settings_page.open {
+            self.shown_chats()
+        } else {
+            Vec::new()
+        };
         let mut changed = false;
         for wi in 0..self.conv.workspaces.len() {
             let Some(tabs) = self.chat_tabs(wi) else {
@@ -167,7 +166,7 @@ impl OxiApp {
             let root = self.layout_root(wi);
             for tab in tabs {
                 let key = self.session_key(wi, tab.si);
-                let looking = shown && (current == Some(key) || partner == Some(key));
+                let looking = shown.contains(&key);
                 let status = self.chat_status(wi, tab.si);
                 changed |= self
                     .layouts

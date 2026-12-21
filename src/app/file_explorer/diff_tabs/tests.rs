@@ -218,7 +218,7 @@ fn the_strip_goes_back_and_forward_and_keeps_a_double_clicked_preview() {
                 0 => crate::theme::apply_theme(ui.ctx(), "dark"),
                 _ => {
                     frame(app);
-                    app.render_tab_strip(ui);
+                    app.render_focused_tab_strip(ui);
                 }
             },
             app,

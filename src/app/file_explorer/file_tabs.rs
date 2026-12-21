@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use super::super::OxiApp;
 use super::super::chat_tabs::ChatTab;
 use super::super::layout::{
-    Command, Confirm, ConfirmItem, DiffSource, DocRef, Layout, Place, TabId, TabKey,
+    Command, Confirm, ConfirmItem, DiffSource, DocRef, Layout, TabId, TabKey,
 };
 use super::super::state::{EditorDocument, EditorPrompt};
 use super::untitled::untitled_name;
@@ -395,17 +395,28 @@ impl OxiApp {
         })
     }
 
-    /// Whether the centre shows the editor rather than the chat: a file, diff or commit tab is
-    /// in front, or (without tabs) a document is shown.
+    /// Whether the editor is what has focus: a file, diff or commit is the focused group's tab,
+    /// or (without tabs) a document is shown. The editor can also show beside a focused chat
+    /// (see [`OxiApp::editor_tab`]); that does not count.
     pub(crate) fn editor_in_front(&self) -> bool {
-        self.conv.editor.active_document().is_some() || self.file_tab_in_front()
+        if self.active_layout().is_some() {
+            self.file_tab_in_front()
+        } else {
+            self.conv.editor.active_document().is_some()
+        }
+    }
+
+    /// [`OxiApp::follow_file_tabs`] at once, with the window focus it last saw.
+    pub(crate) fn refollow_file_tabs(&mut self) {
+        let focused = self.conv.editor.file_tabs.window_focused;
+        self.follow_file_tabs(focused);
     }
 
     /// What the header names while the editor is in front: the file, relative to the worktree,
     /// and what a diff compares; a commit.
     pub(crate) fn editor_title(&self) -> String {
         let root = PathBuf::from(&self.active_workspace().root_path);
-        match self.front_tab() {
+        match self.editor_tab() {
             Some((_, TabKey::Diff { path, source })) => {
                 return format!(
                     "{} ({})",
@@ -422,7 +433,7 @@ impl OxiApp {
                 Some(n) => return untitled_name(n),
                 None => document.path.clone(),
             },
-            None => match self.front_tab() {
+            None => match self.editor_tab() {
                 Some((_, TabKey::File(path))) => path.clone(),
                 Some((_, TabKey::Scratchpad)) => return "Scratchpad".into(),
                 Some((_, TabKey::Untitled(n))) => return untitled_name(*n),
@@ -435,7 +446,7 @@ impl OxiApp {
     /// The editor for a file tab whose file could not be opened (or is still on its way from a
     /// remote host): why, in place of the text.
     pub(super) fn render_unopened_file_tab(&mut self, ui: &mut eframe::egui::Ui) {
-        let Some((_, TabKey::File(path))) = self.front_tab() else {
+        let Some((_, TabKey::File(path))) = self.editor_tab() else {
             return;
         };
         let note = if self.file_tab_gone(path) {
@@ -475,15 +486,8 @@ impl OxiApp {
         editor.hidden_active = None;
         let wi = self.conv.active_workspace;
         if self.layouts.is_loaded(&self.layout_root(wi)) {
-            let place = Place::Active;
-            self.apply_layout(
-                wi,
-                if preview {
-                    Command::Preview { key, place }
-                } else {
-                    Command::Open { key, place }
-                },
-            );
+            let command = self.open_command(key, preview);
+            self.apply_layout(wi, command);
         }
     }
 
@@ -753,7 +757,8 @@ impl OxiApp {
         }
     }
 
-    /// Every frame: brings the shown document in line with the active worktree's tab in front.
+    /// Every frame: brings the shown document in line with the tab the editor shows
+    /// ([`OxiApp::editor_tab`]: the focused group's, or the other group's beside a chat).
     /// A file tab whose document is not open yet loads it; a diff tab shows its file's document
     /// in diff mode (see `diff_tabs`). A chat in front hides the editor. Files of the
     /// worktree's tabs are looked for on disk when the window gains focus, and a file tab's when
@@ -766,7 +771,7 @@ impl OxiApp {
         }
         let gained_focus = window_focused && !self.conv.editor.file_tabs.window_focused;
         self.conv.editor.file_tabs.window_focused = window_focused;
-        let Some((tab, key)) = self.front_tab().map(|(tab, key)| (tab, key.clone())) else {
+        let Some((tab, key)) = self.editor_tab().map(|(tab, key)| (tab, key.clone())) else {
             self.hide_editor();
             return;
         };

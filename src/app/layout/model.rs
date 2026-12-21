@@ -309,6 +309,16 @@ impl Layout {
 
     // Building blocks for the commands. Each keeps the invariants.
 
+    /// Sets the left group's share of a split, between 0.1 and 0.9. An unusable ratio, or no
+    /// split, changes nothing.
+    pub(super) fn set_ratio(&mut self, share: f32) {
+        if let SplitNode::Split { ratio, .. } = &mut self.root
+            && share.is_finite()
+        {
+            *ratio = share.clamp(0.1, 0.9);
+        }
+    }
+
     fn next_id(&mut self) -> u32 {
         let id = self.next_id;
         self.next_id += 1;

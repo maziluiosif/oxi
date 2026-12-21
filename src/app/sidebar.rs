@@ -240,17 +240,17 @@ impl OxiApp {
             .on_hover_text("Open a new chat next to this one, e.g. to ask a second agent")
             .clicked()
         {
-            self.new_chat_split();
+            self.new_chat_beside();
             ui.close();
         }
         if ui
-            .button("New work tree chat side by side")
+            .button("New work tree chat")
             .on_hover_text(
-                "Start the same project in a work tree next to this chat, e.g. to give the task to a second agent",
+                "Start the same project in a work tree of its own and switch to it, e.g. to give the task to a second agent",
             )
             .clicked()
         {
-            self.start_worktree_split();
+            self.new_worktree_chat();
             ui.close();
         }
     }

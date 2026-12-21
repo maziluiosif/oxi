@@ -557,16 +557,19 @@ impl OxiApp {
         if let Some(back) = prompt_step {
             self.request_user_prompt_step(ctx, back);
         }
-        // Cmd/Ctrl+\ moves focus to the other chat of a split view. The press is taken out of
-        // the input so it never reaches a text field (or a PTY, as 0x1c) later this frame.
+        // Cmd/Ctrl+\ moves focus to the other group (narrow, it swaps the group shown). The
+        // press is taken out of the input so it never reaches a text field (or a PTY, as 0x1c)
+        // later this frame.
         if !terminal_focused
             && !self.conv.settings_page.open
             && !self.conv.editor.file_picker_open
-            && self.conv.split.is_some()
+            && self
+                .active_layout()
+                .is_some_and(super::layout::Layout::is_split)
             && ctx
                 .input_mut(|i| i.modifiers.matches_exact(cmd) && i.consume_key(cmd, Key::Backslash))
         {
-            self.focus_split_partner();
+            self.focus_other_group();
         }
         let goto_chat =
             ctx.input(|i| i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::O));
@@ -717,6 +720,7 @@ impl OxiApp {
         }
         if (find_file || find_replace)
             && !self.conv.settings_page.open
+            && self.editor_in_front()
             && self.conv.editor.active_document().is_some()
         {
             self.conv.editor.open_find(find_replace);
@@ -726,6 +730,7 @@ impl OxiApp {
         }
         if (find_next || find_previous)
             && !self.conv.settings_page.open
+            && self.editor_in_front()
             && self.conv.editor.active_document().is_some()
         {
             self.conv.editor.find_step(find_next);
@@ -815,6 +820,7 @@ impl OxiApp {
         } else if escape
             && !self.conv.terminal_panel.open
             && !self.confirm_prompt_open()
+            && self.editor_in_front()
             && self.conv.editor.active_document().is_some()
         {
             // Escape in the editor closes the completion list, then drops the extra selections

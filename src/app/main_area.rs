@@ -7,10 +7,6 @@ use crate::theme::*;
 
 use super::OxiApp;
 
-/// Chat share of the Chat+Editor split when it has never been dragged (or after a double-click
-/// on the splitter).
-const CHAT_EDITOR_DEFAULT_RATIO: f32 = 0.46;
-
 /// Popup id of the chat header's project quick-switcher.
 fn workspace_switcher_id() -> egui::Id {
     egui::Id::new("chat_header_workspace_switcher")
@@ -112,110 +108,20 @@ impl OxiApp {
             chat_ui.shrink_clip_rect(chat_rect);
             {
                 let ui = &mut chat_ui;
-                // A file tab in front, or an active git-diff tab, is an "editor open" state, even
-                // with no file document behind it: the diff should render in the editor pane (as
-                // its own tab) rather than falling back to the in-chat diff view. This makes the
-                // editor the default home for every diff, whether or not a file was already open.
-                let editor_open = self.editor_in_front();
-                self.conv.editor.split_fits = chat_w >= 640.0;
-                let show_split_chat_editor =
-                    editor_open && self.conv.editor.split_with_chat && self.conv.editor.split_fits;
-                self.conv.editor.split_rendered = show_split_chat_editor;
-                if show_split_chat_editor {
-                    let ratio = if self.conv.editor.split_ratio > 0.0 {
-                        self.conv.editor.split_ratio.clamp(0.28, 0.72)
-                    } else {
-                        CHAT_EDITOR_DEFAULT_RATIO
-                    };
-                    let sep_w = SIDEBAR_RESIZE_SEP_W;
-                    let left_w = ((chat_w - sep_w) * ratio).clamp(260.0, chat_w - sep_w - 280.0);
-                    let right_w = (chat_w - sep_w - left_w).max(200.0);
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        let left_rect =
-                            egui::Rect::from_min_size(ui.cursor().min, egui::vec2(left_w, full_h));
-                        let mut left_ui = ui.new_child(
-                            egui::UiBuilder::new()
-                                .id_salt("split_chat_pane")
-                                .max_rect(left_rect)
-                                .layout(egui::Layout::top_down(egui::Align::Min)),
-                        );
-                        left_ui.shrink_clip_rect(left_rect);
-                        Frame::new()
-                            .fill(c_bg_main())
-                            .inner_margin(Margin::same(0))
-                            .show(&mut left_ui, |ui| {
-                                self.render_chat_header(ui);
-                                self.render_tab_strip(ui);
-                                Frame::new()
-                                    .fill(c_bg_main())
-                                    .inner_margin(Margin {
-                                        left: CHAT_VIEW_MARGIN_LEFT as i8,
-                                        right: crate::theme::CHAT_VIEW_MARGIN_RIGHT_CHAT as i8,
-                                        top: CHAT_FRAME_TOP as i8,
-                                        bottom: CHAT_FRAME_BOTTOM as i8,
-                                    })
-                                    .show(ui, |ui| {
-                                        if !self.render_terminal_tab_in_front(ui) {
-                                            self.render_chat_column(ui);
-                                        }
-                                    });
-                            });
-                        drop(left_ui);
-                        ui.advance_cursor_after_rect(left_rect);
-
-                        // Draggable splitter between Chat and Editor; double-click restores
-                        // the default split.
-                        let mut split_ratio = ratio;
-                        if crate::ui::chrome::vertical_splitter(
-                            ui,
-                            ui.id().with("chat_editor_sep"),
-                            left_rect.left(),
-                            chat_w,
-                            left_rect.top(),
-                            full_h,
-                            sep_w,
-                            260.0,
-                            280.0,
-                            0.28,
-                            0.72,
-                            CHAT_EDITOR_DEFAULT_RATIO,
-                            &mut split_ratio,
-                        ) {
-                            self.conv.editor.split_ratio = split_ratio;
-                        }
-
-                        let right_rect =
-                            egui::Rect::from_min_size(ui.cursor().min, egui::vec2(right_w, full_h));
-                        let mut right_ui = ui.new_child(
-                            egui::UiBuilder::new()
-                                .id_salt("split_editor_pane")
-                                .max_rect(right_rect)
-                                .layout(egui::Layout::top_down(egui::Align::Min)),
-                        );
-                        right_ui.shrink_clip_rect(right_rect);
-                        Frame::new().fill(c_bg_main()).show(&mut right_ui, |ui| {
-                            self.render_text_editor(ui);
-                        });
-                        drop(right_ui);
-                        ui.advance_cursor_after_rect(right_rect);
-                    });
-                } else if editor_open {
-                    // The same header and strip as over the chat, so the tabs stay put when a
-                    // file comes to the front. No right margin: the editor's scrollbar sits on
-                    // the pane's edge, like Sublime's, instead of leaving an empty strip after it.
-                    Frame::new().fill(c_bg_main()).show(ui, |ui| {
+                Frame::new()
+                    .fill(c_bg_main())
+                    .inner_margin(Margin::same(0))
+                    .show(ui, |ui| {
                         self.render_chat_header(ui);
-                        self.render_tab_strip(ui);
-                        self.render_text_editor(ui);
-                    });
-                } else {
-                    Frame::new()
-                        .fill(c_bg_main())
-                        .inner_margin(Margin::same(0))
-                        .show(ui, |ui| {
-                            self.render_chat_header(ui);
-                            self.render_tab_strip(ui);
+                        if self.render_groups(ui) {
+                            return;
+                        }
+                        // Before the worktree's tabs have loaded: the editor or the chat. No
+                        // right margin over the editor: its scrollbar sits on the pane's edge,
+                        // like Sublime's, instead of leaving an empty strip after it.
+                        if self.editor_in_front() {
+                            self.render_text_editor(ui);
+                        } else {
                             Frame::new()
                                 .fill(c_bg_main())
                                 .inner_margin(Margin {
@@ -224,17 +130,9 @@ impl OxiApp {
                                     top: CHAT_FRAME_TOP as i8,
                                     bottom: CHAT_FRAME_BOTTOM as i8,
                                 })
-                                .show(ui, |ui| {
-                                    // No chat (the landing view): no split either.
-                                    if !self.render_terminal_tab_in_front(ui)
-                                        && (self.current_chat_key().is_none()
-                                            || !self.render_split_chat(ui))
-                                    {
-                                        self.render_chat_column(ui);
-                                    }
-                                });
-                        });
-                }
+                                .show(ui, |ui| self.render_chat_column(ui));
+                        }
+                    });
                 ui.expand_to_include_rect(ui.max_rect());
             }
             drop(chat_ui);
@@ -291,10 +189,7 @@ impl OxiApp {
         } else {
             crate::ui::window_chrome::WINDOW_CONTROLS_W + 8.0
         };
-        let right_inset = if self.conv.right_sidebar.open
-            || self.conv.browser_ui.open
-            || self.conv.editor.split_rendered
-        {
+        let right_inset = if self.conv.right_sidebar.open || self.conv.browser_ui.open {
             10.0
         } else {
             crate::ui::window_chrome::RIGHT_CONTROLS_W + 4.0
@@ -311,18 +206,21 @@ impl OxiApp {
         let ws_name = workspace_short_label(&ws_root);
         // Over a file the header names the file, and the chat's own buttons stay away. With no
         // chat in front (the landing view, a terminal) it names nothing.
-        let file_title = (!self.conv.editor.split_rendered && self.editor_in_front())
-            .then(|| self.editor_title());
+        let file_title = self.editor_in_front().then(|| self.editor_title());
         let shows_title = file_title.is_some() || self.current_chat_key().is_some();
         let over_chat = file_title.is_none() && shows_title;
         let session_title = file_title
             .unwrap_or_else(|| sidebar_session_title_display(&self.active_session().title));
         let find_open = self.chat_find_open();
-        let split_open = self.conv.split.is_some();
+        // Splitting needs the worktree's tabs.
+        let can_split = self.active_layout().is_some();
+        let split_open = self
+            .active_layout()
+            .is_some_and(super::layout::Layout::is_split);
+        let send_to_both = self.send_to_both_offered().then(|| self.sending_to_both());
         // Without a tab strip (a worktree whose tabs have not loaded), a button leads back to
         // the editor.
         let has_hidden_editor = over_chat
-            && !self.conv.editor.split_rendered
             && self.strip_tabs(self.conv.active_workspace).is_none()
             && (self.conv.editor.hidden_active.is_some() || !self.conv.editor.documents.is_empty());
 
@@ -344,6 +242,7 @@ impl OxiApp {
         let mut toggle_find = false;
         let mut open_palette = false;
         let mut toggle_split = false;
+        let mut toggle_send_to_both = false;
         let mut reopen_editor = false;
         let mut commit_rename: Option<String> = None;
         let mut cancel_rename = false;
@@ -371,12 +270,12 @@ impl OxiApp {
                 {
                     toggle_find = true;
                 }
-                if over_chat
-                    && !self.conv.editor.split_rendered
+                if can_split
+                    && (over_chat || split_open)
                     && crate::ui::chrome::split_pane_button(
                         ui,
                         if split_open {
-                            "Close split chat"
+                            "Merge groups"
                         } else {
                             "New chat side by side"
                         },
@@ -384,13 +283,18 @@ impl OxiApp {
                         false,
                     )
                     .on_hover_text(if split_open {
-                        "Close split chat"
+                        "Merge groups: move the right group's tabs to the end of the left"
                     } else {
-                        "Split chat side by side (compare two agents)"
+                        "New chat side by side (compare two agents)"
                     })
                     .clicked()
                 {
                     toggle_split = true;
+                }
+                if let Some(on) = send_to_both
+                    && send_to_both_toggle(ui, on).clicked()
+                {
+                    toggle_send_to_both = true;
                 }
                 if has_hidden_editor
                     && crate::ui::chrome::icon_button_plain(ui, ICON_FILE, 26.0, false)
@@ -587,10 +491,13 @@ impl OxiApp {
         }
         if toggle_split {
             if split_open {
-                self.close_split();
+                self.merge_groups();
             } else {
-                self.new_chat_split();
+                self.new_chat_beside();
             }
+        }
+        if toggle_send_to_both {
+            self.toggle_send_to_both();
         }
         if reopen_editor {
             let idx = self
@@ -659,6 +566,8 @@ impl OxiApp {
             egui::vec2(ui.available_width(), conversation_h),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
+                // The links the transcript opens this frame are the chat's: they open beside it.
+                let opened_before = ui.ctx().output(|output| output.commands.len());
                 ui.scope_builder(egui::UiBuilder::new().id(transcript_id), |ui| {
                     self.render_conversation(
                         ui,
@@ -669,6 +578,16 @@ impl OxiApp {
                         !pointer_over_composer,
                     );
                 });
+                let links: Vec<String> = ui.ctx().output(|output| {
+                    output.commands[opened_before.min(output.commands.len())..]
+                        .iter()
+                        .filter_map(|command| match command {
+                            egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+                            _ => None,
+                        })
+                        .collect()
+                });
+                self.layouts.groups.chat_links.extend(links);
             },
         );
 
@@ -834,6 +753,42 @@ pub(super) fn paint_composer_scrim(ui: &mut Ui, rect: egui::Rect) {
         }
     }
     ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// "Send to both" in the header while both groups show a chat you can send to: a checkbox-like
+/// text toggle, accented while on.
+fn send_to_both_toggle(ui: &mut Ui, on: bool) -> egui::Response {
+    let text = if on {
+        "✓ Send to both"
+    } else {
+        "Send to both"
+    };
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        egui::FontId::proportional(FS_TINY),
+        if on { c_accent() } else { c_text_muted() },
+    );
+    let (rect, resp) =
+        ui.allocate_exact_size(galley.size() + egui::vec2(10.0, 6.0), Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Checkbox,
+            ui.is_enabled(),
+            on,
+            "Send to both",
+        )
+    });
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(RADIUS_ROW), c_row_hover());
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    ui.painter().galley(
+        rect.center() - galley.size() * 0.5,
+        galley,
+        Color32::PLACEHOLDER,
+    );
+    resp.on_hover_text("Send each prompt to both chats, each with its own agent and model")
 }
 
 /// Compact command-palette icon button for the chat header, matching `icon_button_plain`.

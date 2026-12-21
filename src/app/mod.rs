@@ -48,6 +48,7 @@ mod key_guard;
 mod landing;
 // The app uses the chat tab commands so far (ticket 09); closing, pinning, splits and the other
 // tab kinds (tickets 10–19) use the rest.
+mod groups;
 #[cfg_attr(not(test), allow(dead_code))]
 mod layout;
 mod links;
@@ -72,7 +73,6 @@ pub(crate) mod sessions;
 mod settings_ui;
 mod shortcuts_overlay;
 mod sidebar;
-mod split_view;
 mod state;
 mod status_bar;
 mod streaming;
@@ -182,14 +182,12 @@ impl OxiApp {
         self.conv.editor.focus_editor_next_frame = false;
         self.conv.editor.focus_find_next_frame = false;
         self.conv.editor.find_focus_editor_pending = false;
-        match self.conv.editor.focus_target() {
-            state::EditorFocusTarget::Editor => self.conv.editor.focus_editor_next_frame = true,
-            // A terminal tab in front of the chat takes focus instead of the composer.
-            state::EditorFocusTarget::ChatInput => {
-                if !self.focus_terminal_tab_in_front() {
-                    self.conv.composer.focus_next_frame = true;
-                }
-            }
+        // The focused group's view: a file beside a focused chat leaves the keys to the chat.
+        if self.editor_in_front() {
+            self.conv.editor.focus_editor_next_frame = true;
+        } else if !self.focus_terminal_tab_in_front() {
+            // A terminal tab in front takes focus instead of the composer.
+            self.conv.composer.focus_next_frame = true;
         }
     }
 
@@ -205,9 +203,11 @@ impl OxiApp {
     }
 
     /// Hides the editor so the tab in front shows (a terminal tab, say), without bringing the
-    /// current chat's tab forward as [`OxiApp::reveal_chat_view`] does.
+    /// current chat's tab forward as [`OxiApp::reveal_chat_view`] does. Where the worktree has
+    /// tabs, the layout already says what shows, and the editor may stay beside it in the other
+    /// group ([`OxiApp::follow_file_tabs`] hides it otherwise).
     pub(crate) fn uncover_tab_view(&mut self) {
-        if self.conv.editor.active.is_some() {
+        if self.active_layout().is_none() && self.conv.editor.active.is_some() {
             self.conv.editor.hidden_active = self.conv.editor.active.take();
         }
     }
@@ -354,8 +354,6 @@ impl OxiApp {
                 worker_owners: Default::default(),
                 comment_draft: None,
                 setup_script_editor: None,
-                split: None,
-                pending_split: None,
                 chores: Vec::new(),
                 right_sidebar,
                 git_ui: state::GitUiState::default(),
@@ -622,17 +620,20 @@ impl OxiApp {
             .is_some_and(|s| s.stream_error.is_some())
     }
 
-    /// Whether the active chat transcript is the content currently visible in the main column.
-    /// A file editor, diff, Settings, the landing view or an unfocused app all count as the chat
-    /// being out of focus.
+    /// Whether the current chat's transcript is on screen: it is a shown group's active tab
+    /// (before the worktree's tabs load, the editor isn't over it). Settings, the landing view
+    /// or an unfocused app all count as the chat being out of sight.
     pub(crate) fn active_chat_is_visible(&self, ctx: &egui::Context) -> bool {
         let app_focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
-        let editor_covering = !self.conv.editor.split_rendered && self.editor_in_front();
-        app_focused
-            && !self.conv.settings_page.open
-            && !editor_covering
-            && self.terminal_tab_in_front().is_none()
-            && self.current_chat_key().is_some()
+        let Some(current) = self.current_chat_key() else {
+            return false;
+        };
+        let shown = if self.active_layout().is_some() {
+            self.shown_chats().contains(&current)
+        } else {
+            !self.editor_in_front()
+        };
+        app_focused && !self.conv.settings_page.open && shown
     }
 
     pub(crate) fn active_session_mut(&mut self) -> &mut Session {
