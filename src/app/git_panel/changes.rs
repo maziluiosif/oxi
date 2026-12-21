@@ -763,7 +763,8 @@ impl OxiApp {
         );
 
         // Like VS Code: a click shows the change in a diff tab (a preview until double-clicked;
-        // editable for working tree changes); the hover action opens the plain file.
+        // editable for working tree changes), an ⌥-click in the other group; the hover action
+        // opens the plain file.
         if open_file {
             self.open_changed_file(&entry.path);
         } else if response.clicked() {
@@ -772,8 +773,13 @@ impl OxiApp {
             } else {
                 crate::app::file_explorer::DiffSource::WorkTree
             };
-            let preview = !response.double_clicked();
-            self.open_diff_tab(&entry.path, source, None, preview);
+            if response.double_clicked() {
+                self.open_diff_tab(&entry.path, source, None, false);
+            } else if ui.input(|i| i.modifiers.alt) {
+                self.preview_diff_beside(&entry.path, source);
+            } else {
+                self.open_diff_tab(&entry.path, source, None, true);
+            }
         }
         if hovered {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

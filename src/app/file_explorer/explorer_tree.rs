@@ -882,6 +882,14 @@ impl OxiApp {
         let selected = selected_index
             .and_then(|index| self.conv.editor.documents.get(index))
             .is_some_and(|document| document.path == *path);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::SelectableLabel,
+                ui.is_enabled(),
+                selected,
+                &entry.name,
+            )
+        });
         if ui.is_rect_visible(rect) {
             let (icon, color) = file_icon(path);
             paint_explorer_row(ui, rect, response.hovered(), selected);
@@ -909,12 +917,16 @@ impl OxiApp {
             ui.label(super::support::display_path(root, path));
         });
         // A single click opens a preview tab, which the next single click replaces; a double
-        // click keeps it.
+        // click keeps it; an ⌥-click previews it in the other group.
         if response.double_clicked() {
             self.open_editor_file(path.clone());
             self.conv.editor.focus_editor_next_frame = true;
         } else if response.clicked() {
-            self.preview_editor_file(path.clone());
+            if ui.input(|i| i.modifiers.alt) {
+                self.preview_editor_file_beside(path.clone());
+            } else {
+                self.preview_editor_file(path.clone());
+            }
             self.conv.editor.focus_editor_next_frame = true;
         }
         response.context_menu(|ui| self.render_path_context_menu(ui, path, false));

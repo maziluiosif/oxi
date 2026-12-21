@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use super::*;
 use crate::app::layout::persist::LayoutFile;
-use crate::app::layout::{LayoutStore, Place};
+use crate::app::layout::{DiffSource, LayoutStore, Place};
 use crate::app::state::Workspace;
 
 /// A worktree folder on disk with `a.rs` and `b.rs`, its path canonical as documents keep it.
@@ -316,6 +316,127 @@ fn a_link_from_the_chat_opens_in_its_group_when_not_split_and_plain_opens_stay_i
     app.open_editor_file(folder.join("b.rs"));
     frame(&mut app);
     assert_eq!(groups(&app), [vec!["Left", "a.rs"], vec!["Right", "b.rs"]]);
+}
+
+/// Whether the active worktree's tab showing a file named `name` is a preview.
+fn is_preview(app: &OxiApp, name: &str) -> bool {
+    let layout = app.active_layout().expect("loaded");
+    let tab = layout
+        .groups()
+        .into_iter()
+        .flat_map(|group| layout.group(group).unwrap().tabs().to_vec())
+        .find(|tab| match layout.tab(*tab).unwrap().key() {
+            TabKey::File(path) | TabKey::Diff { path, .. } => path.ends_with(name),
+            _ => false,
+        })
+        .unwrap_or_else(|| panic!("no tab for {name}"));
+    layout.tab(tab).unwrap().preview()
+}
+
+#[test]
+fn option_click_in_explorer_previews_the_file_in_the_other_group_splitting_the_view() {
+    let folder = Folder::new();
+    let mut app = app(&folder);
+
+    app.preview_editor_file_beside(folder.join("a.rs"));
+    frame(&mut app);
+
+    assert_eq!(groups(&app), [vec!["Left", "Right"], vec!["a.rs"]]);
+    assert!(is_preview(&app, "a.rs"));
+    assert!(app.editor_in_front(), "the new group has focus");
+    let shown = app.conv.editor.active_document().map(|d| d.path.clone());
+    assert_eq!(shown, Some(folder.join("a.rs")));
+
+    // From the chat's group again: the next ⌥-click replaces that preview.
+    app.focus_group(app.active_layout().unwrap().groups()[0]);
+    app.preview_editor_file_beside(folder.join("b.rs"));
+    frame(&mut app);
+    assert_eq!(groups(&app), [vec!["Left", "Right"], vec!["b.rs"]]);
+    assert!(is_preview(&app, "b.rs"));
+}
+
+#[test]
+fn option_click_in_explorer_moves_the_files_preview_beside() {
+    let folder = Folder::new();
+    let mut app = app(&folder);
+    app.preview_editor_file(folder.join("a.rs"));
+    frame(&mut app);
+    assert_eq!(groups(&app), [vec!["Left", "Right", "a.rs"]]);
+
+    app.preview_editor_file_beside(folder.join("a.rs"));
+    frame(&mut app);
+
+    assert_eq!(groups(&app), [vec!["Left", "Right"], vec!["a.rs"]]);
+    assert!(is_preview(&app, "a.rs"));
+}
+
+/// Seam 3: the ⌥ of a click on Explorer's row reaches the open.
+#[test]
+fn option_clicking_a_file_row_in_explorer_opens_it_beside() {
+    use egui_kittest::kittest::Queryable as _;
+
+    let folder = Folder::new();
+    let mut app = app(&folder);
+    // No git worker for the tree's decorations.
+    app.conv.git_ui.rx = Some(std::sync::mpsc::channel().1);
+    let mut theme_ready = false;
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(300.0, 400.0))
+        .build_ui_state(
+            |ui, app| {
+                if !theme_ready {
+                    crate::theme::apply_theme(ui.ctx(), "dark");
+                    theme_ready = true;
+                    return;
+                }
+                app.render_file_explorer(ui);
+            },
+            app,
+        );
+    harness.run_steps(3);
+
+    harness
+        .get_by_label("a.rs")
+        .click_modifiers(egui::Modifiers::ALT);
+    harness.run_steps(2);
+    frame(harness.state_mut());
+
+    assert_eq!(
+        groups(harness.state()),
+        [vec!["Left", "Right"], vec!["a.rs"]]
+    );
+    assert!(is_preview(harness.state(), "a.rs"));
+}
+
+#[test]
+fn option_click_on_a_change_in_source_control_previews_its_diff_in_the_other_group() {
+    let folder = Folder::new();
+    let mut app = app(&folder);
+
+    app.preview_diff_beside("a.rs", DiffSource::WorkTree);
+    frame(&mut app);
+
+    assert_eq!(groups(&app), [vec!["Left", "Right"], vec!["a.rs (diff)"]]);
+    assert!(is_preview(&app, "a.rs"));
+    assert!(app.editor_in_front(), "the new group has focus");
+
+    // A plain click there previews in the focused group, in place of that preview.
+    app.open_diff_tab("b.rs", DiffSource::Staged, None, true);
+    frame(&mut app);
+    assert_eq!(groups(&app), [vec!["Left", "Right"], vec!["b.rs (diff)"]]);
+
+    // Its diff previewed next to the chat, then ⌥-clicked: it moves beside, still a preview.
+    app.focus_group(app.active_layout().unwrap().groups()[0]);
+    app.open_diff_tab("a.rs", DiffSource::Staged, None, true);
+    frame(&mut app);
+    assert_eq!(
+        groups(&app),
+        [vec!["Left", "Right", "a.rs (diff)"], vec!["b.rs (diff)"]]
+    );
+    app.preview_diff_beside("a.rs", DiffSource::Staged);
+    frame(&mut app);
+    assert_eq!(groups(&app), [vec!["Left", "Right"], vec!["a.rs (diff)"]]);
+    assert!(is_preview(&app, "a.rs"));
 }
 
 #[test]

@@ -221,9 +221,15 @@ impl Worktree {
         }
     }
 
-    /// Opens `key` at `place`, or focuses the tab that already shows it.
+    /// Opens `key` at `place`, or focuses the tab that already shows it. Opened in the other
+    /// group (⌥-click), a tab open in the active group moves there.
     fn open(&mut self, key: TabKey, place: Place, preview: bool, facts: &dyn Facts) -> Outcome {
         if let Some(existing) = self.existing(&key) {
+            if matches!(place, Place::Other)
+                && self.layout.group_of(existing) == Some(self.layout.active_group())
+            {
+                self.move_to_other_group(existing, preview, facts);
+            }
             return self.show_existing(existing, preview);
         }
         let active = self.layout.active_group();
@@ -309,6 +315,43 @@ impl Worktree {
         key.is_unique().then(|| self.layout.find(key)).flatten()
     }
 
+    /// `group`'s preview tab, which a new preview there replaces. A preview with unsaved edits
+    /// stays, made permanent, since replacing it would lose them: then None.
+    fn preview_giving_way(&mut self, group: GroupId, facts: &dyn Facts) -> Option<TabId> {
+        let old = self.layout.preview_in(group)?;
+        if let Some(doc) = self.layout.tab(old).and_then(|t| t.key.document())
+            && facts.unsaved(&doc)
+        {
+            self.promote(old);
+            return None;
+        }
+        Some(old)
+    }
+
+    /// ⌥-click on tab `tab` of the active group: it moves to the end of the other group,
+    /// splitting the view if need be. A preview opened as a preview stays one, in place of the
+    /// other group's preview; otherwise it is made permanent, as Move to Other Group makes it.
+    fn move_to_other_group(&mut self, tab: TabId, preview: bool, facts: &dyn Facts) {
+        if !(preview && self.layout.tab(tab).is_some_and(|t| t.preview)) {
+            self.split(tab);
+            return;
+        }
+        let Some(target) = self.split_target(tab) else {
+            return;
+        };
+        let replaced = self.preview_giving_way(target, facts);
+        let index = replaced
+            .and_then(|old| {
+                let tabs = self.layout.group(target)?.tabs();
+                tabs.iter().position(|t| *t == old)
+            })
+            .unwrap_or(usize::MAX);
+        self.layout.relocate(tab, target, index);
+        if let Some(old) = replaced {
+            self.layout.remove(old);
+        }
+    }
+
     /// Focuses a tab that is already open; a permanent open makes it permanent.
     fn show_existing(&mut self, tab: TabId, preview: bool) -> Outcome {
         if !preview {
@@ -349,15 +392,11 @@ impl Worktree {
             last_outcome: None,
             unseen: false,
         };
-        let mut replaced = preview.then(|| self.layout.preview_in(group)).flatten();
-        // A preview with unsaved edits stays, made permanent: replacing it would lose them.
-        if let Some(old) = replaced
-            && let Some(doc) = self.layout.tab(old).and_then(|t| t.key.document())
-            && facts.unsaved(&doc)
-        {
-            self.promote(old);
-            replaced = None;
-        }
+        let replaced = if preview {
+            self.preview_giving_way(group, facts)
+        } else {
+            None
+        };
         let id = match replaced {
             Some(old) => self.layout.replace(old, tab),
             None => Some(self.layout.insert(group, index, tab)),
@@ -712,17 +751,22 @@ impl Worktree {
     /// Split Right / Move to Other Group. The only tab of the only group stays where it is: a
     /// split would leave an empty group behind, which collapses at once.
     fn split(&mut self, tab: TabId) {
-        let Some(group) = self.layout.group_of(tab) else {
-            return;
-        };
-        let target = match self.layout.other_group(group) {
-            Some(other) => other,
+        if let Some(target) = self.split_target(tab) {
+            self.move_tab(tab, target, usize::MAX);
+        }
+    }
+
+    /// The group `tab` moves to when it goes to the other group: that group, else a new one.
+    /// None for the only tab of the only group.
+    fn split_target(&mut self, tab: TabId) -> Option<GroupId> {
+        let group = self.layout.group_of(tab)?;
+        match self.layout.other_group(group) {
+            Some(other) => Some(other),
             None if self.layout.group(group).is_some_and(|g| g.tabs().len() > 1) => {
-                self.layout.add_group()
+                Some(self.layout.add_group())
             }
-            None => return,
-        };
-        self.move_tab(tab, target, usize::MAX);
+            None => None,
+        }
     }
 
     /// Pinning makes a tab permanent and puts it last among the pinned tabs; unpinning puts it
