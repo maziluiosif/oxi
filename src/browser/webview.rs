@@ -192,6 +192,7 @@ const INIT_SCRIPT: &str = r#"(function () {
   window.addEventListener('load', notifyNav);
 })();"#;
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 struct QueuedCommand {
     cmd: WebViewCommand,
     started: Option<Arc<Notify>>,
