@@ -38,7 +38,7 @@ impl OxiApp {
         !self.conv.settings_page.open
             && (self.source_control_shown()
                 || self.explorer_shown(ExplorerView::Files)
-                || self.conv.diff_view.open
+                || self.patch_in_front().is_some()
                 || self
                     .conv
                     .editor
@@ -63,8 +63,6 @@ impl OxiApp {
             git_ui.commit_gen_error = None;
             self.restore_commit_gen_stash();
             self.conv.git = GitState::default();
-            self.conv.diff_view = Default::default();
-            self.conv.editor.diff_tab_active = false;
             if matches!(
                 self.conv.confirm_prompt,
                 Some(ConfirmAction::GitDiscard { .. } | ConfirmAction::GitForceDeleteBranch { .. })

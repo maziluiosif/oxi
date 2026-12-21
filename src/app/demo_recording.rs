@@ -971,8 +971,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.app().conv.editor.diff_inline = false;
         let hash = rec.app().conv.git.log.first().map(|c| c.hash.clone());
         if let Some(hash) = hash {
-            rec.app()
-                .request(crate::git::GitOp::ShowCommit(hash.clone()));
+            rec.app().open_commit_tab(&hash, false);
             rec.wait_for_git_diff(&format!("Commit {hash}"));
             rec.still("diff-commit");
             // The commit being shown is highlighted in the History list.
@@ -1025,7 +1024,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                 // Clicking a gutter marker opens the diff at that change.
                 if let Some(index) = rec.app().conv.editor.active {
                     let source = rec.app().gutter_diff_source();
-                    rec.app().open_document_diff(index, source);
+                    rec.app().open_document_diff(index, source, None);
                 }
                 rec.wait_for_diff_editor();
                 rec.app().conv.editor.diff_inline = true;
@@ -1076,7 +1075,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             }
             rec.app().conv.git_ui.tab = crate::app::git_panel::GitTab::Changes;
         }
-        rec.app().close_editor_git_diff();
+        rec.app().close_diff_tabs();
         rec.harness.run_steps(2);
         // An image's diff: the staged picture next to the changed one, then under the divider.
         {

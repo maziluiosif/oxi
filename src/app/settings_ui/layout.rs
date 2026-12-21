@@ -910,7 +910,7 @@ impl OxiApp {
         ui.set_min_width(ui.max_rect().width());
 
         // Same spot and look as the chat sidebar's "New chat": the way out comes first.
-        let back_label = if self.conv.editor.active.is_some() || self.conv.diff_view.open {
+        let back_label = if self.editor_in_front() {
             "Back to editor"
         } else {
             "Back to chat"

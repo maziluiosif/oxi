@@ -49,7 +49,7 @@ impl OxiApp {
             .editor
             .active_document()
             .is_some_and(|document| document.media.is_none())
-            || (self.conv.diff_view.open && self.conv.git.diff.is_some());
+            || self.patch_in_front().is_some();
         let editor_shown = !self.conv.settings_page.open && code_shown;
         if !editor_shown {
             if reset {

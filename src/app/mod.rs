@@ -204,14 +204,12 @@ impl OxiApp {
         self.focus_current_chat_tab();
     }
 
-    /// Hides the editor and the history git-diff view so the tab in front shows (a terminal
-    /// tab, say), without bringing the current chat's tab forward as
-    /// [`OxiApp::reveal_chat_view`] does.
+    /// Hides the editor so the tab in front shows (a terminal tab, say), without bringing the
+    /// current chat's tab forward as [`OxiApp::reveal_chat_view`] does.
     pub(crate) fn uncover_tab_view(&mut self) {
         if self.conv.editor.active.is_some() {
             self.conv.editor.hidden_active = self.conv.editor.active.take();
         }
-        self.conv.diff_view.open = false;
     }
 
     pub fn new() -> Self {
@@ -348,7 +346,6 @@ impl OxiApp {
                 },
                 first_run_pick_pending: first_run,
                 shortcuts_query: None,
-                diff_view: state::DiffViewState::default(),
                 transcripts: transcripts::ChatTranscripts::default(),
                 worktree_ops: Vec::new(),
                 worktree_setups: Vec::new(),
@@ -630,9 +627,7 @@ impl OxiApp {
     /// being out of focus.
     pub(crate) fn active_chat_is_visible(&self, ctx: &egui::Context) -> bool {
         let app_focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
-        let editor_covering = !self.conv.editor.split_rendered
-            && (self.conv.editor.active_document().is_some()
-                || (self.conv.diff_view.open && self.conv.git.diff.is_some()));
+        let editor_covering = !self.conv.editor.split_rendered && self.editor_in_front();
         app_focused
             && !self.conv.settings_page.open
             && !editor_covering

@@ -44,7 +44,7 @@ impl OxiApp {
         }
     }
 
-    /// Close every unpinned editor tab, including the git diff tab; unsaved documents ask first
+    /// Close every unpinned editor tab, diff and commit tabs included; unsaved documents ask first
     /// (Save all / Don't save / Cancel).
     pub(crate) fn request_close_all_editor_tabs(&mut self) {
         if let Some(index) = self
@@ -73,17 +73,6 @@ impl OxiApp {
     /// strip, that is the layout's Close All, which also closes the tabs whose file has not
     /// loaded yet and asks again about files that got unsaved changes meanwhile (Q52).
     fn close_all_editor_documents(&mut self) {
-        if self.conv.diff_view.open {
-            self.close_editor_git_diff();
-        }
-        let active_is_pinned = self
-            .conv
-            .editor
-            .active_document()
-            .is_some_and(|d| self.document_pinned(d));
-        if !active_is_pinned {
-            self.conv.editor.markdown_preview_active = false;
-        }
         let wi = self.conv.active_workspace;
         if self.layouts.is_loaded(&self.layout_root(wi)) {
             let confirmed = self
@@ -98,6 +87,7 @@ impl OxiApp {
             self.request_close_tabs(Command::CloseEditorTabs { confirmed });
             return;
         }
+        self.close_diff_tabs();
         for index in (0..self.conv.editor.documents.len()).rev() {
             if !self.conv.editor.documents[index].pinned {
                 self.close_editor_document(index);
@@ -170,11 +160,7 @@ impl OxiApp {
         self.drop_document(index);
         if self.conv.editor.active.is_some() {
             self.conv.editor.focus_editor_next_frame = true;
-        } else if self.conv.editor.documents.is_empty()
-            && !(self.conv.editor.diff_tab_active
-                && self.conv.diff_view.open
-                && self.conv.git.diff.is_some())
-        {
+        } else if self.conv.editor.documents.is_empty() && !self.editor_in_front() {
             self.focus_active_view_next_frame();
         }
     }

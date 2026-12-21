@@ -618,23 +618,15 @@ impl OxiApp {
             .input(|i| i.pointer.hover_pos())
             .is_some_and(|p| rect.contains(p));
 
-        // Selection highlight if this is the currently-viewed diff.
-        let selected = match self.active_diff_target() {
-            Some((path, source)) => {
-                path == entry.path
-                    && matches!(
-                        (source, staged),
-                        (crate::app::file_explorer::DiffSource::Staged, true)
-                            | (crate::app::file_explorer::DiffSource::WorkTree, false)
-                    )
-            }
-            None => {
-                self.conv.diff_view.open
-                    && self.conv.editor.diff_tab_active
-                    && self.conv.git.current_diff_path.as_deref() == Some(entry.path.as_str())
-                    && self.conv.git.current_diff_staged.unwrap_or(false) == staged
-            }
-        };
+        // Selection highlight if this is the diff in front.
+        let selected = self.active_diff_target().is_some_and(|(path, source)| {
+            path == entry.path
+                && matches!(
+                    (source, staged),
+                    (crate::app::file_explorer::DiffSource::Staged, true)
+                        | (crate::app::file_explorer::DiffSource::WorkTree, false)
+                )
+        });
 
         let fill = if selected {
             c_row_active()
@@ -770,8 +762,8 @@ impl OxiApp {
             },
         );
 
-        // Like VS Code: a click shows the change as a diff in the file's editor tab (editable
-        // for working tree changes); the hover action opens the plain file.
+        // Like VS Code: a click shows the change in a diff tab (a preview until double-clicked;
+        // editable for working tree changes); the hover action opens the plain file.
         if open_file {
             self.open_changed_file(&entry.path);
         } else if response.clicked() {
@@ -780,15 +772,8 @@ impl OxiApp {
             } else {
                 crate::app::file_explorer::DiffSource::WorkTree
             };
-            // A deleted or binary file has no editable text: show its patch instead.
-            if !self.open_diff_editor(&entry.path, source, None) {
-                self.request(GitOp::ShowDiff {
-                    path: entry.path.clone(),
-                    staged,
-                });
-                self.conv.diff_view.open = true;
-                self.conv.editor.diff_tab_active = true;
-            }
+            let preview = !response.double_clicked();
+            self.open_diff_tab(&entry.path, source, None, preview);
         }
         if hovered {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -804,7 +789,6 @@ impl OxiApp {
         let first_changed_line = self
             .git_gutter_line_changes(relative)
             .and_then(|changes| changes.iter().map(|change| change.line).min());
-        self.close_editor_git_diff();
         self.apply_diff_action(crate::ui::diff_view::DiffAction::OpenFile {
             path: relative.to_owned(),
             line: first_changed_line.map(|line| line + 1),

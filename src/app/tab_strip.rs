@@ -1,15 +1,17 @@
-//! The centre's tab strip: the active worktree's tabs, chats, files and terminals alike.
+//! The centre's tab strip: the active worktree's tabs, chats, files, diffs, commits and
+//! terminals alike.
 //!
 //! A chat tab shows its chat's provider icon, status glyph and title, bold while the chat is
-//! unseen; a file tab its file's icon and name (see [`file_tab`]); a terminal tab what runs in
-//! it. The tab in front is highlighted. The strip scrolls sideways when the tabs overflow, "+"
-//! opens a new chat, terminal or untitled file, and "⌄" lists every tab. A tab's ✕, a middle
-//! click or its menu's Close closes it; a closed chat is stopped and archived. Every tab's menu
-//! also has Close Others, Close to the Right and Pin / Unpin. A pinned tab sits first and shows
-//! a pin in place of its ✕ (a click unpins it); no close reaches it, single or bulk. Dragging a
-//! tab moves it among its group's pinned or other tabs. A chat tab's menu also renames the chat
-//! (one name for both), copies its session file's path, or marks it read or unread. Diffs join
-//! the strip in a later ticket.
+//! unseen; a file, untitled buffer, diff or commit tab its icon and label (see [`file_tab`]); a
+//! terminal tab what runs in it. The tab in front is highlighted. Back / forward at the left
+//! retrace the tabs shown, in any group, one history per worktree. The strip scrolls sideways
+//! when the tabs overflow, "+" opens a new chat, terminal or untitled file, and "⌄" lists every
+//! tab. A tab's ✕, a middle click or its menu's Close closes it; a closed chat is stopped and
+//! archived. Every tab's menu also has Close Others, Close to the Right and Pin / Unpin. A pinned
+//! tab sits first and shows a pin in place of its ✕ (a click unpins it); no close reaches it,
+//! single or bulk. Dragging a tab moves it among its group's pinned or other tabs. A chat tab's
+//! menu also renames the chat (one name for both), copies its session file's path, or marks it
+//! read or unread.
 
 mod file_tab;
 
@@ -30,6 +32,7 @@ const ICON: f32 = 14.0;
 const GAP: f32 = 6.0;
 const DROPDOWN_W: f32 = 26.0;
 const CLOSE_W: f32 = 16.0;
+const NAV_W: f32 = 22.0;
 
 /// What the strip asks for this frame.
 enum StripAction {
@@ -50,8 +53,10 @@ enum StripAction {
     NewChat,
     NewTerminal,
     NewFile,
-    /// A file, untitled buffer or the scratchpad's tab.
+    /// A file, untitled buffer, the scratchpad, a diff or a commit's tab.
     File(TabId, FileTabAction),
+    /// Back (`true`) or forward through the tabs shown.
+    Go(bool),
 }
 
 impl OxiApp {
@@ -69,12 +74,26 @@ impl OxiApp {
         let reveal = self.layouts.strip_shown != shown;
         self.layouts.strip_shown = shown;
         let labels = self.file_tab_labels(&tabs);
+        let root = self.layout_root(wi);
+        let can_go = [
+            self.layouts.store.can_go_back(&root),
+            self.layouts.store.can_go_forward(&root),
+        ];
         let mut action = None;
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), STRIP_H),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
+                for (back, icon, label) in [
+                    (true, ICON_CHEVRON_LEFT, "Go Back"),
+                    (false, ICON_CHEVRON_RIGHT, "Go Forward"),
+                ] {
+                    let enabled = can_go[usize::from(!back)];
+                    if nav_button(ui, icon, label, enabled).clicked() {
+                        action = Some(StripAction::Go(back));
+                    }
+                }
                 let strip_w = (ui.available_width() - 2.0 * DROPDOWN_W).max(0.0);
                 egui::ScrollArea::horizontal()
                     .id_salt("chat_tab_strip")
@@ -154,7 +173,24 @@ impl OxiApp {
             Some(StripAction::NewTerminal) => self.open_terminal_tab(),
             Some(StripAction::NewFile) => self.new_untitled_file(),
             Some(StripAction::File(tab, action)) => self.file_tab_action(ui.ctx(), tab, action),
+            Some(StripAction::Go(back)) => self.go_through_tabs(back),
             None => {}
+        }
+    }
+
+    /// Back (`true`) or forward through the tabs the active worktree showed: the tab comes to
+    /// the front as a click on it would bring it. A closed file, diff or commit comes back as a
+    /// preview.
+    pub(crate) fn go_through_tabs(&mut self, back: bool) {
+        let wi = self.conv.active_workspace;
+        let command = if back {
+            super::layout::Command::Back
+        } else {
+            super::layout::Command::Forward
+        };
+        self.apply_layout(wi, command);
+        if let Some((tab, _)) = self.front_tab() {
+            self.show_tab(tab);
         }
     }
 
@@ -748,6 +784,30 @@ fn tab_digit(event: &egui::Event, mac: bool) -> Option<usize> {
         return None;
     }
     super::file_explorer::digit(physical_key.unwrap_or(*key))
+}
+
+/// Back or forward at the left of the strip: a chevron, faint while there is nowhere to go.
+fn nav_button(ui: &mut Ui, icon: &str, label: &str, enabled: bool) -> egui::Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(NAV_W, STRIP_H - 4.0), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let hovered = enabled && response.hovered();
+    if hovered {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS_ROW), c_row_hover());
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let color = match (enabled, hovered) {
+        (false, _) => c_text_faint(),
+        (true, true) => c_text(),
+        (true, false) => c_text_muted(),
+    };
+    crate::ui::chrome::paint_icon_glyph(ui.painter(), rect.center(), icon, FS_SMALL, color);
+    response.on_hover_text(label)
 }
 
 #[cfg(test)]
