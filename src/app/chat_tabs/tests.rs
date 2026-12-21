@@ -10,6 +10,7 @@ use egui_kittest::kittest::Queryable as _;
 use super::*;
 use crate::app::SessionKey;
 use crate::app::state::Workspace;
+use crate::app::tab_strip::TabStep;
 
 const HOUR: u64 = 3600;
 const WEEK: u64 = 7 * 24 * HOUR;
@@ -229,13 +230,13 @@ fn tab_keys_step_and_pick_tabs_in_strip_order() {
     app.restore_layouts();
     app.new_chat();
     app.select_session_in_workspace(0, row(&app, 0, "A1"));
-    assert!(app.step_tab(false));
+    assert!(app.step_tab(TabStep::Next));
     assert_eq!(active_title(&app), "A2");
-    app.step_tab(false);
+    app.step_tab(TabStep::Next);
     assert_eq!(active_title(&app), "New chat");
-    app.step_tab(false);
+    app.step_tab(TabStep::Next);
     assert_eq!(active_title(&app), "A1", "wraps around");
-    app.step_tab(true);
+    app.step_tab(TabStep::Previous);
     assert_eq!(active_title(&app), "New chat");
 
     app.select_tab(2);

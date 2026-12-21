@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, CornerRadius, Galley, Rect, Response, Sense, Ui};
 
-use super::{GAP, ICON, STRIP_H, TAB_MAX_W, TAB_PAD_X, pin_button};
+use super::{GAP, ICON, STRIP_H, TAB_MAX_W, TAB_PAD_X, TabState, pin_button};
 use crate::theme::*;
 
 /// Room for the corner (✕, pin or unsaved dot) at the right of a tab.
@@ -35,21 +35,16 @@ pub(super) struct TabShell {
 }
 
 impl TabShell {
-    /// Lays out a tab whose icon is followed by `after_icon` of content (`extra`, then the
-    /// label), announces it as `state`, scrolls it into view when it is `active` and to be
-    /// `reveal`ed, and paints its fill and, when active, its accent bar.
-    pub(super) fn new(
-        ui: &mut Ui,
-        after_icon: f32,
-        state: &str,
-        active: bool,
-        reveal: bool,
-    ) -> Self {
+    /// Lays out a tab whose icon is followed by `after_icon` of content (what sits before the
+    /// label, then the label), announces it as `announced`, scrolls it into view when `state`
+    /// says to, and paints its fill and, when it is in front, its accent bar.
+    pub(super) fn new(ui: &mut Ui, after_icon: f32, announced: &str, state: TabState) -> Self {
+        let TabState { active, reveal } = state;
         let width = TAB_PAD_X * 2.0 + ICON + GAP + after_icon + CORNER_SLOT;
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(width, STRIP_H - 4.0), Sense::click_and_drag());
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), active, state)
+            egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), active, announced)
         });
         if active && reveal {
             response.scroll_to_me(None);

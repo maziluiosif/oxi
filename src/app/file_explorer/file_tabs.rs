@@ -23,6 +23,7 @@ use super::super::layout::{
     Command, Confirm, ConfirmItem, DiffSource, DocRef, Layout, Place, TabId, TabKey,
 };
 use super::super::state::{EditorDocument, EditorPrompt};
+use super::super::tab_strip::TabStep;
 use super::untitled::untitled_name;
 
 /// A tab of the strip, with what it shows.
@@ -704,14 +705,14 @@ impl OxiApp {
 
     /// Ctrl+Tab / Ctrl+⇧Tab and ⌘⇧] / [: the next or previous tab of the active worktree, in
     /// strip order, wrapping. `false` when the worktree has no tabs yet.
-    pub(crate) fn step_tab(&mut self, back: bool) -> bool {
+    pub(crate) fn step_tab(&mut self, step: TabStep) -> bool {
         let Some(tabs) = self.strip_tabs(self.conv.active_workspace) else {
             return false;
         };
         let order: Vec<TabId> = tabs.iter().map(StripTab::tab).collect();
         let current = self.front_tab().map(|(tab, _)| tab);
         let next = match current {
-            Some(current) => super::super::sidebar::stepping::stepped(&order, current, back),
+            Some(current) => super::super::sidebar::stepping::stepped(&order, current, step.back()),
             None => order.first().copied(),
         };
         if let Some(next) = next {

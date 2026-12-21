@@ -8,7 +8,7 @@ use eframe::egui::{self, FontId, Ui};
 use super::super::OxiApp;
 use super::super::file_explorer::{FileTabAction, FileTabLook, StripTab, file_icon};
 use super::tab_shell::{TabShell, label_width};
-use super::{StripAction, corner_action, tab_menu};
+use super::{SplitState, StripAction, TabState, corner_action, tab_menu};
 use crate::theme::*;
 
 impl OxiApp {
@@ -18,9 +18,10 @@ impl OxiApp {
         ui: &mut Ui,
         tab: &StripTab,
         label: &str,
-        (active, reveal): (bool, bool),
-        splits: (bool, bool),
+        state: TabState,
+        splits: SplitState,
     ) -> Option<StripAction> {
+        let active = state.active;
         let id = tab.tab();
         let look = self.file_tab_look(tab);
         let (glyph, glyph_color) = match tab {
@@ -42,17 +43,17 @@ impl OxiApp {
         }
         job.wrap = egui::text::TextWrapping::truncate_at_width(label_width(0.0));
         let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-        let mut state = label.to_owned();
+        let mut announced = label.to_owned();
         for (on, note) in [
             (look.dirty, ", unsaved"),
             (look.gone, ", deleted"),
             (look.preview, ", preview"),
         ] {
             if on {
-                state.push_str(note);
+                announced.push_str(note);
             }
         }
-        let shell = TabShell::new(ui, galley.size().x, &state, active, reveal);
+        let shell = TabShell::new(ui, galley.size().x, &announced, state);
         ui.painter().text(
             shell.icon_center(),
             egui::Align2::CENTER_CENTER,

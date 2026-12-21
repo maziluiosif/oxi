@@ -36,6 +36,38 @@ const GAP: f32 = 6.0;
 const DROPDOWN_W: f32 = 26.0;
 const NAV_W: f32 = 22.0;
 
+/// How a tab of the strip is drawn this frame.
+#[derive(Clone, Copy)]
+struct TabState {
+    /// It is its group's tab in front.
+    active: bool,
+    /// It came to the front since the strip was last drawn: scroll it into view.
+    reveal: bool,
+}
+
+/// What a tab's menu offers about the two groups.
+#[derive(Clone, Copy)]
+struct SplitState {
+    /// The tab can go to the other group (there is one, or it is not its group's only tab).
+    can_split: bool,
+    /// There are two groups.
+    split: bool,
+}
+
+/// Ctrl+Tab and ⌘⇧] / [: which way to step through the strip's tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TabStep {
+    Next,
+    Previous,
+}
+
+impl TabStep {
+    /// Stepping back, as the stepping functions take it.
+    pub(crate) fn back(self) -> bool {
+        self == Self::Previous
+    }
+}
+
 /// What the strip asks for this frame.
 enum StripAction {
     Show(usize),
@@ -87,7 +119,10 @@ impl OxiApp {
         if tabs.is_empty() {
             return;
         }
-        let can_split = split || tabs.len() > 1;
+        let splits = SplitState {
+            can_split: split || tabs.len() > 1,
+            split,
+        };
         let shown = front.map(|tab| (self.layout_root(wi), tab));
         let reveal = self.layouts.strip_shown.get(&group) != shown.as_ref();
         match shown {
@@ -129,31 +164,20 @@ impl OxiApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             for (tab, label) in tabs.iter().zip(&labels) {
-                                let active = Some(tab.tab()) == front;
+                                let state = TabState {
+                                    active: Some(tab.tab()) == front,
+                                    reveal,
+                                };
                                 let picked = match (tab, label) {
-                                    (StripTab::Chat(chat), _) => self.chat_tab(
-                                        ui,
-                                        wi,
-                                        *chat,
-                                        active,
-                                        reveal,
-                                        (can_split, split),
-                                    ),
-                                    (StripTab::Terminal(id, n), _) => self.terminal_tab(
-                                        ui,
-                                        wi,
-                                        *id,
-                                        *n,
-                                        (active, reveal),
-                                        (can_split, split),
-                                    ),
-                                    (_, Some(label)) => self.file_tab(
-                                        ui,
-                                        tab,
-                                        label,
-                                        (active, reveal),
-                                        (can_split, split),
-                                    ),
+                                    (StripTab::Chat(chat), _) => {
+                                        self.chat_tab(ui, wi, *chat, state, splits)
+                                    }
+                                    (StripTab::Terminal(id, n), _) => {
+                                        self.terminal_tab(ui, wi, *id, *n, state, splits)
+                                    }
+                                    (_, Some(label)) => {
+                                        self.file_tab(ui, tab, label, state, splits)
+                                    }
                                     (_, None) => None,
                                 };
                                 if let Some(a) = picked {
@@ -254,18 +278,22 @@ impl OxiApp {
         wi: usize,
         tab: TabId,
         n: usize,
-        (active, reveal): (bool, bool),
-        splits: (bool, bool),
+        state: TabState,
+        splits: SplitState,
     ) -> Option<StripAction> {
         let title = self.terminal_tab_title(wi, tab, n);
-        let text_color = if active { c_text() } else { c_text_muted() };
+        let text_color = if state.active {
+            c_text()
+        } else {
+            c_text_muted()
+        };
         let galley = ui.painter().layout(
             title.clone(),
             FontId::proportional(FS_SMALL),
             text_color,
             label_width(0.0),
         );
-        let shell = TabShell::new(ui, galley.size().x, &title, active, reveal);
+        let shell = TabShell::new(ui, galley.size().x, &title, state);
         crate::ui::chrome::paint_icon_glyph(
             ui.painter(),
             shell.icon_center(),
@@ -301,10 +329,10 @@ impl OxiApp {
         ui: &mut Ui,
         wi: usize,
         tab: ChatTab,
-        active: bool,
-        reveal: bool,
-        splits: (bool, bool),
+        state: TabState,
+        splits: SplitState,
     ) -> Option<StripAction> {
+        let active = state.active;
         let session = &self.conv.workspaces[wi].sessions[tab.si];
         let chat = session.chat_id;
         let title = sidebar_session_title_display(&session.title);
@@ -333,7 +361,7 @@ impl OxiApp {
         let galley = ui
             .painter()
             .layout(title.clone(), font, text_color, label_width(glyph_w));
-        let shell = TabShell::new(ui, glyph_w + galley.size().x, &title, active, reveal);
+        let shell = TabShell::new(ui, glyph_w + galley.size().x, &title, state);
         let icon = egui::Rect::from_center_size(shell.icon_center(), egui::vec2(ICON, ICON));
         let tone = if active {
             IconTone::Active
@@ -589,13 +617,12 @@ fn pin_button(
 
 /// The items every tab's menu starts with: the closes, Pin or Unpin, then Split Right (Move to
 /// Other Group while split) and Merge Groups. A pinned tab can't be closed; the bulk closes
-/// leave pinned tabs alone. `(can_split, split)`: whether the tab can go to the other group,
-/// and whether there is one.
+/// leave pinned tabs alone.
 fn tab_menu(
     ui: &mut Ui,
     tab: TabId,
     pinned: bool,
-    (can_split, split): (bool, bool),
+    SplitState { can_split, split }: SplitState,
 ) -> Option<StripAction> {
     let mut picked = None;
     if ui
@@ -675,8 +702,8 @@ fn new_tab_menu(ui: &mut Ui) -> Option<StripAction> {
     picked
 }
 
-/// Takes ⌘⇧] / ⌘⇧[ (macOS) out of this frame's input: `Some(back)` steps the tabs.
-pub(crate) fn take_tab_bracket(input: &mut egui::InputState) -> Option<bool> {
+/// Takes ⌘⇧] / ⌘⇧[ (macOS) out of this frame's input: the step through the tabs it asks for.
+pub(crate) fn take_tab_bracket(input: &mut egui::InputState) -> Option<TabStep> {
     if !cfg!(target_os = "macos") {
         return None;
     }
@@ -687,7 +714,7 @@ pub(crate) fn take_tab_bracket(input: &mut egui::InputState) -> Option<bool> {
     bracket_step(&input.events.remove(position))
 }
 
-fn bracket_step(event: &egui::Event) -> Option<bool> {
+fn bracket_step(event: &egui::Event) -> Option<TabStep> {
     let egui::Event::Key {
         key,
         physical_key,
@@ -703,8 +730,8 @@ fn bracket_step(event: &egui::Event) -> Option<bool> {
     }
     // Shift+] arrives as `}` on a US layout; the physical key is still `]`.
     match physical_key.unwrap_or(*key) {
-        egui::Key::CloseBracket => Some(false),
-        egui::Key::OpenBracket => Some(true),
+        egui::Key::CloseBracket => Some(TabStep::Next),
+        egui::Key::OpenBracket => Some(TabStep::Previous),
         _ => None,
     }
 }
@@ -768,7 +795,7 @@ fn nav_button(ui: &mut Ui, icon: &str, label: &str, enabled: bool) -> egui::Resp
 
 #[cfg(test)]
 mod tests {
-    use super::{bracket_step, tab_digit};
+    use super::{TabStep, bracket_step, tab_digit};
     use eframe::egui::{Event, Key, Modifiers};
 
     fn press(key: Key, physical: Option<Key>, modifiers: Modifiers) -> Event {
@@ -814,11 +841,11 @@ mod tests {
                 Some(Key::CloseBracket),
                 shifted
             )),
-            Some(false)
+            Some(TabStep::Next)
         );
         assert_eq!(
             bracket_step(&press(Key::OpenBracket, None, shifted)),
-            Some(true)
+            Some(TabStep::Previous)
         );
         assert_eq!(
             bracket_step(&press(Key::CloseBracket, None, cmd)),

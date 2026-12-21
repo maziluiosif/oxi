@@ -8,6 +8,7 @@ use super::super::super::OxiApp;
 use super::super::super::state::Workspace;
 use super::StripTab;
 use crate::app::layout::Command;
+use crate::app::tab_strip::TabStep;
 
 /// A worktree folder on disk with some files, resolved the way open documents store paths.
 pub(in crate::app::file_explorer) struct Folder(pub(in crate::app::file_explorer) PathBuf);
@@ -404,13 +405,13 @@ fn tab_keys_step_and_pick_chats_and_files_in_strip_order() {
     app.open_editor_file(folder.join("a.rs"));
     app.open_editor_file(folder.join("b.rs"));
 
-    assert!(app.step_tab(false));
+    assert!(app.step_tab(TabStep::Next));
     frame(&mut app);
     assert_eq!(shown(&app), "Chat 1", "wraps around");
-    app.step_tab(false);
+    app.step_tab(TabStep::Next);
     frame(&mut app);
     assert_eq!(shown(&app), "a.rs");
-    app.step_tab(true);
+    app.step_tab(TabStep::Previous);
     frame(&mut app);
     assert_eq!(shown(&app), "Chat 1");
 
