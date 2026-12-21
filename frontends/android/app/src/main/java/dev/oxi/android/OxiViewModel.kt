@@ -156,9 +156,13 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui
 
-    /** Images shown in chats, by [chatImageKey] or [fileImageKey]; null when it can't be shown. */
+    /** Images shown in chats, by [chatImageKey], [fileImageKey], or [markdownImageKey]; null when it can't be shown. */
     private val _images = MutableStateFlow<Map<String, ImageBitmap?>>(emptyMap())
     val images: StateFlow<Map<String, ImageBitmap?>> = _images
+
+    /** Error message for images that failed to load, keyed like [images]. */
+    private val _imageErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    val imageErrors: StateFlow<Map<String, String>> = _imageErrors
 
     /** What is typed and not sent, by server, folder and chat. Not in [ui]: it changes per key. */
     private val drafts = HashMap<String, String>()
@@ -1163,6 +1167,12 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     fun chatImageKey(chat: String, message: Int, index: Int) = "chat:$chat:$message:$index"
     fun fileImageKey(path: String) = "file:$path"
 
+    fun markdownImageKey(dest: String): String {
+        val ep = client.current
+        val scope = if (ep != null) "${ep.host}:${ep.port}" else "offline"
+        return "md:$scope:${dest.trim()}"
+    }
+
     /** An image attached to user message [message] of the open chat. */
     fun loadChatImage(message: Int, index: Int) {
         val chat = _ui.value.chat ?: return
@@ -1175,6 +1185,144 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     fun loadFileImage(path: String) {
         val params = JSONObject().put("path", path).put("max", 20_000_000)
         loadImage(fileImageKey(path)) { client.request("fs.read", params) as JSONObject }
+    }
+
+    /** An inline Markdown image (`data:`, `https://`, `file://`, or daemon path). */
+    fun loadMarkdownImage(dest: String) {
+        val key = markdownImageKey(dest)
+        if (key in _images.value || !imageLoads.add(key)) return
+        val context = getApplication<Application>()
+        val chat = _ui.value.chat
+        val ep = client.current
+        val scope = if (ep != null) "${ep.host}:${ep.port}" else "local"
+        val cacheKey = ChatFiles.cacheKey(scope, dest.trim())
+        viewModelScope.launch {
+            val result = runCatching {
+                val bytes = when {
+                    ChatFiles.isDataImageUrl(dest) -> {
+                        ChatFiles.decodeDataImageUrl(dest) ?: error("Invalid embedded image")
+                    }
+                    ChatFiles.isSafeHttpsImageUrl(dest) -> withContext(Dispatchers.IO) {
+                        ChatFiles.readImageCache(context, cacheKey) ?: ChatFiles.fetchHttpsImage(dest).also {
+                            ChatFiles.writeImageCache(context, cacheKey, it)
+                        }
+                    }
+                    else -> {
+                        val ref = ChatFiles.parseLocalFileRef(dest) ?: error("Unsupported image path")
+                        val cached = withContext(Dispatchers.IO) { ChatFiles.readImageCache(context, cacheKey) }
+                        if (cached != null) cached
+                        else {
+                            val root = chat?.root ?: ""
+                            val (fetched, _, _) = fetchChatFileChunked(root, chat?.id, ref.path)
+                            withContext(Dispatchers.IO) { ChatFiles.writeImageCache(context, cacheKey, fetched) }
+                            fetched
+                        }
+                    }
+                }
+                withContext(Dispatchers.Default) {
+                    Attachments.bitmapFromBytes(bytes)?.asImageBitmap()
+                        ?: error("Could not decode image")
+                }
+            }
+            imageLoads.remove(key)
+            val err = result.exceptionOrNull()
+            if (err != null) {
+                val msg = ChatFiles.formatRemoteFileError(err.message)
+                _imageErrors.update { it + (key to msg) }
+                _images.update { it + (key to null) }
+            } else {
+                _imageErrors.update { it - key }
+                _images.update { it + (key to result.getOrNull()) }
+            }
+        }
+    }
+
+    /** Retry loading a failed inline Markdown image. */
+    fun retryMarkdownImage(dest: String) {
+        val key = markdownImageKey(dest)
+        _images.update { it - key }
+        _imageErrors.update { it - key }
+        loadMarkdownImage(dest)
+    }
+
+    /** Open a clicked `file://` or absolute path link from a chat message. */
+    fun openFileLink(dest: String, onZoom: (ImageBitmap) -> Unit) {
+        val ref = ChatFiles.parseLocalFileRef(dest)
+        if (ref == null) {
+            toast("Unsupported file link")
+            return
+        }
+        val context = getApplication<Application>()
+        val chat = _ui.value.chat
+        val ep = client.current
+        val scope = if (ep != null) "${ep.host}:${ep.port}" else "offline"
+        val cacheKey = ChatFiles.cacheKey(scope, ref.path)
+        val fileName = ref.path.substringAfterLast('/').substringAfterLast('\\').ifBlank { "file" }
+        val isImage = ChatFiles.isImageFileRef(ref.path)
+        if (isImage) {
+            val mdKey = markdownImageKey(dest)
+            _images.value[mdKey]?.let { onZoom(it); return }
+        }
+        viewModelScope.launch {
+            toast(if (isImage) "Loading $fileName…" else "Downloading $fileName…")
+            val result = runCatching {
+                if (isImage) {
+                    val bytes = withContext(Dispatchers.IO) { ChatFiles.readImageCache(context, cacheKey) }
+                        ?: run {
+                            val (fetched, _, _) = fetchChatFileChunked(chat?.root.orEmpty(), chat?.id, ref.path)
+                            withContext(Dispatchers.IO) { ChatFiles.writeImageCache(context, cacheKey, fetched) }
+                            fetched
+                        }
+                    val bitmap = withContext(Dispatchers.Default) {
+                        Attachments.bitmapFromBytes(bytes)?.asImageBitmap() ?: error("Could not decode image")
+                    }
+                    _images.update { it + (markdownImageKey(dest) to bitmap) }
+                    _imageErrors.update { it - markdownImageKey(dest) }
+                    onZoom(bitmap)
+                } else {
+                    val (bytes, serverName, serverMime) = fetchChatFileChunked(chat?.root.orEmpty(), chat?.id, ref.path)
+                    val safeName = serverName.ifBlank { fileName }
+                    val file = withContext(Dispatchers.IO) {
+                        ChatFiles.writeOpenableFile(context, cacheKey, safeName, bytes)
+                    }
+                    val mime = serverMime.ifBlank { ChatFiles.mimeForPath(safeName) }
+                    ChatFiles.openFileWithSystem(context, file, mime).getOrThrow()
+                }
+            }
+            result.exceptionOrNull()?.let { err ->
+                toast(ChatFiles.formatRemoteFileError(err.message))
+            }
+        }
+    }
+
+    /** Chunked `chat.file` RPC download with strict size enforcement. */
+    private suspend fun fetchChatFileChunked(root: String, chatId: String?, path: String): Triple<ByteArray, String, String> {
+        val out = java.io.ByteArrayOutputStream()
+        var offset = 0L
+        var name = ""
+        var mime = ""
+        while (true) {
+            val params = JSONObject()
+                .put("path", path)
+                .put("offset", offset)
+                .put("limit", ChatFiles.CHUNK_BYTES)
+                .put("max", ChatFiles.MAX_FILE_BYTES)
+            if (root.isNotEmpty()) params.put("root", root)
+            if (!chatId.isNullOrEmpty()) params.put("chat", chatId)
+            val resp = client.request("chat.file", params) as JSONObject
+            val total = resp.optLong("len", 0L)
+            if (total > ChatFiles.MAX_FILE_BYTES) error("too_large: exceeds ${ChatFiles.MAX_FILE_BYTES}")
+            val chunk = android.util.Base64.decode(resp.optString("data"), android.util.Base64.DEFAULT)
+            if (out.size().toLong() + chunk.size > ChatFiles.MAX_FILE_BYTES) {
+                error("too_large: exceeds ${ChatFiles.MAX_FILE_BYTES}")
+            }
+            if (name.isEmpty()) name = resp.optString("name")
+            if (mime.isEmpty()) mime = resp.optString("mime")
+            out.write(chunk)
+            offset += chunk.size
+            if (resp.optBoolean("eof", true) || chunk.isEmpty()) break
+        }
+        return Triple(out.toByteArray(), name, mime)
     }
 
     private fun loadImage(key: String, fetch: suspend () -> JSONObject) {

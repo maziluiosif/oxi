@@ -705,6 +705,26 @@ impl Server {
                 Err(e) => Err(e),
             },
             "chat.image" => self.chat_image(&params),
+            "chat.file" => {
+                let tx = self.tx.clone();
+                let _ = std::thread::Builder::new()
+                    .name("oxi-headless-chat-file".into())
+                    .spawn(move || {
+                        let home = crate::app_dirs::home_dir();
+                        let extra = crate::chat_files::default_oxi_artifact_roots();
+                        let cfg = crate::app_dirs::config_dir();
+                        let result = crate::chat_files::read_chat_file_chunk(
+                            &params,
+                            home.as_deref(),
+                            &extra,
+                            Some(&cfg),
+                        );
+                        if !id.is_null() {
+                            let _ = tx.send(Input::Reply { to, result });
+                        }
+                    });
+                return true;
+            }
             "clipboard.image" => clipboard_image(),
             "voice.status" => {
                 self.refresh_settings();
@@ -836,7 +856,13 @@ impl Server {
             "providers": providers,
             // `prompt.send` takes `{"name", "file"}` attachments (any file, as base64).
             // `workspace_remove`: `workspaces.removal_check` and `workspaces.remove`.
-            "features": ["file_attachments", "voice", "assistant", "workspace_remove"],
+            "features": [
+                "file_attachments",
+                "voice",
+                "assistant",
+                "workspace_remove",
+                crate::chat_files::CHAT_FILES_FEATURE,
+            ],
             "voice": voice::info(&self.settings),
         })
     }

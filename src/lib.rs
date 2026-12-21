@@ -15,6 +15,7 @@ mod app_dirs;
 mod askpass;
 mod assistant;
 mod browser;
+mod chat_files;
 mod child_env;
 mod claude_code_auth;
 mod code_nav;

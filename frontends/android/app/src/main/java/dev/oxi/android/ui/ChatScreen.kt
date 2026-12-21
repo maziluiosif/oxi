@@ -143,6 +143,7 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
     val assistant = state.assistant?.takeIf { state.onAssistant }
     var zoom by remember { mutableStateOf<ImageBitmap?>(null) }
     val images by vm.images.collectAsState()
+    val imageErrors by vm.imageErrors.collectAsState()
     val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PICK)) { vm.attach(it) }
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.attach(it) }
     val recordAudioPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -359,7 +360,7 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
                                     message.summary -> SummaryRow(message)
                                     else -> UserBubble(message, index, chapter.id, vm, images) { zoom = it }
                                 }
-                                is Message.Assistant -> AssistantMessage(message, live = false, vm, images) { zoom = it }
+                                is Message.Assistant -> AssistantMessage(message, live = false, vm, images, imageErrors) { zoom = it }
                             }
                         }
                     }
@@ -383,7 +384,7 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
                             message.summary -> SummaryRow(message)
                             else -> UserBubble(message, index, chat.id, vm, images) { zoom = it }
                         }
-                        is Message.Assistant -> AssistantMessage(message, live = chat.running && index == chat.messages.lastIndex, vm, images) { zoom = it }
+                        is Message.Assistant -> AssistantMessage(message, live = chat.running && index == chat.messages.lastIndex, vm, images, imageErrors) { zoom = it }
                     }
                 }
                 if (chat.status != null || chat.error != null) {
@@ -536,15 +537,25 @@ private fun AssistantMessage(
     live: Boolean,
     vm: OxiViewModel,
     images: Map<String, ImageBitmap?>,
+    imageErrors: Map<String, String>,
     onZoom: (ImageBitmap) -> Unit,
 ) {
+    val media = remember(vm, images, imageErrors, onZoom) {
+        MarkdownMedia(
+            vm = vm,
+            images = images,
+            imageErrors = imageErrors,
+            onZoom = onZoom,
+            onOpenFile = { dest -> vm.openFileLink(dest, onZoom) },
+        )
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // Consecutive tool calls read as one group.
         var i = 0
         val blocks = m.blocks
         while (i < blocks.size) {
             when (val b = blocks[i]) {
-                is Block.Answer -> if (b.text.isNotBlank()) Markdown(b.text)
+                is Block.Answer -> if (b.text.isNotBlank()) Markdown(b.text, media = media)
                 is Block.Thinking -> if (b.text.isNotBlank()) ThinkingRow(b.text, live && i == blocks.lastIndex)
                 is Block.Tool -> {
                     val group = mutableListOf<Block.Tool>()

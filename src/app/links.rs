@@ -11,11 +11,36 @@
 //!   system files like `/etc/passwd`) is dropped to protect against prompt-injected links.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
 use super::OxiApp;
 use super::file_explorer::MediaKind;
+
+enum RemoteOpenOutcome {
+    Image {
+        bytes: Vec<u8>,
+    },
+    File {
+        cached_path: PathBuf,
+        line: Option<usize>,
+    },
+}
+
+type RemoteOpenQueue = Arc<Mutex<Vec<Result<RemoteOpenOutcome, String>>>>;
+
+fn remote_open_queue(ctx: &egui::Context) -> RemoteOpenQueue {
+    let id = egui::Id::new("oxi_remote_chat_file_opens");
+    ctx.data_mut(|d| {
+        if let Some(q) = d.get_temp::<RemoteOpenQueue>(id) {
+            return q;
+        }
+        let q = Arc::new(Mutex::new(Vec::new()));
+        d.insert_temp(id, q.clone());
+        q
+    })
+}
 
 /// Plain-text document extensions safe to preview in-app even when referenced outside the
 /// workspace (never executables, shell scripts, or arbitrary system files).
@@ -25,9 +50,91 @@ const SAFE_EXTERNAL_TEXT_EXTENSIONS: &[&str] = &[
 ];
 
 impl OxiApp {
+    /// Active remote `(host, remote_root, remote_chat)` if the active workspace lives on a remote
+    /// SSH daemon.
+    fn active_remote_chat_target(&self) -> Option<(String, String, Option<String>)> {
+        if self.conv.no_workspace {
+            return None;
+        }
+        let ws = self.conv.workspaces.get(self.conv.active_workspace)?;
+        let (host, remote_root) = crate::remote::split(&ws.root_path)?;
+        let remote_chat = ws
+            .sessions
+            .get(ws.active)
+            .and_then(|s| s.session_file.as_deref())
+            .map(|f| crate::remote::path_of(f).into_owned());
+        Some((host.to_string(), remote_root.into_owned(), remote_chat))
+    }
+
+    fn drain_remote_chat_opens(&mut self, ctx: &egui::Context) {
+        let queue = remote_open_queue(ctx);
+        let ready: Vec<_> = queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect();
+        for item in ready {
+            match item {
+                Ok(RemoteOpenOutcome::Image { bytes }) => {
+                    crate::ui::image_viewer::open(ctx, &bytes);
+                }
+                Ok(RemoteOpenOutcome::File { cached_path, line }) => {
+                    self.open_external_preview_file(cached_path, line);
+                }
+                Err(msg) => {
+                    crate::ui::chrome::show_error_toast(ctx, msg.clone());
+                    self.notify_composer(msg);
+                }
+            }
+        }
+    }
+
+    fn fetch_and_open_remote_link(
+        &mut self,
+        ctx: &egui::Context,
+        host: String,
+        remote_root: String,
+        remote_chat: Option<String>,
+        remote_path: String,
+        line: Option<usize>,
+    ) {
+        let queue = remote_open_queue(ctx);
+        let repaint = ctx.clone();
+        let file_name = Path::new(&remote_path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| remote_path.clone());
+        self.notify_composer(format!("Fetching {file_name} from {host}\u{2026}"));
+        let spawned = std::thread::Builder::new()
+            .name("oxi-remote-chat-open".into())
+            .spawn(move || {
+                let res = crate::chat_files::fetch_remote_chat_file(
+                    &host,
+                    Some(&remote_root),
+                    remote_chat.as_deref(),
+                    &remote_path,
+                )
+                .map(|(bytes, cached_path, is_image, _name)| {
+                    if is_image {
+                        RemoteOpenOutcome::Image { bytes }
+                    } else {
+                        RemoteOpenOutcome::File { cached_path, line }
+                    }
+                });
+                queue.lock().unwrap_or_else(|e| e.into_inner()).push(res);
+                repaint.request_repaint();
+            });
+        if let Err(e) = spawned {
+            let msg = format!("Could not fetch {file_name}: {e}");
+            crate::ui::chrome::show_error_toast(ctx, msg.clone());
+            self.notify_composer(msg);
+        }
+    }
+
     /// Take this frame's link clicks away from eframe's default browser handling where they
     /// should go elsewhere. Call after everything that can emit a link has been drawn.
     pub(crate) fn route_opened_links(&mut self, ctx: &egui::Context) {
+        self.drain_remote_chat_opens(ctx);
         let mut files = Vec::new();
         let mut in_app_web_docs = Vec::new();
         ctx.output_mut(|output| {
@@ -48,12 +155,63 @@ impl OxiApp {
             self.open_browser_url(&url);
         }
 
+        let remote_target = self.active_remote_chat_target();
         let root = PathBuf::from(&self.active_workspace().root_path);
         for link in files {
+            if let Some((ref host, ref remote_root, ref remote_chat)) = remote_target
+                && let Some(local_ref) = crate::chat_files::parse_local_file_ref(&link)
+            {
+                let in_ws = crate::chat_files::is_within_remote_root(&local_ref.path, remote_root);
+                if in_ws && !crate::chat_files::is_image_path(Path::new(&local_ref.path)) {
+                    let remote_uri = PathBuf::from(crate::remote::location(host, &local_ref.path));
+                    self.open_file_at_line(remote_uri, local_ref.line);
+                } else {
+                    self.fetch_and_open_remote_link(
+                        ctx,
+                        host.clone(),
+                        remote_root.clone(),
+                        remote_chat.clone(),
+                        local_ref.path,
+                        local_ref.line,
+                    );
+                }
+                continue;
+            }
             if let Some((path, line)) = workspace_file_link(&link, &root) {
-                self.open_file_at_line(path, line);
+                if crate::chat_files::is_image_path(&path)
+                    && let Ok(bytes) = std::fs::read(&path)
+                {
+                    crate::ui::image_viewer::open(ctx, &bytes);
+                } else {
+                    self.open_file_at_line(path, line);
+                }
             } else if let Some((path, line)) = external_preview_file_link(&link) {
-                self.open_external_preview_file(path, line);
+                if crate::chat_files::is_image_path(&path)
+                    && let Ok(bytes) = std::fs::read(&path)
+                {
+                    crate::ui::image_viewer::open(ctx, &bytes);
+                } else {
+                    self.open_external_preview_file(path, line);
+                }
+            } else if let Some(local_ref) = crate::chat_files::parse_local_file_ref(&link) {
+                let p = crate::chat_files::expand_tilde_with_home(
+                    &local_ref.path,
+                    crate::app_dirs::home_dir().as_deref(),
+                )
+                .unwrap_or_else(|| PathBuf::from(&local_ref.path));
+                let msg = if !p.exists() {
+                    format!(
+                        "File not found: {}",
+                        crate::logging::excerpt(&local_ref.path)
+                    )
+                } else {
+                    format!(
+                        "Not opened: {} is not a viewable file type",
+                        crate::logging::excerpt(&local_ref.path)
+                    )
+                };
+                crate::ui::chrome::show_error_toast(ctx, msg.clone());
+                self.notify_composer(msg);
             } else {
                 self.notify_composer(format!(
                     "Not opened: {} is not a web link or a viewable file",
