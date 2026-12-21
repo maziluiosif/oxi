@@ -31,6 +31,7 @@ mod drafts;
 mod eframe_app;
 mod evidence_card;
 mod file_explorer;
+mod project_removal;
 mod pull_requests;
 mod stash;
 pub(crate) use file_explorer::{hanging_paragraph, search_json, workspace_file_list};
@@ -348,6 +349,7 @@ impl OxiApp {
                 git: crate::git::GitState::default(),
                 confirm_prompt: None,
                 worktree_risk: None,
+                project_removal: None,
                 rewind_check: None,
                 rewind_jobs: Vec::new(),
                 title_gen: Vec::new(),

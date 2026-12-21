@@ -147,6 +147,8 @@ impl OxiApp {
     pub(crate) fn open_workspace_path(&mut self, path: String) {
         let path = crate::session_store::normalize_root(&path);
         self.remote.dismissed_roots.remove(&path);
+        // Removed from oxi before: the server lists it again (saved with the workspaces below).
+        crate::workspace_removal::forget_removed(&mut self.conv.settings, &path);
         if let Some(i) = self
             .conv
             .workspaces

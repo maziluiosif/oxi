@@ -245,7 +245,7 @@ impl Default for DictationSettings {
 pub const CHECKOUT_FOLD: &str = "checkout";
 
 /// One persisted sidebar workspace and its folded state.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceEntry {
     pub root_path: String,
     #[serde(default)]

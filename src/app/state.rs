@@ -91,8 +91,9 @@ pub enum ConfirmAction {
     },
     DeleteWorkspace {
         wi: usize,
-        /// For a work tree workspace: also remove the work tree (folder and branch).
-        remove_worktree: bool,
+        /// For a work tree workspace: also remove the work tree (folder and branch). For a
+        /// project: also move its folder to the Trash.
+        remove_folder: bool,
     },
     RemoveWorktree {
         wi: usize,
@@ -1220,6 +1221,8 @@ pub struct ConversationState {
     /// What removing the work tree behind [`Self::confirm_prompt`] would lose, and the
     /// user's choices about it.
     pub worktree_risk: Option<super::worktrees::WorktreeRiskCheck>,
+    /// What deleting the folder of the project behind [`Self::confirm_prompt`] would lose.
+    pub project_removal: Option<super::project_removal::ProjectRemovalCheck>,
     /// What the rewind behind [`Self::confirm_prompt`] would restore, and its conflict check.
     pub rewind_check: Option<super::rewind::RewindCheck>,
     /// Rewinds waiting for their files to be restored.

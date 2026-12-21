@@ -1643,6 +1643,15 @@ impl Server {
         })
     }
 
+    /// A task that has not ended works in project `root` (its own folder, not a work tree).
+    pub(super) fn project_has_active_task(&self, root: &str) -> bool {
+        self.delegations.iter().any(|t| {
+            !t.status.state.ended()
+                && t.status.worktree.is_none()
+                && crate::session_store::normalize_root(&t.work_root) == root
+        })
+    }
+
     pub(super) fn worktree_has_active_chat(&self, wt: &str) -> bool {
         let wt_norm = crate::session_store::normalize_root(wt);
         let wt_canon = Path::new(&wt_norm).canonicalize().ok();

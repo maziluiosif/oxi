@@ -160,6 +160,13 @@ internal fun rmsLevel(pcm: ByteArray, length: Int): Float {
 }
 
 /** Combine text typed before dictation with a dictated segment without awkward spacing. */
+/**
+ * What a dictation ends with: the final pass, or the live text the user watched when the final
+ * pass came back empty or failed. `null` when nothing was heard at all.
+ */
+internal fun dictatedText(finalText: String?, live: String): String? =
+    finalText?.trim()?.takeIf { it.isNotEmpty() } ?: live.trim().takeIf { it.isNotEmpty() }
+
 internal fun mergeTranscript(base: String, dictated: String): String {
     val trimmed = dictated.trim()
     if (trimmed.isEmpty()) return base

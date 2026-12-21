@@ -254,6 +254,11 @@ pub struct AppSettings {
     /// chats keep addressing workspaces by their index in `workspaces`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_projects: Vec<String>,
+    /// Project roots the user removed from oxi. Their chats stay on disk, so without this the
+    /// server would keep listing them (to phones and the assistant) as folders with chats.
+    /// Adding the folder again takes it off this list. See [`crate::workspace_removal`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_workspaces: Vec<String>,
     /// Order of the sidebar's unpinned projects, work trees and chats.
     #[serde(default)]
     pub sidebar_sort: SidebarSort,
@@ -518,6 +523,7 @@ impl Default for AppSettings {
             auto_title_chats: default_auto_title_chats(),
             workspaces: Vec::new(),
             pinned_projects: Vec::new(),
+            removed_workspaces: Vec::new(),
             sidebar_sort: SidebarSort::default(),
             sidebar_focus_active_project: true,
             last_active_workspace_root_path: None,

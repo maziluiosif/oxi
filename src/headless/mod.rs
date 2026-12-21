@@ -652,6 +652,8 @@ impl Server {
             "initialize" => Ok(self.initialize()),
             "chats.list" => self.list_chats(&params),
             "workspaces.list" => Ok(self.list_workspaces()),
+            "workspaces.removal_check" => self.rpc_removal_check(&params),
+            "workspaces.remove" => self.rpc_remove_workspace(&params),
             // Phones check their connection with it; switching networks leaves dead sockets.
             "ping" => Ok(Value::Null),
             "chat.open" => self.open_chat(&params),
@@ -833,7 +835,8 @@ impl Server {
             "version": env!("CARGO_PKG_VERSION"),
             "providers": providers,
             // `prompt.send` takes `{"name", "file"}` attachments (any file, as base64).
-            "features": ["file_attachments", "voice", "assistant"],
+            // `workspace_remove`: `workspaces.removal_check` and `workspaces.remove`.
+            "features": ["file_attachments", "voice", "assistant", "workspace_remove"],
             "voice": voice::info(&self.settings),
         })
     }
@@ -844,8 +847,13 @@ impl Server {
         self.refresh_settings();
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
+        let settings = &self.settings;
         let mut push = |path: &str, modified: Option<SystemTime>, chats: usize| {
             if path.contains("://") || !seen.insert(path.to_string()) || !Path::new(path).is_dir() {
+                return;
+            }
+            // Removed from oxi by the user; its chats are only kept for when it comes back.
+            if crate::workspace_removal::is_removed(settings, path) {
                 return;
             }
             let name = Path::new(path)
@@ -2571,6 +2579,7 @@ mod tests;
 
 mod json;
 mod params;
+mod projects;
 pub(crate) use json::quota_from_json;
 use json::*;
 use params::*;

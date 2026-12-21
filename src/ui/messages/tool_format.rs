@@ -163,6 +163,7 @@ fn tool_action_label(name: &str) -> String {
         "chat_search" => "Searched past chats",
         "list_projects" => "Listed projects",
         "create_project" => "Created project",
+        "remove_project" => "Removed project",
         "worktree_list" => "Listed worktrees",
         "worktree_discard" => "Discarded worktree",
         "worktree_merge" => "Merged worktree",
@@ -227,6 +228,7 @@ fn tool_running_label(name: &str) -> String {
         "chat_search" => "Searching past chats",
         "list_projects" => "Listing projects",
         "create_project" => "Creating project",
+        "remove_project" => "Removing project",
         "worktree_list" => "Listing worktrees",
         "worktree_discard" => "Discarding worktree",
         "worktree_merge" => "Merging worktree",
@@ -421,6 +423,7 @@ fn tool_target(name: &str, args_summary: Option<&String>) -> Option<String> {
         },
         "list_chats" => str_arg("project")?.to_string(),
         "create_project" => str_arg("name").or_else(|| str_arg("path"))?.to_string(),
+        "remove_project" => str_arg("project")?.to_string(),
         "worktree_list" => str_arg("project")?.to_string(),
         "worktree_discard" | "worktree_merge" => {
             str_arg("branch").or_else(|| str_arg("path"))?.to_string()

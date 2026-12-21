@@ -132,6 +132,14 @@ data class UiState(
         get() = resolveVoiceBackend(voiceInfo, voiceBackend)
 }
 
+/** Why a message can't be sent now: `""` when there is nothing to send, `null` when it can go. */
+internal fun sendRefusal(text: String, attachments: Int, attaching: Int, sending: Boolean): String? = when {
+    text.isBlank() && attachments == 0 -> ""
+    attaching > 0 -> "Wait for the attachments to finish loading"
+    sending -> "Still sending the previous message"
+    else -> null
+}
+
 internal fun resolveVoiceBackend(info: VoiceInfo?, preferred: String?): String? {
     val available = info?.available.orEmpty()
     if (available.isEmpty()) return preferred?.takeIf { it.isNotBlank() } ?: info?.backend
@@ -173,6 +181,8 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             client.state.collect { s ->
                 _ui.update { it.copy(conn = s) }
                 if (s !is ConnState.Connected && _ui.value.voice !is VoiceState.Idle) {
+                    // Switching networks drops the socket mid-dictation: keep what was heard.
+                    keepLiveDictation()
                     resetVoiceUi()
                 }
             }
@@ -564,6 +574,23 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             .onFailure { toast(it.message) }
     }
 
+    /** What deleting project [path]'s folder would lose. */
+    suspend fun removalCheck(path: String): Result<RemovalCheck> =
+        runCatching { parseRemovalCheck(client.request("workspaces.removal_check", JSONObject().put("root", path)) as JSONObject) }
+
+    /** Remove project [path] from oxi on the server; with [deleteFromDisk] its folder goes to the Trash there. */
+    fun removeWorkspace(path: String, deleteFromDisk: Boolean, allowUnversioned: Boolean) = viewModelScope.launch {
+        val params = JSONObject().put("root", path).put("delete_from_disk", deleteFromDisk).put("allow_unversioned", allowUnversioned)
+        runCatching { client.request("workspaces.remove", params) as JSONObject }
+            .onSuccess { r ->
+                toast(r.optString("message").ifBlank { "Removed" })
+                _ui.update { s -> s.copy(workspaces = s.workspaces.filterNot { it.path == path }) }
+                if (_ui.value.root == path) openWorkspace(null)
+                refreshWorkspaces()
+            }
+            .onFailure { toast(it.message) }
+    }
+
     fun openWorkspace(path: String?) {
         _ui.value.activeId?.let { prefs.edit().putString("root:$it", path).apply() }
         persistDrafts()
@@ -745,11 +772,27 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
 
     // ---- turns -----------------------------------------------------------------------------
 
-    fun send(text: String) {
-        val chat = _ui.value.chat ?: return
+    /**
+     * True means the request started. Keep the draft until the server accepts it,
+     * including when it queues a follow-up behind a running turn.
+     */
+    fun send(text: String): Boolean {
+        val chat = _ui.value.chat ?: return false
         val trimmed = text.trim()
         val attachments = chat.attachments
-        if ((trimmed.isEmpty() && attachments.isEmpty()) || chat.attaching > 0) return
+        // Captured now: after a server switch the active id, and so the key, differ.
+        val key = draftKey(chat.root, chat.id)
+        sendRefusal(trimmed, attachments.size, chat.attaching, chat.sending)?.let { reason ->
+            if (text.isNotBlank()) drafts[key] = text
+            if (reason.isNotEmpty()) toast(reason)
+            return false
+        }
+        setDraft(chat, text)
+        persistDrafts()
+        if (_ui.value.conn !is ConnState.Connected) {
+            toast("Message not sent. Reconnect and try again.")
+            return false
+        }
         val params = JSONObject().put("root", chat.root).put("text", trimmed).put("evidence", chat.evidence).put("plan", chat.plan)
         if (attachments.isNotEmpty()) params.put("attachments", JSONArray(attachments.map { it.toJson() }))
         if (chat.id != null) params.put("chat", chat.id)
@@ -759,11 +802,14 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             runCatching { client.request("prompt.send", params) as JSONObject }
                 .onSuccess { r ->
                     val id = r.optString("chat")
+                    if (drafts[key] == text) drafts.remove(key)
+                    persistDrafts()
+                    if (draftKey(chat.root, chat.id) != key) return@onSuccess
                     val queued = r.optInt("queued")
                     val userIndex = if (r.isNull("user_index")) -1 else r.optInt("user_index", -1)
                     _ui.update { s ->
                         val c = s.chat ?: return@update s
-                        if (c.id != null && c.id != id) return@update s
+                        if (c.root != chat.root || (c.id != null && c.id != id)) return@update s
                         // The server announces the prompt (a `message` note) before it answers, so
                         // it is usually here already; add it only when it isn't.
                         val messages = if (queued == 0 && userIndex !in c.messages.indices) {
@@ -777,6 +823,7 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                                 running = true,
                                 queued = queued,
                                 sending = false,
+                                draftSeed = c.draftSeed + 1,
                                 attachments = c.attachments - attachments.toSet(),
                             )
                         )
@@ -789,15 +836,14 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                     }
                 }
                 .onFailure { e ->
-                    // Give the text back: nothing typed on a phone should be lost to a bad connection.
-                    val key = draftKey(chat.root, chat.id)
-                    if (drafts[key].isNullOrBlank()) drafts[key] = trimmed
+                    if (draftKey(chat.root, chat.id) != key) return@onFailure
                     _ui.update { s ->
                         val c = s.chat?.takeIf { it.root == chat.root && it.id == chat.id } ?: return@update s
-                        s.copy(chat = c.copy(sending = false, error = e.message, draftSeed = c.draftSeed + 1))
+                        s.copy(chat = c.copy(sending = false, error = e.message ?: "Message not sent", draftSeed = c.draftSeed + 1))
                     }
                 }
         }
+        return true
     }
 
     fun setEvidence(on: Boolean) = _ui.update { s -> s.copy(chat = s.chat?.copy(evidence = on)) }
@@ -865,6 +911,7 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                 onError = { err ->
                     viewModelScope.launch {
                         toast(err)
+                        keepLiveDictation()
                         cancelVoice()
                     }
                 },
@@ -907,19 +954,15 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                 client.request("voice.stop", JSONObject().put("id", sessionId)) as JSONObject
             }
             _ui.update { it.copy(voice = VoiceState.Idle) }
-            val text = result.getOrNull()?.optString("text")
-            if (text == null) {
-                val fallback = liveText.trim()
-                if (fallback.isNotEmpty() && targetKey != null) {
-                    applyVoiceTranscript(targetKey, base, fallback, sendAfter)
-                }
-                toast(result.exceptionOrNull()?.message ?: "Transcription failed")
-                return@launch
-            }
-            if (targetKey != null && text.isNotBlank()) {
-                applyVoiceTranscript(targetKey, base, text, sendAfter)
-            } else if (sendAfter && base.isNotBlank()) {
-                send(base)
+            val finalText = result.getOrNull()?.optString("text")
+            if (finalText == null) toast(result.exceptionOrNull()?.message ?: "Transcription failed")
+            // An empty or failed final pass keeps the live text the user saw; dropping it lost
+            // whole dictated messages on Send.
+            val dictated = dictatedText(finalText, liveText)
+            if (targetKey != null && dictated != null) {
+                applyVoiceTranscript(targetKey, base, dictated, sendAfter)
+            } else if (sendAfter && base.isNotBlank() && finalText != null && targetKey != null) {
+                applyVoiceTranscript(targetKey, base, "", true)
             }
         }
     }
@@ -928,11 +971,11 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         val merged = mergeTranscript(base, dictated)
         val chat = _ui.value.chat
         if (sendAfter && chat != null && draftKey(chat.root, chat.id) == targetKey) {
-            drafts.remove(targetKey)
+            // `send` keeps the text as the draft when it can't go now.
+            send(merged)
             _ui.update { s ->
                 s.copy(chat = s.chat?.let { it.copy(draftSeed = it.draftSeed + 1) })
             }
-            send(merged)
         } else {
             drafts[targetKey] = merged
             _ui.update { s ->
@@ -941,6 +984,25 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                         ?.let { it.copy(draftSeed = it.draftSeed + 1) } ?: s.chat,
                 )
             }
+        }
+    }
+
+    /** Put the live text of a dictation that is cut short into its chat's draft. */
+    private fun keepLiveDictation() {
+        val live = when (val v = _ui.value.voice) {
+            is VoiceState.Recording -> v.liveText
+            is VoiceState.Transcribing -> v.liveText
+            else -> ""
+        }
+        val key = voiceChatKey ?: return
+        val dictated = dictatedText(null, live) ?: return
+        drafts[key] = mergeTranscript(voiceBaseDraft, dictated)
+        persistDrafts()
+        _ui.update { s ->
+            s.copy(
+                chat = s.chat?.takeIf { draftKey(it.root, it.id) == key }
+                    ?.let { it.copy(draftSeed = it.draftSeed + 1) } ?: s.chat,
+            )
         }
     }
 

@@ -43,6 +43,11 @@ impl OxiApp {
             | ConfirmAction::RemoveWorktree { wi } => self.start_worktree_risk_check(wi),
             _ => self.conv.worktree_risk = None,
         }
+        // And what deleting a project's folder would lose, in case the user ticks that.
+        match action {
+            ConfirmAction::DeleteWorkspace { wi, .. } => self.start_project_removal_check(wi),
+            _ => self.conv.project_removal = None,
+        }
         self.conv.rewind_check = None;
         if let ConfirmAction::Rewind {
             wi,
@@ -89,6 +94,7 @@ impl OxiApp {
             return;
         };
         self.poll_worktree_risk();
+        self.poll_project_removal_check();
         self.poll_rewind_check();
 
         let (title, body, note, confirm_label) = self.confirm_texts(&action);
@@ -99,7 +105,7 @@ impl OxiApp {
                 remove_worktree: true,
                 ..
             } | ConfirmAction::DeleteWorkspace {
-                remove_worktree: true,
+                remove_folder: true,
                 ..
             } | ConfirmAction::Rewind {
                 restore_files: true,
@@ -114,10 +120,18 @@ impl OxiApp {
         });
         let rewind_ready =
             |restore: bool| !restore || rewind.as_ref().is_some_and(|c| c.files_ready());
-        let worktree_option = matches!(
-            action,
-            ConfirmAction::DeleteSession { .. } | ConfirmAction::DeleteWorkspace { .. }
-        );
+        let worktree_option = match action {
+            ConfirmAction::DeleteSession { .. } => true,
+            ConfirmAction::DeleteWorkspace { wi, .. } => self
+                .conv
+                .workspaces
+                .get(wi)
+                .is_some_and(|w| w.worktree.is_some()),
+            _ => false,
+        };
+        // The checkbox of a project (not a work tree) moves its folder to the Trash.
+        let project_option =
+            matches!(action, ConfirmAction::DeleteWorkspace { .. }) && !worktree_option;
         let removes_worktree = matches!(action, ConfirmAction::RemoveWorktree { .. })
             || (worktree_option && option_value && option_label.is_some());
         let check_root = match action {
@@ -133,9 +147,16 @@ impl OxiApp {
             .worktree_risk
             .take()
             .filter(|c| Some(&c.root) == check_root.as_ref());
+        let mut project = self
+            .conv
+            .project_removal
+            .take()
+            .filter(|c| Some(&c.root) == check_root.as_ref());
         let restores_files = matches!(action, ConfirmAction::Rewind { .. }) && option_value;
+        let deletes_folder = project_option && option_value && option_label.is_some();
         let confirm_enabled = (!removes_worktree
             || check.as_ref().is_some_and(|c| c.allows_removal()))
+            && (!deletes_folder || project.as_ref().is_some_and(|c| c.allows_trash()))
             && rewind_ready(restores_files && option_label.is_some());
         let outcome = confirm_modal(
             ctx,
@@ -161,11 +182,15 @@ impl OxiApp {
                 if removing && let Some(check) = check.as_mut() {
                     render_worktree_risk(ui, check);
                 }
+                if project_option && option_value && option_label.is_some() {
+                    render_project_removal(ui, project.as_mut());
+                }
             },
             &confirm_label,
             confirm_enabled,
         );
         if check.as_ref().is_some_and(|c| c.result.is_none())
+            || project.as_ref().is_some_and(|c| c.result.is_none())
             || rewind
                 .as_ref()
                 .is_some_and(|c| c.plan.is_none() && !c.files.turns.is_empty())
@@ -173,7 +198,9 @@ impl OxiApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         let options = check.as_ref().map(|c| c.options()).unwrap_or_default();
+        let allow_unversioned = project.as_ref().is_some_and(|c| c.allow_unversioned);
         self.conv.worktree_risk = check;
+        self.conv.project_removal = project;
         self.conv.rewind_check = rewind;
         if let Some(flag) = self.conv.confirm_prompt.as_mut().and_then(option_flag) {
             *flag = option_value && option_label.is_some();
@@ -183,13 +210,15 @@ impl OxiApp {
             ModalOutcome::Cancelled => {
                 self.conv.confirm_prompt = None;
                 self.conv.worktree_risk = None;
+                self.conv.project_removal = None;
                 self.conv.rewind_check = None;
             }
             ModalOutcome::Confirmed => {
                 if let Some(action) = self.conv.confirm_prompt.take() {
                     self.conv.worktree_risk = None;
+                    self.conv.project_removal = None;
                     self.conv.rewind_check = None;
-                    self.execute_confirmed(ctx, action, options);
+                    self.execute_confirmed(ctx, action, options, allow_unversioned);
                 }
             }
         }
@@ -211,7 +240,16 @@ impl OxiApp {
             });
         }
         if let ConfirmAction::DeleteWorkspace { wi, .. } = action {
-            let info = self.conv.workspaces.get(*wi)?.worktree.as_ref()?;
+            let workspace = self.conv.workspaces.get(*wi)?;
+            let Some(info) = workspace.worktree.as_ref() else {
+                if !self.project_folder_deletable(*wi) {
+                    return None;
+                }
+                return Some(match crate::remote::host_of(&workspace.root_path) {
+                    Some(host) => format!("Also move its folder to the Trash on {host}"),
+                    None => "Also move its folder to the Trash".to_string(),
+                });
+            };
             return Some(format!(
                 "Also delete the work tree folder and branch \u{201c}{}\u{201d}",
                 info.branch
@@ -268,17 +306,39 @@ impl OxiApp {
                     "Delete".to_string(),
                 )
             }
-            ConfirmAction::DeleteWorkspace {
-                wi,
-                remove_worktree,
-            } => {
-                let name = self
-                    .conv
-                    .workspaces
-                    .get(*wi)
+            ConfirmAction::DeleteWorkspace { wi, remove_folder } => {
+                let workspace = self.conv.workspaces.get(*wi);
+                let name = workspace
                     .map(|w| crate::theme::workspace_sidebar_label(&w.root_path))
                     .unwrap_or_else(|| "this project".to_string());
-                if *remove_worktree {
+                let project = workspace.is_some_and(|w| w.worktree.is_none());
+                let host = workspace.and_then(|w| crate::remote::host_of(&w.root_path));
+                if project && *remove_folder {
+                    return (
+                        "Delete project?".to_string(),
+                        format!(
+                            "\u{201c}{name}\u{201d} will be removed from oxi and its folder \
+                             moved to the Trash{}. Its chats are kept: put the folder back and \
+                             add it again to see them.",
+                            host.map(|h| format!(" on {h}")).unwrap_or_default()
+                        ),
+                        None,
+                        "Move to Trash".to_string(),
+                    );
+                }
+                if project && host.is_none() {
+                    return (
+                        "Remove project?".to_string(),
+                        format!(
+                            "\u{201c}{name}\u{201d} will be removed from oxi: the sidebar, the \
+                             phone app and the assistant stop listing it. Files on disk are \
+                             kept; add the folder again to see its chats."
+                        ),
+                        None,
+                        "Remove".to_string(),
+                    );
+                }
+                if *remove_folder {
                     return (
                         "Remove work tree?".to_string(),
                         format!(
@@ -421,6 +481,7 @@ impl OxiApp {
         ctx: &egui::Context,
         action: ConfirmAction,
         worktree: crate::git::worktree::RemoveOptions,
+        allow_unversioned: bool,
     ) {
         match action {
             ConfirmAction::DeleteSession {
@@ -435,11 +496,18 @@ impl OxiApp {
                     self.remove_worktree(wi, worktree);
                 }
             }
-            ConfirmAction::DeleteWorkspace {
-                wi,
-                remove_worktree: true,
-            } => self.remove_worktree(wi, worktree),
-            ConfirmAction::DeleteWorkspace { wi, .. } => self.delete_workspace(wi),
+            ConfirmAction::DeleteWorkspace { wi, remove_folder } => {
+                let is_worktree = self
+                    .conv
+                    .workspaces
+                    .get(wi)
+                    .is_some_and(|w| w.worktree.is_some());
+                match (is_worktree, remove_folder) {
+                    (true, true) => self.remove_worktree(wi, worktree),
+                    (true, false) => self.delete_workspace(wi),
+                    (false, _) => self.remove_project(wi, remove_folder, allow_unversioned),
+                }
+            }
             ConfirmAction::RemoveWorktree { wi } => self.remove_worktree(wi, worktree),
             ConfirmAction::Rewind {
                 wi,
@@ -487,7 +555,8 @@ fn remove_worktree_flag(action: &mut ConfirmAction) -> Option<&mut bool> {
             remove_worktree, ..
         }
         | ConfirmAction::DeleteWorkspace {
-            remove_worktree, ..
+            remove_folder: remove_worktree,
+            ..
         } => Some(remove_worktree),
         _ => None,
     }
@@ -498,6 +567,65 @@ fn option_flag(action: &mut ConfirmAction) -> Option<&mut bool> {
     match action {
         ConfirmAction::Rewind { restore_files, .. } => Some(restore_files),
         other => remove_worktree_flag(other),
+    }
+}
+
+/// What deleting the project's folder would lose, and the choice to delete a folder outside git.
+fn render_project_removal(
+    ui: &mut egui::Ui,
+    check: Option<&mut super::project_removal::ProjectRemovalCheck>,
+) {
+    ui.add_space(8.0);
+    let note = |ui: &mut egui::Ui, text: String, color: egui::Color32| {
+        ui.label(RichText::new(text).size(FS_SMALL).color(color));
+    };
+    let Some(check) = check else {
+        note(ui, "Could not check the folder.".into(), c_error_fg());
+        return;
+    };
+    match &check.result {
+        None => {
+            ui.horizontal(|ui| {
+                crate::theme::small_spinner(ui);
+                note(
+                    ui,
+                    "Checking the folder for work that exists only there\u{2026}".into(),
+                    c_text_muted(),
+                );
+            });
+        }
+        Some(Err(e)) => note(ui, format!("Could not check the folder: {e}"), c_error_fg()),
+        Some(Ok(found)) if !found.allows_trash() => {
+            note(ui, "The folder can't be deleted:".into(), c_error_fg());
+            for reason in &found.blockers {
+                note(ui, format!("\u{2022} {reason}"), c_error_fg());
+            }
+            note(
+                ui,
+                "Commit and push first, or remove the project from oxi only.".into(),
+                c_text_muted(),
+            );
+        }
+        Some(Ok(found)) if found.unversioned => {
+            note(
+                ui,
+                "This folder is not a git repository: nothing else keeps a copy of its files."
+                    .into(),
+                c_warning_fg(),
+            );
+            crate::ui::chrome::checkbox(
+                ui,
+                &mut check.allow_unversioned,
+                RichText::new("Move it to the Trash anyway")
+                    .size(FS_SMALL)
+                    .color(c_text()),
+            );
+        }
+        Some(Ok(_)) => note(
+            ui,
+            "Everything in it is committed and pushed.".into(),
+            c_text_muted(),
+        ),
     }
 }
 
