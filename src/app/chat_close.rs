@@ -371,7 +371,7 @@ impl OxiApp {
         if self.layouts.closing.archiving.is_empty() {
             return;
         }
-        let now = super::chat_tabs::unix_secs(SystemTime::now());
+        let now = super::layouts::unix_secs(SystemTime::now());
         let pending = std::mem::take(&mut self.layouts.closing.archiving);
         for file in pending {
             let chat = ChatRef::SessionFile(file.clone());
@@ -427,7 +427,7 @@ impl OxiApp {
                 continue;
             }
             let user_message_at = if user_message_added(&file, &before.end) {
-                Some(super::chat_tabs::unix_secs(now.modified))
+                Some(super::layouts::unix_secs(now.modified))
             } else {
                 before.user_message_at
             };

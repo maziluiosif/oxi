@@ -6,9 +6,9 @@
 use eframe::egui::{self, FontId, Ui};
 
 use super::super::OxiApp;
-use super::super::file_explorer::{FileTabAction, FileTabLook, StripTab, file_icon};
+use super::super::file_explorer::{FileTabAction, FileTabLook, file_icon};
 use super::tab_shell::{TabShell, label_width};
-use super::{SplitState, StripAction, TabState, corner_action, tab_menu};
+use super::{SplitState, StripAction, StripTab, TabState, corner_action, tab_menu};
 use crate::theme::*;
 
 impl OxiApp {

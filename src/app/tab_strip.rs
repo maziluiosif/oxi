@@ -15,6 +15,7 @@
 //! both), copies its session file's path, or marks it read or unread.
 
 mod file_tab;
+mod strip_tabs;
 mod tab_shell;
 
 use eframe::egui::{self, CornerRadius, FontId, Sense, Ui};
@@ -22,10 +23,11 @@ use eframe::egui::{self, CornerRadius, FontId, Sense, Ui};
 use super::OxiApp;
 use super::agent_status::{GLYPH, paint_status_glyph};
 use super::chat_tabs::ChatTab;
-use super::file_explorer::{FileTabAction, StripTab};
+use super::file_explorer::FileTabAction;
 use super::layout::{ChatStatus, Command, GroupId, TabId};
 use crate::theme::*;
 use crate::ui::provider_icon::{IconTone, paint_provider_icon};
+pub(crate) use strip_tabs::StripTab;
 use tab_shell::{CornerClick, TabShell, label_width};
 
 const STRIP_H: f32 = 30.0;

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use egui_kittest::kittest::Queryable;
 
 use super::*;
-use crate::app::chat_tabs::Layouts;
+use crate::app::layouts::Layouts;
 use crate::app::state::{ConfirmAction, Workspace};
 
 /// A worktree folder on disk with one saved chat, resolved the way workspace roots are. Its

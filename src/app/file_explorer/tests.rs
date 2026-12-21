@@ -626,7 +626,7 @@ fn file_tabs(app: &crate::app::OxiApp) -> Vec<PathBuf> {
         .unwrap()
         .into_iter()
         .filter_map(|tab| match tab {
-            super::StripTab::File { path, .. } => Some(path),
+            crate::app::tab_strip::StripTab::File { path, .. } => Some(path),
             _ => None,
         })
         .collect()

@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use super::super::super::OxiApp;
 use super::super::super::state::Workspace;
-use super::super::StripTab;
 use crate::app::layout::{DiffSource, TabKey, persist};
+use crate::app::tab_strip::StripTab;
 
 /// A worktree folder on disk with some files and a chat, resolved the way open documents store
 /// paths. Its `layout.json` lives in it, and its state folder goes with it.
@@ -90,7 +90,7 @@ fn launch_all(folders: &[&Folder]) -> OxiApp {
     app.conv.no_workspace = false;
     app.conv.settings.last_active_session_file = None;
     app.flow.sessions.clear();
-    app.layouts = crate::app::chat_tabs::Layouts::load_from(folders[0].join("layout.json"));
+    app.layouts = crate::app::layouts::Layouts::load_from(folders[0].join("layout.json"));
     app.restore_layouts();
     frame(&mut app);
     app

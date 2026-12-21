@@ -6,9 +6,8 @@ use std::path::{Path, PathBuf};
 
 use super::super::super::OxiApp;
 use super::super::super::state::Workspace;
-use super::StripTab;
 use crate::app::layout::Command;
-use crate::app::tab_strip::TabStep;
+use crate::app::tab_strip::{StripTab, TabStep};
 
 /// A worktree folder on disk with some files, resolved the way open documents store paths.
 pub(in crate::app::file_explorer) struct Folder(pub(in crate::app::file_explorer) PathBuf);
@@ -325,7 +324,7 @@ fn file_tabs_survive_a_restart_and_load_from_disk_when_shown() {
         let mut app = app(&[&folder]);
         app.conv.workspaces[0].sessions[0].session_file =
             Some(folder.join("chat.jsonl").to_string_lossy().into_owned());
-        app.layouts = crate::app::chat_tabs::Layouts::load_from(layout_json.clone());
+        app.layouts = crate::app::layouts::Layouts::load_from(layout_json.clone());
         app.restore_layouts();
         frame(&mut app);
         app
@@ -939,7 +938,7 @@ fn untitled_tabs_come_back_with_their_text_after_a_restart() {
         let mut app = app(&[&folder]);
         app.conv.workspaces[0].sessions[0].session_file =
             Some(folder.join("chat.jsonl").to_string_lossy().into_owned());
-        app.layouts = crate::app::chat_tabs::Layouts::load_from(layout_json.clone());
+        app.layouts = crate::app::layouts::Layouts::load_from(layout_json.clone());
         app.restore_layouts();
         frame(&mut app);
         app

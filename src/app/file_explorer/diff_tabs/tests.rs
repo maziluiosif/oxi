@@ -293,7 +293,7 @@ fn diff_and_commit_tabs_are_not_saved_and_their_neighbour_shows_after_a_restart(
         let mut app = app(&[&folder]);
         app.conv.workspaces[0].sessions[0].session_file =
             Some(folder.join("chat.jsonl").to_string_lossy().into_owned());
-        app.layouts = crate::app::chat_tabs::Layouts::load_from(layout_json.clone());
+        app.layouts = crate::app::layouts::Layouts::load_from(layout_json.clone());
         app.restore_layouts();
         frame(&mut app);
         app

@@ -218,7 +218,7 @@ fn terminal_tabs_come_back_after_a_restart_with_a_fresh_shell_in_their_directory
             std::fs::write(&file, "").unwrap();
             session.session_file = Some(file.to_string_lossy().into_owned());
         }
-        app.layouts = crate::app::chat_tabs::Layouts::load_from(path.clone());
+        app.layouts = crate::app::layouts::Layouts::load_from(path.clone());
         app.restore_layouts();
         app
     };
@@ -484,7 +484,7 @@ fn launch(dir: &Path, root: &Path) -> OxiApp {
         std::fs::write(&file, "").unwrap();
         session.session_file = Some(file.to_string_lossy().into_owned());
     }
-    app.layouts = crate::app::chat_tabs::Layouts::load_from(dir.join("layout.json"));
+    app.layouts = crate::app::layouts::Layouts::load_from(dir.join("layout.json"));
     app.restore_layouts();
     app
 }

@@ -51,6 +51,7 @@ mod landing;
 // `focus_group`; `close_editor_tabs`: Close All builds its confirmed command).
 #[cfg_attr(not(test), allow(dead_code))]
 mod layout;
+mod layouts;
 mod links;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_dnd;
@@ -159,7 +160,7 @@ pub struct OxiApp {
     /// Connections to the hosts of remote workspaces (see [`remote`]).
     pub(crate) remote: remote::RemoteState,
     /// Each worktree's tabs and `layout.json` (see [`chat_tabs`]).
-    pub(crate) layouts: chat_tabs::Layouts,
+    pub(crate) layouts: layouts::Layouts,
     /// Finished notifications waiting to be sent (see [`notify`]).
     finished_notices: notify::FinishedNotices,
 }
@@ -273,11 +274,11 @@ impl OxiApp {
         }
         // Tests never read or write the real file; they set layouts up themselves.
         let layouts = if cfg!(test) {
-            chat_tabs::Layouts::default()
+            layouts::Layouts::default()
         } else {
-            chat_tabs::Layouts::load()
+            layouts::Layouts::load()
         };
-        let active_workspace = chat_tabs::startup_workspace(
+        let active_workspace = layouts::startup_workspace(
             &workspaces,
             layouts.store.active_worktree(),
             last_active_workspace_root_path.as_deref(),
