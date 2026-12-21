@@ -326,6 +326,30 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         crate::ui::chrome::request_settings_reveal(&rec.harness.ctx, "Approvals");
         rec.harness.run_steps(4);
         rec.still("settings-search-reveal");
+        // The assistant hub with a standby. Its settings must not save themselves: the hub
+        // would then try to reach the made-up servers.
+        let now = rec.harness.ctx.input(|i| i.time);
+        let servers = {
+            let app = rec.app();
+            app.conv.settings_page.tab = SettingsTab::Appearance;
+            app.conv.settings_page.last_input_at = now + 60.0;
+            app.conv.settings.assistant_hosts = vec!["local".into(), "gpu-box".into()];
+            std::mem::replace(
+                &mut app.conv.servers.servers,
+                ["gpu-box", "mac-studio"]
+                    .map(super::servers::SavedServer::new)
+                    .into(),
+            )
+        };
+        crate::ui::chrome::request_settings_reveal(&rec.harness.ctx, "Assistant hub");
+        rec.harness.run_steps(4);
+        rec.still("settings-assistant-hub");
+        {
+            let app = rec.app();
+            app.conv.settings.assistant_hosts.clear();
+            app.conv.settings_page.last_input_at = now;
+            app.conv.servers.servers = servers;
+        }
         // A pending change marks its page in the nav until it saves itself.
         rec.app().conv.settings.editor.minimap = !rec.app().conv.settings.editor.minimap;
         rec.app().conv.settings_page.tab = SettingsTab::Editor;
@@ -625,6 +649,31 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         }
         rec.harness.run_steps(3);
         rec.still("chat-error");
+        // A reply that failed: the way out sits right after it, also in a chat opened later.
+        {
+            let app = rec.app();
+            let key = app.active_session_key();
+            app.run_state_mut(key).stream_error = None;
+            app.append_assistant_answer(
+                key,
+                "\n[Error] HTTP 429 Too Many Requests: usage limit reached, resets at 18:00\n",
+            );
+        }
+        rec.harness.run_steps(4);
+        rec.still("chat-reply-failed");
+        {
+            let app = rec.app();
+            let key = app.active_session_key();
+            if let Some(AssistantBlock::Answer(text)) = app
+                .session_mut_by_key(key)
+                .messages
+                .last_mut()
+                .and_then(|m| m.blocks.last_mut())
+                && let Some(at) = text.find("\n[Error] ")
+            {
+                text.truncate(at);
+            }
+        }
         {
             let app = rec.app();
             let key = app.active_session_key();
@@ -3937,8 +3986,9 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
         0,
         "no sticky row while the project row is on screen"
     );
-    let over_sidebar =
-        rec.harness.get_by_label("Project blog").rect().center() - egui::vec2(0.0, 80.0);
+    // In this short window the project row can start below the list, over the footer: scroll
+    // from the first caption, which is always on screen.
+    let over_sidebar = rec.harness.get_by_label("Pinned").rect().center();
     rec.harness.event(egui::Event::PointerMoved(over_sidebar));
     for _ in 0..6 {
         rec.harness.event(egui::Event::MouseWheel {
@@ -4115,6 +4165,15 @@ fn review_assistant(rec: &mut Recorder<'_>) {
              "enabled": false, "next_run": null, "last_run": 5},
             {"id": "c", "title": "Call the dentist", "prompt": "Remind me",
              "when": "Once", "cron": null, "enabled": false, "next_run": null, "last_run": 5}
+        ], "memory": [
+            {"id": "m1", "section": "profile", "key": "Language",
+             "content": "Answer in Romanian; code and commits stay in English.", "source": "chat"},
+            {"id": "m2", "section": "open_loop", "key": "Invoices",
+             "content": "Ask on Friday whether last month's invoices were imported.",
+             "source": "chat"},
+            {"id": "m3", "section": "project", "key": "Release day",
+             "content": "Releases go out on Tuesdays, after the preview build is green.",
+             "source": "user"},
         ]}),
     );
     rec.app()
@@ -4161,6 +4220,11 @@ fn review_assistant(rec: &mut Recorder<'_>) {
     rec.still("assistant-schedules");
     rec.harness.key_press(egui::Key::Escape);
     rec.harness.run_steps(3);
+    super::assistant::MemoryEditorState::open_for_review(&rec.harness.ctx, true);
+    rec.harness.run_steps(4);
+    rec.still("assistant-memory");
+    super::assistant::MemoryEditorState::open_for_review(&rec.harness.ctx, false);
+    rec.harness.run_steps(2);
     // The list above the composer belongs to daemon chats; nothing here connects to one.
     rec.app().conn.local_daemon = true;
     rec.harness.run_steps(6);
@@ -4371,20 +4435,20 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     );
     rec.still("worktrees-listed");
     {
-        rec.harness.get_by_label("Hide sidebar").click();
+        rec.harness.get_by_label_contains("Hide sidebar").click();
         rec.harness.run_steps(3);
         assert!(!rec.app().conv.sidebar.open);
         rec.still("titlebar-sidebar-hidden");
-        rec.harness.get_by_label("Show sidebar").click();
+        rec.harness.get_by_label_contains("Show sidebar").click();
         rec.harness.run_steps(3);
         assert!(rec.app().conv.sidebar.open);
         // Hiding Files must preserve that view when it is shown again.
         rec.app().conv.sidebar.mode = super::state::SidebarMode::Explorer;
         rec.harness.run_steps(3);
-        rec.harness.get_by_label("Hide sidebar").click();
+        rec.harness.get_by_label_contains("Hide sidebar").click();
         rec.harness.run_steps(3);
         assert!(!rec.app().conv.sidebar.open);
-        rec.harness.get_by_label("Show sidebar").click();
+        rec.harness.get_by_label_contains("Show sidebar").click();
         rec.harness.run_steps(3);
         assert!(rec.app().conv.sidebar.mode == super::state::SidebarMode::Explorer);
         rec.app().conv.sidebar.mode = super::state::SidebarMode::Chats;
@@ -4464,7 +4528,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     rec.harness.get_by_label(&checkout_label).click_secondary();
     rec.harness.run_steps(3);
     assert!(rec.harness.query_by_label("New chat here").is_some());
-    assert!(rec.harness.query_by_label("Remove from sidebar").is_none());
+    assert!(rec.harness.query_by_label("Remove from sidebar…").is_none());
     assert!(
         rec.harness
             .query_by_label("New chat in a work tree")
@@ -4492,7 +4556,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
             .query_by_label("New chat in a work tree")
             .is_none()
     );
-    assert!(rec.harness.query_by_label("Remove from sidebar").is_some());
+    assert!(rec.harness.query_by_label("Remove from sidebar…").is_some());
     rec.still("sidebar-worktree-context-menu");
     rec.harness.key_press(egui::Key::Escape);
     rec.harness.run_steps(3);
@@ -4794,6 +4858,8 @@ fn review_composer_pickers(rec: &mut Recorder<'_>) {
                 .harness
                 .query_all_by_role(egui::accesskit::Role::ComboBox)
                 .map(|node| node.rect())
+                // The server picker in the status bar is a combo box too.
+                .filter(|rect| rect.center().y / scale < context.y - 12.0)
                 .collect();
             assert!(!controls.is_empty(), "provider must remain visible");
             assert!(
@@ -5379,7 +5445,7 @@ fn review_subagent_chats(rec: &mut Recorder<'_>) {
         rec.harness.run_steps(5);
         rec.still(&format!("subagents-child-{width}"));
         assert!(rec.harness.query_by_label("Send message").is_none());
-        click_label(rec, "← Chat");
+        click_label(rec, "Chat");
         rec.harness.run_steps(3);
         assert!(rec.harness.query_by_label("Send message").is_some());
     }
