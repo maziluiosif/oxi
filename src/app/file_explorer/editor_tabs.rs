@@ -315,7 +315,7 @@ impl OxiApp {
                                             ));
                                         })
                                     };
-                                    response.context_menu(|ui| {
+                                    crate::ui::chrome::context_menu(&response, |ui| {
                                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                         let save_label = if document.is_scratchpad {
                                             "Save As…"

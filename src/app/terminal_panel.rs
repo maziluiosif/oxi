@@ -768,7 +768,7 @@ impl OxiApp {
                         action.close = Some(index);
                     }
                     if index < self.terminals.len() {
-                        resp.context_menu(|ui| {
+                        crate::ui::chrome::context_menu(&resp, |ui| {
                             if ui.button("Rename").clicked() {
                                 action.start_rename = Some(index);
                                 ui.close();
@@ -1225,7 +1225,7 @@ impl OxiApp {
                 let result = term.ui_with_find(ui, content_rect, &mut focus_this, overlay);
                 if !term.mouse_reporting_active() {
                     let has_sel = term.selected_text().is_some();
-                    result.response.context_menu(|ui| {
+                    crate::ui::chrome::context_menu(&result.response, |ui| {
                         if has_sel && ui.button("Copy selection").clicked() {
                             context_copy = true;
                             ui.close();

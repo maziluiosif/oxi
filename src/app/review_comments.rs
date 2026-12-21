@@ -402,12 +402,15 @@ impl OxiApp {
                     {
                         remove = Some(*index);
                     }
-                    ui.add(
-                        egui::Label::new(RichText::new(note).size(FS_SMALL).color(c_text()))
-                            .truncate()
-                            .selectable(false),
-                    )
-                    .on_hover_text(note);
+                    // The note reads on from its location, not from the far edge.
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(note).size(FS_SMALL).color(c_text()))
+                                .truncate()
+                                .selectable(false),
+                        )
+                        .on_hover_text(note);
+                    });
                 });
             });
         }

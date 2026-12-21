@@ -360,7 +360,7 @@ impl OxiApp {
                                 )
                                 .on_hover_text("Choose another agent to review these changes");
                                 right_edge = right_edge.min(picker_btn.rect.left());
-                                egui::Popup::from_toggle_button_response(&picker_btn)
+                                crate::ui::chrome::button_menu(&picker_btn)
                                     .id(picker_id)
                                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                                     .show(|ui| {
@@ -392,7 +392,7 @@ impl OxiApp {
                                 action = Some(CardAction::Review(reviewer));
                             }
                             if !busy {
-                                button.context_menu(|ui| {
+                                crate::ui::chrome::context_menu(&button, |ui| {
                                     for &other in &reviewers {
                                         if ui
                                             .button(format!("Review with {}", label(other)))

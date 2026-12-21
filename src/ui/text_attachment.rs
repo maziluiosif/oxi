@@ -80,8 +80,12 @@ pub fn show(ctx: &egui::Context, scope: Id, pending: &mut Vec<UserAttachment>) {
     let mut open = true;
     let mut save = false;
     let mut cancel = false;
-    egui::Window::new(&preview.name)
+    egui::Window::new(crate::ui::chrome::window_title(&preview.name))
         .id(id)
+        .default_pos(crate::ui::chrome::window_default_pos(
+            ctx,
+            egui::vec2(640.0, 480.0),
+        ))
         .open(&mut open)
         .collapsible(false)
         .default_width(640.0)

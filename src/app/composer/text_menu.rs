@@ -80,7 +80,7 @@ impl OxiApp {
         let caret = cursor.map(|r| r.primary.index.0);
         let has_text = !self.conv.composer.input.is_empty();
 
-        response.context_menu(|ui| {
+        crate::ui::chrome::context_menu(response, |ui| {
             ui.set_min_width(140.0);
             if ui
                 .add_enabled(selection.is_some(), egui::Button::new("Cut"))
