@@ -1,4 +1,5 @@
-//! Sidebar: workspace list, session rows, search.
+//! Sidebar: workspace list and session rows. Chat search and History are the right sidebar's
+//! (`chat_history.rs`).
 
 mod inbox;
 pub(super) mod navigation;
@@ -18,12 +19,6 @@ use super::commands::shortcut_label;
 use projects::{ProjectDrag, ProjectSection, ProjectSlot};
 pub(super) use workspace_list::session_rename_field;
 
-/// Compute matches once per frame so project headers, result counts and rows agree.
-struct SidebarSearch<'a> {
-    query: &'a str,
-    matches: std::collections::HashMap<usize, stepping::Listed>,
-}
-
 impl OxiApp {
     /// Sidebar list and controls.
     pub(crate) fn render_sidebar(&mut self, ui: &mut Ui) {
@@ -35,83 +30,50 @@ impl OxiApp {
             || egui::DragAndDrop::has_payload_of_type::<ProjectDrag>(ui.ctx());
         self.hold_sidebar_order(hold);
 
-        // One row on top: the toolbar, or the search field in its place while searching.
-        if self.conv.sidebar.search_open || !self.conv.sidebar.search.is_empty() {
-            self.render_sidebar_search(ui);
-        } else {
-            self.render_sidebar_toolbar(ui);
-        }
+        self.render_sidebar_toolbar(ui);
         ui.add_space(SPACE_SM);
 
         if let Some(notice) = self.conv.sidebar.notice.clone() {
+            use super::state::NoticeDoes;
             use crate::ui::chrome::NoticeOutcome;
-            let file = super::state::NoticeFile::for_notice(
-                self.conv.sidebar.notice_file.as_ref(),
+            let action = super::state::NoticeAction::for_notice(
+                self.conv.sidebar.notice_action.as_ref(),
                 &notice,
             );
             let outcome = crate::ui::chrome::dismissible_notice_with_action(
                 ui,
                 "sidebar_notice",
                 &notice,
-                file.as_ref().map(|f| f.label),
+                action.as_ref().map(|a| a.label),
             );
             if outcome == NoticeOutcome::Action
-                && let Some(file) = &file
+                && let Some(action) = action
             {
-                if file.reveal {
-                    crate::os_open::reveal_path(&file.path);
-                } else {
-                    crate::os_open::open_path(&file.path);
+                match action.does {
+                    NoticeDoes::Open(path) => crate::os_open::open_path(&path),
+                    NoticeDoes::Reveal(path) => crate::os_open::reveal_path(&path),
+                    NoticeDoes::ShowHistory => self.show_history(),
                 }
             }
             if outcome != NoticeOutcome::Shown {
                 self.conv.sidebar.notice = None;
-                self.conv.sidebar.notice_file = None;
+                self.conv.sidebar.notice_action = None;
             }
             ui.add_space(8.0);
         }
 
-        if self.conv.sidebar.history {
-            self.render_sidebar_history_filters(ui);
-        }
-        // Reserve room for the bottom footer (History).
-        let footer_h = 14.0 + CONTROL_HEIGHT;
         ScrollArea::vertical()
             .id_salt("sidebar_main_scroll")
-            .max_height((ui.available_height() - footer_h).max(40.0))
             .auto_shrink([false, false])
             .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
                 self.render_sidebar_session_list(ui);
             });
-        // Drawn this frame, or not listed at all (filtered out by the search).
+        // Drawn this frame, or not listed at all (a hidden worker's work tree).
         self.conv.sidebar.reveal_active = false;
         self.render_project_drag_preview(ui.ctx());
-
-        ui.add_space(6.0);
-        crate::ui::chrome::hairline(ui);
-        ui.add_space(6.0);
-
-        let history = self.conv.sidebar.history;
-        let label = if history {
-            "Back to recent chats"
-        } else {
-            "History"
-        };
-        if crate::ui::chrome::flat_button_icon(
-            ui,
-            ICON_UNDO,
-            label,
-            FS_SMALL,
-            egui::vec2(ui.available_width(), CONTROL_HEIGHT),
-            c_text_muted(),
-        )
-        .on_hover_text("Browse all saved chats, including older and archived conversations")
-        .clicked()
-        {
-            self.conv.sidebar.history = !history;
-        }
-        // No Settings entry here: the status bar's gear is always there, even with the
+        // No History entry here: it is the right sidebar's (⌘⇧H). No Settings entry here: the
+        // status bar's gear is always there, even with the
         // sidebar hidden, and a second one only added a row.
 
         // The outer sidebar allocation already owns the full fixed width/height. Expanding
@@ -247,16 +209,17 @@ impl OxiApp {
                     egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
                     egui::Key::E,
                 );
+                // Chat search is History's, in the right sidebar.
                 let search =
                     crate::ui::chrome::icon_button_plain(ui, ICON_SEARCH, CONTROL_HEIGHT, false);
                 search.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Search chats")
                 });
                 if search
-                    .on_hover_text(format!("Search chats ({search_key})"))
+                    .on_hover_text(format!("Search chats in History ({search_key})"))
                     .clicked()
                 {
-                    self.open_sidebar_search();
+                    self.search_history();
                 }
             });
         });
@@ -292,30 +255,9 @@ impl OxiApp {
         }
     }
 
-    /// Shows the chat search in the toolbar's place and focuses it (the search button, or the
-    /// Search Chats shortcut from anywhere).
-    pub(crate) fn open_sidebar_search(&mut self) {
-        self.conv.sidebar.open = true;
-        self.conv.sidebar.search_open = true;
-        self.conv.sidebar.focus_search = true;
-    }
-
-    /// The search field standing in for the toolbar. Escape or its close button clears the
-    /// query and brings the toolbar back; so does leaving the field empty.
-    fn render_sidebar_search(&mut self, ui: &mut Ui) {
-        crate::ui::chrome::toolbar_search_field(
-            ui,
-            &mut self.conv.sidebar.search,
-            "Search chats…",
-            &mut self.conv.sidebar.search_open,
-            &mut self.conv.sidebar.focus_search,
-        );
-    }
-
     fn render_sidebar_session_list(&mut self, ui: &mut Ui) {
         // Workspace headers sit a step above the chat rows' default size, matching
         // the app-wide type scale (theme.rs) so it still tracks the UI density zoom.
-        let q = self.conv.sidebar.search.trim().to_lowercase();
         #[cfg(test)]
         self.conv.sidebar.drawn_stops.clear();
 
@@ -339,60 +281,11 @@ impl OxiApp {
             }
             return;
         }
-        // History unfolds every list, so the sections would only repeat rows shown below;
-        // the badges still need this frame's counts either way.
-        let show_inbox = q.is_empty() && !self.conv.sidebar.history;
-        if self.render_sidebar_inbox(ui, show_inbox) {
+        if self.render_sidebar_inbox(ui) {
             return;
         }
-        let mut tops = self.sidebar_listed_projects();
-        let mut search = SidebarSearch {
-            query: &q,
-            matches: Default::default(),
-        };
-        if !q.is_empty() {
-            tops.retain(|&wi| {
-                let before = search.matches.len();
-                for checkout in std::iter::once(wi).chain(self.sidebar_worktrees(wi)) {
-                    let listed = self.sidebar_row_chats(checkout, false, &q, ui.ctx());
-                    if !listed.rows.is_empty() {
-                        search.matches.insert(checkout, listed);
-                    }
-                }
-                search.matches.len() > before
-            });
-            let count = search
-                .matches
-                .values()
-                .map(|list| list.rows.len())
-                .sum::<usize>();
-            let pending = self.content_search.pending(&q);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.add_space(6.0);
-                let label = if pending {
-                    crate::theme::small_spinner(ui);
-                    "Searching messages…".to_string()
-                } else {
-                    match count {
-                        0 => "No chats found".to_string(),
-                        1 => "1 chat found".to_string(),
-                        n => format!("{n} chats found"),
-                    }
-                };
-                ui.label(RichText::new(label).size(FS_TINY).color(c_text_muted()));
-                if count == 0 && !pending && crate::ui::chrome::mini_button(ui, "Clear").clicked() {
-                    self.conv.sidebar.search.clear();
-                    self.open_sidebar_search();
-                }
-            });
-            if count == 0 {
-                return;
-            }
-        }
+        let tops = self.sidebar_projects();
         if tops.is_empty()
-            && q.is_empty()
-            && !self.conv.sidebar.history
             && let Some(host) = active_remote
         {
             let name = self.conv.servers.display_name(&host);
@@ -482,15 +375,12 @@ impl OxiApp {
             let width = ui.available_width();
             #[cfg(test)]
             let drawn_before = self.conv.sidebar.drawn_stops.len();
-            if self.render_sidebar_workspace(ui, wi, None, false, &mut search, &children) {
+            if self.render_sidebar_workspace(ui, wi, None, false, &children) {
                 return;
             }
             // A project row with no chats under it is a stop of its own (`sidebar_stops`).
             #[cfg(test)]
-            if q.is_empty()
-                && !self.conv.sidebar.history
-                && self.conv.sidebar.drawn_stops.len() == drawn_before
-            {
+            if self.conv.sidebar.drawn_stops.len() == drawn_before {
                 self.conv
                     .sidebar
                     .drawn_stops
@@ -522,12 +412,9 @@ impl OxiApp {
             if in_pinned && self.render_pinned_drop_end(ui) {
                 return;
             }
-            // Empty, it stays as the place to unpin; History filtered to a pinned project
-            // needs it only while one is dragged.
-            if dragging || (q.is_empty() && self.sidebar_history_project().is_none()) {
-                projects_title =
-                    Some(self.render_sidebar_section_header(ui, ProjectSection::Projects, false));
-            }
+            // Empty, it stays as the place to unpin.
+            projects_title =
+                Some(self.render_sidebar_section_header(ui, ProjectSection::Projects, false));
         }
         if let Some(title) = projects_title
             && self.projects_section_drop(ui, title)
@@ -547,7 +434,6 @@ impl OxiApp {
         wi: usize,
         parent: usize,
         parent_folded: bool,
-        search: &mut SidebarSearch<'_>,
     ) -> bool {
         let mut sidebar_changed = false;
         ui.horizontal(|ui| {
@@ -568,84 +454,15 @@ impl OxiApp {
             );
             ui.vertical(|ui| {
                 sidebar_changed =
-                    self.render_sidebar_workspace(ui, wi, Some(parent), parent_folded, search, &[]);
+                    self.render_sidebar_workspace(ui, wi, Some(parent), parent_folded, &[]);
             });
         });
         sidebar_changed
     }
-
-    /// Whether a chat's title or loaded messages contain `query` (already lowercased). The
-    /// answer is cached per chat until the query or the chat changes: lowercasing every
-    /// message of every loaded chat on each frame made typing in the search box crawl once a
-    /// long conversation was open.
-    fn session_matches_search(&mut self, wi: usize, si: usize, query: &str) -> bool {
-        let session = &self.conv.workspaces[wi].sessions[si];
-        let stamp = (
-            session.messages.len(),
-            session.messages.last().map_or(0, |m| {
-                m.text.len()
-                    + m.blocks
-                        .iter()
-                        .map(|b| match b {
-                            crate::model::AssistantBlock::Answer(t)
-                            | crate::model::AssistantBlock::Thinking(t) => t.len(),
-                            crate::model::AssistantBlock::Tool { output, .. } => output.len(),
-                        })
-                        .sum::<usize>()
-            }),
-        );
-        // Found in its file by the background search (chats not loaded yet included).
-        if self.content_search_hit(wi, si, query).is_some() {
-            return true;
-        }
-        if let Some(cached) = self.conv.sidebar.search_cache.get(&(wi, si))
-            && cached.query == query
-            && cached.title == session.title
-            && cached.stamp == stamp
-        {
-            return cached.hit;
-        }
-        // Loaded chats can have unsaved matches, or no file at all. Give them the same
-        // preview as disk matches without scanning the transcript again each frame.
-        let title_hit = session.title.to_lowercase().contains(query);
-        let mut preview = None;
-        if !title_hit {
-            use crate::model::AssistantBlock;
-            let excerpt = |text: &str| super::chat_search::excerpt(text, query);
-            preview = session.messages.iter().find_map(|m| {
-                excerpt(&m.text).or_else(|| {
-                    m.blocks.iter().find_map(|b| match b {
-                        AssistantBlock::Answer(t) | AssistantBlock::Thinking(t) => excerpt(t),
-                        AssistantBlock::Tool { output, .. } => excerpt(output),
-                    })
-                })
-            });
-        }
-        let hit = title_hit || preview.is_some();
-        let title = session.title.clone();
-        self.conv.sidebar.search_cache.insert(
-            (wi, si),
-            super::state::SidebarSearchHit {
-                query: query.to_owned(),
-                title,
-                stamp,
-                hit,
-                preview,
-            },
-        );
-        hit
-    }
-
-    fn sidebar_search_preview(&self, wi: usize, si: usize, query: &str) -> Option<&str> {
-        self.content_search_hit(wi, si, query).or_else(|| {
-            let cached = self.conv.sidebar.search_cache.get(&(wi, si))?;
-            cached.preview.as_deref().filter(|_| cached.query == query)
-        })
-    }
 }
 
-/// Where a chat sorts in its list: pinned ones lead, archived ones (listed only in History
-/// and search) trail.
+/// Where a chat sorts in its list: pinned ones lead, archived ones (listed only in History)
+/// trail.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum SidebarGroup {
     Pinned,
@@ -654,11 +471,11 @@ enum SidebarGroup {
 }
 
 impl SidebarGroup {
-    /// The group of chat `si` of `ws`.
-    fn of(ws: &super::state::Workspace, si: usize) -> Self {
+    /// The group of chat `si` of `ws`, `pinned` as [`OxiApp::chat_pinned`] says.
+    fn of(ws: &super::state::Workspace, si: usize, pinned: bool) -> Self {
         match &ws.sessions[si].session_file {
             Some(file) if ws.archived.contains(file) => Self::Archived,
-            Some(file) if ws.pinned.contains(file) => Self::Pinned,
+            _ if pinned => Self::Pinned,
             _ => Self::Chats,
         }
     }

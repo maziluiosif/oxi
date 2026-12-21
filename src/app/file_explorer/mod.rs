@@ -7,6 +7,7 @@ use eframe::egui::{self, RichText, Ui};
 mod code_navigation;
 mod completion;
 mod diff_editor;
+mod diff_tabs;
 mod document_view;
 mod documents;
 mod editor_body;
@@ -72,11 +73,8 @@ impl OxiApp {
         self.poll_code_navigation();
         self.conv.editor.editor_area = Some((ui.ctx().cumulative_frame_nr(), ui.max_rect()));
         self.render_editor_tabs(ui);
-        let git_diff_open = self.conv.diff_view.open && self.conv.git.diff.is_some();
-        if git_diff_open
-            && (self.conv.editor.diff_tab_active || self.conv.editor.active_document().is_none())
-        {
-            self.render_editor_git_diff(ui);
+        if self.patch_in_front().is_some() {
+            self.render_patch_tab(ui);
             return;
         }
         let Some(document) = self.conv.editor.active_document() else {
@@ -127,11 +125,11 @@ impl OxiApp {
             self.conv.editor.error = None;
         }
 
-        if self.conv.editor.markdown_preview_active
-            && self.conv.editor.active_document().is_some_and(|document| {
-                document.markdown_preview_open && document.supports_markdown_preview()
-            })
-        {
+        if self.conv.editor.active_document().is_some_and(|document| {
+            document.diff.is_none()
+                && document.markdown_preview_open
+                && document.supports_markdown_preview()
+        }) {
             self.render_editor_markdown_preview(ui);
             return;
         }

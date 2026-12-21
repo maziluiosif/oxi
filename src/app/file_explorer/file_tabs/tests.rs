@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use super::super::super::OxiApp;
 use super::super::super::state::Workspace;
 use super::StripTab;
-use crate::app::layout::{Command, Place};
+use crate::app::layout::Command;
 
 /// A worktree folder on disk with some files, resolved the way open documents store paths.
-struct Folder(PathBuf);
+pub(in crate::app::file_explorer) struct Folder(pub(in crate::app::file_explorer) PathBuf);
 
 impl Folder {
-    fn new(files: &[&str]) -> Self {
+    pub(in crate::app::file_explorer) fn new(files: &[&str]) -> Self {
         let root = std::env::temp_dir().join(format!(
             "oxi-file-tabs-{}-{}",
             std::process::id(),
@@ -27,7 +27,7 @@ impl Folder {
         Self(root)
     }
 
-    fn join(&self, name: &str) -> PathBuf {
+    pub(in crate::app::file_explorer) fn join(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
 }
@@ -57,7 +57,7 @@ fn workspace(root: &Path, chat: &str) -> Workspace {
 
 /// An app with one worktree per folder, each with one chat, the first shown. Layouts are not
 /// loaded yet.
-fn app(folders: &[&Folder]) -> OxiApp {
+pub(in crate::app::file_explorer) fn app(folders: &[&Folder]) -> OxiApp {
     crate::secrets::use_mock_store();
     let mut app = OxiApp::new();
     app.conv.workspaces = folders
@@ -72,19 +72,20 @@ fn app(folders: &[&Folder]) -> OxiApp {
     app
 }
 
-/// What a strip tab shows: a chat's title, a file's name, "Scratchpad" or "Terminal".
+/// What a strip tab shows: a chat's title, "Terminal", or a file, untitled, diff or commit tab's
+/// label.
 fn label(app: &OxiApp, wi: usize, tab: &StripTab) -> String {
     match tab {
         StripTab::Chat(chat) => app.conv.workspaces[wi].sessions[chat.si].title.clone(),
-        StripTab::File { path, .. } => path.file_name().unwrap().to_string_lossy().into_owned(),
-        StripTab::Scratchpad(_) => "Scratchpad".into(),
-        StripTab::Untitled(_, n) => format!("Untitled-{n}"),
         StripTab::Terminal(..) => "Terminal".into(),
+        other => app.file_tab_labels(std::slice::from_ref(other))[0]
+            .clone()
+            .expect("a file, untitled, diff or commit tab has a label"),
     }
 }
 
 /// The active worktree's strip, in order.
-fn strip(app: &OxiApp) -> Vec<String> {
+pub(in crate::app::file_explorer) fn strip(app: &OxiApp) -> Vec<String> {
     let wi = app.conv.active_workspace;
     app.strip_tabs(wi)
         .expect("the worktree's layout is loaded")
@@ -94,7 +95,7 @@ fn strip(app: &OxiApp) -> Vec<String> {
 }
 
 /// The strip tab labelled `name` in the active worktree.
-fn tab(app: &OxiApp, name: &str) -> StripTab {
+pub(in crate::app::file_explorer) fn tab(app: &OxiApp, name: &str) -> StripTab {
     let wi = app.conv.active_workspace;
     app.strip_tabs(wi)
         .unwrap()
@@ -104,7 +105,7 @@ fn tab(app: &OxiApp, name: &str) -> StripTab {
 }
 
 /// What the centre shows: the shown document's name, or the current chat's title.
-fn shown(app: &OxiApp) -> String {
+pub(in crate::app::file_explorer) fn shown(app: &OxiApp) -> String {
     if app.editor_in_front() {
         match app.conv.editor.active_document() {
             Some(doc) if doc.is_scratchpad => "Scratchpad".into(),
@@ -117,7 +118,7 @@ fn shown(app: &OxiApp) -> String {
 }
 
 /// One frame's worth of following the layout, with the window focused.
-fn frame(app: &mut OxiApp) {
+pub(in crate::app::file_explorer) fn frame(app: &mut OxiApp) {
     app.follow_layout();
     app.follow_file_tabs(true);
 }
@@ -168,7 +169,7 @@ fn clicking_a_tab_shows_its_chat_or_file_and_the_editor_stays_behind_the_chat() 
 }
 
 /// Edits the document of `path` without saving.
-fn edit(app: &mut OxiApp, path: &Path) {
+pub(in crate::app::file_explorer) fn edit(app: &mut OxiApp, path: &Path) {
     let document = app
         .conv
         .editor
@@ -245,29 +246,20 @@ fn closing_an_unsaved_file_asks_save_dont_save_or_cancel() {
 
 #[test]
 fn closing_an_unsaved_file_does_not_ask_while_another_tab_shows_its_document() {
-    use crate::app::layout::{DiffSource, TabKey};
+    use crate::app::layout::DiffSource;
 
     let folder = Folder::new(&["a.rs"]);
     let mut app = app(&[&folder]);
     app.restore_layouts();
     app.open_editor_file(folder.join("a.rs"));
     edit(&mut app, &folder.join("a.rs"));
-    // A Working Tree diff shares the file's document (its tabs come with ticket 13).
-    app.apply_layout(
-        0,
-        Command::Open {
-            key: TabKey::Diff {
-                path: folder.join("a.rs"),
-                source: DiffSource::WorkTree,
-            },
-            place: Place::Active,
-        },
-    );
+    // A Working Tree diff shares the file's document.
+    app.open_diff_tab("a.rs", DiffSource::WorkTree, None, false);
 
     app.request_close_tab(tab(&app, "a.rs").tab());
 
     assert!(app.conv.editor.prompt.is_none());
-    assert_eq!(strip(&app), ["Chat 1"]);
+    assert_eq!(strip(&app), ["Chat 1", "a.rs (Working Tree)"]);
     assert_eq!(
         app.conv.editor.documents.len(),
         1,
@@ -995,4 +987,58 @@ fn a_bulk_close_names_its_unsaved_untitled_buffers() {
     assert!(body.contains("Untitled-1 has unsaved changes"), "{body}");
     assert!(body.contains("Untitled-2 has unsaved changes"), "{body}");
     assert_eq!(strip(&app), ["Chat 1", "Untitled-1", "Untitled-2"]);
+}
+
+/// The Markdown preview is a toggle in the file tab's header, kept per document, not a tab.
+#[test]
+fn the_markdown_preview_is_a_toggle_in_the_file_tabs_header() {
+    use egui_kittest::kittest::Queryable as _;
+
+    let folder = Folder::new(&["a.md", "b.rs"]);
+    let mut app = app(&[&folder]);
+    app.restore_layouts();
+    app.open_editor_file(folder.join("b.rs"));
+    app.open_editor_file(folder.join("a.md"));
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(eframe::egui::vec2(900.0, 500.0))
+        .build_ui_state(
+            |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
+                0 => crate::theme::apply_theme(ui.ctx(), "dark"),
+                _ => {
+                    frame(app);
+                    app.render_text_editor(ui);
+                }
+            },
+            app,
+        );
+    let previewing = |app: &OxiApp| {
+        app.conv
+            .editor
+            .active_document()
+            .is_some_and(|d| d.markdown_preview_open)
+    };
+    harness.run_steps(2);
+    assert!(!previewing(harness.state()));
+
+    harness.get_by_label("Preview").click();
+    harness.run_steps(2);
+    assert!(previewing(harness.state()));
+    assert!(
+        harness.query_by_label("a.md (Preview)").is_none(),
+        "no pseudo-tab"
+    );
+    assert_eq!(strip(harness.state()), ["Chat 1", "b.rs", "a.md"]);
+
+    let b = tab(harness.state(), "b.rs").tab();
+    harness.state_mut().show_tab(b);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Preview").is_none(), "not Markdown");
+    let a = tab(harness.state(), "a.md").tab();
+    harness.state_mut().show_tab(a);
+    harness.run_steps(2);
+    assert!(previewing(harness.state()), "kept for the document");
+
+    harness.get_by_label("Preview").click();
+    harness.run_steps(2);
+    assert!(!previewing(harness.state()));
 }

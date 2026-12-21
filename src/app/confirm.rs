@@ -439,16 +439,16 @@ impl OxiApp {
                 )
             }
             ConfirmAction::CloseTabs { wi, confirm } => {
-                // Chats get their own wording; terminals and documents alone, 18's.
-                if confirm.items.iter().any(|item| {
-                    matches!(
-                        item,
-                        ConfirmItem::BusyChat { .. } | ConfirmItem::OwnedChat { .. }
-                    )
-                }) {
-                    self.close_confirm_texts(*wi, confirm)
+                // Terminals alone get 18's wording; chats, files and bulk closes, 10's and 11's.
+                let terminals_only = confirm.archives.is_empty()
+                    && confirm
+                        .items
+                        .iter()
+                        .all(|item| matches!(item, ConfirmItem::RunningTerminal(_)));
+                if terminals_only {
+                    close_terminals_texts(confirm.items.len())
                 } else {
-                    close_tabs_texts(&confirm.items)
+                    self.close_confirm_texts(*wi, confirm)
                 }
             }
         }
@@ -466,10 +466,10 @@ impl OxiApp {
                 si,
                 remove_worktree,
             } => {
-                // Sessions can only be deleted from the active workspace (the sidebar
-                // enforces this); guard anyway in case state moved under the modal. The work
-                // tree goes only with its chat: a chat that started a turn meanwhile stays.
-                if wi == self.conv.active_workspace && self.delete_session(si) && remove_worktree {
+                // History deletes chats of any worktree; the sidebar, those of the active one.
+                // The work tree goes only with its chat: a chat that started a turn meanwhile
+                // stays.
+                if self.delete_chat(self.session_key(wi, si)) && remove_worktree {
                     self.remove_worktree(wi, worktree);
                 }
             }
@@ -519,28 +519,16 @@ impl OxiApp {
     }
 }
 
-/// The prompt before closing tabs that would lose `items`.
-fn close_tabs_texts(items: &[ConfirmItem]) -> (String, String, Option<String>, String) {
-    let terminals = items
-        .iter()
-        .filter(|item| matches!(item, ConfirmItem::RunningTerminal(_)))
-        .count();
-    if terminals == items.len() {
-        let body = if terminals == 1 {
-            "A program is still running in this terminal. Closing the tab stops it.".to_string()
-        } else {
-            format!("Programs are still running in {terminals} terminals. Closing stops them.")
-        };
-        return (
-            "Close terminal?".to_string(),
-            body,
-            None,
-            "Close".to_string(),
-        );
-    }
+/// The prompt before closing `terminals` terminal tabs that run a program.
+fn close_terminals_texts(terminals: usize) -> (String, String, Option<String>, String) {
+    let body = if terminals == 1 {
+        "A program is still running in this terminal. Closing the tab stops it.".to_string()
+    } else {
+        format!("Programs are still running in {terminals} terminals. Closing stops them.")
+    };
     (
-        "Close tabs?".to_string(),
-        "Closing stops what is still running in them and drops their unsaved changes.".to_string(),
+        "Close terminal?".to_string(),
+        body,
         None,
         "Close".to_string(),
     )

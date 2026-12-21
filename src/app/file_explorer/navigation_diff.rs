@@ -1,8 +1,9 @@
-//! Editor definition/history navigation and the git patch view (commits, deleted files).
+//! Editor definition/history navigation, and what the diff views ask for (open a file at a
+//! line, stage / unstage / revert a block).
 
 use std::path::PathBuf;
 
-use eframe::egui::{self, Ui};
+use eframe::egui;
 
 use super::super::OxiApp;
 use super::editor_logic::char_index_to_byte;
@@ -35,55 +36,7 @@ impl OxiApp {
         self.conv.editor.focus_editor_next_frame = true;
     }
 
-    pub(crate) fn close_editor_git_diff(&mut self) {
-        self.request(crate::git::GitOp::ClearDiff);
-        self.conv.diff_view.open = false;
-        self.conv.editor.diff_tab_active = false;
-        if self.conv.editor.documents.is_empty() {
-            self.focus_active_view_next_frame();
-        }
-    }
-
-    /// The git diff rendered as an editor tab: files stay open and editable next to it.
-    pub(super) fn render_editor_git_diff(&mut self, ui: &mut Ui) {
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.close_editor_git_diff();
-            return;
-        }
-        if let Some(action) = self.show_git_diff_view(ui) {
-            self.apply_diff_action(action);
-        }
-    }
-
-    /// Sync and draw the git diff view; shared by the editor tab and the in-chat viewer.
-    pub(crate) fn show_git_diff_view(
-        &mut self,
-        ui: &mut Ui,
-    ) -> Option<crate::ui::diff_view::DiffAction> {
-        let (title, diff_text) = self.conv.git.diff.as_ref()?;
-        let block_actions = git_diff_kind(title).block_actions();
-        let source = if title.starts_with("Commit ") {
-            String::new()
-        } else if title.starts_with("Staged: ") {
-            "Staged".to_owned()
-        } else if let Some(base) = super::editor_tabs::compare_base(title) {
-            format!("Since {}", crate::git::checkpoint::base_label(base))
-        } else {
-            "Working Tree".to_owned()
-        };
-        crate::ui::diff_view::DiffView::sync(&mut self.conv.diff_view.git, diff_text);
-        let root = PathBuf::from(&self.active_workspace().root_path);
-        // Asked per row and frame: a remote file is assumed to be there.
-        let remote = crate::vfs::is_remote(&root);
-        let can_open = |path: &str| remote || root.join(path).is_file();
-        let wrap = self.conv.settings.editor.word_wrap;
-        self.conv
-            .diff_view
-            .git
-            .as_mut()?
-            .show(ui, &source, &can_open, block_actions, wrap)
-    }
-
+    /// What a diff view asked for: open a file at a line, stage / unstage / revert a block.
     pub(crate) fn apply_diff_action(&mut self, action: crate::ui::diff_view::DiffAction) {
         let (path, line) = match action {
             crate::ui::diff_view::DiffAction::OpenFile { path, line } => (path, line),
@@ -124,29 +77,6 @@ impl OxiApp {
         }
         self.conv.editor.focus_editor_next_frame = true;
         Some(document_path)
-    }
-
-    pub(super) fn reveal_active_file(&mut self) {
-        let Some(path) = self
-            .conv
-            .editor
-            .active_document()
-            .map(|document| document.path.clone())
-        else {
-            return;
-        };
-        let root = PathBuf::from(&self.active_workspace().root_path);
-        let mut parent = path.parent();
-        while let Some(directory) = parent {
-            if directory.starts_with(&root) {
-                self.conv.explorer.expanded.insert(directory.to_path_buf());
-            }
-            if directory == root {
-                break;
-            }
-            parent = directory.parent();
-        }
-        self.show_explorer(super::super::right_sidebar::ExplorerView::Files);
     }
 }
 
@@ -218,39 +148,6 @@ impl OxiApp {
         document.content = updated;
         let _ = super::editor_body::mark_document_edited(document);
         Ok(())
-    }
-}
-
-/// Which git diff the view shows, from its title.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum GitDiffKind {
-    Commit,
-    Staged,
-    WorkTree,
-    Compare,
-}
-
-fn git_diff_kind(title: &str) -> GitDiffKind {
-    if title.starts_with("Commit ") {
-        GitDiffKind::Commit
-    } else if title.starts_with("Staged: ") {
-        GitDiffKind::Staged
-    } else if title.starts_with(crate::git::COMPARE_TITLE_PREFIX) {
-        GitDiffKind::Compare
-    } else {
-        GitDiffKind::WorkTree
-    }
-}
-
-impl GitDiffKind {
-    fn block_actions(self) -> &'static [crate::ui::diff_view::BlockAction] {
-        use crate::ui::diff_view::BlockAction;
-        match self {
-            Self::Commit => &[],
-            Self::Staged => &[BlockAction::Unstage],
-            Self::WorkTree => &[BlockAction::Stage, BlockAction::Revert],
-            Self::Compare => &[BlockAction::Revert],
-        }
     }
 }
 

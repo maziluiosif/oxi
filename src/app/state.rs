@@ -85,6 +85,10 @@ pub enum SettingsExitAction {
     ToggleRightSidebar,
     /// Open the right sidebar on Source Control (⌘⇧B).
     ShowSourceControl,
+    /// Open the right sidebar on History (⌘⇧H); with `search`, its search focused (⌘⇧E).
+    ShowHistory {
+        search: bool,
+    },
     /// The status bar's branch: Source Control's Branches tab, or hide it.
     ToggleGitBranches,
     ToggleBrowserPanel,
@@ -183,12 +187,6 @@ pub struct EditorState {
     pub active: Option<usize>,
     /// Active tab remembered while the chat/agent view is shown.
     pub hidden_active: Option<usize>,
-    /// The git diff pseudo-tab is the selected editor tab. The diff itself lives in
-    /// `git.diff`; this only tracks which tab the editor shows so files stay editable
-    /// while a diff is open.
-    pub diff_tab_active: bool,
-    /// The preview tab for the active document is selected.
-    pub markdown_preview_active: bool,
     /// Show the active chat side by side with the editor/diff pane.
     pub split_with_chat: bool,
     /// Fraction of the central column given to Chat in Chat+Editor split mode (`0.0` = default 0.46).
@@ -267,8 +265,6 @@ pub struct EditorState {
     pub file_picker_preview: Option<PathBuf>,
     /// Editor tab that was active before the picker opened.
     pub file_picker_previous_active: Option<usize>,
-    pub file_picker_previous_diff_active: bool,
-    pub file_picker_previous_markdown_active: bool,
     /// Whether the preview tab was created by the picker and should be removed on cancel.
     pub file_picker_preview_created: bool,
     /// Goto Symbol in Project (Cmd/Ctrl+Shift+R) instead of files. In the file mode, `@` lists
@@ -374,9 +370,6 @@ impl EditorState {
     pub fn remove_document(&mut self, index: usize) {
         if index >= self.documents.len() {
             return;
-        }
-        if self.active == Some(index) {
-            self.markdown_preview_active = false;
         }
         self.documents.remove(index);
         let remaining = self.documents.len();
@@ -723,16 +716,6 @@ pub struct PromptEditState {
     pub previous_texts: Vec<crate::model::UserAttachment>,
 }
 
-/// Whether one chat matched the sidebar search, and what that answer was computed from.
-pub struct SidebarSearchHit {
-    pub query: String,
-    pub title: String,
-    /// Message count and the size of the last message: changes whenever the chat does.
-    pub stamp: (usize, usize),
-    pub hit: bool,
-    pub preview: Option<String>,
-}
-
 /// Cached measured height of one transcript unit at a given column width and content state.
 pub struct TranscriptUnitHeight {
     pub width_bits: u32,
@@ -772,32 +755,22 @@ pub struct ComposerState {
     pub last_card_rect: Option<eframe::egui::Rect>,
 }
 
-/// Left sidebar (the navigator): visibility, width, chat search and inline rename.
+/// Left sidebar (the navigator): visibility, width and inline rename. Chat search and
+/// History are the right sidebar's (`chat_history.rs`).
 #[derive(Default)]
 pub struct SidebarState {
     pub open: bool,
     pub width: f32,
-    pub search: String,
-    /// The search field stands in for the toolbar row (New chat, search, add project). It
-    /// stays up while `search` holds a query.
-    pub search_open: bool,
-    /// Focus the search field on its next frame (its button or the Search Chats shortcut).
-    pub focus_search: bool,
-    pub history: bool,
-    pub history_project: Option<String>,
-    pub history_days: Option<i64>,
     pub branches: super::sidebar::navigation::BranchCache,
     /// Cross-view notice shown in the Chats sidebar (for example, a blocked workspace switch).
     pub notice: Option<String>,
-    /// A file the sidebar notice can open, such as the crash log.
-    pub notice_file: Option<NoticeFile>,
+    /// The sidebar notice's button, such as one that opens the crash log.
+    pub notice_action: Option<NoticeAction>,
     /// When set, the sidebar shows an inline rename field for `(workspace_idx, session_idx)`.
     pub renaming_session: Option<(usize, usize)>,
     pub rename_draft: String,
     /// When set, a rename dialog is open for a saved SSH server `(host, draft_label)`.
     pub renaming_server: Option<(String, String)>,
-    /// Sidebar search results per chat, keyed by `(workspace_idx, session_idx)`.
-    pub search_cache: std::collections::HashMap<(usize, usize), SidebarSearchHit>,
     /// Root of the project the sidebar last saw active, to fold it when the user switches away
     /// (`AppSettings::sidebar_focus_active_project`).
     pub focused_project: Option<String>,
@@ -920,16 +893,6 @@ pub struct SettingsPageState {
     /// Settings → Image generation: SSH password draft, tests.
     pub image_gen: super::settings_ui::image_gen_panel::ImageGenPanelState,
     pub connectors: super::settings_ui::connectors_panel::ConnectorsState,
-}
-
-/// The diff view that replaces the chat while a file/commit diff is open.
-#[derive(Default)]
-pub struct DiffViewState {
-    /// Set while the diff view is shown in place of the chat.
-    pub open: bool,
-    /// Parsed git diff plus its view state (layout mode, folds, scroll), rebuilt only when
-    /// the diff text changes.
-    pub git: Option<crate::ui::diff_view::DiffView>,
 }
 
 /// One chat's transcript scrolling, virtualization caches and per-message UI. Each chat keeps
@@ -1092,6 +1055,8 @@ pub struct ConversationState {
     pub composer: ComposerState,
     pub sidebar: SidebarState,
     pub explorer: ExplorerState,
+    /// The right sidebar's History: its search and filters.
+    pub history: super::chat_history::HistoryState,
     pub project_search: crate::app::file_explorer::ProjectSearchState,
     pub editor: EditorState,
     pub terminal_panel: TerminalPanelState,
@@ -1104,7 +1069,6 @@ pub struct ConversationState {
     pub first_run_pick_pending: bool,
     /// Search text while the keyboard shortcuts sheet is open.
     pub shortcuts_query: Option<String>,
-    pub diff_view: DiffViewState,
     /// Transcript view state per chat (see [`super::transcripts::ChatTranscripts`]).
     pub transcripts: super::transcripts::ChatTranscripts,
     /// Work tree create/merge operations running in the background.
@@ -1184,44 +1148,52 @@ pub struct ConversationState {
     pub voice_model_rx: Option<std::sync::mpsc::Receiver<crate::voice_models::VoiceModelMsg>>,
 }
 
-/// A button on the sidebar notice that opens a file. It belongs to one notice text, so a
-/// different notice replacing it never shows a stale button.
+/// A button on the sidebar notice. It belongs to one notice text, so a different notice
+/// replacing it never shows a stale button.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NoticeFile {
+pub struct NoticeAction {
     pub for_text: String,
     pub label: &'static str,
-    pub path: std::path::PathBuf,
-    /// Show the file in the file manager instead of opening it.
-    pub reveal: bool,
+    pub does: NoticeDoes,
 }
 
-impl NoticeFile {
-    /// The button for `notice`, if this file belongs to it.
-    pub fn for_notice(file: Option<&Self>, notice: &str) -> Option<Self> {
-        file.filter(|f| f.for_text == notice).cloned()
+/// What a sidebar notice's button does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoticeDoes {
+    /// Open the file, such as the crash log.
+    Open(std::path::PathBuf),
+    /// Show the file in the file manager.
+    Reveal(std::path::PathBuf),
+    /// Show History (the migration's "N older chats moved to History").
+    ShowHistory,
+}
+
+impl NoticeAction {
+    /// The button for `notice`, if this one belongs to it.
+    pub fn for_notice(action: Option<&Self>, notice: &str) -> Option<Self> {
+        action.filter(|a| a.for_text == notice).cloned()
     }
 }
 
 #[cfg(test)]
-mod notice_file_tests {
-    use super::NoticeFile;
+mod notice_action_tests {
+    use super::{NoticeAction, NoticeDoes};
 
     #[test]
     fn a_notice_button_belongs_to_its_own_notice() {
-        let file = NoticeFile {
+        let action = NoticeAction {
             for_text: "oxi hit an internal error last time.".into(),
             label: "Open crash log",
-            path: "crash.log".into(),
-            reveal: false,
+            does: NoticeDoes::Open("crash.log".into()),
         };
         assert_eq!(
-            NoticeFile::for_notice(Some(&file), "oxi hit an internal error last time."),
-            Some(file.clone())
+            NoticeAction::for_notice(Some(&action), "oxi hit an internal error last time."),
+            Some(action.clone())
         );
         assert_eq!(
-            NoticeFile::for_notice(Some(&file), "Could not switch project."),
+            NoticeAction::for_notice(Some(&action), "Could not switch project."),
             None
         );
-        assert_eq!(NoticeFile::for_notice(None, "anything"), None);
+        assert_eq!(NoticeAction::for_notice(None, "anything"), None);
     }
 }

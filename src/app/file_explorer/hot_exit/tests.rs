@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use super::super::super::OxiApp;
 use super::super::super::state::Workspace;
 use super::super::StripTab;
-use crate::app::layout::persist;
+use crate::app::layout::{DiffSource, TabKey, persist};
 
 /// A worktree folder on disk with some files and a chat, resolved the way open documents store
 /// paths. Its `layout.json` lives in it, and its state folder goes with it.
@@ -128,6 +128,10 @@ fn label(app: &OxiApp, tab: &StripTab) -> String {
         StripTab::File { path, .. } => path.file_name().unwrap().to_string_lossy().into_owned(),
         StripTab::Scratchpad(_) => "Scratchpad".into(),
         StripTab::Untitled(_, n) => format!("Untitled-{n}"),
+        StripTab::Diff { path, .. } => {
+            format!("{} (diff)", path.file_name().unwrap().to_string_lossy())
+        }
+        StripTab::Commit { hash, .. } => format!("Commit {hash}"),
         StripTab::Terminal(..) => "Terminal".into(),
     }
 }
@@ -326,12 +330,16 @@ fn a_file_changed_on_disk_while_oxi_was_closed_offers_compare_keep_mine_or_reloa
 
     harness.get_by_label("Compare").click();
     harness.run_steps(2);
-    let document = harness.state().conv.editor.active_document().unwrap();
+    let front = harness.state().front_tab().map(|(_, key)| key.clone());
     assert_eq!(
-        document.diff.as_ref().map(|diff| &diff.source),
-        Some(&crate::app::layout::DiffSource::Unsaved),
+        front,
+        Some(TabKey::Diff {
+            path: folder.join("a.rs"),
+            source: DiffSource::Unsaved,
+        }),
         "theirs on disk against mine"
     );
+    let document = harness.state().conv.editor.active_document().unwrap();
     assert_eq!(document.saved_content, "theirs in a.rs");
     assert!(harness.query_by_label(CHANGED).is_some(), "still to pick");
 

@@ -235,6 +235,16 @@ impl OxiApp {
     /// Applies `command` to worktree `wi`'s layout, saves it, and carries out the archive
     /// effects. The other effects are returned for the caller.
     pub(crate) fn apply_layout(&mut self, wi: usize, command: Command) -> Vec<Effect> {
+        // These open a preview, which can take the place of the group's preview tab.
+        let replaces = matches!(
+            command,
+            Command::Preview { .. } | Command::Back | Command::Forward
+        );
+        let open_before = if replaces {
+            self.document_tab_keys(wi)
+        } else {
+            Vec::new()
+        };
         let root = self.layout_root(wi);
         let mut store = std::mem::take(&mut self.layouts.store);
         let before = (
@@ -248,6 +258,9 @@ impl OxiApp {
         }
         self.layouts.store = store;
         self.carry_out_layout_effects(wi, &effects);
+        if replaces {
+            self.forget_closed_tabs(wi, &open_before);
+        }
         effects
     }
 
@@ -477,8 +490,13 @@ impl OxiApp {
         }
         if !self.layouts.meta.migrated_v1 {
             if moved > 0 {
-                self.conv.sidebar.notice = Some(moved_to_history_notice(moved));
-                self.conv.sidebar.notice_file = None;
+                let notice = moved_to_history_notice(moved);
+                self.conv.sidebar.notice_action = Some(super::state::NoticeAction {
+                    for_text: notice.clone(),
+                    label: "Open History",
+                    does: super::state::NoticeDoes::ShowHistory,
+                });
+                self.conv.sidebar.notice = Some(notice);
             }
             self.layouts.meta.migrated_v1 = true;
             self.layouts.changed();

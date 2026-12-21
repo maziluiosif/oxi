@@ -13,10 +13,8 @@ impl OxiApp {
         wi: usize,
         parent: Option<usize>,
         parent_folded: bool,
-        search: &mut SidebarSearch<'_>,
         worktrees: &[usize],
     ) -> bool {
-        let q = search.query;
         let mut sidebar_changed = false;
         let checkout_row = parent == Some(wi);
         let project_header = parent.is_none();
@@ -59,9 +57,8 @@ impl OxiApp {
         } else {
             "Project"
         };
-        let searching_all = !q.is_empty() || self.conv.sidebar.history;
         let own_folded = self.sidebar_row_own_folded(wi, checkout_row);
-        let folded = !searching_all && (own_folded || parent_folded);
+        let folded = own_folded || parent_folded;
         // The project holding the open chat gets the accent bar; the open checkout or work
         // tree under it gets the strongest branch text.
         let active_project =
@@ -149,8 +146,7 @@ impl OxiApp {
         // can open the project.
         let remote = self.is_remote_workspace(wi);
         let show_actions = row_hovered && !dragging_any;
-        // Search and History always show the matches, regardless of the daily list's folds.
-        let show_fold = show_actions && !searching_all;
+        let show_fold = show_actions;
         let fold_rect = egui::Rect::from_min_max(
             rect.left_top(),
             egui::pos2(rect.left() + 4.0 + GLYPH_W + 2.0, rect.bottom()),
@@ -385,13 +381,8 @@ impl OxiApp {
             if remote_status.is_some() {
                 self.retry_remote(wi);
             }
-            // A project row folds and unfolds (US 11); search and History unfold every row,
-            // so there it opens the project instead.
-            let opens = if project_header {
-                searching_all && !self.sidebar_row_is_open(wi, true)
-            } else {
-                !self.sidebar_row_is_open(wi, false)
-            };
+            // A project row folds and unfolds (US 11); a checkout row opens its checkout.
+            let opens = !project_header && !self.sidebar_row_is_open(wi, false);
             if !fold_clicked && opens {
                 // A project opens its last chat, a checkout row opens that checkout's active tab.
                 if project_header {
@@ -400,7 +391,7 @@ impl OxiApp {
                     self.open_checkout(wi);
                 }
                 sidebar_changed = true;
-            } else if !searching_all {
+            } else {
                 // The chevron and the already-open row toggle the daily list's fold.
                 if let Some(pi) = parent
                     && folded
@@ -603,31 +594,20 @@ impl OxiApp {
         // A project lists its main checkout and its linked checkouts at one level (Q2).
         if project_header && is_main {
             // Folding keeps only checkouts with the open chat.
-            if (q.is_empty() || search.matches.contains_key(&wi))
-                && (!folded || self.sidebar_workspace_has_kept_chats(wi))
-            {
+            if !folded || self.sidebar_workspace_has_kept_chats(wi) {
                 ui.push_id(("main_checkout", wi), |ui| {
                     ui.horizontal(|ui| {
                         ui.add_space(16.0);
                         ui.vertical(|ui| {
-                            sidebar_changed = self.render_sidebar_workspace(
-                                ui,
-                                wi,
-                                Some(wi),
-                                folded,
-                                search,
-                                &[],
-                            );
+                            sidebar_changed =
+                                self.render_sidebar_workspace(ui, wi, Some(wi), folded, &[]);
                         });
                     });
                 });
             }
-            let trees = self.sidebar_row_worktrees(worktrees, folded, q, ui.ctx());
+            let trees = self.sidebar_row_worktrees(worktrees, folded, ui.ctx());
             for child in trees.rows {
-                if !q.is_empty() && !search.matches.contains_key(&child) {
-                    continue;
-                }
-                if self.render_sidebar_worktree_child(ui, child, wi, folded, search) {
+                if self.render_sidebar_worktree_child(ui, child, wi, folded) {
                     return true;
                 }
             }
@@ -636,20 +616,16 @@ impl OxiApp {
                     .on_hover_text("Open the project in History")
                     .clicked()
             {
-                self.open_project_history(wi);
+                self.show_project_history(wi);
             }
             return sidebar_changed;
         }
         let mut row_advance: Option<f32> = None;
-        let row = search
-            .matches
-            .remove(&wi)
-            .unwrap_or_else(|| self.sidebar_row_chats(wi, folded, q, ui.ctx()));
-        let searching = !q.is_empty();
+        let row = self.sidebar_row_chats(wi, folded, ui.ctx());
         // A checkout or work tree row with no chats under it is a stop of its own
         // (`sidebar_stops`).
         #[cfg(test)]
-        if row.rows.is_empty() && parent.is_some() && !searching && !self.conv.sidebar.history {
+        if row.rows.is_empty() && parent.is_some() {
             self.conv
                 .sidebar
                 .drawn_stops
@@ -671,9 +647,7 @@ impl OxiApp {
             // Rows are all the same height: once one has been measured, a row scrolled out
             // of view only reserves its space. Long histories otherwise cost a full layout
             // of every row on every frame (~1.5 ms at 400 chats).
-            // Search results show an excerpt under some rows, so they are laid out in full.
             if let Some(advance) = row_advance
-                && !searching
                 && !reveal
                 && self.conv.sidebar.renaming_session != Some((wi, si))
                 && !ui.is_rect_visible(egui::Rect::from_min_size(
@@ -806,10 +780,6 @@ impl OxiApp {
                                     self.focus_split_partner();
                                 } else {
                                     self.select_session_in_workspace(wi, si);
-                                    // Opened from a search: show where it matched.
-                                    if searching && self.sidebar_search_preview(wi, si, q).is_some() {
-                                        self.find_in_chat(q);
-                                    }
                                 }
                             }
                             response.context_menu(|ui| {
@@ -824,22 +794,18 @@ impl OxiApp {
                                     self.open_split_with(row_key);
                                     ui.close();
                                 }
+                                // Pinning a chat pins its tab (Q7): the only pin there is.
+                                let pinned = self.chat_pinned(wi, si);
+                                if let Some(tab) = self.chat_tab_of(wi, si) {
+                                    let label = if pinned { "Unpin chat" } else { "Pin chat" };
+                                    if ui.button(label).clicked() {
+                                        self.pin_tab(wi, tab, !pinned);
+                                        ui.close();
+                                    }
+                                }
                                 if let Some(file) =
                                     self.conv.workspaces[wi].sessions[si].session_file.clone()
                                 {
-                                    let pinned = self.conv.workspaces[wi].pinned.contains(&file);
-                                    let label = if pinned { "Unpin chat" } else { "Pin chat" };
-                                    if ui.button(label).clicked() {
-                                        let ws = &mut self.conv.workspaces[wi];
-                                        if pinned {
-                                            ws.pinned.retain(|f| f != &file);
-                                        } else {
-                                            ws.archived.retain(|f| f != &file);
-                                            ws.pinned.push(file.clone());
-                                        }
-                                        self.sync_workspaces_to_settings();
-                                        ui.close();
-                                    }
                                     let archived =
                                         self.conv.workspaces[wi].archived.contains(&file);
                                     let label = if archived {
@@ -847,11 +813,13 @@ impl OxiApp {
                                     } else {
                                         "Archive chat"
                                     };
+                                    // Archiving closes the tab, which a pin forbids (Q57).
                                     if ui
-                                        .button(label)
+                                        .add_enabled(archived || !pinned, egui::Button::new(label))
                                         .on_hover_text(
-                                            "Archived chats stay in History and search; sending a message brings one back",
+                                            "Archived chats stay in History; sending a message brings one back",
                                         )
+                                        .on_disabled_hover_text("Unpin the chat to archive it")
                                         .clicked()
                                     {
                                         // Archiving is closing: the chat stops and its tab
@@ -874,8 +842,7 @@ impl OxiApp {
                                             ui.close();
                                         }
                                         if ui.button("Export as Markdown…").clicked() {
-                                            self.select_session_in_workspace(wi, si);
-                                            self.export_active_session_markdown();
+                                            self.export_chat_markdown(row_key);
                                             ui.close();
                                         }
                                     }
@@ -897,16 +864,16 @@ impl OxiApp {
                                 }
                             });
                             // Hover-only ✕ that closes the chat, as its tab's ✕ does. A
-                            // pinned chat has none (Q57).
+                            // pinned chat shows its pin there instead (Q57), and in place of
+                            // its age ("328d" is only noise for a chat kept on purpose).
                             // `rect_contains_pointer`, not `response.hovered()`: the
                             // button interacted below overlaps this rect and would
                             // otherwise steal hover from the row response, flickering
                             // show/hide every other frame.
-                            let pinned = self.conv.workspaces[wi].sessions[si]
-                                .session_file
-                                .as_ref()
-                                .is_some_and(|file| self.conv.workspaces[wi].pinned.contains(file));
-                            let show_trash = !pinned && ui.rect_contains_pointer(rect);
+                            let pinned = self.chat_pinned(wi, si);
+                            let row_hovered = ui.rect_contains_pointer(rect);
+                            let show_trash = !pinned && row_hovered;
+                            let show_pin = pinned && (row_hovered || !running);
                             self.render_session_row_inner(
                                 ui,
                                 rect,
@@ -915,17 +882,20 @@ impl OxiApp {
                                 running,
                                 selected,
                                 title,
-                                show_trash,
+                                show_trash || show_pin,
                             );
+                            // Flush against the same right edge the time label sits at,
+                            // so it swaps in instead of crowding it.
+                            const TIME_W: f32 = 34.0;
+                            let trash_rect = egui::Rect::from_min_max(
+                                egui::pos2(rect.right() - 3.0 - TIME_W, rect.top() + 2.0),
+                                egui::pos2(rect.right() - 3.0, rect.bottom() - 2.0),
+                            );
+                            if show_pin {
+                                self.sidebar_row_pin(ui, trash_rect, wi, si, selected, row_hovered);
+                            }
 
                             if show_trash {
-                                // Flush against the same right edge the time label
-                                // sits at, so it swaps in instead of crowding it.
-                                const TIME_W: f32 = 34.0;
-                                let trash_rect = egui::Rect::from_min_max(
-                                    egui::pos2(rect.right() - 3.0 - TIME_W, rect.top() + 2.0),
-                                    egui::pos2(rect.right() - 3.0, rect.bottom() - 2.0),
-                                );
                                 // Backing fill keeps the icon legible over long titles.
                                 ui.painter().rect_filled(
                                     trash_rect,
@@ -972,52 +942,6 @@ impl OxiApp {
                 });
             });
             row_advance.get_or_insert(ui.cursor().min.y - row_top);
-            if searching && let Some(excerpt) = self.sidebar_search_preview(wi, si, q) {
-                let response = ui
-                    .horizontal(|ui| {
-                        ui.add_space(14.0);
-                        let font = FontId::proportional(FS_TINY);
-                        // A narrow checkout can truncate the entire highlighted word.
-                        // Drop the lead-in when needed, keeping the full context on hover.
-                        let mut visible = excerpt;
-                        let shortened;
-                        if let Some(hit) = find_ignore_case(excerpt, q)
-                            && hit.start > 0
-                            && ui
-                                .painter()
-                                .layout_no_wrap(
-                                    format!("{}…", &excerpt[..hit.end]),
-                                    font.clone(),
-                                    c_text_muted(),
-                                )
-                                .size()
-                                .x
-                                > ui.available_width()
-                        {
-                            shortened = format!("…{}", &excerpt[hit.start..]);
-                            visible = &shortened;
-                        }
-                        ui.add(
-                            egui::Label::new(search_highlight_job(
-                                visible,
-                                q,
-                                font,
-                                c_text_muted(),
-                            ))
-                            .truncate()
-                            .show_tooltip_when_elided(false)
-                            .sense(Sense::click()),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(excerpt)
-                    })
-                    .inner;
-                if response.clicked() {
-                    self.select_session_in_workspace(wi, si);
-                    self.find_in_chat(q);
-                    return true;
-                }
-            }
             self.render_sidebar_subagents(ui, self.session_key(wi, si));
             if sidebar_changed {
                 return true;
@@ -1028,16 +952,9 @@ impl OxiApp {
                 .on_hover_text("Open the project in History")
                 .clicked()
         {
-            self.open_project_history(parent.unwrap_or(wi));
+            self.show_project_history(parent.unwrap_or(wi));
         }
         sidebar_changed
-    }
-
-    /// History, showing only project `wi`'s chats, of any age: where "Show N more…" leads.
-    fn open_project_history(&mut self, wi: usize) {
-        self.conv.sidebar.history = true;
-        self.conv.sidebar.history_project = Some(self.conv.workspaces[wi].root_path.clone());
-        self.conv.sidebar.history_days = None;
     }
 
     /// Whether clicking this project, checkout or work tree row would land where you already
@@ -1071,6 +988,67 @@ impl OxiApp {
         !open && !busy
     }
 
+    /// A pinned chat row's pin, in `slot` where an unpinned row shows ✕ on hover (Q57): a click
+    /// unpins the chat's tab. Before the worktree has tabs, the old pin only shows.
+    fn sidebar_row_pin(
+        &mut self,
+        ui: &mut Ui,
+        slot: egui::Rect,
+        wi: usize,
+        si: usize,
+        selected: bool,
+        row_hovered: bool,
+    ) {
+        let tab = self.chat_tab_of(wi, si);
+        let sense = if tab.is_some() {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let label = if tab.is_some() {
+            "Unpin chat"
+        } else {
+            "Pinned chat"
+        };
+        let pin = ui
+            .interact(slot, ui.id().with("row_pin"), sense)
+            .on_hover_text(label);
+        pin.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+        });
+        if row_hovered {
+            // Backing fill keeps the icon legible over long titles.
+            ui.painter().rect_filled(
+                slot,
+                CornerRadius::same(RADIUS_ROW),
+                if selected {
+                    c_row_active()
+                } else {
+                    c_row_hover()
+                },
+            );
+        }
+        crate::ui::chrome::paint_icon_glyph(
+            ui.painter(),
+            slot.center(),
+            ICON_PIN,
+            FS_TINY,
+            if pin.hovered() {
+                c_text_strong()
+            } else {
+                c_text_faint()
+            },
+        );
+        if let Some(tab) = tab {
+            if pin.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if pin.clicked() {
+                self.pin_tab(wi, tab, false);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_session_row_inner(
         &self,
@@ -1098,13 +1076,7 @@ impl OxiApp {
             // Space is always reserved for the time label so the title never
             // reflows; when hidden the delete button is painted over that
             // same slot instead.
-            let ws = &self.conv.workspaces[wi];
-            // A pinned chat is kept on purpose; its age ("328d") is only noise.
-            let pinned = ws.sessions[si]
-                .session_file
-                .as_ref()
-                .is_some_and(|file| ws.pinned.contains(file));
-            let time_label = if hide_time || (pinned && !running) {
+            let time_label = if hide_time {
                 None
             } else if running {
                 self.stream_started_at_for(wi, si)
@@ -1140,8 +1112,8 @@ impl OxiApp {
 
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = sx;
-                // The chat's status glyph, or the pin of a pinned idle chat. A running chat's
-                // slot is wider, for its spinner.
+                // The chat's status glyph (a pinned chat's pin is at the right). A running
+                // chat's slot is wider, for its spinner.
                 let slot_w = if running { spin_reserve } else { lead_w };
                 ui.allocate_ui_with_layout(
                     egui::vec2(slot_w, ROW_INNER_H),
@@ -1164,13 +1136,6 @@ impl OxiApp {
                             let size = egui::vec2(slot_w, GLYPH);
                             let (_, response) = ui.allocate_exact_size(size, Sense::hover());
                             paint_status_glyph(ui, response, status);
-                        } else if pinned {
-                            ui.label(
-                                RichText::new(ICON_PIN)
-                                    .font(FontId::new(FS_TINY, icon_font()))
-                                    .color(c_text_muted()),
-                            )
-                            .on_hover_text("Pinned chat");
                         }
                     },
                 );
@@ -1180,19 +1145,10 @@ impl OxiApp {
                     egui::Layout::left_to_right(Align::Center),
                     |ui| {
                         use eframe::egui::Label;
-                        let q = self.conv.sidebar.search.trim();
                         // `Label::truncate` already provides the complete text on hover.
                         // Adding another tooltip here caused two differently styled tooltip
                         // layers, especially when the hover-only delete action overlapped it.
-                        if !q.is_empty() && find_ignore_case(&title, q).is_some() {
-                            let (font, color) = if selected {
-                                (FontId::proportional(FS_SMALL), c_text_strong())
-                            } else {
-                                (FontId::proportional(FS_SMALL), c_text_muted())
-                            };
-                            let job = search_highlight_job(&title, q, font, color);
-                            ui.add(Label::new(job).truncate().halign(Align::LEFT));
-                        } else if self.chat_unseen(wi, si) {
+                        if self.chat_unseen(wi, si) {
                             // It finished, failed or needs you while nobody looked.
                             let title_text = strong_rich(title.as_str(), FS_SMALL, c_text_strong());
                             ui.add(Label::new(title_text).truncate().halign(Align::LEFT));
@@ -1314,6 +1270,51 @@ fn sidebar_menu_heading(ui: &mut Ui, kind: &str, title: &str, detail: &str) {
     ui.separator();
 }
 
+/// A hover-only icon action on a sidebar row, painted and interacted in place.
+fn row_action(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    icon: &str,
+    on: bool,
+    label: &str,
+    tooltip: &str,
+) -> egui::Response {
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    let hovered = response.hovered() || response.has_focus();
+    let radius = CornerRadius::same(RADIUS_ROW);
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter().rect_filled(rect, radius, c_row_active());
+    }
+    crate::ui::chrome::keyboard_focus_ring(ui, &response, radius);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        icon,
+        FontId::new(FS_TINY, icon_font()),
+        if hovered || on {
+            c_accent()
+        } else {
+            c_text_faint()
+        },
+    );
+    response.on_hover_text(tooltip)
+}
+
+/// The selected chat's marker: a 2px accent bar inset at the row's left edge.
+pub(super) fn paint_selection_bar(ui: &Ui, rect: egui::Rect) {
+    let bar = egui::Rect::from_min_size(
+        rect.left_top() + egui::vec2(1.0, 6.0),
+        egui::vec2(2.0, (rect.height() - 12.0).max(4.0)),
+    );
+    ui.painter()
+        .rect_filled(bar, CornerRadius::same(1), c_accent());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1386,123 +1387,4 @@ mod tests {
             assert!(!harness.state().2, "{key:?} leaked past the rename field");
         }
     }
-}
-
-/// Byte range of the first case-insensitive occurrence of `needle` in `haystack`, on char
-/// boundaries of `haystack` (lowercasing can change byte lengths, so no index arithmetic on a
-/// lowercased copy).
-pub(super) fn find_ignore_case(haystack: &str, needle: &str) -> Option<std::ops::Range<usize>> {
-    if needle.is_empty() {
-        return None;
-    }
-    let lower = |c: char| c.to_lowercase();
-    haystack.char_indices().find_map(|(start, _)| {
-        let mut rest = haystack[start..].char_indices();
-        let mut end = start;
-        let mut wanted = needle.chars().flat_map(lower);
-        let mut pending = None::<char>;
-        loop {
-            let next_wanted = pending.take().or_else(|| wanted.next());
-            let Some(w) = next_wanted else {
-                return Some(start..end);
-            };
-            let (offset, c) = rest.next()?;
-            let mut got = lower(c);
-            if got.next() != Some(w) {
-                return None;
-            }
-            // Multi-char lowercase forms must match the following needle chars too.
-            for g in got {
-                if wanted.next() != Some(g) {
-                    return None;
-                }
-            }
-            end = start + offset + c.len_utf8();
-        }
-    })
-}
-
-/// `text` laid out in `font`/`color`, with every case-insensitive match of `query` marked like
-/// the project search marks its hits.
-pub(super) fn search_highlight_job(
-    text: &str,
-    query: &str,
-    font: FontId,
-    color: Color32,
-) -> egui::text::LayoutJob {
-    let plain = egui::text::TextFormat::simple(font.clone(), color);
-    let mut marked = egui::text::TextFormat::simple(font, c_text_strong());
-    marked.background = crate::theme::blend_color(c_bg_sidebar(), c_warning_fg(), 0.38);
-    let mut job = egui::text::LayoutJob::default();
-    let mut rest = 0;
-    while let Some(hit) = find_ignore_case(&text[rest..], query) {
-        let (start, end) = (rest + hit.start, rest + hit.end);
-        if end == start {
-            break;
-        }
-        job.append(&text[rest..start], 0.0, plain.clone());
-        job.append(&text[start..end], 0.0, marked.clone());
-        rest = end;
-    }
-    job.append(&text[rest..], 0.0, plain);
-    job
-}
-
-#[cfg(test)]
-mod search_highlight_tests {
-    use super::find_ignore_case;
-
-    #[test]
-    fn finds_case_insensitive_ranges_on_original_boundaries() {
-        assert_eq!(find_ignore_case("Add CSV export", "csv"), Some(4..7));
-        assert_eq!(find_ignore_case("Ștergere ȘIR", "șir"), Some(10..14));
-        assert_eq!(find_ignore_case("abc", "abcd"), None);
-        assert_eq!(find_ignore_case("abc", ""), None);
-        assert_eq!(find_ignore_case("xx İstanbul", "i̇st"), Some(3..7));
-    }
-}
-
-/// A hover-only icon action on a sidebar row, painted and interacted in place.
-fn row_action(
-    ui: &mut Ui,
-    rect: egui::Rect,
-    id: egui::Id,
-    icon: &str,
-    on: bool,
-    label: &str,
-    tooltip: &str,
-) -> egui::Response {
-    let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
-    });
-    let hovered = response.hovered() || response.has_focus();
-    let radius = CornerRadius::same(RADIUS_ROW);
-    if hovered {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        ui.painter().rect_filled(rect, radius, c_row_active());
-    }
-    crate::ui::chrome::keyboard_focus_ring(ui, &response, radius);
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        icon,
-        FontId::new(FS_TINY, icon_font()),
-        if hovered || on {
-            c_accent()
-        } else {
-            c_text_faint()
-        },
-    );
-    response.on_hover_text(tooltip)
-}
-
-/// The selected chat's marker: a 2px accent bar inset at the row's left edge.
-pub(super) fn paint_selection_bar(ui: &Ui, rect: egui::Rect) {
-    let bar = egui::Rect::from_min_size(
-        rect.left_top() + egui::vec2(1.0, 6.0),
-        egui::vec2(2.0, (rect.height() - 12.0).max(4.0)),
-    );
-    ui.painter()
-        .rect_filled(bar, CornerRadius::same(1), c_accent());
 }

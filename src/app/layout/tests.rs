@@ -261,6 +261,19 @@ fn previewing_an_open_tab_focuses_it_without_making_it_a_preview() {
 }
 
 #[test]
+fn a_preview_with_unsaved_edits_is_kept_rather_than_replaced() {
+    let mut f = Fixture::new();
+    let tab = f.preview(file("a.rs"));
+    f.world.unsaved.insert(file("a.rs").document().unwrap());
+
+    f.preview(file("b.rs"));
+
+    assert!(!f.layout().tab(tab).unwrap().preview());
+    assert_eq!(f.strips(), vec![vec![file("a.rs"), file("b.rs")]]);
+    assert_eq!(f.active_key(), Some(file("b.rs")));
+}
+
+#[test]
 fn double_clicking_or_editing_a_preview_promotes_it() {
     let mut f = Fixture::new();
     let tab = f.preview(file("a.rs"));
@@ -1045,6 +1058,49 @@ fn closing_an_unsaved_file_does_not_ask_while_its_working_tree_diff_stays_open()
 }
 
 #[test]
+fn every_diff_that_edits_the_files_buffer_shares_its_document_and_a_staged_diff_does_not() {
+    let path = Path::new(ROOT).join("a.rs");
+    let doc = DocRef::Path(path.clone());
+    let diff = |source| TabKey::Diff {
+        path: path.clone(),
+        source,
+    };
+    for source in [
+        DiffSource::WorkTree,
+        DiffSource::Compare {
+            base: "main".into(),
+            old_path: None,
+        },
+        DiffSource::Compare {
+            base: "turn:abc".into(),
+            old_path: None,
+        },
+        DiffSource::Unsaved,
+    ] {
+        let mut f = Fixture::new();
+        f.world.unsaved.insert(doc.clone());
+        let tab = f.open(diff(source.clone()));
+        assert_eq!(
+            confirm_items(&f.apply(Command::close(tab))),
+            vec![ConfirmItem::UnsavedDocument(doc.clone())],
+            "{source:?} alone shows the unsaved buffer"
+        );
+
+        let file = f.open(file("a.rs"));
+        assert_eq!(
+            f.apply(Command::close(file)),
+            vec![],
+            "{source:?} still shows it"
+        );
+    }
+
+    let mut f = Fixture::new();
+    f.world.unsaved.insert(doc.clone());
+    let staged = f.open(diff(DiffSource::Staged));
+    assert_eq!(f.apply(Command::close(staged)), vec![]);
+}
+
+#[test]
 fn closing_a_terminal_kills_its_shell_and_deletes_its_scrollback() {
     let mut f = Fixture::new();
     f.apply(Command::Open {
@@ -1170,6 +1226,42 @@ fn close_to_the_right_closes_only_unpinned_tabs_right_of_the_target() {
         ]
     );
     assert_eq!(f.strips(), vec![vec![chat_key(1), chat_key(2)]]);
+}
+
+#[test]
+fn close_all_editor_tabs_leaves_pinned_tabs_chats_and_terminals_and_asks_once() {
+    let mut f = Fixture::new();
+    f.open(chat_key(1));
+    let pinned = f.open(file("p.rs"));
+    f.apply(Command::Pin(pinned));
+    let a = f.open(file("a.rs"));
+    f.open(file("b.rs"));
+    f.apply(Command::OpenTerminal { cwd: root() });
+    f.open(TabKey::Scratchpad);
+    for name in ["a.rs", "p.rs"] {
+        f.world
+            .unsaved
+            .insert(DocRef::Path(Path::new(ROOT).join(name)));
+    }
+
+    let effects = f.apply(Command::close_editor_tabs());
+    let [Effect::Confirm(confirm)] = &effects[..] else {
+        panic!("expected one confirm, got {effects:?}")
+    };
+    assert_eq!(
+        confirm.items,
+        vec![ConfirmItem::UnsavedDocument(DocRef::Path(
+            Path::new(ROOT).join("a.rs")
+        ))]
+    );
+    assert_eq!(confirm.archives, vec![]);
+    let effects = f.apply(agree(effects));
+
+    assert_eq!(effects, vec![Effect::DeleteDraft(a)]);
+    assert_eq!(
+        f.strips(),
+        vec![vec![file("p.rs"), chat_key(1), TabKey::Terminal]]
+    );
 }
 
 // Two-step confirmation (Q52)
@@ -1685,6 +1777,80 @@ fn closing_a_commit_diff_or_the_scratchpad_just_closes_it_and_reopen_brings_it_b
     );
 }
 
+// Back and forward
+
+#[test]
+fn back_and_forward_retrace_the_tabs_shown_across_kinds_and_groups() {
+    let mut f = Fixture::new();
+    let commit = TabKey::Commit("a1b2c3d".into());
+    f.open(chat_key(1));
+    f.open(file("b.rs"));
+    let c = f.open(commit.clone());
+    f.apply(Command::Split(c));
+    f.apply(Command::Focus(f.layout().find(&chat_key(1)).unwrap()));
+    assert!(!f.store.can_go_forward(&root()));
+
+    f.apply(Command::Back);
+    assert_eq!(f.active_key(), Some(commit.clone()));
+    assert_eq!(f.layout().group_of(c), Some(f.layout().active_group()));
+    f.apply(Command::Back);
+    assert_eq!(f.active_key(), Some(file("b.rs")));
+    f.apply(Command::Back);
+    assert_eq!(f.active_key(), Some(chat_key(1)));
+    assert!(!f.store.can_go_back(&root()));
+    assert_eq!(f.apply(Command::Back), vec![], "nothing further back");
+    assert_eq!(f.active_key(), Some(chat_key(1)));
+
+    f.apply(Command::Forward);
+    f.apply(Command::Forward);
+    assert_eq!(f.active_key(), Some(commit));
+    f.apply(Command::Forward);
+    assert_eq!(f.active_key(), Some(chat_key(1)));
+    assert!(!f.store.can_go_forward(&root()));
+}
+
+#[test]
+fn showing_another_tab_after_going_back_drops_the_forward_history() {
+    let mut f = Fixture::new();
+    f.open(file("a.rs"));
+    f.open(file("b.rs"));
+    f.apply(Command::Back);
+    assert!(f.store.can_go_forward(&root()));
+
+    f.open(file("c.rs"));
+
+    assert!(!f.store.can_go_forward(&root()));
+    f.apply(Command::Back);
+    assert_eq!(f.active_key(), Some(file("a.rs")));
+}
+
+#[test]
+fn back_reopens_a_closed_file_or_diff_as_a_preview_and_skips_closed_chats_and_terminals() {
+    let mut f = Fixture::new();
+    let diff = TabKey::Diff {
+        path: Path::new(ROOT).join("a.rs"),
+        source: DiffSource::Staged,
+    };
+    f.open(file("a.rs"));
+    f.preview(diff.clone());
+    // The next preview replaces the diff's tab.
+    f.preview(file("b.rs"));
+    let terminal = f.open(TabKey::Terminal);
+    let chat = f.open(chat_key(1));
+    f.apply(Command::close(chat));
+    f.apply(Command::close(terminal));
+    assert_eq!(f.active_key(), Some(file("b.rs")));
+
+    f.apply(Command::Back);
+
+    assert_eq!(f.active_key(), Some(diff.clone()));
+    let shown = f.layout().active_tab().unwrap();
+    assert!(f.layout().tab(shown).unwrap().preview());
+    assert_eq!(f.strips(), vec![vec![file("a.rs"), diff]]);
+    f.apply(Command::Back);
+    assert_eq!(f.active_key(), Some(file("a.rs")));
+}
+
 #[test]
 fn an_unsaved_untitled_buffer_asks_first_and_does_not_come_back() {
     let mut f = Fixture::new();
@@ -1750,7 +1916,7 @@ fn invariants_hold_after_any_sequence_of_commands() {
             let group = groups[rng.below(groups.len())];
             let key = keys[rng.below(keys.len())].clone();
             let place = [Place::Active, Place::Other, Place::After(tab)][rng.below(3)].clone();
-            let command = match rng.below(19) {
+            let command = match rng.below(22) {
                 0 => Command::Open { key, place },
                 1 => Command::Preview { key, place },
                 2 => Command::Route { key, from: tab },
@@ -1779,6 +1945,9 @@ fn invariants_hold_after_any_sequence_of_commands() {
                     n: 1 + rng.below(2) as u32,
                     path: Path::new(ROOT).join(["a.rs", "b.rs", "c.rs"][rng.below(3)]),
                 },
+                18 => Command::close_editor_tabs(),
+                19 => Command::Back,
+                20 => Command::Forward,
                 _ => Command::Open {
                     key,
                     place: Place::Active,

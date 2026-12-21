@@ -14,6 +14,7 @@ mod agent_status;
 mod attachments;
 pub(crate) mod browser_panel;
 mod chat_close;
+mod chat_history;
 pub(crate) mod chat_search;
 mod chat_status;
 mod chat_sync;
@@ -77,6 +78,7 @@ mod status_bar;
 mod streaming;
 mod subagents;
 mod subscription_status;
+mod tab_pins;
 mod tab_strip;
 mod task_runner;
 mod terminal_panel;
@@ -202,14 +204,12 @@ impl OxiApp {
         self.focus_current_chat_tab();
     }
 
-    /// Hides the editor and the history git-diff view so the tab in front shows (a terminal
-    /// tab, say), without bringing the current chat's tab forward as
-    /// [`OxiApp::reveal_chat_view`] does.
+    /// Hides the editor so the tab in front shows (a terminal tab, say), without bringing the
+    /// current chat's tab forward as [`OxiApp::reveal_chat_view`] does.
     pub(crate) fn uncover_tab_view(&mut self) {
         if self.conv.editor.active.is_some() {
             self.conv.editor.hidden_active = self.conv.editor.active.take();
         }
-        self.conv.diff_view.open = false;
     }
 
     pub fn new() -> Self {
@@ -326,10 +326,11 @@ impl OxiApp {
                     // A settings file that could not be read, or a crash last time, is said up
                     // front, not just logged.
                     notice: startup_notice.as_ref().map(|(text, _)| text.clone()),
-                    notice_file: startup_notice.and_then(|(_, file)| file),
+                    notice_action: startup_notice.and_then(|(_, action)| action),
                     ..Default::default()
                 },
                 explorer: state::ExplorerState::default(),
+                history: Default::default(),
                 project_search: Default::default(),
                 editor: state::EditorState::default(),
                 terminal_panel: state::TerminalPanelState {
@@ -345,7 +346,6 @@ impl OxiApp {
                 },
                 first_run_pick_pending: first_run,
                 shortcuts_query: None,
-                diff_view: state::DiffViewState::default(),
                 transcripts: transcripts::ChatTranscripts::default(),
                 worktree_ops: Vec::new(),
                 worktree_setups: Vec::new(),
@@ -627,9 +627,7 @@ impl OxiApp {
     /// being out of focus.
     pub(crate) fn active_chat_is_visible(&self, ctx: &egui::Context) -> bool {
         let app_focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
-        let editor_covering = !self.conv.editor.split_rendered
-            && (self.conv.editor.active_document().is_some()
-                || (self.conv.diff_view.open && self.conv.git.diff.is_some()));
+        let editor_covering = !self.conv.editor.split_rendered && self.editor_in_front();
         app_focused
             && !self.conv.settings_page.open
             && !editor_covering
@@ -1177,24 +1175,22 @@ impl OxiApp {
 
 /// The notice to show at startup, with the file it can open: a settings file that could not
 /// be read (its kept copy), else a crash last time (the crash log).
-fn startup_notice() -> Option<(String, Option<state::NoticeFile>)> {
+fn startup_notice() -> Option<(String, Option<state::NoticeAction>)> {
     if let Some((text, kept_copy)) = AppSettings::take_load_problem() {
-        let file = kept_copy.map(|path| state::NoticeFile {
+        let action = kept_copy.map(|path| state::NoticeAction {
             for_text: text.clone(),
             label: crate::os_open::reveal_label(),
-            path,
-            reveal: true,
+            does: state::NoticeDoes::Reveal(path),
         });
-        return Some((text, file));
+        return Some((text, action));
     }
     let text = crate::logging::take_crash_notice()?;
-    let file = state::NoticeFile {
+    let action = state::NoticeAction {
         for_text: text.clone(),
         label: "Open crash log",
-        path: crate::logging::crash_log_path(),
-        reveal: false,
+        does: state::NoticeDoes::Open(crate::logging::crash_log_path()),
     };
-    Some((text, Some(file)))
+    Some((text, Some(action)))
 }
 
 #[cfg(test)]

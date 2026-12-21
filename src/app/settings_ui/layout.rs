@@ -395,6 +395,11 @@ impl OxiApp {
                 self.show_right_sidebar_tab(crate::settings::RightSidebarTab::SourceControl);
                 self.focus_active_view_next_frame();
             }
+            SettingsExitAction::ShowHistory { search: true } => self.search_history(),
+            SettingsExitAction::ShowHistory { search: false } => {
+                self.show_history();
+                self.focus_active_view_next_frame();
+            }
             SettingsExitAction::ToggleBrowserPanel => self.toggle_browser_panel(),
             SettingsExitAction::ToggleGitBranches => {
                 self.toggle_source_control_tab(crate::app::git_panel::GitTab::Branches)
@@ -905,7 +910,7 @@ impl OxiApp {
         ui.set_min_width(ui.max_rect().width());
 
         // Same spot and look as the chat sidebar's "New chat": the way out comes first.
-        let back_label = if self.conv.editor.active.is_some() || self.conv.diff_view.open {
+        let back_label = if self.editor_in_front() {
             "Back to editor"
         } else {
             "Back to chat"

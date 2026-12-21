@@ -91,6 +91,11 @@ pub(crate) enum Command {
         tab: TabId,
         confirmed: Vec<ConfirmItem>,
     },
+    /// Closes every unpinned tab of the worktree that shows a file, a diff or the scratchpad
+    /// (Close All Tabs): chats and terminals stay.
+    CloseEditorTabs {
+        confirmed: Vec<ConfirmItem>,
+    },
     /// Makes a preview tab permanent: double-click, edit.
     Promote(TabId),
     Pin(TabId),
@@ -112,6 +117,12 @@ pub(crate) enum Command {
     },
     /// Reopens the last closed tab (⌘⇧T).
     Reopen,
+    /// Shows the tab shown before the current one, in any group: back at the left of the strip.
+    /// A closed file, diff or commit comes back as a preview; closed chats and terminals are
+    /// skipped.
+    Back,
+    /// Undoes a [`Command::Back`].
+    Forward,
     /// Forgets a chat that was deleted (after its own confirmation): stops it, closes its tab
     /// even if pinned, and drops it from the reopen stack.
     DeleteChat(ChatRef),
@@ -135,6 +146,12 @@ impl Command {
     pub(crate) fn close_to_right(tab: TabId) -> Self {
         Self::CloseToRight {
             tab,
+            confirmed: Vec::new(),
+        }
+    }
+
+    pub(crate) fn close_editor_tabs() -> Self {
+        Self::CloseEditorTabs {
             confirmed: Vec::new(),
         }
     }
@@ -314,6 +331,16 @@ impl LayoutStore {
         let changed = tab.draft != draft;
         tab.draft = draft;
         changed
+    }
+
+    /// Whether [`Command::Back`] would show something.
+    pub(crate) fn can_go_back(&self, root: &Path) -> bool {
+        self.worktrees.get(root).is_some_and(|w| w.can_go(true))
+    }
+
+    /// Whether [`Command::Forward`] would show something.
+    pub(crate) fn can_go_forward(&self, root: &Path) -> bool {
+        self.worktrees.get(root).is_some_and(|w| w.can_go(false))
     }
 
     /// The chat the composer and other chat-wide code act on (Q62): the focused group's active

@@ -1869,7 +1869,7 @@ impl OxiApp {
         self.transcript_mut(key)
             .heights
             .retain(|&(w, s, _), _| (w, s) != (wi, si));
-        self.conv.sidebar.search_cache.remove(&(wi, si));
+        self.conv.history.search_cache.remove(&(wi, si));
         if key == self.active_session_key() {
             self.restore_active_session_config();
         }

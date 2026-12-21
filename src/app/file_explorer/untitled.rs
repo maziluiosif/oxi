@@ -69,8 +69,6 @@ impl OxiApp {
         });
         self.show_document(self.conv.editor.documents.len() - 1);
         let editor = &mut self.conv.editor;
-        editor.diff_tab_active = false;
-        editor.markdown_preview_active = false;
         editor.focus_editor_next_frame = true;
         editor.error = None;
     }

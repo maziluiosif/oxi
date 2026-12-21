@@ -295,7 +295,7 @@ impl OxiApp {
         });
         let path = self.conv.editor.documents[index].path.clone();
         if compare {
-            self.open_document_diff(index, super::DiffSource::Unsaved);
+            self.open_document_diff(index, super::DiffSource::Unsaved, None);
         } else if keep {
             self.conv.editor.file_drafts.changed_on_disk.remove(&path);
         } else if reload {

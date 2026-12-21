@@ -1,12 +1,17 @@
-//! The centre's tab strip: the active worktree's tabs, chats, files and terminals alike.
+//! The centre's tab strip: the active worktree's tabs, chats, files, diffs, commits and
+//! terminals alike.
 //!
 //! A chat tab shows its chat's provider icon, status glyph and title, bold while the chat is
-//! unseen; a file tab its file's icon and name (see [`file_tab`]); a terminal tab what runs in
-//! it. The tab in front is highlighted. The strip scrolls sideways when the tabs overflow, "+"
-//! opens a new chat, terminal or untitled file, and "⌄" lists every tab. A tab's ✕, a middle
-//! click or its menu's Close closes it; a closed chat is stopped and archived. A chat tab's menu
-//! also renames the chat (one name for both), copies its session file's path, or marks it read
-//! or unread. Diffs join the strip in a later ticket.
+//! unseen; a file, untitled buffer, diff or commit tab its icon and label (see [`file_tab`]); a
+//! terminal tab what runs in it. The tab in front is highlighted. Back / forward at the left
+//! retrace the tabs shown, in any group, one history per worktree. The strip scrolls sideways
+//! when the tabs overflow, "+" opens a new chat, terminal or untitled file, and "⌄" lists every
+//! tab. A tab's ✕, a middle click or its menu's Close closes it; a closed chat is stopped and
+//! archived. Every tab's menu also has Close Others, Close to the Right and Pin / Unpin. A pinned
+//! tab sits first and shows a pin in place of its ✕ (a click unpins it); no close reaches it,
+//! single or bulk. Dragging a tab moves it among its group's pinned or other tabs. A chat tab's
+//! menu also renames the chat (one name for both), copies its session file's path, or marks it
+//! read or unread.
 
 mod file_tab;
 
@@ -16,7 +21,7 @@ use super::OxiApp;
 use super::agent_status::{GLYPH, paint_status_glyph};
 use super::chat_tabs::ChatTab;
 use super::file_explorer::{FileTabAction, StripTab};
-use super::layout::{ChatStatus, TabId};
+use super::layout::{ChatStatus, Command, TabId};
 use crate::theme::*;
 use crate::ui::provider_icon::{IconTone, paint_provider_icon};
 
@@ -27,6 +32,7 @@ const ICON: f32 = 14.0;
 const GAP: f32 = 6.0;
 const DROPDOWN_W: f32 = 26.0;
 const CLOSE_W: f32 = 16.0;
+const NAV_W: f32 = 22.0;
 
 /// What the strip asks for this frame.
 enum StripAction {
@@ -34,6 +40,12 @@ enum StripAction {
     ShowTerminal(TabId),
     /// A tab's ✕, middle click or Close.
     Close(TabId),
+    CloseOthers(TabId),
+    CloseToRight(TabId),
+    /// Pin or Unpin; a pinned tab's pin unpins it.
+    Pin(TabId, bool),
+    /// A tab dropped at `index` of its group.
+    Reorder(TabId, usize),
     Rename(usize),
     CopyPath(String),
     /// Mark as Read (`false`) or Mark as Unread (`true`).
@@ -41,8 +53,10 @@ enum StripAction {
     NewChat,
     NewTerminal,
     NewFile,
-    /// A file, untitled buffer or the scratchpad's tab.
+    /// A file, untitled buffer, the scratchpad, a diff or a commit's tab.
     File(TabId, FileTabAction),
+    /// Back (`true`) or forward through the tabs shown.
+    Go(bool),
 }
 
 impl OxiApp {
@@ -60,17 +74,36 @@ impl OxiApp {
         let reveal = self.layouts.strip_shown != shown;
         self.layouts.strip_shown = shown;
         let labels = self.file_tab_labels(&tabs);
+        let root = self.layout_root(wi);
+        let can_go = [
+            self.layouts.store.can_go_back(&root),
+            self.layouts.store.can_go_forward(&root),
+        ];
         let mut action = None;
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), STRIP_H),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
+                for (back, icon, label) in [
+                    (true, ICON_CHEVRON_LEFT, "Go Back"),
+                    (false, ICON_CHEVRON_RIGHT, "Go Forward"),
+                ] {
+                    let enabled = can_go[usize::from(!back)];
+                    if nav_button(ui, icon, label, enabled).clicked() {
+                        action = Some(StripAction::Go(back));
+                    }
+                }
                 let strip_w = (ui.available_width() - 2.0 * DROPDOWN_W).max(0.0);
                 egui::ScrollArea::horizontal()
                     .id_salt("chat_tab_strip")
                     .max_width(strip_w)
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    // Dragging a tab moves it; the strip scrolls near its ends meanwhile.
+                    .scroll_source(egui::scroll_area::ScrollSource {
+                        drag: egui::scroll_area::DragScroll::Never,
+                        ..Default::default()
+                    })
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
@@ -83,15 +116,16 @@ impl OxiApp {
                                     (StripTab::Terminal(id, n), _) => {
                                         self.terminal_tab(ui, wi, *id, *n, active, reveal)
                                     }
-                                    (_, Some(label)) => self
-                                        .file_tab(ui, tab, label, active, reveal)
-                                        .map(|a| StripAction::File(tab.tab(), a)),
+                                    (_, Some(label)) => {
+                                        self.file_tab(ui, tab, label, active, reveal)
+                                    }
                                     (_, None) => None,
                                 };
                                 if let Some(a) = picked {
                                     action = Some(a);
                                 }
                             }
+                            scroll_while_dragging_tabs(ui);
                         });
                     });
                 ui.add_space((strip_w - ui.min_rect().width()).max(0.0));
@@ -114,6 +148,16 @@ impl OxiApp {
             }
             Some(StripAction::ShowTerminal(tab)) => self.show_terminal_tab(tab),
             Some(StripAction::Close(tab)) => self.request_close_tab(tab),
+            Some(StripAction::CloseOthers(tab)) => {
+                self.request_close_tabs(Command::close_others(tab));
+            }
+            Some(StripAction::CloseToRight(tab)) => {
+                self.request_close_tabs(Command::close_to_right(tab));
+            }
+            Some(StripAction::Pin(tab, pinned)) => self.pin_tab(wi, tab, pinned),
+            Some(StripAction::Reorder(tab, index)) => {
+                self.apply_layout(wi, Command::Reorder { tab, index });
+            }
             Some(StripAction::Rename(si)) => {
                 let session = &self.conv.workspaces[wi].sessions[si];
                 self.layouts.renaming = Some((session.chat_id, session.title.clone()));
@@ -129,11 +173,29 @@ impl OxiApp {
             Some(StripAction::NewTerminal) => self.open_terminal_tab(),
             Some(StripAction::NewFile) => self.new_untitled_file(),
             Some(StripAction::File(tab, action)) => self.file_tab_action(ui.ctx(), tab, action),
+            Some(StripAction::Go(back)) => self.go_through_tabs(back),
             None => {}
         }
     }
 
-    /// One terminal tab: a terminal glyph, what runs in it, and ✕. A middle click closes it too.
+    /// Back (`true`) or forward through the tabs the active worktree showed: the tab comes to
+    /// the front as a click on it would bring it. A closed file, diff or commit comes back as a
+    /// preview.
+    pub(crate) fn go_through_tabs(&mut self, back: bool) {
+        let wi = self.conv.active_workspace;
+        let command = if back {
+            super::layout::Command::Back
+        } else {
+            super::layout::Command::Forward
+        };
+        self.apply_layout(wi, command);
+        if let Some((tab, _)) = self.front_tab() {
+            self.show_tab(tab);
+        }
+    }
+
+    /// One terminal tab: a terminal glyph, what runs in it, and ✕ (a pin when pinned). A middle
+    /// click closes it too.
     fn terminal_tab(
         &self,
         ui: &mut Ui,
@@ -154,7 +216,7 @@ impl OxiApp {
         );
         let width = TAB_PAD_X * 2.0 + ICON + GAP + galley.size().x.min(TAB_MAX_W) + CLOSE_W;
         let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(width, STRIP_H - 4.0), Sense::click());
+            ui.allocate_exact_size(egui::vec2(width, STRIP_H - 4.0), Sense::click_and_drag());
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), active, &title)
         });
@@ -202,40 +264,49 @@ impl OxiApp {
             ),
             egui::vec2(CLOSE_W, CLOSE_W),
         );
-        let close = ui.interact(close_rect, response.id.with("close"), Sense::click());
-        close.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Close")
-        });
-        if active || hovered || close.hovered() {
-            let color = if close.hovered() {
-                c_text()
-            } else {
-                c_text_muted()
-            };
-            crate::ui::chrome::paint_icon_glyph(
-                ui.painter(),
-                close_rect.center(),
-                ICON_CLOSE,
-                FS_SMALL,
-                color,
-            );
-        }
-        let mut action = if close.clicked() || response.middle_clicked() {
-            Some(StripAction::Close(tab))
+        let pinned = self.tab_pinned(wi, tab);
+        let mut action = if pinned {
+            pin_button(ui, response.id.with("pin"), close_rect, &title, true)
+                .clicked()
+                .then_some(StripAction::Pin(tab, false))
         } else {
-            response.clicked().then_some(StripAction::ShowTerminal(tab))
+            let close = ui.interact(close_rect, response.id.with("close"), Sense::click());
+            close.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Close")
+            });
+            if active || hovered || close.hovered() {
+                let color = if close.hovered() {
+                    c_text()
+                } else {
+                    c_text_muted()
+                };
+                crate::ui::chrome::paint_icon_glyph(
+                    ui.painter(),
+                    close_rect.center(),
+                    ICON_CLOSE,
+                    FS_SMALL,
+                    color,
+                );
+            }
+            (close.clicked() || response.middle_clicked()).then_some(StripAction::Close(tab))
         };
+        if action.is_none() && response.clicked() {
+            action = Some(StripAction::ShowTerminal(tab));
+        }
+        if let Some(dropped) = self.tab_drop(ui, &response, tab) {
+            action = Some(dropped);
+        }
         response.context_menu(|ui| {
-            if ui.button("Close").clicked() {
-                action = Some(StripAction::Close(tab));
+            if let Some(picked) = tab_menu(ui, tab, pinned) {
+                action = Some(picked);
                 ui.close();
             }
         });
         action
     }
 
-    /// One chat tab: provider icon, status glyph, title and ✕, its menu, and its inline rename
-    /// field. A middle click closes it too.
+    /// One chat tab: provider icon, status glyph, title and ✕ (a pin when pinned), its menu, and
+    /// its inline rename field. A middle click closes it too.
     fn chat_tab(
         &mut self,
         ui: &mut Ui,
@@ -278,7 +349,7 @@ impl OxiApp {
         let width =
             TAB_PAD_X * 2.0 + ICON + GAP + glyph_w + galley.size().x.min(TAB_MAX_W) + CLOSE_W;
         let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(width, STRIP_H - 4.0), Sense::click());
+            ui.allocate_exact_size(egui::vec2(width, STRIP_H - 4.0), Sense::click_and_drag());
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), active, &title)
         });
@@ -355,37 +426,48 @@ impl OxiApp {
             ),
             egui::vec2(CLOSE_W, CLOSE_W),
         );
-        let close = ui.interact(close_rect, response.id.with("close"), Sense::click());
-        close.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::WidgetType::Button,
-                ui.is_enabled(),
-                format!("Close {title}"),
-            )
-        });
-        if active || hovered || close.hovered() {
-            let color = if close.hovered() {
-                c_text()
-            } else {
-                c_text_muted()
-            };
-            crate::ui::chrome::paint_icon_glyph(
-                ui.painter(),
-                close_rect.center(),
-                ICON_CLOSE,
-                FS_SMALL,
-                color,
-            );
-        }
-        let mut action = if close.clicked() || response.middle_clicked() {
-            Some(StripAction::Close(tab.tab))
+        let pinned = self.tab_pinned(wi, tab.tab);
+        let mut action = if pinned {
+            pin_button(ui, response.id.with("pin"), close_rect, &title, true)
+                .clicked()
+                .then_some(StripAction::Pin(tab.tab, false))
         } else {
-            response.clicked().then_some(StripAction::Show(tab.si))
+            let close = ui.interact(close_rect, response.id.with("close"), Sense::click());
+            close.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    ui.is_enabled(),
+                    format!("Close {title}"),
+                )
+            });
+            if active || hovered || close.hovered() {
+                let color = if close.hovered() {
+                    c_text()
+                } else {
+                    c_text_muted()
+                };
+                crate::ui::chrome::paint_icon_glyph(
+                    ui.painter(),
+                    close_rect.center(),
+                    ICON_CLOSE,
+                    FS_SMALL,
+                    color,
+                );
+            }
+            (close.clicked() || response.middle_clicked()).then_some(StripAction::Close(tab.tab))
         };
-        let file = session.session_file.clone();
+        if action.is_none() && response.clicked() {
+            action = Some(StripAction::Show(tab.si));
+        }
+        if let Some(dropped) = self.tab_drop(ui, &response, tab.tab) {
+            action = Some(dropped);
+        }
+        let file = self.conv.workspaces[wi].sessions[tab.si]
+            .session_file
+            .clone();
         response.context_menu(|ui| {
-            if ui.button("Close").clicked() {
-                action = Some(StripAction::Close(tab.tab));
+            if let Some(picked) = tab_menu(ui, tab.tab, pinned) {
+                action = Some(picked);
                 ui.close();
             }
             ui.separator();
@@ -458,6 +540,142 @@ impl OxiApp {
             .on_hover_text("All tabs");
         picked
     }
+}
+
+/// What a tab carries while it is dragged.
+struct TabDrag(TabId);
+
+impl OxiApp {
+    /// Dragging tabs: `tab` starts a drag, or takes a dragged tab of its group and section
+    /// (pinned or not) before or after itself, whichever half it is dropped on. While a drop
+    /// would move the tab, a line shows where it goes. Moving between groups is a split's (ticket
+    /// 14).
+    fn tab_drop(&self, ui: &Ui, response: &egui::Response, tab: TabId) -> Option<StripAction> {
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            response.dnd_set_drag_payload(TabDrag(tab));
+        }
+        let root = self.layout_root(self.conv.active_workspace);
+        let layout = self.layouts.store.layout(&root)?;
+        let tabs = layout.group(layout.group_of(tab)?)?.tabs();
+        let index = tabs.iter().position(|t| *t == tab)?;
+        let pinned = layout.tab(tab)?.pinned();
+        let pointer = ui.input(|input| input.pointer.interact_pos())?;
+        let before = pointer.x < response.rect.center().x;
+        let insertion = if before { index } else { index + 1 };
+        let destination = |drag: &TabDrag| {
+            let from = tabs.iter().position(|t| *t == drag.0)?;
+            let to = insertion - usize::from(from < insertion);
+            let same_section = layout.tab(drag.0)?.pinned() == pinned;
+            (from != to && same_section).then_some(StripAction::Reorder(drag.0, to))
+        };
+        if let Some(drag) = response.dnd_release_payload::<TabDrag>() {
+            return destination(&drag);
+        }
+        if response
+            .dnd_hover_payload::<TabDrag>()
+            .is_some_and(|drag| destination(&drag).is_some())
+        {
+            let clip = ui.clip_rect();
+            let x = if before {
+                response.rect.left() + 1.0
+            } else {
+                response.rect.right() - 1.0
+            };
+            if clip.width() >= 2.0 {
+                ui.painter().vline(
+                    x.clamp(clip.left() + 1.0, clip.right() - 1.0),
+                    response.rect.y_range().shrink(7.0),
+                    egui::Stroke::new(2.0, c_accent()),
+                );
+            }
+        }
+        None
+    }
+}
+
+/// While a tab is dragged near either end of the strip, the strip scrolls that way.
+fn scroll_while_dragging_tabs(ui: &Ui) {
+    if !egui::DragAndDrop::has_payload_of_type::<TabDrag>(ui.ctx()) {
+        return;
+    }
+    let Some(pointer) = ui.input(|input| input.pointer.hover_pos()) else {
+        return;
+    };
+    let clip = ui.clip_rect();
+    if !clip.contains(pointer) {
+        return;
+    }
+    const EDGE: f32 = 18.0;
+    let left = (EDGE - (pointer.x - clip.left())).max(0.0);
+    let right = (EDGE - (clip.right() - pointer.x)).max(0.0);
+    if left != right {
+        ui.scroll_with_delta_animation(
+            egui::vec2((left - right) * 0.6, 0.0),
+            egui::style::ScrollAnimation::none(),
+        );
+        ui.ctx().request_repaint();
+    }
+}
+
+/// A pinned tab's pin, in its ✕'s place: a click unpins the tab. `glyph` false leaves the slot
+/// to the caller's painting (a file's unsaved dot).
+fn pin_button(
+    ui: &mut Ui,
+    id: egui::Id,
+    slot: egui::Rect,
+    title: &str,
+    glyph: bool,
+) -> egui::Response {
+    let pin = ui.interact(slot, id, Sense::click());
+    pin.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            ui.is_enabled(),
+            format!("Unpin {title}"),
+        )
+    });
+    if pin.hovered() {
+        ui.painter()
+            .rect_filled(slot, CornerRadius::same(4), c_row_hover());
+    }
+    if glyph || pin.hovered() {
+        crate::ui::chrome::paint_icon_glyph(
+            ui.painter(),
+            slot.center(),
+            ICON_PIN,
+            FS_TINY,
+            if pin.hovered() {
+                c_text()
+            } else {
+                c_text_muted()
+            },
+        );
+    }
+    pin.on_hover_text("Unpin")
+}
+
+/// The items every tab's menu starts with: the closes, then Pin or Unpin. A pinned tab can't be
+/// closed; the bulk closes leave pinned tabs alone.
+fn tab_menu(ui: &mut Ui, tab: TabId, pinned: bool) -> Option<StripAction> {
+    let mut picked = None;
+    if ui
+        .add_enabled(!pinned, egui::Button::new("Close"))
+        .on_disabled_hover_text("Unpin the tab to close it")
+        .clicked()
+    {
+        picked = Some(StripAction::Close(tab));
+    }
+    if ui.button("Close Others").clicked() {
+        picked = Some(StripAction::CloseOthers(tab));
+    }
+    if ui.button("Close to the Right").clicked() {
+        picked = Some(StripAction::CloseToRight(tab));
+    }
+    ui.separator();
+    if ui.button(if pinned { "Unpin" } else { "Pin" }).clicked() {
+        picked = Some(StripAction::Pin(tab, !pinned));
+    }
+    picked
 }
 
 /// "+": a new chat, terminal or untitled file tab.
@@ -566,6 +784,30 @@ fn tab_digit(event: &egui::Event, mac: bool) -> Option<usize> {
         return None;
     }
     super::file_explorer::digit(physical_key.unwrap_or(*key))
+}
+
+/// Back or forward at the left of the strip: a chevron, faint while there is nowhere to go.
+fn nav_button(ui: &mut Ui, icon: &str, label: &str, enabled: bool) -> egui::Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(NAV_W, STRIP_H - 4.0), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let hovered = enabled && response.hovered();
+    if hovered {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS_ROW), c_row_hover());
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let color = match (enabled, hovered) {
+        (false, _) => c_text_faint(),
+        (true, true) => c_text(),
+        (true, false) => c_text_muted(),
+    };
+    crate::ui::chrome::paint_icon_glyph(ui.painter(), rect.center(), icon, FS_SMALL, color);
+    response.on_hover_text(label)
 }
 
 #[cfg(test)]

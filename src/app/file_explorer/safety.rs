@@ -8,16 +8,45 @@ use eframe::egui::{self, Align, Layout, RichText};
 
 use super::super::{
     OxiApp,
+    layout::{Command, ConfirmItem},
     state::{EditorDocument, EditorPrompt},
 };
 use crate::theme::*;
 use crate::ui::chrome::{ghost_button, primary_button};
 
-fn dirty_document_in_prompt(document: &EditorDocument, prompt: &EditorPrompt) -> bool {
-    document.is_dirty() && (!matches!(prompt, EditorPrompt::CloseAll) || !document.pinned)
-}
-
 impl OxiApp {
+    /// Whether the prompt asks about `document`: a dirty one, unless Close All leaves it.
+    fn dirty_document_in_prompt(&self, document: &EditorDocument, prompt: &EditorPrompt) -> bool {
+        document.is_dirty()
+            && (!matches!(prompt, EditorPrompt::CloseAll) || !self.document_pinned(document))
+    }
+
+    /// Whether a pinned tab shows `document` (its file's tab, or a diff of it), so Close All
+    /// leaves it. Without a strip, the old editor tab's own pin.
+    fn document_pinned(&self, document: &EditorDocument) -> bool {
+        let wi = self.conv.active_workspace;
+        let root = self.layout_root(wi);
+        if !self.layouts.is_loaded(&root) {
+            return document.pinned;
+        }
+        let Some(layout) = self.layouts.store.layout(&root) else {
+            return false;
+        };
+        let key = super::file_tabs::document_key(document);
+        let doc = key.document();
+        layout
+            .groups()
+            .into_iter()
+            .filter_map(|group| layout.group(group))
+            .flat_map(|group| group.tabs().iter().copied())
+            .filter(|&tab| self.tab_pinned(wi, tab))
+            .any(|tab| {
+                layout.tab(tab).is_some_and(|t| {
+                    *t.key() == key || (doc.is_some() && t.key().document() == doc)
+                })
+            })
+    }
+
     pub(crate) fn request_close_editor_tab(&mut self, index: usize) {
         if self.conv.editor.documents[index].is_scratchpad {
             self.autosave_scratchpad(index);
@@ -30,21 +59,24 @@ impl OxiApp {
         }
     }
 
-    /// Close every unpinned editor tab, including the git diff tab; unsaved documents ask first.
+    /// Close every unpinned editor tab, diff and commit tabs included; unsaved documents ask first
+    /// (Save all / Don't save / Cancel).
     pub(crate) fn request_close_all_editor_tabs(&mut self) {
-        for index in 0..self.conv.editor.documents.len() {
-            if !self.conv.editor.documents[index].pinned
-                && self.conv.editor.documents[index].is_scratchpad
-            {
-                self.autosave_scratchpad(index);
-            }
+        if let Some(index) = self
+            .conv
+            .editor
+            .documents
+            .iter()
+            .position(|d| d.is_scratchpad && !self.document_pinned(d))
+        {
+            self.autosave_scratchpad(index);
         }
         if self
             .conv
             .editor
             .documents
             .iter()
-            .any(|d| !d.pinned && d.is_dirty())
+            .any(|d| self.dirty_document_in_prompt(d, &EditorPrompt::CloseAll))
         {
             self.conv.editor.prompt = Some(EditorPrompt::CloseAll);
         } else {
@@ -52,14 +84,25 @@ impl OxiApp {
         }
     }
 
+    /// Closes every unpinned editor tab, the user having answered for the unsaved ones. With a
+    /// strip, that is the layout's Close All, which also closes the tabs whose file has not
+    /// loaded yet and asks again about files that got unsaved changes meanwhile (Q52).
     fn close_all_editor_documents(&mut self) {
-        if self.conv.diff_view.open {
-            self.close_editor_git_diff();
+        let wi = self.conv.active_workspace;
+        if self.layouts.is_loaded(&self.layout_root(wi)) {
+            let confirmed = self
+                .conv
+                .editor
+                .documents
+                .iter()
+                .filter(|d| self.dirty_document_in_prompt(d, &EditorPrompt::CloseAll))
+                .filter_map(|d| super::file_tabs::document_key(d).document())
+                .map(ConfirmItem::UnsavedDocument)
+                .collect();
+            self.request_close_tabs(Command::CloseEditorTabs { confirmed });
+            return;
         }
-        let active_is_pinned = self.conv.editor.active_document().is_some_and(|d| d.pinned);
-        if !active_is_pinned {
-            self.conv.editor.markdown_preview_active = false;
-        }
+        self.close_diff_tabs();
         for index in (0..self.conv.editor.documents.len()).rev() {
             if !self.conv.editor.documents[index].pinned {
                 self.close_editor_document(index);
@@ -77,7 +120,7 @@ impl OxiApp {
             return false;
         }
         for index in 0..self.conv.editor.documents.len() {
-            if !dirty_document_in_prompt(&self.conv.editor.documents[index], prompt) {
+            if !self.dirty_document_in_prompt(&self.conv.editor.documents[index], prompt) {
                 continue;
             }
             if self.conv.editor.documents[index].is_scratchpad {
@@ -103,7 +146,7 @@ impl OxiApp {
         let untitled: Vec<u32> = self
             .documents_of(wi)
             .iter()
-            .filter(|d| dirty_document_in_prompt(d, &EditorPrompt::CloseAll))
+            .filter(|d| self.dirty_document_in_prompt(d, &EditorPrompt::CloseAll))
             .filter_map(|d| d.untitled)
             .collect();
         untitled
@@ -208,11 +251,7 @@ impl OxiApp {
         self.drop_document(index);
         if self.conv.editor.active.is_some() {
             self.conv.editor.focus_editor_next_frame = true;
-        } else if self.conv.editor.documents.is_empty()
-            && !(self.conv.editor.diff_tab_active
-                && self.conv.diff_view.open
-                && self.conv.git.diff.is_some())
-        {
+        } else if self.conv.editor.documents.is_empty() && !self.editor_in_front() {
             self.focus_active_view_next_frame();
         }
     }
@@ -330,7 +369,7 @@ impl OxiApp {
                                         .editor
                                         .documents
                                         .iter()
-                                        .filter(|d| dirty_document_in_prompt(d, &prompt))
+                                        .filter(|d| self.dirty_document_in_prompt(d, &prompt))
                                         .collect(),
                                 };
                                 for document in documents {
