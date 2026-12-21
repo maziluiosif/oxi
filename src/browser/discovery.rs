@@ -269,9 +269,7 @@ fn acquire_profile_guard(base_profile_dir: &Path) -> Result<ProfileGuard, String
                 cleanup_on_drop: true,
             })
         }
-        Err(std::fs::TryLockError::Error(e)) => {
-            Err(format!("failed to lock browser profile: {e}"))
-        }
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("failed to lock browser profile: {e}")),
     }
 }
 

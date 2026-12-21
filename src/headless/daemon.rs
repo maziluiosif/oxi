@@ -100,20 +100,29 @@ pub(super) fn exe_identity() -> Value {
 /// version, or the same one rebuilt later. Bridges older than the version field count as
 /// older, so they never replace a daemon.
 pub(super) fn newer_build(candidate: &Value, current: &Value) -> bool {
-    fn version(identity: &Value) -> Option<Vec<u64>> {
-        identity["version"]
-            .as_str()
-            .map(|v| v.split('.').map(|part| part.parse().unwrap_or(0)).collect())
-    }
-    let Some(theirs) = version(candidate) else {
+    let Some(theirs) = version_of(candidate) else {
         return false;
     };
-    let ours = version(current).unwrap_or_default();
+    let ours = version_of(current).unwrap_or_default();
     match theirs.cmp(&ours) {
         std::cmp::Ordering::Greater => true,
         std::cmp::Ordering::Less => false,
         std::cmp::Ordering::Equal => candidate["modified"].as_u64() > current["modified"].as_u64(),
     }
+}
+
+fn version_of(identity: &Value) -> Option<Vec<u64>> {
+    identity["version"]
+        .as_str()
+        .map(|v| v.split('.').map(|part| part.parse().unwrap_or(0)).collect())
+}
+
+/// Whether the daemon that answered `hello` has a lower version than `ours`. It is replaced
+/// even while other editors use it: a phone or an SSH window that stays connected would keep
+/// the old one alive after every update. Only a higher version does this, so editors on
+/// different versions do not take turns restarting it; they reconnect to the new one.
+fn older_release(hello: &Value, ours: &str) -> bool {
+    version_of(hello) < version_of(&json!({"version": ours}))
 }
 
 // ---- daemon side ------------------------------------------------------------------------
@@ -545,7 +554,8 @@ fn daemon_connection() -> io::Result<Connection> {
                 wait_for_daemon()?
             }
         };
-        let stale = connection.hello["stale"].as_bool().unwrap_or(false);
+        let stale = connection.hello["stale"].as_bool().unwrap_or(false)
+            || older_release(&connection.hello, env!("CARGO_PKG_VERSION"));
         let busy = connection.hello["busy"].as_bool().unwrap_or(true);
         if stale && !restarted {
             if busy {
@@ -676,6 +686,18 @@ mod tests {
             &build(Some("1.20.9"), 2)
         ));
     }
+
+    /// After an update the server changes over even with a phone connected, and an editor that
+    /// was not updated yet does not change it back.
+    #[test]
+    fn a_daemon_of_an_older_release_is_replaced_whoever_uses_it() {
+        let hello = |version: &str| json!({"version": version, "stale": false, "clients": 3});
+        assert!(older_release(&hello("1.65.1"), "1.66.0"));
+        assert!(older_release(&hello("1.9.0"), "1.10.0"));
+        assert!(!older_release(&hello("1.66.0"), "1.66.0"));
+        assert!(!older_release(&hello("1.66.0"), "1.65.1"));
+    }
+
     use crate::model::{ChatMessage, SessionConfig};
 
     struct TestClient {

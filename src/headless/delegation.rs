@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Chat, Prompt, Server, acp_session_key_for, empty_session, str_param};
+use super::{Chat, Origin, Prompt, Server, acp_session_key_for, empty_session, str_param};
 use crate::app::delegation::team::{
     activity_of, checkout_path, orchestrator_team, report_message, sync_worker_route_status,
     task_prompt, worker_prompt, workers_report,
@@ -25,10 +25,31 @@ use crate::settings::ProviderConfig;
 /// reads it directly with `task_status`.
 const DELIVERY_DELAY: Duration = Duration::from_secs(2);
 pub(super) const CHECK_EVERY: Duration = Duration::from_millis(200);
+/// After the user stops a task in its own chat, how long it stays open: a stop is often followed
+/// by a message that sends the work in another direction.
+const STOP_GRACE: Duration = Duration::from_secs(20);
+/// A chat whose subagents worked in the background may speak once more after they end.
+const BACKGROUND_SETTLE: Duration = Duration::from_secs(5);
+/// How long the assistant's finished tasks stay in its task list; their reports are in the chat.
+const KEEP_COMPLETED: Duration = Duration::from_secs(30 * 60);
+const KEEP_UNFINISHED: Duration = Duration::from_secs(24 * 3600);
+/// What a task that was cut short is asked when the user resumes it.
+const RESUME_PROMPT: &str = "Go on with the task you were working on in this chat; it was cut short. \
+Check what is already done first, then finish the rest.";
 
 struct Prepared {
     worktree: Option<PathBuf>,
     base: Option<String>,
+}
+
+/// What a running task shows in task lists. Not saved: it only says how things stand now.
+pub(super) struct TaskLive {
+    /// Its latest tool call.
+    activity: Option<String>,
+    /// Its chat waits for the user: an approval or a question.
+    needs_approval: bool,
+    /// Unix seconds when it was first seen running.
+    since: i64,
 }
 
 struct Cleanup {
@@ -145,7 +166,36 @@ impl HeadlessDelegatedTask {
         }
     }
 
-    fn to_wire_json(&self) -> Value {
+    /// It ended early and its chat can go on with it.
+    fn resumable(&self) -> bool {
+        self.follows_assistant()
+            && !self.busy()
+            && self.status.chat.is_some()
+            && matches!(
+                self.status.state,
+                TaskState::Interrupted | TaskState::Failed | TaskState::Cancelled
+            )
+    }
+
+    /// Remove what is kept on disk about it.
+    fn forget(&self) {
+        let record = if self.is_worker() {
+            crate::delegation::status_path(
+                &crate::delegation::worker_records(&self.parent),
+                &self.status.task,
+            )
+        } else {
+            crate::delegation::task_record_path(
+                &crate::delegation::task_records_dir(),
+                &self.status.task,
+            )
+        };
+        let _ = std::fs::remove_file(record);
+        let _ = std::fs::remove_file(crate::delegation::status_path(&self.dir, &self.status.task));
+    }
+
+    fn to_wire_json(&self, live: Option<&TaskLive>) -> Value {
+        let live = live.filter(|_| !self.status.state.ended());
         let discardable = self
             .status
             .worker
@@ -157,12 +207,17 @@ impl HeadlessDelegatedTask {
             "parent": self.parent,
             "parent_chat": self.parent_chat,
             "parent_root": self.parent_root,
+            "work_root": self.work_root,
             "status": self.status,
             "delivered": self.delivered,
             "discardable": discardable,
             "in_use": self.worker_in_use(),
             "preparing": self.prep_rx.is_some(),
             "cleaning_up": self.cleanup.is_some() || self.discard_pending,
+            "activity": live.and_then(|l| l.activity.as_deref()),
+            "needs_approval": live.is_some_and(|l| l.needs_approval),
+            "started_at": live.map(|l| l.since),
+            "resumable": self.resumable(),
         })
     }
 }
@@ -207,9 +262,11 @@ impl Server {
         }
         self.last_delegation_check = Instant::now();
         self.take_delegation_requests();
+        self.poll_tool_jobs();
         if !self.delegations.is_empty() {
             self.follow_assistant_chapter();
             self.follow_delegations();
+            self.retire_finished_tasks();
         }
     }
 
@@ -237,7 +294,7 @@ impl Server {
             .delegations
             .iter()
             .filter(|t| t.parent == parent && !t.parent_deleted)
-            .map(HeadlessDelegatedTask::to_wire_json)
+            .map(|t| t.to_wire_json(self.task_live.get(&t.status.task)))
             .collect();
         self.notify(
             "delegations",
@@ -261,7 +318,7 @@ impl Server {
             .delegations
             .iter()
             .filter(|t| !t.parent_deleted && filter_parent.is_none_or(|p| t.parent == p))
-            .map(HeadlessDelegatedTask::to_wire_json)
+            .map(|t| t.to_wire_json(self.task_live.get(&t.status.task)))
             .collect();
         json!({ "tasks": tasks })
     }
@@ -274,8 +331,56 @@ impl Server {
             .task_index_by_parent(&parent, &task)
             .ok_or("Unknown task.")?;
         self.cancel_delegation(index);
-        self.notify_delegations_for(&parent);
+        self.notify_delegations_of(index, &parent);
         Ok(Value::Null)
+    }
+
+    /// `delegation.resume`: go on with a task of the assistant that was interrupted, failed or
+    /// was stopped, in the chat (and work tree) it already has.
+    pub(super) fn rpc_resume_delegation(&mut self, params: &Value) -> Result<Value, String> {
+        self.refresh_settings();
+        let parent = str_param(params, "parent")?;
+        let task = str_param(params, "task")?;
+        let index = self
+            .task_index_by_parent(&parent, &task)
+            .ok_or("Unknown task.")?;
+        let t = &self.delegations[index];
+        if !t.resumable() {
+            return Err("This task cannot be resumed.".into());
+        }
+        let chat = t.status.chat.clone().ok_or("It never started.")?;
+        let root = t
+            .status
+            .worktree
+            .clone()
+            .unwrap_or_else(|| t.work_root.clone());
+        if !Path::new(&root).is_dir() {
+            return Err(format!("Its folder {root} is gone."));
+        }
+        let title = t.status.title.clone();
+        let mut dir = t.dir.clone();
+        if self.delegation_parent(&dir).is_none() {
+            // After a restart nothing has opened the assistant's chat yet.
+            let (_, key) = self
+                .current_assistant_parent()
+                .ok_or("The assistant has no conversation.")?;
+            dir = crate::delegation::dir_for(&key);
+        }
+        self.load_chat(&root, &chat)?;
+        let config = self.ensure_config(&chat).effective_config(&self.settings);
+        let (task, _) = self.start_assistant_task(
+            &dir,
+            AssistantWork {
+                root,
+                config,
+                title,
+                prompt: super::assistant::work_prompt(RESUME_PROMPT),
+                worktree: false,
+                existing: Some(chat),
+            },
+        )?;
+        self.notify_delegations_for(&parent);
+        Ok(json!({"task": task}))
     }
 
     /// `delegation.merge`
@@ -311,20 +416,64 @@ impl Server {
             return Err("This task cannot be dismissed yet.".into());
         }
         let t = self.delegations.remove(index);
-        if t.is_worker() {
-            let _ = std::fs::remove_file(crate::delegation::status_path(
-                &crate::delegation::worker_records(&t.parent),
-                &t.status.task,
-            ));
-        } else {
-            let _ = std::fs::remove_file(crate::delegation::task_record_path(
-                &crate::delegation::task_records_dir(),
-                &t.status.task,
-            ));
+        t.forget();
+        self.notify_delegations_for(&t.parent);
+        if t.parent != parent {
+            self.notify_delegations_for(&parent);
         }
-        let _ = std::fs::remove_file(crate::delegation::status_path(&t.dir, &t.status.task));
-        self.notify_delegations_for(&parent);
         Ok(Value::Null)
+    }
+
+    /// Tell clients about the task list task `index` is in, and the one a client still had it in
+    /// (`parent`) when the assistant moved to a new chapter meanwhile.
+    fn notify_delegations_of(&self, index: usize, parent: &str) {
+        let current = &self.delegations[index].parent;
+        self.notify_delegations_for(current);
+        if current != parent {
+            self.notify_delegations_for(parent);
+        }
+    }
+
+    /// Take the assistant's finished tasks off its list after a while: the conversation goes on
+    /// for weeks, and each report is in it already. Interrupted ones wait for the user.
+    fn retire_finished_tasks(&mut self) {
+        if !self.task_live.is_empty() {
+            let running = |id: &String| {
+                self.delegations
+                    .iter()
+                    .any(|t| t.status.task == *id && !t.status.state.ended())
+            };
+            self.task_live.retain(|id, _| running(id));
+        }
+        let done = |t: &HeadlessDelegatedTask| {
+            let keep = if t.status.state == TaskState::Completed {
+                KEEP_COMPLETED
+            } else {
+                KEEP_UNFINISHED
+            };
+            t.follows_assistant()
+                && t.delivered
+                && t.status.state.ended()
+                && !t.busy()
+                && t.ended_at.is_some_and(|at| at.elapsed() > keep)
+        };
+        if !self.delegations.iter().any(done) {
+            return;
+        }
+        let (old, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.delegations)
+            .into_iter()
+            .partition(done);
+        self.delegations = kept;
+        let mut parents: Vec<String> = Vec::new();
+        for t in old {
+            t.forget();
+            if !parents.contains(&t.parent) {
+                parents.push(t.parent);
+            }
+        }
+        for parent in parents {
+            self.notify_delegations_for(&parent);
+        }
     }
 
     /// Move every task the assistant started onto its current chat (`chat`, ACP key `parent`),
@@ -388,13 +537,20 @@ impl Server {
             if record.status.state == TaskState::Rejected
                 || (record.delivered && record.status.state.ended())
             {
-                let stale = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| {
-                    t.elapsed().unwrap_or_default() > Duration::from_secs(24 * 3600)
-                });
+                let stale = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| t.elapsed().unwrap_or_default() > KEEP_UNFINISHED);
                 if stale {
                     let _ = std::fs::remove_file(&path);
                 }
-                continue;
+                // One that was cut short stays on the assistant's list for the user to resume.
+                let unfinished = record.status.state == TaskState::Interrupted
+                    && record.status.chat.is_some()
+                    && crate::assistant::is_chats_dir(&record.parent_root);
+                if stale || !unfinished {
+                    continue;
+                }
             }
             let was_interrupted = !record.status.state.ended();
             if was_interrupted {
@@ -414,7 +570,7 @@ impl Server {
                 prompt: String::new(),
                 plan_mode: false,
                 prep_rx: None,
-                ended_at: None,
+                ended_at: record.delivered.then(Instant::now),
                 delivered: record.delivered,
                 discard_pending: false,
                 cleanup: None,
@@ -447,7 +603,10 @@ impl Server {
             .filter(|t| {
                 !t.is_worker()
                     && !t.parent_deleted
-                    && t.status.state == TaskState::Interrupted
+                    && matches!(
+                        t.status.state,
+                        TaskState::Interrupted | TaskState::Cancelled
+                    )
                     && crate::assistant::is_chats_dir(&t.parent_root)
             })
             .collect();
@@ -455,7 +614,7 @@ impl Server {
             return String::new();
         }
         let mut out = String::from(
-            "Interrupted delegated tasks (not resumed automatically; resume with message_chat or ask the user):\n",
+            "Unfinished tasks (nothing resumes them on its own; message_chat goes on in the same chat. Leave the ones the user stopped alone unless they ask):\n",
         );
         for t in items {
             let chat_note = t
@@ -470,8 +629,13 @@ impl Server {
                 .as_deref()
                 .map(|wt| format!(", worktree at {wt}"))
                 .unwrap_or_default();
+            let state = if t.status.state == TaskState::Cancelled {
+                "stopped"
+            } else {
+                "interrupted"
+            };
             out.push_str(&format!(
-                "- [{}] \"{}\"{chat_note}{wt_note}\n",
+                "- [{}] \"{}\" {state}{chat_note}{wt_note}\n",
                 t.status.task, t.status.title
             ));
         }
@@ -676,10 +840,17 @@ impl Server {
             .position(|t| t.status.task == task && t.dir == dir)
     }
 
+    /// `task` of `parent`. The assistant's tasks move to its newest chapter, so a client may still
+    /// name the chapter before; their ids are unique without it.
     fn task_index_by_parent(&self, parent: &str, task: &str) -> Option<usize> {
         self.delegations
             .iter()
             .position(|t| t.parent == parent && t.status.task == task)
+            .or_else(|| {
+                self.delegations
+                    .iter()
+                    .position(|t| t.status.task == task && t.follows_assistant())
+            })
     }
 
     fn parent_label(&self, chat_id: &str) -> String {
@@ -740,8 +911,7 @@ impl Server {
             }
             Request::Spawn { batch, workers } => self.spawn_workers(dir, &batch, workers),
             Request::Assistant { tool, args, reply } => {
-                let result = self.assistant_call(dir, &tool, &args);
-                crate::orchestrator::reply(dir, reply, &result);
+                self.assistant_request(dir, &tool, &args, reply);
             }
             Request::Message { task, text, reply } => {
                 let result = self.message_worker(dir, &task, text);
@@ -1068,14 +1238,13 @@ impl Server {
         };
         let mut note = None;
         if let Some(id) = work.existing {
-            let prompt = Prompt {
-                text: delegated.prompt.clone(),
-                attachments: Vec::new(),
-                plan: None,
-                evidence: None,
-                request: None,
-                agent_options: Vec::new(),
-            };
+            let prompt = Prompt::internal(
+                delegated.prompt.clone(),
+                Origin::Task {
+                    id: task.clone(),
+                    unattended: true,
+                },
+            );
             let chat = self.load_chat(&work.root, &id)?;
             if chat.run.is_some() {
                 // Busy with the user's own turn: wait behind it instead of refusing, like a
@@ -1095,6 +1264,14 @@ impl Server {
                 self.start_turn(chat, prompt)?;
             }
             delegated.status.state = TaskState::Running;
+            self.continue_unfinished_task(&mut delegated, &id);
+            if delegated.status.worktree.is_none() {
+                // Held while it works, so another task meanwhile gets a work tree of its own.
+                delegated.checkout_lease =
+                    crate::delegation::reserve_checkout(&checkout_path(&work.root))
+                        .ok()
+                        .flatten();
+            }
             self.notify("chats_changed", json!({"root": work.root}));
         } else {
             let root = PathBuf::from(&work.root);
@@ -1166,6 +1343,26 @@ impl Server {
         Ok((task, note))
     }
 
+    /// `task` goes on in chat `id`, where an earlier task was cut short: it takes that one's place,
+    /// and its work tree, so the work is still merged when it ends.
+    fn continue_unfinished_task(&mut self, task: &mut HeadlessDelegatedTask, id: &str) {
+        let Some(index) = self
+            .delegations
+            .iter()
+            .position(|t| t.resumable() && t.delivered && t.status.chat.as_deref() == Some(id))
+        else {
+            return;
+        };
+        let earlier = self.delegations.remove(index);
+        earlier.forget();
+        if earlier.auto_merge && earlier.status.worktree.is_some() && earlier.base.is_some() {
+            task.status.worktree = earlier.status.worktree;
+            task.base = earlier.base;
+            task.work_root = earlier.work_root;
+            task.auto_merge = true;
+        }
+    }
+
     fn start_delegated_chat(
         &mut self,
         task: &mut HeadlessDelegatedTask,
@@ -1180,12 +1377,15 @@ impl Server {
         let session = empty_session(task.status.title.clone(), session_config);
         let chat = Chat::new(root.to_string(), session);
         let prompt = Prompt {
-            text: task.prompt.clone(),
-            attachments: Vec::new(),
             plan: Some(task.plan_mode),
-            evidence: None,
-            request: None,
-            agent_options: Vec::new(),
+            ..Prompt::internal(
+                task.prompt.clone(),
+                Origin::Task {
+                    id: task.status.task.clone(),
+                    unattended: !task.is_worker()
+                        && crate::assistant::is_chats_dir(&task.parent_root),
+                },
+            )
         };
         match self.start_turn(chat, prompt) {
             Ok(id) => {
@@ -1517,7 +1717,23 @@ impl Server {
             task.save();
             return true;
         };
-        if chat.run.is_some() || !chat.queued.is_empty() {
+        // The turn that answered this task's prompt ended on its own. The chat may go on with what
+        // the user sent after it; a work tree can only be merged once nothing runs in it.
+        let own_turn = chat
+            .task_turn
+            .as_ref()
+            .filter(|t| t.task == task.status.task && t.ended == Some(false))
+            .filter(|_| !task.is_worker() && task.status.worktree.is_none())
+            .map(|t| t.prompt);
+        let idle = chat.run.is_none() && chat.queued.is_empty();
+        // It said its piece but left subagents working: their results are still to come.
+        let background = !task.is_worker()
+            && !chat.session.delegated.chats.is_empty()
+            && (chat.session.delegated.working() || chat.last_event.elapsed() < BACKGROUND_SETTLE);
+        if (!idle && own_turn.is_none()) || background {
+            if !task.is_worker() {
+                return self.note_task_activity(&task.status.task, &file);
+            }
             if task.is_worker() {
                 let messages = &chat.session.messages;
                 let activity = activity_of(messages);
@@ -1542,12 +1758,31 @@ impl Server {
             return false;
         }
         let messages = &chat.session.messages;
-        let Some(start) = messages.iter().rposition(|m| m.role == MsgRole::User) else {
+        let is_user = |m: &crate::model::ChatMessage| m.role == MsgRole::User;
+        let Some(start) = own_turn
+            .filter(|&i| messages.get(i).is_some_and(is_user))
+            .or_else(|| messages.iter().rposition(is_user))
+        else {
             return false;
         };
         let reply = &messages[start + 1..];
+        let reply = &reply[..reply.iter().position(is_user).unwrap_or(reply.len())];
         if reply.is_empty() || reply.iter().any(|m| m.streaming) {
             return false;
+        }
+        if !task.is_worker() && own_turn.is_none() && chat.stopped {
+            if chat.last_event.elapsed() < STOP_GRACE {
+                return false;
+            }
+            // Half-done work: not a result, and never merged on its own.
+            task.status.state = TaskState::Cancelled;
+            task.status.error = Some("The user stopped it in its chat.".into());
+            task.status.result = crate::model::last_answer(reply).map(str::to_owned);
+            task.ended_at = Some(Instant::now());
+            // The assistant reads about it before its next turn; the user knows already.
+            task.delivered = task.follows_assistant();
+            task.save();
+            return true;
         }
         let routed = reply
             .iter()
@@ -1600,6 +1835,49 @@ impl Server {
         true
     }
 
+    /// Title of the task whose report `text` is.
+    pub(super) fn reported_task_title(&self, text: &str) -> Option<String> {
+        self.delegations
+            .iter()
+            .find(|t| text.contains(&format!(" {} (", t.status.task)))
+            .map(|t| t.status.title.trim().to_string())
+            .filter(|title| !title.is_empty())
+    }
+
+    /// Remember what running task `id` in chat `file` is doing. Returns whether that changed.
+    fn note_task_activity(&mut self, id: &str, file: &str) -> bool {
+        let Some(chat) = self.chats.get(file) else {
+            return false;
+        };
+        let activity = if chat.queued.iter().any(|p| p.origin.is_task(id)) {
+            Some("waiting for the chat to be free".to_string())
+        } else {
+            activity_of(&chat.session.messages)
+        };
+        let needs_approval = chat.pending_approval.is_some();
+        match self.task_live.get_mut(id) {
+            Some(live) if live.activity == activity && live.needs_approval == needs_approval => {
+                false
+            }
+            Some(live) => {
+                live.activity = activity;
+                live.needs_approval = needs_approval;
+                true
+            }
+            None => {
+                self.task_live.insert(
+                    id.to_string(),
+                    TaskLive {
+                        activity,
+                        needs_approval,
+                        since: chrono::Local::now().timestamp(),
+                    },
+                );
+                true
+            }
+        }
+    }
+
     /// Hand a report to chat `chat_id` as its next prompt: steered into the running turn, queued
     /// behind it, or as a new turn. `Err` when the chat could not take it.
     pub(super) fn deliver_to_chat(
@@ -1618,14 +1896,8 @@ impl Server {
                     run.steer.push(text);
                     return Ok(());
                 }
-                chat.queued.push_back(Prompt {
-                    text,
-                    attachments: Vec::new(),
-                    plan: None,
-                    evidence: None,
-                    request: None,
-                    agent_options: Vec::new(),
-                });
+                chat.queued
+                    .push_back(Prompt::internal(text, Origin::System));
                 let queued = chat.queued.len();
                 self.notify(
                     "turn",
@@ -1635,15 +1907,8 @@ impl Server {
             return Ok(());
         }
         let chat = self.chats.remove(chat_id).ok_or("The chat is gone.")?;
-        let prompt = Prompt {
-            text,
-            attachments: Vec::new(),
-            plan: None,
-            evidence: None,
-            request: None,
-            agent_options: Vec::new(),
-        };
-        self.start_turn(chat, prompt).map(|_| ())
+        self.start_turn(chat, Prompt::internal(text, Origin::System))
+            .map(|_| ())
     }
 
     fn reserve_followup(&mut self, index: usize) -> Result<(), String> {
@@ -1704,12 +1969,8 @@ impl Server {
             chat.plan_mode = true;
         }
         let prompt = Prompt {
-            text,
-            attachments: Vec::new(),
             plan: (access == Access::ReadOnly).then_some(true),
-            evidence: None,
-            request: None,
-            agent_options: Vec::new(),
+            ..Prompt::internal(text, Origin::User)
         };
         self.start_turn(chat, prompt)?;
         self.notify_delegations_for(&parent);
@@ -1723,13 +1984,24 @@ impl Server {
         if task.status.state.ended() {
             return;
         }
+        let (id, worker) = (task.status.task.clone(), task.is_worker());
         let chat_file = task.status.chat.clone();
         if let Some(file) = chat_file.as_deref()
             && let Some(chat) = self.chats.get_mut(file)
         {
-            chat.queued.clear();
-            if let Some(run) = &chat.run {
-                run.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            if !worker && chat.queued.iter().any(|p| p.origin.is_task(&id)) {
+                // It still waits behind something else, which is not this task's to stop.
+                chat.queued.retain(|p| !p.origin.is_task(&id));
+                let (running, queued) = (chat.run.is_some(), chat.queued.len());
+                self.notify(
+                    "turn",
+                    json!({"chat": file, "running": running, "queued": queued}),
+                );
+            } else {
+                chat.queued.retain(|p| p.origin == Origin::System);
+                if let Some(run) = &chat.run {
+                    run.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
             }
         }
         let task = &mut self.delegations[index];
@@ -2232,13 +2504,13 @@ pub(super) fn auto_merge_assistant_worktree_with_check(
         PostMergeCheck::NotApplicable => {
             crate::orchestrator::remove_applied_tree(Path::new(wt), &applied.tree)?;
             Ok(format!(
-                "Merged {count} file(s) cleanly into the main checkout as uncommitted changes ({files}); integrat fără conflicte, netestat combinat (nu e repo Rust). Removed worktree {wt} and its branch."
+                "Merged {count} file(s) cleanly into the main checkout as uncommitted changes ({files}); merged without conflicts, but not tested together with the rest. Removed worktree {wt} and its branch."
             ))
         }
         PostMergeCheck::Unavailable(reason) => {
             crate::orchestrator::remove_applied_tree(Path::new(wt), &applied.tree)?;
             Ok(format!(
-                "Merged {count} file(s) cleanly into the main checkout as uncommitted changes ({files}); integrat fără conflicte, netestat combinat ({reason}). Removed worktree {wt} and its branch."
+                "Merged {count} file(s) cleanly into the main checkout as uncommitted changes ({files}); merged without conflicts, but not tested together with the rest ({reason}). Removed worktree {wt} and its branch."
             ))
         }
     }
@@ -2501,7 +2773,7 @@ mod tests {
         assert!(
             note.contains("Merged")
                 && note.contains("Removed")
-                && note.contains("integrat fără conflicte, netestat combinat"),
+                && note.contains("merged without conflicts, but not tested together with the rest"),
             "{note}"
         );
         assert!(server.delegations[0].checkout_lease.is_none());
@@ -2644,7 +2916,7 @@ mod tests {
             )
             .unwrap();
             assert!(
-                msg.contains("integrat fără conflicte, netestat combinat"),
+                msg.contains("merged without conflicts, but not tested together with the rest"),
                 "{msg}"
             );
             assert!(!wt.exists());

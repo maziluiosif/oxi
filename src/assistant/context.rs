@@ -238,9 +238,12 @@ pub fn should_auto_compact(messages: &[ChatMessage], context_window_tokens: Opti
 /// Whether the active chapter should rotate into a fresh searchable chapter.
 /// Avoids cutting off an active conversation by requiring an idle window for time-based rotation.
 pub fn should_rotate(messages: &[ChatMessage], meta: &ContextMeta, now: i64) -> bool {
-    if messages.len() < ROTATE_MIN_MESSAGES {
-        return false;
-    }
+    messages.len() >= ROTATE_MIN_MESSAGES && rotation_due(meta, now)
+}
+
+/// The part of [`should_rotate`] that needs no messages, so an idle server does not read the
+/// conversation from disk again and again.
+pub fn rotation_due(meta: &ContextMeta, now: i64) -> bool {
     if meta.compactions >= ROTATE_AFTER_COMPACTIONS {
         return true;
     }

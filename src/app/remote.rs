@@ -120,6 +120,15 @@ pub(crate) struct DaemonDelegationRow {
     pub in_use: bool,
     pub preparing: bool,
     pub cleaning_up: bool,
+    /// Project it works in, as the daemon names it (its work tree, if any, is in `status`).
+    pub work_root: String,
+    /// What a running task does now, and since when it runs (unix seconds). Workers say it in
+    /// `status`.
+    pub activity: Option<String>,
+    pub needs_approval: bool,
+    pub started_at: Option<i64>,
+    /// It ended early, and its chat can go on with it.
+    pub resumable: bool,
 }
 
 impl DaemonDelegationRow {
@@ -141,7 +150,20 @@ impl DaemonDelegationRow {
             .map(|w| daemon_location(&self.host, w))
     }
 
-    fn from_wire(host: &str, v: &Value) -> Option<Self> {
+    /// The folder its chat runs in.
+    pub(crate) fn chat_root(&self) -> Option<String> {
+        self.worktree_location().or_else(|| {
+            (!self.work_root.is_empty()).then(|| daemon_location(&self.host, &self.work_root))
+        })
+    }
+
+    /// "4m", since it started.
+    pub(crate) fn running_for(&self) -> Option<String> {
+        let secs = crate::settings::unix_now() - self.started_at?;
+        (secs >= 60).then(|| crate::router::decide::short_duration(secs as u64))
+    }
+
+    pub(crate) fn from_wire(host: &str, v: &Value) -> Option<Self> {
         let status: crate::delegation::Status = serde_json::from_value(v["status"].clone()).ok()?;
         let parent = v["parent"].as_str()?.to_string();
         Some(Self {
@@ -154,6 +176,11 @@ impl DaemonDelegationRow {
             in_use: v["in_use"].as_bool().unwrap_or(false),
             preparing: v["preparing"].as_bool().unwrap_or(false),
             cleaning_up: v["cleaning_up"].as_bool().unwrap_or(false),
+            work_root: v["work_root"].as_str().unwrap_or_default().to_string(),
+            activity: v["activity"].as_str().map(str::to_string),
+            needs_approval: v["needs_approval"].as_bool().unwrap_or(false),
+            started_at: v["started_at"].as_i64(),
+            resumable: v["resumable"].as_bool().unwrap_or(false),
         })
     }
 }
@@ -276,6 +303,8 @@ pub(crate) struct RemoteState {
     pub(crate) admin: super::remote_admin::RemoteAdminState,
     /// Live delegated tasks & Orchestrator workers reported by connected daemons (local + SSH).
     pub(crate) delegations: Vec<DaemonDelegationRow>,
+    /// Chat to show once its project's chats are listed, and when that was asked for.
+    awaited_chat: Option<(String, std::time::Instant)>,
     /// Each server's assistant, by host; none for a server too old to have one.
     pub(super) hub: super::assistant::HubState,
     pub(crate) assistants: HashMap<String, super::assistant::AssistantInfo>,
@@ -343,6 +372,7 @@ impl Default for RemoteState {
             dismissed_roots: HashSet::new(),
             admin: Default::default(),
             delegations: Vec::new(),
+            awaited_chat: None,
             hub: Default::default(),
             assistants: HashMap::new(),
             assistant_errors: HashMap::new(),
@@ -1816,6 +1846,11 @@ impl OxiApp {
 
     /// Bring workspace `root`'s rows in line with the server's chat list.
     fn apply_remote_list(&mut self, root: &str, chats: &Value) {
+        self.merge_remote_list(root, chats);
+        self.open_awaited_chat();
+    }
+
+    fn merge_remote_list(&mut self, root: &str, chats: &Value) {
         let Some(wi) = self
             .conv
             .workspaces
@@ -2269,6 +2304,56 @@ impl OxiApp {
             self.remote
                 .asked
                 .push((Asked::Action("Could not dismiss the task"), pending));
+        }
+    }
+
+    pub(crate) fn remote_resume_delegation(&mut self, host: &str, parent: &str, task: &str) {
+        if let Some(client) = self.remote.connected(host) {
+            let pending =
+                client.request("delegation.resume", json!({"parent": parent, "task": task}));
+            self.remote
+                .asked
+                .push((Asked::Action("Could not resume the task"), pending));
+        }
+    }
+
+    /// Show chat `file`, which runs in `root`. When the sidebar does not have it yet, its project
+    /// is opened and the chat shown as soon as the server lists it.
+    pub(crate) fn open_chat_in(&mut self, file: &str, root: Option<&str>) {
+        if let Some(key) = self.chat_by_file(file) {
+            self.select_session_in_workspace(key.workspace_idx, key.session_idx);
+            self.reveal_chat_view();
+            return;
+        }
+        let gone =
+            |root: &str| !crate::remote::is_remote(root) && !std::path::Path::new(root).is_dir();
+        let Some(root) = root.filter(|root| !gone(root)) else {
+            self.notify_composer("The folder that chat worked in is gone.");
+            return;
+        };
+        self.open_workspace_path(root.to_string());
+        self.remote.awaited_chat = Some((file.to_string(), std::time::Instant::now()));
+        self.open_awaited_chat();
+        let wi = self.conv.active_workspace;
+        if self.remote.awaited_chat.is_some() && self.is_daemon_workspace(wi) {
+            // The project was open already, but its list is older than the chat.
+            self.remote_list_chats(wi);
+        }
+    }
+
+    /// See [`Self::open_chat_in`].
+    fn open_awaited_chat(&mut self) {
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+        let Some((file, asked)) = &self.remote.awaited_chat else {
+            return;
+        };
+        let key = self.chat_by_file(file);
+        if key.is_some() || asked.elapsed() > WAIT {
+            self.remote.awaited_chat = None;
+        }
+        if let Some(key) = key {
+            self.select_session_in_workspace(key.workspace_idx, key.session_idx);
+            self.reveal_chat_view();
         }
     }
 
