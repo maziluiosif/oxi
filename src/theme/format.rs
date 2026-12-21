@@ -475,6 +475,9 @@ fn take_section_backgrounds(job: &mut LayoutJob) -> Vec<Color32> {
         .collect()
 }
 
+/// How far the rounded pill behind inline code reaches past its text on each side.
+pub const CODE_PILL_PAD_X: f32 = 3.0;
+
 /// Rounded pills behind each run of glyphs that had a section background (inline code): a little
 /// air left and right of the text, and a point clear of the neighboring rows.
 fn section_background_shapes(
@@ -483,7 +486,7 @@ fn section_background_shapes(
     backgrounds: &[Color32],
 ) -> Vec<eframe::egui::Shape> {
     use eframe::egui::{CornerRadius, Rect, Shape};
-    const PAD_X: f32 = 2.5;
+    const PAD_X: f32 = CODE_PILL_PAD_X;
     const INSET_Y: f32 = 2.5;
     if backgrounds
         .iter()
@@ -623,7 +626,7 @@ pub fn group_thousands(n: u64) -> String {
     out
 }
 
-/// Coarse "time ago" label for sidebar rows: "now", "5m", "6h", "18h", "3d".
+/// Coarse "time ago" label for sidebar rows: "now", "5m", "18h", "3d", "5w", "4mo", "2y".
 pub fn format_relative_time(t: std::time::SystemTime) -> String {
     let elapsed = std::time::SystemTime::now()
         .duration_since(t)
@@ -640,7 +643,14 @@ pub fn format_relative_time(t: std::time::SystemTime) -> String {
     if h < 24 {
         return format!("{h}h");
     }
-    format!("{}d", h / 24)
+    let d = h / 24;
+    match d {
+        0..14 => format!("{d}d"),
+        14..61 => format!("{}w", d / 7),
+        // Average month and year lengths; one figure is all the label has to get right.
+        61..365 => format!("{}mo", d * 12 / 365),
+        _ => format!("{}y", d / 365),
+    }
 }
 
 /// The project's folder name alone (`oxi` instead of `Projects/oxi`), as the breadcrumb and
@@ -758,6 +768,22 @@ mod tests {
             format_relative_time(now - Duration::from_secs(3 * 86_400)),
             "3d"
         );
+        for (days, label) in [
+            (13, "13d"),
+            (14, "2w"),
+            (60, "8w"),
+            (61, "2mo"),
+            (90, "2mo"),
+            (200, "6mo"),
+            (364, "11mo"),
+            (365, "1y"),
+            (900, "2y"),
+        ] {
+            assert_eq!(
+                format_relative_time(now - Duration::from_secs(days * 86_400)),
+                label
+            );
+        }
         // Future timestamps (clock skew) clamp to "now" rather than underflowing.
         assert_eq!(format_relative_time(now + Duration::from_secs(3600)), "now");
     }
