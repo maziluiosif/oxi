@@ -4,8 +4,8 @@
 //! A chat tab shows its chat's provider icon, status glyph and title, bold while the chat is
 //! unseen; a file, untitled buffer, diff or commit tab its icon and label (see [`file_tab`]); a
 //! terminal tab what runs in it. The tab in front is highlighted. The strip scrolls sideways
-//! when the tabs overflow, "+" opens a new chat, terminal or untitled file, and "⌄" lists every
-//! tab. A tab's ✕, a middle click or its menu's Close closes it; a closed chat is stopped and
+//! when the tabs overflow; "+", right after the last tab, opens a new chat, terminal or untitled
+//! file, and "⌄" at the strip's right end lists every tab. A tab's ✕, a middle click or its menu's Close closes it; a closed chat is stopped and
 //! archived. Every tab's menu also has Close Others, Close to the Right and Pin / Unpin. A pinned
 //! tab sits first and shows a pin in place of its ✕ (a click unpins it); no close reaches it,
 //! single or bulk. Dragging a tab moves it among its group's pinned or other tabs, or onto a
@@ -34,9 +34,10 @@ const TAB_MAX_W: f32 = 200.0;
 const TAB_PAD_X: f32 = 10.0;
 const ICON: f32 = 14.0;
 const GAP: f32 = 6.0;
-/// The "+" and all-tabs buttons at the right of the strip, and the room around each.
+/// The "+" button after the last tab and the all-tabs one at the right of the strip.
 const MENU_BUTTON: egui::Vec2 = egui::vec2(24.0, 22.0);
-const MENU_BUTTON_GAP: f32 = 4.0;
+/// The room between two tabs, between the strip's buttons, and at both ends of the strip.
+const STRIP_GAP: f32 = 4.0;
 /// The widest a tab's name is drawn in the all-tabs menu.
 const TAB_LIST_W: f32 = 360.0;
 
@@ -140,7 +141,10 @@ impl OxiApp {
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                let buttons_w = 2.0 * MENU_BUTTON.x + 3.0 * MENU_BUTTON_GAP;
+                ui.add_space(STRIP_GAP);
+                // "+" and "⌄", with room before, between and after them.
+                let buttons_w = 2.0 * MENU_BUTTON.x + 3.0 * STRIP_GAP;
+                // As wide as its tabs, so "+" follows the last; when they overflow, it scrolls.
                 let strip_w = (ui.available_width() - buttons_w).max(0.0);
                 egui::ScrollArea::horizontal()
                     .id_salt(("chat_tab_strip", group))
@@ -153,7 +157,7 @@ impl OxiApp {
                     })
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
+                            ui.spacing_mut().item_spacing.x = STRIP_GAP;
                             for (tab, label) in tabs.iter().zip(&labels) {
                                 let state = TabState {
                                     active: Some(tab.tab()) == front,
@@ -178,12 +182,12 @@ impl OxiApp {
                             scroll_while_dragging_tabs(ui);
                         });
                     });
-                let buttons_left = strip.right() - buttons_w + MENU_BUTTON_GAP;
-                ui.add_space((buttons_left - ui.cursor().left()).max(0.0));
+                ui.add_space(STRIP_GAP);
                 if let Some(a) = new_tab_menu(ui) {
                     action = Some(a);
                 }
-                ui.add_space(MENU_BUTTON_GAP);
+                let dropdown_left = strip.right() - MENU_BUTTON.x - STRIP_GAP;
+                ui.add_space((dropdown_left - ui.cursor().left()).max(0.0));
                 if let Some(picked) = self.tab_dropdown(ui, wi, &tabs, &labels, front) {
                     action = Some(match picked {
                         StripTab::Chat(chat) => StripAction::Show(chat.si),
@@ -682,7 +686,7 @@ fn tab_menu(
     picked
 }
 
-/// "+": a new chat, terminal or untitled file tab.
+/// "+", after the last tab: a new chat, terminal or untitled file tab.
 fn new_tab_menu(ui: &mut Ui) -> Option<StripAction> {
     let mut picked = None;
     let button = menu_button(ui, ICON_PLUS, "New tab");

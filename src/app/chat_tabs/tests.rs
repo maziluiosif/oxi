@@ -430,3 +430,30 @@ fn a_long_chat_title_stays_on_one_line_in_its_tab() {
     assert_eq!(painted[0].rows.len(), 1, "one line");
     assert!(painted[0].elided);
 }
+
+#[test]
+fn new_tab_follows_the_last_tab_and_all_tabs_keeps_to_the_right() {
+    let mut app = app();
+    app.restore_layouts();
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(700.0, 60.0))
+        .build_ui_state(
+            |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
+                0 => crate::theme::apply_theme(ui.ctx(), "dark"),
+                _ => app.render_focused_tab_strip(ui),
+            },
+            app,
+        );
+    harness.run_steps(3);
+
+    let last = harness.get_by_label("A2").rect();
+    let new_tab = harness.get_by_label("New tab").rect();
+    let all_tabs = harness.get_by_label("All tabs").rect();
+    let gap = new_tab.left() - last.right();
+    assert!((0.0..=8.0).contains(&gap), "{gap}");
+    assert!(
+        all_tabs.left() - new_tab.right() > 300.0,
+        "{all_tabs:?} {new_tab:?}"
+    );
+    assert!(harness.ctx.content_rect().right() - all_tabs.right() < 20.0);
+}
