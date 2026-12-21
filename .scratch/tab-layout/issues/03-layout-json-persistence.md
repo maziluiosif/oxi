@@ -33,3 +33,4 @@
 - Layouts are decoded as written, including dangling ids. Structural repair is reconcile's job (02, steps 5–8 and 10), so run reconcile before showing a loaded layout.
 - `pinned`/`preview` are written only when true. `active_worktree` is left out when none.
 
+- Review fix (S4): `active_worktree` is now read. `OxiApp::new` loads `layout.json` before it picks the workspace to open, and `startup_workspace` prefers the file's `active_worktree` when oxi still has that worktree, then the settings' `last_active_workspace_root_path`, then the launch folder, then the first. The setting is still written, as a fallback and for older builds.

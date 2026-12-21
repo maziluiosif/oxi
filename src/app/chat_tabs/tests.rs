@@ -392,6 +392,40 @@ fn an_unreachable_remote_keeps_its_saved_tabs() {
     assert_eq!(file.worktrees[Path::new(root)], saved, "kept as saved");
 }
 
+#[test]
+fn startup_opens_layout_jsons_active_worktree_over_the_settings_last_active_one() {
+    let workspaces = vec![
+        workspace("/w/a", Vec::new()),
+        workspace("/w/b", Vec::new()),
+        workspace("/w/c", Vec::new()),
+    ];
+    let open = |layout: Option<&str>, settings: Option<&str>| {
+        startup_workspace(&workspaces, layout.map(Path::new), settings, "/w/c")
+    };
+    assert_eq!(
+        open(Some("/w/b"), Some("/w/a")),
+        1,
+        "layout.json supersedes"
+    );
+    assert_eq!(
+        open(Some("/w/gone"), Some("/w/a")),
+        0,
+        "a worktree oxi no longer has: the setting"
+    );
+    assert_eq!(
+        open(None, Some("/w/a")),
+        0,
+        "no active worktree: the setting"
+    );
+    assert_eq!(open(None, None), 2, "then the folder oxi was launched in");
+    assert_eq!(open(None, Some("/w/gone")), 2);
+    assert_eq!(
+        startup_workspace(&workspaces, None, None, "/elsewhere"),
+        0,
+        "else the first"
+    );
+}
+
 /// Idle chats, no unsaved files, no busy terminals: for building a saved layout.
 struct NoFacts;
 

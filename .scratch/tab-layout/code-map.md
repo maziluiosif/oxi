@@ -109,7 +109,7 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
   - sidebar width and terminal height
   - `right_sidebar_open`, `right_sidebar_width`, `right_sidebar_tab` and the `layout_v1_migrated` flag. The flag gates the global settings migration (`migrate_to_tabbed_layout` in `settings/app_settings/migration.rs`); a file without it predates the layout (`from_current_value`), a fresh install starts migrated. The old `git_open`/`git_width` keys are read once and dropped
   - `workspaces: Vec<WorkspaceEntry>` (`settings/app_settings/types.rs:246`), each with `root_path`, `folded`, `pinned`, `archived`, `folded_groups` and `added_at`. `pinned` (the old sidebar chat pins) is read only by migration, which makes them pinned tabs, and by `chat_pinned` until the worktree has a layout; nothing writes it any more except dropping an entry when a chat is archived before its worktree's tabs load
-  - the global `last_active_workspace_root_path` and `last_active_session_file`
+  - the global `last_active_workspace_root_path` and `last_active_session_file`. At start `layout.json`'s `active_worktree` supersedes the former when oxi still has that worktree (`startup_workspace`, called from `OxiApp::new`, which now loads `Layouts` before picking the active workspace)
 - **Root normalisation** (trailing slash) is in `settings/app_settings/migration.rs:371-387`.
 - **Atomic writes:** use `fsutil::write_atomic_private`. `write_atomic` is at `fsutil.rs:155`.
 - **Existing per-feature JSON files** in `data_dir()` are `drafts.json` (`drafts.rs`) and `stashed_drafts.json` (`stash.rs`).

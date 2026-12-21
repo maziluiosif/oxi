@@ -699,6 +699,27 @@ impl OxiApp {
     }
 }
 
+/// The workspace to open at start: `layout.json`'s active worktree, which supersedes the
+/// settings' last-active workspace, when oxi still has it; else that setting's; else the folder
+/// oxi was launched in; else the first.
+pub(crate) fn startup_workspace(
+    workspaces: &[super::state::Workspace],
+    layout_active: Option<&Path>,
+    settings_active: Option<&str>,
+    launched_in: &str,
+) -> usize {
+    let position = |root: &str| workspaces.iter().position(|w| w.root_path == root);
+    layout_active
+        .and_then(|root| {
+            workspaces
+                .iter()
+                .position(|w| Path::new(&w.root_path) == root)
+        })
+        .or_else(|| settings_active.and_then(position))
+        .or_else(|| position(launched_in))
+        .unwrap_or(0)
+}
+
 /// The one-time notice after the first launch with tabs.
 pub(crate) fn moved_to_history_notice(moved: usize) -> String {
     let plural = if moved == 1 { "" } else { "s" };

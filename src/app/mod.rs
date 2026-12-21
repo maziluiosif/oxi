@@ -271,11 +271,18 @@ impl OxiApp {
         if no_workspace {
             workspaces.push(Self::scratch_workspace());
         }
-        let active_workspace = last_active_workspace_root_path
-            .as_deref()
-            .and_then(|root| workspaces.iter().position(|w| w.root_path == root))
-            .or_else(|| workspaces.iter().position(|w| w.root_path == root_path))
-            .unwrap_or(0);
+        // Tests never read or write the real file; they set layouts up themselves.
+        let layouts = if cfg!(test) {
+            chat_tabs::Layouts::default()
+        } else {
+            chat_tabs::Layouts::load()
+        };
+        let active_workspace = chat_tabs::startup_workspace(
+            &workspaces,
+            layouts.store.active_worktree(),
+            last_active_workspace_root_path.as_deref(),
+            &root_path,
+        );
         if let Some(session_file) = last_active_session_file.as_deref()
             && let Some(active) = workspaces[active_workspace]
                 .sessions
@@ -433,12 +440,7 @@ impl OxiApp {
             distraction_free: None,
             context_overhead_cache: Default::default(),
             remote: Default::default(),
-            // Tests never read or write the real file; they set layouts up themselves.
-            layouts: if cfg!(test) {
-                Default::default()
-            } else {
-                chat_tabs::Layouts::load()
-            },
+            layouts,
             finished_notices: Default::default(),
         };
         app.connect_remote_workspaces();
