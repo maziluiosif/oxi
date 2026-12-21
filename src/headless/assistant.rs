@@ -1544,8 +1544,20 @@ fn git_command_error(action: &str, output: &std::process::Output) -> String {
     format!("{action} failed ({}): {detail}", output.status)
 }
 
+fn git_command() -> std::process::Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut cmd = std::process::Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 fn run_git_clone(url: &str, dest: &Path) -> Result<(), String> {
-    let output = std::process::Command::new("git")
+    let output = git_command()
         .args(["clone", "--", url])
         .arg(dest)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -1558,7 +1570,7 @@ fn run_git_clone(url: &str, dest: &Path) -> Result<(), String> {
 }
 
 fn run_git_init(dir: &Path) -> Result<(), String> {
-    let output = std::process::Command::new("git")
+    let output = git_command()
         .arg("init")
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -1727,7 +1739,7 @@ fn resolve_oxi_worktree(
 }
 
 fn worktree_merge_base(main_root: &Path, wt_path: &Path) -> Result<String, String> {
-    let wt_head = std::process::Command::new("git")
+    let wt_head = git_command()
         .args(["rev-parse", "HEAD"])
         .current_dir(wt_path)
         .output()
@@ -1736,7 +1748,7 @@ fn worktree_merge_base(main_root: &Path, wt_path: &Path) -> Result<String, Strin
         return Err(git_command_error("git rev-parse HEAD", &wt_head));
     }
     let wt_commit = String::from_utf8_lossy(&wt_head.stdout).trim().to_string();
-    let mb = std::process::Command::new("git")
+    let mb = git_command()
         .args(["merge-base", "HEAD", &wt_commit])
         .current_dir(main_root)
         .output()
@@ -2086,6 +2098,7 @@ mod tests {
         let dir = crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), name, "d");
         std::fs::create_dir_all(&dir).unwrap();
         git_run(&dir, &["init"]);
+        git_run(&dir, &["config", "core.autocrlf", "false"]);
         git_run(&dir, &["config", "user.name", "Test"]);
         git_run(&dir, &["config", "user.email", "test@example.com"]);
         std::fs::write(dir.join("file.txt"), "base\n").unwrap();
