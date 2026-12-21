@@ -141,7 +141,10 @@ fn native_bypass_value(option: &AcpConfigOption) -> Option<String> {
         return None;
     };
     values.iter().find_map(|v| {
-        let mode = v.value.rsplit_once('#').map_or(v.value.as_str(), |(_, f)| f);
+        let mode = v
+            .value
+            .rsplit_once('#')
+            .map_or(v.value.as_str(), |(_, f)| f);
         matches!(
             mode,
             "bypassPermissions" | "full_access" | "full-access" | "yolo" | "never"
@@ -1440,7 +1443,8 @@ mod tests {
         // ACP agent with no mode option still exposes Default / Allow all.
         app.conv.settings.active_provider = LlmProviderKind::OpenCodeAcp;
         assert_eq!(
-            app.permission_state(&[]).map(|(label, _, opt)| (label, opt.is_none())),
+            app.permission_state(&[])
+                .map(|(label, _, opt)| (label, opt.is_none())),
             Some(("Default".to_string(), true))
         );
         app.conv
@@ -1489,7 +1493,8 @@ mod tests {
             .provider_mut(ClaudeCodeAcp)
             .allow_all_permissions = true;
         assert_eq!(
-            app.permission_state(&mode_opt).map(|(label, _, opt)| (label, opt.is_some())),
+            app.permission_state(&mode_opt)
+                .map(|(label, _, opt)| (label, opt.is_some())),
             Some(("Allow all".to_string(), true))
         );
         assert_eq!(short_level("Allow all"), "All");

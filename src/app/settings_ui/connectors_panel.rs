@@ -235,7 +235,8 @@ impl EditServerForm {
         } else {
             build_quick_fields(&config)
         };
-        let remote_has_env = meta.is_some_and(|m| m["mcp_secrets"][&config.name]["has_env"] == true);
+        let remote_has_env =
+            meta.is_some_and(|m| m["mcp_secrets"][&config.name]["has_env"] == true);
         let remote_has_bearer =
             meta.is_some_and(|m| m["mcp_secrets"][&config.name]["has_bearer"] == true);
         let remote_has_headers =
@@ -290,8 +291,7 @@ impl EditServerForm {
         if self.index.is_none() {
             "Add custom server".to_string()
         } else {
-            let display =
-                connectors::display_title_for(&self.config.catalog_id, &self.config.name);
+            let display = connectors::display_title_for(&self.config.catalog_id, &self.config.name);
             format!("Configure {display}")
         }
     }
@@ -388,11 +388,7 @@ impl EditServerForm {
             }
         }
         let mut updates = Vec::new();
-        for (key, value) in [
-            ("env", env),
-            ("bearer_token", bearer),
-            ("headers", headers),
-        ] {
+        for (key, value) in [("env", env), ("bearer_token", bearer), ("headers", headers)] {
             if !value.is_empty() {
                 updates.push(serde_json::json!({
                     "mcp_server": server_name,
@@ -1203,7 +1199,9 @@ impl OxiApp {
                                     remove = Some(i);
                                 }
                                 if ghost_button_icon(ui, ICON_SETTINGS, "Configure", false)
-                                    .on_hover_text("Edit settings, credentials, or advanced options.")
+                                    .on_hover_text(
+                                        "Edit settings, credentials, or advanced options.",
+                                    )
                                     .clicked()
                                 {
                                     configure = Some(i);
@@ -1812,7 +1810,10 @@ fn edit_form_body(ui: &mut Ui, ctx: &egui::Context, form: &mut EditServerForm) {
                 }
                 BitwardenStatus::SignedOut => {
                     checklist_row(ui, false, "Bitwarden CLI is signed out");
-                    field_hint(ui, "Run `bw login` in your terminal, or reconnect from Browse.");
+                    field_hint(
+                        ui,
+                        "Run `bw login` in your terminal, or reconnect from Browse.",
+                    );
                 }
                 BitwardenStatus::Ready { email, unlocked } => {
                     let msg = if email.is_empty() {
@@ -1920,9 +1921,11 @@ fn edit_form_body(ui: &mut Ui, ctx: &egui::Context, form: &mut EditServerForm) {
 
     // 2. Everything technical stays collapsed until the user asks for it.
     ui.add_space(10.0);
-    let adv_id = ui
-        .id()
-        .with(("connector_edit_advanced", form.index, &form.config.catalog_id));
+    let adv_id = ui.id().with((
+        "connector_edit_advanced",
+        form.index,
+        &form.config.catalog_id,
+    ));
     if !crate::ui::chrome::disclosure_row(ui, adv_id, "Advanced settings", false) {
         return;
     }
@@ -1987,7 +1990,10 @@ fn edit_form_body(ui: &mut Ui, ctx: &egui::Context, form: &mut EditServerForm) {
         }
         McpTransport::Http => {
             if let Some((_, host_name)) = &form.remote {
-                field_label(ui, &format!("Bearer token (optional, saved on {host_name})"));
+                field_label(
+                    ui,
+                    &format!("Bearer token (optional, saved on {host_name})"),
+                );
                 let placeholder = if form.remote_has_bearer {
                     "Saved — paste a new token to replace…"
                 } else {
@@ -2901,9 +2907,7 @@ mod tests {
             name: BITWARDEN_CATALOG_ID.into(),
             ..Default::default()
         };
-        assert!(
-            remote_runtime_hint(&bitwarden, "npx", "build-box").contains("`bw login`")
-        );
+        assert!(remote_runtime_hint(&bitwarden, "npx", "build-box").contains("`bw login`"));
     }
 
     #[test]

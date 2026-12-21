@@ -54,7 +54,9 @@ impl OxiApp {
         settings_section_title(
             ui,
             "Tools",
-            Some("Built-in capabilities, browser, desktop automation, and web search. External apps and MCP servers live in Connectors."),
+            Some(
+                "Built-in capabilities, browser, desktop automation, and web search. External apps and MCP servers live in Connectors.",
+            ),
         );
 
         // ── Built-in tools ─────────────────────────────────────────────────
