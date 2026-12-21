@@ -1505,7 +1505,7 @@ fn as_f64(v: &Value) -> Option<f64> {
 
 // ── Other apps' credentials (opt-in, read-only) ───────────────────────────────
 
-fn codex_cli_token() -> Result<(String, String), String> {
+pub(crate) fn codex_cli_token() -> Result<(String, String), String> {
     let home = std::env::var_os("CODEX_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| dirs::home_dir().map(|h| h.join(".codex")))

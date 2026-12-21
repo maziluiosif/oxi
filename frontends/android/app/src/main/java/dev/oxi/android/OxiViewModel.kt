@@ -73,6 +73,18 @@ sealed interface UpdateState {
     data class Failed(val version: String, val message: String) : UpdateState
 }
 
+sealed interface VoiceState {
+    data object Idle : VoiceState
+    data class Starting(val backend: String) : VoiceState
+    data class Recording(
+        val backend: String,
+        val liveText: String = "",
+        val level: Float = 0f,
+        val startedAtMs: Long = System.currentTimeMillis(),
+    ) : VoiceState
+    data class Transcribing(val backend: String, val liveText: String = "") : VoiceState
+}
+
 data class UiState(
     val update: UpdateState = UpdateState.None,
     val servers: List<Server> = emptyList(),
@@ -93,12 +105,25 @@ data class UiState(
     val quota: Map<String, List<QuotaWindow>> = emptyMap(),
     /** What the server supports beyond the basics (`initialize`'s `features`). */
     val features: Set<String> = emptySet(),
+    val voiceInfo: VoiceInfo? = null,
+    val voiceBackend: String? = null,
+    val voice: VoiceState = VoiceState.Idle,
     val toast: String? = null,
     val share: Share? = null,
     val git: GitView? = null,
 ) {
     val active: Server? get() = servers.firstOrNull { it.id == activeId }
     val endpoint: Endpoint? get() = active?.endpoint
+    val effectiveVoiceBackend: String?
+        get() = resolveVoiceBackend(voiceInfo, voiceBackend)
+}
+
+internal fun resolveVoiceBackend(info: VoiceInfo?, preferred: String?): String? {
+    val available = info?.available.orEmpty()
+    if (available.isEmpty()) return preferred?.takeIf { it.isNotBlank() } ?: info?.backend
+    if (preferred != null && preferred in available) return preferred
+    if (info != null && info.backend in available) return info.backend
+    return available.firstOrNull { it == "claude" } ?: available.firstOrNull { it == "codex" } ?: available.first()
 }
 
 class OxiViewModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app) {
@@ -116,13 +141,30 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     /** What is typed and not sent, by server, folder and chat. Not in [ui]: it changes per key. */
     private val drafts = HashMap<String, String>()
 
+    // Voice dictation session state (one active recording at a time).
+    private val recorder = VoiceRecorder()
+    private var voiceSessionId: Long? = null
+    private var voiceBaseDraft: String = ""
+    private var voiceChatKey: String? = null
+    private var voiceChunkChannel: kotlinx.coroutines.channels.Channel<String>? = null
+    private var voiceChunkJob: kotlinx.coroutines.Job? = null
+    private var voiceOpJob: kotlinx.coroutines.Job? = null
+
     init {
-        viewModelScope.launch { client.state.collect { s -> _ui.update { it.copy(conn = s) } } }
+        viewModelScope.launch {
+            client.state.collect { s ->
+                _ui.update { it.copy(conn = s) }
+                if (s !is ConnState.Connected && _ui.value.voice !is VoiceState.Idle) {
+                    resetVoiceUi()
+                }
+            }
+        }
         viewModelScope.launch { client.connected.collect { onConnected() } }
         viewModelScope.launch { client.notes.collect(::onNote) }
         val servers = ServerStore.load(app)
         val active = prefs.getString("active", null)?.takeIf { id -> servers.any { it.id == id } } ?: servers.firstOrNull()?.id
-        _ui.update { it.copy(servers = servers) }
+        val savedVoiceBackend = prefs.getString("voice_backend", null)
+        _ui.update { it.copy(servers = servers, voiceBackend = savedVoiceBackend) }
         loadDrafts()
         active?.let { switchServer(it, restore = true) }
     }
@@ -282,6 +324,7 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                 it.copy(
                     providers = parseProviders(init),
                     features = parseFeatures(init),
+                    voiceInfo = parseVoiceInfo(init),
                     host = info?.optString("host").orEmpty(),
                     home = info?.optString("home"),
                 )
@@ -413,6 +456,7 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     }
 
     fun closeChat() {
+        if (_ui.value.voice !is VoiceState.Idle) cancelVoice()
         persistDrafts()
         _ui.update { it.copy(chat = null) }
         rememberChat()
@@ -491,6 +535,173 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     fun setEvidence(on: Boolean) = _ui.update { s -> s.copy(chat = s.chat?.copy(evidence = on)) }
 
     fun setPlan(on: Boolean) = _ui.update { s -> s.copy(chat = s.chat?.copy(plan = on)) }
+
+    // ---- voice dictation -------------------------------------------------------------------
+
+    fun setVoiceBackend(backend: String) {
+        prefs.edit().putString("voice_backend", backend).apply()
+        _ui.update { it.copy(voiceBackend = backend) }
+    }
+
+    fun startVoice(currentDraft: String) {
+        val chat = _ui.value.chat ?: return
+        if (_ui.value.voice !is VoiceState.Idle) return
+        if ("voice" !in _ui.value.features) {
+            toast("Update oxi on the server to use voice input")
+            return
+        }
+        val info = _ui.value.voiceInfo
+        if (info != null && info.available.isEmpty()) {
+            toast("Sign in to Claude Code or Codex on the server first")
+            return
+        }
+        val backend = _ui.value.effectiveVoiceBackend ?: "claude"
+        voiceBaseDraft = currentDraft
+        voiceChatKey = draftKey(chat.root, chat.id)
+        _ui.update { it.copy(voice = VoiceState.Starting(backend)) }
+
+        voiceOpJob = viewModelScope.launch {
+            val params = JSONObject().put("backend", backend)
+            info?.language?.takeIf { it.isNotBlank() }?.let { params.put("language", it) }
+            val result = runCatching { client.request("voice.start", params) as JSONObject }
+            val started = result.getOrNull()
+            if (started == null) {
+                resetVoiceUi()
+                toast(result.exceptionOrNull()?.message ?: "Could not start voice input")
+                return@launch
+            }
+            val sessionId = started.optLong("id", -1L)
+            val activeBackend = started.optString("backend").ifBlank { backend }
+            if (sessionId < 0L) {
+                resetVoiceUi()
+                toast("Could not start voice input")
+                return@launch
+            }
+            voiceSessionId = sessionId
+            val channel = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+            voiceChunkChannel = channel
+            voiceChunkJob = viewModelScope.launch(Dispatchers.IO) {
+                for (chunk in channel) {
+                    val req = JSONObject().put("id", sessionId).put("audio", chunk)
+                    runCatching { client.request("voice.chunk", req) }
+                }
+            }
+            val ok = recorder.start(
+                onChunk = { chunk -> channel.trySend(chunk) },
+                onLevel = { level ->
+                    _ui.update { s ->
+                        val v = s.voice
+                        if (v is VoiceState.Recording) s.copy(voice = v.copy(level = level)) else s
+                    }
+                },
+                onError = { err ->
+                    viewModelScope.launch {
+                        toast(err)
+                        cancelVoice()
+                    }
+                },
+            )
+            if (!ok) {
+                cancelVoice()
+                return@launch
+            }
+            _ui.update {
+                it.copy(
+                    voice = VoiceState.Recording(
+                        backend = activeBackend,
+                        startedAtMs = System.currentTimeMillis(),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun stopVoice(sendAfter: Boolean = false) {
+        val current = _ui.value.voice
+        if (current !is VoiceState.Recording) return
+        val sessionId = voiceSessionId ?: return
+        val liveText = current.liveText
+        val base = voiceBaseDraft
+        val targetKey = voiceChatKey
+        _ui.update { it.copy(voice = VoiceState.Transcribing(current.backend, liveText)) }
+
+        voiceOpJob = viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                recorder.stop()
+            }
+            voiceChunkChannel?.close()
+            voiceChunkJob?.join()
+            voiceChunkChannel = null
+            voiceChunkJob = null
+            voiceSessionId = null
+
+            val result = runCatching {
+                client.request("voice.stop", JSONObject().put("id", sessionId)) as JSONObject
+            }
+            _ui.update { it.copy(voice = VoiceState.Idle) }
+            val text = result.getOrNull()?.optString("text")
+            if (text == null) {
+                val fallback = liveText.trim()
+                if (fallback.isNotEmpty() && targetKey != null) {
+                    applyVoiceTranscript(targetKey, base, fallback, sendAfter)
+                }
+                toast(result.exceptionOrNull()?.message ?: "Transcription failed")
+                return@launch
+            }
+            if (targetKey != null && text.isNotBlank()) {
+                applyVoiceTranscript(targetKey, base, text, sendAfter)
+            } else if (sendAfter && base.isNotBlank()) {
+                send(base)
+            }
+        }
+    }
+
+    private fun applyVoiceTranscript(targetKey: String, base: String, dictated: String, sendAfter: Boolean) {
+        val merged = mergeTranscript(base, dictated)
+        val chat = _ui.value.chat
+        if (sendAfter && chat != null && draftKey(chat.root, chat.id) == targetKey) {
+            drafts.remove(targetKey)
+            _ui.update { s ->
+                s.copy(chat = s.chat?.let { it.copy(draftSeed = it.draftSeed + 1) })
+            }
+            send(merged)
+        } else {
+            drafts[targetKey] = merged
+            _ui.update { s ->
+                s.copy(
+                    chat = s.chat?.takeIf { draftKey(it.root, it.id) == targetKey }
+                        ?.let { it.copy(draftSeed = it.draftSeed + 1) } ?: s.chat,
+                )
+            }
+        }
+    }
+
+    fun cancelVoice() {
+        val sessionId = voiceSessionId
+        resetVoiceUi()
+        if (sessionId != null) {
+            viewModelScope.launch {
+                runCatching { client.request("voice.cancel", JSONObject().put("id", sessionId)) }
+            }
+        }
+    }
+
+    private fun resetVoiceUi() {
+        voiceOpJob?.cancel()
+        voiceOpJob = null
+        voiceChunkChannel?.close()
+        voiceChunkChannel = null
+        voiceChunkJob?.cancel()
+        voiceChunkJob = null
+        voiceSessionId = null
+        recorder.stop()
+        _ui.update { it.copy(voice = VoiceState.Idle) }
+    }
+
+    override fun onCleared() {
+        resetVoiceUi()
+        super.onCleared()
+    }
 
     // ---- drafts ----------------------------------------------------------------------------
 
@@ -759,6 +970,23 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         val p = note.params
         val chatId = p.optString("chat")
         when (note.method) {
+            "voice.transcript" -> {
+                val id = p.optLong("id", -1L)
+                if (id == voiceSessionId) {
+                    val text = p.optString("text")
+                    _ui.update { s ->
+                        val v = s.voice
+                        if (v is VoiceState.Recording) s.copy(voice = v.copy(liveText = text)) else s
+                    }
+                }
+            }
+            "voice.error" -> {
+                val id = p.optLong("id", -1L)
+                if (id == voiceSessionId) {
+                    val err = p.optString("error").ifBlank { "Voice input failed" }
+                    toast(err)
+                }
+            }
             "chats_changed" -> if (p.optString("root") == _ui.value.root) _ui.value.root?.let { refreshChats(it) }
             "chat_removed" -> {
                 _ui.update { s -> s.copy(chats = s.chats.filterNot { it.id == chatId }, chat = s.chat?.takeIf { it.id != chatId }) }

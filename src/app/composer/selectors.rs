@@ -126,6 +126,33 @@ const OXI_PERMISSION_LEVELS: [(&str, bool, bool); 3] = [
     ("bypassPermissions", false, false),
 ];
 
+/// Synthetic values in the composer's Permissions dropdown for oxi's per-provider "Allow all"
+/// override (skips all tool, command, MCP, and built-in oxi approvals; keeps interactive
+/// questions and plan mode) and for ACP agents that expose no permission mode option.
+const OXI_ALLOW_ALL_VALUE: &str = "__oxi_allow_all__";
+const OXI_DEFAULT_VALUE: &str = "__oxi_default__";
+const OXI_ALLOW_ALL_DETAIL: &str =
+    "Auto-approve all commands, edits, MCP, and oxi tools; questions still ask";
+
+/// Native bypass/full-access value advertised by an ACP/CLI agent's permission mode option,
+/// so selecting "Allow all" can also switch the agent itself out of prompting/sandboxing.
+fn native_bypass_value(option: &AcpConfigOption) -> Option<String> {
+    let AcpConfigKind::Select { values, .. } = &option.kind else {
+        return None;
+    };
+    values.iter().find_map(|v| {
+        let mode = v
+            .value
+            .rsplit_once('#')
+            .map_or(v.value.as_str(), |(_, f)| f);
+        matches!(
+            mode,
+            "bypassPermissions" | "full_access" | "full-access" | "yolo" | "never"
+        )
+        .then(|| v.value.clone())
+    })
+}
+
 /// Where a failed agent-option change leaves its error for the UI thread.
 fn option_error_id() -> eframe::egui::Id {
     eframe::egui::Id::new("composer_agent_option_error")
@@ -918,7 +945,16 @@ impl OxiApp {
         &self,
         options: &[AcpConfigOption],
     ) -> Option<(String, &'static str, Option<AcpConfigOption>)> {
-        if let Some(option) = options.iter().find(|o| o.is_permission_mode()) {
+        let kind = self.conv.settings.active_provider;
+        if kind.is_pseudo() {
+            return None;
+        }
+        let option = options.iter().find(|o| o.is_permission_mode()).cloned();
+        let settings = self.effective_provider_settings();
+        if settings.provider(kind).allow_all_permissions {
+            return Some(("Allow all".to_string(), ICON_LOCK_OPEN, option));
+        }
+        if let Some(option) = option {
             let AcpConfigKind::Select { current, values } = &option.kind else {
                 return None;
             };
@@ -938,13 +974,11 @@ impl OxiApp {
                 value.map_or("", |v| v.name.as_str()),
                 value.map_or("", |v| v.description.as_str()),
             );
-            return Some((label, icon, Some(option.clone())));
+            return Some((label, icon, Some(option)));
         }
-        let kind = self.conv.settings.active_provider;
-        if kind.is_pseudo() || self.conv.settings.active_config().is_acp() {
-            return None;
+        if self.conv.settings.active_config().is_acp() {
+            return Some(("Default".to_string(), ICON_SHIELD, None));
         }
-        let settings = self.effective_provider_settings();
         let files = settings.require_write_edit_approval;
         let shell = settings.require_bash_approval;
         match OXI_PERMISSION_LEVELS
@@ -959,6 +993,30 @@ impl OxiApp {
         }
     }
 
+    fn set_active_provider_allow_all(&mut self, allow_all: bool) {
+        let kind = self.conv.settings.active_provider;
+        let remote_host = self.active_remote_host().map(str::to_string);
+        let remote_before = remote_host.as_deref().and_then(|host| {
+            let cache = self.remote.settings.get_mut(host)?;
+            if cache.status != crate::app::remote::RemoteSettingsStatus::Ready {
+                return None;
+            }
+            let before = cache.current.clone();
+            cache.current.provider_mut(kind).allow_all_permissions = allow_all;
+            Some(before)
+        });
+        if let (Some(host), Some(before)) = (remote_host, remote_before) {
+            self.remote_save_settings_patch(
+                &host,
+                json!({ "providers": { kind.slug(): { "allow_all_permissions": allow_all } } }),
+                before,
+            );
+        } else {
+            self.conv.settings.provider_mut(kind).allow_all_permissions = allow_all;
+            self.save_settings_quietly();
+        }
+    }
+
     fn render_permission_selector(
         &mut self,
         ui: &mut Ui,
@@ -968,6 +1026,12 @@ impl OxiApp {
         let Some((label, icon, option)) = self.permission_state(options) else {
             return;
         };
+        let kind = self.conv.settings.active_provider;
+        let is_acp = self.conv.settings.active_config().is_acp();
+        let allow_all = self
+            .effective_provider_settings()
+            .provider(kind)
+            .allow_all_permissions;
         let label = if compact { short_level(&label) } else { label };
         let mut values: Vec<String> = Vec::new();
         let picked = SelectMenu::new("permission", &label)
@@ -996,13 +1060,35 @@ impl OxiApp {
                                 let (name, icon, description) =
                                     permission_look(&v.value, &v.name, &v.description);
                                 rows.push(
-                                    SelectOption::new(name, v.value == *current)
+                                    SelectOption::new(name, !allow_all && v.value == *current)
                                         .icon(icon)
                                         .detail(description),
                                 );
                                 values.push(v.value.clone());
                             }
                         }
+                        rows.push(
+                            SelectOption::new("Allow all", allow_all)
+                                .icon(ICON_LOCK_OPEN)
+                                .detail(OXI_ALLOW_ALL_DETAIL)
+                                .group(Some("Override".to_string())),
+                        );
+                        values.push(OXI_ALLOW_ALL_VALUE.to_string());
+                    }
+                    None if is_acp => {
+                        rows.push(
+                            SelectOption::new("Default", !allow_all)
+                                .icon(ICON_SHIELD)
+                                .detail("Follow the agent and Settings \u{2192} Permissions"),
+                        );
+                        values.push(OXI_DEFAULT_VALUE.to_string());
+                        rows.push(
+                            SelectOption::new("Allow all", allow_all)
+                                .icon(ICON_LOCK_OPEN)
+                                .detail(OXI_ALLOW_ALL_DETAIL)
+                                .group(Some("Override".to_string())),
+                        );
+                        values.push(OXI_ALLOW_ALL_VALUE.to_string());
                     }
                     None => {
                         let settings = self.effective_provider_settings();
@@ -1011,12 +1097,19 @@ impl OxiApp {
                         for (value, f, s) in OXI_PERMISSION_LEVELS {
                             let (name, icon, description) = permission_look(value, "", "");
                             rows.push(
-                                SelectOption::new(name, f == files && s == shell)
+                                SelectOption::new(name, !allow_all && f == files && s == shell)
                                     .icon(icon)
                                     .detail(description),
                             );
                             values.push(value.to_string());
                         }
+                        rows.push(
+                            SelectOption::new("Allow all", allow_all)
+                                .icon(ICON_LOCK_OPEN)
+                                .detail(OXI_ALLOW_ALL_DETAIL)
+                                .group(Some("Override".to_string())),
+                        );
+                        values.push(OXI_ALLOW_ALL_VALUE.to_string());
                     }
                 }
                 rows
@@ -1024,8 +1117,38 @@ impl OxiApp {
         let Some(value) = picked.and_then(|i| values.get(i).cloned()) else {
             return;
         };
+        if value == OXI_ALLOW_ALL_VALUE {
+            self.set_active_provider_allow_all(true);
+            if let Some(option) = option
+                && let Some(bypass) = native_bypass_value(&option)
+            {
+                let already_bypass = matches!(
+                    &option.kind,
+                    AcpConfigKind::Select { current, .. } if *current == bypass
+                );
+                if !already_bypass || self.plan_mode_on() {
+                    self.set_agent_option(ui.ctx(), &option, json!(bypass));
+                }
+            }
+            return;
+        }
+        if value == OXI_DEFAULT_VALUE {
+            self.set_active_provider_allow_all(false);
+            return;
+        }
         match option {
-            Some(option) => self.set_agent_option(ui.ctx(), &option, json!(value)),
+            Some(option) => {
+                if allow_all {
+                    self.set_active_provider_allow_all(false);
+                }
+                let unchanged = matches!(
+                    &option.kind,
+                    AcpConfigKind::Select { current, .. } if *current == value
+                );
+                if !unchanged || self.plan_mode_on() {
+                    self.set_agent_option(ui.ctx(), &option, json!(value));
+                }
+            }
             None => {
                 if let Some((_, files, shell)) =
                     OXI_PERMISSION_LEVELS.iter().find(|(v, _, _)| *v == value)
@@ -1039,6 +1162,7 @@ impl OxiApp {
                         let before = cache.current.clone();
                         cache.current.require_write_edit_approval = *files;
                         cache.current.require_bash_approval = *shell;
+                        cache.current.provider_mut(kind).allow_all_permissions = false;
                         Some(before)
                     });
                     if let (Some(host), Some(before)) = (remote_host, remote_before) {
@@ -1047,12 +1171,14 @@ impl OxiApp {
                             json!({
                                 "require_write_edit_approval": *files,
                                 "require_bash_approval": *shell,
+                                "providers": { kind.slug(): { "allow_all_permissions": false } },
                             }),
                             before,
                         );
                     } else {
                         self.conv.settings.require_write_edit_approval = *files;
                         self.conv.settings.require_bash_approval = *shell;
+                        self.conv.settings.provider_mut(kind).allow_all_permissions = false;
                         self.save_settings_quietly();
                     }
                 }
@@ -1234,6 +1360,7 @@ fn short_level(label: &str) -> String {
         "Supervised" => "Ask",
         "Auto-accept edits" => "Edits",
         "Full access" => "Full",
+        "Allow all" => "All",
         "Extra high" => "XHigh",
         other => other,
     };
@@ -1304,5 +1431,72 @@ mod tests {
                 assert_eq!(ids(ClaudeCodeAcp), ["sonnet"]);
             }
         }
+    }
+
+    #[test]
+    fn permission_state_supports_per_provider_allow_all_and_acp_without_mode() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.conv.settings_page.open = false;
+        app.conv.no_workspace = false;
+
+        // ACP agent with no mode option still exposes Default / Allow all.
+        app.conv.settings.active_provider = LlmProviderKind::OpenCodeAcp;
+        assert_eq!(
+            app.permission_state(&[])
+                .map(|(label, _, opt)| (label, opt.is_none())),
+            Some(("Default".to_string(), true))
+        );
+        app.conv
+            .settings
+            .provider_mut(LlmProviderKind::OpenCodeAcp)
+            .allow_all_permissions = true;
+        assert_eq!(
+            app.permission_state(&[]).map(|(label, _, _)| label),
+            Some("Allow all".to_string())
+        );
+
+        // Per-provider: another provider stays on its own mode.
+        app.conv.settings.active_provider = ClaudeCodeAcp;
+        let mode_opt = config_options::parse(&json!([{
+            "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+            "currentValue": "default",
+            "options": [
+                {"value": "default", "name": "Ask permissions"},
+                {"value": "bypassPermissions", "name": "Bypass permissions"}
+            ]
+        }]));
+        assert_eq!(
+            app.permission_state(&mode_opt).map(|(label, _, _)| label),
+            Some("Supervised".to_string())
+        );
+        assert_eq!(
+            native_bypass_value(&mode_opt[0]).as_deref(),
+            Some("bypassPermissions")
+        );
+
+        let copilot = config_options::parse(&json!([{
+            "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+            "currentValue": "https://agentclientprotocol.com/protocol/session-modes#agent",
+            "options": [
+                {"value": "https://agentclientprotocol.com/protocol/session-modes#agent", "name": "Agent"},
+                {"value": "https://agentclientprotocol.com/protocol/session-modes#yolo", "name": "Yolo"}
+            ]
+        }]));
+        assert_eq!(
+            native_bypass_value(&copilot[0]).as_deref(),
+            Some("https://agentclientprotocol.com/protocol/session-modes#yolo")
+        );
+
+        app.conv
+            .settings
+            .provider_mut(ClaudeCodeAcp)
+            .allow_all_permissions = true;
+        assert_eq!(
+            app.permission_state(&mode_opt)
+                .map(|(label, _, opt)| (label, opt.is_some())),
+            Some(("Allow all".to_string(), true))
+        );
+        assert_eq!(short_level("Allow all"), "All");
     }
 }

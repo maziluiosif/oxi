@@ -374,6 +374,11 @@ pub struct ProviderConfig {
     /// `None` = the provider's default ([`LlmProviderKind::self_signed_tls_by_default`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_self_signed_tls: Option<bool>,
+    /// Auto-approve all commands, file changes, MCP tools, and built-in oxi tools for this
+    /// provider without interrupting the turn. Interactive questions and plan mode keep their
+    /// normal behavior.
+    #[serde(default)]
+    pub allow_all_permissions: bool,
 }
 
 impl ProviderConfig {
@@ -621,6 +626,7 @@ impl From<ProviderProfile> for ProviderConfig {
             location: p.location,
             acp_command: String::new(),
             allow_self_signed_tls: None,
+            allow_all_permissions: false,
         }
     }
 }

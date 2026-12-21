@@ -1,7 +1,8 @@
-//! Settings → Connectors: add MCP servers from a catalog in a single click.
+//! Settings → Connectors: install, configure, and manage all MCP servers in one place.
 //!
-//! "Your connectors" lists the servers added here (status, sign-in, on/off, remove). "Browse"
-//! shows the bundled list by category and, while searching, the official MCP Registry too.
+//! "Your connectors" lists every connected server — catalog connectors and custom servers
+//! alike — with live status, sign-in, on/off, a simple Configure modal, and remove. "Browse"
+//! shows the bundled catalog by category and, while searching, the official MCP Registry too.
 //! Hosted connectors that support OAuth sign-in start directly in the browser with no form;
 //! Google apps connect through the Composio gateway in one sign-in; local connectors such as
 //! Bitwarden guide the user cleanly without exposing environment variables or CLI flags unless
@@ -23,13 +24,14 @@ use crate::connectors::{
     bitwarden::{self, BitwardenStatus, LoginError},
 };
 use crate::oauth::mcp::{self as mcp_oauth, McpToken, Probe, SignInStep};
-use crate::settings::{McpServerConfig, McpTransport};
+use crate::settings::{DEFAULT_MCP_TIMEOUT_SECS, McpServerConfig, McpTransport};
 use crate::theme::*;
 use crate::ui::chrome::{
     alert_banner, card_divider_color, field_hint, field_label, ghost_button, ghost_button_icon,
     icon_label_job, mini_button_icon_accent, modal_backdrop, modal_frame, modal_title, pill_tab,
-    primary_button_widget, setting_item, settings_password_field, settings_section,
-    settings_section_title, settings_text_area, settings_text_field, sidebar_text_field, toggle,
+    primary_button_widget, segmented_control, setting_item, settings_password_field,
+    settings_section, settings_section_title, settings_text_area, settings_text_field,
+    sidebar_text_field, toggle,
 };
 
 const CARD_H: f32 = 126.0;
@@ -67,6 +69,7 @@ pub(crate) struct ConnectorsState {
     query_edited_at: f64,
     registry: Option<RegistrySearch>,
     install: Option<InstallForm>,
+    edit: Option<EditServerForm>,
     /// A "Sign in" started from the list: server name and progress.
     sign_in: Option<(String, Job)>,
     /// Message under "Your connectors" (`true`: an error).
@@ -78,7 +81,7 @@ pub(crate) struct ConnectorsState {
 
 impl ConnectorsState {
     pub(crate) fn has_install_modal(&self) -> bool {
-        self.install.is_some()
+        self.install.is_some() || self.edit.is_some()
     }
 
     fn is_signed_in(&mut self, now: f64, servers: &[McpServerConfig], name: &str) -> bool {
@@ -170,6 +173,428 @@ impl BitwardenSetup {
     fn busy(&self) -> bool {
         self.check_rx.is_some() || self.login_rx.is_some()
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum QuickFieldTarget {
+    Env(String),
+    Header(String),
+    Bearer,
+}
+
+struct QuickField {
+    target: QuickFieldTarget,
+    label: String,
+    help: String,
+    placeholder: String,
+    secret: bool,
+    value: String,
+}
+
+/// Simple Configure / Add custom MCP modal. Keeps everyday fields minimal and tucks raw
+/// command/args/env/headers/timeout behind Advanced settings.
+struct EditServerForm {
+    /// `Some(i)` when editing `mcp_servers[i]`; `None` when adding a new custom server.
+    index: Option<usize>,
+    config: McpServerConfig,
+    /// Single command line (`npx -y @org/mcp`) for stdio servers.
+    command_line: String,
+    /// Friendly fields extracted from catalog metadata (or Bitwarden's `BW_SESSION`).
+    quick_fields: Vec<QuickField>,
+    error: Option<String>,
+    /// `(host, display_name)` when Settings targets a remote SSH host.
+    remote: Option<(String, String)>,
+    remote_has_env: bool,
+    remote_has_bearer: bool,
+    remote_has_headers: bool,
+    remote_env_draft: String,
+    remote_bearer_draft: String,
+    remote_headers_draft: String,
+    bitwarden: Option<BitwardenSetup>,
+}
+
+impl EditServerForm {
+    fn edit(
+        index: usize,
+        config: McpServerConfig,
+        ctx: &egui::Context,
+        remote: Option<(String, String)>,
+        meta: Option<&serde_json::Value>,
+    ) -> Self {
+        let is_remote = remote.is_some();
+        let command_line = join_command_line(&config.command, &config.args);
+        let quick_fields = if is_remote {
+            // Remote secrets are write-only; start values empty so we never imply we read them.
+            build_quick_fields(&config)
+                .into_iter()
+                .map(|mut f| {
+                    f.value.clear();
+                    f
+                })
+                .collect()
+        } else {
+            build_quick_fields(&config)
+        };
+        let remote_has_env =
+            meta.is_some_and(|m| m["mcp_secrets"][&config.name]["has_env"] == true);
+        let remote_has_bearer =
+            meta.is_some_and(|m| m["mcp_secrets"][&config.name]["has_bearer"] == true);
+        let remote_has_headers =
+            meta.is_some_and(|m| m["mcp_secrets"][&config.name]["has_headers"] == true);
+        let bitwarden = (!is_remote && config.catalog_id == BITWARDEN_CATALOG_ID)
+            .then(|| BitwardenSetup::start_check(ctx));
+        Self {
+            index: Some(index),
+            config,
+            command_line,
+            quick_fields,
+            error: None,
+            remote,
+            remote_has_env,
+            remote_has_bearer,
+            remote_has_headers,
+            remote_env_draft: String::new(),
+            remote_bearer_draft: String::new(),
+            remote_headers_draft: String::new(),
+            bitwarden,
+        }
+    }
+
+    fn new_custom(remote: Option<(String, String)>) -> Self {
+        let config = McpServerConfig {
+            transport: McpTransport::Http,
+            enabled: true,
+            ..Default::default()
+        };
+        Self {
+            index: None,
+            config,
+            command_line: String::new(),
+            quick_fields: Vec::new(),
+            error: None,
+            remote,
+            remote_has_env: false,
+            remote_has_bearer: false,
+            remote_has_headers: false,
+            remote_env_draft: String::new(),
+            remote_bearer_draft: String::new(),
+            remote_headers_draft: String::new(),
+            bitwarden: None,
+        }
+    }
+
+    fn is_catalog(&self) -> bool {
+        !self.config.catalog_id.is_empty()
+    }
+
+    fn title(&self) -> String {
+        if self.index.is_none() {
+            "Add custom server".to_string()
+        } else {
+            let display = connectors::display_title_for(&self.config.catalog_id, &self.config.name);
+            format!("Configure {display}")
+        }
+    }
+
+    fn apply_quick_field_to_config(&mut self, idx: usize) {
+        if self.remote.is_some() {
+            return;
+        }
+        let field = &self.quick_fields[idx];
+        match &field.target {
+            QuickFieldTarget::Env(key) => {
+                self.config.env = set_env_value(&self.config.env, key, &field.value);
+            }
+            QuickFieldTarget::Header(name) => {
+                self.config.headers = set_header_value(&self.config.headers, name, &field.value);
+            }
+            QuickFieldTarget::Bearer => {
+                self.config.bearer_token = field
+                    .value
+                    .trim()
+                    .trim_start_matches("Bearer ")
+                    .trim()
+                    .to_string();
+            }
+        }
+    }
+
+    fn sync_quick_fields_from_config(&mut self) {
+        if self.remote.is_some() {
+            return;
+        }
+        for field in &mut self.quick_fields {
+            field.value = match &field.target {
+                QuickFieldTarget::Env(key) => get_env_value(&self.config.env, key),
+                QuickFieldTarget::Header(name) => get_header_value(&self.config.headers, name),
+                QuickFieldTarget::Bearer => self.config.bearer_token.clone(),
+            };
+        }
+    }
+
+    fn validate_and_build(&self, existing: &[McpServerConfig]) -> Result<McpServerConfig, String> {
+        let mut config = self.config.clone();
+        config.name = config.name.trim().to_string();
+        if config.name.is_empty() {
+            return Err("Give this connector a name.".into());
+        }
+        let duplicate = existing
+            .iter()
+            .enumerate()
+            .any(|(i, s)| Some(i) != self.index && s.name.trim() == config.name);
+        if duplicate {
+            return Err(format!(
+                "You already have a connector named `{}`. Pick another name under Advanced settings.",
+                config.name
+            ));
+        }
+        match config.transport {
+            McpTransport::Stdio => {
+                let (cmd, args) = split_command_line(&self.command_line);
+                if cmd.is_empty() {
+                    return Err("Enter the command to start this server.".into());
+                }
+                config.command = cmd;
+                config.args = args;
+            }
+            McpTransport::Http => {
+                config.url = config.url.trim().to_string();
+                if config.url.is_empty() {
+                    return Err("Enter the server URL.".into());
+                }
+                if !config.url.starts_with("http://") && !config.url.starts_with("https://") {
+                    return Err("Server URL must start with http:// or https://.".into());
+                }
+            }
+        }
+        Ok(config)
+    }
+
+    fn remote_secret_updates(&self, server_name: &str) -> Vec<serde_json::Value> {
+        let mut env = self.remote_env_draft.trim().to_string();
+        let mut bearer = self.remote_bearer_draft.trim().to_string();
+        let mut headers = self.remote_headers_draft.trim().to_string();
+        for field in &self.quick_fields {
+            let val = field.value.trim();
+            if val.is_empty() {
+                continue;
+            }
+            match &field.target {
+                QuickFieldTarget::Env(k) => env = set_env_value(&env, k, val),
+                QuickFieldTarget::Header(h) => headers = set_header_value(&headers, h, val),
+                QuickFieldTarget::Bearer => {
+                    bearer = val.trim_start_matches("Bearer ").trim().to_string();
+                }
+            }
+        }
+        let mut updates = Vec::new();
+        for (key, value) in [("env", env), ("bearer_token", bearer), ("headers", headers)] {
+            if !value.is_empty() {
+                updates.push(serde_json::json!({
+                    "mcp_server": server_name,
+                    key: value,
+                }));
+            }
+        }
+        updates
+    }
+}
+
+/// Split a shell-like command line into `(command, args)`, honoring single/double quotes and
+/// backslash escapes.
+fn split_command_line(line: &str) -> (String, Vec<String>) {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut chars = line.trim().chars().peekable();
+    let mut quote: Option<char> = None;
+    let mut in_token = false;
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some('"') if c == '\\' => {
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                }
+            }
+            Some(_) => cur.push(c),
+            None if c == '\'' || c == '"' => {
+                quote = Some(c);
+                in_token = true;
+            }
+            None if c == '\\' => {
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                    in_token = true;
+                }
+            }
+            None if c.is_whitespace() => {
+                if in_token {
+                    parts.push(std::mem::take(&mut cur));
+                    in_token = false;
+                }
+            }
+            None => {
+                cur.push(c);
+                in_token = true;
+            }
+        }
+    }
+    if in_token {
+        parts.push(cur);
+    }
+    if parts.is_empty() {
+        (String::new(), Vec::new())
+    } else {
+        let cmd = parts.remove(0);
+        (cmd, parts)
+    }
+}
+
+fn join_command_line(command: &str, args: &[String]) -> String {
+    std::iter::once(command)
+        .filter(|s| !s.is_empty())
+        .chain(args.iter().map(String::as_str))
+        .map(|part| {
+            if part.chars().any(char::is_whitespace) && !part.contains('"') {
+                format!("\"{part}\"")
+            } else {
+                part.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn get_env_value(env: &str, key: &str) -> String {
+    env.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .find_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            (k.trim() == key).then(|| v.trim().to_string())
+        })
+        .unwrap_or_default()
+}
+
+fn set_env_value(env: &str, key: &str, value: &str) -> String {
+    let trimmed = value.trim();
+    let mut lines: Vec<String> = Vec::new();
+    let mut replaced = false;
+    for line in env.lines() {
+        let t = line.trim();
+        let is_match = !t.is_empty()
+            && !t.starts_with('#')
+            && t.split_once('=').is_some_and(|(k, _)| k.trim() == key);
+        if is_match {
+            if !trimmed.is_empty() && !replaced {
+                lines.push(format!("{key}={trimmed}"));
+                replaced = true;
+            }
+        } else {
+            lines.push(line.to_string());
+        }
+    }
+    if !trimmed.is_empty() && !replaced {
+        lines.push(format!("{key}={trimmed}"));
+    }
+    lines.join("\n")
+}
+
+fn get_header_value(headers: &str, name: &str) -> String {
+    headers
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| v.trim().to_string())
+        })
+        .unwrap_or_default()
+}
+
+fn set_header_value(headers: &str, name: &str, value: &str) -> String {
+    let trimmed = value.trim();
+    let mut lines: Vec<String> = Vec::new();
+    let mut replaced = false;
+    for line in headers.lines() {
+        let t = line.trim();
+        let is_match = !t.is_empty()
+            && !t.starts_with('#')
+            && t.split_once(':')
+                .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(name));
+        if is_match {
+            if !trimmed.is_empty() && !replaced {
+                lines.push(format!("{name}: {trimmed}"));
+                replaced = true;
+            }
+        } else {
+            lines.push(line.to_string());
+        }
+    }
+    if !trimmed.is_empty() && !replaced {
+        lines.push(format!("{name}: {trimmed}"));
+    }
+    lines.join("\n")
+}
+
+fn build_quick_fields(config: &McpServerConfig) -> Vec<QuickField> {
+    if config.catalog_id == BITWARDEN_CATALOG_ID {
+        return vec![QuickField {
+            target: QuickFieldTarget::Env("BW_SESSION".into()),
+            label: "Session token (optional)".into(),
+            help: "Paste a token from `bw unlock --raw` to skip the password popup. Leave empty to unlock with your OS dialog.".into(),
+            placeholder: "Leave empty for OS password dialog".into(),
+            secret: true,
+            value: get_env_value(&config.env, "BW_SESSION"),
+        }];
+    }
+    let Some(featured) = connectors::featured_by_name(&config.catalog_id) else {
+        return Vec::new();
+    };
+    let matching_source = featured.server.install_options().into_iter().find(|opt| {
+        matches!(
+            (config.transport, opt.source),
+            (McpTransport::Http, Source::Remote(_)) | (McpTransport::Stdio, Source::Package(_))
+        )
+    });
+    let Some(option) = matching_source else {
+        return Vec::new();
+    };
+    const MAX_QUICK_FIELDS: usize = 4;
+    let mut out = Vec::new();
+    for field in featured.server.fields(option.source) {
+        if out.len() >= MAX_QUICK_FIELDS {
+            break;
+        }
+        if !field.required && !field.secret {
+            continue;
+        }
+        let (target, value) = match &field.target {
+            connectors::Target::Env(k) => (
+                QuickFieldTarget::Env(k.clone()),
+                get_env_value(&config.env, k),
+            ),
+            connectors::Target::Header(h) if connectors::is_auth_header(h) => {
+                (QuickFieldTarget::Bearer, config.bearer_token.clone())
+            }
+            connectors::Target::Header(h) => (
+                QuickFieldTarget::Header(h.clone()),
+                get_header_value(&config.headers, h),
+            ),
+            _ => continue,
+        };
+        out.push(QuickField {
+            target,
+            label: field.display_label(),
+            help: truncate_with_ellipsis(&field.help, 180),
+            placeholder: field.placeholder.clone(),
+            secret: field.secret,
+            value,
+        });
+    }
+    out
 }
 
 struct InstallForm {
@@ -486,6 +911,7 @@ impl OxiApp {
         self.render_your_connectors(ui);
         self.render_browse_connectors(ui);
         self.render_install_modal(ui.ctx());
+        self.render_edit_modal(ui.ctx());
     }
 
     fn server_names(&self) -> Vec<String> {
@@ -551,6 +977,11 @@ impl OxiApp {
             search.result = Some(result);
         }
         let mut added = None;
+        if let Some(form) = &mut state.edit
+            && let Some(bw) = &mut form.bitwarden
+        {
+            bw.poll();
+        }
         if let Some(form) = &mut state.install {
             if let Some(bw) = &mut form.bitwarden {
                 bw.poll();
@@ -653,6 +1084,10 @@ impl OxiApp {
             || state.install.as_ref().is_some_and(|f| {
                 f.job.is_some() || f.bitwarden.as_ref().is_some_and(BitwardenSetup::busy)
             })
+            || state
+                .edit
+                .as_ref()
+                .is_some_and(|f| f.bitwarden.as_ref().is_some_and(BitwardenSetup::busy))
             || state.sign_in.is_some();
         if busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -676,15 +1111,7 @@ impl OxiApp {
     }
 
     fn render_your_connectors(&mut self, ui: &mut Ui) {
-        let installed: Vec<usize> = self
-            .conv
-            .settings
-            .mcp_servers
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| !s.catalog_id.is_empty())
-            .map(|(i, _)| i)
-            .collect();
+        let installed: Vec<usize> = (0..self.conv.settings.mcp_servers.len()).collect();
         if installed.is_empty() && self.conv.settings_page.connectors.notice.is_none() {
             return;
         }
@@ -716,9 +1143,11 @@ impl OxiApp {
             None => "Runs on this computer".to_string(),
         };
         let mut remove = None;
+        let mut configure = None;
         let mut sign_in = None;
         let mut sign_out = None;
         let mut check = false;
+        let mut add_custom = false;
         settings_section(
             ui,
             "Your connectors",
@@ -755,9 +1184,11 @@ impl OxiApp {
                                 ui.label(strong_rich(&title, FS_SMALL, c_text_strong()));
                                 let kind = if server.catalog_id == COMPOSIO_CATALOG_ID {
                                     "Gmail, Drive, Calendar, Slack & more"
+                                } else if server.oauth {
+                                    "Browser sign-in"
                                 } else {
                                     match server.transport {
-                                        McpTransport::Http => "Browser sign-in",
+                                        McpTransport::Http => "Web link (HTTP)",
                                         McpTransport::Stdio => runs_on.as_str(),
                                     }
                                 };
@@ -766,6 +1197,14 @@ impl OxiApp {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ghost_button(ui, "Remove", true).clicked() {
                                     remove = Some(i);
+                                }
+                                if ghost_button_icon(ui, ICON_SETTINGS, "Configure", false)
+                                    .on_hover_text(
+                                        "Edit settings, credentials, or advanced options.",
+                                    )
+                                    .clicked()
+                                {
+                                    configure = Some(i);
                                 }
                                 if server.oauth && !needs_sign_in {
                                     if ghost_button(ui, "Sign out", false).clicked() {
@@ -826,10 +1265,12 @@ impl OxiApp {
                             {
                                 check = true;
                             }
-                            muted_tiny(
-                                ui,
-                                "Advanced configuration and custom servers live in Tools & MCP.",
-                            );
+                            if ghost_button_icon(ui, ICON_PLUS, "Add custom server", false)
+                                .on_hover_text("Connect any MCP server by URL or command.")
+                                .clicked()
+                            {
+                                add_custom = true;
+                            }
                         });
                     });
                 }
@@ -840,6 +1281,21 @@ impl OxiApp {
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
         let ctx = ui.ctx().clone();
+        if let Some(i) = configure {
+            let config = self.conv.settings.mcp_servers[i].clone();
+            let meta = self.remote_settings_meta().cloned();
+            self.conv.settings_page.connectors.edit = Some(EditServerForm::edit(
+                i,
+                config,
+                &ctx,
+                remote.clone(),
+                meta.as_ref(),
+            ));
+        }
+        if add_custom {
+            self.conv.settings_page.connectors.edit =
+                Some(EditServerForm::new_custom(remote.clone()));
+        }
         if let Some(i) = sign_in {
             let mut server = self.conv.settings.mcp_servers[i].clone();
             let name = server.name.clone();
@@ -905,6 +1361,8 @@ impl OxiApp {
             .filter(|id| !id.is_empty())
             .collect();
         let mut open: Option<Server> = None;
+        let mut add_custom = false;
+        let has_any_installed = !self.conv.settings.mcp_servers.is_empty();
         let state = &mut self.conv.settings_page.connectors;
         settings_section(
             ui,
@@ -923,11 +1381,26 @@ impl OxiApp {
                         state.query_edited_at = now;
                     }
                     ui.add_space(6.0);
-                    let categories = std::iter::once((None, "All"))
-                        .chain(connectors::CATEGORIES.iter().map(|c| (Some(*c), *c)));
-                    if let Some(category) = pill_row(ui, categories, state.category) {
-                        state.category = category;
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                        let categories = std::iter::once((None, "All"))
+                            .chain(connectors::CATEGORIES.iter().map(|c| (Some(*c), *c)));
+                        for (value, label) in categories {
+                            if pill_tab(ui, label, value == state.category) {
+                                state.category = value;
+                            }
+                        }
+                        if !has_any_installed {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ghost_button_icon(ui, ICON_PLUS, "Add custom server", false)
+                                    .on_hover_text("Connect any MCP server by URL or command.")
+                                    .clicked()
+                                {
+                                    add_custom = true;
+                                }
+                            });
+                        }
+                    });
                 });
                 let query = state.query.trim().to_string();
                 let featured: Vec<&connectors::Featured> = connectors::featured()
@@ -1019,6 +1492,145 @@ impl OxiApp {
             let target = self.connector_sign_in_target();
             self.conv.settings_page.connectors.install =
                 Some(InstallForm::new(server, &taken, ui.ctx(), remote, target));
+        }
+        if add_custom {
+            let remote = self.remote_connectors_host();
+            self.conv.settings_page.connectors.edit = Some(EditServerForm::new_custom(remote));
+        }
+    }
+
+    fn render_edit_modal(&mut self, ctx: &egui::Context) {
+        let Some(form) = self.conv.settings_page.connectors.edit.as_mut() else {
+            return;
+        };
+        let mut close = modal_backdrop(ctx, "connector_edit_backdrop");
+        let mut save = false;
+        let max_h = (ctx.content_rect().height() - 120.0).max(240.0);
+        egui::Area::new(egui::Id::new("connector_edit"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                modal_frame(ui).show(ui, |ui| {
+                    ui.set_width(MODAL_W);
+                    let title = form.title();
+                    let avatar_label = if form.index.is_none() {
+                        "MCP".to_string()
+                    } else {
+                        connectors::display_title_for(&form.config.catalog_id, &form.config.name)
+                    };
+                    let subtitle = match (form.config.oauth, form.config.transport, &form.remote) {
+                        (true, _, _) => "Browser sign-in connector".to_string(),
+                        (false, McpTransport::Http, _) => "Web link (HTTP)".to_string(),
+                        (false, McpTransport::Stdio, Some((_, host_name))) => {
+                            format!("Runs on {host_name}")
+                        }
+                        (false, McpTransport::Stdio, None) => "Runs on this computer".to_string(),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        avatar(ui, &avatar_label, 36.0);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            modal_title(ui, &title);
+                            muted_tiny(ui, subtitle);
+                        });
+                    });
+                    ui.add_space(10.0);
+                    ScrollArea::vertical()
+                        .max_height(max_h - 140.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            edit_form_body(ui, ctx, form);
+                        });
+                    ui.add_space(10.0);
+                    if let Some(error) = &form.error {
+                        alert_banner(ui, error, true);
+                        ui.add_space(8.0);
+                    }
+                    let row = egui::vec2(ui.available_width(), 28.0);
+                    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+                        let save_label = if form.index.is_none() {
+                            "Add server"
+                        } else {
+                            "Save"
+                        };
+                        if primary_button(ui, true, save_label) {
+                            save = true;
+                        }
+                        if ghost_button(ui, "Cancel", false).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            close = true;
+        }
+        if close {
+            self.conv.settings_page.connectors.edit = None;
+            return;
+        }
+        if save {
+            let built = self
+                .conv
+                .settings_page
+                .connectors
+                .edit
+                .as_ref()
+                .map(|f| f.validate_and_build(&self.conv.settings.mcp_servers));
+            if let Some(result) = built {
+                match result {
+                    Ok(mut config) => {
+                        let form = self
+                            .conv
+                            .settings_page
+                            .connectors
+                            .edit
+                            .take()
+                            .expect("edit form");
+                        let display =
+                            connectors::display_title_for(&config.catalog_id, &config.name);
+                        let name = config.name.clone();
+                        let remote_updates = form
+                            .remote
+                            .as_ref()
+                            .map(|_| form.remote_secret_updates(&name))
+                            .unwrap_or_default();
+                        if form.remote.is_some() {
+                            // Never include raw secrets in a remote settings patch.
+                            config.bearer_token.clear();
+                            config.env.clear();
+                            config.headers.clear();
+                        }
+                        if let Some(i) = form.index {
+                            self.conv.settings.mcp_servers[i] = config;
+                        } else {
+                            self.conv.settings.mcp_servers.push(config);
+                        }
+                        self.conv.settings_page.connectors.notice =
+                            Some((format!("{display} saved."), false));
+                        if let Some((host, _)) = &form.remote {
+                            if self.save_settings_page() {
+                                for params in remote_updates {
+                                    self.remote_set_secret(
+                                        host,
+                                        params,
+                                        &format!("{display} credentials"),
+                                    );
+                                }
+                            }
+                        } else {
+                            self.save_settings_page();
+                            self.check_connectors(ctx, true);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(form) = self.conv.settings_page.connectors.edit.as_mut() {
+                            form.error = Some(e);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1176,6 +1788,258 @@ impl OxiApp {
                 }
             }
         }
+    }
+}
+
+fn edit_form_body(ui: &mut Ui, ctx: &egui::Context, form: &mut EditServerForm) {
+    // 1. Minimal default view: only what an everyday user actually needs.
+    if let Some(bw) = form.bitwarden.as_mut() {
+        if bw.check_rx.is_some() {
+            spinner_row(
+                ui,
+                13.0,
+                "Checking Bitwarden CLI\u{2026}",
+                FS_SMALL,
+                c_text_muted(),
+            );
+        } else if let Some(status) = bw.status.clone() {
+            match status {
+                BitwardenStatus::MissingCli => {
+                    checklist_row(ui, false, "Bitwarden CLI (bw) is not installed yet");
+                    field_hint(ui, bitwarden::install_hint());
+                }
+                BitwardenStatus::SignedOut => {
+                    checklist_row(ui, false, "Bitwarden CLI is signed out");
+                    field_hint(
+                        ui,
+                        "Run `bw login` in your terminal, or reconnect from Browse.",
+                    );
+                }
+                BitwardenStatus::Ready { email, unlocked } => {
+                    let msg = if email.is_empty() {
+                        "Signed in to Bitwarden".to_string()
+                    } else if unlocked {
+                        format!("Signed in as {email} (unlocked)")
+                    } else {
+                        format!("Signed in as {email}")
+                    };
+                    checklist_row(ui, true, &msg);
+                }
+                BitwardenStatus::Error(err) => {
+                    alert_banner(ui, &err, true);
+                }
+            }
+            if ghost_button_icon(ui, ICON_REFRESH, "Re-check", false).clicked() {
+                bw.refresh(ctx);
+            }
+        }
+        ui.add_space(6.0);
+    }
+
+    if form.is_catalog() {
+        // Catalog connectors already know their URL/command; show only essential fields (if any).
+        let remote_has_env = form.remote_has_env;
+        let remote_has_bearer = form.remote_has_bearer;
+        let remote_has_headers = form.remote_has_headers;
+        let remote_host = form.remote.as_ref().map(|(_, name)| name.clone());
+        let mut changed_idx = Vec::new();
+        for (i, field) in form.quick_fields.iter_mut().enumerate() {
+            if i > 0 {
+                ui.add_space(6.0);
+            }
+            field_label(ui, &field.label);
+            let placeholder = if let Some(host_name) = &remote_host {
+                let saved = match &field.target {
+                    QuickFieldTarget::Env(_) => remote_has_env,
+                    QuickFieldTarget::Bearer => remote_has_bearer,
+                    QuickFieldTarget::Header(_) => remote_has_headers,
+                };
+                if saved {
+                    format!("Saved on {host_name} — paste a new value to replace")
+                } else {
+                    field.placeholder.clone()
+                }
+            } else {
+                field.placeholder.clone()
+            };
+            let resp = if field.secret {
+                settings_password_field(ui, &mut field.value, &placeholder)
+            } else {
+                settings_text_field(ui, &mut field.value, &placeholder)
+            };
+            if resp.changed() {
+                changed_idx.push(i);
+            }
+            if !field.help.is_empty() {
+                field_hint(ui, &field.help);
+            }
+        }
+        for i in changed_idx {
+            form.apply_quick_field_to_config(i);
+        }
+        if form.quick_fields.is_empty() {
+            let hint = if form.config.oauth {
+                "Uses browser sign-in. No extra settings are needed unless you want to customize it under Advanced settings."
+            } else {
+                "Ready to use with its default settings. Open Advanced settings only if you need to change credentials or connection details."
+            };
+            field_hint(ui, hint);
+        }
+    } else {
+        // Custom server: strict minimum (Name, Type, URL or Command).
+        field_label(ui, "Name");
+        settings_text_field(ui, &mut form.config.name, "my-server");
+        ui.add_space(8.0);
+        field_label(ui, "Connection type");
+        let transport_idx = usize::from(form.config.transport == McpTransport::Stdio);
+        if let Some(picked) = segmented_control(
+            ui,
+            "edit_mcp_transport",
+            &["Web link (HTTP)", "Local app (Command)"],
+            transport_idx,
+            None,
+        ) {
+            form.config.transport = if picked == 0 {
+                McpTransport::Http
+            } else {
+                McpTransport::Stdio
+            };
+        }
+        ui.add_space(8.0);
+        match form.config.transport {
+            McpTransport::Http => {
+                field_label(ui, "Server URL");
+                settings_text_field(ui, &mut form.config.url, "https://example.com/mcp");
+            }
+            McpTransport::Stdio => {
+                field_label(ui, "Command");
+                settings_text_field(ui, &mut form.command_line, "npx -y @org/mcp-server");
+                field_hint(ui, "Paste the full command line used to start this server.");
+            }
+        }
+    }
+
+    // 2. Everything technical stays collapsed until the user asks for it.
+    ui.add_space(10.0);
+    let adv_id = ui.id().with((
+        "connector_edit_advanced",
+        form.index,
+        &form.config.catalog_id,
+    ));
+    if !crate::ui::chrome::disclosure_row(ui, adv_id, "Advanced settings", false) {
+        return;
+    }
+    ui.add_space(6.0);
+
+    if form.is_catalog() {
+        field_label(ui, "Server name");
+        settings_text_field(ui, &mut form.config.name, "short name");
+        field_hint(ui, "Agents see its tools as mcp_<name>_<tool>.");
+        ui.add_space(6.0);
+        field_label(ui, "Connection type");
+        let transport_idx = usize::from(form.config.transport == McpTransport::Stdio);
+        if let Some(picked) = segmented_control(
+            ui,
+            "edit_catalog_transport",
+            &["Web link (HTTP)", "Local app (Command)"],
+            transport_idx,
+            None,
+        ) {
+            form.config.transport = if picked == 0 {
+                McpTransport::Http
+            } else {
+                McpTransport::Stdio
+            };
+        }
+        ui.add_space(6.0);
+        match form.config.transport {
+            McpTransport::Http => {
+                field_label(ui, "Server URL");
+                settings_text_field(ui, &mut form.config.url, "https://example.com/mcp");
+            }
+            McpTransport::Stdio => {
+                field_label(ui, "Command");
+                settings_text_field(ui, &mut form.command_line, "npx -y @org/mcp-server");
+            }
+        }
+        ui.add_space(6.0);
+    }
+
+    match form.config.transport {
+        McpTransport::Stdio => {
+            if let Some((_, host_name)) = &form.remote {
+                field_label(
+                    ui,
+                    &format!("Environment (KEY=VALUE per line, saved on {host_name})"),
+                );
+                let placeholder = if form.remote_has_env {
+                    "Saved — enter KEY=VALUE lines to replace…"
+                } else {
+                    "API_KEY=…"
+                };
+                settings_text_area(ui, &mut form.remote_env_draft, placeholder, 2);
+            } else {
+                field_label(
+                    ui,
+                    "Environment variables (KEY=VALUE per line, OS keychain)",
+                );
+                if settings_text_area(ui, &mut form.config.env, "API_KEY=…", 3).changed() {
+                    form.sync_quick_fields_from_config();
+                }
+            }
+        }
+        McpTransport::Http => {
+            if let Some((_, host_name)) = &form.remote {
+                field_label(
+                    ui,
+                    &format!("Bearer token (optional, saved on {host_name})"),
+                );
+                let placeholder = if form.remote_has_bearer {
+                    "Saved — paste a new token to replace…"
+                } else {
+                    "token"
+                };
+                settings_password_field(ui, &mut form.remote_bearer_draft, placeholder);
+                ui.add_space(6.0);
+                field_label(
+                    ui,
+                    &format!("Extra headers (Name: value per line, saved on {host_name})"),
+                );
+                let hdr_placeholder = if form.remote_has_headers {
+                    "Saved — enter headers to replace…"
+                } else {
+                    "X-Api-Key: …"
+                };
+                settings_text_area(ui, &mut form.remote_headers_draft, hdr_placeholder, 2);
+            } else {
+                field_label(ui, "Bearer token (optional, OS keychain)");
+                if settings_password_field(ui, &mut form.config.bearer_token, "token").changed() {
+                    form.sync_quick_fields_from_config();
+                }
+                ui.add_space(6.0);
+                field_label(ui, "Extra headers (Name: value per line, OS keychain)");
+                if settings_text_area(ui, &mut form.config.headers, "X-Api-Key: …", 2).changed() {
+                    form.sync_quick_fields_from_config();
+                }
+            }
+        }
+    }
+
+    ui.add_space(6.0);
+    field_label(ui, "Call timeout (seconds)");
+    let mut timeout = form
+        .config
+        .timeout_secs
+        .map(|t| t.to_string())
+        .unwrap_or_default();
+    if settings_text_field(
+        ui,
+        &mut timeout,
+        &format!("Default: {DEFAULT_MCP_TIMEOUT_SECS}"),
+    )
+    .changed()
+    {
+        form.config.timeout_secs = timeout.trim().parse::<u32>().ok().filter(|t| *t > 0);
     }
 }
 
@@ -1539,7 +2403,7 @@ fn render_advanced_disclosure(ui: &mut Ui, form: &mut InstallForm, skip_required
         field_hint(
             ui,
             &format!(
-                "{} more low-level flags can be edited later in Tools & MCP.",
+                "{} more low-level flags can be edited after connecting under Configure → Advanced settings.",
                 optional.len() - MAX_OPTIONAL_SHOWN
             ),
         );
@@ -2044,5 +2908,54 @@ mod tests {
             ..Default::default()
         };
         assert!(remote_runtime_hint(&bitwarden, "npx", "build-box").contains("`bw login`"));
+    }
+
+    #[test]
+    fn command_line_splits_and_joins_with_quotes() {
+        let (cmd, args) = split_command_line(r#"npx -y @org/mcp-server --dir "/tmp/my docs""#);
+        assert_eq!(cmd, "npx");
+        assert_eq!(args, vec!["-y", "@org/mcp-server", "--dir", "/tmp/my docs"]);
+        assert_eq!(
+            join_command_line(&cmd, &args),
+            r#"npx -y @org/mcp-server --dir "/tmp/my docs""#
+        );
+        assert_eq!(split_command_line("   "), (String::new(), Vec::new()));
+    }
+
+    #[test]
+    fn env_and_header_helpers_preserve_other_lines() {
+        let env = "# comment\nFOO=bar\nBW_SESSION=old\nBAZ=1";
+        assert_eq!(get_env_value(env, "BW_SESSION"), "old");
+        let updated = set_env_value(env, "BW_SESSION", "new_tok");
+        assert_eq!(updated, "# comment\nFOO=bar\nBW_SESSION=new_tok\nBAZ=1");
+        let cleared = set_env_value(&updated, "BW_SESSION", "");
+        assert_eq!(cleared, "# comment\nFOO=bar\nBAZ=1");
+        let added = set_env_value("FOO=bar", "BW_SESSION", "tok");
+        assert_eq!(added, "FOO=bar\nBW_SESSION=tok");
+
+        let hdrs = "X-One: 1\nX-Api-Key: old";
+        assert_eq!(get_header_value(hdrs, "x-api-key"), "old");
+        assert_eq!(
+            set_header_value(hdrs, "X-Api-Key", "new"),
+            "X-One: 1\nX-Api-Key: new"
+        );
+        assert_eq!(set_header_value(hdrs, "X-Api-Key", ""), "X-One: 1");
+    }
+
+    #[test]
+    fn bitwarden_quick_field_exposes_bw_session_cleanly() {
+        let cfg = McpServerConfig {
+            name: "bitwarden".into(),
+            transport: McpTransport::Stdio,
+            command: "npx".into(),
+            catalog_id: BITWARDEN_CATALOG_ID.into(),
+            env: "OTHER=1\nBW_SESSION=abc".into(),
+            ..Default::default()
+        };
+        let fields = build_quick_fields(&cfg);
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].target, QuickFieldTarget::Env("BW_SESSION".into()));
+        assert!(fields[0].secret);
+        assert_eq!(fields[0].value, "abc");
     }
 }

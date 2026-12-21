@@ -200,7 +200,7 @@ impl Bridge {
                         )
                     } else {
                         format!(
-                            "`{}` turned the token down (HTTP 401). Check it in Settings → Tools & MCP.",
+                            "`{}` turned the token down (HTTP 401). Check it in Settings → Connectors.",
                             self.name
                         )
                     };

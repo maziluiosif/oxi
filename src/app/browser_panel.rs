@@ -777,7 +777,7 @@ impl OxiApp {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
-                        "Install any Chromium browser or set a custom path in Settings → Tools & MCP.",
+                        "Install any Chromium browser or set a custom path in Settings → Tools.",
                     )
                     .size(FS_TINY)
                     .color(c_text_muted()),

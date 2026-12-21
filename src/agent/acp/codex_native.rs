@@ -1817,5 +1817,14 @@ mod tests {
         );
         assert_eq!(policy, "untrusted");
         assert_eq!(sandbox["type"], "readOnly");
+
+        let (policy, sandbox) =
+            turn_policies(false, MODE_DEFAULT, cwd, ApprovalPolicy::allow_all());
+        assert_eq!(policy, "never");
+        assert_eq!(sandbox["type"], "dangerFullAccess");
+
+        let (policy, sandbox) = turn_policies(true, MODE_DEFAULT, cwd, ApprovalPolicy::allow_all());
+        assert_eq!(policy, "untrusted");
+        assert_eq!(sandbox["type"], "readOnly");
     }
 }

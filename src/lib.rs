@@ -54,6 +54,7 @@ mod theme;
 mod ui;
 mod update;
 mod vfs;
+mod voice_codex;
 mod voice_engine;
 mod voice_models;
 mod voice_stream;
