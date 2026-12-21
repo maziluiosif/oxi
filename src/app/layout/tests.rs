@@ -497,11 +497,13 @@ fn resizing_a_split_sets_the_left_groups_share_within_bounds() {
     assert_eq!(f.layout().split_ratio(), Some(0.7));
 
     f.apply(Command::Resize(1.5));
-    assert_eq!(f.layout().split_ratio(), Some(0.9));
+    assert_eq!(f.layout().split_ratio(), Some(0.8));
+    f.apply(Command::Resize(0.05));
+    assert_eq!(f.layout().split_ratio(), Some(0.2));
     f.apply(Command::Resize(f32::NAN));
     assert_eq!(
         f.layout().split_ratio(),
-        Some(0.9),
+        Some(0.2),
         "an unusable ratio is ignored"
     );
 }

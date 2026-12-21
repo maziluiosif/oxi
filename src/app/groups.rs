@@ -24,7 +24,7 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, Sense, Str
 use crate::theme::*;
 
 use super::OxiApp;
-use super::layout::{Command, GroupId, Layout, Place, TabId, TabKey};
+use super::layout::{Command, GroupId, Layout, MIN_SPLIT_RATIO, Place, TabId, TabKey};
 use super::state::SessionKey;
 
 /// Below this centre width only the focused group shows; the other is hidden, not removed.
@@ -71,10 +71,11 @@ fn effective_split_ratio(total: f32, stored: f32) -> f32 {
     ratio.clamp(lo, hi)
 }
 
-/// The ratios that keep both groups at least `PANE_MIN_W` wide in `total`.
+/// The ratios that keep both groups at least `PANE_MIN_W` wide in `total`, within the ratios
+/// the layout keeps ([`MIN_SPLIT_RATIO`]), so a drag stores what it draws.
 fn split_ratio_bounds(total: f32) -> (f32, f32) {
     let usable = (total - GAP).max(1.0);
-    let lo = (PANE_MIN_W / usable).min(0.5);
+    let lo = (PANE_MIN_W / usable).clamp(MIN_SPLIT_RATIO, 0.5);
     (lo, 1.0 - lo)
 }
 

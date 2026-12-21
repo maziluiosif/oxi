@@ -4,11 +4,10 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use super::model::{ChatRef, Group, GroupId, Layout, SplitNode, Tab, TabId, TabKey};
+use super::model::{
+    ChatRef, Group, GroupId, Layout, SplitNode, Tab, TabId, TabKey, clamp_split_ratio,
+};
 use super::{Effect, LayoutStore};
-
-/// The narrowest share of the width a group keeps (step 10).
-const MIN_RATIO: f32 = 0.2;
 
 /// The split ratio of a split whose ratio is unusable.
 const EVEN: f32 = 0.5;
@@ -402,13 +401,13 @@ fn add_missing_chats(layout: &mut Layout, sessions: &[SessionInfo]) {
     }
 }
 
-/// Step 10: keeps every split ratio within [0.2, 0.8].
+/// Step 10: keeps every split ratio within [0.2, 0.8], the bounds dragging keeps too.
 fn clamp_ratios(node: &mut SplitNode) {
     if let SplitNode::Split { ratio, a, b } = node {
         *ratio = if ratio.is_nan() {
             EVEN
         } else {
-            ratio.clamp(MIN_RATIO, 1.0 - MIN_RATIO)
+            clamp_split_ratio(*ratio)
         };
         clamp_ratios(a);
         clamp_ratios(b);

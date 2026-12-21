@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 pub(crate) use migrate::ChatList;
 pub(crate) use model::{
-    ChatRef, DiffSource, DiskStamp, DocRef, Draft, GroupId, Layout, TabId, TabKey,
+    ChatRef, DiffSource, DiskStamp, DocRef, Draft, GroupId, Layout, MIN_SPLIT_RATIO, TabId, TabKey,
 };
 use ops::Worktree;
 pub(crate) use reconcile::{Presence, SessionInfo, paths_to_probe};
@@ -110,8 +110,9 @@ pub(crate) enum Command {
     Split(TabId),
     /// Moves the second group's tabs to the end of the first.
     Merge,
-    /// Drags the divider of a split: the left group's share of the width, kept between 0.1 and
-    /// 0.9. An unusable ratio, or no split, changes nothing.
+    /// Drags the divider of a split: the left group's share of the width, kept between
+    /// [`MIN_SPLIT_RATIO`] and 1 − [`MIN_SPLIT_RATIO`]. An unusable ratio, or no split, changes
+    /// nothing.
     Resize(f32),
     /// ⌘\: the other group's active tab comes to the front. Nothing without a split.
     FocusOtherGroup,

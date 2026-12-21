@@ -253,6 +253,16 @@ impl SplitNode {
 /// The share of the width the left group gets in a new split.
 const EVEN_SPLIT: f32 = 0.5;
 
+/// The narrowest share of the width either group of a split keeps. Dragging the divider and
+/// loading `layout.json` (reconcile step 10) both keep the ratio within
+/// [`MIN_SPLIT_RATIO`, 1 − `MIN_SPLIT_RATIO`], so a dragged ratio survives a restart unchanged.
+pub(crate) const MIN_SPLIT_RATIO: f32 = 0.2;
+
+/// `ratio` kept within the split ratio bounds.
+pub(super) fn clamp_split_ratio(ratio: f32) -> f32 {
+    ratio.clamp(MIN_SPLIT_RATIO, 1.0 - MIN_SPLIT_RATIO)
+}
+
 /// One worktree's tabs and groups.
 ///
 /// Invariants, kept by every command:
@@ -342,13 +352,13 @@ impl Layout {
 
     // Building blocks for the commands. Each keeps the invariants.
 
-    /// Sets the left group's share of a split, between 0.1 and 0.9. An unusable ratio, or no
-    /// split, changes nothing.
+    /// Sets the left group's share of a split, kept within the split ratio bounds
+    /// ([`MIN_SPLIT_RATIO`]). An unusable ratio, or no split, changes nothing.
     pub(super) fn set_ratio(&mut self, share: f32) {
         if let SplitNode::Split { ratio, .. } = &mut self.root
             && share.is_finite()
         {
-            *ratio = share.clamp(0.1, 0.9);
+            *ratio = clamp_split_ratio(share);
         }
     }
 

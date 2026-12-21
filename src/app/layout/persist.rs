@@ -755,11 +755,14 @@ fn decode_tab(dto: TabDto) -> Option<Tab> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant, SystemTime};
 
-    use super::super::{ChatFacts, ChatRef, Command, DocRef, Facts, Place, TabId, TabKey};
+    use super::super::{
+        ChatFacts, ChatList, ChatRef, Command, DocRef, Facts, Place, Presence, TabId, TabKey,
+    };
     use super::*;
 
     const ROOT: &str = "/w/proj";
@@ -926,6 +929,34 @@ mod tests {
         assert_eq!(store.layout(&root()), Some(fx.layout()));
         assert!(store.layout(&root()).unwrap().tab(unseen).unwrap().unseen());
         assert_eq!(store.active_worktree(), Some(root().as_path()));
+    }
+
+    #[test]
+    fn a_dragged_split_ratio_survives_a_restart_unchanged() {
+        for drag in [0.05, 0.15, 0.2, 0.35, 0.8, 0.85, 0.95] {
+            let dir = TempDir::new("split-ratio");
+            let mut fx = Fixture::new();
+            fx.open(file("a.rs"));
+            let moved = fx.open(file("b.rs"));
+            fx.apply(Command::Split(moved));
+            fx.apply(Command::Resize(drag));
+            let dragged = fx.layout().split_ratio();
+
+            save(&dir.json(), &fx.file());
+            let mut store = LayoutStore::from_file(&load(&dir.json()).file);
+            let chats = ChatList {
+                sessions: &[],
+                last_active: None,
+                now: 0,
+            };
+            store.chats_loaded(&root(), &chats, &HashMap::<PathBuf, Presence>::new());
+
+            assert_eq!(
+                store.layout(&root()).unwrap().split_ratio(),
+                dragged,
+                "dragged to {drag}"
+            );
+        }
     }
 
     #[test]
