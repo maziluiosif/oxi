@@ -757,6 +757,9 @@ pub struct SidebarState {
     /// sidebar or a project is dragged, so rows don't move under the pointer. `None` follows
     /// the sort live.
     pub held_order: Option<HeldSidebarOrder>,
+    /// Right edge of the sidebar drawn this frame, or `None` while it is hidden: Go Back and
+    /// Go Forward line up against it.
+    pub drawn_right: Option<f32>,
     /// Stops the last sidebar frame drew, top to bottom, so tests can check that
     /// `sidebar_stops` walks the same rows.
     #[cfg(test)]

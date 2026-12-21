@@ -102,7 +102,7 @@ oxi adopts a layout modelled on Orca:
 56. As an oxi user, I want New File to create an untitled buffer that becomes a file tab when I save it, merging into an existing tab if that path is already open, so that I can draft before choosing a path.
 57. As an oxi user, I want middle-click to close a tab (except a pinned one), so that closing is quick.
 58. As an oxi user, I want a tab context menu with Close, Close Others, Close to the Right, Pin/Unpin, Split Right / Move to Other Group, Rename, Copy Path, Reveal in Explorer and Mark Read/Unread, so that every tab action is in one place.
-59. As an oxi user, I want back/forward buttons beside the left sidebar's toggle that cover every tab kind, with one history across every worktree, so that I can retrace my steps across chats, files, diffs and projects (ticket 28).
+59. As an oxi user, I want back/forward buttons at the right of the left sidebar's header that cover every tab kind, with one history across every worktree, so that I can retrace my steps across chats, files, diffs and projects (ticket 28).
 60. As an oxi user, I want the scratchpad to stay one shared document that can be a tab in any worktree, so that my notes are the same everywhere.
 
 ### Splits

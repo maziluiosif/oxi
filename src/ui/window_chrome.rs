@@ -1,6 +1,6 @@
 //! Top window chrome: unified transparent title bar on macOS (traffic lights + drag strip),
 //! consistent top-corner toggles for the left and right sidebars on every platform, and back /
-//! forward beside the left one.
+//! forward at the right of the left sidebar's header.
 
 use eframe::egui::{self, Id, Rect, Sense, Ui, ViewportBuilder, ViewportCommand};
 
@@ -17,9 +17,12 @@ const MACOS_TRAFFIC_LIGHTS_W: f32 = 76.0;
 
 const TOGGLE_SIZE: f32 = 28.0;
 const RIGHT_TOGGLE_MARGIN: f32 = 8.0;
-/// The Go Back and Go Forward buttons, right of the left sidebar's toggle.
+/// The Go Back and Go Forward buttons, at the right of the left sidebar's header.
 const HISTORY_BUTTON: egui::Vec2 = egui::vec2(24.0, 26.0);
+/// Least room between the sidebar toggle and Go Back.
 const HISTORY_GAP: f32 = 4.0;
+/// Room between Go Forward and the sidebar's right edge.
+const HISTORY_RIGHT_MARGIN: f32 = 6.0;
 
 const fn sidebar_toggle_x(is_macos: bool) -> f32 {
     if is_macos {
@@ -34,7 +37,16 @@ const fn history_buttons_x(is_macos: bool) -> f32 {
 }
 
 const fn window_controls_width(is_macos: bool) -> f32 {
-    history_buttons_x(is_macos) + 2.0 * HISTORY_BUTTON.x + 6.0
+    history_buttons_x(is_macos) + 2.0 * HISTORY_BUTTON.x + HISTORY_RIGHT_MARGIN
+}
+
+/// Where Go Back starts, from the content's left edge: against the right of a sidebar
+/// `sidebar_w` wide, never over the toggle; beside the toggle while the sidebar is hidden.
+fn history_buttons_left(is_macos: bool, sidebar_w: Option<f32>) -> f32 {
+    let beside_toggle = history_buttons_x(is_macos);
+    sidebar_w.map_or(beside_toggle, |w| {
+        (w - HISTORY_RIGHT_MARGIN - 2.0 * HISTORY_BUTTON.x).max(beside_toggle)
+    })
 }
 
 const SIDEBAR_TOGGLE_X: f32 = sidebar_toggle_x(cfg!(target_os = "macos"));
@@ -101,14 +113,16 @@ pub fn sidebar_toggle(ui: &mut Ui, open: bool) -> bool {
     )
 }
 
-/// Go Back and Go Forward, right of [`sidebar_toggle`]; `can_go` says whether each leads
-/// anywhere. Returns which was clicked: back (`true`) or forward.
-pub fn history_buttons(ui: &mut Ui, can_go: [bool; 2]) -> Option<bool> {
-    let left_top = ui.ctx().content_rect().min
-        + egui::vec2(
-            history_buttons_x(cfg!(target_os = "macos")),
-            (TITLEBAR_H - HISTORY_BUTTON.y) * 0.5,
-        );
+/// Go Back and Go Forward, against `sidebar_right` (the shown sidebar's right edge) or, with
+/// the sidebar hidden, right of [`sidebar_toggle`]; `can_go` says whether each leads anywhere.
+/// Returns which was clicked: back (`true`) or forward.
+pub fn history_buttons(ui: &mut Ui, sidebar_right: Option<f32>, can_go: [bool; 2]) -> Option<bool> {
+    let origin = ui.ctx().content_rect().min;
+    let left = history_buttons_left(
+        cfg!(target_os = "macos"),
+        sidebar_right.map(|right| right - origin.x),
+    );
+    let left_top = origin + egui::vec2(left, (TITLEBAR_H - HISTORY_BUTTON.y) * 0.5);
     let mut clicked = None;
     for (i, (icon, label)) in [
         (crate::theme::ICON_CHEVRON_LEFT, "Go Back"),
@@ -304,6 +318,14 @@ mod tests {
         assert_eq!(sidebar_toggle_x(false), 8.0);
         assert_eq!(history_buttons_x(false), 40.0);
         assert_eq!(window_controls_width(false), 94.0);
+
+        // Back / forward sit against the sidebar's right edge, and never over the toggle.
+        assert_eq!(history_buttons_left(true, Some(300.0)), 246.0);
+        assert_eq!(history_buttons_left(true, Some(166.0)), 112.0);
+        assert_eq!(history_buttons_left(true, Some(140.0)), 112.0);
+        assert_eq!(history_buttons_left(true, None), 112.0);
+        assert_eq!(history_buttons_left(false, Some(300.0)), 246.0);
+        assert_eq!(history_buttons_left(false, None), 40.0);
 
         // The right sidebar toggle's inset matches across every platform.
         assert_eq!(RIGHT_CONTROLS_W, 38.0);

@@ -1,6 +1,6 @@
 # 28: One back / forward history for every worktree
 
-**What to build:** Go Back and Go Forward retrace the tabs shown in any worktree, switching worktree (and server) when the step leads there. The buttons move from the tab strip to the window's top-left corner, right of the left sidebar's toggle. This replaces ticket 13's "one history per worktree".
+**What to build:** Go Back and Go Forward retrace the tabs shown in any worktree, switching worktree (and server) when the step leads there. The buttons move from the tab strip to the right of the left sidebar's header, or beside its toggle while the sidebar is hidden. This replaces ticket 13's "one history per worktree".
 
 **Blocked by:** None (can start immediately)
 
@@ -16,7 +16,7 @@
 - [x] An empty worktree is not a stop: back leaves it, and neither way returns to it.
 - [x] A closed file, diff, commit or the scratchpad comes back as a preview in its own worktree; closed chats, terminals and untitled buffers are skipped. A removed worktree's steps are dropped.
 - [x] Going to a remote worktree whose connection failed still goes there, and retries the connection.
-- [x] The buttons are right of the left sidebar's toggle, also with the sidebar hidden and over the landing view; Settings hides them. The tab strip has none.
+- [x] The buttons sit at the right of the left sidebar's header, and beside its toggle while the sidebar is hidden (or too narrow to keep them apart); they stay over the landing view; Settings hides them. The tab strip has none.
 - [x] The left sidebar is never narrower than the controls over its header (166 px on macOS, 120 px elsewhere as before).
 
 ## Comments

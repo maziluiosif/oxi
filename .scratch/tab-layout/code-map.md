@@ -13,7 +13,7 @@ This file is a companion to `spec.md`. The spec says *what* to build. This file 
   - right: the right sidebar (`src/app/right_sidebar.rs`: `RightSidebarState` at `conv.right_sidebar`, the tab bar, `toggle_right_sidebar`, `show_right_sidebar_tab`, `source_control_shown`, and for Explorer `ExplorerView::{Files, Search}`, `explorer_shown`, `show_explorer`, `toggle_explorer`). Its tabs are `settings::RightSidebarTab` (`settings/app_settings/types.rs`): `Explorer`, `SourceControl` and `History` (ticket 17: `chat_history.rs`, state at `conv.history`, `history_shown`, `show_history`, `search_history`, `render_history`). Explorer's Files | Search toggle is `RightSidebarState.explorer`, not saved. Source Control is `git_panel.rs` (`render_source_control`, `GitTab::{Changes, Branches, History, Compare}`; History is labelled "Git History")
   - bottom: the terminal panel (`terminal_panel.rs`), parked per workspace (at most 6, `terminal_panel.rs:34`), and the status bar
 - After the change, `main_area.rs` keeps placing the columns by hand: left sidebar, centre groups, right sidebar. The terminal panel and status bar stay as `Panel::bottom`.
-- **Window chrome** is in `src/ui/window_chrome.rs` (`sidebar_toggle` and `history_buttons` top-left, `right_sidebar_toggle` top-right) and focus mode in `src/app/focus_mode.rs` (hides both sidebars and the terminal).
+- **Window chrome** is in `src/ui/window_chrome.rs` (`sidebar_toggle` top-left, `history_buttons` at the right of the left sidebar's header, `right_sidebar_toggle` top-right) and focus mode in `src/app/focus_mode.rs` (hides both sidebars and the terminal).
 
 ## Editor and diffs
 

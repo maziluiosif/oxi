@@ -41,6 +41,7 @@ impl OxiApp {
             ui.set_min_height(full_h);
             ui.spacing_mut().item_spacing.x = 0.0;
 
+            self.conv.sidebar.drawn_right = None;
             // The chat list holds its order only while it is under the pointer.
             if !self.conv.sidebar.open {
                 self.conv.sidebar.held_order = None;
@@ -74,6 +75,7 @@ impl OxiApp {
                         self.render_sidebar(ui);
                     });
                 drop(sidebar_ui);
+                self.conv.sidebar.drawn_right = Some(sidebar_rect.right());
                 ui.advance_cursor_after_rect(sidebar_rect);
                 self.render_sidebar_resize_sep(ui, full_h, SIDEBAR_W_MIN, SIDEBAR_W_MAX);
             }

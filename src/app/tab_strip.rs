@@ -252,15 +252,17 @@ impl OxiApp {
         }
     }
 
-    /// Go Back and Go Forward, in the window's top-left corner. Not over Settings, which is no
-    /// stop on the way.
+    /// Go Back and Go Forward, at the right of the sidebar's header, or beside the sidebar
+    /// toggle while the sidebar is hidden. Not over Settings, which is no stop on the way.
     pub(super) fn render_history_buttons(&mut self, ui: &mut Ui) {
         if self.conv.settings_page.open {
             return;
         }
         let store = &self.layouts.store;
         let can_go = [store.can_go(true), store.can_go(false)];
-        if let Some(back) = crate::ui::window_chrome::history_buttons(ui, can_go) {
+        if let Some(back) =
+            crate::ui::window_chrome::history_buttons(ui, self.conv.sidebar.drawn_right, can_go)
+        {
             self.go_through_tabs(back);
         }
     }
