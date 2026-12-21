@@ -69,6 +69,41 @@ impl HeadlessDelegatedTask {
         self.status.worker.is_some()
     }
 
+    /// Work the assistant started (`start_work`, `message_chat`): it belongs to the assistant's
+    /// conversation as a whole, not to the chapter that happened to be open when it began.
+    pub(super) fn follows_assistant(&self) -> bool {
+        !self.is_worker()
+            && !self.parent_deleted
+            && !self.parent.starts_with("mem:")
+            && !self.parent_chat.starts_with("mem:")
+            && crate::assistant::is_chats_dir(&self.parent_root)
+    }
+
+    /// Hand the task to another chat of the same parent (a newer assistant chapter): its status
+    /// moves to that chat's mailbox, so the task tray, `task_status` and the report follow.
+    fn rehome(&mut self, chat: &str, parent: &str) {
+        let new_dir = crate::delegation::dir_for(parent);
+        let task = self.status.task.clone();
+        if new_dir != self.dir {
+            let _ = std::fs::remove_file(crate::delegation::status_path(&self.dir, &task));
+            let old_fetched = crate::delegation::fetched_path(&self.dir, &task);
+            if old_fetched.exists() {
+                let new_fetched = crate::delegation::fetched_path(&new_dir, &task);
+                let moved = new_fetched
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| std::fs::rename(&old_fetched, &new_fetched));
+                if let Err(e) = moved {
+                    log::warn!("headless delegation: moving read marker of {task}: {e}");
+                }
+            }
+            self.dir = new_dir;
+        }
+        self.parent = parent.to_string();
+        self.parent_chat = chat.to_string();
+        self.save();
+    }
+
     fn worker_in_use(&self) -> bool {
         self.status
             .worker
@@ -85,7 +120,10 @@ impl HeadlessDelegatedTask {
 
     fn save(&self) {
         crate::delegation::write_status(&self.dir, &self.status);
-        if self.is_worker() && !self.parent.starts_with("mem:") && !self.parent_deleted {
+        if self.parent.starts_with("mem:") || self.parent_deleted {
+            return;
+        }
+        if self.is_worker() {
             let path = crate::delegation::status_path(
                 &crate::delegation::worker_records(&self.parent),
                 &self.status.task,
@@ -102,6 +140,8 @@ impl HeadlessDelegatedTask {
                     self.status.task
                 );
             }
+        } else {
+            save_task_record(&crate::delegation::task_records_dir(), self);
         }
     }
 
@@ -168,6 +208,7 @@ impl Server {
         self.last_delegation_check = Instant::now();
         self.take_delegation_requests();
         if !self.delegations.is_empty() {
+            self.follow_assistant_chapter();
             self.follow_delegations();
         }
     }
@@ -270,13 +311,171 @@ impl Server {
             return Err("This task cannot be dismissed yet.".into());
         }
         let t = self.delegations.remove(index);
-        let _ = std::fs::remove_file(crate::delegation::status_path(
-            &crate::delegation::worker_records(&t.parent),
-            &t.status.task,
-        ));
+        if t.is_worker() {
+            let _ = std::fs::remove_file(crate::delegation::status_path(
+                &crate::delegation::worker_records(&t.parent),
+                &t.status.task,
+            ));
+        } else {
+            let _ = std::fs::remove_file(crate::delegation::task_record_path(
+                &crate::delegation::task_records_dir(),
+                &t.status.task,
+            ));
+        }
         let _ = std::fs::remove_file(crate::delegation::status_path(&t.dir, &t.status.task));
         self.notify_delegations_for(&parent);
         Ok(Value::Null)
+    }
+
+    /// Move every task the assistant started onto its current chat (`chat`, ACP key `parent`),
+    /// e.g. after a chapter rotation, and tell the clients about both task lists.
+    pub(super) fn rehome_assistant_tasks(&mut self, chat: &str, parent: &str) {
+        let mut previous: Vec<String> = Vec::new();
+        for t in &mut self.delegations {
+            if t.follows_assistant() && t.parent != parent {
+                if !previous.contains(&t.parent) {
+                    previous.push(t.parent.clone());
+                }
+                log::info!(
+                    "headless delegation: task {} follows the assistant to {chat}",
+                    t.status.task
+                );
+                t.rehome(chat, parent);
+            }
+        }
+        if previous.is_empty() {
+            return;
+        }
+        for p in previous {
+            self.notify_delegations_for(&p);
+        }
+        self.notify_delegations_for(parent);
+    }
+
+    /// Reconcile non-worker delegated tasks persisted on disk across daemon restarts.
+    pub(super) fn reconcile_delegated_tasks(&mut self) {
+        let dir = crate::delegation::task_records_dir();
+        self.reconcile_delegated_tasks_in(&dir);
+    }
+
+    pub(super) fn reconcile_delegated_tasks_in(&mut self, records_dir: &Path) {
+        let mut dirty_parents: Vec<String> = Vec::new();
+        for entry in std::fs::read_dir(records_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(mut record) = std::fs::read(&path)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<crate::delegation::TaskRecord>(&b).ok())
+            else {
+                continue;
+            };
+            if !crate::delegation::safe_task_id(&record.status.task)
+                || record.status.worker.is_some()
+                || record.parent.starts_with("mem:")
+                || self
+                    .delegations
+                    .iter()
+                    .any(|t| t.status.task == record.status.task)
+            {
+                continue;
+            }
+            if record.status.state == TaskState::Rejected
+                || (record.delivered && record.status.state.ended())
+            {
+                let stale = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| {
+                    t.elapsed().unwrap_or_default() > Duration::from_secs(24 * 3600)
+                });
+                if stale {
+                    let _ = std::fs::remove_file(&path);
+                }
+                continue;
+            }
+            let was_interrupted = !record.status.state.ended();
+            if was_interrupted {
+                record.status.state = TaskState::Interrupted;
+                record.status.error = Some(interrupted_task_error(&record.status));
+                record.delivered = false;
+            }
+            let dir = crate::delegation::dir_for(&record.parent);
+            let parent = record.parent.clone();
+            let task = HeadlessDelegatedTask {
+                dir,
+                parent: record.parent,
+                parent_chat: record.parent_chat,
+                parent_root: record.parent_root,
+                work_root: record.work_root,
+                status: record.status,
+                prompt: String::new(),
+                plan_mode: false,
+                prep_rx: None,
+                ended_at: None,
+                delivered: record.delivered,
+                discard_pending: false,
+                cleanup: None,
+                checkout_lease: None,
+                parent_deleted: false,
+                base: record.base,
+                auto_merge: record.auto_merge,
+                merge_note: record.merge_note,
+            };
+            crate::delegation::write_status(&task.dir, &task.status);
+            if was_interrupted {
+                save_task_record(records_dir, &task);
+            }
+            self.delegations.push(task);
+            if !dirty_parents.iter().any(|p| p == &parent) {
+                dirty_parents.push(parent);
+            }
+        }
+        for parent in dirty_parents {
+            self.notify_delegations_for(&parent);
+        }
+    }
+
+    /// Brief preamble section listing interrupted delegated tasks owned by the assistant so they
+    /// stay visible until resumed or dismissed.
+    pub(super) fn interrupted_assistant_tasks_note(&self) -> String {
+        let items: Vec<&HeadlessDelegatedTask> = self
+            .delegations
+            .iter()
+            .filter(|t| {
+                !t.is_worker()
+                    && !t.parent_deleted
+                    && t.status.state == TaskState::Interrupted
+                    && crate::assistant::is_chats_dir(&t.parent_root)
+            })
+            .collect();
+        if items.is_empty() {
+            return String::new();
+        }
+        let mut out = String::from(
+            "Interrupted delegated tasks (not resumed automatically; resume with message_chat or ask the user):\n",
+        );
+        for t in items {
+            let chat_note = t
+                .status
+                .chat
+                .as_deref()
+                .map(|c| format!(", chat \"{}\"", short_chat_id(c)))
+                .unwrap_or_default();
+            let wt_note = t
+                .status
+                .worktree
+                .as_deref()
+                .map(|wt| format!(", worktree at {wt}"))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "- [{}] \"{}\"{chat_note}{wt_note}\n",
+                t.status.task, t.status.title
+            ));
+        }
+        out
     }
 
     /// Restore persisted worker records for `chat_id` if it has a worker-records folder.
@@ -869,8 +1068,6 @@ impl Server {
         };
         let mut note = None;
         if let Some(id) = work.existing {
-            self.load_chat(&work.root, &id)?;
-            let chat = self.chats.remove(&id).ok_or("That chat is gone.")?;
             let prompt = Prompt {
                 text: delegated.prompt.clone(),
                 attachments: Vec::new(),
@@ -879,7 +1076,24 @@ impl Server {
                 request: None,
                 agent_options: Vec::new(),
             };
-            self.start_turn(chat, prompt)?;
+            let chat = self.load_chat(&work.root, &id)?;
+            if chat.run.is_some() {
+                // Busy with the user's own turn: wait behind it instead of refusing, like a
+                // message the user types while it works.
+                chat.queued.push_back(prompt);
+                let queued = chat.queued.len();
+                self.notify(
+                    "turn",
+                    json!({"chat": id, "running": true, "queued": queued}),
+                );
+                note = Some(
+                    "That chat was busy, so the message waits in its queue and runs as soon as the current turn ends."
+                        .to_string(),
+                );
+            } else {
+                let chat = self.chats.remove(&id).ok_or("That chat is gone.")?;
+                self.start_turn(chat, prompt)?;
+            }
             delegated.status.state = TaskState::Running;
             self.notify("chats_changed", json!({"root": work.root}));
         } else {
@@ -1115,10 +1329,20 @@ impl Server {
                 continue;
             }
             let Some(batch) = task.status.worker.as_ref().map(|w| w.batch.clone()) else {
+                // The report goes to the conversation the user is in now, not to a chapter
+                // that was rotated out (or replaced) while the work ran.
+                if tasks[i].follows_assistant()
+                    && let Some((chat, parent)) = self.current_assistant_parent()
+                    && tasks[i].parent != parent
+                {
+                    mark_dirty(&tasks[i].parent);
+                    tasks[i].rehome(&chat, &parent);
+                }
                 tasks[i].delivered = true;
                 if !crate::delegation::fetched(&tasks[i].dir, &tasks[i].status.task) {
                     let chat_id = tasks[i].parent_chat.clone();
                     let root = tasks[i].parent_root.clone();
+                    let is_interrupted = tasks[i].status.state == TaskState::Interrupted;
                     let kept_note = tasks[i]
                         .status
                         .worktree
@@ -1128,7 +1352,7 @@ impl Server {
                                 && tasks[i].merge_note.is_none()
                                 && matches!(
                                     tasks[i].status.state,
-                                    TaskState::Failed | TaskState::Cancelled
+                                    TaskState::Failed | TaskState::Cancelled | TaskState::Interrupted
                                 )
                         })
                         .map(|wt| {
@@ -1147,9 +1371,48 @@ impl Server {
                             log::warn!("Saving routed report: {e}");
                             tasks[i].delivered = false;
                         }
-                    } else {
-                        self.deliver_to_chat(&chat_id, &root, text);
+                    } else if is_interrupted {
+                        // Never silently wake the LLM after a restart/crash: persist an
+                        // actionable notification instead.
+                        if crate::assistant::is_chats_dir(&root) {
+                            let title = if tasks[i].status.title.trim().is_empty() {
+                                "Task interrupted".to_string()
+                            } else {
+                                format!("Interrupted: {}", tasks[i].status.title)
+                            };
+                            self.deliver(&title, &text, true, &chat_id);
+                        } else {
+                            self.notify(
+                                "delegation_notice",
+                                json!({"chat": chat_id, "text": text}),
+                            );
+                        }
+                    } else if let Err(e) = self.deliver_to_chat(&chat_id, &root, text.clone()) {
+                        // The parent could not take it (chat gone, turn refused): keep the
+                        // report where the user sees it rather than dropping it.
+                        log::warn!(
+                            "headless delegation: report of {} kept as a notice: {e}",
+                            tasks[i].status.task
+                        );
+                        let status = &tasks[i].status;
+                        if crate::assistant::is_chats_dir(&root) {
+                            let title = if status.title.trim().is_empty() {
+                                "Work finished".to_string()
+                            } else {
+                                status.title.clone()
+                            };
+                            let failed = status.state != TaskState::Completed;
+                            self.deliver(&title, &text, failed, &chat_id);
+                        } else {
+                            self.notify(
+                                "delegation_notice",
+                                json!({"chat": chat_id, "text": text}),
+                            );
+                        }
                     }
+                }
+                if tasks[i].delivered {
+                    tasks[i].save();
                 }
                 mark_dirty(&tasks[i].parent);
                 continue;
@@ -1186,7 +1449,10 @@ impl Server {
                 let text = workers_report(&unread);
                 let chat_id = tasks[i].parent_chat.clone();
                 let root = tasks[i].parent_root.clone();
-                self.deliver_to_chat(&chat_id, &root, text);
+                if let Err(e) = self.deliver_to_chat(&chat_id, &root, text.clone()) {
+                    log::warn!("headless delegation: workers' report kept as a notice: {e}");
+                    self.notify("delegation_notice", json!({"chat": chat_id, "text": text}));
+                }
             }
             for j in mates {
                 tasks[j].delivered = true;
@@ -1334,10 +1600,15 @@ impl Server {
         true
     }
 
-    pub(super) fn deliver_to_chat(&mut self, chat_id: &str, root: &str, text: String) {
-        if self.load_chat(root, chat_id).is_err() {
-            return;
-        }
+    /// Hand a report to chat `chat_id` as its next prompt: steered into the running turn, queued
+    /// behind it, or as a new turn. `Err` when the chat could not take it.
+    pub(super) fn deliver_to_chat(
+        &mut self,
+        chat_id: &str,
+        root: &str,
+        text: String,
+    ) -> Result<(), String> {
+        self.load_chat(root, chat_id)?;
         let is_running = self.chats.get(chat_id).is_some_and(|c| c.run.is_some());
         if is_running {
             if let Some(chat) = self.chats.get_mut(chat_id) {
@@ -1345,7 +1616,7 @@ impl Server {
                     && run.steer_available
                 {
                     run.steer.push(text);
-                    return;
+                    return Ok(());
                 }
                 chat.queued.push_back(Prompt {
                     text,
@@ -1361,11 +1632,9 @@ impl Server {
                     json!({"chat": chat_id, "running": true, "queued": queued}),
                 );
             }
-            return;
+            return Ok(());
         }
-        let Some(chat) = self.chats.remove(chat_id) else {
-            return;
-        };
+        let chat = self.chats.remove(chat_id).ok_or("The chat is gone.")?;
         let prompt = Prompt {
             text,
             attachments: Vec::new(),
@@ -1374,9 +1643,7 @@ impl Server {
             request: None,
             agent_options: Vec::new(),
         };
-        if let Err(e) = self.start_turn(chat, prompt) {
-            log::warn!("headless delegation: delivering report to {chat_id}: {e}");
-        }
+        self.start_turn(chat, prompt).map(|_| ())
     }
 
     fn reserve_followup(&mut self, index: usize) -> Result<(), String> {
@@ -1675,6 +1942,52 @@ impl Server {
         });
         active_chat || active_task
     }
+}
+
+fn short_chat_id(file: &str) -> &str {
+    Path::new(file)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(file)
+}
+
+fn save_task_record(dir: &Path, task: &HeadlessDelegatedTask) {
+    if !crate::delegation::safe_task_id(&task.status.task) {
+        return;
+    }
+    let path = crate::delegation::task_record_path(dir, &task.status.task);
+    let record = crate::delegation::TaskRecord {
+        status: task.status.clone(),
+        parent: task.parent.clone(),
+        parent_chat: task.parent_chat.clone(),
+        parent_root: task.parent_root.clone(),
+        work_root: task.work_root.clone(),
+        delivered: task.delivered,
+        auto_merge: task.auto_merge,
+        base: task.base.clone(),
+        merge_note: task.merge_note.clone(),
+    };
+    if let Err(e) = crate::delegation::write_json(&path, &record) {
+        log::warn!("headless delegation: saving task {}: {e}", task.status.task);
+    }
+}
+
+fn interrupted_task_error(status: &Status) -> String {
+    let mut msg = match status.chat.as_deref() {
+        Some(chat) => format!(
+            "Interrupted by a server restart before finishing. Resume with message_chat on \"{}\" or inspect its chat.",
+            short_chat_id(chat)
+        ),
+        None => "Interrupted by a server restart before it finished starting.".to_string(),
+    };
+    if let Some(wt) = status.worktree.as_deref() {
+        if matches!(Path::new(wt).try_exists(), Ok(false)) {
+            msg.push_str(&format!(" Its work tree is missing at {wt}."));
+        } else {
+            msg.push_str(&format!(" Worktree kept intact at {wt}."));
+        }
+    }
+    msg
 }
 
 const MAX_DELEGATED_REPORT_CHARS: usize = 1500;
@@ -2384,6 +2697,298 @@ mod tests {
             out.chars().count() < 1900,
             "unexpected length: {}",
             out.chars().count()
+        );
+    }
+
+    #[test]
+    fn reconcile_marks_inflight_tasks_interrupted_and_is_idempotent() {
+        let records_dir =
+            crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), "reconcile_tasks", "d");
+        std::fs::create_dir_all(&records_dir).unwrap();
+        let existing_wt =
+            crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), "reconcile_wt", "d");
+        std::fs::create_dir_all(&existing_wt).unwrap();
+        let missing_wt = existing_wt.with_file_name("does-not-exist-wt");
+        let real_asst_dir = crate::assistant::chats_dir();
+        std::fs::create_dir_all(&real_asst_dir).unwrap();
+        let real_asst_root = crate::session_store::normalize_root(
+            &real_asst_dir.canonicalize().unwrap().to_string_lossy(),
+        );
+        let (mut server, chat_id, _asst_root, _mailbox) =
+            test_server_with_assistant("reconcile_asst");
+        let parent_acp =
+            acp_session_key_for(&chat_id, server.chats[&chat_id].session.config.as_ref());
+
+        let write_rec =
+            |id: &str, state: TaskState, delivered: bool, chat: Option<&str>, wt: Option<&Path>| {
+                let rec = crate::delegation::TaskRecord {
+                    status: Status {
+                        task: id.into(),
+                        state,
+                        provider: "openai".into(),
+                        model: "test".into(),
+                        title: format!("Task {id}"),
+                        chat: chat.map(str::to_string),
+                        worktree: wt
+                            .map(|p| crate::session_store::normalize_root(&p.to_string_lossy())),
+                        result: (state == TaskState::Completed).then(|| "finished".into()),
+                        error: None,
+                        worker: None,
+                    },
+                    parent: parent_acp.clone(),
+                    parent_chat: chat_id.clone(),
+                    parent_root: real_asst_root.clone(),
+                    work_root: real_asst_root.clone(),
+                    delivered,
+                    auto_merge: true,
+                    base: Some("abc123".into()),
+                    merge_note: None,
+                };
+                crate::delegation::write_json(
+                    &crate::delegation::task_record_path(&records_dir, id),
+                    &rec,
+                )
+                .unwrap();
+            };
+
+        write_rec(
+            "d0000001",
+            TaskState::Running,
+            false,
+            Some("/tmp/ws/session-resume1.json"),
+            Some(&existing_wt),
+        );
+        write_rec(
+            "d0000002",
+            TaskState::Starting,
+            false,
+            None,
+            Some(&missing_wt),
+        );
+        write_rec("d0000003", TaskState::Completed, false, None, None);
+        write_rec("d0000004", TaskState::Completed, true, None, None);
+        write_rec("d0000005", TaskState::Rejected, false, None, None);
+
+        server.reconcile_delegated_tasks_in(&records_dir);
+        // Calling twice must not duplicate tasks.
+        server.reconcile_delegated_tasks_in(&records_dir);
+
+        assert_eq!(server.delegations.len(), 3);
+
+        let running = server
+            .delegations
+            .iter()
+            .find(|t| t.status.task == "d0000001")
+            .unwrap();
+        assert_eq!(running.status.state, TaskState::Interrupted);
+        assert!(!running.delivered);
+        let err = running.status.error.as_deref().unwrap_or("");
+        assert!(err.contains("session-resume1"), "{err}");
+        assert!(err.contains("message_chat"), "{err}");
+        assert!(err.contains("Worktree kept intact"), "{err}");
+        assert_eq!(running.base.as_deref(), Some("abc123"));
+        assert!(running.auto_merge);
+        // Reconciled state was persisted back to disk.
+        let disk: crate::delegation::TaskRecord = serde_json::from_slice(
+            &std::fs::read(crate::delegation::task_record_path(
+                &records_dir,
+                "d0000001",
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(disk.status.state, TaskState::Interrupted);
+        assert_eq!(
+            serde_json::to_value(disk.status.state).unwrap(),
+            json!("interrupted")
+        );
+        assert!(crate::delegation::describe(&disk.status).contains("interrupted"));
+
+        let starting = server
+            .delegations
+            .iter()
+            .find(|t| t.status.task == "d0000002")
+            .unwrap();
+        assert_eq!(starting.status.state, TaskState::Interrupted);
+        let s_err = starting.status.error.as_deref().unwrap_or("");
+        assert!(s_err.contains("before it finished starting"), "{s_err}");
+        assert!(s_err.contains("missing at"), "{s_err}");
+
+        let undelivered = server
+            .delegations
+            .iter()
+            .find(|t| t.status.task == "d0000003")
+            .unwrap();
+        assert_eq!(undelivered.status.state, TaskState::Completed);
+        assert!(!undelivered.delivered);
+
+        assert!(
+            server
+                .interrupted_assistant_tasks_note()
+                .contains("d0000001")
+        );
+        let _ = std::fs::remove_dir_all(&records_dir);
+        let _ = std::fs::remove_dir_all(&existing_wt);
+    }
+
+    #[test]
+    fn interrupted_assistant_task_records_delivery_without_running_turn_or_merging() {
+        let repo = init_repo("asst_wt_interrupted");
+        let real_asst_dir = crate::assistant::chats_dir();
+        std::fs::create_dir_all(&real_asst_dir).unwrap();
+        let real_asst_root = crate::session_store::normalize_root(
+            &real_asst_dir.canonicalize().unwrap().to_string_lossy(),
+        );
+        let (mut server, chat_id, _asst_root, mailbox) =
+            test_server_with_assistant("asst_wt_interrupted");
+        let (mut task, wt, branch) =
+            make_worktree_task(&server, &chat_id, &real_asst_root, &mailbox, &repo);
+        std::fs::write(wt.join("a.txt"), "partial\n").unwrap();
+        task.status.task = "d1111111".into();
+        task.status.state = TaskState::Interrupted;
+        task.status.title = "Refactor auth".into();
+        task.status.chat = Some("/tmp/ws/session-auth1.json".into());
+        task.status.error = Some(interrupted_task_error(&task.status));
+        task.ended_at = None;
+        let deliveries_before = server.assistant_get().unwrap()["deliveries"]
+            .as_array()
+            .map_or(0, Vec::len);
+        server.delegations.push(task);
+
+        server.follow_delegations();
+
+        assert!(server.delegations[0].delivered);
+        assert!(
+            server.chats[&chat_id].run.is_none(),
+            "must not auto-run LLM"
+        );
+        let deliveries = server.assistant_get().unwrap()["deliveries"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(deliveries.len(), deliveries_before + 1);
+        let delivery = deliveries.last().unwrap();
+        assert_eq!(delivery["failed"], json!(true));
+        let title = delivery["title"].as_str().unwrap_or("");
+        let text = delivery["text"].as_str().unwrap_or("");
+        assert!(title.contains("Interrupted: Refactor auth"), "{delivery}");
+        assert!(text.contains("session-auth1"), "{delivery}");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "line1\n",
+            "main checkout must remain untouched"
+        );
+        assert!(wt.exists(), "interrupted worktree must be kept");
+        assert!(branch_exists(&repo, &branch));
+
+        // Delivered state persisted in task_records_dir and cleaned up on dismiss.
+        let rec_path =
+            crate::delegation::task_record_path(&crate::delegation::task_records_dir(), "d1111111");
+        let persisted: crate::delegation::TaskRecord =
+            serde_json::from_slice(&std::fs::read(&rec_path).unwrap()).unwrap();
+        assert!(persisted.delivered);
+        assert_eq!(persisted.status.state, TaskState::Interrupted);
+
+        let parent = server.delegations[0].parent.clone();
+        server
+            .rpc_dismiss_delegation(&json!({"parent": parent, "task": "d1111111"}))
+            .unwrap();
+        assert!(server.delegations.is_empty());
+        assert!(!rec_path.exists());
+        let _ = crate::orchestrator::remove_worker_tree(&wt);
+    }
+
+    #[test]
+    fn assistant_tasks_follow_it_to_a_new_chapter() {
+        let real_asst_dir = crate::assistant::chats_dir();
+        std::fs::create_dir_all(&real_asst_dir).unwrap();
+        let real_asst_root = crate::session_store::normalize_root(
+            &real_asst_dir.canonicalize().unwrap().to_string_lossy(),
+        );
+        let (mut server, chat_id, asst_root, mailbox) =
+            test_server_with_assistant("asst_follow_chapter");
+        let old_parent =
+            acp_session_key_for(&chat_id, server.chats[&chat_id].session.config.as_ref());
+        let task_id = format!("f{:08x}", rand::random::<u32>());
+        let task = HeadlessDelegatedTask {
+            dir: mailbox.clone(),
+            parent: old_parent.clone(),
+            parent_chat: chat_id.clone(),
+            parent_root: real_asst_root.clone(),
+            work_root: "/tmp/some-project".into(),
+            status: Status {
+                task: task_id.clone(),
+                state: TaskState::Running,
+                provider: "openai".into(),
+                model: "test".into(),
+                title: "Long job".into(),
+                chat: Some("/tmp/ws/session-work1.json".into()),
+                worktree: None,
+                result: None,
+                error: None,
+                worker: None,
+            },
+            prompt: String::new(),
+            plan_mode: false,
+            prep_rx: None,
+            ended_at: None,
+            delivered: false,
+            discard_pending: false,
+            cleanup: None,
+            checkout_lease: None,
+            parent_deleted: false,
+            base: None,
+            auto_merge: false,
+            merge_note: None,
+        };
+        assert!(task.follows_assistant());
+        task.save();
+        std::fs::write(crate::delegation::fetched_path(&mailbox, &task_id), b"").unwrap();
+        server.delegations.push(task);
+
+        // A new chapter of the same conversation (saved apart from the shared assistant folder,
+        // which other tests expect empty).
+        let config = server.chats[&chat_id].session.config.clone().unwrap();
+        let mut next = Chat::new(asst_root.clone(), empty_session("Chapter 2".into(), config));
+        next.save().unwrap();
+        let next_id = next.id().unwrap().to_string();
+        let next_parent = acp_session_key_for(&next_id, next.session.config.as_ref());
+        server.chats.insert(next_id.clone(), next);
+
+        server.rehome_assistant_tasks(&next_id, &next_parent);
+        let t = &server.delegations[0];
+        assert_eq!(t.parent, next_parent);
+        assert_eq!(t.parent_chat, next_id);
+        let new_dir = crate::delegation::dir_for(&next_parent);
+        assert_eq!(t.dir, new_dir);
+        assert!(crate::delegation::read_status(&new_dir, &task_id).is_some());
+        assert!(crate::delegation::read_status(&mailbox, &task_id).is_none());
+        assert!(
+            crate::delegation::fetched(&new_dir, &task_id),
+            "what the old chapter read stays read"
+        );
+        // Moving again to the same chat changes nothing.
+        server.rehome_assistant_tasks(&next_id, &next_parent);
+        assert_eq!(server.delegations[0].dir, new_dir);
+
+        // A project chat's own tasks never move.
+        server.delegations[0].parent_root = "/tmp/some-project".into();
+        assert!(!server.delegations[0].follows_assistant());
+        let _ = std::fs::remove_file(crate::delegation::task_record_path(
+            &crate::delegation::task_records_dir(),
+            &task_id,
+        ));
+    }
+
+    #[test]
+    fn a_report_for_a_chat_that_is_gone_is_an_error_not_silence() {
+        let (mut server, _chat_id, asst_root, _mailbox) =
+            test_server_with_assistant("asst_report_gone");
+        let gone = format!("{asst_root}/no-such-session.json");
+        assert!(
+            server
+                .deliver_to_chat(&gone, &asst_root, "report".into())
+                .is_err()
         );
     }
 }

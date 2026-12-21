@@ -419,7 +419,7 @@ impl Server {
             crate::delegation::set_available();
             crate::delegation::prune_stale();
         }
-        Self {
+        let mut server = Self {
             tx,
             settings_mtime: settings_mtime(),
             secrets_mtime: secrets_mtime(),
@@ -452,7 +452,11 @@ impl Server {
             assistant: assistant::AssistantState::load(),
             #[cfg(test)]
             settings_pinned: false,
+        };
+        if delegation_enabled {
+            server.reconcile_delegated_tasks();
         }
+        server
     }
 
     /// Pick up settings or secrets changed in the local app (keys, providers, approvals,

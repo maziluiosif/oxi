@@ -238,7 +238,12 @@ impl OxiApp {
             .count();
         let failed = rows
             .iter()
-            .filter(|r| matches!(r.state, TaskState::Failed | TaskState::Rejected))
+            .filter(|r| {
+                matches!(
+                    r.state,
+                    TaskState::Failed | TaskState::Interrupted | TaskState::Rejected
+                )
+            })
             .count();
         let unmerged = rows
             .iter()
@@ -263,12 +268,18 @@ impl OxiApp {
         } else {
             None
         };
+        // The assistant hands work to project chats: tasks, not subagents.
+        let noun = if self.is_assistant_workspace(key.workspace_idx) {
+            "Tasks"
+        } else {
+            "Subagents"
+        };
         crate::app::composer::tray_fold_header(
             ui,
             fold_id,
             &mut folded,
             ICON_AGENT,
-            &format!("Subagents {completed}/{}", rows.len()),
+            &format!("{noun} {completed}/{}", rows.len()),
             summary.as_ref().map(|(s, c)| (s.as_str(), *c)),
         );
         if folded {
@@ -290,6 +301,7 @@ impl OxiApp {
                     TaskState::Running => ("Delegated", c_accent()),
                     TaskState::Completed => ("Done", c_success()),
                     TaskState::Failed => ("Failed", c_error_fg()),
+                    TaskState::Interrupted => ("Interrupted", c_warning_fg()),
                     TaskState::Cancelled => ("Stopped", c_text_muted()),
                     TaskState::Rejected => ("Not started", c_error_fg()),
                 };

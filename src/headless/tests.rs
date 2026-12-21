@@ -847,6 +847,7 @@ fn the_assistant_schedules_itself_and_hands_work_to_other_projects() {
         SessionConfig::from_provider(server.settings.provider(LlmProviderKind::ClaudeCodeAcp));
     server.assistant.config = Some(claude.clone());
     server.settings.acp_workspace_preferences.clear();
+    server.assistant.forget_deliveries();
 
     let info = server.assistant_get().unwrap();
     let root = info["root"].as_str().unwrap().to_string();

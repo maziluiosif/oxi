@@ -22,6 +22,10 @@ pub(super) mod routes;
 mod settings;
 mod sync;
 const CHECK_EVERY: Duration = Duration::from_secs(2);
+/// How often the assistant's tasks are moved onto its current chat.
+const FOLLOW_EVERY: Duration = Duration::from_secs(2);
+/// A summarizer for compaction or a new chapter that takes longer is given up on.
+const CONTEXT_JOB_TIMEOUT: Duration = Duration::from_secs(180);
 /// Projects named in front of each message; `list_projects` has them all.
 const PROJECTS_IN_NOTE: usize = 12;
 const CHATS_DEFAULT: usize = 15;
@@ -52,6 +56,7 @@ struct ContextJob {
     chat: String,
     kind: ContextJobKind,
     rx: std::sync::mpsc::Receiver<CompleteEvent>,
+    started: Instant,
 }
 
 pub(super) struct AssistantState {
@@ -63,6 +68,8 @@ pub(super) struct AssistantState {
     context_job: Option<ContextJob>,
     deliveries: Vec<Delivery>,
     last_check: Instant,
+    /// Last time its tasks were checked against its current chat.
+    last_follow: Instant,
     /// Provider/model picked for an assistant chat not sent yet. Apart from the picks for other
     /// chats, which it must not change.
     pub(super) config: Option<crate::model::SessionConfig>,
@@ -87,8 +94,15 @@ impl AssistantState {
             context_job: None,
             deliveries,
             last_check: Instant::now(),
+            last_follow: Instant::now(),
             config: None,
         }
+    }
+
+    /// Start with none, whatever another test in this process left in the shared file.
+    #[cfg(test)]
+    pub(super) fn forget_deliveries(&mut self) {
+        self.deliveries.clear();
     }
 
     /// A schedule still has to run, so the server has to stay up.
@@ -148,6 +162,30 @@ impl Server {
             .filter(|(id, _)| !short_id(id).starts_with("session-sync-"))
             .max_by_key(|(_, modified)| *modified)
             .map(|(file, _)| file)
+    }
+
+    /// The assistant's current conversation, loaded: its chat id and ACP session key.
+    pub(super) fn current_assistant_parent(&mut self) -> Option<(String, String)> {
+        let root = assistant_root().ok()?;
+        let id = self.assistant_chat(&root)?;
+        let chat = self.load_chat(&root, &id).ok()?;
+        let key = acp_session_key_for(&id, chat.session.config.as_ref());
+        Some((id, key))
+    }
+
+    /// Now and then, move the assistant's tasks onto its current chat (a new chapter, a fresh
+    /// conversation), so their tray and reports stay with what the user looks at.
+    pub(super) fn follow_assistant_chapter(&mut self) {
+        if self.assistant.last_follow.elapsed() < FOLLOW_EVERY {
+            return;
+        }
+        self.assistant.last_follow = Instant::now();
+        if !self.delegations.iter().any(|t| t.follows_assistant()) {
+            return;
+        }
+        if let Some((chat, parent)) = self.current_assistant_parent() {
+            self.rehome_assistant_tasks(&chat, &parent);
+        }
     }
 
     /// `assistant.get`: what a client needs to open the assistant.
@@ -322,6 +360,10 @@ impl Server {
             for a in &activity {
                 note.push_str(&format!("- {}\n", activity_line(a)));
             }
+        }
+        let interrupted = self.interrupted_assistant_tasks_note();
+        if !interrupted.is_empty() {
+            note.push_str(&interrupted);
         }
         note.push_str("Your schedules:\n");
         if self.assistant.schedules.items().is_empty() {
@@ -863,8 +905,17 @@ impl Server {
         if crate::assistant::is_chats_dir(&root) {
             return Err("That is a chat with you, not a project's.".into());
         }
-        if self.chat_is_busy(&file) {
-            return Err("That chat is still working on something. Try again when it ends, or tell the user.".into());
+        if let Some(t) = self.delegations.iter().find(|t| {
+            !t.status.state.ended()
+                && t.status.chat.as_deref() == Some(file.as_str())
+                && t.follows_assistant()
+        }) {
+            // Two reports from one chat would mix; the first comes back on its own.
+            return Err(format!(
+                "Your task {} is still running in that chat. Its report comes back here; send this \
+                 after it, or start_work for something separate.",
+                t.status.task
+            ));
         }
         let chat = self.load_chat(&root, &file)?;
         if chat
@@ -1058,6 +1109,7 @@ impl Server {
             chat: id.to_string(),
             kind: ContextJobKind::Compact { split_len },
             rx,
+            started: Instant::now(),
         });
         log::info!("assistant: started compaction on {id} (split={split_len})");
         Ok(())
@@ -1097,6 +1149,7 @@ impl Server {
             chat: id.to_string(),
             kind: ContextJobKind::Rotate { prev_title },
             rx,
+            started: Instant::now(),
         });
         log::info!("assistant: started chapter rotation from {id}");
         Ok(())
@@ -1111,6 +1164,13 @@ impl Server {
             match job.rx.try_recv() {
                 Ok(CompleteEvent::Delta(_) | CompleteEvent::Reset) => {}
                 Ok(CompleteEvent::Done(r)) => break r,
+                // A summarizer that never answers must not block compaction and new chapters
+                // for good: a rotation goes on with the plain handoff, a compaction is retried.
+                Err(std::sync::mpsc::TryRecvError::Empty)
+                    if job.started.elapsed() > CONTEXT_JOB_TIMEOUT =>
+                {
+                    break Err("summarizer timed out".into());
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => return,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     break Err("summarizer disconnected".into());
@@ -1256,8 +1316,11 @@ impl Server {
         let Some(new_id) = next_chat.id().map(str::to_string) else {
             return;
         };
+        let new_parent = acp_session_key_for(&new_id, next_chat.session.config.as_ref());
         self.chats.insert(new_id.clone(), next_chat);
         self.assistant.context_meta.record_rotation(&new_id, now);
+        // Work still running for the old chapter reports to the new one.
+        self.rehome_assistant_tasks(&new_id, &new_parent);
         self.notify("chats_changed", json!({"root": root}));
         self.notify_assistant_context(root, Some(&new_id));
         log::info!("assistant: rotated chapter {prev_id} -> {new_id}");
@@ -1387,12 +1450,28 @@ impl Server {
     fn send_scheduled(&mut self, item: &Schedule, due: i64) -> Result<String, String> {
         self.refresh_settings();
         let root = assistant_root()?;
+        let prompt = Prompt {
+            text: schedule::due_message(item, due, Local::now().timestamp()),
+            attachments: Vec::new(),
+            // Nobody is there to go from a plan to doing it.
+            plan: Some(false),
+            evidence: None,
+            request: None,
+            agent_options: Vec::new(),
+        };
         let chat = match self.assistant_chat(&root) {
             Some(id) => {
-                if self.chat_is_busy(&id) {
-                    return Err("The assistant is busy; try again when it is done.".into());
+                let chat = self.load_chat(&root, &id)?;
+                if chat.run.is_some() || !chat.queued.is_empty() {
+                    // "Run now" while it answers: right after, not an error.
+                    chat.queued.push_back(prompt);
+                    let queued = chat.queued.len();
+                    self.notify(
+                        "turn",
+                        json!({"chat": id, "running": true, "queued": queued}),
+                    );
+                    return Ok(id);
                 }
-                self.load_chat(&root, &id)?;
                 self.chats.remove(&id).ok_or("The chat is gone.")?
             }
             None => {
@@ -1400,18 +1479,7 @@ impl Server {
                 Chat::new(root.clone(), empty_session(String::new(), config))
             }
         };
-        let id = self.start_turn(
-            chat,
-            Prompt {
-                text: schedule::due_message(item, due, Local::now().timestamp()),
-                attachments: Vec::new(),
-                // Nobody is there to go from a plan to doing it.
-                plan: Some(false),
-                evidence: None,
-                request: None,
-                agent_options: Vec::new(),
-            },
-        )?;
+        let id = self.start_turn(chat, prompt)?;
         self.notify("chats_changed", json!({"root": root}));
         Ok(id)
     }
@@ -1441,7 +1509,7 @@ impl Server {
         self.deliver(&title, &text, failed, id);
     }
 
-    fn deliver(&mut self, title: &str, text: &str, failed: bool, chat: &str) {
+    pub(super) fn deliver(&mut self, title: &str, text: &str, failed: bool, chat: &str) {
         let list = &mut self.assistant.deliveries;
         let mut preview: String = text.trim().chars().take(PREVIEW_CHARS).collect();
         if preview.len() < text.trim().len() {
@@ -2323,5 +2391,33 @@ mod tests {
 
         let payload = server.assistant_get().unwrap();
         assert_eq!(payload["hub_host"], json!("manus-mac-mini"));
+    }
+
+    #[test]
+    fn a_summarizer_that_never_answers_is_given_up_on() {
+        let mut server = test_server();
+        // The sender stays alive: nothing is ever sent, nothing disconnects.
+        let (_tx, rx) = std::sync::mpsc::channel();
+        server.assistant.context_job = Some(ContextJob {
+            chat: "/nowhere/session-stuck.json".into(),
+            kind: ContextJobKind::Compact { split_len: 2 },
+            rx,
+            started: Instant::now() - CONTEXT_JOB_TIMEOUT - Duration::from_secs(1),
+        });
+        server.drain_assistant_context();
+        assert!(server.assistant.context_job.is_none());
+
+        let (_tx, rx) = std::sync::mpsc::channel();
+        server.assistant.context_job = Some(ContextJob {
+            chat: "/nowhere/session-fresh.json".into(),
+            kind: ContextJobKind::Compact { split_len: 2 },
+            rx,
+            started: Instant::now(),
+        });
+        server.drain_assistant_context();
+        assert!(
+            server.assistant.context_job.is_some(),
+            "a job within its time keeps running"
+        );
     }
 }

@@ -112,6 +112,8 @@ pub(super) enum Asked {
 pub(crate) struct DaemonDelegationRow {
     pub host: String,
     pub parent: String,
+    /// Workspace of the chat that started it, as the daemon names it.
+    pub parent_root: String,
     pub status: crate::delegation::Status,
     pub delivered: bool,
     pub discardable: bool,
@@ -145,6 +147,7 @@ impl DaemonDelegationRow {
         Some(Self {
             host: host.to_string(),
             parent,
+            parent_root: v["parent_root"].as_str().unwrap_or_default().to_string(),
             status,
             delivered: v["delivered"].as_bool().unwrap_or(false),
             discardable: v["discardable"].as_bool().unwrap_or(false),
