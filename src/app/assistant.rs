@@ -132,13 +132,15 @@ impl AssistantContextInfo {
 }
 
 #[derive(Clone, Debug)]
-struct MemoryEditorState {
+pub(super) struct MemoryEditorState {
     open: bool,
     search: String,
     editing_id: Option<String>,
     section: String,
     key: String,
     content: String,
+    /// Entry whose delete button was pressed once and waits for the second press.
+    confirm_delete: Option<String>,
 }
 
 impl Default for MemoryEditorState {
@@ -150,11 +152,25 @@ impl Default for MemoryEditorState {
             section: "profile".to_string(),
             key: String::new(),
             content: String::new(),
+            confirm_delete: None,
         }
     }
 }
 
 impl MemoryEditorState {
+    #[cfg(test)]
+    pub(super) fn open_for_review(ctx: &egui::Context, open: bool) {
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                Self::id(),
+                Self {
+                    open,
+                    ..Default::default()
+                },
+            )
+        });
+    }
+
     fn id() -> egui::Id {
         egui::Id::new("oxi_assistant_memory_editor")
     }
@@ -1047,9 +1063,11 @@ impl OxiApp {
             "Assistant schedules and options",
         );
         egui::Popup::from_toggle_button_response(&more)
+            .gap(4.0)
+            .frame(chrome::popup_frame().inner_margin(egui::Margin::same(10)))
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| self.render_assistant_menu(ui));
-        response.context_menu(|ui| self.render_assistant_menu(ui));
+        crate::ui::chrome::context_menu(&response, |ui| self.render_assistant_menu(ui));
         if response.clicked() {
             self.close_subagent(ui.ctx());
             self.open_assistant();
@@ -1091,7 +1109,7 @@ impl OxiApp {
                     && let Some(host) = self.conv.settings.assistant_hub_host().map(str::to_string)
                 {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Reconnect").clicked() {
+                        if chrome::mini_button(ui, "Reconnect").clicked() {
                             self.retry_remote_host(&host);
                             self.remote_fetch_assistant(&host);
                         }
@@ -1105,16 +1123,14 @@ impl OxiApp {
         }
         ui.horizontal(|ui| {
             ui.add_enabled_ui(hub_ready, |ui| {
-                if ui
-                    .button("Start fresh")
+                if chrome::mini_button(ui, "Start fresh")
                     .on_hover_text("A blank conversation; this one stays in History")
                     .clicked()
                 {
                     self.start_fresh_assistant();
                     ui.close();
                 }
-                if ui
-                    .button("New chapter")
+                if chrome::mini_button(ui, "New chapter")
                     .on_hover_text(
                         "Archive this chat and continue in a new one with a handoff summary",
                     )
@@ -1123,8 +1139,7 @@ impl OxiApp {
                     self.context_action("assistant.rotate");
                     ui.close();
                 }
-                if ui
-                    .button("Compact now")
+                if chrome::mini_button(ui, "Compact now")
                     .on_hover_text("Summarize older turns while keeping recent messages intact")
                     .clicked()
                 {
@@ -1151,7 +1166,8 @@ impl OxiApp {
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .add_enabled(hub_ready, egui::Button::new("Manage\u{2026}").small())
+                    .add_enabled_ui(hub_ready, |ui| chrome::mini_button(ui, "Manage\u{2026}"))
+                    .inner
                     .clicked()
                 {
                     ui.ctx().data_mut(|d| {
@@ -1464,77 +1480,87 @@ impl OxiApp {
         let mut save_payload: Option<Value> = None;
         let mut delete_id: Option<String> = None;
 
-        egui::Window::new("Assistant memory")
+        const SECTIONS: [(&str, &str); 4] = [
+            ("profile", "Profile"),
+            ("open_loop", "Open loop"),
+            ("project", "Project"),
+            ("note", "Note"),
+        ];
+        egui::Window::new(chrome::window_title("Assistant memory"))
+            .id(MemoryEditorState::id().with("window"))
             .open(&mut open)
+            .collapsible(false)
             .resizable(true)
-            .default_width(520.0)
-            .default_height(460.0)
+            .default_pos(chrome::window_default_pos(ctx, egui::vec2(560.0, 540.0)))
+            .default_size(egui::vec2(560.0, 500.0))
+            .min_width(420.0)
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new(
-                        "Saved facts, preferences, open loops and on-demand notes injected into the assistant's context.",
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "What the assistant remembers between chats: facts about you, \
+                             preferences and things still open. Notes are read only when needed.",
+                        )
+                        .size(FS_SMALL)
+                        .color(c_text_muted()),
                     )
-                    .size(FS_SMALL)
-                    .color(c_text_muted()),
+                    .wrap(),
                 );
-                ui.add_space(6.0);
-                // Add / Edit form
-                ui.group(|ui| {
+                ui.add_space(SPACE_SM);
+                chrome::card_frame().show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
                     ui.horizontal(|ui| {
-                        let heading = if state.editing_id.is_some() {
-                            "Edit entry"
-                        } else {
-                            "Add memory"
-                        };
-                        ui.label(
-                            RichText::new(heading)
-                                .font(FontId::new(FS_SMALL, strong_font()))
-                                .color(c_text_strong()),
-                        );
-                        egui::ComboBox::from_id_salt("assistant_mem_section")
-                            .selected_text(match state.section.as_str() {
-                                "profile" => "Profile",
-                                "open_loop" => "Open loop",
-                                "project" => "Project",
-                                "note" => "Note (on-demand)",
-                                _ => "Profile",
-                            })
-                            .show_ui(ui, |ui| {
-                                for (slug, label) in [
-                                    ("profile", "Profile"),
-                                    ("open_loop", "Open loop"),
-                                    ("project", "Project"),
-                                    ("note", "Note (on-demand)"),
-                                ] {
-                                    ui.selectable_value(&mut state.section, slug.into(), label);
-                                }
-                            });
+                        ui.label(strong_rich(
+                            if state.editing_id.is_some() {
+                                "Edit entry"
+                            } else {
+                                "Add an entry"
+                            },
+                            FS_SMALL,
+                            c_text_strong(),
+                        ));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let selected = SECTIONS
+                                .iter()
+                                .position(|(slug, _)| *slug == state.section)
+                                .unwrap_or(0);
+                            if let Some(i) = chrome::segmented_control(
+                                ui,
+                                "assistant_mem_section",
+                                &SECTIONS.map(|(_, label)| label),
+                                selected,
+                                None,
+                            ) {
+                                state.section = SECTIONS[i].0.into();
+                            }
+                        });
                     });
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.key)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("Short key, e.g. Language or Morning report style"),
+                    chrome::settings_text_field(
+                        ui,
+                        &mut state.key,
+                        "Name, e.g. Language or Morning report style",
                     );
-                    ui.add(
-                        egui::TextEdit::multiline(&mut state.content)
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("Concise factual note…"),
+                    chrome::settings_text_area(
+                        ui,
+                        &mut state.content,
+                        "What to remember, in a sentence or two",
+                        2,
                     );
                     ui.horizontal(|ui| {
                         let can_save =
                             !state.key.trim().is_empty() && !state.content.trim().is_empty();
-                        if ui
+                        let save = ui
                             .add_enabled(
                                 can_save,
-                                egui::Button::new(if state.editing_id.is_some() {
+                                chrome::primary_button_widget(if state.editing_id.is_some() {
                                     "Update"
                                 } else {
                                     "Save"
                                 }),
                             )
-                            .clicked()
-                        {
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_disabled_hover_text("Fill in the name and what to remember");
+                        if save.clicked() {
                             let mut payload = json!({
                                 "section": state.section,
                                 "key": state.key.trim(),
@@ -1546,98 +1572,105 @@ impl OxiApp {
                             save_payload = Some(payload);
                             state.reset_form();
                         }
-                        if state.editing_id.is_some() && ui.button("Cancel").clicked() {
+                        if state.editing_id.is_some()
+                            && chrome::ghost_button(ui, "Cancel", false).clicked()
+                        {
                             state.reset_form();
                         }
                     });
                 });
 
-                ui.add_space(6.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.search)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Filter memory…"),
-                );
-                ui.add_space(4.0);
+                if memories.is_empty() {
+                    ui.label(
+                        RichText::new(
+                            "Nothing saved yet. Tell the assistant to remember something, or \
+                             add it here.",
+                        )
+                        .size(FS_SMALL)
+                        .color(c_text_muted()),
+                    );
+                    return;
+                }
+                chrome::settings_text_field(ui, &mut state.search, "Filter\u{2026}");
+                ui.add_space(SPACE_SM);
                 let needle = state.search.trim().to_lowercase();
+                let shown: Vec<_> = memories
+                    .iter()
+                    .filter(|entry| {
+                        needle.is_empty()
+                            || format!("{} {} {}", entry.section, entry.key, entry.content)
+                                .to_lowercase()
+                                .contains(&needle)
+                    })
+                    .collect();
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let mut shown = 0usize;
-                        for entry in &memories {
-                            if !needle.is_empty() {
-                                let hay = format!(
-                                    "{} {} {}",
-                                    entry.section, entry.key, entry.content
-                                )
-                                .to_lowercase();
-                                if !hay.contains(&needle) {
-                                    continue;
-                                }
+                        if shown.is_empty() {
+                            ui.label(
+                                RichText::new("No entries match the filter")
+                                    .size(FS_SMALL)
+                                    .color(c_text_muted()),
+                            );
+                        }
+                        for (i, entry) in shown.into_iter().enumerate() {
+                            if i > 0 {
+                                ui.add_space(4.0);
+                                chrome::hairline(ui);
+                                ui.add_space(4.0);
                             }
-                            shown += 1;
                             ui.push_id(&entry.id, |ui| {
-                                ui.group(|ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(entry.section_label())
-                                                .size(FS_TINY)
-                                                .color(c_accent()),
-                                        );
-                                        ui.label(
-                                            RichText::new(&entry.key)
-                                                .font(FontId::new(FS_SMALL, strong_font()))
-                                                .color(c_text_strong()),
-                                        );
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                if chrome::icon_button_plain(
-                                                    ui,
-                                                    ICON_TRASH,
-                                                    20.0,
-                                                    false,
-                                                )
-                                                .on_hover_text("Delete memory")
-                                                .clicked()
-                                                {
-                                                    delete_id = Some(entry.id.clone());
-                                                }
-                                                if ui.small_button("Edit").clicked() {
-                                                    state.editing_id = Some(entry.id.clone());
-                                                    state.section = entry.section.clone();
-                                                    state.key = entry.key.clone();
-                                                    state.content = entry.content.clone();
-                                                }
-                                            },
-                                        );
-                                    });
+                                ui.horizontal(|ui| {
+                                    ui.label(strong_rich(&entry.key, FS_SMALL, c_text_strong()));
                                     ui.label(
+                                        RichText::new(entry.section_label())
+                                            .size(FS_TINY)
+                                            .color(c_text_faint()),
+                                    )
+                                    .on_hover_text(format!(
+                                        "{} \u{00b7} {}",
+                                        entry.id, entry.source
+                                    ));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        // Deleting asks again in place: there is no undo.
+                                        if state.confirm_delete.as_ref() == Some(&entry.id) {
+                                            if chrome::mini_button(ui, "Keep").clicked() {
+                                                state.confirm_delete = None;
+                                            }
+                                            if chrome::mini_button_icon_danger(
+                                                ui, ICON_TRASH, "Delete", true,
+                                            )
+                                            .clicked()
+                                            {
+                                                delete_id = Some(entry.id.clone());
+                                                state.confirm_delete = None;
+                                            }
+                                            return;
+                                        }
+                                        if chrome::icon_button_plain(ui, ICON_TRASH, 20.0, false)
+                                            .on_hover_text("Delete\u{2026}")
+                                            .clicked()
+                                        {
+                                            state.confirm_delete = Some(entry.id.clone());
+                                        }
+                                        if chrome::mini_button(ui, "Edit").clicked() {
+                                            state.editing_id = Some(entry.id.clone());
+                                            state.section = entry.section.clone();
+                                            state.key = entry.key.clone();
+                                            state.content = entry.content.clone();
+                                        }
+                                    });
+                                });
+                                ui.add(
+                                    egui::Label::new(
                                         RichText::new(&entry.content)
                                             .size(FS_SMALL)
                                             .color(c_text()),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} \u{00b7} {}",
-                                            entry.id, entry.source
-                                        ))
-                                        .size(FS_TINY)
-                                        .color(c_text_muted()),
-                                    );
-                                });
+                                    )
+                                    .wrap()
+                                    .selectable(true),
+                                );
                             });
-                        }
-                        if shown == 0 {
-                            ui.label(
-                                RichText::new(if memories.is_empty() {
-                                    "No memories saved yet."
-                                } else {
-                                    "No entries match the filter."
-                                })
-                                .size(FS_SMALL)
-                                .color(c_text_muted()),
-                            );
                         }
                     });
             });
