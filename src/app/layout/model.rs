@@ -82,18 +82,45 @@ impl TabKey {
         }
     }
 
-    /// The document whose unsaved changes closing this tab could lose. A file tab and every
-    /// diff whose right side is the file's editable buffer (Working Tree, Compare and turn
-    /// diffs, unsaved vs disk) share one document; a Staged diff compares the index with
-    /// `HEAD` and edits nothing.
-    pub(crate) fn document(&self) -> Option<DocRef> {
+    /// Whether the editor shows this tab: a file, untitled buffer, the scratchpad, a diff or a
+    /// commit. Chats and terminals have views of their own.
+    pub(crate) fn in_editor(&self) -> bool {
         match self {
-            Self::Diff {
-                source: DiffSource::Staged,
-                ..
-            } => None,
-            Self::File(path) | Self::Diff { path, .. } => Some(DocRef::Path(path.clone())),
-            Self::Untitled(n) => Some(DocRef::Untitled(*n)),
+            Self::File(_)
+            | Self::Untitled(_)
+            | Self::Scratchpad
+            | Self::Diff { .. }
+            | Self::Commit(_) => true,
+            Self::Chat(_) | Self::Terminal => false,
+        }
+    }
+
+    /// The document this tab shows, as the key of the document's own tab: a diff, Staged
+    /// included, shows its file's.
+    pub(crate) fn shown_document(&self) -> Option<TabKey> {
+        match self {
+            Self::File(path) | Self::Diff { path, .. } => Some(Self::File(path.clone())),
+            Self::Untitled(_) | Self::Scratchpad => Some(self.clone()),
+            Self::Chat(_) | Self::Commit(_) | Self::Terminal => None,
+        }
+    }
+
+    /// The document whose unsaved changes closing this tab could lose: the one it shows
+    /// ([`Self::shown_document`]), except that a Staged diff compares the index with `HEAD`
+    /// and edits nothing, and the scratchpad saves itself. A file tab and every diff whose
+    /// right side is the file's editable buffer (Working Tree, Compare and turn diffs, unsaved
+    /// vs disk) share one document.
+    pub(crate) fn document(&self) -> Option<DocRef> {
+        if let Self::Diff {
+            source: DiffSource::Staged,
+            ..
+        } = self
+        {
+            return None;
+        }
+        match self.shown_document()? {
+            Self::File(path) => Some(DocRef::Path(path)),
+            Self::Untitled(n) => Some(DocRef::Untitled(n)),
             _ => None,
         }
     }

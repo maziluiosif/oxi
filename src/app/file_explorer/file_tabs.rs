@@ -134,15 +134,6 @@ impl FileTabState {
     }
 }
 
-/// The document a tab shows, as the key of the file's own tab: diffs show their file's.
-fn shown_document(key: &TabKey) -> Option<TabKey> {
-    match key {
-        TabKey::File(path) | TabKey::Diff { path, .. } => Some(TabKey::File(path.clone())),
-        TabKey::Untitled(_) | TabKey::Scratchpad => Some(key.clone()),
-        _ => None,
-    }
-}
-
 /// The tab key of an open document.
 pub(crate) fn document_key(document: &EditorDocument) -> TabKey {
     if document.is_scratchpad {
@@ -162,18 +153,6 @@ fn layout_keys(layout: &Layout) -> Vec<(TabId, TabKey)> {
         .flat_map(|group| layout.group(group).map_or(&[][..], |g| g.tabs()).to_vec())
         .filter_map(|tab| Some((tab, layout.tab(tab)?.key().clone())))
         .collect()
-}
-
-/// Whether `document` is the one a tab with `key` shows.
-fn shows(key: &TabKey, document: &EditorDocument) -> bool {
-    match key {
-        TabKey::Scratchpad => document.is_scratchpad,
-        TabKey::Untitled(n) => document.untitled == Some(*n),
-        TabKey::File(path) => {
-            !document.is_scratchpad && document.untitled.is_none() && document.path == *path
-        }
-        _ => false,
-    }
 }
 
 impl OxiApp {
@@ -244,9 +223,13 @@ impl OxiApp {
             StripTab::Scratchpad(_) => Some(TabKey::Scratchpad),
             _ => None,
         };
-        let document = key
-            .as_ref()
-            .and_then(|key| self.conv.editor.documents.iter().find(|d| shows(key, d)));
+        let document = key.as_ref().and_then(|key| {
+            self.conv
+                .editor
+                .documents
+                .iter()
+                .find(|d| document_key(d) == *key)
+        });
         let editable = match tab {
             StripTab::Diff { source, .. } => *source != DiffSource::Staged,
             _ => true,
@@ -603,7 +586,7 @@ impl OxiApp {
         };
         let mut keys: Vec<TabKey> = Vec::new();
         for (_, key) in layout_keys(layout) {
-            if let Some(shown) = shown_document(&key)
+            if let Some(shown) = key.shown_document()
                 && !keys.contains(&shown)
             {
                 keys.push(shown);
@@ -702,7 +685,7 @@ impl OxiApp {
             self.layouts.store.layout(root).is_some_and(|layout| {
                 layout_keys(layout)
                     .iter()
-                    .any(|(_, k)| shown_document(k).as_ref() == Some(key))
+                    .any(|(_, k)| k.shown_document().as_ref() == Some(key))
             })
         });
         if still_shown {
@@ -713,7 +696,7 @@ impl OxiApp {
             .editor
             .documents
             .iter()
-            .position(|d| shows(key, d))
+            .position(|d| document_key(d) == *key)
         {
             self.conv.editor.remove_document(index);
         }
@@ -817,7 +800,7 @@ impl OxiApp {
             self.conv.editor.file_tabs.failed.remove(path);
         }
         let editor = &mut self.conv.editor;
-        match editor.documents.iter().position(|d| shows(&key, d)) {
+        match editor.documents.iter().position(|d| document_key(d) == key) {
             Some(index) => {
                 if editor.active != Some(index) {
                     editor.active = Some(index);

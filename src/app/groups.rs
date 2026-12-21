@@ -94,19 +94,6 @@ enum Body {
     OtherEditor(TabId),
 }
 
-/// Whether `key` is shown by the editor: a file, untitled buffer, the scratchpad, a diff or a
-/// commit.
-pub(crate) fn is_editor_key(key: &TabKey) -> bool {
-    matches!(
-        key,
-        TabKey::File(_)
-            | TabKey::Untitled(_)
-            | TabKey::Scratchpad
-            | TabKey::Diff { .. }
-            | TabKey::Commit(_)
-    )
-}
-
 impl OxiApp {
     /// The active worktree's layout, once its chat list has loaded.
     pub(crate) fn active_layout(&self) -> Option<&Layout> {
@@ -159,17 +146,14 @@ impl OxiApp {
     /// group's tab, which hides the editor.
     pub(crate) fn editor_tab(&self) -> Option<(TabId, &TabKey)> {
         let front = self.front_tab()?;
-        if is_editor_key(front.1) {
+        if front.1.in_editor() {
             return Some(front);
         }
         let active = self.active_layout()?.active_group();
         self.shown_groups()
             .into_iter()
             .filter(|group| *group != active)
-            .find_map(|group| {
-                self.group_front(group)
-                    .filter(|(_, key)| is_editor_key(key))
-            })
+            .find_map(|group| self.group_front(group).filter(|(_, key)| key.in_editor()))
             .or(Some(front))
     }
 
