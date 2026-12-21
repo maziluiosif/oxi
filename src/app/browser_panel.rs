@@ -754,7 +754,7 @@ impl OxiApp {
                     c_accent(),
                 ));
                 ui.add_space(12.0);
-                if ui.button("Start Browser").clicked() {
+                if crate::ui::chrome::primary_button(ui, "Start browser").clicked() {
                     mgr.spawn_ui_action(|m| async move { m.start().await.map(|_| ()) });
                 }
                 ui.add_space(14.0);
@@ -767,7 +767,7 @@ impl OxiApp {
                 ui.horizontal(|ui| {
                     ui.add_space((ui.available_width() - 250.0).max(0.0) * 0.5);
                     for preset in ["localhost:3000", "localhost:5173", "localhost:8080"] {
-                        if ui.small_button(preset).clicked() {
+                        if crate::ui::chrome::mini_button(ui, preset).clicked() {
                             let u = format!("http://{preset}");
                             self.conv.browser_ui.url_draft = u.clone();
                             mgr.spawn_ui_action(move |m| async move {
@@ -792,7 +792,7 @@ impl OxiApp {
                     .color(c_text_muted()),
                 );
                 ui.add_space(10.0);
-                if ui.button("Open Browser Settings").clicked() {
+                if crate::ui::chrome::ghost_button(ui, "Open browser settings", false).clicked() {
                     self.conv.settings_page.open = true;
                     self.conv.settings_page.tab = super::state::SettingsTab::Agent;
                 }
@@ -825,14 +825,14 @@ impl OxiApp {
                         .color(c_text()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Clear").clicked() {
+                        if crate::ui::chrome::mini_button(ui, "Clear").clicked() {
                             mgr.spawn_ui_action(|m| async move {
                                 m.console_logs(true).await.map(|_| ())
                             });
                         }
                         if snap.using_native_webview
                             && snap.running
-                            && ui.small_button("DevTools").clicked()
+                            && crate::ui::chrome::mini_button(ui, "DevTools").clicked()
                         {
                             mgr.open_devtools();
                         }
