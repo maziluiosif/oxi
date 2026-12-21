@@ -62,6 +62,8 @@ impl LayoutStore {
     /// is missing is still a workspace and keeps its layout until it is removed in oxi.
     pub(crate) fn retain_workspaces(&mut self, workspaces: &[PathBuf]) {
         self.worktrees.retain(|root, _| workspaces.contains(root));
+        self.history
+            .retain_roots(|root| workspaces.iter().any(|kept| kept == root));
         if self
             .active
             .as_ref()

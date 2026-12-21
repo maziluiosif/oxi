@@ -46,6 +46,7 @@ impl Fixture {
         let mut store = LayoutStore::default();
         store.insert(root(), Layout::new());
         store.set_active_worktree(root());
+        store.watch_front(Some(&root()));
         Self {
             store,
             world: World::default(),
@@ -56,6 +57,42 @@ impl Fixture {
         let effects = self.store.apply(&root(), command, &self.world);
         assert_invariants(self.layout());
         effects
+    }
+
+    /// Back (`true`) or forward, as the app does it: the worktree the history names comes to
+    /// the front, then the tab. Returns that worktree, or None with nowhere to go.
+    fn go(&mut self, back: bool) -> Option<PathBuf> {
+        let can_go = self.store.can_go(back);
+        let went = self.store.go(back);
+        assert_eq!(went.is_some(), can_go, "can_go says whether go goes");
+        let (root, command) = went?;
+        self.store.set_active_worktree(root.clone());
+        self.store.apply(&root, command, &self.world);
+        self.store.watch_front(Some(&root));
+        assert_invariants(self.store.layout(&root).expect("a worktree with a layout"));
+        Some(root)
+    }
+
+    /// Adds another worktree, empty.
+    fn add_worktree(&mut self, root: &Path) {
+        self.store.insert(root.to_path_buf(), Layout::new());
+    }
+
+    /// Opens `key` in worktree `root`, whichever is in front.
+    fn open_in(&mut self, root: &Path, key: TabKey) -> TabId {
+        let place = Place::Active;
+        let open = Command::Open {
+            key: key.clone(),
+            place,
+        };
+        self.store.apply(root, open, &self.world);
+        self.store.layout(root).unwrap().find(&key).expect("opened")
+    }
+
+    /// The tab in front of `root`.
+    fn front_of(&self, root: &Path) -> Option<TabKey> {
+        let layout = self.store.layout(root)?;
+        Some(layout.tab(layout.active_tab()?)?.key().clone())
     }
 
     fn layout(&self) -> &Layout {
@@ -1942,25 +1979,25 @@ fn back_and_forward_retrace_the_tabs_shown_across_kinds_and_groups() {
     let c = f.open(commit.clone());
     f.apply(Command::Split(c));
     f.apply(Command::Focus(f.layout().find(&chat_key(1)).unwrap()));
-    assert!(!f.store.can_go_forward(&root()));
+    assert!(!f.store.can_go(false));
 
-    f.apply(Command::Back);
+    f.go(true);
     assert_eq!(f.active_key(), Some(commit.clone()));
     assert_eq!(f.layout().group_of(c), Some(f.layout().active_group()));
-    f.apply(Command::Back);
+    f.go(true);
     assert_eq!(f.active_key(), Some(file("b.rs")));
-    f.apply(Command::Back);
+    f.go(true);
     assert_eq!(f.active_key(), Some(chat_key(1)));
-    assert!(!f.store.can_go_back(&root()));
-    assert_eq!(f.apply(Command::Back), vec![], "nothing further back");
+    assert!(!f.store.can_go(true));
+    assert_eq!(f.go(true), None, "nothing further back");
     assert_eq!(f.active_key(), Some(chat_key(1)));
 
-    f.apply(Command::Forward);
-    f.apply(Command::Forward);
+    f.go(false);
+    f.go(false);
     assert_eq!(f.active_key(), Some(commit));
-    f.apply(Command::Forward);
+    f.go(false);
     assert_eq!(f.active_key(), Some(chat_key(1)));
-    assert!(!f.store.can_go_forward(&root()));
+    assert!(!f.store.can_go(false));
 }
 
 #[test]
@@ -1968,13 +2005,13 @@ fn showing_another_tab_after_going_back_drops_the_forward_history() {
     let mut f = Fixture::new();
     f.open(file("a.rs"));
     f.open(file("b.rs"));
-    f.apply(Command::Back);
-    assert!(f.store.can_go_forward(&root()));
+    f.go(true);
+    assert!(f.store.can_go(false));
 
     f.open(file("c.rs"));
 
-    assert!(!f.store.can_go_forward(&root()));
-    f.apply(Command::Back);
+    assert!(!f.store.can_go(false));
+    f.go(true);
     assert_eq!(f.active_key(), Some(file("a.rs")));
 }
 
@@ -1995,14 +2032,167 @@ fn back_reopens_a_closed_file_or_diff_as_a_preview_and_skips_closed_chats_and_te
     f.apply(Command::close(terminal));
     assert_eq!(f.active_key(), Some(file("b.rs")));
 
-    f.apply(Command::Back);
+    f.go(true);
 
     assert_eq!(f.active_key(), Some(diff.clone()));
     let shown = f.layout().active_tab().unwrap();
     assert!(f.layout().tab(shown).unwrap().preview());
     assert_eq!(f.strips(), vec![vec![file("a.rs"), diff]]);
-    f.apply(Command::Back);
+    f.go(true);
     assert_eq!(f.active_key(), Some(file("a.rs")));
+}
+
+/// Two worktrees besides the fixture's, for the shared history.
+fn other() -> PathBuf {
+    PathBuf::from("/w/other")
+}
+
+fn empty() -> PathBuf {
+    PathBuf::from("/w/empty")
+}
+
+#[test]
+fn back_and_forward_cross_worktrees_one_step_per_switch() {
+    let mut f = Fixture::new();
+    f.add_worktree(&other());
+    f.open_in(&other(), chat_key(8));
+    f.open(file("a.rs"));
+    f.open(file("b.rs"));
+
+    // A click on another worktree's chat: the chat's tab comes to the front there, then the
+    // worktree does. What was in front there before was never seen.
+    f.open_in(&other(), chat_key(9));
+    f.store.watch_front(Some(&other()));
+
+    assert_eq!(f.go(true), Some(root()));
+    assert_eq!(f.active_key(), Some(file("b.rs")));
+    assert_eq!(f.go(true), Some(root()));
+    assert_eq!(f.active_key(), Some(file("a.rs")));
+    assert_eq!(f.go(true), None);
+
+    assert_eq!(f.go(false), Some(root()));
+    assert_eq!(f.go(false), Some(other()));
+    assert_eq!(f.front_of(&other()), Some(chat_key(9)));
+    assert_eq!(f.go(false), None);
+}
+
+/// Tab ids count from 1 in every worktree, so the same id in two of them is two tabs.
+#[test]
+fn a_switch_between_tabs_with_the_same_id_is_a_step() {
+    let mut f = Fixture::new();
+    f.add_worktree(&other());
+    let theirs = f.open_in(&other(), TabKey::Terminal);
+    let ours = f.open(TabKey::Terminal);
+    assert_eq!(ours, theirs);
+
+    f.store.watch_front(Some(&other()));
+
+    assert_eq!(f.go(true), Some(root()));
+    assert_eq!(f.go(false), Some(other()));
+}
+
+#[test]
+fn tabs_opened_in_a_background_worktree_are_no_steps() {
+    let mut f = Fixture::new();
+    f.add_worktree(&other());
+    f.open(file("a.rs"));
+    f.open(file("b.rs"));
+    f.go(true);
+
+    f.open_in(&other(), file("x.rs"));
+    f.open_in(&other(), chat_key(9));
+    f.store.watch_front(Some(&root()));
+
+    assert!(!f.store.can_go(true));
+    assert_eq!(f.go(false), Some(root()), "the way forward is still there");
+    assert_eq!(f.active_key(), Some(file("b.rs")));
+}
+
+#[test]
+fn an_empty_worktree_is_left_by_back_but_never_a_stop() {
+    let mut f = Fixture::new();
+    f.add_worktree(&other());
+    f.add_worktree(&empty());
+    f.open_in(&other(), chat_key(9));
+    f.open(file("a.rs"));
+
+    f.store.watch_front(Some(&empty()));
+    assert_eq!(f.go(true), Some(root()));
+    assert_eq!(f.active_key(), Some(file("a.rs")));
+    assert!(!f.store.can_go(false), "nothing to come back to");
+
+    f.store.watch_front(Some(&empty()));
+    f.store.watch_front(Some(&other()));
+    assert_eq!(f.go(true), Some(root()), "straight past the empty one");
+}
+
+/// A remote worktree shows no tabs until its server has listed its chats.
+#[test]
+fn back_from_a_worktree_whose_tabs_have_not_loaded_returns_to_the_tab_left() {
+    let mut f = Fixture::new();
+    f.open(file("a.rs"));
+    f.open(file("b.rs"));
+
+    f.store.watch_front(None);
+
+    assert_eq!(f.go(true), Some(root()));
+    assert_eq!(f.active_key(), Some(file("b.rs")));
+}
+
+#[test]
+fn a_closed_file_comes_back_in_its_own_worktree() {
+    let mut f = Fixture::new();
+    f.add_worktree(&other());
+    let theirs = TabKey::File(other().join("x.rs"));
+    let x = f.open_in(&other(), theirs.clone());
+    f.open_in(&other(), chat_key(9));
+    f.store.apply(&other(), Command::Focus(x), &f.world);
+    f.store.watch_front(Some(&other()));
+    f.open(file("a.rs"));
+    f.store.watch_front(Some(&root()));
+    f.store.apply(&other(), Command::close(x), &f.world);
+    assert_eq!(f.front_of(&other()), Some(chat_key(9)));
+
+    assert_eq!(f.go(true), Some(other()));
+
+    assert_eq!(f.front_of(&other()), Some(theirs));
+    assert_eq!(f.strips(), vec![vec![file("a.rs")]], "ours is as it was");
+    assert_eq!(f.go(false), Some(root()));
+    assert_eq!(f.go(true), Some(other()), "the preview is the same stop");
+    assert!(!f.store.can_go(true));
+}
+
+#[test]
+fn a_removed_worktree_is_no_longer_in_the_history() {
+    let mut f = Fixture::new();
+    f.add_worktree(&other());
+    f.open(file("a.rs"));
+    f.open_in(&other(), chat_key(9));
+    f.store.watch_front(Some(&other()));
+
+    f.store.retain_workspaces(&[root()]);
+    f.store.watch_front(Some(&root()));
+    assert!(!f.store.can_go(true));
+
+    f.open(file("b.rs"));
+    // Added again, its tabs are numbered from 1 like the old ones.
+    f.add_worktree(&other());
+    f.open_in(&other(), chat_key(7));
+    assert_eq!(f.go(true), Some(root()));
+    assert!(!f.store.can_go(true));
+}
+
+#[test]
+fn the_history_forgets_the_oldest_steps_beyond_its_depth() {
+    let mut f = Fixture::new();
+    for n in 0..history::DEPTH + 5 {
+        f.open(file(&format!("{n}.rs")));
+    }
+
+    let steps = std::iter::from_fn(|| f.go(true)).count();
+
+    assert_eq!(steps, history::DEPTH);
+    assert_eq!(f.active_key(), Some(file("4.rs")));
 }
 
 #[test]
@@ -2071,6 +2261,10 @@ fn invariants_hold_after_any_sequence_of_commands() {
             let key = keys[rng.below(keys.len())].clone();
             let place = [Place::Active, Place::Other, Place::After(tab)][rng.below(3)].clone();
             let command = match rng.below(22) {
+                n @ (19 | 20) => {
+                    f.go(n == 19);
+                    continue;
+                }
                 0 => Command::Open { key, place },
                 1 => Command::Preview { key, place },
                 2 => Command::Route { key, from: tab },
@@ -2100,8 +2294,6 @@ fn invariants_hold_after_any_sequence_of_commands() {
                     path: Path::new(ROOT).join(["a.rs", "b.rs", "c.rs"][rng.below(3)]),
                 },
                 18 => Command::close_editor_tabs(),
-                19 => Command::Back,
-                20 => Command::Forward,
                 _ => Command::Open {
                     key,
                     place: Place::Active,
@@ -2124,6 +2316,7 @@ fn the_layout_module_has_no_ui_dependency_and_does_no_io() {
         ("mod.rs", include_str!("mod.rs")),
         ("model.rs", include_str!("model.rs")),
         ("ops.rs", include_str!("ops.rs")),
+        ("history.rs", include_str!("history.rs")),
         ("reconcile.rs", include_str!("reconcile.rs")),
         ("migrate.rs", include_str!("migrate.rs")),
         ("status.rs", include_str!("status.rs")),

@@ -11,6 +11,7 @@
 //! items that need confirmation and were not shown are asked about on their own; the rest go
 //! ahead.
 
+mod history;
 mod migrate;
 mod model;
 mod ops;
@@ -23,6 +24,7 @@ mod tests;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use history::History;
 pub(crate) use migrate::ChatList;
 pub(crate) use model::{
     ChatRef, DiffSource, DiskStamp, DocRef, Draft, GroupId, Layout, MIN_SPLIT_RATIO, TabId, TabKey,
@@ -123,12 +125,6 @@ pub(crate) enum Command {
     },
     /// Reopens the last closed tab (⌘⇧T).
     Reopen,
-    /// Shows the tab shown before the current one, in any group: back at the left of the strip.
-    /// A closed file, diff or commit comes back as a preview; closed chats and terminals are
-    /// skipped.
-    Back,
-    /// Undoes a [`Command::Back`].
-    Forward,
     /// Forgets a chat that was deleted (after its own confirmation): stops it, closes its tab
     /// even if pinned, and drops it from the reopen stack.
     DeleteChat(ChatRef),
@@ -261,16 +257,20 @@ pub(crate) trait Facts {
 }
 
 /// Every worktree's layout, plus the runtime state kept beside it (the reopen stack, the
-/// recently focused chats). Roots are normalised by the caller, as settings normalises them.
+/// recently focused chats) and the back / forward history they share. Roots are normalised by
+/// the caller, as settings normalises them.
 #[derive(Debug, Default)]
 pub(crate) struct LayoutStore {
     worktrees: HashMap<PathBuf, Worktree>,
     active: Option<PathBuf>,
+    history: History,
 }
 
 impl LayoutStore {
     /// Adds a worktree's layout, or replaces it and its runtime state.
     pub(crate) fn insert(&mut self, root: PathBuf, layout: Layout) {
+        // A new layout numbers its tabs afresh.
+        self.history.retain_roots(|kept| kept != root);
         self.worktrees.insert(root, Worktree::new(layout));
     }
 
@@ -299,6 +299,7 @@ impl LayoutStore {
             return Vec::new();
         };
         let outcome = worktree.apply(command, facts);
+        self.record_front();
         let mut effects = outcome.effects;
         if outcome.shown && self.active.as_deref() != Some(root) {
             self.active = Some(root.to_path_buf());
@@ -353,16 +354,6 @@ impl LayoutStore {
         let changed = tab.title.as_deref() != Some(title.as_str());
         tab.title = Some(title);
         changed
-    }
-
-    /// Whether [`Command::Back`] would show something.
-    pub(crate) fn can_go_back(&self, root: &Path) -> bool {
-        self.worktrees.get(root).is_some_and(|w| w.can_go(true))
-    }
-
-    /// Whether [`Command::Forward`] would show something.
-    pub(crate) fn can_go_forward(&self, root: &Path) -> bool {
-        self.worktrees.get(root).is_some_and(|w| w.can_go(false))
     }
 
     /// The chat the composer and other chat-wide code act on: the focused group's active

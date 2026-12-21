@@ -32,7 +32,8 @@ enum SwitcherPick {
 impl OxiApp {
     /// Central region manual split: sidebar | chat.
     pub(super) fn render_main_area(&mut self, ui: &mut Ui) {
-        const SIDEBAR_W_MIN: f32 = 120.0;
+        // Never narrower than the window controls and buttons over its header.
+        const SIDEBAR_W_MIN: f32 = crate::ui::window_chrome::WINDOW_CONTROLS_W.max(120.0);
         const SIDEBAR_W_MAX: f32 = 520.0;
         let full_h = ui.available_height();
 

@@ -3,8 +3,7 @@
 //!
 //! A chat tab shows its chat's provider icon, status glyph and title, bold while the chat is
 //! unseen; a file, untitled buffer, diff or commit tab its icon and label (see [`file_tab`]); a
-//! terminal tab what runs in it. The tab in front is highlighted. Back / forward at the left
-//! retrace the tabs shown, in any group, one history per worktree. The strip scrolls sideways
+//! terminal tab what runs in it. The tab in front is highlighted. The strip scrolls sideways
 //! when the tabs overflow, "+" opens a new chat, terminal or untitled file, and "⌄" lists every
 //! tab. A tab's ✕, a middle click or its menu's Close closes it; a closed chat is stopped and
 //! archived. Every tab's menu also has Close Others, Close to the Right and Pin / Unpin. A pinned
@@ -40,7 +39,6 @@ const MENU_BUTTON: egui::Vec2 = egui::vec2(24.0, 22.0);
 const MENU_BUTTON_GAP: f32 = 4.0;
 /// The widest a tab's name is drawn in the all-tabs menu.
 const TAB_LIST_W: f32 = 360.0;
-const NAV_W: f32 = 22.0;
 
 /// How a tab of the strip is drawn this frame.
 #[derive(Clone, Copy)]
@@ -101,8 +99,6 @@ enum StripAction {
     NewFile,
     /// A file, untitled buffer, the scratchpad, a diff or a commit's tab.
     File(TabId, FileTabAction),
-    /// Back (`true`) or forward through the tabs shown.
-    Go(bool),
 }
 
 impl OxiApp {
@@ -136,11 +132,6 @@ impl OxiApp {
             None => self.layouts.strip_shown.remove(&group),
         };
         let labels = self.file_tab_labels(&tabs);
-        let root = self.layout_root(wi);
-        let can_go = [
-            self.layouts.store.can_go_back(&root),
-            self.layouts.store.can_go_forward(&root),
-        ];
         let mut action = None;
         let strip =
             egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), STRIP_H));
@@ -149,15 +140,6 @@ impl OxiApp {
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                for (back, icon, label) in [
-                    (true, ICON_CHEVRON_LEFT, "Go Back"),
-                    (false, ICON_CHEVRON_RIGHT, "Go Forward"),
-                ] {
-                    let enabled = can_go[usize::from(!back)];
-                    if nav_button(ui, icon, label, enabled).clicked() {
-                        action = Some(StripAction::Go(back));
-                    }
-                }
                 let buttons_w = 2.0 * MENU_BUTTON.x + 3.0 * MENU_BUTTON_GAP;
                 let strip_w = (ui.available_width() - buttons_w).max(0.0);
                 egui::ScrollArea::horizontal()
@@ -258,7 +240,6 @@ impl OxiApp {
             Some(StripAction::NewTerminal) => self.open_terminal_tab(),
             Some(StripAction::NewFile) => self.new_untitled_file(),
             Some(StripAction::File(tab, action)) => self.file_tab_action(ui.ctx(), tab, action),
-            Some(StripAction::Go(back)) => self.go_through_tabs(back),
             None => {}
         }
     }
@@ -271,16 +252,39 @@ impl OxiApp {
         }
     }
 
-    /// Back (`true`) or forward through the tabs the active worktree showed: the tab comes to
-    /// the front as a click on it would bring it. A closed file, diff or commit comes back as a
-    /// preview.
+    /// Go Back and Go Forward, in the window's top-left corner. Not over Settings, which is no
+    /// stop on the way.
+    pub(super) fn render_history_buttons(&mut self, ui: &mut Ui) {
+        if self.conv.settings_page.open {
+            return;
+        }
+        let store = &self.layouts.store;
+        let can_go = [store.can_go(true), store.can_go(false)];
+        if let Some(back) = crate::ui::window_chrome::history_buttons(ui, can_go) {
+            self.go_through_tabs(back);
+        }
+    }
+
+    /// Back (`true`) or forward through the tabs shown, in any worktree: the tab comes to the
+    /// front as a click on it would bring it, its worktree with it. A closed file, diff or
+    /// commit comes back as a preview.
     pub(crate) fn go_through_tabs(&mut self, back: bool) {
-        let wi = self.conv.active_workspace;
-        let command = if back {
-            super::layout::Command::Back
-        } else {
-            super::layout::Command::Forward
+        // A click earlier this frame may have changed what is in front.
+        self.watch_front_tab();
+        let Some((root, command)) = self.layouts.store.go(back) else {
+            return;
         };
+        let Some(wi) = (0..self.conv.workspaces.len()).find(|&wi| self.layout_root(wi) == root)
+        else {
+            return;
+        };
+        if wi != self.conv.active_workspace {
+            self.select_workspace(wi);
+            let host = crate::remote::host_of(&self.conv.workspaces[wi].root_path);
+            if let Some(host) = host.map(str::to_owned) {
+                self.ensure_remote_connected(&host);
+            }
+        }
         self.apply_layout(wi, command);
         if let Some((tab, _)) = self.front_tab() {
             self.show_tab(tab);
@@ -782,30 +786,6 @@ fn tab_digit(event: &egui::Event, mac: bool) -> Option<usize> {
         return None;
     }
     super::file_explorer::digit(physical_key.unwrap_or(*key))
-}
-
-/// Back or forward at the left of the strip: a chevron, faint while there is nowhere to go.
-fn nav_button(ui: &mut Ui, icon: &str, label: &str, enabled: bool) -> egui::Response {
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(NAV_W, STRIP_H - 4.0), sense);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
-    let hovered = enabled && response.hovered();
-    if hovered {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(RADIUS_ROW), c_row_hover());
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let color = match (enabled, hovered) {
-        (false, _) => c_text_faint(),
-        (true, true) => c_text(),
-        (true, false) => c_text_muted(),
-    };
-    crate::ui::chrome::paint_icon_glyph(ui.painter(), rect.center(), icon, FS_SMALL, color);
-    response.on_hover_text(label)
 }
 
 #[cfg(test)]

@@ -102,7 +102,7 @@ oxi adopts a layout modelled on Orca:
 56. As an oxi user, I want New File to create an untitled buffer that becomes a file tab when I save it, merging into an existing tab if that path is already open, so that I can draft before choosing a path.
 57. As an oxi user, I want middle-click to close a tab (except a pinned one), so that closing is quick.
 58. As an oxi user, I want a tab context menu with Close, Close Others, Close to the Right, Pin/Unpin, Split Right / Move to Other Group, Rename, Copy Path, Reveal in Explorer and Mark Read/Unread, so that every tab action is in one place.
-59. As an oxi user, I want back/forward navigation at the left of the strip that covers every tab kind, with one history per worktree, so that I can retrace my steps across chats, files and diffs.
+59. As an oxi user, I want back/forward buttons beside the left sidebar's toggle that cover every tab kind, with one history across every worktree, so that I can retrace my steps across chats, files, diffs and projects (ticket 28).
 60. As an oxi user, I want the scratchpad to stay one shared document that can be a tab in any worktree, so that my notes are the same everywhere.
 
 ### Splits
@@ -364,7 +364,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
 
 Double-clicking, editing, pinning or dragging a preview tab makes it permanent.
 
-- **Back/forward** covers every tab kind. There is one history per worktree, and it can move between groups *(default)*.
+- **Back/forward** covers every tab kind. There is one history across every worktree, local and remote; it moves between groups and switches worktree. A worktree with no tabs is not a stop, and tabs opened in a background worktree are not recorded (ticket 28).
 - **The landing view** of an empty worktree offers New Chat (⌘N), New Terminal (⌘T) and Open File (⌘P). It also lists the worktree's recently archived chats *(default)*.
 - **When the centre is narrower than 640 px**, the second group is hidden but not removed. A hidden group does not count as visible for the unseen rule *(default)*.
 

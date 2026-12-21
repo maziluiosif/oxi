@@ -1,5 +1,6 @@
 //! Top window chrome: unified transparent title bar on macOS (traffic lights + drag strip),
-//! and consistent top-corner toggles for the left and right sidebars on every platform.
+//! consistent top-corner toggles for the left and right sidebars on every platform, and back /
+//! forward beside the left one.
 
 use eframe::egui::{self, Id, Rect, Sense, Ui, ViewportBuilder, ViewportCommand};
 
@@ -16,6 +17,9 @@ const MACOS_TRAFFIC_LIGHTS_W: f32 = 76.0;
 
 const TOGGLE_SIZE: f32 = 28.0;
 const RIGHT_TOGGLE_MARGIN: f32 = 8.0;
+/// The Go Back and Go Forward buttons, right of the left sidebar's toggle.
+const HISTORY_BUTTON: egui::Vec2 = egui::vec2(24.0, 26.0);
+const HISTORY_GAP: f32 = 4.0;
 
 const fn sidebar_toggle_x(is_macos: bool) -> f32 {
     if is_macos {
@@ -25,8 +29,12 @@ const fn sidebar_toggle_x(is_macos: bool) -> f32 {
     }
 }
 
+const fn history_buttons_x(is_macos: bool) -> f32 {
+    sidebar_toggle_x(is_macos) + TOGGLE_SIZE + HISTORY_GAP
+}
+
 const fn window_controls_width(is_macos: bool) -> f32 {
-    sidebar_toggle_x(is_macos) + TOGGLE_SIZE + 6.0
+    history_buttons_x(is_macos) + 2.0 * HISTORY_BUTTON.x + 6.0
 }
 
 const SIDEBAR_TOGGLE_X: f32 = sidebar_toggle_x(cfg!(target_os = "macos"));
@@ -91,6 +99,66 @@ pub fn sidebar_toggle(ui: &mut Ui, open: bool) -> bool {
         open,
         PanelSide::Left,
     )
+}
+
+/// Go Back and Go Forward, right of [`sidebar_toggle`]; `can_go` says whether each leads
+/// anywhere. Returns which was clicked: back (`true`) or forward.
+pub fn history_buttons(ui: &mut Ui, can_go: [bool; 2]) -> Option<bool> {
+    let left_top = ui.ctx().content_rect().min
+        + egui::vec2(
+            history_buttons_x(cfg!(target_os = "macos")),
+            (TITLEBAR_H - HISTORY_BUTTON.y) * 0.5,
+        );
+    let mut clicked = None;
+    for (i, (icon, label)) in [
+        (crate::theme::ICON_CHEVRON_LEFT, "Go Back"),
+        (crate::theme::ICON_CHEVRON_RIGHT, "Go Forward"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rect = Rect::from_min_size(
+            left_top + egui::vec2(i as f32 * HISTORY_BUTTON.x, 0.0),
+            HISTORY_BUTTON,
+        );
+        if history_button(ui, rect, icon, label, can_go[i]) {
+            clicked = Some(i == 0);
+        }
+    }
+    clicked
+}
+
+fn history_button(ui: &mut Ui, rect: Rect, icon: &str, label: &str, enabled: bool) -> bool {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(rect, Id::new(("titlebar_history", label)), sense);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled && ui.is_enabled(), label)
+    });
+    let radius = egui::CornerRadius::same(crate::theme::RADIUS_ROW);
+    let hovered = enabled && (response.hovered() || response.has_focus());
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter()
+            .rect_filled(rect, radius, crate::theme::c_row_hover());
+    }
+    let color = match (enabled, hovered) {
+        (false, _) => crate::theme::c_text_faint(),
+        (true, true) => crate::theme::c_text(),
+        (true, false) => crate::theme::c_text_muted(),
+    };
+    crate::ui::chrome::paint_icon_glyph(
+        ui.painter(),
+        rect.center(),
+        icon,
+        crate::theme::FS_SMALL,
+        color,
+    );
+    crate::ui::chrome::keyboard_focus_ring(ui, &response, radius);
+    response.on_hover_text(label).clicked()
 }
 
 /// Mirror of [`sidebar_toggle`] in the window's top-right corner, for the right sidebar.
@@ -208,8 +276,8 @@ fn panel_toggle(
     response.on_hover_text(label).clicked()
 }
 
-/// Space for native controls (macOS traffic lights) and the sidebar toggle when a top strip
-/// reaches the window's left edge.
+/// Space for native controls (macOS traffic lights), the sidebar toggle and back / forward when a
+/// top strip reaches the window's left edge.
 pub const WINDOW_CONTROLS_W: f32 = window_controls_width(cfg!(target_os = "macos"));
 
 /// Room the top-right sidebar toggle needs when a strip reaches the window's right edge.
@@ -227,15 +295,15 @@ mod tests {
         }
         assert_eq!(TITLEBAR_H, CHAT_HEADER_H);
 
-        // macOS leaves room for the traffic lights plus the sidebar toggle.
+        // macOS leaves room for the traffic lights, the sidebar toggle and back / forward.
         assert_eq!(sidebar_toggle_x(true), 80.0);
-        assert_eq!(window_controls_width(true), 114.0);
-        assert!(window_controls_width(true) > sidebar_toggle_x(true) + TOGGLE_SIZE);
+        assert_eq!(history_buttons_x(true), 112.0);
+        assert_eq!(window_controls_width(true), 166.0);
 
-        // Windows and Linux have no traffic lights in content_rect, only the sidebar toggle.
+        // Windows and Linux have no traffic lights in content_rect.
         assert_eq!(sidebar_toggle_x(false), 8.0);
-        assert_eq!(window_controls_width(false), 42.0);
-        assert!(window_controls_width(false) > sidebar_toggle_x(false) + TOGGLE_SIZE);
+        assert_eq!(history_buttons_x(false), 40.0);
+        assert_eq!(window_controls_width(false), 94.0);
 
         // The right sidebar toggle's inset matches across every platform.
         assert_eq!(RIGHT_CONTROLS_W, 38.0);

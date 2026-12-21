@@ -10,9 +10,6 @@ use super::{Busy, ChatFacts, Command, Confirm, ConfirmItem, Effect, Facts, Place
 /// How many closed tabs ⌘⇧T can bring back, per worktree.
 const REOPEN_DEPTH: usize = 10;
 
-/// How many tabs back / forward remember, each way, per worktree.
-const HISTORY_DEPTH: usize = 50;
-
 /// One worktree's layout and its in-memory companions.
 #[derive(Debug)]
 pub(super) struct Worktree {
@@ -22,19 +19,8 @@ pub(super) struct Worktree {
     /// Chat tabs in the order they were last the focused group's active tab, the most recent
     /// first. May list closed tabs.
     recent_chats: Vec<TabId>,
-    /// The tabs shown before the current one, the most recent last, and those back went past.
-    back: Vec<Visit>,
-    forward: Vec<Visit>,
     /// What each chat tab showed when last watched, for its unseen flag.
     pub(super) watched: HashMap<TabId, Watched>,
-}
-
-/// A tab that was the focused group's active tab, for back / forward. Its key finds it again
-/// after its id changed, or reopens it once closed.
-#[derive(Clone, Debug)]
-struct Visit {
-    tab: TabId,
-    key: TabKey,
 }
 
 /// A closed tab ⌘⇧T can bring back, and where it was.
@@ -68,23 +54,12 @@ impl Worktree {
             layout,
             reopen: VecDeque::new(),
             recent_chats: Vec::new(),
-            back: Vec::new(),
-            forward: Vec::new(),
             watched: HashMap::new(),
         }
     }
 
     pub(super) fn apply(&mut self, command: Command, facts: &dyn Facts) -> Outcome {
-        let navigating = matches!(command, Command::Back | Command::Forward);
-        let before = self.visit();
         let outcome = self.run(command, facts);
-        if !navigating
-            && let Some(before) = before
-            && self.layout.active_tab() != Some(before.tab)
-        {
-            push_visit(&mut self.back, before);
-            self.forward.clear();
-        }
         if let Some(tab) = self.layout.active_tab()
             && self.layout.tab(tab).is_some_and(|t| t.key.chat().is_some())
         {
@@ -195,8 +170,6 @@ impl Worktree {
                 })
             }
             Command::Reopen => self.reopen(facts),
-            Command::Back => self.go(true, facts),
-            Command::Forward => self.go(false, facts),
             Command::DeleteChat(chat) => self.delete_chat(chat, facts),
             Command::Merge => {
                 if let [first, second] = self.layout.groups()[..] {
@@ -660,75 +633,19 @@ impl Worktree {
         }
     }
 
-    /// The focused group's active tab, as back / forward remember it.
-    fn visit(&self) -> Option<Visit> {
-        let tab = self.layout.active_tab()?;
-        Some(Visit {
-            tab,
-            key: self.layout.tab(tab)?.key.clone(),
-        })
-    }
-
-    /// Whether back (or forward) would show something.
-    pub(super) fn can_go(&self, back: bool) -> bool {
-        let stack = if back { &self.back } else { &self.forward };
-        let current = self.layout.active_tab();
-        stack.iter().any(|visit| {
-            self.revisit(visit)
-                .is_some_and(|found| found.is_none() || found != current)
-        })
-    }
-
-    /// Back (or forward): shows the most recent visit that can be shown, and remembers the
-    /// current tab the other way.
-    fn go(&mut self, back: bool, facts: &dyn Facts) -> Outcome {
-        let current = self.visit();
-        loop {
-            let stack = if back {
-                &mut self.back
-            } else {
-                &mut self.forward
-            };
-            let Some(visit) = stack.pop() else {
-                return Outcome::default();
-            };
-            let Some(found) = self.revisit(&visit) else {
-                continue;
-            };
-            if current.as_ref().is_some_and(|c| Some(c.tab) == found) {
-                continue;
-            }
-            let outcome = match found {
-                Some(tab) => Outcome {
-                    effects: Vec::new(),
-                    shown: self.layout.focus(tab),
-                },
-                None => self.open(visit.key, Place::Active, true, facts),
-            };
-            if let Some(current) = current {
-                let other = if back {
-                    &mut self.forward
-                } else {
-                    &mut self.back
-                };
-                push_visit(other, current);
-            }
-            return outcome;
+    /// Where back / forward find a tab they remember as `tab`, showing `key`: `Some(Some(tab))`
+    /// while it (or another with its key) is open, `Some(None)` for a closed file, diff or
+    /// commit that a preview can bring back, `None` for a closed chat, terminal or untitled
+    /// buffer.
+    pub(super) fn revisit(&self, tab: TabId, key: &TabKey) -> Option<Option<TabId>> {
+        if self.layout.tab(tab).is_some() {
+            return Some(Some(tab));
         }
-    }
-
-    /// Where `visit` is now: `Some(Some(tab))` while its tab (or another with its key) is
-    /// open, `Some(None)` for a closed file, diff or commit that a preview can bring back,
-    /// `None` for a closed chat, terminal or untitled buffer.
-    fn revisit(&self, visit: &Visit) -> Option<Option<TabId>> {
-        if self.layout.tab(visit.tab).is_some() {
-            return Some(Some(visit.tab));
-        }
-        if let Some(tab) = self.existing(&visit.key) {
+        if let Some(tab) = self.existing(key) {
             return Some(Some(tab));
         }
         matches!(
-            visit.key,
+            key,
             TabKey::File(_) | TabKey::Diff { .. } | TabKey::Commit(_) | TabKey::Scratchpad
         )
         .then_some(None)
@@ -852,17 +769,6 @@ impl Worktree {
         active
             .chain(self.recent_chats.iter().copied())
             .find_map(|tab| self.layout.tab(tab)?.key.chat())
-    }
-}
-
-/// Remembers `visit` on top of `stack`, once, forgetting the oldest beyond the depth.
-fn push_visit(stack: &mut Vec<Visit>, visit: Visit) {
-    if stack.last().is_some_and(|top| top.tab == visit.tab) {
-        return;
-    }
-    stack.push(visit);
-    if stack.len() > HISTORY_DEPTH {
-        stack.remove(0);
     }
 }
 

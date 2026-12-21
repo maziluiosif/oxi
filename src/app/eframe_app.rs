@@ -226,6 +226,7 @@ impl eframe::App for OxiApp {
         if crate::ui::window_chrome::sidebar_toggle(ui, self.conv.sidebar.open) {
             self.request_settings_exit(super::state::SettingsExitAction::ToggleSidebar);
         }
+        self.render_history_buttons(ui);
         let right_shown = self.conv.right_sidebar.open && !self.conv.settings_page.open;
         if crate::ui::window_chrome::right_sidebar_toggle(ui, right_shown) {
             // Settings covers an open right sidebar: leaving Settings is what reveals it.

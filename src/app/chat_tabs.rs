@@ -153,10 +153,7 @@ impl OxiApp {
     /// effects. The other effects are returned for the caller.
     pub(crate) fn apply_layout(&mut self, wi: usize, command: Command) -> Vec<Effect> {
         // These open a preview, which can take the place of the group's preview tab.
-        let replaces = matches!(
-            command,
-            Command::Preview { .. } | Command::Back | Command::Forward
-        );
+        let replaces = matches!(command, Command::Preview { .. });
         let open_before = if replaces {
             self.document_tab_keys(wi)
         } else {
@@ -306,6 +303,7 @@ impl OxiApp {
     ///   worktree switches chats the usual way when its tab changed. A worktree with no chat tab
     ///   has no current chat (`current_chat_key`): its row cache stays where it was.
     /// - Closed chats get their archive time once their stop has finished.
+    /// - Back / forward note the tab in front, whatever brought it there.
     pub(crate) fn follow_layout(&mut self) {
         self.settle_archive_times();
         for wi in 0..self.conv.workspaces.len() {
@@ -337,6 +335,16 @@ impl OxiApp {
                 .insert(root, unix_secs(SystemTime::now()));
             self.layouts.changed();
         }
+        self.watch_front_tab();
+    }
+
+    /// Tells back / forward which worktree is in front, and so which tab.
+    pub(crate) fn watch_front_tab(&mut self) {
+        let root = self.layout_root(self.conv.active_workspace);
+        let loaded = self.layouts.is_loaded(&root);
+        self.layouts
+            .store
+            .watch_front(loaded.then_some(root.as_path()));
     }
 
     /// Upgrades new chats' tabs whose session file now exists, and drops the tabs of new chats

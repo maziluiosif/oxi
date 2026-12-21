@@ -199,10 +199,10 @@ fn a_single_click_opens_a_preview_the_next_one_replaces_and_a_double_click_or_ed
     assert!(previews(&app).is_empty(), "a double click keeps it");
 }
 
-/// Seam 3: back / forward at the left of the strip retrace chats, files, diffs and commits; a
+/// Seam 3: back / forward in the window's top-left corner retrace chats, files, diffs and commits; a
 /// preview tab reads as one, and a double click keeps it.
 #[test]
-fn the_strip_goes_back_and_forward_and_keeps_a_double_clicked_preview() {
+fn the_window_goes_back_and_forward_and_the_strip_keeps_a_double_clicked_preview() {
     use egui_kittest::kittest::Queryable as _;
 
     let folder = Folder::new(&["a.rs"]);
@@ -218,14 +218,14 @@ fn the_strip_goes_back_and_forward_and_keeps_a_double_clicked_preview() {
                 0 => crate::theme::apply_theme(ui.ctx(), "dark"),
                 _ => {
                     frame(app);
+                    ui.add_space(crate::ui::window_chrome::TITLEBAR_H);
                     app.render_focused_tab_strip(ui);
+                    app.render_history_buttons(ui);
                 }
             },
             app,
         );
     harness.run_steps(3);
-    let back = harness.get_by_label("Go Back").rect();
-    assert!(back.right() <= harness.get_by_label("Chat 1").rect().left());
 
     harness.get_by_label("Go Back").click();
     harness.run_steps(2);
@@ -309,6 +309,109 @@ fn diff_and_commit_tabs_are_not_saved_and_their_neighbour_shows_after_a_restart(
     let second = started();
     assert_eq!(strip(&second), ["Chat 1", "a.rs"]);
     assert_eq!(shown(&second), "a.rs");
+}
+
+/// The files, chats and terminals of each worktree come back with it.
+#[test]
+fn going_back_and_forward_switches_worktree() {
+    let (one, two) = (Folder::new(&["a.rs", "b.rs"]), Folder::new(&["x.rs"]));
+    let mut app = app(&[&one, &two]);
+    app.restore_layouts();
+    frame(&mut app);
+    assert!(!app.layouts.store.can_go(true), "startup is no step");
+    app.open_editor_file(one.join("a.rs"));
+    frame(&mut app);
+    app.select_workspace(1);
+    frame(&mut app);
+    app.open_editor_file(two.join("x.rs"));
+    frame(&mut app);
+    // Straight from the file to a chat of the other worktree, as a click in the sidebar does.
+    app.select_session_in_workspace(0, 0);
+    frame(&mut app);
+
+    let mut went = Vec::new();
+    for back in [true, true, true, true, true, false, false, false, false] {
+        app.go_through_tabs(back);
+        frame(&mut app);
+        went.push((app.conv.active_workspace, shown(&app)));
+    }
+
+    let expected = [
+        (1, "x.rs"),
+        (1, "Chat 2"),
+        (0, "a.rs"),
+        (0, "Chat 1"),
+        (0, "Chat 1"), // nothing further back
+        (0, "a.rs"),
+        (1, "Chat 2"),
+        (1, "x.rs"),
+        (0, "Chat 1"),
+    ];
+    assert_eq!(went, expected.map(|(wi, name)| (wi, name.to_string())));
+    assert!(!app.layouts.store.can_go(false));
+}
+
+#[test]
+fn going_back_to_a_file_closed_in_another_worktree_reopens_it_there() {
+    let (one, two) = (Folder::new(&["a.rs"]), Folder::new(&["x.rs"]));
+    let mut app = app(&[&one, &two]);
+    app.restore_layouts();
+    app.open_editor_file(one.join("a.rs"));
+    frame(&mut app);
+    app.request_close_tab(tab(&app, "a.rs").tab());
+    frame(&mut app);
+    app.select_workspace(1);
+    frame(&mut app);
+
+    app.go_through_tabs(true);
+    frame(&mut app);
+    assert_eq!(app.conv.active_workspace, 0);
+    assert_eq!(shown(&app), "Chat 1");
+    app.go_through_tabs(true);
+    frame(&mut app);
+    assert_eq!(shown(&app), "a.rs");
+    assert_eq!(previews(&app), ["a.rs"]);
+}
+
+/// The buttons are in the window's corner, so an empty worktree has them too; Settings hides
+/// them.
+#[test]
+fn back_leaves_an_empty_worktree_and_settings_hides_the_buttons() {
+    use egui_kittest::kittest::Queryable as _;
+
+    let (one, two) = (Folder::new(&[]), Folder::new(&[]));
+    let mut app = app(&[&one, &two]);
+    app.conv.workspaces[1].sessions[0].session_file = None;
+    app.restore_layouts();
+    frame(&mut app);
+    app.select_workspace(1);
+    frame(&mut app);
+    assert!(app.front_tab().is_none(), "the landing view");
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(eframe::egui::vec2(900.0, 200.0))
+        .build_ui_state(
+            |ui, app: &mut crate::app::OxiApp| match ui.ctx().cumulative_frame_nr() {
+                0 => crate::theme::apply_theme(ui.ctx(), "dark"),
+                _ => {
+                    frame(app);
+                    app.render_history_buttons(ui);
+                }
+            },
+            app,
+        );
+    harness.run_steps(3);
+
+    harness.get_by_label("Go Back").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().conv.active_workspace, 0);
+    assert_eq!(shown(harness.state()), "Chat 1");
+    harness.get_by_label("Go Forward").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().conv.active_workspace, 0, "nowhere to go");
+
+    harness.state_mut().conv.settings_page.open = true;
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Go Back").is_none());
 }
 
 #[test]
