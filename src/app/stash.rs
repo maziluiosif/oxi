@@ -80,7 +80,7 @@ impl OxiApp {
         }
     }
 
-    /// Puts `draft` with the stashed drafts: the text of a closed chat that was never sent (Q56).
+    /// Puts `draft` with the stashed drafts: the unsent text of a closed chat is kept, not lost.
     pub(super) fn stash_draft(&mut self, draft: QueuedSend) {
         self.conv.composer.stash.push(draft);
         self.save_stash();

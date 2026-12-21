@@ -573,7 +573,7 @@ fn the_split_ratio_is_clamped_to_between_a_fifth_and_four_fifths() {
     }
 }
 
-// Q55, Q61: a chat archived here and continued from another client
+// A chat archived here and continued from another client
 
 /// Chat `n`, archived here at 100, whose newest user message was written at `message`.
 fn archived_here(n: u32, message: Option<u64>) -> SessionInfo {
@@ -653,7 +653,7 @@ fn a_continued_chat_that_still_has_its_tab_keeps_it_in_place() {
     assert_eq!(strips(&layout), vec![vec![chat_key(3), file("a.rs")]]);
 }
 
-// Owned chats (Q43)
+// Owned chats
 
 #[test]
 fn owned_chats_are_never_added_even_when_continued() {

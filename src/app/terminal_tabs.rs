@@ -1,4 +1,4 @@
-//! Terminal tabs: shells in the centre's tab strip, beside chats and files (Q11, Q20).
+//! Terminal tabs: shells in the centre's tab strip, beside chats and files.
 //!
 //! The layout keeps each terminal tab and the directory its shell starts in. The shells
 //! themselves are kept here, by worktree root and tab id, apart from the bottom panel's: a
@@ -399,7 +399,7 @@ impl OxiApp {
                 if let Some(tab) = self.terminal_tab_in_front() {
                     self.request_close_tab(tab);
                 } else if command == TabCommandKey::Close {
-                    // The chat in front (ticket 10).
+                    // Else the chat in front.
                     self.close_current_chat_tab();
                 }
             }
@@ -440,7 +440,7 @@ pub(crate) enum TabCommandKey {
     CloseTerminal,
 }
 
-/// What a key press does to the tabs, given where focus is (spec "Keyboard shortcuts", Q54).
+/// What a key press does to the tabs, given where focus is.
 /// Off macOS, Ctrl+T and Ctrl+W go to a focused shell, Ctrl+T is Transpose in the editor, and
 /// Ctrl+Shift+W closes a focused terminal tab. On macOS ⌘ never reaches a shell. New File is
 /// ⌥⌘N on macOS and has no keys elsewhere (Ctrl+Alt+N is AltGr+N on some layouts).

@@ -1,4 +1,4 @@
-//! The landing view: the centre of a worktree with no tabs (Q26), a starting point instead of
+//! The landing view: the centre of a worktree with no tabs, a starting point instead of
 //! a blank screen.
 
 use eframe::egui::{self, Ui};

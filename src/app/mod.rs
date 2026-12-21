@@ -41,14 +41,14 @@ mod focus_mode;
 mod fork;
 mod frame_stats;
 mod git_panel;
+mod groups;
 mod image_gen_chat;
 mod import_sessions;
 mod input_history;
 mod key_guard;
 mod landing;
-// The app uses the chat tab commands so far (ticket 09); closing, pinning, splits and the other
-// tab kinds (tickets 10–19) use the rest.
-mod groups;
+// Tests drive commands the app doesn't issue itself (`FocusOtherGroup`: ⌘\ goes through
+// `focus_group`; `close_editor_tabs`: Close All builds its confirmed command).
 #[cfg_attr(not(test), allow(dead_code))]
 mod layout;
 mod links;

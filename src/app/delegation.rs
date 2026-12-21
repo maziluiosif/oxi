@@ -196,7 +196,7 @@ impl OxiApp {
     }
 
     /// The chats of `lead`'s delegated tasks and workers that still run: closing the lead
-    /// stops them (Q53).
+    /// stops them, since they live and die with their lead.
     pub(crate) fn running_owned_chats(&self, lead: SessionKey) -> Vec<String> {
         let parent = self.acp_session_key(lead);
         self.conv
@@ -214,7 +214,7 @@ impl OxiApp {
             .collect()
     }
 
-    /// Stops the delegated task or worker whose chat is `file`, as closing its lead asks (Q53).
+    /// Stops the delegated task or worker whose chat is `file`, as closing its lead asks.
     /// `false` when no task has that chat.
     pub(crate) fn stop_owned_chat(&mut self, file: &str) -> bool {
         let Some(index) = self

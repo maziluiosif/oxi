@@ -365,7 +365,7 @@ impl LayoutStore {
         self.worktrees.get(root).is_some_and(|w| w.can_go(false))
     }
 
-    /// The chat the composer and other chat-wide code act on (Q62): the focused group's active
+    /// The chat the composer and other chat-wide code act on: the focused group's active
     /// tab if it is a chat, else the worktree's most recently focused chat tab, else none.
     pub(crate) fn current_chat(&self, root: &Path) -> Option<&ChatRef> {
         self.worktrees.get(root)?.current_chat()

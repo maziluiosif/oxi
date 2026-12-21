@@ -1418,7 +1418,7 @@ fn close_all_editor_tabs_leaves_pinned_tabs_chats_and_terminals_and_asks_once() 
     );
 }
 
-// Two-step confirmation (Q52)
+// Two-step confirmation
 
 #[test]
 fn a_confirmed_close_asks_again_only_about_items_that_became_busy_or_unsaved() {
@@ -1596,7 +1596,7 @@ fn reopening_a_tab_that_is_open_again_focuses_it() {
     assert_eq!(f.active_key(), Some(file("a.rs")));
 }
 
-// Deleting a chat (Q64)
+// Deleting a chat
 
 #[test]
 fn deleting_a_chat_stops_it_and_closes_its_tab_even_if_pinned_without_a_reopen_entry() {
@@ -1874,7 +1874,7 @@ fn a_worktree_without_a_layout_is_left_alone() {
     assert!(f.store.layout(&unknown).is_none());
 }
 
-// The current chat (Q62)
+// The current chat
 
 #[test]
 fn the_current_chat_is_the_focused_groups_active_chat() {

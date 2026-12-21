@@ -1,9 +1,9 @@
 //! `layout.json`: every worktree's layout and the global layout state, kept across restarts.
 //!
-//! The file is versioned JSON in the config directory (Q22/Q32). A change marks it dirty; it is
+//! The file is versioned JSON in the config directory. A change marks it dirty; it is
 //! written atomically and privately a moment later, and at quit. A file that can't be read is
 //! kept beside it and rebuilt; a file from a newer oxi is backed up before it is replaced. There
-//! is no lock: when two oxi processes write it, the last one wins (Q63).
+//! is no lock: when two oxi processes write it, the last one wins.
 //!
 //! Layouts are read as written, keeping their tab ids (side files are named after them):
 //! reconcile repairs them (dangling ids, empty groups, missing active tabs) against the
@@ -38,13 +38,14 @@ const MAX_WAIT: Duration = Duration::from_secs(5);
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct LayoutFile {
     /// The one-time "moved to History" notice was handled. Migration itself runs for each
-    /// worktree without a layout (Q49).
+    /// worktree without a layout.
     pub(crate) migrated_v1: bool,
     /// The worktree shown at quit.
     pub(crate) active_worktree: Option<PathBuf>,
     /// When each worktree was last visited.
     pub(crate) last_visited: BTreeMap<PathBuf, u64>,
-    /// When each chat this app archived was archived, by session file (Q55, Q61).
+    /// When each chat this app archived was archived, by session file: a user message another
+    /// client adds after that brings the chat back.
     pub(crate) archived_at: BTreeMap<PathBuf, u64>,
     /// Each worktree's layout, by root.
     pub(crate) worktrees: BTreeMap<PathBuf, Layout>,
@@ -230,7 +231,7 @@ pub(crate) fn workspace_state_root(data_dir: &Path) -> PathBuf {
 }
 
 /// The folder holding worktree `root`'s side files (terminal scrollback, unsaved buffers):
-/// `<data dir>/workspace-state/--<root>--/`, named like the worktree's session directory (Q33/Q34).
+/// `<data dir>/workspace-state/--<root>--/`, named like the worktree's session directory.
 pub(crate) fn workspace_state_dir(data_dir: &Path, root: &Path) -> PathBuf {
     crate::fsutil::workspace_dir(&workspace_state_root(data_dir), root)
 }

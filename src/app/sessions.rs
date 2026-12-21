@@ -187,7 +187,8 @@ impl OxiApp {
         });
         let added = self.conv.workspaces.len() - 1;
         if !crate::remote::is_remote(&self.conv.workspaces[added].root_path) {
-            // Its chats are listed: a folder that already has chats is migrated (Q49).
+            // Its chats are listed: a folder that already has chats gets its first tabs from
+            // them.
             self.layout_chats_loaded(added);
         }
         self.select_workspace(added);
@@ -432,7 +433,7 @@ impl OxiApp {
         let delete_key = self.session_key(active_key.workspace_idx, idx);
         let workspace_idx = active_key.workspace_idx;
 
-        // Nothing may point at a deleted chat (Q64): it stops, its tab closes, ⌘⇧T forgets it
+        // Nothing may point at a deleted chat: it stops, its tab closes, ⌘⇧T forgets it
         // and its draft goes.
         let deleted_chat = self.tab_chat_ref(workspace_idx, idx);
         self.forget_chat_tab(workspace_idx, deleted_chat);
@@ -574,7 +575,7 @@ impl OxiApp {
             return false;
         };
         let session_file = session.session_file.clone();
-        // Nothing may point at a deleted chat (Q64): it stops, its tab closes, ⌘⇧T forgets it
+        // Nothing may point at a deleted chat: it stops, its tab closes, ⌘⇧T forgets it
         // and its draft goes.
         let chat = self.tab_chat_ref(wi, si);
         self.forget_chat_tab(wi, chat);

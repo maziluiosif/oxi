@@ -2,12 +2,12 @@
 //!
 //! The layout says which chats are open as tabs, in what order, and which one is in front.
 //! `conv.active_workspace` and each `Workspace.active` stay as a cache of the current chat
-//! (Q62) for the code that works on "the current chat" (composer, drafts, remote, headless,
-//! find). The chat switches (`select_session_in_workspace`, `new_chat`) open or focus the
-//! chat's tab as they switch, and [`OxiApp::follow_layout`] brings the cache in line with the
-//! layout every frame.
+//! ([`OxiApp::current_chat_key`]) for the code that works on "the current chat" (composer,
+//! drafts, remote, headless, find). The chat switches (`select_session_in_workspace`,
+//! `new_chat`) open or focus the chat's tab as they switch, and [`OxiApp::follow_layout`]
+//! brings the cache in line with the layout every frame.
 //!
-//! A worktree gets its layout once its chat list has loaded (Q49): the saved one is reconciled,
+//! A worktree gets its layout once its chat list has loaded: the saved one is reconciled,
 //! or a first one is migrated. Until then it has none, and the sidebar lists its chats as it
 //! always did.
 
@@ -44,7 +44,7 @@ pub(crate) struct Layouts {
     pub(crate) strip_shown: HashMap<super::layout::GroupId, (PathBuf, TabId)>,
     /// The groups' state beside the layout (`groups.rs`).
     pub(crate) groups: super::groups::GroupsView,
-    /// Closed chats waiting for their archive time (ticket 10, `chat_close.rs`).
+    /// Closed chats waiting for their archive time (`chat_close.rs`).
     pub(crate) closing: super::chat_close::Closing,
     /// Restored layouts whose paths are being probed off the UI thread.
     probes: Vec<LayoutProbe>,
@@ -137,7 +137,8 @@ impl Facts for AppFacts<'_> {
         let ws = &app.conv.workspaces[self.wi];
         let session = &ws.sessions[si];
         let key = app.session_key(self.wi, si);
-        // What the tab's status glyph shows (ticket 21) decides whether closing asks.
+        // What the tab's status glyph shows decides whether closing asks, so the prompt
+        // matches what the user sees.
         let busy = match app.chat_status(self.wi, si) {
             ChatStatus::NeedsYou => Some(Busy::NeedsYou),
             ChatStatus::Working => Some(Busy::Working),
@@ -278,7 +279,7 @@ impl OxiApp {
 
     /// Runs a close command on worktree `wi` (Close, Close Others, Close to the Right, or what
     /// the user agreed to), asking first when it would lose something it hasn't asked about.
-    /// The current chat follows what is left (ticket 10: possibly none, the landing view), and
+    /// The current chat follows what is left (possibly none: the landing view), and
     /// what shows afterwards takes focus. Every way of closing tabs ends here, so chats, files
     /// and terminals share one path: a lone unsaved file asks Save / Don't Save / Cancel, the
     /// rest the generic prompt, whose OK comes back here with the command it carries.
@@ -487,7 +488,7 @@ impl OxiApp {
     }
 
     /// Once worktree `wi`'s chat list has loaded: reconciles its saved layout, or migrates it
-    /// if it has none (Q49). Returns how many chats migration archived. The saved layout's
+    /// if it has none. Returns how many chats migration archived. The saved layout's
     /// paths are probed off the UI thread meanwhile: until the answer arrives, every path is
     /// unknown, so its tabs stay.
     pub(crate) fn layout_chats_loaded(&mut self, wi: usize) -> Option<usize> {
@@ -533,7 +534,7 @@ impl OxiApp {
         self.carry_out_layout_effects(wi, &effects);
     }
 
-    /// A worktree oxi just created gets its layout at once, with its one chat as a tab (Q26),
+    /// A worktree oxi just created gets its layout at once, with its one chat as a tab,
     /// so it is never migrated.
     pub(crate) fn new_worktree_layout(&mut self, wi: usize) {
         let root = self.layout_root(wi);
@@ -595,7 +596,7 @@ impl OxiApp {
     /// Every frame: keeps the tabs and the current-chat cache in step.
     /// - A new chat's tab takes its session file once it has one; a tab whose new chat is gone
     ///   goes.
-    /// - Each worktree's current chat (Q62) is the one its row cache points at; the active
+    /// - Each worktree's current chat is the one its row cache points at; the active
     ///   worktree switches chats the usual way when its tab changed. A worktree with no chat tab
     ///   has no current chat (`current_chat_key`): its row cache stays where it was.
     /// - Closed chats get their archive time once their stop has finished.

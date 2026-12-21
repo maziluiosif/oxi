@@ -1,9 +1,8 @@
-//! Removing a worktree or project from oxi (spec "Removing a worktree or project", US92). The
-//! prompt lists its unsaved buffers and names the chats and terminal programs removing it stops.
-//! OK stops them and removes the workspace. Its side folder (drafts, scrollback) and its entry
-//! in `layout.json` are deleted, and if it was shown, the most recently visited remaining
-//! worktree comes to the front. Its session files stay as they are; History lists chats only
-//! from worktrees still in oxi (Q59).
+//! Removing a worktree or project from oxi. The prompt lists its unsaved buffers and names the
+//! chats and terminal programs removing it stops. OK stops them and removes the workspace. Its
+//! side folder (drafts, scrollback) and its entry in `layout.json` are deleted, and if it was
+//! shown, the most recently visited remaining worktree comes to the front. Its session files
+//! stay as they are; History lists chats only from worktrees still in oxi.
 //!
 //! A worktree whose folder vanished outside oxi is still a workspace: it keeps its layout and
 //! side folder until it is removed here.

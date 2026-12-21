@@ -790,7 +790,7 @@ impl OxiApp {
         let mut candidates = Vec::new();
         for (wi, workspace) in self.conv.workspaces.iter().enumerate() {
             for (si, session) in workspace.sessions.iter().enumerate() {
-                // Archived chats are in History, not here (Q36).
+                // Archived chats are in History, not here.
                 if session
                     .session_file
                     .as_ref()

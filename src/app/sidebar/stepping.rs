@@ -120,7 +120,7 @@ impl OxiApp {
         }
     }
 
-    /// The chats row `wi` lists, in order: the worktree's chat tabs in strip order (Q8), owned
+    /// The chats row `wi` lists, in order: the worktree's chat tabs in strip order, owned
     /// chats left out; folded, only the open one. Before its chat list has loaded, its chats in
     /// sidebar order: the first five, plus any past them that are pinned, open, running or need
     /// you.
@@ -244,7 +244,7 @@ impl OxiApp {
         let checkout_row = parent == Some(wi);
         let folded = self.sidebar_row_own_folded(wi, checkout_row) || parent_folded;
         let is_main = self.conv.workspaces[wi].worktree.is_none();
-        // The main checkout is always a row of its own under its project (Q2).
+        // The main checkout is always a row of its own under its project.
         if parent.is_none() && is_main {
             if !folded || self.sidebar_workspace_has_kept_chats(wi) {
                 self.list_row_chats(ctx, wi, Some(wi), folded, &[], out);
@@ -1052,7 +1052,7 @@ mod tests {
             !app.conv.workspaces[2].sidebar_folded,
             "nothing more to show"
         );
-        // The main checkout is a row of its own (Q2): it folds first, then the project.
+        // The main checkout is a row of its own: it folds first, then the project.
         app.sidebar_show_less();
         assert!(app.sidebar_row_own_folded(2, true), "the checkout folds");
         assert!(!app.conv.workspaces[2].sidebar_folded);
