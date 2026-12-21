@@ -218,7 +218,7 @@ fn check_disk_removal_with(root: &Path, protected: &Protected) -> DiskCheck {
             .push(format!("could not read its git status: {}", e.message())),
     }
 
-    if repo.head_detached().unwrap_or(true) && repo.head().is_ok() {
+    if repo.head_detached().unwrap_or(true) {
         check
             .blockers
             .push("HEAD is detached; check out a branch and push any local commits first".into());
@@ -552,7 +552,6 @@ mod tests {
     /// A repository with one commit pushed to a bare remote.
     fn pushed_repo() -> (PathBuf, PathBuf) {
         let base = temp("rm-project");
-        let remote = base.join("remote.git");
         let work = base.join("work");
         std::fs::create_dir_all(&work).unwrap();
         git(&base, &["init", "-q", "--bare", "remote.git"]);
@@ -560,10 +559,7 @@ mod tests {
         std::fs::write(work.join("a.txt"), "a").unwrap();
         git(&work, &["add", "."]);
         git(&work, &["commit", "-q", "-m", "one"]);
-        git(
-            &work,
-            &["remote", "add", "origin", remote.to_str().unwrap()],
-        );
+        git(&work, &["remote", "add", "origin", "../remote.git"]);
         git(&work, &["push", "-q", "origin", "main"]);
         (base, work)
     }
@@ -635,17 +631,7 @@ mod tests {
     #[test]
     fn work_trees_subfolders_and_protected_folders_are_refused() {
         let (base, work) = pushed_repo();
-        git(
-            &work,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "side",
-                base.join("side").to_str().unwrap(),
-            ],
-        );
+        git(&work, &["worktree", "add", "-q", "-b", "side", "../side"]);
         assert!(
             check_disk_removal_with(&work, &none())
                 .reason()

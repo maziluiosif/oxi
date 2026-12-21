@@ -164,6 +164,7 @@ mod tests {
         let mut server = Server::new(tx, crate::headless::AgentExecutor::new().unwrap(), false);
         server.settings_pinned = true;
         server.settings.workspaces.clear();
+        server.settings.removed_workspaces.clear();
         server
     }
 
@@ -255,14 +256,26 @@ mod tests {
     }
 
     #[test]
+    fn only_explicitly_reopening_a_folder_restores_its_listing() {
+        let mut server = test_server();
+        let root = project("rm-open");
+        server.remove_project_root(&root, false, false).unwrap();
+        server.list_chats(&json!({"root": root})).unwrap();
+        assert!(!listed(&mut server, &root));
+        server
+            .list_chats(&json!({"root": root, "reopen_removed": true}))
+            .unwrap();
+        assert!(listed(&mut server, &root));
+    }
+
+    #[test]
     fn removal_roots_must_be_local_absolute_folders() {
         assert!(removal_root("").is_err());
         assert!(removal_root("relative/dir").is_err());
         assert!(removal_root("ssh://host/home/me/p").is_err());
         // A folder that is gone can still be removed from oxi.
-        assert_eq!(
-            removal_root("/no/such/oxi-project/").unwrap(),
-            "/no/such/oxi-project"
-        );
+        let missing = crate::app_dirs::test_root().join("no-such-oxi-project");
+        let path = missing.to_string_lossy();
+        assert_eq!(removal_root(&format!("{path}/")).unwrap(), path);
     }
 }

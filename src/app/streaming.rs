@@ -578,7 +578,6 @@ impl OxiApp {
             })
             .collect();
         user_attachments.append(&mut self.conv.composer.pending_texts);
-        self.conv.composer.input.clear();
         self.conv.transcript.scroll_to_bottom_once = true;
 
         // Expand @path mentions into attached file/folder context for the agent.
@@ -590,7 +589,18 @@ impl OxiApp {
         } else {
             super::mentions::expand_at_mentions(&text, &cwd)
         };
-        self.start_prompt(key, &text, &expanded, &user_attachments);
+        if self.start_prompt(key, &text, &expanded, &user_attachments) {
+            self.conv.composer.input.clear();
+        } else {
+            // Synchronous dispatch failure. Keep the original text (before @ expansion)
+            // and attachments. For a deferred send, send_queued puts them back in the queue.
+            self.conv.composer.pending_images = pending;
+            self.conv.composer.pending_texts = user_attachments
+                .into_iter()
+                .skip(self.conv.composer.pending_images.len())
+                .collect();
+            self.notify_composer("Message not sent. Your draft was kept.");
+        }
     }
 
     /// A prompt its server never took (refused, or the connection went first): back into the
@@ -644,7 +654,7 @@ impl OxiApp {
         text: &str,
         expanded: &str,
         user_attachments: &[UserAttachment],
-    ) {
+    ) -> bool {
         let run = self.run_state_mut(key);
         run.begin_waiting_response();
         run.stream_error = None;
@@ -688,8 +698,9 @@ impl OxiApp {
             }
             let run = self.run_state_mut(key);
             run.end_waiting_response();
-            self.restore_unsent_prompt(key, expanded, &e);
+            return false;
         }
+        true
     }
 
     pub(crate) fn materialize_prompt(

@@ -591,17 +591,19 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             .onFailure { toast(it.message) }
     }
 
-    fun openWorkspace(path: String?) {
+    fun openWorkspace(path: String?, fromPicker: Boolean = false) {
         _ui.value.activeId?.let { prefs.edit().putString("root:$it", path).apply() }
         persistDrafts()
         _ui.update { it.copy(root = path, chats = emptyList(), chat = null, git = null) }
         rememberChat()
-        if (path != null) refreshChats(path)
+        if (path != null) refreshChats(path, fromPicker)
     }
 
-    fun refreshChats(root: String) = viewModelScope.launch {
+    fun refreshChats(root: String, fromPicker: Boolean = false) = viewModelScope.launch {
         _ui.update { it.copy(chatsLoading = true) }
-        runCatching { client.request("chats.list", JSONObject().put("root", root)) as JSONArray }
+        val params = JSONObject().put("root", root)
+        if (fromPicker) params.put("reopen_removed", true)
+        runCatching { client.request("chats.list", params) as JSONArray }
             .onSuccess { arr ->
                 _ui.update { if (it.root == root) it.copy(chats = parseChats(arr), chatsLoading = false) else it }
             }
@@ -1306,7 +1308,7 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                     val text = p.optString("text")
                     _ui.update { s ->
                         val v = s.voice
-                        if (v is VoiceState.Recording) s.copy(voice = v.copy(liveText = text)) else s
+                        if (v is VoiceState.Recording && text.isNotBlank()) s.copy(voice = v.copy(liveText = text)) else s
                     }
                 }
             }
@@ -1363,6 +1365,9 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             "assistant_delivery" -> {
                 if (!_ui.value.onAssistant) toast("Assistant: ${p.optString("title")}")
                 assistantChanged()
+            }
+            "workspace_removed" -> {
+                if (_ui.value.root == p.optString("path")) openWorkspace(null)
             }
             "settings_changed" -> refreshWorkspaces()
             "chats_changed" -> if (p.optString("root") == _ui.value.root) _ui.value.root?.let { refreshChats(it) }

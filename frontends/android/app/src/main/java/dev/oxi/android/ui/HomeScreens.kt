@@ -216,7 +216,7 @@ fun WorkspacesScreen(vm: OxiViewModel, state: UiState) {
     if (browse) {
         FolderPicker(vm, start = state.home ?: "~", onDismiss = { browse = false }) { path ->
             browse = false
-            vm.openWorkspace(path)
+            vm.openWorkspace(path, fromPicker = true)
         }
     }
 }
@@ -306,7 +306,7 @@ private fun RemoveProjectDialog(vm: OxiViewModel, ws: Workspace, server: String?
                                 Text("Move it to the Trash anyway", style = MaterialTheme.typography.bodySmall)
                             }
                         }
-                        else -> Text("Everything in it is committed and pushed.", color = Oxi.muted, style = MaterialTheme.typography.bodySmall)
+                        else -> Text("Git reports no pending changes or unpushed branch commits. Ignored files will move too.", color = Oxi.muted, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }

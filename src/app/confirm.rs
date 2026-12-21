@@ -623,7 +623,7 @@ fn render_project_removal(
         }
         Some(Ok(_)) => note(
             ui,
-            "Everything in it is committed and pushed.".into(),
+            "Git reports no pending changes or unpushed branch commits. Ignored files will move too.".into(),
             c_text_muted(),
         ),
     }

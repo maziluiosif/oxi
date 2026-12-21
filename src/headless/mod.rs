@@ -877,6 +877,14 @@ impl Server {
 
     fn list_chats(&mut self, params: &Value) -> Result<Value, String> {
         let root = root_param(params)?;
+        // Only a deliberate selection in the folder picker may undo removal. Background
+        // refreshes (including a reconnect with a previously open chat) must stay read-only.
+        if params["reopen_removed"] == true {
+            self.refresh_settings();
+            if crate::workspace_removal::is_removed(&self.settings, &root) {
+                self.create_project(&json!({"path": root, "git_init": false}))?;
+            }
+        }
         let chats: Vec<Value> = session_store::load_workspace_sessions(&root)
             .into_iter()
             .filter_map(|session| {
