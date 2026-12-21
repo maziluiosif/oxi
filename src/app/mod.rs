@@ -11,6 +11,7 @@ use crate::settings::AppSettings;
 mod activity_window;
 mod agent_handlers;
 mod assistant;
+mod assistant_settings;
 mod attachments;
 pub(crate) mod browser_panel;
 pub(crate) mod chat_search;

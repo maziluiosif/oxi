@@ -220,6 +220,9 @@ pub(super) fn tool_subject(name: &str, args: Option<&Value>) -> String {
         | crate::assistant::MEMORY_FORGET
         | crate::assistant::MEMORY_READ => &["key", "id"],
         crate::assistant::MEMORY_SEARCH => &["query"],
+        crate::assistant::SETTINGS_LIST => &["query"],
+        crate::assistant::SETTINGS_SET => &["key"],
+        crate::assistant::MODEL_SET => &["target"],
         "bash" => &["command"],
         "move" => &["from"],
         _ => &[
