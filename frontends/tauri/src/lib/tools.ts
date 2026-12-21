@@ -350,3 +350,11 @@ export function langOf(path: string): string {
 	const ext = name.includes('.') ? name.split('.').pop()! : '';
 	return EXT_LANG[ext] ?? '';
 }
+
+const platform = navigator.platform.toLowerCase();
+/** What this system calls showing a file in its file manager. */
+export const revealLabel = platform.includes('mac')
+	? 'Reveal in Finder'
+	: platform.includes('win')
+		? 'Reveal in File Explorer'
+		: 'Show in File Manager';

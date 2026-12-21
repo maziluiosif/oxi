@@ -40,8 +40,8 @@
 	--border-strong: rgba(255, 255, 255, 0.13);
 	--text: #e4e6eb;
 	--text-2: #a9aeb9;
-	--text-3: #737985;
-	--text-4: #545a65;
+	--text-3: #868d9a;
+	--text-4: #737a87;
 	--accent: #79a8ff;
 	--accent-strong: #5b8ff5;
 	--accent-soft: rgba(121, 168, 255, 0.14);
@@ -106,17 +106,17 @@
 	--border-strong: rgba(15, 23, 42, 0.16);
 	--text: #1d2129;
 	--text-2: #545b69;
-	--text-3: #868d9b;
-	--text-4: #b0b6c1;
-	--accent: #2f6fed;
+	--text-3: #656c7a;
+	--text-4: #808795;
+	--accent: #2563d9;
 	--accent-strong: #1f5ad6;
 	--accent-soft: rgba(47, 111, 237, 0.1);
 	--accent-text: #ffffff;
-	--green: #1f9d55;
+	--green: #177a42;
 	--green-soft: rgba(31, 157, 85, 0.1);
-	--red: #d64545;
+	--red: #c23535;
 	--red-soft: rgba(214, 69, 69, 0.09);
-	--yellow: #b7791f;
+	--yellow: #8f5c10;
 	--yellow-soft: rgba(183, 121, 31, 0.1);
 	--purple: #7c4dff;
 	--user-bubble: #f0f2f5;
@@ -222,6 +222,27 @@ kbd {
 }
 ::-webkit-scrollbar-corner {
 	background: transparent;
+}
+
+/* The keyboard's place, for everything that can be reached with Tab. Text fields show their own. */
+:where(button, a, [role='button'], [tabindex='0']):focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	::before,
+	::after {
+		animation-duration: 0.01ms !important;
+		animation-iteration-count: 1 !important;
+		transition-duration: 0.01ms !important;
+		scroll-behavior: auto !important;
+	}
+	/* Still, a spinner is the only sign that something runs. */
+	.spinner {
+		animation: spin 2.4s linear infinite !important;
+	}
 }
 
 /* ---------- shared controls ---------- */
@@ -557,7 +578,8 @@ kbd {
 	opacity: 0;
 	transition: opacity 0.15s, background 0.12s;
 }
-.code-block:hover .code-copy {
+.code-block:hover .code-copy,
+.code-copy:focus-visible {
 	opacity: 1;
 }
 .code-copy:hover {

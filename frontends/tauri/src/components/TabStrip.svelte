@@ -2,6 +2,7 @@
 	import {app, baseName, type Tab} from '../lib/state.svelte';
 	import {overlay} from '../lib/overlay.svelte';
 	import {formatKeys} from '../lib/commands';
+	import {revealLabel} from '../lib/tools';
 	import Icon from './Icon.svelte';
 
 	let {mac, sidebarOpen}: {mac: boolean; sidebarOpen: boolean} = $props();
@@ -22,7 +23,7 @@
 						{separator: true} as const,
 						{label: 'Copy Path', icon: 'copy' as const, action: () => navigator.clipboard.writeText(tab.path)},
 						{
-							label: 'Reveal in Finder',
+							label: revealLabel,
 							icon: 'folderOpen' as const,
 							action: async () => (await import('@tauri-apps/plugin-opener')).revealItemInDir(tab.path),
 						},
@@ -212,6 +213,7 @@
 		position: relative;
 	}
 	.tab:hover .close,
+	.close:focus-visible,
 	.tab.active .close {
 		opacity: 1;
 	}

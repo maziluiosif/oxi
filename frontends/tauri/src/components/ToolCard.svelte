@@ -270,7 +270,8 @@
 		opacity: 0;
 		transition: opacity 0.15s;
 	}
-	.body:hover .copy {
+	.body:hover .copy,
+	.copy:focus-visible {
 		opacity: 1;
 	}
 	.copy:hover {
