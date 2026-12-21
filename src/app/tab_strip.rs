@@ -15,6 +15,7 @@
 //! both), copies its session file's path, or marks it read or unread.
 
 mod file_tab;
+mod tab_shell;
 
 use eframe::egui::{self, CornerRadius, FontId, Sense, Ui};
 
@@ -25,6 +26,7 @@ use super::file_explorer::{FileTabAction, StripTab};
 use super::layout::{ChatStatus, Command, GroupId, TabId};
 use crate::theme::*;
 use crate::ui::provider_icon::{IconTone, paint_provider_icon};
+use tab_shell::{CornerClick, TabShell, label_width};
 
 const STRIP_H: f32 = 30.0;
 const TAB_MAX_W: f32 = 200.0;
@@ -32,7 +34,6 @@ const TAB_PAD_X: f32 = 10.0;
 const ICON: f32 = 14.0;
 const GAP: f32 = 6.0;
 const DROPDOWN_W: f32 = 26.0;
-const CLOSE_W: f32 = 16.0;
 const NAV_W: f32 = 22.0;
 
 /// What the strip asks for this frame.
@@ -257,90 +258,27 @@ impl OxiApp {
         splits: (bool, bool),
     ) -> Option<StripAction> {
         let title = self.terminal_tab_title(wi, tab, n);
-        let font = FontId::proportional(FS_SMALL);
         let text_color = if active { c_text() } else { c_text_muted() };
         let galley = ui.painter().layout(
             title.clone(),
-            font,
+            FontId::proportional(FS_SMALL),
             text_color,
-            TAB_MAX_W - ICON - GAP - CLOSE_W - TAB_PAD_X * 2.0,
+            label_width(0.0),
         );
-        let width = TAB_PAD_X * 2.0 + ICON + GAP + galley.size().x.min(TAB_MAX_W) + CLOSE_W;
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(width, STRIP_H - 4.0), Sense::click_and_drag());
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), active, &title)
-        });
-        if active && reveal {
-            response.scroll_to_me(None);
-        }
-        let hovered = response.hovered() || response.context_menu_opened();
-        let fill = if active {
-            c_row_active()
-        } else if hovered {
-            c_row_hover()
-        } else {
-            egui::Color32::TRANSPARENT
-        };
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(RADIUS_ROW), fill);
-        if active {
-            let bar = egui::Rect::from_min_size(
-                egui::pos2(rect.left() + 4.0, rect.bottom() - 2.0),
-                egui::vec2(rect.width() - 8.0, 2.0),
-            );
-            ui.painter()
-                .rect_filled(bar, CornerRadius::same(1), c_accent());
-        }
-        let icon = egui::pos2(rect.left() + TAB_PAD_X + ICON / 2.0, rect.center().y);
+        let shell = TabShell::new(ui, galley.size().x, &title, active, reveal);
         crate::ui::chrome::paint_icon_glyph(
             ui.painter(),
-            icon,
+            shell.icon_center(),
             ICON_TERMINAL,
             FS_SMALL,
             text_color,
         );
-        ui.painter().galley(
-            egui::pos2(
-                icon.x + ICON / 2.0 + GAP,
-                rect.center().y - galley.size().y / 2.0,
-            ),
-            galley,
-            text_color,
-        );
-        let close_rect = egui::Rect::from_center_size(
-            egui::pos2(
-                rect.right() - TAB_PAD_X / 2.0 - CLOSE_W / 2.0,
-                rect.center().y,
-            ),
-            egui::vec2(CLOSE_W, CLOSE_W),
-        );
+        shell.paint_label(ui, shell.after_icon(), galley, text_color);
         let pinned = self.tab_pinned(wi, tab);
-        let mut action = if pinned {
-            pin_button(ui, response.id.with("pin"), close_rect, &title, true)
-                .clicked()
-                .then_some(StripAction::Pin(tab, false))
-        } else {
-            let close = ui.interact(close_rect, response.id.with("close"), Sense::click());
-            close.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Close")
-            });
-            if active || hovered || close.hovered() {
-                let color = if close.hovered() {
-                    c_text()
-                } else {
-                    c_text_muted()
-                };
-                crate::ui::chrome::paint_icon_glyph(
-                    ui.painter(),
-                    close_rect.center(),
-                    ICON_CLOSE,
-                    FS_SMALL,
-                    color,
-                );
-            }
-            (close.clicked() || response.middle_clicked()).then_some(StripAction::Close(tab))
-        };
+        let mut action = shell
+            .corner(ui, &title, pinned, false)
+            .map(|click| corner_action(click, tab, StripAction::Close(tab)));
+        let response = shell.response;
         if action.is_none() && response.clicked() {
             action = Some(StripAction::ShowTerminal(tab));
         }
@@ -392,44 +330,11 @@ impl OxiApp {
         } else {
             c_text_muted()
         };
-        let galley = ui.painter().layout(
-            title.clone(),
-            font,
-            text_color,
-            TAB_MAX_W - ICON - GAP - glyph_w - CLOSE_W - TAB_PAD_X * 2.0,
-        );
-        let width =
-            TAB_PAD_X * 2.0 + ICON + GAP + glyph_w + galley.size().x.min(TAB_MAX_W) + CLOSE_W;
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(width, STRIP_H - 4.0), Sense::click_and_drag());
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), active, &title)
-        });
-        if active && reveal {
-            response.scroll_to_me(None);
-        }
-        let hovered = response.hovered() || response.context_menu_opened();
-        let fill = if active {
-            c_row_active()
-        } else if hovered {
-            c_row_hover()
-        } else {
-            egui::Color32::TRANSPARENT
-        };
-        let radius = CornerRadius::same(RADIUS_ROW);
-        ui.painter().rect_filled(rect, radius, fill);
-        if active {
-            let bar = egui::Rect::from_min_size(
-                egui::pos2(rect.left() + 4.0, rect.bottom() - 2.0),
-                egui::vec2(rect.width() - 8.0, 2.0),
-            );
-            ui.painter()
-                .rect_filled(bar, CornerRadius::same(1), c_accent());
-        }
-        let icon = egui::Rect::from_center_size(
-            egui::pos2(rect.left() + TAB_PAD_X + ICON / 2.0, rect.center().y),
-            egui::vec2(ICON, ICON),
-        );
+        let galley = ui
+            .painter()
+            .layout(title.clone(), font, text_color, label_width(glyph_w));
+        let shell = TabShell::new(ui, glyph_w + galley.size().x, &title, active, reveal);
+        let icon = egui::Rect::from_center_size(shell.icon_center(), egui::vec2(ICON, ICON));
         let tone = if active {
             IconTone::Active
         } else {
@@ -438,20 +343,20 @@ impl OxiApp {
         paint_provider_icon(ui.ctx(), ui.painter(), icon, provider, tone);
         if glyph_w > 0.0 {
             let glyph = egui::Rect::from_center_size(
-                egui::pos2(icon.right() + GAP + GLYPH / 2.0, rect.center().y),
+                egui::pos2(shell.after_icon() + GLYPH / 2.0, shell.rect.center().y),
                 egui::vec2(GLYPH, GLYPH),
             );
             let response = ui.interact(glyph, ui.id().with(("tab_status", chat)), Sense::hover());
             paint_status_glyph(ui, response, status);
         }
-        let text_left = icon.right() + GAP + glyph_w;
+        let text_left = shell.after_icon() + glyph_w;
 
         if let Some((renaming, draft)) = self.layouts.renaming.as_mut()
             && *renaming == chat
         {
             let field = egui::Rect::from_min_max(
-                egui::pos2(text_left, rect.top() + 3.0),
-                egui::pos2(rect.right() - 4.0, rect.bottom() - 3.0),
+                egui::pos2(text_left, shell.rect.top() + 3.0),
+                egui::pos2(shell.rect.right() - 4.0, shell.rect.bottom() - 3.0),
             );
             match super::sidebar::session_rename_field(ui, field, draft) {
                 Some(true) => {
@@ -466,48 +371,12 @@ impl OxiApp {
             }
             return None;
         }
-        ui.painter().galley(
-            egui::pos2(text_left, rect.center().y - galley.size().y / 2.0),
-            galley,
-            text_color,
-        );
-        let close_rect = egui::Rect::from_center_size(
-            egui::pos2(
-                rect.right() - TAB_PAD_X / 2.0 - CLOSE_W / 2.0,
-                rect.center().y,
-            ),
-            egui::vec2(CLOSE_W, CLOSE_W),
-        );
+        shell.paint_label(ui, text_left, galley, text_color);
         let pinned = self.tab_pinned(wi, tab.tab);
-        let mut action = if pinned {
-            pin_button(ui, response.id.with("pin"), close_rect, &title, true)
-                .clicked()
-                .then_some(StripAction::Pin(tab.tab, false))
-        } else {
-            let close = ui.interact(close_rect, response.id.with("close"), Sense::click());
-            close.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::WidgetType::Button,
-                    ui.is_enabled(),
-                    format!("Close {title}"),
-                )
-            });
-            if active || hovered || close.hovered() {
-                let color = if close.hovered() {
-                    c_text()
-                } else {
-                    c_text_muted()
-                };
-                crate::ui::chrome::paint_icon_glyph(
-                    ui.painter(),
-                    close_rect.center(),
-                    ICON_CLOSE,
-                    FS_SMALL,
-                    color,
-                );
-            }
-            (close.clicked() || response.middle_clicked()).then_some(StripAction::Close(tab.tab))
-        };
+        let mut action = shell
+            .corner(ui, &title, pinned, false)
+            .map(|click| corner_action(click, tab.tab, StripAction::Close(tab.tab)));
+        let response = shell.response;
         if action.is_none() && response.clicked() {
             action = Some(StripAction::Show(tab.si));
         }
@@ -670,6 +539,14 @@ fn scroll_while_dragging_tabs(ui: &Ui) {
             egui::style::ScrollAnimation::none(),
         );
         ui.ctx().request_repaint();
+    }
+}
+
+/// What a click on a tab's corner asks: `close`, or unpinning `tab`.
+fn corner_action(click: CornerClick, tab: TabId, close: StripAction) -> StripAction {
+    match click {
+        CornerClick::Close => close,
+        CornerClick::Unpin => StripAction::Pin(tab, false),
     }
 }
 

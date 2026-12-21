@@ -3,15 +3,13 @@
 //! while it is a preview (a double click keeps it). The scratchpad, untitled buffers, diffs
 //! (`x.rs (Working Tree)`) and commits (`Commit a1b2c3d`) draw the same way.
 
-use eframe::egui::{self, CornerRadius, FontId, Sense, Ui};
+use eframe::egui::{self, FontId, Ui};
 
 use super::super::OxiApp;
 use super::super::file_explorer::{FileTabAction, FileTabLook, StripTab, file_icon};
-use super::{GAP, ICON, STRIP_H, StripAction, TAB_MAX_W, TAB_PAD_X, pin_button, tab_menu};
+use super::tab_shell::{TabShell, label_width};
+use super::{StripAction, corner_action, tab_menu};
 use crate::theme::*;
-
-/// Room for the ✕ or the unsaved dot at the right of a file tab.
-const CLOSE_SLOT: f32 = 18.0;
 
 impl OxiApp {
     /// One file tab. Returns what it asks for this frame.
@@ -42,13 +40,8 @@ impl OxiApp {
             }
             section.format.italics = look.preview;
         }
-        job.wrap = egui::text::TextWrapping::truncate_at_width(
-            TAB_MAX_W - ICON - GAP - CLOSE_SLOT - TAB_PAD_X * 2.0,
-        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(label_width(0.0));
         let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-        let width = TAB_PAD_X * 2.0 + ICON + GAP + galley.size().x + CLOSE_SLOT;
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(width, STRIP_H - 4.0), Sense::click_and_drag());
         let mut state = label.to_owned();
         for (on, note) in [
             (look.dirty, ", unsaved"),
@@ -59,33 +52,9 @@ impl OxiApp {
                 state.push_str(note);
             }
         }
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), active, &state)
-        });
-        if active && reveal {
-            response.scroll_to_me(None);
-        }
-        let hovered = ui.rect_contains_pointer(rect) || response.context_menu_opened();
-        let fill = if active {
-            c_row_active()
-        } else if hovered {
-            c_row_hover()
-        } else {
-            egui::Color32::TRANSPARENT
-        };
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(RADIUS_ROW), fill);
-        if active {
-            let bar = egui::Rect::from_min_size(
-                egui::pos2(rect.left() + 4.0, rect.bottom() - 2.0),
-                egui::vec2(rect.width() - 8.0, 2.0),
-            );
-            ui.painter()
-                .rect_filled(bar, CornerRadius::same(1), c_accent());
-        }
-        let icon_center = egui::pos2(rect.left() + TAB_PAD_X + ICON / 2.0, rect.center().y);
+        let shell = TabShell::new(ui, galley.size().x, &state, active, reveal);
         ui.painter().text(
-            icon_center,
+            shell.icon_center(),
             egui::Align2::CENTER_CENTER,
             glyph,
             FontId::new(FS_SMALL, icon_font()),
@@ -95,61 +64,12 @@ impl OxiApp {
                 glyph_color.gamma_multiply(0.8)
             },
         );
-        let text_left = icon_center.x + ICON / 2.0 + GAP;
-        ui.painter().galley(
-            egui::pos2(text_left, rect.center().y - galley.size().y / 2.0),
-            galley,
-            text_color,
-        );
-
-        let close_rect = egui::Rect::from_center_size(
-            egui::pos2(
-                rect.right() - TAB_PAD_X - CLOSE_SLOT / 2.0 + 6.0,
-                rect.center().y,
-            ),
-            egui::vec2(16.0, 16.0),
-        );
+        shell.paint_label(ui, shell.after_icon(), galley, text_color);
         let pinned = self.tab_pinned(self.conv.active_workspace, id);
-        let mut action = if pinned {
-            // The unsaved dot shows until the pointer is over the tab, then the pin.
-            let pin_shown = hovered || !look.dirty;
-            let pin = pin_button(ui, response.id.with("pin"), close_rect, label, pin_shown);
-            if !pin_shown && !pin.hovered() {
-                ui.painter()
-                    .circle_filled(close_rect.center(), 3.0, text_color);
-            }
-            pin.clicked().then_some(StripAction::Pin(id, false))
-        } else {
-            let close = ui.interact(close_rect, response.id.with("close"), Sense::click());
-            close.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::WidgetType::Button,
-                    ui.is_enabled(),
-                    format!("Close {label}"),
-                )
-            });
-            if close.hovered() {
-                ui.painter()
-                    .rect_filled(close_rect, CornerRadius::same(4), c_row_hover());
-            }
-            if hovered || (active && !look.dirty) {
-                crate::ui::chrome::paint_close_mark(
-                    ui.painter(),
-                    close_rect.center(),
-                    3.0,
-                    if close.hovered() {
-                        c_text_strong()
-                    } else {
-                        c_text_muted()
-                    },
-                );
-            } else if look.dirty {
-                ui.painter()
-                    .circle_filled(close_rect.center(), 3.0, text_color);
-            }
-            (close.clicked() || response.middle_clicked())
-                .then_some(StripAction::File(id, FileTabAction::Close))
-        };
+        let mut action = shell
+            .corner(ui, label, pinned, look.dirty)
+            .map(|click| corner_action(click, id, StripAction::File(id, FileTabAction::Close)));
+        let response = shell.response;
         if action.is_none() && response.double_clicked() {
             action = Some(StripAction::File(id, FileTabAction::Promote));
         } else if action.is_none() && response.clicked() {
