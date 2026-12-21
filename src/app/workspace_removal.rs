@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use super::OxiApp;
+use super::chat_history::HistoryProject;
 use super::layout::{ChatRef, ChatStatus, Effect, persist};
 use super::state::Workspace;
 
@@ -114,8 +115,8 @@ impl OxiApp {
         }
         self.layouts.changed();
         self.conv.editor.file_drafts.forget_root(&root);
-        if self.conv.history.project.as_deref() == Some(removed.root_path.as_str()) {
-            self.conv.history.project = None;
+        if self.conv.history.project == HistoryProject::Root(removed.root_path.clone()) {
+            self.conv.history.project = HistoryProject::Current;
         }
         let data_dir = crate::app_dirs::data_dir();
         let dir = persist::workspace_state_dir(&data_dir, &root);

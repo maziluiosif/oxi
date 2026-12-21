@@ -909,7 +909,7 @@ fn plus_new_file_opens_an_untitled_tab_in_the_strip() {
         );
     harness.run_steps(3);
 
-    harness.get_by_label("+").click();
+    harness.get_by_label("New tab").click();
     harness.run_steps(2);
     harness.get_by_label_contains("New File").click();
     harness.run_steps(3);

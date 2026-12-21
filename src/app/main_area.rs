@@ -479,9 +479,7 @@ impl OxiApp {
         }
         match switcher_pick {
             Some(SwitcherPick::RevealExplorer) => {
-                self.request_settings_exit(super::state::SettingsExitAction::ShowExplorer {
-                    toggle: false,
-                });
+                self.request_settings_exit(super::state::SettingsExitAction::ShowExplorer);
             }
             Some(SwitcherPick::Workspace { wi, project }) => self.switch_from_header(wi, project),
             None => {}

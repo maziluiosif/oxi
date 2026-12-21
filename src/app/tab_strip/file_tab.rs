@@ -7,7 +7,7 @@ use eframe::egui::{self, FontId, Ui};
 
 use super::super::OxiApp;
 use super::super::file_explorer::{FileTabAction, FileTabLook, file_icon};
-use super::tab_shell::{TabShell, label_width};
+use super::tab_shell::{TabShell, label_job};
 use super::{SplitState, StripAction, StripTab, TabState, corner_action, tab_menu};
 use crate::theme::*;
 
@@ -30,19 +30,14 @@ impl OxiApp {
             _ => (ICON_FILE, c_text_muted()),
         };
         let text_color = if active { c_text() } else { c_text_muted() };
-        let mut job = egui::text::LayoutJob::simple_singleline(
-            label.to_owned(),
-            FontId::proportional(FS_SMALL),
-            text_color,
-        );
+        let mut job = label_job(label, FontId::proportional(FS_SMALL), text_color, 0.0);
         for section in &mut job.sections {
             if look.gone {
                 section.format.strikethrough = egui::Stroke::new(1.0, text_color);
             }
             section.format.italics = look.preview;
         }
-        job.wrap = egui::text::TextWrapping::truncate_at_width(label_width(0.0));
-        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        let galley = ui.painter().layout_job(job);
         let mut announced = label.to_owned();
         for (on, note) in [
             (look.dirty, ", unsaved"),

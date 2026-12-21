@@ -82,7 +82,7 @@ fn launch(folders: &[&Folder], saved: &Folder) -> OxiApp {
     app.conv.active_workspace = 0;
     app.conv.no_workspace = false;
     app.conv.settings.last_active_session_file = None;
-    app.conv.history.project = None;
+    app.conv.history.project = crate::app::chat_history::HistoryProject::All;
     app.flow.sessions.clear();
     app.layouts = Layouts::load_from(saved.0.join("layout.json"));
     app.restore_layouts();

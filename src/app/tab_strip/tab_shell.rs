@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, CornerRadius, Galley, Rect, Response, Sense, Ui};
+use eframe::egui::{self, CornerRadius, FontId, Galley, Rect, Response, Sense, Ui};
 
 use super::{GAP, ICON, STRIP_H, TAB_MAX_W, TAB_PAD_X, TabState, pin_button};
 use crate::theme::*;
@@ -14,9 +14,18 @@ const CORNER_SLOT: f32 = 18.0;
 /// The corner's ✕ or pin.
 const CORNER_W: f32 = 16.0;
 
-/// The widest a tab's label is drawn when `extra` sits between its icon and its label.
-pub(super) fn label_width(extra: f32) -> f32 {
-    TAB_MAX_W - ICON - GAP - extra - CORNER_SLOT - TAB_PAD_X * 2.0
+/// A tab's label on one line, cut short with "…" where it would make the tab too wide. `extra`
+/// is what sits between the tab's icon and its label.
+pub(super) fn label_job(
+    text: &str,
+    font: FontId,
+    color: egui::Color32,
+    extra: f32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    let width = TAB_MAX_W - ICON - GAP - extra - CORNER_SLOT - TAB_PAD_X * 2.0;
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    job
 }
 
 /// A click on a tab's corner: its ✕ (or a middle click on the tab), or its pin.

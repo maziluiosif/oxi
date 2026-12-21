@@ -387,7 +387,7 @@ fn the_strip_shows_terminal_tabs_and_plus_opens_one() {
     harness.run_steps(2);
     assert!(harness.state().terminal_tab_in_front().is_some());
 
-    harness.get_by_label("+").click();
+    harness.get_by_label("New tab").click();
     harness.run_steps(2);
     harness.get_by_label_contains("Terminal").click();
     harness.run_steps(3);

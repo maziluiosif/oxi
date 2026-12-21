@@ -372,23 +372,11 @@ impl OxiApp {
                 self.conv.sidebar.open = !self.conv.sidebar.open;
                 self.focus_active_view_next_frame();
             }
-            SettingsExitAction::ShowExplorer { toggle } => {
-                use crate::app::right_sidebar::ExplorerView;
-                if toggle {
-                    self.toggle_explorer(ExplorerView::Files);
-                } else {
-                    self.show_explorer(ExplorerView::Files);
-                    self.focus_active_view_next_frame();
-                }
+            SettingsExitAction::ShowExplorer => {
+                self.show_explorer(crate::app::right_sidebar::ExplorerView::Files);
+                self.focus_active_view_next_frame();
             }
-            SettingsExitAction::ShowSearch { toggle } => {
-                use crate::app::right_sidebar::ExplorerView;
-                if toggle {
-                    self.toggle_explorer(ExplorerView::Search);
-                } else {
-                    self.show_project_search();
-                }
-            }
+            SettingsExitAction::ShowSearch => self.show_project_search(),
             SettingsExitAction::ToggleTerminal => self.toggle_terminal(),
             SettingsExitAction::ToggleRightSidebar => self.toggle_right_sidebar(),
             SettingsExitAction::ShowSourceControl => {

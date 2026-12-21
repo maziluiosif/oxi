@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::OxiApp;
+use super::chat_history::HistoryProject;
 
 /// Which machine the sidebar and workspace actions currently target.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -318,7 +319,7 @@ impl OxiApp {
             self.conv.servers.ensure_saved(host);
         }
         self.conv.servers.active = target;
-        self.conv.history.project = None;
+        self.conv.history.project = HistoryProject::Current;
         self.conv.servers.save();
     }
 

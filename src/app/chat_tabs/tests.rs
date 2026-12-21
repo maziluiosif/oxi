@@ -394,3 +394,39 @@ fn the_tab_strip_shows_the_active_worktrees_chat_tabs() {
     harness.run_steps(2);
     assert_eq!(active_title(harness.state()), "A2");
 }
+
+/// Seam 3: a long title stays on one line, cut short, whatever kind of whitespace is in it.
+#[test]
+fn a_long_chat_title_stays_on_one_line_in_its_tab() {
+    let mut app = app();
+    app.restore_layouts();
+    let long = "Investigate why the retry loop\nspins forever once the server drops the stream";
+    app.conv.workspaces[0].sessions[0].title = long.into();
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(700.0, 60.0))
+        .build_ui_state(
+            |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
+                0 => crate::theme::apply_theme(ui.ctx(), "dark"),
+                _ => app.render_focused_tab_strip(ui),
+            },
+            app,
+        );
+    harness.run_steps(3);
+
+    let tab = harness.get_by_label(long).rect();
+    assert!(tab.width() <= 200.0, "{}", tab.width());
+    let painted: Vec<_> = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text().starts_with("Investigate") => {
+                Some(text.galley.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(painted.len(), 1);
+    assert_eq!(painted[0].rows.len(), 1, "one line");
+    assert!(painted[0].elided);
+}

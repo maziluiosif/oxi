@@ -108,23 +108,6 @@ impl OxiApp {
         self.show_right_sidebar_tab(RightSidebarTab::Explorer);
     }
 
-    /// The status bar's Files and Search buttons: Explorer on `view`, hidden again when that
-    /// is what shows.
-    pub(crate) fn toggle_explorer(&mut self, view: ExplorerView) {
-        if self.explorer_shown(view) {
-            self.set_right_sidebar(false, RightSidebarTab::Explorer);
-            self.focus_active_view_next_frame();
-        } else {
-            match view {
-                ExplorerView::Files => {
-                    self.show_explorer(view);
-                    self.focus_active_view_next_frame();
-                }
-                ExplorerView::Search => self.show_project_search(),
-            }
-        }
-    }
-
     /// ⌥⌘B (Ctrl+Alt+B) and the window's top-right corner.
     pub(crate) fn toggle_right_sidebar(&mut self) {
         let open = !self.conv.right_sidebar.open;

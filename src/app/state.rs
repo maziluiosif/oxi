@@ -70,16 +70,10 @@ pub enum SettingsExitAction {
     NewFile,
     /// Show or hide the left sidebar (⌘B, the top-left corner).
     ToggleSidebar,
-    /// Open the right sidebar on Explorer's Files (⌘E); `toggle` hides it when Files is
-    /// showing (the status bar).
-    ShowExplorer {
-        toggle: bool,
-    },
-    /// Open the right sidebar on Explorer's Search (⌘⇧F); `toggle` hides it when Search is
-    /// showing (the status bar).
-    ShowSearch {
-        toggle: bool,
-    },
+    /// Open the right sidebar on Explorer's Files (⌘E).
+    ShowExplorer,
+    /// Open the right sidebar on Explorer's Search (⌘⇧F).
+    ShowSearch,
     ToggleTerminal,
     /// Show or hide the right sidebar (⌥⌘B, the top-right corner).
     ToggleRightSidebar,

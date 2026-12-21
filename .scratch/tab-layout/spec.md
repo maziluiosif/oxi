@@ -73,7 +73,7 @@ oxi adopts a layout modelled on Orca:
 30. As an oxi user, I want clicking a commit in Git History to open a whole-commit diff tab, so that I can review a commit without losing my other tabs.
 31. As an oxi user, I want the git log sub-tab renamed "Git History", so that it isn't confused with chat History.
 32. As an oxi user, I want Source Control disabled with a notice for non-git roots, so that I know why it is empty.
-33. As an oxi user, I want History to list every chat, including archived ones marked as archived, with project and period filters and a search field, so that I can find any past conversation.
+33. As an oxi user, I want History to list every chat, including archived ones marked as archived, with project and period filters and a search field, so that I can find any past conversation. It starts on the current project and follows it until I pick another project or all of them.
 34. As an oxi user, I want clicking an archived chat in History to unarchive it, switch to its own worktree and open it as a tab, so that resuming old work takes one click.
 35. As an oxi user, I want clicking an active chat in History to focus its tab, so that History is also a way to navigate.
 36. As an oxi user, I want Open, Delete and Export as Markdown in History's context menu, so that I can manage old chats there.

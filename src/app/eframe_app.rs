@@ -198,7 +198,7 @@ impl eframe::App for OxiApp {
         );
         crate::ui::window_chrome::title_bar_drag_strip(ui);
 
-        // Persistent status bar (sidebar/git/terminal/settings toggles + branch) — claims the very
+        // Persistent status bar (settings/terminal/browser toggles + branch) — claims the very
         // bottom strip of the window, below the terminal panel. It stays visible on Settings too;
         // clicking any non-settings toggle leaves Settings and returns to the normal chat layout.
         if !self.distraction_free() {
@@ -665,9 +665,7 @@ impl OxiApp {
             self.request_settings_exit(super::state::SettingsExitAction::ToggleSidebar);
         }
         if show_explorer {
-            self.request_settings_exit(super::state::SettingsExitAction::ShowExplorer {
-                toggle: false,
-            });
+            self.request_settings_exit(super::state::SettingsExitAction::ShowExplorer);
         }
         if show_source_control {
             self.request_settings_exit(super::state::SettingsExitAction::ShowSourceControl);
@@ -768,9 +766,7 @@ impl OxiApp {
             self.find_references_at_caret(ctx);
         }
         if find_in_files && !self.conv.editor.file_picker_open {
-            self.request_settings_exit(super::state::SettingsExitAction::ShowSearch {
-                toggle: false,
-            });
+            self.request_settings_exit(super::state::SettingsExitAction::ShowSearch);
         }
         let editing = !self.conv.settings_page.open
             && !self.conv.editor.file_picker_open

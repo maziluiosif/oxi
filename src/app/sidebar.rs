@@ -52,7 +52,7 @@ impl OxiApp {
                 match action.does {
                     NoticeDoes::Open(path) => crate::os_open::open_path(&path),
                     NoticeDoes::Reveal(path) => crate::os_open::reveal_path(&path),
-                    NoticeDoes::ShowHistory => self.show_history(),
+                    NoticeDoes::ShowHistory => self.show_all_history(),
                 }
             }
             if outcome != NoticeOutcome::Shown {

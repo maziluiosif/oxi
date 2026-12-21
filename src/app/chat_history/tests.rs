@@ -35,7 +35,8 @@ fn workspace(root: &str, sessions: Vec<crate::model::Session>) -> Workspace {
 }
 
 /// `/a` with chats from an hour ago (A1), two hours ago (A2) and last week (Old, archived on
-/// the first launch); `/b` with one chat from half an hour ago (B1), open. Tabs restored.
+/// the first launch); `/b` with one chat from half an hour ago (B1), open. Tabs restored, and
+/// History on every project.
 fn app() -> OxiApp {
     crate::secrets::use_mock_store();
     let mut app = OxiApp::new();
@@ -56,7 +57,10 @@ fn app() -> OxiApp {
     app.conv.settings.pinned_projects.clear();
     app.conv.sidebar.notice = None;
     app.conv.composer.input.clear();
-    app.conv.history = HistoryState::default();
+    app.conv.history = HistoryState {
+        project: HistoryProject::All,
+        ..Default::default()
+    };
     app.flow.sessions.clear();
     app.restore_layouts();
     app
@@ -92,11 +96,11 @@ fn history_lists_every_chat_newest_first_and_marks_the_archived_ones() {
 #[test]
 fn history_keeps_its_project_and_period_filters_and_its_search() {
     let mut app = app();
-    app.conv.history.project = Some("/tmp/oxi-history-a".into());
+    app.conv.history.project = HistoryProject::Root("/tmp/oxi-history-a".into());
     assert_eq!(titles(&mut app), ["A1", "A2", "Old"]);
     app.conv.history.days = Some(7);
     assert_eq!(titles(&mut app), ["A1", "A2"], "Old changed last week");
-    app.conv.history.project = None;
+    app.conv.history.project = HistoryProject::All;
     assert_eq!(titles(&mut app), ["B1", "A1", "A2"]);
     app.conv.history.days = None;
 
@@ -172,11 +176,57 @@ fn show_more_opens_history_on_the_project_at_any_age() {
     app.show_project_history(0);
     assert!(app.history_shown());
     assert_eq!(
-        app.conv.history.project.as_deref(),
-        Some("/tmp/oxi-history-a")
+        app.conv.history.project,
+        HistoryProject::Root("/tmp/oxi-history-a".into())
     );
     assert_eq!(app.conv.history.days, None);
+
+    app.show_project_history(1);
+    assert_eq!(
+        app.conv.history.project,
+        HistoryProject::Current,
+        "the project in front"
+    );
     app.toggle_right_sidebar();
+}
+
+#[test]
+fn history_starts_on_the_current_project_and_follows_it() {
+    let mut app = app();
+    app.conv.history = HistoryState::default();
+    assert_eq!(titles(&mut app), ["B1"]);
+
+    let a2 = key(&app, 0, "A2");
+    app.open_history_chat(a2);
+    assert_eq!(titles(&mut app), ["A1", "A2", "Old"]);
+
+    app.conv.history.project = HistoryProject::Root("/tmp/oxi-history-b".into());
+    assert_eq!(titles(&mut app), ["B1"], "a picked project stays");
+
+    app.conv.history.project = HistoryProject::Current;
+    app.conv.no_workspace = true;
+    assert_eq!(
+        titles(&mut app),
+        ["B1"],
+        "no project in front: every project"
+    );
+}
+
+#[test]
+fn historys_project_can_be_changed_from_the_current_one() {
+    let mut app = app();
+    app.conv.history = HistoryState::default();
+    let mut harness = history_harness(app);
+    assert!(harness.query_by_label("A1").is_none());
+
+    harness.get_by_label_contains("Current project").click();
+    harness.run_steps(3);
+    harness.get_by_label("All projects").click();
+    harness.run_steps(3);
+
+    assert_eq!(harness.state().conv.history.project, HistoryProject::All);
+    assert!(harness.query_by_label("A1").is_some());
+    assert!(harness.query_by_label("B1").is_some());
 }
 
 /// The titles of worktree `wi`'s chat tabs, in strip order.
@@ -256,6 +306,7 @@ fn the_moved_to_history_notice_opens_history() {
     harness.get_by_label("Open History").click();
     harness.run_steps(2);
     assert!(harness.state().history_shown());
+    assert_eq!(harness.state().conv.history.project, HistoryProject::All);
     assert!(harness.state().conv.sidebar.notice.is_none());
     harness.state_mut().toggle_right_sidebar();
 }

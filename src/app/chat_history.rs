@@ -1,5 +1,6 @@
 //! History: the right sidebar's list of every chat, archived ones included and marked,
-//! with project and period filters and a search over titles and what was said.
+//! with project and period filters and a search over titles and what was said. It starts on the
+//! current project.
 
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{self, Color32, CornerRadius, FontId, RichText, ScrollArea, Sense, Stroke, Ui};
@@ -10,15 +11,27 @@ use crate::theme::*;
 use super::OxiApp;
 use super::state::{ConfirmAction, SessionKey};
 
-/// History's search and filters. Not saved: each launch lists every chat.
+/// Whose chats History lists.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub(crate) enum HistoryProject {
+    /// The project in front, whichever that is.
+    #[default]
+    Current,
+    All,
+    /// The project with this root, whatever is in front.
+    Root(String),
+}
+
+/// History's search and filters. Not saved: each launch lists the current project's chats, of
+/// any age.
 #[derive(Default)]
 pub(crate) struct HistoryState {
     /// The search field's text.
     pub query: String,
     /// Focus the search field on its next frame (⌘⇧E).
     pub focus_search: bool,
-    /// The root of the only project listed; `None` lists all.
-    pub project: Option<String>,
+    /// Whose chats are listed.
+    pub project: HistoryProject,
     /// Only chats changed in the last this many days; `None` lists every age.
     pub days: Option<i64>,
     /// Search results per chat, keyed by `(workspace_idx, session_idx)`.
@@ -49,9 +62,16 @@ impl OxiApp {
         self.conv.right_sidebar.open && self.conv.right_sidebar.tab == RightSidebarTab::History
     }
 
-    /// ⌘⇧H and the migration notice: the right sidebar on History; already showing, it stays.
+    /// ⌘⇧H: the right sidebar on History; already showing, it stays.
     pub(crate) fn show_history(&mut self) {
         self.show_right_sidebar_tab(RightSidebarTab::History);
+    }
+
+    /// The "moved to History" notice: History on every project, since any of them can have had
+    /// chats moved.
+    pub(crate) fn show_all_history(&mut self) {
+        self.conv.history.project = HistoryProject::All;
+        self.show_history();
     }
 
     /// ⌘⇧E and the left sidebar's search button: History with its search field focused.
@@ -64,9 +84,33 @@ impl OxiApp {
     /// project's chats, of any age.
     pub(crate) fn show_project_history(&mut self, wi: usize) {
         let project = self.sidebar_top_project(wi);
-        self.conv.history.project = Some(self.conv.workspaces[project].root_path.clone());
+        let current = self.sidebar_top_project(self.conv.active_workspace);
+        self.conv.history.project = if project == current {
+            HistoryProject::Current
+        } else {
+            HistoryProject::Root(self.conv.workspaces[project].root_path.clone())
+        };
         self.conv.history.days = None;
         self.show_history();
+    }
+
+    /// The project in front, unless there is none on the sidebar (no project open).
+    fn history_current_project(&self) -> Option<usize> {
+        let current = self.sidebar_top_project(self.conv.active_workspace);
+        self.sidebar_projects()
+            .contains(&current)
+            .then_some(current)
+    }
+
+    /// The root of the only project History lists; `None` when it lists all.
+    fn history_project_root(&self) -> Option<&str> {
+        match &self.conv.history.project {
+            HistoryProject::Current => self
+                .history_current_project()
+                .map(|wi| self.conv.workspaces[wi].root_path.as_str()),
+            HistoryProject::All => None,
+            HistoryProject::Root(root) => Some(root),
+        }
     }
 
     /// A click on chat `key` in History, or its Open: its worktree comes forward with the chat
@@ -97,8 +141,8 @@ impl OxiApp {
     pub(crate) fn history_chats(&mut self) -> Vec<HistoryChat> {
         let query = self.history_query();
         let mut projects = self.sidebar_projects();
-        if let Some(root) = &self.conv.history.project {
-            projects.retain(|&wi| self.conv.workspaces[wi].root_path == *root);
+        if let Some(root) = self.history_project_root() {
+            projects.retain(|&wi| self.conv.workspaces[wi].root_path == root);
         }
         let today = chrono::Local::now().date_naive();
         let mut chats: Vec<HistoryChat> = Vec::new();
@@ -242,7 +286,8 @@ impl OxiApp {
             return;
         }
         if chats.is_empty() {
-            let filtered = self.conv.history.project.is_some() || self.conv.history.days.is_some();
+            let filtered =
+                self.history_project_root().is_some() || self.conv.history.days.is_some();
             let text = if filtered {
                 "No chats match these filters"
             } else {
@@ -312,8 +357,13 @@ impl OxiApp {
                 (root, self.sidebar_project_label(wi))
             })
             .collect();
+        let current = self.history_current_project().map_or_else(
+            || "Current project".to_owned(),
+            |wi| format!("Current project: {}", self.sidebar_project_label(wi)),
+        );
         let selected = match &self.conv.history.project {
-            Some(picked) => projects
+            HistoryProject::Current => current.clone(),
+            HistoryProject::Root(picked) => projects
                 .iter()
                 .find(|(root, _)| root == picked)
                 // Removed since it was picked.
@@ -321,19 +371,24 @@ impl OxiApp {
                     || workspace_sidebar_label(picked),
                     |(_, label)| label.clone(),
                 ),
-            None => "All projects".into(),
+            HistoryProject::All => "All projects".into(),
         };
         let menu_w = ui.available_width().max(80.0);
         let picked = crate::ui::select_menu::SelectMenu::new("history_project", &selected)
             .framed(menu_w)
             .show(ui, || {
-                let mut opts = Vec::with_capacity(projects.len() + 1);
+                let project = &self.conv.history.project;
+                let mut opts = Vec::with_capacity(projects.len() + 2);
+                opts.push(crate::ui::select_menu::SelectOption::new(
+                    current.as_str(),
+                    *project == HistoryProject::Current,
+                ));
                 opts.push(crate::ui::select_menu::SelectOption::new(
                     "All projects",
-                    self.conv.history.project.is_none(),
+                    *project == HistoryProject::All,
                 ));
                 for (root, label) in &projects {
-                    let is_sel = self.conv.history.project.as_deref() == Some(root.as_str());
+                    let is_sel = matches!(project, HistoryProject::Root(picked) if picked == root);
                     opts.push(crate::ui::select_menu::SelectOption::new(
                         label.as_str(),
                         is_sel,
@@ -342,10 +397,10 @@ impl OxiApp {
                 opts
             });
         if let Some(idx) = picked {
-            self.conv.history.project = if idx == 0 {
-                None
-            } else {
-                projects.get(idx - 1).map(|(root, _)| root.clone())
+            self.conv.history.project = match idx {
+                0 => HistoryProject::Current,
+                1 => HistoryProject::All,
+                _ => HistoryProject::Root(projects[idx - 2].0.clone()),
             };
         }
         ui.add_space(6.0);
