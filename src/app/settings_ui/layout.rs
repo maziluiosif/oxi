@@ -327,6 +327,7 @@ impl OxiApp {
                     || cur.bash_allowlist != orig.bash_allowlist
                     || cur.workspace_tool_allowlist != orig.workspace_tool_allowlist
                     || cur.oxi_tool_confirmation != orig.oxi_tool_confirmation
+                    || cur.assistant_tasks_auto_approve != orig.assistant_tasks_auto_approve
                     || cur.max_tool_rounds != orig.max_tool_rounds
                     || cur.bash_timeout_cap_secs != orig.bash_timeout_cap_secs
                     || cur.acp_idle_minutes != orig.acp_idle_minutes

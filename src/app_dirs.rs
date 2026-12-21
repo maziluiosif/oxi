@@ -39,7 +39,25 @@ pub fn is_general_chats_dir(root_path: &str) -> bool {
 
 /// `~/oxi-assistant`: where the assistant's chats run (see [`crate::assistant`]).
 pub fn assistant_chats_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_ASSISTANT_DIR.with_borrow(Clone::clone) {
+        return dir;
+    }
     root(Kind::Home).join("oxi-assistant")
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_ASSISTANT_DIR: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Give this test's thread an assistant folder of its own: the newest chat in it is the
+/// assistant's, so tests sharing one would take over each other's conversation.
+#[cfg(test)]
+pub fn isolate_assistant_dir(name: &str) {
+    let dir = crate::fsutil::unique_temp_path(&test_root(), name, "asst").join("oxi-assistant");
+    TEST_ASSISTANT_DIR.set(Some(dir));
 }
 
 /// The user's home folder: `$HOME` when set, else the platform's profile folder. Windows rarely

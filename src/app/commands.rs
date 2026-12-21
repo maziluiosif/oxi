@@ -307,7 +307,12 @@ fn build_menus() -> Vec<MenuSpec> {
                 c(keys("New Chat", cmd(), Key::N)),
                 c(keys("New Scratchpad", cmd_shift(), Key::N)),
                 c(run("New General Chat", NewGeneralChat)),
-                c(run("Open Assistant", OpenAssistant)),
+                c(keys_run(
+                    "Open Assistant",
+                    OpenAssistant,
+                    cmd_shift(),
+                    Key::A,
+                )),
                 c(run("New Assistant Conversation", FreshAssistant)
                     .palette("Assistant: Start Fresh")),
                 Separator,

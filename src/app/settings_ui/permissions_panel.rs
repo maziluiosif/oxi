@@ -166,13 +166,23 @@ impl OxiApp {
                         setting_row(
                             ui,
                             "Assistant",
-                            Some(
-                                "Runs enabled tools without approval, including on a schedule. Project chats keep their own permissions.",
-                            ),
+                            Some("Runs enabled tools without approval, including on a schedule."),
                             |ui| {
                                 ui.label("Allow all");
                             },
                         );
+                        let mut ask = !self.conv.settings.assistant_tasks_auto_approve;
+                        setting_permission_row(
+                            ui,
+                            "perm_assistant_tasks",
+                            "Assistant's work in projects",
+                            None,
+                            Some(
+                                "Auto lets chats the assistant starts run any command and change files without asking. Ask makes them wait for your OK, even while you are away. Chats you start keep their own permissions.",
+                            ),
+                            &mut ask,
+                        );
+                        self.conv.settings.assistant_tasks_auto_approve = !ask;
                         continue;
                     }
                     let group_tools: Vec<_> =

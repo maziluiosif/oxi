@@ -309,6 +309,10 @@ pub struct AppSettings {
     /// reads email and web pages on its own (see `crate::assistant::limit_connectors`).
     #[serde(default)]
     pub assistant_vault_access: bool,
+    /// Work the assistant hands to projects runs without approval prompts, like the assistant
+    /// itself: nobody watches those chats (see `crate::assistant::configure_task`).
+    #[serde(default = "default_true")]
+    pub assistant_tasks_auto_approve: bool,
     /// Optional SSH host (e.g. `"manus-mac-mini"`) that owns this client's primary assistant
     /// (conversation, memory, open loops, and schedules). `None` means use the local assistant
     /// (or the active server's assistant when viewing a remote host).
@@ -539,6 +543,7 @@ impl Default for AppSettings {
             mcp_servers: Vec::new(),
             computer_use: false,
             assistant_vault_access: false,
+            assistant_tasks_auto_approve: true,
             primary_assistant_host: None,
             assistant_hosts: vec![],
             assistant_manual_failover: false,
