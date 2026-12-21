@@ -1,4 +1,8 @@
-//! Guard document loss at tab close, reload, and application exit.
+//! Guard document loss at tab close, reload, and application exit. Quitting keeps unsaved
+//! files and untitled buffers as drafts (`hot_exit.rs`): it asks only about what no draft can
+//! keep, and about settings that could not be saved.
+
+use std::path::PathBuf;
 
 use eframe::egui::{self, Align, Layout, RichText};
 
@@ -107,12 +111,12 @@ impl OxiApp {
     }
 
     /// Save the dirty documents covered by the prompt, stopping on the first failure. Quitting
-    /// covers those of every worktree. Untitled buffers ask where they go first.
+    /// covers those no draft keeps, in every worktree. Untitled buffers ask where they go first.
     fn save_dirty_editor_documents(&mut self, prompt: &EditorPrompt) -> bool {
-        if !self.save_untitled_documents(prompt) {
-            return false;
+        if matches!(prompt, EditorPrompt::Exit) {
+            return self.save_documents_lost_on_quit();
         }
-        if matches!(prompt, EditorPrompt::Exit) && !self.save_parked_documents() {
+        if !self.save_untitled_documents() {
             return false;
         }
         for index in 0..self.conv.editor.documents.len() {
@@ -135,33 +139,109 @@ impl OxiApp {
         true
     }
 
-    /// Asks where each unsaved untitled buffer the prompt covers goes and saves it there,
+    /// Asks where each unsaved untitled buffer Close All covers goes and saves it there,
     /// stopping when one is not saved.
-    fn save_untitled_documents(&mut self, prompt: &EditorPrompt) -> bool {
-        let worktrees = match prompt {
-            EditorPrompt::Exit => (0..self.conv.workspaces.len()).collect(),
-            _ => vec![self.conv.active_workspace],
-        };
-        let untitled: Vec<(usize, u32)> = worktrees
+    fn save_untitled_documents(&mut self) -> bool {
+        let wi = self.conv.active_workspace;
+        let untitled: Vec<u32> = self
+            .documents_of(wi)
+            .iter()
+            .filter(|d| self.dirty_document_in_prompt(d, &EditorPrompt::CloseAll))
+            .filter_map(|d| d.untitled)
+            .collect();
+        untitled
             .into_iter()
+            .all(|n| self.save_untitled_or_say(wi, n))
+    }
+
+    /// Saves untitled buffer `n` of workspace `wi` where the user says. `false`, with the error
+    /// in the editor, when it was not saved.
+    fn save_untitled_or_say(&mut self, wi: usize, n: u32) -> bool {
+        if self.save_untitled(wi, n) {
+            return true;
+        }
+        if self.conv.editor.error.is_none() {
+            self.conv.editor.error = Some(format!(
+                "{} was not saved. Cancel to review it.",
+                super::untitled::untitled_name(n)
+            ));
+        }
+        false
+    }
+
+    /// The unsaved documents quitting would lose, in every worktree, by workspace.
+    fn documents_lost_on_quit(&self) -> Vec<(usize, &EditorDocument)> {
+        (0..self.conv.workspaces.len())
             .flat_map(|wi| {
                 self.documents_of(wi)
                     .iter()
-                    .filter(|d| self.dirty_document_in_prompt(d, prompt))
-                    .filter_map(move |d| Some((wi, d.untitled?)))
-                    .collect::<Vec<_>>()
+                    .filter(move |d| self.lost_on_quit(wi, d))
+                    .map(move |d| (wi, d))
             })
+            .collect()
+    }
+
+    /// Saves the documents quitting would lose, stopping on the first failure. Untitled buffers
+    /// ask where they go.
+    fn save_documents_lost_on_quit(&mut self) -> bool {
+        let lost: Vec<(usize, PathBuf, Option<u32>)> = self
+            .documents_lost_on_quit()
+            .into_iter()
+            .map(|(wi, d)| (wi, d.path.clone(), d.untitled))
             .collect();
-        for (wi, n) in untitled {
-            if !self.save_untitled(wi, n) {
-                if self.conv.editor.error.is_none() {
-                    self.conv.editor.error = Some(format!(
-                        "{} was not saved. Cancel to review it.",
-                        super::untitled::untitled_name(n)
-                    ));
+        let mut saved_parked = false;
+        for (wi, path, untitled) in lost {
+            if let Some(n) = untitled {
+                if !self.save_untitled_or_say(wi, n) {
+                    return false;
                 }
+                continue;
+            }
+            if wi == self.conv.active_workspace {
+                let Some(index) = self
+                    .conv
+                    .editor
+                    .documents
+                    .iter()
+                    .position(|d| d.path == path)
+                else {
+                    continue;
+                };
+                if self.conv.editor.documents[index].is_scratchpad {
+                    self.autosave_scratchpad(index);
+                    if self.conv.editor.documents[index].is_dirty() {
+                        return false;
+                    }
+                } else if let Err(error) = self.save_editor_document(index, false) {
+                    self.conv.editor.error = Some(format!(
+                        "{}: {error} Cancel to review this file.",
+                        path.display()
+                    ));
+                    return false;
+                }
+                continue;
+            }
+            let root_path = &self.conv.workspaces[wi].root_path;
+            let editor = &mut self.conv.editor;
+            let Some(document) = editor
+                .parked_documents
+                .get_mut(root_path)
+                .and_then(|parked| parked.documents.iter_mut().find(|d| d.path == path))
+            else {
+                continue;
+            };
+            super::editor_prefs::tidy_document(&self.conv.settings.editor, document);
+            if let Err(error) = document.save_to_disk(false) {
+                editor.error = Some(format!(
+                    "{}: {error} Cancel, then open its work tree to review this file.",
+                    path.display()
+                ));
                 return false;
             }
+            saved_parked = true;
+        }
+        if saved_parked && let Some(tx) = &self.conv.git_ui.tx {
+            let _ = tx.send(crate::git::GitOp::Refresh);
         }
         true
     }
@@ -193,10 +273,21 @@ impl OxiApp {
         if closing && self.settings_dirty() {
             self.save_settings_page();
         }
-        if closing
-            && !self.conv.editor.allow_exit
-            && (self.conv.editor.all_documents().any(|d| d.is_dirty()) || self.settings_dirty())
+        if !closing || self.conv.editor.allow_exit {
+            return;
+        }
+        if let Some(index) = self
+            .conv
+            .editor
+            .documents
+            .iter()
+            .position(|d| d.is_scratchpad)
         {
+            self.autosave_scratchpad(index);
+        }
+        // Unsaved files and untitled buffers are kept as drafts (hot exit); only what no draft
+        // keeps asks.
+        if !self.documents_lost_on_quit().is_empty() || self.settings_dirty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.conv.editor.prompt = Some(EditorPrompt::Exit);
         }
@@ -239,7 +330,7 @@ impl OxiApp {
             ),
             EditorPrompt::Exit => (
                 "Save before quitting?",
-                "Open files or settings have unsaved changes. Save them before closing oxi.".into(),
+                "These have unsaved changes oxi can't keep until it starts again. Save them before closing oxi.".into(),
                 "Save all & quit",
                 Some("Quit without saving"),
             ),
@@ -266,17 +357,22 @@ impl OxiApp {
                         egui::ScrollArea::vertical()
                             .max_height(140.0)
                             .show(ui, |ui| {
-                                // Quitting covers every worktree's open files.
+                                // Quitting covers what no draft keeps, in every worktree.
                                 let documents: Vec<&EditorDocument> = match prompt {
-                                    EditorPrompt::Exit => {
-                                        self.conv.editor.all_documents().collect()
-                                    }
-                                    _ => self.conv.editor.documents.iter().collect(),
+                                    EditorPrompt::Exit => self
+                                        .documents_lost_on_quit()
+                                        .into_iter()
+                                        .map(|(_, d)| d)
+                                        .collect(),
+                                    _ => self
+                                        .conv
+                                        .editor
+                                        .documents
+                                        .iter()
+                                        .filter(|d| self.dirty_document_in_prompt(d, &prompt))
+                                        .collect(),
                                 };
-                                for document in documents
-                                    .into_iter()
-                                    .filter(|d| self.dirty_document_in_prompt(d, &prompt))
-                                {
+                                for document in documents {
                                     ui.label(
                                         RichText::new(document.path.display().to_string())
                                             .size(FS_SMALL)

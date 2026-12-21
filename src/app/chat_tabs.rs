@@ -333,6 +333,7 @@ impl OxiApp {
                 }
                 Effect::KillTerminal(tab) => self.terminal_tabs.kill(&self.layout_root(wi), *tab),
                 Effect::DeleteScrollback(tab) => self.delete_terminal_scrollback(wi, *tab),
+                Effect::DeleteDraft(tab) => self.delete_file_draft(wi, *tab),
                 Effect::UnarchiveChat(ChatRef::SessionFile(file)) => {
                     let file_str = file.to_string_lossy();
                     self.conv.workspaces[wi]
@@ -424,6 +425,7 @@ impl OxiApp {
         self.layouts.loaded.insert(root);
         self.layouts.changed();
         self.carry_out_layout_effects(wi, &loaded.effects);
+        self.restore_file_drafts(wi);
         loaded.migrated
     }
 
@@ -576,13 +578,20 @@ impl OxiApp {
 
     /// Writes `layout.json` when a write is due, and asks for a frame when the next one is.
     pub(crate) fn poll_layout_json(&mut self, ctx: &egui::Context) {
+        // Unsaved buffers ride the layout's debounce (hot exit): an edit is a change to save,
+        // and their drafts are written just before the layout that records them.
+        self.watch_file_drafts();
+        let now = Instant::now();
+        let due = self.layouts.json.as_ref().and_then(LayoutJson::due_at);
+        if due.is_some_and(|due| due <= now) {
+            self.write_file_drafts();
+        }
         let Layouts {
             store, json, meta, ..
         } = &mut self.layouts;
         let Some(json) = json.as_mut() else {
             return;
         };
-        let now = Instant::now();
         if let Err(e) = json.poll(now, || snapshot(store, meta)) {
             log::warn!("Could not save the tab layout: {e}");
         }

@@ -5,8 +5,8 @@
 //! An untitled document has no file: its `path` is only its name, which never matches a real
 //! (absolute) path, and nothing reads or writes it on disk. Saving asks for a path and turns
 //! the tab into that file's tab ([`Command::SaveUntitled`]), merging into the file's tab and
-//! document when it is open already. Until hot exit, closing or quitting asks about an unsaved
-//! one as it does about a file, and a restored untitled tab comes back empty.
+//! document when it is open already. Closing asks about an unsaved one as it does about a file;
+//! quitting keeps it as a draft, and it comes back unsaved on the next start (`hot_exit.rs`).
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;

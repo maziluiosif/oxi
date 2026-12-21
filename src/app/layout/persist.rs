@@ -18,7 +18,9 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::LayoutStore;
-use super::model::{ChatRef, Group, GroupId, Layout, SplitNode, Tab, TabId, TabKey};
+use super::model::{
+    ChatRef, DiskStamp, Draft, Group, GroupId, Layout, SplitNode, Tab, TabId, TabKey,
+};
 use super::status::Outcome;
 
 /// The file's name in the config directory.
@@ -236,6 +238,24 @@ pub(crate) fn scrollback_file(data_dir: &Path, root: &Path, tab: TabId) -> PathB
         .join(format!("t{}.bin", tab.0))
 }
 
+impl DiskStamp {
+    /// A file modified at `modified`, `len` bytes long.
+    pub(crate) fn new(modified: SystemTime, len: u64) -> Self {
+        let mtime = modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        Self { mtime, len }
+    }
+}
+
+/// Where file or untitled tab `tab` of worktree `root` keeps its unsaved buffer while oxi is
+/// closed (hot exit): `drafts/<tab-id>` in the worktree's state folder.
+pub(crate) fn draft_file(data_dir: &Path, root: &Path, tab: TabId) -> PathBuf {
+    workspace_state_dir(data_dir, root)
+        .join("drafts")
+        .join(format!("t{}", tab.0))
+}
+
 impl LayoutStore {
     /// A store holding `file`'s layouts, showing its active worktree.
     pub(crate) fn from_file(file: &LayoutFile) -> Self {
@@ -333,9 +353,14 @@ enum KindDto {
     },
     File {
         path: PathBuf,
+        /// Its unsaved buffer is kept in `drafts/<tab-id>`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draft: Option<DraftDto>,
     },
     Untitled {
         n: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draft: Option<DraftDto>,
     },
     Terminal {
         /// Where its shell starts after a restart.
@@ -346,6 +371,34 @@ enum KindDto {
     /// A kind from a newer oxi: the tab is skipped.
     #[serde(other, skip_serializing)]
     Unknown,
+}
+
+/// A kept unsaved buffer: `{}` for an untitled buffer, else the file's mtime and length on disk.
+#[derive(Deserialize, Serialize)]
+struct DraftDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    disk_mtime: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    disk_len: Option<u64>,
+}
+
+impl From<Draft> for DraftDto {
+    fn from(draft: Draft) -> Self {
+        Self {
+            disk_mtime: draft.disk.map(|d| d.mtime),
+            disk_len: draft.disk.map(|d| d.len),
+        }
+    }
+}
+
+impl DraftDto {
+    fn draft(self) -> Draft {
+        let disk = match (self.disk_mtime, self.disk_len) {
+            (Some(mtime), Some(len)) => Some(DiskStamp { mtime, len }),
+            _ => None,
+        };
+        Draft { disk }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -533,8 +586,14 @@ fn encode_tab(tab: &Tab) -> Option<TabDto> {
             last_outcome: tab.last_outcome.map(OutcomeDto::from),
             unseen: tab.unseen,
         },
-        TabKey::File(path) if is_text(path) => KindDto::File { path: path.clone() },
-        TabKey::Untitled(n) => KindDto::Untitled { n: *n },
+        TabKey::File(path) if is_text(path) => KindDto::File {
+            path: path.clone(),
+            draft: tab.draft.map(DraftDto::from),
+        },
+        TabKey::Untitled(n) => KindDto::Untitled {
+            n: *n,
+            draft: tab.draft.map(DraftDto::from),
+        },
         TabKey::Terminal => KindDto::Terminal {
             cwd: tab.cwd.clone().filter(|cwd| is_text(cwd)),
         },
@@ -619,7 +678,7 @@ fn decode_node(dto: NodeDto, seen: &mut impl FnMut(u32)) -> SplitNode {
 }
 
 fn decode_tab(dto: TabDto) -> Option<Tab> {
-    let mut cwd = None;
+    let (mut cwd, mut draft) = (None, None);
     let (mut last_outcome, mut unseen) = (None, false);
     let key = match dto.kind {
         KindDto::Chat {
@@ -631,8 +690,14 @@ fn decode_tab(dto: TabDto) -> Option<Tab> {
             unseen = chat_unseen;
             TabKey::Chat(ChatRef::SessionFile(session_file))
         }
-        KindDto::File { path } => TabKey::File(path),
-        KindDto::Untitled { n } => TabKey::Untitled(n),
+        KindDto::File { path, draft: kept } => {
+            draft = kept.map(DraftDto::draft);
+            TabKey::File(path)
+        }
+        KindDto::Untitled { n, draft: kept } => {
+            draft = kept.map(DraftDto::draft);
+            TabKey::Untitled(n)
+        }
         KindDto::Terminal { cwd: dir } => {
             cwd = dir;
             TabKey::Terminal
@@ -645,7 +710,7 @@ fn decode_tab(dto: TabDto) -> Option<Tab> {
         pinned: dto.pinned,
         preview: dto.preview,
         view_only: false,
-        draft: false,
+        draft,
         cwd,
         last_outcome,
         unseen,
@@ -849,6 +914,107 @@ mod tests {
     }
 
     #[test]
+    fn an_unsaved_buffers_draft_and_its_files_disk_stamp_survive_a_save_and_load() {
+        let dir = TempDir::new("drafts");
+        let mut fx = Fixture::new();
+        let edited = fx.open(file("a.rs"));
+        let untitled = fx.open(TabKey::Untitled(1));
+        let clean = fx.open(file("b.rs"));
+        let stamp = DiskStamp {
+            mtime: 1_765_690_000,
+            len: 2048,
+        };
+        assert!(
+            fx.store
+                .set_draft(&root(), edited, Some(Draft { disk: Some(stamp) }))
+        );
+        assert!(
+            fx.store
+                .set_draft(&root(), untitled, Some(Draft { disk: None }))
+        );
+        assert!(!fx.store.set_draft(&root(), clean, None), "nothing changed");
+
+        save(&dir.json(), &fx.file());
+
+        let written: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.json()).unwrap()).unwrap();
+        let tabs = &written["worktrees"][ROOT]["tabs"];
+        assert_eq!(
+            tabs["t1"],
+            serde_json::json!({ "kind": "file", "path": "/w/proj/a.rs",
+                                "draft": { "disk_mtime": 1765690000, "disk_len": 2048 } })
+        );
+        assert_eq!(
+            tabs["t2"],
+            serde_json::json!({ "kind": "untitled", "n": 1, "draft": {} })
+        );
+        assert_eq!(
+            tabs["t3"],
+            serde_json::json!({ "kind": "file", "path": "/w/proj/b.rs" })
+        );
+        let loaded = load(&dir.json()).file;
+        let layout = &loaded.worktrees[&root()];
+        assert_eq!(layout, fx.layout());
+        assert_eq!(
+            layout.tab(edited).unwrap().draft(),
+            Some(Draft { disk: Some(stamp) })
+        );
+        assert_eq!(
+            layout.tab(untitled).unwrap().draft(),
+            Some(Draft { disk: None })
+        );
+        assert_eq!(layout.tab(clean).unwrap().draft(), None);
+    }
+
+    /// How a file is on disk now, as a draft records it; `None` when it is not there.
+    fn stamp_of(path: &Path) -> Option<DiskStamp> {
+        let metadata = fs::metadata(path).ok()?;
+        Some(DiskStamp::new(metadata.modified().unwrap(), metadata.len()))
+    }
+
+    fn set_mtime(path: &Path, time: SystemTime) {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(time).unwrap();
+    }
+
+    #[test]
+    fn a_draft_notices_when_its_file_changed_on_disk_while_oxi_was_closed() {
+        let dir = TempDir::new("disk-stamp");
+        let path = dir.0.join("a.rs");
+        fs::write(&path, "fn main() {}").unwrap();
+        let taken = SystemTime::UNIX_EPOCH + Duration::from_secs(1_765_690_000);
+        set_mtime(&path, taken);
+        let draft = Draft {
+            disk: stamp_of(&path),
+        };
+        assert!(!draft.changed_on_disk(stamp_of(&path)), "untouched");
+
+        set_mtime(&path, taken + Duration::from_secs(60));
+        assert!(draft.changed_on_disk(stamp_of(&path)), "touched later");
+
+        fs::write(&path, "fn main() { other() }").unwrap();
+        set_mtime(&path, taken);
+        assert!(
+            draft.changed_on_disk(stamp_of(&path)),
+            "rewritten, its time kept"
+        );
+
+        fs::remove_file(&path).unwrap();
+        assert!(
+            !draft.changed_on_disk(stamp_of(&path)),
+            "a file that is gone is no change: the buffer stays, with a missing file"
+        );
+
+        let unsaved_while_gone = Draft { disk: None };
+        assert!(!unsaved_while_gone.changed_on_disk(stamp_of(&path)));
+        fs::write(&path, "made by someone else").unwrap();
+        assert!(
+            unsaved_while_gone.changed_on_disk(stamp_of(&path)),
+            "a file made while oxi was closed"
+        );
+    }
+
+    #[test]
     fn the_file_has_the_spec_schema() {
         let dir = TempDir::new("schema");
         let mut fx = Fixture::new();
@@ -981,6 +1147,19 @@ mod tests {
         );
         assert_eq!(left.active(), Some(left.tabs()[0]));
         assert!(layout.tab(left.tabs()[0]).unwrap().pinned());
+        assert_eq!(
+            layout.tab(left.tabs()[0]).unwrap().draft(),
+            Some(Draft {
+                disk: Some(DiskStamp {
+                    mtime: 1_765_690_000,
+                    len: 2048
+                })
+            })
+        );
+        assert_eq!(
+            layout.tab(left.tabs()[2]).unwrap().draft(),
+            Some(Draft { disk: None })
+        );
         assert_eq!(
             keys(right.tabs()),
             vec![TabKey::Chat(ChatRef::SessionFile(PathBuf::from(
@@ -1438,6 +1617,16 @@ mod tests {
             file,
             workspace_state_dir(data, root).join("terminals/t7.bin")
         );
+    }
+
+    #[test]
+    fn an_unsaved_buffer_is_kept_in_its_worktrees_state_folder_by_tab_id() {
+        let data = Path::new("/home/me/.local/share/oxi");
+        let root = Path::new("/Users/x/proj");
+
+        let file = draft_file(data, root, TabId(7));
+
+        assert_eq!(file, workspace_state_dir(data, root).join("drafts/t7"));
     }
 
     #[test]

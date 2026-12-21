@@ -138,33 +138,6 @@ impl OxiApp {
             .map(|d| d.path.clone())
             .collect()
     }
-
-    /// Save the unsaved files of the worktrees not shown, stopping on the first failure.
-    pub(super) fn save_parked_documents(&mut self) -> bool {
-        let mut saved = false;
-        let documents = self
-            .conv
-            .editor
-            .parked_documents
-            .values_mut()
-            .flat_map(|parked| parked.documents.iter_mut());
-        // Untitled buffers were saved first: they ask where they go.
-        for document in documents.filter(|d| d.is_dirty() && d.untitled.is_none()) {
-            super::editor_prefs::tidy_document(&self.conv.settings.editor, document);
-            if let Err(error) = document.save_to_disk(false) {
-                self.conv.editor.error = Some(format!(
-                    "{}: {error} Cancel, then open its work tree to review this file.",
-                    document.path.display()
-                ));
-                return false;
-            }
-            saved = true;
-        }
-        if saved && let Some(tx) = &self.conv.git_ui.tx {
-            let _ = tx.send(crate::git::GitOp::Refresh);
-        }
-        true
-    }
 }
 
 #[cfg(test)]
@@ -375,8 +348,10 @@ mod tests {
         )
     }
 
+    /// Hot exit keeps unsaved files as drafts of their tabs. These worktrees' tabs have not
+    /// loaded (a remote before its chat list), so no draft can keep them: quitting asks.
     #[test]
-    fn quitting_asks_once_about_unsaved_files_in_every_worktree_and_saves_them_all() {
+    fn quitting_asks_once_about_unsaved_files_no_draft_can_keep_and_saves_them_all() {
         let folders = Folders::new(2);
         let [first, second] = [&folders.0[0], &folders.0[1]];
         let (a, b) = (first.join("a.rs"), second.join("b.rs"));

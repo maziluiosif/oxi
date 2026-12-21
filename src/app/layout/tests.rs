@@ -1599,6 +1599,54 @@ fn saving_an_untitled_buffer_as_an_open_file_merges_it_into_that_files_tab() {
 }
 
 #[test]
+fn saving_an_untitled_buffer_deletes_its_draft_whether_it_stays_or_merges() {
+    let mut f = Fixture::new();
+    f.open(file("a.rs"));
+    let kept = f.open(TabKey::Untitled(1));
+    let merged = f.open(TabKey::Untitled(2));
+    for tab in [kept, merged] {
+        f.store.set_draft(&root(), tab, Some(Draft::default()));
+    }
+
+    let stays = f.apply(Command::SaveUntitled {
+        n: 1,
+        path: Path::new(ROOT).join("b.rs"),
+    });
+    let merges = f.apply(Command::SaveUntitled {
+        n: 2,
+        path: Path::new(ROOT).join("a.rs"),
+    });
+
+    assert_eq!(stays, vec![Effect::DeleteDraft(kept)]);
+    assert_eq!(f.layout().tab(kept).unwrap().draft(), None);
+    assert_eq!(merges, vec![Effect::DeleteDraft(merged)]);
+    assert_eq!(f.strips(), vec![vec![file("a.rs"), file("b.rs")]]);
+}
+
+#[test]
+fn closing_a_tab_whose_buffer_is_kept_as_a_draft_deletes_the_draft() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    let untitled = f.open(TabKey::Untitled(1));
+    let b = f.open(file("b.rs"));
+    for tab in [a, untitled] {
+        f.store.set_draft(&root(), tab, Some(Draft::default()));
+    }
+
+    // The app closes a document it already dropped (Don't Save, a deleted file) without asking.
+    let closed = [a, untitled, b].map(|tab| f.apply(Command::close(tab)));
+
+    assert_eq!(
+        closed,
+        [
+            vec![Effect::DeleteDraft(a)],
+            vec![Effect::DeleteDraft(untitled)],
+            vec![],
+        ]
+    );
+}
+
+#[test]
 fn upgrading_an_unknown_new_chat_changes_nothing() {
     let mut f = Fixture::new();
     f.open(chat_key(1));

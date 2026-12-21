@@ -854,8 +854,8 @@ impl OxiApp {
     }
 
     /// Opens the document of a file tab that has none yet: a restored tab, or the scratchpad
-    /// after another worktree closed its tab. A restored untitled buffer comes back empty
-    /// (its text is not kept across a restart yet).
+    /// after another worktree closed its tab. A tab that kept an unsaved buffer has its
+    /// document already (`hot_exit.rs`); an untitled tab without one comes back empty.
     fn load_tab_document(&mut self, key: &TabKey) {
         match key {
             TabKey::Scratchpad => self.open_scratchpad(),
