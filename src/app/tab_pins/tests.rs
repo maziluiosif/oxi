@@ -10,7 +10,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
 use crate::app::OxiApp;
 use crate::app::file_explorer::StripTab;
-use crate::app::layout::{Busy, ChatRef, Command, Confirm, ConfirmItem, DocRef, TabId};
+use crate::app::layout::{Busy, ChatRef, Command, Confirm, ConfirmItem, DiffSource, DocRef, TabId};
 use crate::app::state::{ConfirmAction, Workspace};
 
 const HOUR: u64 = 3600;
@@ -187,15 +187,15 @@ fn folder_app(folder: &Folder, chats: &[&str]) -> OxiApp {
     app
 }
 
-/// What a strip tab shows: a chat's title, a file's name, "Scratchpad" or "Terminal", with a
-/// `*` when pinned.
+/// What a strip tab shows: a chat's title, "Terminal", or a file, scratchpad, untitled, diff or
+/// commit tab's label, with a `*` when pinned.
 fn label(app: &OxiApp, wi: usize, tab: &StripTab) -> String {
     let name = match tab {
         StripTab::Chat(chat) => app.conv.workspaces[wi].sessions[chat.si].title.clone(),
-        StripTab::File { path, .. } => path.file_name().unwrap().to_string_lossy().into_owned(),
-        StripTab::Scratchpad(_) => "Scratchpad".into(),
-        StripTab::Untitled(_, n) => crate::app::file_explorer::untitled_name(*n),
         StripTab::Terminal(..) => "Terminal".into(),
+        other => app.file_tab_labels(std::slice::from_ref(other))[0]
+            .clone()
+            .expect("a file, scratchpad, untitled, diff or commit tab has a label"),
     };
     if app.tab_pinned(wi, tab.tab()) {
         format!("{name}*")
@@ -769,4 +769,102 @@ fn close_all_tabs_asks_once_about_an_unsaved_untitled_buffer() {
     assert!(asked(app).is_none(), "not asked a second time");
     assert_eq!(strip(app), ["A1"]);
     assert!(app.conv.editor.documents.is_empty());
+}
+
+#[test]
+fn diff_and_commit_tabs_pin_from_their_menu_and_bulk_closes_cover_them() {
+    let folder = Folder::new(&["a.rs", "b.rs"]);
+    let mut app = folder_app(&folder, &["A1"]);
+    app.restore_layouts();
+    app.open_editor_file(folder.join("a.rs"));
+    app.open_diff_tab("a.rs", DiffSource::WorkTree, None, true);
+    app.open_commit_tab("a1b2c3d4e5f60718", false);
+    app.open_diff_tab("b.rs", DiffSource::Staged, None, false);
+    let mut harness = strip_harness(app);
+    assert_eq!(
+        strip(harness.state()),
+        [
+            "A1",
+            "a.rs",
+            "a.rs (Working Tree)",
+            "Commit a1b2c3d",
+            "b.rs (Staged)"
+        ]
+    );
+
+    // Pinning a preview keeps it open.
+    menu(&mut harness, "a.rs (Working Tree), preview", "Pin");
+    harness.get_by_label("a.rs (Working Tree)");
+    harness.get_by_label("Unpin a.rs (Working Tree)");
+    assert!(
+        harness
+            .query_by_label("Close a.rs (Working Tree)")
+            .is_none()
+    );
+    menu(&mut harness, "Commit a1b2c3d", "Pin");
+    assert_eq!(
+        strip(harness.state()),
+        [
+            "a.rs (Working Tree)*",
+            "Commit a1b2c3d*",
+            "A1",
+            "a.rs",
+            "b.rs (Staged)"
+        ]
+    );
+
+    menu(&mut harness, "A1", "Close Others");
+    assert_eq!(
+        strip(harness.state()),
+        ["a.rs (Working Tree)*", "Commit a1b2c3d*", "A1"],
+        "the unpinned file and diff close, the pinned diff and commit stay"
+    );
+
+    harness.get_by_label("Unpin Commit a1b2c3d").click();
+    harness.run_steps(3);
+    let app = harness.state_mut();
+    app.request_close_all_editor_tabs();
+    frame(app);
+    assert_eq!(strip(app), ["a.rs (Working Tree)*", "A1"]);
+    let open: Vec<&Path> = app
+        .conv
+        .editor
+        .documents
+        .iter()
+        .map(|d| d.path.as_path())
+        .collect();
+    assert_eq!(
+        open,
+        [folder.join("a.rs")],
+        "the pinned diff keeps its file"
+    );
+}
+
+#[test]
+fn close_all_tabs_does_not_ask_about_a_file_a_pinned_diff_keeps_open() {
+    let folder = Folder::new(&["a.rs"]);
+    let mut app = folder_app(&folder, &["A1"]);
+    app.restore_layouts();
+    app.open_editor_file(folder.join("a.rs"));
+    app.open_diff_tab("a.rs", DiffSource::WorkTree, None, false);
+    frame(&mut app);
+    app.pin_tab(0, tab(&app, "a.rs (Working Tree)"), true);
+    edit(&mut app, &folder, "a.rs");
+    frame(&mut app);
+    assert_eq!(strip(&app), ["a.rs (Working Tree)*", "A1", "a.rs"]);
+
+    app.request_close_all_editor_tabs();
+    frame(&mut app);
+    assert!(app.conv.editor.prompt.is_none() && asked(&app).is_none());
+    assert_eq!(strip(&app), ["a.rs (Working Tree)*", "A1"]);
+    assert_eq!(app.conv.editor.documents.len(), 1);
+    assert!(app.conv.editor.documents[0].is_dirty(), "its edits stay");
+
+    // Unpinned, the diff is the last tab showing the file: Close All asks.
+    app.pin_tab(0, tab(&app, "a.rs (Working Tree)"), false);
+    app.request_close_all_editor_tabs();
+    assert!(matches!(
+        app.conv.editor.prompt,
+        Some(crate::app::state::EditorPrompt::CloseAll)
+    ));
 }

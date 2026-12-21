@@ -17,19 +17,30 @@ impl OxiApp {
             && (!matches!(prompt, EditorPrompt::CloseAll) || !self.document_pinned(document))
     }
 
-    /// Whether `document`'s tab is pinned, so Close All leaves it. Without a strip, the old
-    /// editor tab's own pin.
+    /// Whether a pinned tab shows `document` (its file's tab, or a diff of it), so Close All
+    /// leaves it. Without a strip, the old editor tab's own pin.
     fn document_pinned(&self, document: &EditorDocument) -> bool {
         let wi = self.conv.active_workspace;
         let root = self.layout_root(wi);
         if !self.layouts.is_loaded(&root) {
             return document.pinned;
         }
-        self.layouts
-            .store
-            .layout(&root)
-            .and_then(|layout| layout.find(&super::file_tabs::document_key(document)))
-            .is_some_and(|tab| self.tab_pinned(wi, tab))
+        let Some(layout) = self.layouts.store.layout(&root) else {
+            return false;
+        };
+        let key = super::file_tabs::document_key(document);
+        let doc = key.document();
+        layout
+            .groups()
+            .into_iter()
+            .filter_map(|group| layout.group(group))
+            .flat_map(|group| group.tabs().iter().copied())
+            .filter(|&tab| self.tab_pinned(wi, tab))
+            .any(|tab| {
+                layout.tab(tab).is_some_and(|t| {
+                    *t.key() == key || (doc.is_some() && t.key().document() == doc)
+                })
+            })
     }
 
     pub(crate) fn request_close_editor_tab(&mut self, index: usize) {
