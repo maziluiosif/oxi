@@ -128,6 +128,11 @@ impl OxiApp {
                         entry.loading = false;
                         match msg.result {
                             Ok(models) => {
+                                crate::router::models::remember(
+                                    &self.conv.settings,
+                                    msg.provider,
+                                    &models,
+                                );
                                 entry.models = models;
                                 entry.error = None;
                                 entry.unreachable_since = None;

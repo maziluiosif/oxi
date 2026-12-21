@@ -525,39 +525,45 @@ const PROVIDER_ENTRIES: &[ProviderEntry] = &[
     ),
     (
         Some(LlmProviderKind::Router),
-        "How it decides",
+        "Advanced",
         "Default routing strategy",
         "router strategy jev classification",
     ),
     (
         Some(LlmProviderKind::Router),
-        "Task classification",
+        "Advanced",
         "Use Jev to classify tasks",
         "router jev classifier openrouter multilingual",
     ),
     (
         Some(LlmProviderKind::Router),
-        "How it decides",
+        "Advanced",
         "Subscription reserve",
         "router quota",
     ),
     (
         Some(LlmProviderKind::Router),
-        "How it decides",
+        "Advanced",
         "Monthly pay-per-use budget",
         "router budget cost spend",
     ),
     (
         Some(LlmProviderKind::Router),
-        "How it decides",
+        "Advanced",
         "Continue with another provider when quota is reached",
         "router failover switch",
     ),
     (
         Some(LlmProviderKind::Router),
-        "How it decides",
+        "Advanced",
         "Wait for quota to reset when every provider is out",
         "router wait quota reset",
+    ),
+    (
+        Some(LlmProviderKind::Router),
+        "Advanced",
+        "Billing per provider",
+        "router subscription pay per use local plan",
     ),
     (
         Some(LlmProviderKind::ClaudeCodeAcp),
@@ -585,9 +591,9 @@ const PROVIDER_ENTRIES: &[ProviderEntry] = &[
     ),
     (
         Some(LlmProviderKind::Router),
-        "Candidates",
-        "Router candidates",
-        "router providers enabled",
+        "Models",
+        "Preferred models",
+        "router providers enabled candidates star favorite preferred priority",
     ),
 ];
 
@@ -823,8 +829,8 @@ mod tests {
             ("api key", "Connection"),
             ("base url", "Connection"),
             ("tls", "Connection"),
-            ("budget", "How it decides"),
-            ("failover", "How it decides"),
+            ("budget", "Advanced"),
+            ("failover", "Advanced"),
         ] {
             assert!(
                 search(query).iter().any(|hit| matches!(

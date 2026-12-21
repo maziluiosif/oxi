@@ -5,11 +5,64 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::bench::{self, TaskKind};
 use super::catalog;
 use super::classify::{TaskProfile, Tier};
+use super::habits::{self, Pick};
 use super::quota::QuotaSnapshot;
 use crate::model::RouteNote;
 use crate::settings::{AppSettings, Billing, LlmProviderKind, RouterStrategy};
+
+/// How strongly a star counts given the quota left (1 = fully), so a favorite is not run dry:
+/// each quota window limits it on its own.
+fn quota_factor(snapshot: Option<&QuotaSnapshot>, model: &str, now: u64) -> f64 {
+    snapshot
+        .into_iter()
+        .flat_map(|q| &q.windows)
+        .filter(|w| w.applies_to(model))
+        .map(|w| {
+            let left = 100.0 - w.used_pct;
+            let resets_within = |secs| w.resets_at.is_some_and(|t| t <= now + secs);
+            if resets_within(0) || left >= 50.0 {
+                return 1.0;
+            }
+            // Quota about to be renewed is there to be used.
+            let soon = resets_within(1_800);
+            match left {
+                l if l < 10.0 => 0.0,
+                l if l >= 25.0 && soon => 1.0,
+                l if l >= 25.0 || soon => 0.6,
+                _ => 0.2,
+            }
+        })
+        .reduce(f64::min)
+        .unwrap_or(0.6)
+}
+
+/// The least [`bench::fit`] a favorite needs before it is favored for real work.
+fn fit_bar(tier: Tier) -> f64 {
+    match tier {
+        Tier::Light => 0.0,
+        Tier::Standard => 50.0,
+        Tier::Heavy => 60.0,
+    }
+}
+
+/// Reasoning effort for the task: what its difficulty calls for, or `high` for a model that
+/// would miss the bar otherwise and gains a lot from thinking longer.
+fn effort_for(model: &str, p: &TaskProfile) -> &'static str {
+    let usual = p.tier.effort();
+    if p.kind == TaskKind::Chat || p.tier == Tier::Light {
+        return usual;
+    }
+    match (
+        bench::measured(model, p.kind, usual),
+        bench::measured(model, p.kind, "high"),
+    ) {
+        (Some(now), Some(high)) if now < fit_bar(p.tier) && high >= now + 10.0 => "high",
+        _ => usual,
+    }
+}
 
 /// Live state the decision depends on.
 #[derive(Default)]
@@ -18,6 +71,8 @@ pub struct Signals {
     /// Providers cooling down after a rate-limit / quota error, with seconds left.
     pub cooldown: HashMap<LlmProviderKind, u64>,
     pub model_cooldown: HashMap<(LlmProviderKind, String), u64>,
+    /// Models the user picked by hand lately.
+    pub picks: Vec<Pick>,
     /// Estimated pay-per-use spend this month (USD).
     pub month_spend: f64,
 }
@@ -71,25 +126,6 @@ pub fn supports_effort(kind: LlmProviderKind) -> bool {
     )
 }
 
-/// Model ids worth considering for a provider: one per tier (falling back to the provider's
-/// selected model), deduplicated.
-pub(crate) fn provider_models(settings: &AppSettings, kind: LlmProviderKind) -> Vec<String> {
-    let prefs = settings.router.prefs(kind);
-    let selected = settings.provider(kind).model_id.trim().to_string();
-    let mut out: Vec<String> = Vec::new();
-    for m in [
-        prefs.light_model.trim(),
-        prefs.standard_model.trim(),
-        prefs.heavy_model.trim(),
-        selected.as_str(),
-    ] {
-        if !m.is_empty() && !out.iter().any(|o| o == m) {
-            out.push(m.to_string());
-        }
-    }
-    out
-}
-
 /// Turns of tool use a task usually takes; prompt tokens are paid again every round (mostly
 /// from cache).
 fn rounds(tier: Tier) -> f64 {
@@ -124,17 +160,6 @@ pub fn rank(input: &DecideInput<'_>) -> (Vec<Scored>, Vec<Rejected>) {
             continue;
         }
         let billing = s.router.billing(kind);
-        // The model the user assigned to this task tier (empty tiers fall back up/down).
-        let designated = {
-            let selected = s.provider(kind).model_id.trim().to_string();
-            let pick = |m: &str| (!m.trim().is_empty()).then(|| m.trim().to_string());
-            match p.tier {
-                Tier::Light => pick(&prefs.light_model).or_else(|| pick(&prefs.standard_model)),
-                Tier::Standard => pick(&prefs.standard_model),
-                Tier::Heavy => pick(&prefs.heavy_model).or_else(|| pick(&prefs.standard_model)),
-            }
-            .unwrap_or(selected)
-        };
         let reject = |rejected: &mut Vec<Rejected>, model: &str, why: String| {
             rejected.push(Rejected {
                 kind,
@@ -142,7 +167,7 @@ pub fn rank(input: &DecideInput<'_>) -> (Vec<Scored>, Vec<Rejected>) {
                 why,
             })
         };
-        let models = provider_models(s, kind);
+        let models = super::models::candidates(s, kind);
         if models.is_empty() {
             reject(&mut rejected, "", "choose a model in Providers".into());
         }
@@ -204,9 +229,66 @@ pub fn rank(input: &DecideInput<'_>) -> (Vec<Scored>, Vec<Rejected>) {
                 }
             }
 
-            if model == designated {
-                score += 4.0;
-                notes.push(format!("your {}-task model", p.tier.label()));
+            // How good it is at this kind of task.
+            let effort = if supports_effort(kind) {
+                effort_for(&model, p)
+            } else {
+                ""
+            };
+            let fit = bench::fit(&model, p.kind, effort);
+            let weight = match p.tier {
+                Tier::Light => 4.0,
+                Tier::Standard => 12.0,
+                Tier::Heavy => 18.0,
+            } * match strategy {
+                RouterStrategy::Best => 1.5,
+                RouterStrategy::Cheapest => 0.5,
+                _ => 1.0,
+            };
+            score += weight * (fit - 50.0) / 50.0;
+            if fit >= 75.0 && bench::measured(&model, p.kind, effort).is_some() {
+                notes.insert(0, format!("strong at {}", p.kind.label()));
+            }
+            if effort != p.tier.effort() && !effort.is_empty() {
+                notes.push(format!("{effort} effort, it needs it here"));
+            }
+
+            // Taste decides conversation; for real work it only tips between good models.
+            let chat = p.kind == TaskKind::Chat;
+            let starred = s.is_starred(kind, &model);
+            if q >= required && (chat || fit >= fit_bar(p.tier)) {
+                let habit = habits::preference(
+                    &input.signals.picks,
+                    &model,
+                    p.kind,
+                    super::quota::now_secs(),
+                );
+                score += habit * if chat { 12.0 } else { 5.0 };
+                if habit >= 0.5 {
+                    notes.insert(0, "you pick it often lately".into());
+                }
+                if starred {
+                    let room = match billing {
+                        Billing::Local => 1.0,
+                        Billing::PayPerUse => 0.6,
+                        Billing::Subscription => quota_factor(
+                            input.signals.quota.get(&kind),
+                            &model,
+                            super::quota::now_secs(),
+                        ),
+                    };
+                    score += room * if chat { 22.0 } else { 10.0 };
+                    notes.insert(
+                        0,
+                        if room > 0.2 {
+                            "starred".into()
+                        } else {
+                            "starred, saving its last quota".to_string()
+                        },
+                    );
+                }
+            } else if starred {
+                notes.insert(0, "starred, but not strong enough here".into());
             }
 
             // What it costs.
@@ -234,6 +316,10 @@ pub fn rank(input: &DecideInput<'_>) -> (Vec<Scored>, Vec<Rejected>) {
                             RouterStrategy::Local => -6.0,
                             RouterStrategy::Best => 0.0,
                         };
+                    // Pricier models use up the same plan faster.
+                    if let Some(price) = catalog::price(&model) {
+                        score -= (price.output / 8.0).min(5.0);
+                    }
                     let snap = input.signals.quota.get(&kind);
                     let now = super::quota::now_secs();
                     if let Some(snap) = snap
@@ -323,15 +409,10 @@ pub fn rank(input: &DecideInput<'_>) -> (Vec<Scored>, Vec<Rejected>) {
                 }
             }
 
-            let effort = if supports_effort(kind) {
-                p.tier.effort().to_string()
-            } else {
-                String::new()
-            };
             scored.push(Scored {
                 kind,
                 model,
-                effort,
+                effort: effort.to_string(),
                 score,
                 notes,
             });
@@ -368,8 +449,9 @@ pub fn decide(input: &DecideInput<'_>) -> Result<RouteNote, String> {
 
     let p = input.profile;
     let mut reason = format!(
-        "{} task ({}). {} because: {}.",
+        "{} {} task ({}). {} because: {}.",
         capitalize(p.tier.label()),
+        p.kind.label(),
         p.signals.join(", "),
         provider_model(best.kind, &best.model),
         best.notes.join("; ")
@@ -407,6 +489,7 @@ pub fn decide(input: &DecideInput<'_>) -> Result<RouteNote, String> {
         model: best.model.clone(),
         effort: best.effort.clone(),
         tier: p.tier.label().to_string(),
+        task: p.kind.id().to_string(),
         strategy: input.strategy.label().to_string(),
         reason,
         alternatives,
@@ -467,6 +550,7 @@ mod tests {
     fn profile(tier: Tier) -> TaskProfile {
         TaskProfile {
             tier,
+            kind: TaskKind::Code,
             est_input_tokens: 20_000,
             est_output_tokens: 4_000,
             has_images: false,
@@ -555,7 +639,154 @@ mod tests {
         assert_eq!(r.provider, LlmProviderKind::ClaudeCodeAcp);
         assert_eq!(r.model, "opus");
         assert_eq!(r.effort, "high");
-        assert!(r.reason.contains("Heavy task"));
+        assert!(r.reason.contains("Heavy coding task"));
+    }
+
+    #[test]
+    fn a_star_counts_less_as_quota_runs_out() {
+        let model = "gemini-helium";
+        assert_eq!(quota_factor(None, model, 100), 0.6);
+        for (used, expected) in [(50., 1.0), (75., 0.6), (90., 0.2), (91., 0.0)] {
+            assert_eq!(quota_factor(Some(&window(used)), model, 100), expected);
+        }
+        let mut q = window(85.);
+        q.windows[0].resets_at = Some(1900);
+        assert_eq!(quota_factor(Some(&q), model, 100), 0.6);
+        q.windows.push(window(85.).windows.remove(0));
+        assert_eq!(quota_factor(Some(&q), model, 100), 0.2);
+        q.windows[1].model_scope = Some("claude".into());
+        assert_eq!(quota_factor(Some(&q), model, 1900), 1.0);
+    }
+
+    /// Claude Code, Codex and Antigravity with one strong model each.
+    fn subscriptions(starred: &[&str]) -> (AppSettings, [LlmProviderKind; 3]) {
+        let mut s = AppSettings::default();
+        let kinds = [
+            LlmProviderKind::ClaudeCodeAcp,
+            LlmProviderKind::CodexAcp,
+            LlmProviderKind::AntigravityAcp,
+        ];
+        for (kind, model) in kinds
+            .into_iter()
+            .zip(["opus", "gpt-6.3-astra", "gemini-helium"])
+        {
+            s.provider_mut(kind).model_id = model.into();
+        }
+        s.favorite_models = starred.iter().map(|k| k.to_string()).collect();
+        (s, kinds)
+    }
+
+    fn pick_kind(s: &AppSettings, tier: Tier, kind: TaskKind, sig: &Signals) -> RouteNote {
+        let p = TaskProfile {
+            kind,
+            ..profile(tier)
+        };
+        decide(&DecideInput {
+            settings: s,
+            strategy: RouterStrategy::Balanced,
+            profile: &p,
+            configured: &[
+                LlmProviderKind::ClaudeCodeAcp,
+                LlmProviderKind::CodexAcp,
+                LlmProviderKind::AntigravityAcp,
+            ],
+            previous: None,
+            exclude: &[],
+            http_only: false,
+            signals: sig,
+        })
+        .unwrap()
+    }
+
+    fn quota(used: [f64; 3], kinds: [LlmProviderKind; 3]) -> Signals {
+        Signals {
+            quota: kinds.into_iter().zip(used.map(window)).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_starred_model_wins_conversation_until_its_quota_is_gone() {
+        let (s, kinds) = subscriptions(&["antigravityacp/gemini-helium"]);
+        for tier in [Tier::Light, Tier::Standard] {
+            let r = pick_kind(&s, tier, TaskKind::Chat, &quota([20.0; 3], kinds));
+            assert_eq!(r.model, "gemini-helium", "{}", r.reason);
+            assert!(r.reason.contains("starred"));
+            assert_eq!(r.task, "chat");
+        }
+        let gone = pick_kind(
+            &s,
+            Tier::Standard,
+            TaskKind::Chat,
+            &quota([20.0, 20.0, 100.0], kinds),
+        );
+        assert_ne!(gone.provider, LlmProviderKind::AntigravityAcp);
+        let low = pick_kind(
+            &s,
+            Tier::Standard,
+            TaskKind::Chat,
+            &quota([20.0, 20.0, 92.0], kinds),
+        );
+        assert_ne!(low.provider, LlmProviderKind::AntigravityAcp);
+    }
+
+    #[test]
+    fn a_star_does_not_force_a_model_that_is_too_weak_for_the_task() {
+        let (mut s, kinds) = subscriptions(&["claudecodeacp/haiku"]);
+        s.provider_mut(LlmProviderKind::ClaudeCodeAcp).model_id = "haiku".into();
+        let r = pick_kind(&s, Tier::Heavy, TaskKind::Code, &quota([10.0; 3], kinds));
+        assert_ne!(r.model, "haiku", "{}", r.reason);
+        let chat = pick_kind(&s, Tier::Light, TaskKind::Chat, &quota([10.0; 3], kinds));
+        assert_eq!(chat.model, "haiku", "{}", chat.reason);
+    }
+
+    #[test]
+    fn the_task_kind_changes_the_choice() {
+        let (s, kinds) = subscriptions(&[]);
+        let sig = quota([20.0; 3], kinds);
+        // By far the best at UI, and only there clearly ahead.
+        let ui = pick_kind(&s, Tier::Heavy, TaskKind::Ui, &sig);
+        assert_ne!(ui.model, "gemini-helium", "{}", ui.reason);
+        assert!(ui.reason.contains("strong at UI"), "{}", ui.reason);
+        assert_eq!(ui.task, "ui");
+    }
+
+    #[test]
+    fn recent_picks_tip_conversation_between_good_models() {
+        let (s, kinds) = subscriptions(&[]);
+        let mut sig = quota([20.0; 3], kinds);
+        sig.picks = (0..6)
+            .map(|chat| Pick {
+                ts: super::super::quota::now_secs(),
+                provider: LlmProviderKind::AntigravityAcp,
+                model: "gemini-helium".into(),
+                chat,
+                kind: Some(TaskKind::Chat),
+            })
+            .collect();
+        let r = pick_kind(&s, Tier::Standard, TaskKind::Chat, &sig);
+        assert_eq!(r.model, "gemini-helium", "{}", r.reason);
+        assert!(r.reason.contains("you pick it often lately"));
+    }
+
+    #[test]
+    fn effort_rises_only_for_models_that_need_it() {
+        let p = |tier, kind| TaskProfile {
+            kind,
+            ..profile(tier)
+        };
+        let code = p(Tier::Standard, TaskKind::Code);
+        assert_eq!(effort_for("gemini-helium", &code), "high");
+        assert_eq!(effort_for("gpt-6.3-astra", &code), "medium");
+        assert_eq!(effort_for("unknown-model", &code), "medium");
+        assert_eq!(
+            effort_for("gemini-helium", &p(Tier::Standard, TaskKind::Chat)),
+            "medium"
+        );
+        assert_eq!(
+            effort_for("gemini-helium", &p(Tier::Light, TaskKind::Code)),
+            "low"
+        );
     }
 
     #[test]

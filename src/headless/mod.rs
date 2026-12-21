@@ -1361,6 +1361,10 @@ impl Server {
             log::warn!("headless: save session: {e}");
         }
         let id = chat.id().expect("saved chat has a file").to_string();
+        if !config.provider.is_pseudo() && config.lead.is_none() {
+            let file = chat.session.session_file.as_deref().unwrap_or(&id);
+            crate::router::habits::record(config.provider, &config.model_id, file, &prompt.text);
+        }
         chat.journal = session_store::run_journal::TurnJournal::start(
             &id,
             &prompt.text,

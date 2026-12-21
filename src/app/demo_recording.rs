@@ -384,6 +384,15 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         }
         rec.harness.run_steps(3);
         rec.still("settings-providers-overview");
+        for (kind, model) in [
+            (LlmProviderKind::ClaudeCodeAcp, "opus"),
+            (LlmProviderKind::CodexAcp, "gpt-6.3-astra"),
+        ] {
+            rec.app().conv.settings.toggle_star(kind, model);
+        }
+        for kind in [LlmProviderKind::LlamaCpp, LlmProviderKind::LocalHf] {
+            rec.app().conv.settings.router.prefs_mut(kind).enabled = false;
+        }
         for provider in [
             LlmProviderKind::Orchestrator,
             LlmProviderKind::Router,
@@ -494,9 +503,10 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             model: "sonnet".into(),
             effort: "medium".into(),
             tier: "standard".into(),
+            task: "debug".into(),
             strategy: "Balanced".into(),
             reason: "Standard task (fix, test). Claude Code (ACP) · sonnet because: right size \
-                     for the task; your standard-task model; subscription, 5h 32% used, 7d 61% \
+                     for the task; subscription, 5h 32% used, 7d 61% \
                      used. Next best: OpenRouter · anthropic/claude-sonnet-4.5 (pay per use, ~$0.17)."
                 .into(),
             alternatives: vec![

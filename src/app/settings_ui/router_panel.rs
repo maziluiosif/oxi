@@ -1,17 +1,16 @@
-//! Settings → Providers → Router: strategy, guard rails, live quota / spend, and the per-provider
-//! candidate setup the router picks from.
+//! Settings → Providers → Router: which providers it may use and the models starred as
+//! preferred, live quota / spend, and the rarely needed rest under Advanced.
 
 use super::super::OxiApp;
 use super::provider_cli::{ProviderDot, paint_provider_badge, provider_display_name};
-use crate::router::{ledger, quota};
+use crate::router::{bench, ledger, models, quota};
 use crate::settings::{Billing, LlmProviderKind, RouterStrategy};
 use crate::theme::*;
 use crate::ui::chrome::{
     card_divider_color, card_frame, draft_number_field, field_hint, ghost_button_icon, setting_row,
-    setting_select, setting_slider, setting_switch, settings_card_header, settings_disclosure,
-    settings_section, settings_text_field_width,
+    setting_select, setting_slider, setting_switch, settings_disclosure, settings_section,
 };
-use crate::ui::select_menu::{SelectMenu, SelectOption};
+use crate::ui::select_menu::SelectOption;
 use eframe::egui::{self, Align, Layout, RichText, Stroke, Ui};
 
 /// Re-probe quota at most this often while the page is open.
@@ -26,19 +25,18 @@ impl OxiApp {
             .collect();
         self.maybe_auto_refresh_quota(ui.ctx());
 
-        self.render_router_strategy_card(ui);
+        self.render_router_models_card(ui, &configured);
         self.render_router_quota_card(ui, &configured);
-        self.render_router_candidates_card(ui, &configured);
+        self.render_router_advanced_card(ui, &configured);
     }
 
-    fn render_router_strategy_card(&mut self, ui: &mut Ui) {
-        settings_section(
-            ui,
-            "How it decides",
-            Some(
-                "Each turn is rated light, standard, or heavy, then candidates are scored on quality, quota left, cost, and prompt caching. The choice and why show above every reply.",
-            ),
-            |ui| {
+    fn render_router_advanced_card(&mut self, ui: &mut Ui, configured: &[LlmProviderKind]) {
+        card_frame().show(ui, |ui| {
+            settings_disclosure(
+                ui,
+                "Advanced",
+&[],
+                |ui| {
                 let router_cfg = self.conv.settings.provider_mut(LlmProviderKind::Router);
                 let current = RouterStrategy::from_id(&router_cfg.model_id);
                 if let Some(i) = setting_select(
@@ -104,23 +102,43 @@ impl OxiApp {
                         Some("Wait for the earliest known reset, up to 24 hours in total. Stop cancels the wait."),
                     );
                 });
-                settings_disclosure(
+                setting_switch(
                     ui,
-                    "Task classification",
-                    &["Use Jev to classify tasks", "Jev"],
-                    |ui| {
-                        setting_switch(
-                            ui,
-                            &mut router.use_jev,
-                            "Use Jev to classify tasks",
-                            Some(
-                                "Multilingual, via your OpenRouter key; billed there and counted in the budget. Without a key, or when unsure, a local fallback decides.",
-                            ),
-                        );
-                    },
+                    &mut router.use_jev,
+                    "Use Jev to classify tasks",
+                    Some(
+                        "Multilingual, via your OpenRouter key; billed there and counted in the budget. Without a key, or when unsure, a local fallback decides.",
+                    ),
                 );
-            },
-        );
+                for &kind in configured {
+                    let mut prefs = router.prefs(kind);
+                    if !prefs.enabled {
+                        continue;
+                    }
+                    let default = Billing::default_for(kind);
+                    let current = prefs.billing.unwrap_or(default);
+                    const BILLINGS: [Billing; 3] =
+                        [Billing::Subscription, Billing::PayPerUse, Billing::Local];
+                    if let Some(i) = setting_select(
+                        ui,
+                        ("router_billing", kind.slug()),
+                        &format!("Billing: {}", provider_display_name(kind)),
+                        None,
+                        current.label(),
+                        || {
+                            BILLINGS
+                                .iter()
+                                .map(|b| SelectOption::new(b.label(), *b == current))
+                                .collect()
+                        },
+                    ) {
+                        prefs.billing = (BILLINGS[i] != default).then_some(BILLINGS[i]);
+                        *router.prefs_mut(kind) = prefs;
+                    }
+                }
+                },
+            );
+        });
     }
 
     fn render_router_quota_card(&mut self, ui: &mut Ui, configured: &[LlmProviderKind]) {
@@ -285,167 +303,146 @@ impl OxiApp {
         });
     }
 
-    fn render_router_candidates_card(&mut self, ui: &mut Ui, configured: &[LlmProviderKind]) {
-        card_frame().show(ui, |ui| {
-            settings_card_header(
-                ui,
-                "Candidates",
-                Some(
-                    "Providers the router may pick from, how each is billed, and which model to run per task tier. Empty tiers use the provider's selected model.",
-                ),
-            );
-            if configured.is_empty() {
-                let y = ui.cursor().top();
-                ui.painter().hline(
-                    ui.max_rect().x_range(),
-                    y,
-                    Stroke::new(1.0, card_divider_color()),
-                );
-                ui.add_space(10.0);
-                ui.label(
-                    RichText::new(
-                        "No candidate providers available yet. Configure at least one provider first.",
-                    )
-                    .size(FS_SMALL)
-                    .color(c_text_muted()),
-                );
-                ui.add_space(4.0);
-                return;
-            }
-            for &kind in configured {
-                let y = ui.cursor().top();
-                ui.painter().hline(
-                    ui.max_rect().x_range(),
-                    y,
-                    Stroke::new(1.0, card_divider_color()),
-                );
-                ui.add_space(10.0);
-                let selected_model = self.conv.settings.provider(kind).model_id.clone();
-                let default_billing = Billing::default_for(kind);
-                // Edit a copy: inserting the defaults while drawing would mark the settings
-                // unsaved just for opening this tab.
-                let mut prefs = self.conv.settings.router.prefs(kind);
-                let before = prefs.clone();
-                'prefs: {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        let (badge_rect, _) =
-                            ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
-                        let dot = if prefs.enabled {
-                            ProviderDot::Ready
-                        } else {
-                            ProviderDot::Muted
-                        };
-                        paint_provider_badge(
-                            ui,
-                            badge_rect,
-                            kind,
-                            prefs.enabled,
-                            dot,
-                            c_bg_elevated(),
-                        );
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.label(strong_rich(
-                                provider_display_name(kind),
-                                FS_SMALL,
-                                if prefs.enabled {
-                                    c_text_strong()
-                                } else {
-                                    c_text_muted()
-                                },
-                            ));
-                            ui.label(
-                                RichText::new(if prefs.enabled {
-                                    "Included in routing"
-                                } else {
-                                    "Excluded from routing"
-                                })
-                                .size(FS_TINY)
-                                .color(if prefs.enabled {
-                                    c_text_muted()
-                                } else {
-                                    c_text_faint()
-                                }),
-                            );
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            crate::ui::chrome::toggle(ui, &mut prefs.enabled, "").on_hover_text(
-                                if prefs.enabled {
-                                    "Exclude this provider from automatic routing"
-                                } else {
-                                    "Include this provider in automatic routing"
-                                },
-                            );
-                            if prefs.enabled {
-                                let current = prefs.billing.unwrap_or(default_billing);
-                                const BILLINGS: [Billing; 3] =
-                                    [Billing::Subscription, Billing::PayPerUse, Billing::Local];
-                                if let Some(i) = SelectMenu::new(
-                                    ("router_billing", kind.slug()),
-                                    current.label(),
-                                )
-                                .framed(136.0)
-                                .show(ui, || {
-                                    BILLINGS
-                                        .iter()
-                                        .map(|b| SelectOption::new(b.label(), *b == current))
-                                        .collect()
-                                }) {
-                                    let b = BILLINGS[i];
-                                    prefs.billing = (b != default_billing).then_some(b);
-                                }
-                            }
-                        });
-                    });
-                    if !prefs.enabled {
-                        break 'prefs;
-                    }
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add_space(36.0);
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let width = ((ui.available_width() - 100.0) / 3.0).clamp(110.0, 190.0);
-                        for (label, field) in [
-                            ("Light", &mut prefs.light_model),
-                            ("Standard", &mut prefs.standard_model),
-                            ("Heavy", &mut prefs.heavy_model),
-                        ] {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new(label).size(FS_TINY).color(c_text_muted()));
-                                settings_text_field_width(ui, field, &selected_model, width);
-                            });
-                        }
-                    });
-                    let q = |m: &str| {
-                        let m = if m.trim().is_empty() {
-                            &selected_model
-                        } else {
-                            m
-                        };
-                        crate::router::catalog::quality(m)
+    fn render_router_models_card(&mut self, ui: &mut Ui, configured: &[LlmProviderKind]) {
+        settings_section(
+            ui,
+            "Models",
+            Some(
+                "Router picks the best one for each message and shows why above the reply. Star the models you like: they go first when they are good enough for the task and have quota left.",
+            ),
+            |ui| {
+                if configured.is_empty() {
+                    field_hint(
+                        ui,
+                        "Nothing to choose from yet. Set up at least one provider first.",
+                    );
+                }
+                // Providers the Router skips stay out of the way at the end.
+                let (on, off): (Vec<_>, Vec<_>) = configured
+                    .iter()
+                    .copied()
+                    .partition(|k| self.conv.settings.router.prefs(*k).enabled);
+                let off_id = egui::Id::new("router_show_off");
+                let mut show_off = ui.data(|d| d.get_temp::<bool>(off_id).unwrap_or_default());
+                let folded = off.len() > 1 && !show_off;
+                for &kind in on.iter().chain(off.iter().filter(|_| !folded)) {
+                    let y = ui.cursor().top();
+                    ui.painter().hline(
+                        ui.max_rect().x_range(),
+                        y,
+                        Stroke::new(1.0, card_divider_color()),
+                    );
+                    ui.add_space(10.0);
+                    self.render_router_provider(ui, kind);
+                    ui.add_space(10.0);
+                }
+                if off.len() > 1 {
+                    let label = if show_off {
+                        "Hide providers that are off".to_string()
+                    } else {
+                        format!("Show {} providers that are off", off.len())
                     };
-                    ui.horizontal(|ui| {
-                        ui.add_space(36.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "Estimated quality (1\u{2013}5): light {} \u{00b7} standard {} \u{00b7} heavy {}",
-                                q(&prefs.light_model),
-                                q(&prefs.standard_model),
-                                q(&prefs.heavy_model)
-                            ))
-                            .size(FS_TINY)
-                            .color(c_text_faint()),
-                        );
-                    });
+                    if crate::ui::chrome::mini_button(ui, &label).clicked() {
+                        show_off = !show_off;
+                        ui.data_mut(|d| d.insert_temp(off_id, show_off));
+                    }
                 }
-                if prefs != before {
-                    *self.conv.settings.router.prefs_mut(kind) = prefs;
-                }
-                ui.add_space(10.0);
-            }
+            },
+        );
+    }
+
+    /// One provider: whether the Router may use it, its starred models, and the rest folded.
+    fn render_router_provider(&mut self, ui: &mut Ui, kind: LlmProviderKind) {
+        // Edit a copy: inserting the defaults while drawing would mark the settings unsaved
+        // just for opening this page.
+        let mut prefs = self.conv.settings.router.prefs(kind);
+        let was_enabled = prefs.enabled;
+        let mut offered = models::candidates(&self.conv.settings, kind);
+        if self.conv.settings_page.swapped {
+            // The list kept on this computer says nothing about what a server offers.
+            let selected = self
+                .conv
+                .settings
+                .provider(kind)
+                .model_id
+                .trim()
+                .to_string();
+            offered.retain(|m| *m == selected || self.conv.settings.is_starred(kind, m));
+        }
+        let open_id = egui::Id::new(("router_models_open", kind.slug()));
+        let mut open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or_default());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let (badge_rect, _) =
+                ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+            let dot = if prefs.enabled {
+                ProviderDot::Ready
+            } else {
+                ProviderDot::Muted
+            };
+            paint_provider_badge(ui, badge_rect, kind, prefs.enabled, dot, c_bg_elevated());
+            ui.label(strong_rich(
+                provider_display_name(kind),
+                FS_SMALL,
+                if prefs.enabled {
+                    c_text_strong()
+                } else {
+                    c_text_muted()
+                },
+            ));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                crate::ui::chrome::toggle(ui, &mut prefs.enabled, "").on_hover_text(
+                    if prefs.enabled {
+                        "Router may use this provider"
+                    } else {
+                        "Router skips this provider"
+                    },
+                );
+            });
         });
+        if prefs.enabled != was_enabled {
+            *self.conv.settings.router.prefs_mut(kind) = prefs;
+        }
+        if !was_enabled {
+            return;
+        }
+        let names = models::display_names(&self.conv.settings, kind);
+        let (starred, others): (Vec<String>, Vec<String>) = offered
+            .into_iter()
+            .partition(|m| self.conv.settings.is_starred(kind, m));
+        // A short list needs no folding.
+        let fold = others.len() > 2;
+        let mut toggled = None;
+        ui.add_space(4.0);
+        for (model, on) in starred
+            .iter()
+            .map(|m| (m, true))
+            .chain(others.iter().filter(|_| open || !fold).map(|m| (m, false)))
+        {
+            let name = names.get(model).unwrap_or(model);
+            if model_row(ui, name, model, on) {
+                toggled = Some(model.clone());
+            }
+        }
+        if fold {
+            ui.horizontal(|ui| {
+                ui.add_space(34.0);
+                let label = if open {
+                    "Show less".to_string()
+                } else if starred.is_empty() {
+                    format!("Show {} models", others.len())
+                } else {
+                    format!("Show {} more", others.len())
+                };
+                if crate::ui::chrome::mini_button(ui, &label).clicked() {
+                    open = !open;
+                    ui.data_mut(|d| d.insert_temp(open_id, open));
+                }
+            });
+        }
+        if let Some(model) = toggled {
+            self.conv.settings.toggle_star(kind, &model);
+        }
     }
 
     fn maybe_auto_refresh_quota(&mut self, ctx: &egui::Context) {
@@ -462,6 +459,79 @@ impl OxiApp {
     fn spawn_quota_refresh(&mut self, ctx: &egui::Context, force: bool) {
         self.refresh_active_quotas(ctx, force, false);
     }
+}
+
+/// A model with its star; the whole row toggles it. Returns whether it was clicked.
+fn model_row(ui: &mut Ui, name: &str, id: &str, starred: bool) -> bool {
+    const INDENT: f32 = 34.0;
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, starred, name)
+    });
+    let row = rect.with_min_x(rect.left() + INDENT - 6.0);
+    let hot = resp.hovered() || resp.has_focus();
+    if hot {
+        ui.painter().rect_filled(row, RADIUS_ROW, c_row_hover());
+    }
+    crate::ui::chrome::keyboard_focus_ring(ui, &resp, egui::CornerRadius::same(RADIUS_ROW));
+    let y = rect.center().y;
+    ui.painter().text(
+        egui::pos2(rect.left() + INDENT + 7.0, y),
+        egui::Align2::CENTER_CENTER,
+        if starred {
+            ICON_STAR
+        } else {
+            ICON_STAR_OUTLINE
+        },
+        egui::FontId::new(FS_H3, icon_font()),
+        if starred {
+            c_accent()
+        } else if hot {
+            c_text_strong()
+        } else {
+            c_text_faint()
+        },
+    );
+    let strengths = bench::strengths(id);
+    let mut right = row.right() - 8.0;
+    if !strengths.is_empty() {
+        let text = if strengths.len() == bench::TaskKind::ALL.len() {
+            "Strong at everything".to_string()
+        } else {
+            format!("Strong at {}", strengths.join(", "))
+        };
+        let galley =
+            ui.painter()
+                .layout_no_wrap(text, egui::FontId::proportional(FS_TINY), c_text_faint());
+        right -= galley.size().x;
+        ui.painter().galley(
+            egui::pos2(right, y - galley.size().y / 2.0),
+            galley,
+            c_text_faint(),
+        );
+        right -= 12.0;
+    }
+    let left = rect.left() + INDENT + 24.0;
+    let mut text = egui::text::LayoutJob::single_section(
+        name.to_string(),
+        egui::TextFormat::simple(egui::FontId::proportional(FS_SMALL), c_text()),
+    );
+    text.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(40.0));
+    let galley = ui.painter().layout_job(text);
+    ui.painter().galley(
+        egui::pos2(left, y - galley.size().y / 2.0),
+        galley,
+        c_text(),
+    );
+    let hint = if starred {
+        "Remove star"
+    } else {
+        "Prefer this model"
+    };
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!("{hint}\n{id}"))
+        .clicked()
 }
 
 fn compact_tokens(n: u64) -> String {

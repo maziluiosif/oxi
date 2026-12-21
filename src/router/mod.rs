@@ -5,15 +5,21 @@
 //! - `jev`: multilingual task classification through OpenRouter (default)
 //! - [`classify`]: local fallback classification
 //! - [`catalog`]: rough quality tier and list price per model family
+//! - [`bench`]: published results per kind of task and reasoning effort
+//! - [`models`]: the models each provider offers the router
+//! - [`habits`]: the models the user has been picking by hand lately
 //! - [`quota`]: subscription windows / credit per provider (probes + response headers)
 //! - [`ledger`]: local usage history and pay-per-use spend
 //! - [`decide`]: candidate scoring
 
+pub mod bench;
 pub mod catalog;
 pub mod classify;
 pub mod decide;
+pub mod habits;
 mod jev;
 pub mod ledger;
+pub mod models;
 pub mod preference;
 pub mod quota;
 
@@ -58,6 +64,7 @@ pub async fn classify_turn(
         chars_per_token,
         prior_tool_calls,
         previous_tier: previous.and_then(|r| parse_tier(&r.tier)),
+        previous_kind: previous.and_then(|r| bench::TaskKind::from_id(&r.task)),
     };
     jev::classify(settings, earlier, &input).await
 }
@@ -71,6 +78,7 @@ pub async fn resolve(
     http_only: bool,
 ) -> Result<RouteNote, String> {
     let _ = tokio::time::timeout(PROBE_BUDGET, quota::refresh(settings, true)).await;
+    let _ = tokio::task::spawn_blocking(habits::import_once).await;
     let oauth = crate::oauth::load_oauth_store();
     let configured = settings.configured_provider_kinds(&oauth);
     let strategy = RouterStrategy::from_id(&settings.provider(LlmProviderKind::Router).model_id);
@@ -115,6 +123,8 @@ pub fn helper_config(
         .collect();
     let profile = classify::TaskProfile {
         tier: classify::Tier::Light,
+        // Titles, commit messages and summaries: reading, not taste.
+        kind: bench::TaskKind::Research,
         est_input_tokens: (input_chars / 4) as u64 + 500,
         est_output_tokens: 500,
         has_images: false,
@@ -156,6 +166,7 @@ pub fn apply(settings: &mut AppSettings, note: &RouteNote) {
 pub fn gather_signals(settings: &AppSettings, configured: &[LlmProviderKind]) -> decide::Signals {
     let mut signals = decide::Signals {
         month_spend: ledger::spend_this_month(),
+        picks: habits::load(),
         ..Default::default()
     };
     for &kind in configured {
@@ -165,7 +176,7 @@ pub fn gather_signals(settings: &AppSettings, configured: &[LlmProviderKind]) ->
         if let Some(left) = quota::cooldown_left(kind) {
             signals.cooldown.insert(kind, left);
         } else {
-            for model in decide::provider_models(settings, kind) {
+            for model in models::candidates(settings, kind) {
                 if let Some(left) = quota::cooldown_for(kind, &model) {
                     signals.model_cooldown.insert((kind, model), left);
                 }

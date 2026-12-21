@@ -433,7 +433,7 @@ fn wait_candidates(
             }
         } else {
             out.extend(
-                crate::router::decide::provider_models(settings, k)
+                crate::router::models::candidates(settings, k)
                     .into_iter()
                     .map(|m| (k, m)),
             );
@@ -669,7 +669,7 @@ pub fn spawn_agent_run(
                         }
                         Err(error) => {
                             if let Some(p) = preferred {
-                                let models = crate::router::decide::provider_models(&base, p.provider);
+                                let models = crate::router::models::candidates(&base, p.provider);
                                 if base.router.failover && !p.exclusive && !models.is_empty()
                                     && models.iter().all(|m| crate::router::quota::is_exhausted(p.provider, m)) {
                                     skipped = Some(format!("{}: usage limit reached", p.provider.label()));

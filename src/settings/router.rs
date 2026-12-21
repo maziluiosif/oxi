@@ -1,6 +1,7 @@
 //! Settings for the [`LlmProviderKind::Router`] pseudo-provider: which configured providers it
-//! may pick from, how each one is billed, which model to use per task tier, and the budget /
-//! quota guard rails. The routing logic itself lives in [`crate::router`].
+//! may pick from, how each one is billed, and the budget / quota guard rails. Which models it
+//! prefers is not stored here: those are the ones starred in the model menu
+//! ([`super::AppSettings::favorite_models`]). The routing logic lives in [`crate::router`].
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -65,28 +66,13 @@ pub struct RouterProviderPrefs {
     /// Overrides [`Billing::default_for`] (e.g. GPT Codex with an API key instead of OAuth).
     #[serde(default)]
     pub billing: Option<Billing>,
-    /// Model ids per task tier. Empty means "the model selected for this provider".
-    #[serde(default)]
-    pub light_model: String,
-    #[serde(default)]
-    pub standard_model: String,
-    #[serde(default)]
-    pub heavy_model: String,
 }
 
-impl RouterProviderPrefs {
-    pub fn new(kind: LlmProviderKind) -> Self {
-        // Claude Code accepts its model aliases, so the tiers can be filled in up front.
-        let (light, standard, heavy) = match kind {
-            LlmProviderKind::ClaudeCodeAcp => ("haiku", "sonnet", "opus"),
-            _ => ("", "", ""),
-        };
+impl Default for RouterProviderPrefs {
+    fn default() -> Self {
         Self {
             enabled: true,
             billing: None,
-            light_model: light.to_string(),
-            standard_model: standard.to_string(),
-            heavy_model: heavy.to_string(),
         }
     }
 }
@@ -211,16 +197,11 @@ impl Default for RouterSettings {
 
 impl RouterSettings {
     pub fn prefs(&self, kind: LlmProviderKind) -> RouterProviderPrefs {
-        self.providers
-            .get(&kind)
-            .cloned()
-            .unwrap_or_else(|| RouterProviderPrefs::new(kind))
+        self.providers.get(&kind).cloned().unwrap_or_default()
     }
 
     pub fn prefs_mut(&mut self, kind: LlmProviderKind) -> &mut RouterProviderPrefs {
-        self.providers
-            .entry(kind)
-            .or_insert_with(|| RouterProviderPrefs::new(kind))
+        self.providers.entry(kind).or_default()
     }
 
     pub fn billing(&self, kind: LlmProviderKind) -> Billing {
@@ -252,6 +233,16 @@ mod tests {
         let roundtrip: RouterSettings =
             serde_json::from_str(&serde_json::to_string(&disabled).unwrap()).unwrap();
         assert_eq!(roundtrip, disabled);
+    }
+
+    #[test]
+    fn settings_with_models_per_tier_still_load() {
+        let old: RouterSettings = serde_json::from_str(
+            r#"{"providers":{"claudecodeacp":{"enabled":false,"billing":null,"light_model":"haiku","standard_model":"opus","heavy_model":"opus"}}}"#,
+        )
+        .unwrap();
+        assert!(!old.prefs(LlmProviderKind::ClaudeCodeAcp).enabled);
+        assert!(old.prefs(LlmProviderKind::CodexAcp).enabled);
     }
 
     #[test]

@@ -81,6 +81,9 @@ pub struct RouteNote {
     /// `light` / `standard` / `heavy`.
     #[serde(default)]
     pub tier: String,
+    /// Kind of task (`chat`, `code`, …; see `router::bench::TaskKind`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub task: String,
     /// Strategy label at decision time.
     #[serde(default)]
     pub strategy: String,
@@ -109,6 +112,7 @@ impl RouteNote {
             model: model.to_string(),
             effort: effort.to_string(),
             tier: String::new(),
+            task: String::new(),
             strategy: String::new(),
             reason: String::new(),
             alternatives: Vec::new(),
