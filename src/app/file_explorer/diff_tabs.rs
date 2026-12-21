@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Ui};
 
 use super::super::OxiApp;
-use super::super::layout::{Command, TabId, TabKey};
+use super::super::layout::{Command, Place, TabId, TabKey};
 use super::{DiffSource, DocumentDiff, MediaKind};
 use crate::git::GitOp;
 use crate::ui::diff_view::{BlockAction, DiffView};
@@ -94,6 +94,24 @@ impl OxiApp {
         line: Option<usize>,
         preview: bool,
     ) {
+        self.open_diff_tab_at(relative, source, line, preview, Place::Active);
+    }
+
+    /// An ⌥-click on a change in Source Control: its diff tab opens as a preview in the other
+    /// group, splitting the view if there is one group. A tab open in the focused group moves
+    /// there.
+    pub(crate) fn preview_diff_beside(&mut self, relative: &str, source: DiffSource) {
+        self.open_diff_tab_at(relative, source, None, true, Place::Other);
+    }
+
+    fn open_diff_tab_at(
+        &mut self,
+        relative: &str,
+        source: DiffSource,
+        line: Option<usize>,
+        preview: bool,
+        place: Place,
+    ) {
         let wi = self.conv.active_workspace;
         let root = self.layout_root(wi);
         if !self.layouts.is_loaded(&root) {
@@ -105,7 +123,7 @@ impl OxiApp {
             source: source.clone(),
         };
         self.reveal_diff_change(&root, &key, relative, line);
-        self.open_editor_tab(key, preview);
+        self.open_editor_tab(key, preview, place);
     }
 
     /// Opens the tab of commit `hash`, or focuses it. A single click opens a preview.
@@ -116,11 +134,11 @@ impl OxiApp {
         {
             return;
         }
-        self.open_editor_tab(TabKey::Commit(hash.to_owned()), preview);
+        self.open_editor_tab(TabKey::Commit(hash.to_owned()), preview, Place::Active);
     }
 
-    fn open_editor_tab(&mut self, key: TabKey, preview: bool) {
-        let command = self.open_command(key, preview);
+    fn open_editor_tab(&mut self, key: TabKey, preview: bool, place: Place) {
+        let command = self.open_command(key, preview, place);
         self.apply_layout(self.conv.active_workspace, command);
         let editor = &mut self.conv.editor;
         editor.git_full_highlight_path = None;

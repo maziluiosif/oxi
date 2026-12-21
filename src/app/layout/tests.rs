@@ -754,6 +754,101 @@ fn opening_in_the_other_group_of_an_empty_layout_uses_the_only_group() {
 }
 
 #[test]
+fn opening_in_the_other_group_moves_a_tab_open_in_the_focused_group_there() {
+    let mut f = Fixture::new();
+    f.open(file("a.rs"));
+    f.preview(file("b.rs"));
+
+    // ⌥-click on the file the focused group previews: it goes beside, splitting the view.
+    f.apply(Command::Preview {
+        key: file("b.rs"),
+        place: Place::Other,
+    });
+
+    assert_eq!(f.strips(), vec![vec![file("a.rs")], vec![file("b.rs")]]);
+    assert_eq!(f.active_key(), Some(file("b.rs")));
+
+    // From the left group again, it is in the other group already: it is only focused.
+    let a = f.layout().find(&file("a.rs")).unwrap();
+    f.apply(Command::Focus(a));
+    f.apply(Command::Preview {
+        key: file("b.rs"),
+        place: Place::Other,
+    });
+
+    assert_eq!(f.strips(), vec![vec![file("a.rs")], vec![file("b.rs")]]);
+    assert_eq!(f.active_key(), Some(file("b.rs")));
+}
+
+#[test]
+fn a_preview_moved_to_the_other_group_stays_a_preview_in_place_of_that_groups_preview() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    f.apply(Command::Preview {
+        key: file("c.rs"),
+        place: Place::Other,
+    });
+    f.apply(Command::Focus(a));
+    f.preview(file("b.rs"));
+    assert_eq!(
+        f.strips(),
+        vec![vec![file("a.rs"), file("b.rs")], vec![file("c.rs")]]
+    );
+
+    f.apply(Command::Preview {
+        key: file("b.rs"),
+        place: Place::Other,
+    });
+
+    assert_eq!(f.strips(), vec![vec![file("a.rs")], vec![file("b.rs")]]);
+    let b = f.layout().find(&file("b.rs")).unwrap();
+    assert!(f.layout().tab(b).unwrap().preview(), "still a preview");
+    assert_eq!(f.active_key(), Some(file("b.rs")));
+}
+
+#[test]
+fn a_preview_moved_to_the_other_group_keeps_that_groups_preview_with_unsaved_edits() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    f.apply(Command::Preview {
+        key: file("c.rs"),
+        place: Place::Other,
+    });
+    f.world.unsaved.insert(file("c.rs").document().unwrap());
+    f.apply(Command::Focus(a));
+    f.preview(file("b.rs"));
+
+    f.apply(Command::Preview {
+        key: file("b.rs"),
+        place: Place::Other,
+    });
+
+    assert_eq!(
+        f.strips(),
+        vec![vec![file("a.rs")], vec![file("c.rs"), file("b.rs")]]
+    );
+    let c = f.layout().find(&file("c.rs")).unwrap();
+    assert!(
+        !f.layout().tab(c).unwrap().preview(),
+        "kept, made permanent"
+    );
+}
+
+#[test]
+fn opening_the_only_tab_in_the_other_group_leaves_it_in_place() {
+    let mut f = Fixture::new();
+    f.preview(file("a.rs"));
+
+    f.apply(Command::Preview {
+        key: file("a.rs"),
+        place: Place::Other,
+    });
+
+    assert_eq!(f.strips(), vec![vec![file("a.rs")]]);
+    assert_eq!(f.active_key(), Some(file("a.rs")));
+}
+
+#[test]
 fn a_link_from_a_chat_opens_in_the_active_group_when_not_split() {
     let mut f = Fixture::new();
     let chat_tab = f.open(chat_key(1));

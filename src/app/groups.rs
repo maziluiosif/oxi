@@ -13,6 +13,9 @@
 //!   is kept, ⌘\ switches between them, and routing into it reveals it, since routing focuses.
 //! - **Links from a chat** open in the other group while split (Q24/Q45): see
 //!   [`OxiApp::routed_from_chat`].
+//! - **⌥-click** on a file in Explorer or a change in Source Control previews it in the other
+//!   group, splitting the view if there is one group; a tab open in the focused group moves
+//!   there ([`OxiApp::preview_editor_file_beside`], [`OxiApp::preview_diff_beside`]).
 //! - **Send to both** mirrors each prompt into the other group's chat while both groups' active
 //!   tabs are chats you can send to (Q17, Q65).
 
@@ -345,9 +348,9 @@ impl OxiApp {
     }
 
     /// How a file, diff or commit tab opens from here: routed from a chat inside
-    /// [`OxiApp::routed_from_chat`], else in the focused group.
-    pub(crate) fn open_command(&self, key: TabKey, preview: bool) -> Command {
-        let place = Place::Active;
+    /// [`OxiApp::routed_from_chat`], else at `place` (the focused group, or the other group for
+    /// an ⌥-click).
+    pub(crate) fn open_command(&self, key: TabKey, preview: bool, place: Place) -> Command {
         match self.layouts.groups.route_from {
             Some(from) if !preview => Command::Route { key, from },
             _ if preview => Command::Preview { key, place },

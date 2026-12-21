@@ -623,7 +623,15 @@ impl OxiApp {
             if uncommitted {
                 text.push_str("\nIncludes uncommitted changes");
             }
-            text.push_str("\n\nClick: diff · Double-click: open file to edit");
+            let beside = if cfg!(target_os = "macos") {
+                "⌥-click"
+            } else {
+                "Alt+click"
+            };
+            text.push_str(&format!(
+                "\n\nClick: diff · {beside}: diff in the other group · Double-click: open file \
+                 to edit"
+            ));
             ui.label(RichText::new(text).size(FS_SMALL).color(c_text()));
         });
         if open_clicked || (response.double_clicked() && can_open) {
@@ -634,7 +642,11 @@ impl OxiApp {
                 old_path: file.old_path.clone(),
             };
             // A preview: the next single click replaces it.
-            self.open_diff_tab(&file.path, source, None, true);
+            if ui.input(|i| i.modifiers.alt) {
+                self.preview_diff_beside(&file.path, source);
+            } else {
+                self.open_diff_tab(&file.path, source, None, true);
+            }
         }
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

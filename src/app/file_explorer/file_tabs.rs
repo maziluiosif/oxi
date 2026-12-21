@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use super::super::OxiApp;
 use super::super::chat_tabs::ChatTab;
 use super::super::layout::{
-    Command, Confirm, ConfirmItem, DiffSource, DocRef, Layout, TabId, TabKey,
+    Command, Confirm, ConfirmItem, DiffSource, DocRef, Layout, Place, TabId, TabKey,
 };
 use super::super::state::{EditorDocument, EditorPrompt};
 use super::untitled::untitled_name;
@@ -117,9 +117,9 @@ pub(crate) struct FileTabState {
     pub(super) window_focused: bool,
     /// The tab in front when the file picker opened, shown again if the picker is cancelled.
     pub(super) before_picker: Option<TabId>,
-    /// Shows of this file open a preview tab (a single click in Explorer), also once a remote
-    /// file has arrived.
-    preview_path: Option<PathBuf>,
+    /// Shows of this file open a preview tab there (a single click in Explorer: the focused
+    /// group; an ⌥-click: the other group), also once a remote file has arrived.
+    preview: Option<(PathBuf, Place)>,
     /// The preview tab in front and its document's content revision: an edit makes it
     /// permanent.
     preview_revision: Option<(TabId, u64)>,
@@ -478,15 +478,19 @@ impl OxiApp {
             return;
         };
         let key = document_key(document);
-        let preview = editor.file_tabs.preview_path.as_ref() == Some(&document.path);
-        if preview {
-            editor.file_tabs.preview_path = None;
-        }
+        let preview = editor
+            .file_tabs
+            .preview
+            .take_if(|(path, _)| *path == document.path)
+            .map(|(_, place)| place);
         editor.active = Some(index);
         editor.hidden_active = None;
         let wi = self.conv.active_workspace;
         if self.layouts.is_loaded(&self.layout_root(wi)) {
-            let command = self.open_command(key, preview);
+            let command = match preview {
+                Some(place) => self.open_command(key, true, place),
+                None => self.open_command(key, false, Place::Active),
+            };
             self.apply_layout(wi, command);
         }
     }
@@ -494,9 +498,19 @@ impl OxiApp {
     /// A single click on a file in Explorer: its tab opens as a preview, which the next single
     /// click replaces. An open tab is only focused.
     pub(crate) fn preview_editor_file(&mut self, path: PathBuf) {
+        self.preview_editor_file_at(path, Place::Active);
+    }
+
+    /// An ⌥-click on a file in Explorer: a preview in the other group, splitting the view if
+    /// there is one group. A tab open in the focused group moves there.
+    pub(crate) fn preview_editor_file_beside(&mut self, path: PathBuf) {
+        self.preview_editor_file_at(path, Place::Other);
+    }
+
+    fn preview_editor_file_at(&mut self, path: PathBuf, place: Place) {
         let wanted = crate::vfs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         let remote = crate::vfs::is_remote(&wanted);
-        self.conv.editor.file_tabs.preview_path = Some(wanted);
+        self.conv.editor.file_tabs.preview = Some((wanted, place));
         self.conv.editor.git_full_highlight_path = None;
         self.open_editor_file_impl(path, true);
         // Only a remote file arrives later; a local one has opened (or failed to) by now.
@@ -507,7 +521,7 @@ impl OxiApp {
 
     /// A permanent open from anywhere: a pending preview open of a file is called off.
     pub(super) fn cancel_preview_open(&mut self) {
-        self.conv.editor.file_tabs.preview_path = None;
+        self.conv.editor.file_tabs.preview = None;
     }
 
     /// A click on tab `tab` of the active worktree's strip: its chat, file or terminal comes to
