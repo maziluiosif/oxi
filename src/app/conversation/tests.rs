@@ -3,6 +3,8 @@ use crate::model::{AssistantBlock, ChatMessage};
 
 fn answer(size: usize) -> ChatMessage {
     ChatMessage {
+        msg_id: crate::model::new_message_id(),
+        created_at: chrono::Utc::now().timestamp_micros(),
         role: MsgRole::Assistant,
         text: String::new(),
         is_summary: false,
@@ -19,6 +21,8 @@ fn answer(size: usize) -> ChatMessage {
 
 fn user(text: &str) -> ChatMessage {
     ChatMessage {
+        msg_id: crate::model::new_message_id(),
+        created_at: chrono::Utc::now().timestamp_micros(),
         role: MsgRole::User,
         text: text.to_owned(),
         is_summary: false,

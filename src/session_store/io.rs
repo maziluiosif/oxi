@@ -33,6 +33,7 @@ pub fn load_session_messages_with_wire(session_file: &str) -> Option<SessionMess
     let reader = BufReader::new(file);
     let mut delegated = Default::default();
     let mut saw_header = false;
+    let mut legacy_scope = String::new();
     let mut messages = Vec::new();
     let mut config: Option<SessionConfig> = None;
     let mut previous_chapter: Option<ChapterLink> = None;
@@ -72,6 +73,7 @@ pub fn load_session_messages_with_wire(session_file: &str) -> Option<SessionMess
             if header_type != Some("session") || header_id.is_none() {
                 return None;
             }
+            legacy_scope = header_id.unwrap_or_default().into();
             saw_header = true;
             continue;
         }
@@ -117,7 +119,7 @@ pub fn load_session_messages_with_wire(session_file: &str) -> Option<SessionMess
     }
 
     let chat = hydrate::messages_from_get_messages(&json!({
-        "messages": messages,
+        "messages": messages, "legacy_scope":legacy_scope,
     }));
     let previous_chapter =
         previous_chapter.or_else(|| infer_legacy_previous_chapter(session_file, &chat));
@@ -790,11 +792,8 @@ mod tests {
         assert_eq!(inferred.title, "Old title");
 
         // Missing or traversal ids are ignored safely.
-        let bad_handoff = crate::assistant::context::chapter_handoff_message(
-            "Evil",
-            "../secret",
-            "Summary body",
-        );
+        let bad_handoff =
+            crate::assistant::context::chapter_handoff_message("Evil", "../secret", "Summary body");
         let bad_path = dir.join("bad-789.jsonl");
         let bad_content = format!(
             "{}\n{}\n",

@@ -242,6 +242,8 @@ impl OxiApp {
         time: f64,
     ) -> Option<SettingsScope> {
         let scope = server.map_or(ServerScope::Local, |s| ServerScope::remote(&s.host));
+        let is_assistant_hub = server
+            .is_some_and(|s| self.conv.settings.assistant_hub_host() == Some(s.host.as_str()));
         let waiting = self.server_waiting_count(&scope);
         let name = server.map_or("Local", |s| s.display_name());
         let (dot, detail) = server.map_or((c_text_muted(), "This computer"), |s| {
@@ -251,10 +253,15 @@ impl OxiApp {
         let selected = *current == target;
         let (row, response) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
+        let hub_tip = if is_assistant_hub {
+            " · Assistant hub"
+        } else {
+            ""
+        };
         let response = response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(format!(
-                "{}  {}",
+                "{}{hub_tip}  {}",
                 server.map_or(detail, |s| s.host.as_str()),
                 server_slot_shortcut(slot)
             ));
@@ -312,10 +319,11 @@ impl OxiApp {
         job.wrap = egui::text::TextWrapping::truncate_at_width(row.width() - 74.0);
         let text = p.layout_job(job);
         p.galley(row.min + Vec2::new(44.0, 5.0), text, c_text_strong());
-        let subtitle = if waiting == 0 {
-            detail.into()
-        } else {
-            format!("{detail} · {waiting} waiting")
+        let subtitle = match (waiting, is_assistant_hub) {
+            (0, false) => detail.into(),
+            (0, true) => format!("{detail} · Assistant hub"),
+            (w, false) => format!("{detail} · {w} waiting"),
+            (w, true) => format!("{detail} · Assistant hub · {w} waiting"),
         };
         p.text(
             row.min + Vec2::new(44.0, 23.0),

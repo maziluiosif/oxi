@@ -131,4 +131,46 @@ class AssistantTest {
         )
         assertEquals(olderLink, withArchived.oldestPreviousChapter)
     }
+
+    @Test
+    fun assistantPriorityUsesPairedAliasesAndWaitsForIdle() {
+        val primary = Server("one", "Mini", "100.0.0.1", 1, "a")
+        val backup = Server("two", "Laptop", "100.0.0.2", 1, "b")
+        val info = parseAssistant(JSONObject("""{"assistant_hosts":["mini","missing","local","mini"],"fallback_mode":true,"assistant_host":"local"}"""))
+        assertTrue(info.fallback)
+        assertEquals("local", info.alias)
+        assertEquals(listOf(primary, backup), hubOrder(listOf(backup, primary), info.hosts, mapOf("two" to "local")))
+        assertFalse(canFailOver(27_999L, false))
+        assertFalse(canFailOver(90_000L, true))
+        assertTrue(canFailOver(28_000L, false))
+        assertEquals(listOf("mini"), parseAssistant(JSONObject("""{"hub_host":"mini"}""")).hosts)
+        assertEquals(145L, AssistantStore.nextLookAt(null, pendingWork = true, now = 100L))
+    }
+
+    @Test
+    fun isolatedHubConnectionAuthenticatesAndSkipsNotifications() {
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { listener ->
+            val responder = java.util.concurrent.CompletableFuture.runAsync {
+                listener.accept().use { socket ->
+                    socket.soTimeout = 4000
+                    val input = socket.getInputStream().bufferedReader()
+                    val output = socket.getOutputStream().bufferedWriter()
+                    for (method in listOf("daemon.hello", "assistant.get")) {
+                        val request = JSONObject(input.readLine())
+                        assertEquals(method, request.getString("method"))
+                        if (method == "daemon.hello") assertEquals("test", request.getJSONObject("params").getString("token"))
+                        output.write("{\"method\":\"turn\"}\n")
+                        output.write(JSONObject().put("id", request.getInt("id"))
+                            .put("result", JSONObject().put("fallback_mode", true)).toString() + "\n")
+                        output.flush()
+                    }
+                }
+            }
+            HubPeer(Server("test", "test", "127.0.0.1", listener.localPort, "test")).use {
+                it.connect()
+                assertTrue(parseAssistant(it.call("assistant.get")).fallback)
+            }
+            responder.get(5, java.util.concurrent.TimeUnit.SECONDS)
+        }
+    }
 }

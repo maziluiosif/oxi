@@ -206,6 +206,8 @@ pub(super) fn seed_chats(project: &Path) {
 
 pub(super) fn message(role: MsgRole, text: &str, blocks: Vec<AssistantBlock>) -> ChatMessage {
     ChatMessage {
+        msg_id: crate::model::new_message_id(),
+        created_at: chrono::Utc::now().timestamp_micros(),
         role,
         text: text.into(),
         is_summary: false,

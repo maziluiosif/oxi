@@ -145,6 +145,8 @@ fn render_acp_tool_gallery() {
         }
     }
     let message = ChatMessage {
+        msg_id: crate::model::new_message_id(),
+        created_at: chrono::Utc::now().timestamp_micros(),
         role: MsgRole::Assistant,
         text: String::new(),
         is_summary: false,

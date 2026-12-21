@@ -10,8 +10,34 @@ use serde_json::{Value, json};
 use super::remote::{LOCAL_MACHINE, daemon_location};
 use super::{OxiApp, SessionKey};
 use crate::model::SessionConfig;
+use crate::remote::client::ConnState;
 use crate::theme::*;
 use crate::ui::chrome;
+
+mod hub;
+pub(super) use hub::HubState;
+
+/// Status of the configured primary assistant host (hub).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AssistantHubStatus {
+    /// Default mode: follow the local machine (or active server's own assistant).
+    Local,
+    /// Remote hub is connected and answered `assistant.get`.
+    Ready,
+    /// Remote hub is currently establishing its SSH connection.
+    Connecting,
+    /// Remote hub is connected and waiting for the initial `assistant.get` response.
+    Loading,
+    /// Remote hub runs an older oxi build without `assistant.*` RPCs (`unknown method`).
+    Unsupported(String),
+    /// Remote hub is offline, failed to connect, or returned an error.
+    Offline(String),
+}
+
+/// True when an RPC error indicates the server is an older build lacking `assistant.*`.
+pub(crate) fn is_unknown_assistant_method(err: &str) -> bool {
+    err.contains("unknown method")
+}
 
 /// What a server said about its assistant.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -221,6 +247,36 @@ impl AssistantInfo {
     }
 }
 
+/// Pure status resolver for the primary assistant hub.
+fn hub_status_for(
+    hub: Option<&str>,
+    conn: Option<ConnState>,
+    has_info: bool,
+    error: Option<&str>,
+) -> AssistantHubStatus {
+    if hub.is_none() {
+        return AssistantHubStatus::Local;
+    }
+    match conn {
+        Some(ConnState::Connected) => {
+            if has_info {
+                AssistantHubStatus::Ready
+            } else if let Some(err) = error {
+                if is_unknown_assistant_method(err) {
+                    AssistantHubStatus::Unsupported(err.to_string())
+                } else {
+                    AssistantHubStatus::Offline(err.to_string())
+                }
+            } else {
+                AssistantHubStatus::Loading
+            }
+        }
+        Some(ConnState::Connecting) => AssistantHubStatus::Connecting,
+        Some(ConnState::Failed(err)) => AssistantHubStatus::Offline(err),
+        None => AssistantHubStatus::Offline("Not connected".to_string()),
+    }
+}
+
 /// What the row shows about the conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RowState {
@@ -235,14 +291,93 @@ impl OxiApp {
         self.conv.servers.active.host().unwrap_or(LOCAL_MACHINE)
     }
 
-    fn assistant_info(&self) -> Option<&AssistantInfo> {
-        self.remote.assistants.get(self.active_daemon_host())
+    /// The daemon host that owns the assistant: the pinned primary assistant hub when set,
+    /// otherwise the currently active server (preserving default per-server behavior).
+    pub(crate) fn assistant_daemon_host(&self) -> &str {
+        self.remote
+            .hub
+            .fallback
+            .as_deref()
+            .or_else(|| {
+                self.conv
+                    .settings
+                    .assistant_hosts
+                    .first()
+                    .map(String::as_str)
+            })
+            .map(hub::transport)
+            .or_else(|| self.conv.settings.assistant_hub_host())
+            .unwrap_or_else(|| self.active_daemon_host())
     }
 
-    /// Whether the active server has an assistant to show. This computer always does; another
-    /// one only once it said so (its oxi may be older).
+    /// Live status of the configured primary assistant hub.
+    pub(crate) fn assistant_hub_status(&self) -> AssistantHubStatus {
+        if self.remote.hub.fallback.is_some() {
+            return if self
+                .remote
+                .connected(self.assistant_daemon_host())
+                .is_some()
+            {
+                AssistantHubStatus::Ready
+            } else {
+                AssistantHubStatus::Offline("Fallback disconnected".into())
+            };
+        }
+        let hub = self.conv.settings.assistant_hub_host();
+        let conn = hub.and_then(|h| self.remote.state(h));
+        let has_info = hub.is_some_and(|h| self.remote.assistants.contains_key(h));
+        let error = hub.and_then(|h| self.remote.assistant_errors.get(h).map(String::as_str));
+        hub_status_for(hub, conn, has_info, error)
+    }
+
+    fn assistant_hub_display_name(&self) -> Option<String> {
+        if let Some(host) = &self.remote.hub.fallback {
+            return Some(host.clone());
+        }
+        self.conv
+            .settings
+            .assistant_hub_host()
+            .map(|h| self.conv.servers.display_name(h))
+    }
+
+    fn assistant_hub_unavailable_message(&self) -> Option<String> {
+        if self.remote.hub.fallback.is_some() {
+            return self
+                .remote
+                .connected(self.assistant_daemon_host())
+                .is_none()
+                .then(|| "Fallback disconnected. Waiting to reconnect.".into());
+        }
+        let hub = self.conv.settings.assistant_hub_host()?;
+        let name = self.conv.servers.display_name(hub);
+        match self.assistant_hub_status() {
+            AssistantHubStatus::Local | AssistantHubStatus::Ready => None,
+            AssistantHubStatus::Connecting | AssistantHubStatus::Loading => Some(format!(
+                "Connecting to primary assistant hub \u{201c}{name}\u{201d}\u{2026}"
+            )),
+            AssistantHubStatus::Unsupported(_) => Some(format!(
+                "Primary assistant hub \u{201c}{name}\u{201d} runs an older oxi build without \
+                 assistant.* support. Update oxi on {name} to use it as the hub."
+            )),
+            AssistantHubStatus::Offline(err) => Some(format!(
+                "Primary assistant hub \u{201c}{name}\u{201d} is offline ({err}). No local \
+                 assistant chat or schedule was created."
+            )),
+        }
+    }
+
+    fn assistant_info(&self) -> Option<&AssistantInfo> {
+        self.remote.assistants.get(self.assistant_daemon_host())
+    }
+
+    /// Whether the assistant row should be shown. Always true when a remote hub is pinned
+    /// (so its offline / update-required state stays visible) or when local; for an unpinned
+    /// remote server, only once it answered `assistant.get`.
     fn assistant_available(&self) -> bool {
-        self.conv.servers.active.host().is_none() || self.assistant_info().is_some()
+        !self.conv.settings.assistant_hosts.is_empty()
+            || self.conv.settings.assistant_hub_host().is_some()
+            || self.conv.servers.active.host().is_none()
+            || self.assistant_info().is_some()
     }
 
     /// Workspace `wi` belongs to an assistant, here or on a server.
@@ -253,10 +388,9 @@ impl OxiApp {
             .is_some_and(|w| crate::assistant::is_assistant_workspace(&w.root_path))
     }
 
-    /// The active server's assistant workspace, when it is open in the app.
+    /// The primary/active assistant workspace, when it is open in the app.
     pub(crate) fn assistant_workspace(&self) -> Option<usize> {
-        (0..self.conv.workspaces.len())
-            .find(|&wi| self.is_assistant_workspace(wi) && self.workspace_on_active_server(wi))
+        self.assistant_workspace_on(self.assistant_daemon_host())
     }
 
     /// The assistant workspace belonging to daemon `host`, when open in the app.
@@ -301,7 +435,7 @@ impl OxiApp {
             .session_file
             .is_some();
         if self.conv.active_workspace == wi
-            && self.active_daemon_host() == host
+            && self.assistant_daemon_host() == host
             && active_si != si
             && active_is_saved
             && !self.chat_is_busy(active_key)
@@ -410,12 +544,18 @@ impl OxiApp {
             .chapters
             .iter()
             .any(|c| c.id == link.id)
-            || self.conv.transcript.chapter_history.failed.contains(&link.id)
+            || self
+                .conv
+                .transcript
+                .chapter_history
+                .failed
+                .contains(&link.id)
         {
             return;
         }
         if let Some((host, raw_chat)) = self.daemon_split_path(&link.id)
-            && (self.is_remote_key(key) || (self.is_daemon_key(key) && self.local_daemon_connected()))
+            && (self.is_remote_key(key)
+                || (self.is_daemon_key(key) && self.local_daemon_connected()))
         {
             let root = self.conv.workspaces[key.workspace_idx].root_path.clone();
             let root_path = crate::remote::path_of(&root).to_string();
@@ -457,20 +597,30 @@ impl OxiApp {
 
     /// Go to the assistant's conversation: its most recent chat, or a new one.
     pub(crate) fn open_assistant(&mut self) {
+        if let Some(hub) = self.conv.settings.assistant_hub_host().map(str::to_string) {
+            self.ensure_remote_connected(&hub);
+            if let Some(message) = self.assistant_hub_unavailable_message() {
+                self.conv.sidebar.notice = Some(message.clone());
+                self.notify_composer(message);
+                return;
+            }
+        }
         if self.assistant_workspace().is_none() {
-            let root = match self.conv.servers.active.host() {
-                Some(_) => self.assistant_info().map(|info| info.root.clone()),
-                None => {
-                    let dir = crate::assistant::chats_dir();
-                    if let Err(e) = std::fs::create_dir_all(&dir) {
-                        self.notify_composer(format!("Could not create {}: {e}", dir.display()));
-                        return;
-                    }
-                    Some(dir.to_string_lossy().to_string())
+            let target_host = self.assistant_daemon_host();
+            let root = if target_host != LOCAL_MACHINE {
+                self.assistant_info().map(|info| info.root.clone())
+            } else {
+                let dir = crate::assistant::chats_dir();
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    self.notify_composer(format!("Could not create {}: {e}", dir.display()));
+                    return;
                 }
+                Some(dir.to_string_lossy().to_string())
             };
             let Some(root) = root else {
-                self.notify_composer("Update oxi on this server to use its assistant.");
+                let msg = "Update oxi on this server to use its assistant.";
+                self.conv.sidebar.notice = Some(msg.into());
+                self.notify_composer(msg);
                 return;
             };
             self.open_workspace_path(root);
@@ -485,7 +635,20 @@ impl OxiApp {
             s.session_file.is_none() && s.messages.is_empty()
         };
         // "Start fresh" and a look elsewhere: still a new conversation.
-        let si = if workspace.sessions.len() > 1 && blank(workspace.active) {
+        let authoritative = self
+            .assistant_info()
+            .and_then(|i| i.chat.as_ref())
+            .and_then(|id| {
+                workspace
+                    .sessions
+                    .iter()
+                    .position(|s| s.session_file.as_ref() == Some(id))
+            });
+        let si = if !self.conv.settings.assistant_hosts.is_empty()
+            && let Some(si) = authoritative
+        {
+            si
+        } else if workspace.sessions.len() > 1 && blank(workspace.active) {
             workspace.active
         } else {
             (0..workspace.sessions.len())
@@ -512,7 +675,7 @@ impl OxiApp {
     /// A new conversation with the assistant; the old one stays in History.
     pub(crate) fn start_fresh_assistant(&mut self) {
         self.open_assistant();
-        if !self.is_assistant_workspace(self.conv.active_workspace) {
+        if self.assistant_workspace() != Some(self.conv.active_workspace) {
             return;
         }
         let session = self.active_session();
@@ -567,6 +730,7 @@ impl OxiApp {
     pub(super) fn on_assistant_answer(&mut self, host: String, result: Result<Value, String>) {
         match result {
             Ok(value) => {
+                self.remote.assistant_errors.remove(&host);
                 if let Some(mut info) = AssistantInfo::from_wire(&host, &value) {
                     if let Some(prev) = self.remote.assistants.get(&host) {
                         info.unseen = prev.unseen;
@@ -575,8 +739,11 @@ impl OxiApp {
                     self.remote.assistants.insert(host, info);
                 }
             }
-            // An older server: no assistant there.
-            Err(e) => log::info!("assistant.get on `{host}`: {e}"),
+            // An older server (`unknown method: assistant.get`) or a temporary error.
+            Err(e) => {
+                log::info!("assistant.get on `{host}`: {e}");
+                self.remote.assistant_errors.insert(host, e);
+            }
         }
     }
 
@@ -651,31 +818,32 @@ impl OxiApp {
         }
     }
 
+    fn route_assistant_action(&mut self, method: &str, params: Value, failed: &'static str) {
+        if let Some(message) = self.assistant_hub_unavailable_message() {
+            self.conv.sidebar.notice = Some(message);
+            return;
+        }
+        let host = self.assistant_daemon_host().to_string();
+        self.remote_action(&host, method, params, failed);
+    }
+
     fn schedule_action(&mut self, method: &str, params: Value) {
-        let host = self.active_daemon_host().to_string();
-        self.remote_action(&host, method, params, "Could not change the schedule");
+        self.route_assistant_action(method, params, "Could not change the schedule");
     }
 
     fn memory_action(&mut self, method: &str, params: Value) {
-        let host = self.active_daemon_host().to_string();
-        self.remote_action(&host, method, params, "Could not update assistant memory");
+        self.route_assistant_action(method, params, "Could not update assistant memory");
     }
 
     fn context_action(&mut self, method: &str) {
-        let host = self.active_daemon_host().to_string();
-        self.remote_action(
-            &host,
-            method,
-            json!({}),
-            "Could not update assistant context",
-        );
+        self.route_assistant_action(method, json!({}), "Could not update assistant context");
     }
 
     // ---- sidebar -----------------------------------------------------------------------------
 
     /// Its conversation is what the user looks at.
     fn assistant_shown(&self) -> bool {
-        self.is_assistant_workspace(self.conv.active_workspace)
+        self.assistant_workspace() == Some(self.conv.active_workspace)
     }
 
     fn assistant_row_state(&self) -> RowState {
@@ -711,15 +879,18 @@ impl OxiApp {
         if !self.assistant_available() {
             return;
         }
+        self.hub_banner(ui, false);
         const MENU_W: f32 = 24.0;
         let active = self.assistant_shown();
         if active {
-            let host = self.active_daemon_host().to_string();
+            let host = self.assistant_daemon_host().to_string();
             if let Some(info) = self.remote.assistants.get_mut(&host) {
                 info.unseen = false;
             }
         }
         let state = self.assistant_row_state();
+        let hub_status = self.assistant_hub_status();
+        let hub_name = self.assistant_hub_display_name();
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), CONTROL_HEIGHT),
             Sense::click(),
@@ -762,15 +933,27 @@ impl OxiApp {
             c_text_strong(),
         );
         let status = match state {
-            RowState::NeedsYou => Some(("needs you", c_accent())),
-            RowState::Unread => Some(("new answer", c_accent())),
-            RowState::Idle | RowState::Running => None,
+            RowState::NeedsYou => Some(("needs you".to_string(), c_accent())),
+            RowState::Unread => Some(("new answer".to_string(), c_accent())),
+            RowState::Idle | RowState::Running => match (&hub_status, &hub_name) {
+                (AssistantHubStatus::Unsupported(_), _) => {
+                    Some(("update".to_string(), c_warning_fg()))
+                }
+                (AssistantHubStatus::Offline(_), _) => {
+                    Some(("offline".to_string(), c_warning_fg()))
+                }
+                (AssistantHubStatus::Connecting | AssistantHubStatus::Loading, _) => {
+                    Some(("connecting".to_string(), c_text_faint()))
+                }
+                (AssistantHubStatus::Ready, Some(name)) => Some((name.clone(), c_text_faint())),
+                _ => None,
+            },
         };
         if let Some((text, color)) = status {
             let right = rect.right() - MENU_W - 6.0;
-            let galley =
-                ui.painter()
-                    .layout_no_wrap(text.into(), FontId::proportional(FS_TINY), color);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(text, FontId::proportional(FS_TINY), color);
             if right - galley.size().x > title.right() + 6.0 {
                 let pos = egui::pos2(
                     right - galley.size().x,
@@ -779,9 +962,22 @@ impl OxiApp {
                 ui.painter().galley(pos, galley, color);
             }
         }
-        let response = response.on_hover_text(
-            "One chat that knows all your projects, starts work in them and does things on a schedule",
-        );
+        let hover = match (&hub_status, &hub_name) {
+            (AssistantHubStatus::Ready, Some(name)) => format!(
+                "Primary assistant hub on {name} · Connected\nSame chat, memory, and schedules across your devices"
+            ),
+            (AssistantHubStatus::Connecting | AssistantHubStatus::Loading, Some(name)) => {
+                format!("Primary assistant hub on {name} · Connecting\u{2026}")
+            }
+            (AssistantHubStatus::Unsupported(_), Some(name)) => format!(
+                "Primary assistant hub on {name} runs an older oxi build without assistant.* support. Update oxi on {name}."
+            ),
+            (AssistantHubStatus::Offline(err), Some(name)) => format!(
+                "Primary assistant hub on {name} · Offline ({err})\nNo local schedules are created while a remote hub is set."
+            ),
+            _ => "One chat that knows all your projects, starts work in them and does things on a schedule".to_string(),
+        };
+        let response = response.on_hover_text(hover);
         let menu_rect = egui::Rect::from_min_max(
             egui::pos2(rect.right() - MENU_W, rect.top()),
             rect.right_bottom(),
@@ -811,31 +1007,79 @@ impl OxiApp {
 
     fn render_assistant_menu(&mut self, ui: &mut Ui) {
         ui.set_width(360.0);
+        self.hub_banner(ui, true);
+        let hub_status = self.assistant_hub_status();
+        let hub_name = self.assistant_hub_display_name();
+        let hub_ready = matches!(
+            hub_status,
+            AssistantHubStatus::Local | AssistantHubStatus::Ready
+        );
+        if let Some(name) = &hub_name {
+            let (status_label, status_color) = match &hub_status {
+                AssistantHubStatus::Ready => ("Connected", c_success()),
+                AssistantHubStatus::Connecting | AssistantHubStatus::Loading => {
+                    ("Connecting\u{2026}", c_text_muted())
+                }
+                AssistantHubStatus::Unsupported(_) => ("Update required", c_warning_fg()),
+                AssistantHubStatus::Offline(_) => ("Offline", c_warning_fg()),
+                AssistantHubStatus::Local => ("Local", c_text_muted()),
+            };
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("Hub: {name}"))
+                        .font(FontId::new(FS_TINY, strong_font()))
+                        .color(c_text_strong()),
+                );
+                ui.label(
+                    RichText::new(format!("\u{00b7} {status_label}"))
+                        .size(FS_TINY)
+                        .color(status_color),
+                );
+                if !hub_ready
+                    && let Some(host) = self.conv.settings.assistant_hub_host().map(str::to_string)
+                {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("Reconnect").clicked() {
+                            self.retry_remote_host(&host);
+                            self.remote_fetch_assistant(&host);
+                        }
+                    });
+                }
+            });
+            if let Some(msg) = self.assistant_hub_unavailable_message() {
+                ui.label(RichText::new(msg).size(FS_TINY).color(c_warning_fg()));
+            }
+            ui.separator();
+        }
         ui.horizontal(|ui| {
-            if ui
-                .button("Start fresh")
-                .on_hover_text("A blank conversation; this one stays in History")
-                .clicked()
-            {
-                self.start_fresh_assistant();
-                ui.close();
-            }
-            if ui
-                .button("New chapter")
-                .on_hover_text("Archive this chat and continue in a new one with a handoff summary")
-                .clicked()
-            {
-                self.context_action("assistant.rotate");
-                ui.close();
-            }
-            if ui
-                .button("Compact now")
-                .on_hover_text("Summarize older turns while keeping recent messages intact")
-                .clicked()
-            {
-                self.context_action("assistant.compact");
-                ui.close();
-            }
+            ui.add_enabled_ui(hub_ready, |ui| {
+                if ui
+                    .button("Start fresh")
+                    .on_hover_text("A blank conversation; this one stays in History")
+                    .clicked()
+                {
+                    self.start_fresh_assistant();
+                    ui.close();
+                }
+                if ui
+                    .button("New chapter")
+                    .on_hover_text(
+                        "Archive this chat and continue in a new one with a handoff summary",
+                    )
+                    .clicked()
+                {
+                    self.context_action("assistant.rotate");
+                    ui.close();
+                }
+                if ui
+                    .button("Compact now")
+                    .on_hover_text("Summarize older turns while keeping recent messages intact")
+                    .clicked()
+                {
+                    self.context_action("assistant.compact");
+                    ui.close();
+                }
+            });
         });
         if let Some(ctx_info) = self.assistant_info().and_then(|i| i.context.clone()) {
             ui.label(
@@ -853,7 +1097,10 @@ impl OxiApp {
                     .color(c_sidebar_section()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Manage\u{2026}").clicked() {
+                if ui
+                    .add_enabled(hub_ready, egui::Button::new("Manage\u{2026}").small())
+                    .clicked()
+                {
                     ui.ctx().data_mut(|d| {
                         let state =
                             d.get_temp_mut_or_default::<MemoryEditorState>(MemoryEditorState::id());
@@ -919,12 +1166,15 @@ impl OxiApp {
             );
             return;
         }
+        let can_manage = hub_ready;
         egui::ScrollArea::vertical()
             .max_height(360.0)
             .show(ui, |ui| {
-                for item in &schedules {
-                    self.render_schedule(ui, item);
-                }
+                ui.add_enabled_ui(can_manage, |ui| {
+                    for item in &schedules {
+                        self.render_schedule(ui, item);
+                    }
+                });
             });
     }
 
@@ -1438,6 +1688,152 @@ mod tests {
             app.remote.assistants[LOCAL_MACHINE]
                 .pending_chapter
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn hub_status_distinguishes_local_ready_loading_unsupported_and_offline() {
+        assert_eq!(
+            hub_status_for(None, None, false, None),
+            AssistantHubStatus::Local
+        );
+        assert_eq!(
+            hub_status_for(
+                Some("manus-mac-mini"),
+                Some(ConnState::Connected),
+                true,
+                None
+            ),
+            AssistantHubStatus::Ready
+        );
+        assert_eq!(
+            hub_status_for(
+                Some("manus-mac-mini"),
+                Some(ConnState::Connecting),
+                false,
+                None
+            ),
+            AssistantHubStatus::Connecting
+        );
+        assert_eq!(
+            hub_status_for(
+                Some("manus-mac-mini"),
+                Some(ConnState::Connected),
+                false,
+                None
+            ),
+            AssistantHubStatus::Loading
+        );
+        assert_eq!(
+            hub_status_for(
+                Some("manus-mac-mini"),
+                Some(ConnState::Connected),
+                false,
+                Some("unknown method: assistant.get")
+            ),
+            AssistantHubStatus::Unsupported("unknown method: assistant.get".into())
+        );
+        assert_eq!(
+            hub_status_for(
+                Some("manus-mac-mini"),
+                Some(ConnState::Failed("ssh timeout".into())),
+                false,
+                None
+            ),
+            AssistantHubStatus::Offline("ssh timeout".into())
+        );
+        assert_eq!(
+            hub_status_for(Some("manus-mac-mini"), None, false, None),
+            AssistantHubStatus::Offline("Not connected".into())
+        );
+    }
+
+    #[test]
+    fn primary_hub_routes_assistant_and_blocks_offline_fallback() {
+        let mut app = app_with(&["/tmp/project"]);
+        assert_eq!(app.assistant_daemon_host(), LOCAL_MACHINE);
+        assert!(app.assistant_available());
+
+        app.conv
+            .servers
+            .servers
+            .push(crate::app::servers::SavedServer {
+                host: "manus-mac-mini".into(),
+                label: Some("mac-mini".into()),
+                color: None,
+            });
+        app.conv
+            .settings
+            .set_primary_assistant_host(Some("manus-mac-mini".into()));
+
+        // Routing pins to the hub even while viewing Local projects.
+        assert_eq!(
+            app.conv.servers.active,
+            crate::app::servers::ServerScope::Local
+        );
+        assert_eq!(app.assistant_daemon_host(), "manus-mac-mini");
+        assert!(
+            app.assistant_available(),
+            "row stays visible with offline/update status"
+        );
+
+        // No fallback to local workspace or local schedule creation when hub is unavailable.
+        app.on_assistant_answer(
+            "manus-mac-mini".into(),
+            Err("unknown method: assistant.get".into()),
+        );
+        assert_eq!(
+            app.remote
+                .assistant_errors
+                .get("manus-mac-mini")
+                .map(String::as_str),
+            Some("unknown method: assistant.get")
+        );
+        app.schedule_action("schedule.create", json!({"title": "Morning report"}));
+        let notice = app.conv.sidebar.notice.as_deref().unwrap_or_default();
+        assert!(
+            notice.contains("mac-mini"),
+            "notice should name hub: {notice}"
+        );
+        assert!(app.assistant_workspace().is_none());
+    }
+
+    #[test]
+    fn aligning_server_keeps_project_scope_when_opening_hub_assistant() {
+        let mut app = app_with(&[
+            "/Users/manu/Projects/oxi",
+            "ssh://manus-mac-mini/Users/manu/oxi-assistant",
+            "ssh://manus-mac-mini/Users/manu/Projects/oxi",
+        ]);
+        app.conv
+            .servers
+            .servers
+            .push(crate::app::servers::SavedServer {
+                host: "manus-mac-mini".into(),
+                label: Some("mac-mini".into()),
+                color: None,
+            });
+        app.conv
+            .settings
+            .set_primary_assistant_host(Some("manus-mac-mini".into()));
+        app.conv.servers.active = crate::app::servers::ServerScope::Local;
+
+        // Remote project labels use the friendly server display name.
+        assert_eq!(app.sidebar_project_label(0), "oxi");
+        assert_eq!(app.sidebar_project_label(2), "oxi · mac-mini");
+
+        // Opening the pinned hub assistant keeps the active project scope on Local.
+        app.align_server_to_workspace(1);
+        assert_eq!(
+            app.conv.servers.active,
+            crate::app::servers::ServerScope::Local
+        );
+
+        // Opening a regular remote project still switches server scope as usual.
+        app.align_server_to_workspace(2);
+        assert_eq!(
+            app.conv.servers.active,
+            crate::app::servers::ServerScope::remote("manus-mac-mini")
         );
     }
 }

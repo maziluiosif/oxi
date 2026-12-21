@@ -192,6 +192,9 @@ pub fn messages_hash(messages: &[ChatMessage]) -> String {
     {
         if let Some(entry) = entry.as_object_mut() {
             entry.remove("workedSecs");
+            // Client and daemon construct the streaming turn independently.
+            entry.remove("msg_id");
+            entry.remove("created_at");
         }
         hasher.update(entry.to_string().as_bytes());
         hasher.update(b"\n");

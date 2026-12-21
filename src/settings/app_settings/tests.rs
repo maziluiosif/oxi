@@ -920,3 +920,34 @@ fn image_gen_round_trips_without_its_api_key() {
     assert_eq!(back.image_gen.base_url, s.image_gen.base_url);
     assert!(back.image_gen.api_key.is_empty());
 }
+
+#[test]
+fn primary_assistant_host_round_trips_and_normalizes_local() {
+    let mut s = AppSettings::default();
+    assert!(s.primary_assistant_host.is_none());
+    assert!(s.assistant_hub_host().is_none());
+    let default_json = s.to_json_string().unwrap();
+    assert!(
+        !default_json.contains("primary_assistant_host"),
+        "default omitted for backward compatibility"
+    );
+
+    s.set_primary_assistant_host(Some("  manus-mac-mini  ".into()));
+    assert_eq!(s.assistant_hub_host(), Some("manus-mac-mini"));
+    let json = s.to_json_string().unwrap();
+    let (mut back, error) = AppSettings::from_current_value(serde_json::from_str(&json).unwrap());
+    assert!(error.is_none());
+    assert_eq!(back.assistant_hub_host(), Some("manus-mac-mini"));
+
+    back.normalize();
+    assert_eq!(back.assistant_hosts, ["manus-mac-mini"]);
+    back.assistant_hosts.clear();
+    back.primary_assistant_host = Some("LOCAL".into());
+    back.normalize();
+    assert!(back.primary_assistant_host.is_none());
+    assert!(back.assistant_hub_host().is_none());
+
+    back.primary_assistant_host = Some("   ".into());
+    back.normalize();
+    assert!(back.primary_assistant_host.is_none());
+}
