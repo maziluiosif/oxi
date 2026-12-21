@@ -521,19 +521,11 @@ impl OxiApp {
                         self.merge_worktree(wi);
                         ui.close();
                     }
-                    let remove = ui.add_enabled(
-                        !ws_running,
-                        egui::Button::new(
-                            RichText::new("Remove work tree…").color(if ws_running {
-                                c_text_faint()
-                            } else {
-                                c_danger()
-                            }),
-                        ),
-                    );
-                    if ws_running {
-                        remove.on_disabled_hover_text("A chat in this work tree is still running");
-                    } else if remove.clicked() {
+                    // A running chat doesn't block it: the prompt names what removing stops.
+                    if ui
+                        .button(RichText::new("Remove work tree…").color(c_danger()))
+                        .clicked()
+                    {
                         self.request_confirm(crate::app::state::ConfirmAction::RemoveWorktree {
                             wi,
                         });
@@ -567,19 +559,10 @@ impl OxiApp {
                 }
             }
             ui.separator();
-            let resp = ui.add_enabled(
-                !ws_running,
-                egui::Button::new(
-                    RichText::new("Remove from sidebar…").color(if ws_running {
-                        c_text_faint()
-                    } else {
-                        c_danger()
-                    }),
-                ),
-            );
-            if ws_running {
-                resp.on_disabled_hover_text("A chat in this project is still running");
-            } else if resp.clicked() {
+            if ui
+                .button(RichText::new("Remove from sidebar…").color(c_danger()))
+                .clicked()
+            {
                 self.request_confirm(crate::app::state::ConfirmAction::DeleteWorkspace {
                     wi,
                     remove_worktree: false,

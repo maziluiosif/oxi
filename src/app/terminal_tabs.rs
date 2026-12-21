@@ -59,6 +59,15 @@ impl TerminalTabs {
             .is_some_and(TerminalSession::has_foreground_job)
     }
 
+    /// Worktree `root`'s terminal tabs whose shell runs a program ([`Self::busy`]).
+    pub(crate) fn busy_tabs(&self, root: &Path) -> Vec<TabId> {
+        self.shells
+            .keys()
+            .filter(|(r, tab)| r == root && self.busy(root, *tab))
+            .map(|(_, tab)| *tab)
+            .collect()
+    }
+
     /// Kills the tab's shell: dropping the session closes its pty.
     pub(crate) fn kill(&mut self, root: &Path, tab: TabId) {
         self.shells.remove(&(root.to_path_buf(), tab));

@@ -224,10 +224,43 @@ impl Loaded {
     }
 }
 
+/// The folder holding every worktree's side files: `<data dir>/workspace-state/`.
+pub(crate) fn workspace_state_root(data_dir: &Path) -> PathBuf {
+    data_dir.join("workspace-state")
+}
+
 /// The folder holding worktree `root`'s side files (terminal scrollback, unsaved buffers):
 /// `<data dir>/workspace-state/--<root>--/`, named like the worktree's session directory (Q33/Q34).
 pub(crate) fn workspace_state_dir(data_dir: &Path, root: &Path) -> PathBuf {
-    crate::fsutil::workspace_dir(&data_dir.join("workspace-state"), root)
+    crate::fsutil::workspace_dir(&workspace_state_root(data_dir), root)
+}
+
+/// What clearing the workspace state (Settings › Storage) deletes: the side folders of worktrees
+/// that are not in `kept`, and everything but the unsaved buffers in the folders of those that
+/// are. Unsaved buffers are the user's work; saving or discarding them deletes their drafts.
+pub(crate) fn clearable_workspace_state(data_dir: &Path, kept: &[PathBuf]) -> Vec<PathBuf> {
+    let kept: Vec<PathBuf> = kept
+        .iter()
+        .map(|root| workspace_state_dir(data_dir, root))
+        .collect();
+    let entries = |dir: &Path| -> Vec<fs::DirEntry> {
+        fs::read_dir(dir).into_iter().flatten().flatten().collect()
+    };
+    let mut clearable = Vec::new();
+    for folder in entries(&workspace_state_root(data_dir)) {
+        let folder = folder.path();
+        if !kept.contains(&folder) {
+            clearable.push(folder);
+            continue;
+        }
+        clearable.extend(
+            entries(&folder)
+                .into_iter()
+                .filter(|entry| entry.file_name() != DRAFTS)
+                .map(|entry| entry.path()),
+        );
+    }
+    clearable
 }
 
 /// Where terminal tab `tab` of worktree `root` keeps its scrollback between launches:
@@ -252,9 +285,12 @@ impl DiskStamp {
 /// closed (hot exit): `drafts/<tab-id>` in the worktree's state folder.
 pub(crate) fn draft_file(data_dir: &Path, root: &Path, tab: TabId) -> PathBuf {
     workspace_state_dir(data_dir, root)
-        .join("drafts")
+        .join(DRAFTS)
         .join(format!("t{}", tab.0))
 }
+
+/// The folder of a worktree's state folder that holds its unsaved buffers.
+const DRAFTS: &str = "drafts";
 
 impl LayoutStore {
     /// A store holding `file`'s layouts, showing its active worktree.
@@ -1617,6 +1653,40 @@ mod tests {
             file,
             workspace_state_dir(data, root).join("terminals/t7.bin")
         );
+    }
+
+    #[test]
+    fn clearing_workspace_state_keeps_only_the_unsaved_buffers_of_worktrees_still_in_oxi() {
+        let dir = TempDir::new("clear-state");
+        let data = dir.0.as_path();
+        let (kept, removed) = (Path::new("/Users/x/kept"), Path::new("/Users/x/removed"));
+        for file in [
+            draft_file(data, kept, TabId(1)),
+            scrollback_file(data, kept, TabId(2)),
+            draft_file(data, removed, TabId(3)),
+            scrollback_file(data, removed, TabId(4)),
+        ] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, "kept across restarts").unwrap();
+        }
+
+        let mut clearable = clearable_workspace_state(data, &[kept.to_path_buf()]);
+        clearable.sort();
+
+        assert_eq!(
+            clearable,
+            [
+                workspace_state_dir(data, kept).join("terminals"),
+                workspace_state_dir(data, removed),
+            ]
+        );
+    }
+
+    #[test]
+    fn with_no_workspace_state_nothing_is_clearable() {
+        let dir = TempDir::new("clear-nothing");
+
+        assert!(clearable_workspace_state(&dir.0, &[PathBuf::from(ROOT)]).is_empty());
     }
 
     #[test]

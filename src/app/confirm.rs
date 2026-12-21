@@ -13,6 +13,7 @@ use super::OxiApp;
 use super::layout::ConfirmItem;
 use super::rewind::RewindCheck;
 use super::state::ConfirmAction;
+use super::workspace_removal::RemovalStops;
 use super::worktrees::WorktreeRiskCheck;
 
 impl OxiApp {
@@ -135,6 +136,7 @@ impl OxiApp {
             .take()
             .filter(|c| Some(&c.root) == check_root.as_ref());
         let unsaved_files = self.unsaved_files_removed_by(&action);
+        let stops = self.removal_stops_of(&action);
         let restores_files = matches!(action, ConfirmAction::Rewind { .. }) && option_value;
         let confirm_enabled = (!removes_worktree
             || check.as_ref().is_some_and(|c| c.allows_removal()))
@@ -163,6 +165,9 @@ impl OxiApp {
                     || (option_value && option_label.is_some());
                 if drops_workspace && !unsaved_files.is_empty() {
                     render_unsaved_files(ui, &unsaved_files);
+                }
+                if drops_workspace && !stops.is_empty() {
+                    render_removal_stops(ui, &stops);
                 }
                 let removing = matches!(action, ConfirmAction::RemoveWorktree { .. })
                     || (worktree_option && option_value && option_label.is_some());
@@ -220,9 +225,21 @@ impl OxiApp {
         }
     }
 
+    /// What removing the workspace the action removes stops: its running chats (but the one a
+    /// Delete removes anyway) and terminal programs.
+    fn removal_stops_of(&self, action: &ConfirmAction) -> RemovalStops {
+        match *action {
+            ConfirmAction::DeleteSession { wi, si, .. } => self.removal_stops(wi, Some(si)),
+            ConfirmAction::DeleteWorkspace { wi, .. } | ConfirmAction::RemoveWorktree { wi } => {
+                self.removal_stops(wi, None)
+            }
+            _ => RemovalStops::default(),
+        }
+    }
+
     /// Checkbox offered next to the action, if any: deleting a chat in a work tree can take
     /// the work tree with it, unless another of its chats is still running; so can removing
-    /// the work tree workspace (the sidebar only offers that while none of its chats run).
+    /// the work tree workspace, which stops its running chats.
     fn confirm_option_label(&self, action: &ConfirmAction) -> Option<String> {
         if let ConfirmAction::Rewind { .. } = action {
             let check = self.conv.rewind_check.as_ref()?;
@@ -477,7 +494,7 @@ impl OxiApp {
                 wi,
                 remove_worktree: true,
             } => self.remove_worktree(wi, worktree),
-            ConfirmAction::DeleteWorkspace { wi, .. } => self.delete_workspace(wi),
+            ConfirmAction::DeleteWorkspace { wi, .. } => self.remove_workspace(wi),
             ConfirmAction::RemoveWorktree { wi } => self.remove_worktree(wi, worktree),
             ConfirmAction::Rewind {
                 wi,
@@ -644,6 +661,52 @@ fn render_unsaved_files(ui: &mut egui::Ui, files: &[std::path::PathBuf]) {
                 );
             }
         });
+}
+
+/// The chats and terminal programs removing a workspace stops.
+fn render_removal_stops(ui: &mut egui::Ui, stops: &RemovalStops) {
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new("Removing it stops:")
+            .size(FS_SMALL)
+            .color(c_warning_fg()),
+    );
+    let line = |ui: &mut egui::Ui, text: String| {
+        ui.label(
+            RichText::new(format!("\u{2022} {text}"))
+                .size(FS_TINY)
+                .color(c_text()),
+        );
+    };
+    if !stops.chats.is_empty() {
+        let titles: Vec<String> = stops
+            .chats
+            .iter()
+            .map(|title| format!("\u{201c}{title}\u{201d}"))
+            .collect();
+        line(
+            ui,
+            format!(
+                "{}: {}",
+                plural(titles.len(), "running chat", "running chats"),
+                names(&titles)
+            ),
+        );
+    }
+    if stops.terminals > 0 {
+        line(
+            ui,
+            format!(
+                "the {} running in {}",
+                if stops.terminals == 1 {
+                    "program"
+                } else {
+                    "programs"
+                },
+                plural(stops.terminals, "terminal", "terminals")
+            ),
+        );
+    }
 }
 
 /// Names listed per kind of lost work before "and N more".
