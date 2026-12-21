@@ -88,36 +88,62 @@ impl OxiApp {
         );
     }
 
-    /// Error banner rendered above the transcript.
+    /// Notices about the app or the connection, pinned above the transcript: inside it they would
+    /// scroll away with the first message and go unseen at the end of a long chat.
     pub(crate) fn render_status_banner(&mut self, ui: &mut Ui) {
         self.render_disk_full_banner(ui);
         self.render_update_probation_banner(ui);
         self.render_computer_use_access_banner(ui);
-        let active_stream_error = self.active_stream_error().map(str::to_string);
-        let has_err = self.conn.connect_error.is_some() || active_stream_error.is_some();
-        if !has_err {
-            return;
-        }
-        ui.spacing_mut().item_spacing.y = 4.0;
         if let Some(e) = self.conn.connect_error.clone() {
             let actions = ErrorActions {
                 settings: true,
                 ..ErrorActions::default()
             };
-            match dismissible_error(
+            match error_card(
                 ui,
                 ErrorCategory::Network,
                 "Connection problem",
                 &e,
                 actions,
+                true,
             ) {
                 Some(ErrorAction::Dismiss) => self.conn.connect_error = None,
                 Some(ErrorAction::OpenSettings) => self.open_provider_settings_for_active(),
                 _ => {}
             }
         }
-        if let Some(e) = active_stream_error {
-            let key = self.active_session_key();
+    }
+
+    /// The failure the chat is stopped on: one oxi reported outside the transcript (which can be
+    /// dismissed), or the error note a failed reply ends with (which is part of the chat).
+    fn chat_error(&self) -> Option<ChatError> {
+        let reply = (!self.active_waiting_response())
+            .then(|| self.active_session().messages.last())
+            .flatten()
+            .filter(|m| m.role == MsgRole::Assistant && !m.streaming)
+            .and_then(|m| crate::model::last_answer(std::slice::from_ref(m)))
+            .and_then(|answer| crate::ui::messages::split_error_tail(answer).1);
+        match (self.active_stream_error(), reply) {
+            (Some(text), reply) => Some(ChatError {
+                text: text.to_owned(),
+                dismissible: true,
+                covers_reply: reply == Some(text),
+            }),
+            (None, Some(text)) => Some(ChatError {
+                text: text.to_owned(),
+                dismissible: false,
+                covers_reply: true,
+            }),
+            (None, None) => None,
+        }
+    }
+
+    /// What went wrong with the last reply and the ways out of it, right after that reply.
+    fn render_chat_error(&mut self, ui: &mut Ui, error: ChatError) {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let e = error.text;
+        let key = self.active_session_key();
+        {
             let idle = !self.active_waiting_response()
                 && !self.compaction_active_for(key)
                 && self.last_user_prompt_index().is_some();
@@ -132,7 +158,14 @@ impl OxiApp {
                     && self.can_compact_before_last_prompt(key),
                 storage: category == ErrorCategory::DiskFull,
             };
-            match dismissible_error(ui, category, category.title(), &e, actions) {
+            match error_card(
+                ui,
+                category,
+                category.title(),
+                &e,
+                actions,
+                error.dismissible,
+            ) {
                 Some(ErrorAction::Dismiss) => self.run_state_mut(key).stream_error = None,
                 Some(ErrorAction::Retry) => self.retry_last_prompt(),
                 Some(ErrorAction::Continue) => {
@@ -290,7 +323,14 @@ impl OxiApp {
             storage: true,
             ..ErrorActions::default()
         };
-        match dismissible_error(ui, ErrorCategory::DiskFull, "Disk full", &detail, actions) {
+        match error_card(
+            ui,
+            ErrorCategory::DiskFull,
+            "Disk full",
+            &detail,
+            actions,
+            true,
+        ) {
             Some(ErrorAction::Dismiss) => {
                 ui.ctx().data_mut(|d| d.insert_temp(dismissed_id, at));
             }
@@ -781,6 +821,25 @@ impl OxiApp {
         });
     }
 
+    /// [`Self::render_status_banner`] in the chat column, taking no room when there is nothing
+    /// to say.
+    fn render_pinned_banners(&mut self, ui: &mut Ui, column_center_w: f32) {
+        let col_w = column_center_w.min(crate::theme::chat_column_max_width(ui.ctx()));
+        let pad = ((column_center_w - col_w) * 0.5).max(0.0);
+        let area = ui.available_rect_before_wrap();
+        let top = area.top() + SPACE_SM;
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(area.left() + pad, top),
+            egui::pos2(area.left() + pad + col_w, area.bottom()),
+        );
+        let mut column = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        self.render_status_banner(&mut column);
+        let used = column.min_rect();
+        if used.height() > 1.0 {
+            ui.add_space(used.bottom() - area.top());
+        }
+    }
+
     pub(crate) fn render_conversation(
         &mut self,
         ui: &mut Ui,
@@ -794,6 +853,7 @@ impl OxiApp {
             return;
         }
         self.render_subagent_roster(ui);
+        self.render_pinned_banners(ui, column_center_w);
         let transcript_h = scroll_budget.min(ui.available_height()).max(40.0);
         let copy_selection = self.hold_selection_for_message_menu(ui.ctx());
         let wi = self.conv.active_workspace;
@@ -803,6 +863,26 @@ impl OxiApp {
             self.sync_chapter_history_for_active();
         }
         let mut request_load_prev_chapter = false;
+
+        // A failure adds its card below the reply just as streaming (which kept the view at the
+        // bottom) ends; without this the card would appear hidden behind the composer.
+        let chat_error = self.chat_error();
+        crate::ui::messages::set_covered_error(
+            ui.ctx(),
+            chat_error
+                .as_ref()
+                .filter(|e| e.covers_reply)
+                .map(|_| self.active_session().messages.len()),
+        );
+        let error_shown = chat_error
+            .as_ref()
+            .map(|e| (self.active_session_key(), e.text.clone()));
+        if self.conv.transcript.error_shown != error_shown {
+            if error_shown.is_some() && self.conv.transcript.at_bottom {
+                self.conv.transcript.scroll_to_bottom_once = true;
+            }
+            self.conv.transcript.error_shown = error_shown;
+        }
 
         let scroll_outer_w = ui.available_width();
         let force_scroll_bottom = self.conv.transcript.scroll_to_bottom_once;
@@ -919,20 +999,6 @@ impl OxiApp {
                 ui.set_max_width(viewport_w);
                 let col_w = column_center_w.min(crate::theme::chat_column_max_width(ui.ctx()));
                 let pad = ((column_center_w - col_w) * 0.5).max(0.0);
-
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    if pad > 0.0 {
-                        ui.add_space(pad);
-                    }
-                    ui.vertical(|ui| {
-                        ui.set_width(col_w);
-                        self.render_status_banner(ui);
-                    });
-                    if pad > 0.0 {
-                        ui.add_space(pad);
-                    }
-                });
 
                 ui.add_space(20.0);
 
@@ -1464,6 +1530,20 @@ impl OxiApp {
                     });
                 }
 
+                if let Some(error) = chat_error {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        if pad > 0.0 {
+                            ui.add_space(pad);
+                        }
+                        ui.vertical(|ui| {
+                            ui.set_width(col_w);
+                            self.render_chat_error(ui, error);
+                        });
+                    });
+                }
+
                 // The composer is floating over the transcript. Add scrollable tail padding so
                 // the last messages can move above/behind it instead of being permanently hidden
                 // at the bottom edge.
@@ -1529,6 +1609,7 @@ impl OxiApp {
         let max_offset =
             (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
         let from_bottom = max_offset - scroll_output.state.offset.y;
+        self.conv.transcript.at_bottom = from_bottom <= 80.0;
 
         if prompt_marks.len() >= turn_rail::RAIL_MIN_PROMPTS && bottom_overlay_h > 20.0 {
             let messages = &self.conv.workspaces[wi].sessions[si].messages;
@@ -1768,7 +1849,16 @@ fn approval_question(tool: &str) -> String {
     }
 }
 
-/// Error callout above the transcript, in the same style as the in-transcript run errors.
+/// A failure of the active chat, shown at the end of its transcript.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct ChatError {
+    text: String,
+    /// False for the note a failed reply ends with, which lasts as long as the reply does.
+    dismissible: bool,
+    /// The last reply ends with this same error; the card replaces the note there.
+    covers_reply: bool,
+}
+
 /// What the error banner can offer for the failure at hand.
 #[derive(Clone, Copy, Default)]
 struct ErrorActions {
@@ -2161,12 +2251,13 @@ fn banner_buttons(category: ErrorCategory, actions: ErrorActions) -> Vec<BannerB
     order.into_iter().flatten().collect()
 }
 
-fn dismissible_error(
+fn error_card(
     ui: &mut Ui,
     category: ErrorCategory,
     title: &str,
     detail: &str,
     actions: ErrorActions,
+    dismissible: bool,
 ) -> Option<ErrorAction> {
     let mut action = None;
     let buttons = banner_buttons(category, actions);
@@ -2185,9 +2276,10 @@ fn dismissible_error(
                     c_error_fg(),
                 ));
                 ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
-                    if crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, 18.0, false)
-                        .on_hover_text("Dismiss")
-                        .clicked()
+                    if dismissible
+                        && crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, 18.0, false)
+                            .on_hover_text("Dismiss")
+                            .clicked()
                     {
                         action = Some(ErrorAction::Dismiss);
                     }
@@ -2254,7 +2346,7 @@ fn dismissible_error(
                             }
                             let more = crate::ui::chrome::mini_button(ui, "More")
                                 .on_hover_text("More ways to recover, and Copy error");
-                            egui::Popup::menu(&more).show(|ui| {
+                            crate::ui::chrome::button_menu(&more).show(|ui| {
                                 ui.set_min_width(200.0);
                                 for button in rest {
                                     if ui
@@ -2288,7 +2380,7 @@ fn suggestion_card_height(ui: &Ui, width: f32, prompt: &str) -> f32 {
         c_text_muted(),
         (width - 28.0).max(1.0),
     );
-    (body.size().y + FS_SMALL * 1.5 + 26.0).max(74.0)
+    (body.size().y + FS_SMALL * 1.5 + 28.0).max(64.0)
 }
 
 fn suggestion_card(

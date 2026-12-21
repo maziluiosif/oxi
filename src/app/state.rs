@@ -1028,6 +1028,10 @@ pub struct TranscriptState {
     /// Keep transcript `stick_to_bottom` for a few frames while a newly opened/session-loaded
     /// conversation settles its layout.
     pub stick_bottom_hold_frames: u8,
+    /// Whether last frame's view was (nearly) at the end of the transcript.
+    pub at_bottom: bool,
+    /// The failure card at the end of the transcript last frame, to notice a new one.
+    pub error_shown: Option<(SessionKey, String)>,
     /// Measured heights of transcript units (a user message or a contiguous assistant run),
     /// keyed by `(workspace_idx, session_idx, unit_start_message_idx)`. Units outside the
     /// scroll viewport advance the cursor by their cached height instead of being rendered,
@@ -1076,6 +1080,8 @@ impl Default for TranscriptState {
             // A freshly opened chat starts at its newest message.
             scroll_to_bottom_once: true,
             stick_bottom_hold_frames: 0,
+            at_bottom: true,
+            error_shown: None,
             heights: Default::default(),
             width_bits: 0,
             width_changed_at: f64::NEG_INFINITY,

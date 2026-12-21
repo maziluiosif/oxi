@@ -1111,7 +1111,9 @@ pub fn render_assistant_blocks(
                     if !body.trim().is_empty() || (streaming && error.is_none()) {
                         render_answer_markdown(ui, msg_idx, worked_end + i, body, streaming);
                     }
-                    if let Some(error) = error {
+                    if let Some(error) = error
+                        && covered_error(ui.ctx()) != Some(run_end)
+                    {
                         render_error_callout(ui, error);
                     }
                 })
@@ -1219,8 +1221,12 @@ pub fn render_assistant_blocks(
 
 /// Run failures are appended to the answer as a `[Error] …` line. Split that tail off so it
 /// renders as a callout instead of reading like part of the model's reply.
-fn split_error_tail(text: &str) -> (&str, Option<&str>) {
+pub(crate) fn split_error_tail(text: &str) -> (&str, Option<&str>) {
     const MARKER: &str = "[Error] ";
+    // The whole reply of a message that could not even be sent.
+    if let Some(error) = text.strip_prefix("[Send error] ") {
+        return ("", Some(error.trim()));
+    }
     let at = if text.starts_with(MARKER) {
         Some(0)
     } else {
@@ -1385,6 +1391,21 @@ pub fn set_turn_busy(ctx: &eframe::egui::Context, busy: bool) {
 fn turn_busy(ctx: &eframe::egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(turn_busy_id()))
         .unwrap_or(false)
+}
+
+fn covered_error_id() -> eframe::egui::Id {
+    eframe::egui::Id::new("oxi_covered_error")
+}
+
+/// The chat shows the error its last reply ends with (the one ending before message
+/// `run_end`) in a card with recovery actions, so the reply leaves its own note out.
+pub fn set_covered_error(ctx: &eframe::egui::Context, run_end: Option<usize>) {
+    ctx.data_mut(|d| d.insert_temp(covered_error_id(), run_end));
+}
+
+fn covered_error(ctx: &eframe::egui::Context) -> Option<usize> {
+    ctx.data(|d| d.get_temp::<Option<usize>>(covered_error_id()))
+        .flatten()
 }
 
 fn rendering_archived_id() -> eframe::egui::Id {
@@ -1760,6 +1781,10 @@ mod answer_render_tests {
         assert_eq!(
             split_error_tail("no [Error] here"),
             ("no [Error] here", None)
+        );
+        assert_eq!(
+            split_error_tail("[Send error] no API key"),
+            ("", Some("no API key"))
         );
     }
 
