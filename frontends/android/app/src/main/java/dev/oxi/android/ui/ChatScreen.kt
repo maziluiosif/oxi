@@ -1,9 +1,12 @@
 package dev.oxi.android.ui
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.core.content.ContextCompat
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -56,6 +60,7 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Edit
@@ -115,6 +120,7 @@ import dev.oxi.android.OpenChat
 import dev.oxi.android.OxiViewModel
 import dev.oxi.android.PendingAttachment
 import dev.oxi.android.UiState
+import dev.oxi.android.VoiceState
 
 @Composable
 fun ChatScreen(vm: OxiViewModel, state: UiState) {
@@ -129,6 +135,14 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
     val images by vm.images.collectAsState()
     val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PICK)) { vm.attach(it) }
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.attach(it) }
+    val recordAudioPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) vm.startVoice(draft)
+        else vm.toast("Allow microphone access to use voice input")
+    }
+    val startVoice = {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (granted) vm.startVoice(draft) else recordAudioPerm.launch(Manifest.permission.RECORD_AUDIO)
+    }
     val list = rememberLazyListState()
     // Jump to the end once the transcript has loaded, then follow only from the bottom.
     var opened by remember(chat.id) { mutableStateOf(false) }
@@ -221,6 +235,8 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
         Composer(
             chat = chat,
             draft = draft,
+            voice = state.voice,
+            voiceSupported = "voice" in state.features,
             onDraft = { draft = it; vm.setDraft(chat, it) },
             onSend = {
                 vm.setDraft(chat, "")
@@ -236,6 +252,12 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
             onFiles = { pickFiles.launch(arrayOf("*/*")) },
             onRemove = { vm.removeAttachment(it) },
             onEvidence = { vm.setEvidence(!chat.evidence) },
+            onVoiceStart = startVoice,
+            onVoiceStop = { sendAfter ->
+                vm.stopVoice(sendAfter)
+                if (sendAfter) (context as? MainActivity)?.askForNotifications()
+            },
+            onVoiceCancel = { vm.cancelVoice() },
         )
     }
     zoom?.let { ImageZoom(it) { zoom = null } }
@@ -658,6 +680,8 @@ fun Pill(text: String, primary: Boolean = false, danger: Boolean = false, onClic
 private fun Composer(
     chat: OpenChat,
     draft: String,
+    voice: VoiceState,
+    voiceSupported: Boolean,
     onDraft: (String) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
@@ -668,6 +692,9 @@ private fun Composer(
     onFiles: () -> Unit,
     onRemove: (PendingAttachment) -> Unit,
     onEvidence: () -> Unit,
+    onVoiceStart: () -> Unit,
+    onVoiceStop: (Boolean) -> Unit,
+    onVoiceCancel: () -> Unit,
 ) {
     var attachMenu by remember { mutableStateOf(false) }
     Column(
@@ -677,9 +704,13 @@ private fun Composer(
             .padding(start = 12.dp, end = 12.dp, bottom = 10.dp, top = 4.dp)
             .clip(RoundedCornerShape(22.dp))
             .background(Oxi.surface)
-            .border(1.dp, Oxi.line, RoundedCornerShape(22.dp))
+            .border(1.dp, if (voice is VoiceState.Recording) Oxi.copper.copy(alpha = 0.55f) else Oxi.line, RoundedCornerShape(22.dp))
             .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp)
     ) {
+        if (voice !is VoiceState.Idle) {
+            VoiceBar(voice, onStop = onVoiceStop, onCancel = onVoiceCancel)
+            return@Column
+        }
         if (chat.attachments.isNotEmpty() || chat.attaching > 0) {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(end = 8.dp, bottom = 8.dp),
@@ -769,7 +800,12 @@ private fun Composer(
             if (chat.queued > 0) {
                 Text("${chat.queued} queued", style = MaterialTheme.typography.labelSmall, color = Oxi.faint, maxLines = 1, modifier = Modifier.padding(start = 4.dp))
             }
-            Spacer(Modifier.width(6.dp))
+            if (voiceSupported) {
+                IconButton(onClick = onVoiceStart, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.Mic, "Voice input", tint = Oxi.muted, modifier = Modifier.size(20.dp))
+                }
+            }
+            Spacer(Modifier.width(4.dp))
             if (chat.running && draft.isBlank() && chat.attachments.isEmpty()) {
                 RoundButton(Icons.Rounded.Stop, "Stop", Oxi.raised, Oxi.text, onStop)
             } else {
@@ -781,6 +817,114 @@ private fun Composer(
                     if (enabled) Color(0xFF1A0E05) else Oxi.faint,
                     onClick = { if (enabled) onSend() },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceBar(
+    voice: VoiceState,
+    onStop: (Boolean) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val backendLabel = when (voice) {
+        is VoiceState.Starting -> voice.backend
+        is VoiceState.Recording -> voice.backend
+        is VoiceState.Transcribing -> voice.backend
+        VoiceState.Idle -> ""
+    }.let {
+        when (it) {
+            "claude" -> "Claude"
+            "codex" -> "Codex"
+            "local" -> "Whisper"
+            else -> it
+        }
+    }
+    val liveText = when (voice) {
+        is VoiceState.Recording -> voice.liveText
+        is VoiceState.Transcribing -> voice.liveText
+        else -> ""
+    }
+    Column(Modifier.fillMaxWidth().padding(end = 4.dp)) {
+        if (liveText.isNotBlank()) {
+            Text(
+                liveText,
+                style = MaterialTheme.typography.bodyLarge,
+                color = Oxi.text,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(bottom = 8.dp, end = 6.dp),
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            IconButton(onClick = onCancel, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Rounded.Close, "Cancel recording", tint = Oxi.muted, modifier = Modifier.size(20.dp))
+            }
+            when (voice) {
+                is VoiceState.Starting -> {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Oxi.copper)
+                    Text(
+                        "Connecting $backendLabel…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Oxi.muted,
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                    )
+                }
+                is VoiceState.Transcribing -> {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Oxi.copper)
+                    Text(
+                        "Transcribing with $backendLabel…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Oxi.muted,
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                    )
+                }
+                is VoiceState.Recording -> {
+                    var elapsedSecs by remember(voice.startedAtMs) { mutableStateOf(0L) }
+                    LaunchedEffect(voice.startedAtMs) {
+                        while (true) {
+                            elapsedSecs = ((System.currentTimeMillis() - voice.startedAtMs) / 1000L).coerceAtLeast(0L)
+                            delay(500)
+                        }
+                    }
+                    val pulse by rememberInfiniteTransition(label = "rec").animateFloat(
+                        initialValue = 0.4f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+                        label = "dot",
+                    )
+                    Box(Modifier.size(8.dp).alpha(pulse).clip(CircleShape).background(Oxi.copper))
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.height(18.dp),
+                    ) {
+                        val weights = floatArrayOf(0.45f, 0.75f, 1f, 0.8f, 0.5f)
+                        weights.forEach { w ->
+                            val barH = (4f + 14f * (voice.level * w).coerceIn(0f, 1f)).dp
+                            Box(
+                                Modifier
+                                    .width(3.dp)
+                                    .height(barH)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Oxi.copper),
+                            )
+                        }
+                    }
+                    Text(
+                        "%d:%02d · %s".format(elapsedSecs / 60, elapsedSecs % 60, backendLabel),
+                        style = MonoSmall,
+                        color = Oxi.muted,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                    )
+                    RoundButton(Icons.Rounded.Check, "Insert transcript", Oxi.raised, Oxi.text) { onStop(false) }
+                    Spacer(Modifier.width(6.dp))
+                    RoundButton(Icons.Rounded.ArrowUpward, "Stop and send", Oxi.copper, Color(0xFF1A0E05)) { onStop(true) }
+                }
+                VoiceState.Idle -> Unit
             }
         }
     }
@@ -902,6 +1046,24 @@ private fun ProviderSheet(vm: OxiViewModel, state: UiState, chat: OpenChat, onDi
                     ) {
                         Text(model, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = Oxi.mono), modifier = Modifier.weight(1f))
                         if (model == chat.config?.model) Icon(Icons.Rounded.Check, null, tint = Oxi.copper)
+                    }
+                }
+            }
+            val voiceInfo = state.voiceInfo
+            if ("voice" in state.features && voiceInfo != null && voiceInfo.available.isNotEmpty()) {
+                val activeVoice = state.effectiveVoiceBackend
+                item {
+                    Spacer(Modifier.height(8.dp))
+                    SectionLabelPadded("Voice input")
+                }
+                item {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        voiceInfo.available.forEach { id ->
+                            Pill(voiceInfo.label(id), primary = id == activeVoice) { vm.setVoiceBackend(id) }
+                        }
                     }
                 }
             }

@@ -390,6 +390,18 @@ fn start_recording(backend: DictationBackend) -> Result<ActiveRecording, String>
     })
 }
 
+/// Load a local Whisper model file for a single transcription (used by the headless daemon's
+/// phone dictation endpoint).
+pub(crate) fn transcribe_local_file(
+    model_path: &std::path::Path,
+    samples_16k_mono: &[f32],
+    language: &str,
+) -> Result<String, String> {
+    let ctx = WhisperContext::new_with_params(model_path, WhisperContextParameters::default())
+        .map_err(|e| format!("failed to load voice model: {e}"))?;
+    transcribe(&ctx, samples_16k_mono, language)
+}
+
 fn transcribe(ctx: &WhisperContext, samples: &[f32], language: &str) -> Result<String, String> {
     let mut state = ctx.create_state().map_err(|e| e.to_string())?;
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });

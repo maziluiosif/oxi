@@ -96,6 +96,15 @@ data class EvidenceItem(
 
 data class QuotaWindow(val label: String, val usedPct: Double, val resetsIn: Long?)
 
+data class VoiceInfo(val backend: String, val language: String, val available: List<String>) {
+    fun label(id: String = backend): String = when (id) {
+        "claude" -> "Claude"
+        "codex" -> "Codex"
+        "local" -> "Whisper"
+        else -> id
+    }
+}
+
 private fun JSONObject.str(key: String): String? =
     if (isNull(key)) null else optString(key).takeIf { it.isNotEmpty() }
 
@@ -108,6 +117,14 @@ fun parseProviders(init: JSONObject): List<Provider> =
     }
 
 fun parseFeatures(init: JSONObject): Set<String> = init.optJSONArray("features").strings().toSet()
+
+fun parseVoiceInfo(init: JSONObject): VoiceInfo? = init.optJSONObject("voice")?.let { v ->
+    VoiceInfo(
+        backend = v.optString("backend").ifBlank { "local" },
+        language = v.optString("language").ifBlank { "auto" },
+        available = v.optJSONArray("available").strings(),
+    )
+}
 
 fun parseWorkspaces(arr: JSONArray?): List<Workspace> =
     arr.objects().map {

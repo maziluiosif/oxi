@@ -39,6 +39,7 @@ pub mod phone;
 mod remote_app;
 mod server_admin;
 pub(crate) mod settings_api;
+mod voice;
 pub use remote_app::HISTORY_MISMATCH;
 
 pub const SUBCOMMAND: &str = "headless";
@@ -393,6 +394,8 @@ struct Server {
     /// Whether this server polls delegation mailboxes and runs Orchestrator workers.
     delegation_enabled: bool,
     last_delegation_check: Instant,
+    /// Active phone / remote dictation sessions.
+    voice: voice::VoiceSessions,
     /// Keep `settings` as a test set them. Tests share one settings file, and reloading it when
     /// another test saves would drop a fake agent for the default (real) one.
     #[cfg(test)]
@@ -441,6 +444,7 @@ impl Server {
             worker_owners: HashMap::new(),
             delegation_enabled,
             last_delegation_check: Instant::now(),
+            voice: voice::VoiceSessions::default(),
             #[cfg(test)]
             settings_pinned: false,
         }
@@ -583,6 +587,7 @@ impl Server {
             }
             Input::Disconnected { client } => {
                 self.event_clients.remove(&client);
+                self.voice.remove_client(client);
                 if self.clients.remove(&client).is_some() {
                     log::info!(
                         "headless: editor {client} left ({} now)",
@@ -669,6 +674,28 @@ impl Server {
             },
             "chat.image" => self.chat_image(&params),
             "clipboard.image" => clipboard_image(),
+            "voice.status" => {
+                self.refresh_settings();
+                Ok(voice::info(&self.settings))
+            }
+            "voice.start" => {
+                self.refresh_settings();
+                let Some(writer) = self.clients.get(&client).cloned() else {
+                    return true;
+                };
+                self.voice.start(client, writer, &self.settings, &params)
+            }
+            "voice.chunk" => self.voice.chunk(client, &params),
+            "voice.stop" => {
+                let tx = self.tx.clone();
+                match self.voice.stop(client, &params, move |result| {
+                    let _ = tx.send(Input::Reply { to, result });
+                }) {
+                    Ok(()) => return true,
+                    Err(e) => Err(e),
+                }
+            }
+            "voice.cancel" => self.voice.cancel(client, &params),
             // Answered from worker threads.
             "git" => match self.git(&params, to) {
                 Ok(()) => return true,
@@ -690,6 +717,7 @@ impl Server {
             // The editor is leaving; the daemon carries on for the others and the turns running.
             "shutdown" => {
                 self.reply(to, Ok(Value::Null));
+                self.voice.remove_client(client);
                 self.clients.remove(&client);
                 return true;
             }
@@ -775,7 +803,8 @@ impl Server {
             "version": env!("CARGO_PKG_VERSION"),
             "providers": providers,
             // `prompt.send` takes `{"name", "file"}` attachments (any file, as base64).
-            "features": ["file_attachments"],
+            "features": ["file_attachments", "voice"],
+            "voice": voice::info(&self.settings),
         })
     }
 
