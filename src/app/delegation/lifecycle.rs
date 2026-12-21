@@ -62,6 +62,12 @@ impl OxiApp {
                 }
             }
             Request::Spawn { batch, workers } => self.spawn_workers(dir, &batch, workers),
+            // Only the server marks a chat as the assistant's.
+            Request::Assistant { reply, .. } => crate::orchestrator::reply(
+                dir,
+                reply,
+                &Err("The assistant's tools need the oxi server.".into()),
+            ),
             Request::Message { task, text, reply } => {
                 let result = self.message_worker(dir, &task, text);
                 crate::orchestrator::reply(dir, reply, &result);

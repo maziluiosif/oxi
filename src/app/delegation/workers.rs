@@ -475,6 +475,8 @@ impl OxiApp {
                             .close(&self.acp_session_key(self.session_key(wi, si)));
                     }
                     self.delete_workspace(wi);
+                    // Not removed while a chat in it still runs: look again next frame.
+                    self.conv.sidebar.vanished_check = None;
                 }
                 self.request(crate::git::GitOp::Refresh);
                 self.conv.explorer.cache.invalidate();

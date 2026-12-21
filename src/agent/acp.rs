@@ -103,6 +103,12 @@ pub(crate) fn antigravity_installed() -> bool {
     antigravity::is_managed_installed()
 }
 
+/// Native turns have a terminal result even when a tool never reports its own result.
+pub(crate) fn uses_native_protocol(cfg: &crate::settings::ProviderConfig) -> bool {
+    cfg.is_acp()
+        && backend::BackendKind::detect(&cfg.effective_acp_command()) != backend::BackendKind::Acp
+}
+
 /// Whether `cfg`'s agent can start without installing anything first, i.e. it is set up on this
 /// machine. Failover only moves a turn to agents that are.
 pub async fn is_ready(cfg: &crate::settings::ProviderConfig) -> bool {

@@ -22,6 +22,7 @@ impl OxiApp {
         if ws.root_path.is_empty()
             || self.is_remote_workspace(workspace_idx)
             || crate::app_dirs::is_general_chats_dir(&ws.root_path)
+            || crate::assistant::is_chats_dir(&ws.root_path)
         {
             return None;
         }

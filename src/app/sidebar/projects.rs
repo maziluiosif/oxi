@@ -97,7 +97,8 @@ fn placed(mut section: Vec<String>, root: &str, slot: &ProjectSlot) -> Vec<Strin
 impl OxiApp {
     /// Projects in sidebar order, by workspace index: pinned ones in pin order, then the
     /// others by `settings.sidebar_sort` (or as held under the pointer). Ctrl+1…9 and "Go to
-    /// Project…" pick from these. The hidden scratch workspace is left out.
+    /// Project…" pick from these. The hidden scratch workspace is left out, and so is the
+    /// assistant's, which has a row of its own.
     pub(crate) fn sidebar_projects(&self) -> Vec<usize> {
         let workspaces = &self.conv.workspaces;
         let parents: Vec<Option<usize>> = (0..workspaces.len())
@@ -107,7 +108,9 @@ impl OxiApp {
             .filter(|&wi| {
                 parents[wi].is_none()
                     && !self.is_scratch_workspace(wi)
+                    && !self.is_assistant_workspace(wi)
                     && self.workspace_on_active_server(wi)
+                    && !self.sidebar_hides_vanished(wi)
             })
             .collect();
         let now = SystemTime::now();
@@ -135,8 +138,12 @@ impl OxiApp {
     }
 
     /// The projects the sidebar lists now: all of them, or in History the one it is filtered to.
+    /// History and search also list the assistant's past conversations.
     pub(super) fn sidebar_listed_projects(&self) -> Vec<usize> {
         let mut projects = self.sidebar_projects();
+        if self.conv.sidebar.history || !self.conv.sidebar.search.trim().is_empty() {
+            projects.extend(self.assistant_workspace());
+        }
         if let Some(root) = self.sidebar_history_project() {
             projects.retain(|&wi| self.conv.workspaces[wi].root_path == root);
         }
@@ -262,7 +269,15 @@ impl OxiApp {
                 .is_some_and(|info| root.starts_with(&info.main_root))
                 && sidebar_parent(workspaces, child) == Some(wi)
                 && !self.sidebar_hides_worktree(child)
+                && !self.sidebar_hides_vanished(child)
         })
+    }
+
+    /// Whether `wi` is a work tree whose folder is gone, waiting to be removed (see
+    /// `OxiApp::drop_vanished_worktrees`).
+    fn sidebar_hides_vanished(&self, wi: usize) -> bool {
+        let vanished = &self.conv.sidebar.vanished_worktrees;
+        !vanished.is_empty() && vanished.contains(&self.conv.workspaces[wi].root_path)
     }
 
     /// Whether `wi` is an Orchestrator worker's work tree that gets no row under its project.
@@ -437,7 +452,8 @@ impl OxiApp {
     /// unfolded by hand stays open until the next switch away from it.
     pub(super) fn sidebar_follow_active_project(&mut self) {
         let top = self.sidebar_top_project(self.conv.active_workspace);
-        if top >= self.conv.workspaces.len() {
+        // A look at the assistant leaves the projects as they are.
+        if top >= self.conv.workspaces.len() || self.is_assistant_workspace(top) {
             return;
         }
         let root = self.conv.workspaces[top].root_path.clone();

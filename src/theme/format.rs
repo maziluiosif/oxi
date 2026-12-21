@@ -649,6 +649,14 @@ pub fn workspace_short_label(root_path: &str) -> String {
     if crate::app_dirs::is_general_chats_dir(root_path) {
         return "General".to_string();
     }
+    if crate::assistant::is_chats_dir(root_path) {
+        return "Assistant".to_string();
+    }
+    if crate::assistant::is_assistant_workspace(root_path)
+        && let Some((host, _)) = crate::remote::split(root_path)
+    {
+        return format!("Assistant · {host}");
+    }
     if let Some((host, path)) = crate::remote::split(root_path) {
         let trimmed = path.trim_end_matches('/');
         let name = trimmed
@@ -671,6 +679,8 @@ pub fn workspace_sidebar_label(root_path: &str) -> String {
         let path = path.trim_end_matches('/');
         let name = if path.ends_with("/oxi-general") {
             "General"
+        } else if path.ends_with("/oxi-assistant") {
+            "Assistant"
         } else {
             path.rsplit('/')
                 .next()
@@ -681,6 +691,9 @@ pub fn workspace_sidebar_label(root_path: &str) -> String {
     }
     if crate::app_dirs::is_general_chats_dir(root_path) {
         return "General".to_string();
+    }
+    if crate::assistant::is_chats_dir(root_path) {
+        return "Assistant".to_string();
     }
     let path = std::path::Path::new(root_path);
     let parts: Vec<&str> = path

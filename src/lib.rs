@@ -13,6 +13,7 @@ mod agent;
 mod app;
 mod app_dirs;
 mod askpass;
+mod assistant;
 mod browser;
 mod child_env;
 mod claude_code_auth;

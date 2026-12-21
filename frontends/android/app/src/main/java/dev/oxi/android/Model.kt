@@ -38,7 +38,16 @@ sealed interface Block {
 
 sealed interface Message {
     /** [images]: indexes into the message's attachments that are images (`chat.image`). */
-    data class User(val text: String, val attachments: List<String>, val images: List<Int> = emptyList()) : Message
+    data class User(
+        val text: String,
+        val attachments: List<String>,
+        val images: List<Int> = emptyList(),
+        /** Nobody typed it: a finished task's report, or ([scheduled]: its title) a schedule's prompt. */
+        val report: Boolean = false,
+        val scheduled: String? = null,
+        /** Synthetic summary or previous-chapter handoff message. */
+        val summary: Boolean = false,
+    ) : Message
     data class Assistant(
         val streaming: Boolean,
         val blocks: List<Block>,
@@ -105,10 +114,10 @@ data class VoiceInfo(val backend: String, val language: String, val available: L
     }
 }
 
-private fun JSONObject.str(key: String): String? =
+internal fun JSONObject.str(key: String): String? =
     if (isNull(key)) null else optString(key).takeIf { it.isNotEmpty() }
 
-private fun JSONArray?.objects(): List<JSONObject> =
+internal fun JSONArray?.objects(): List<JSONObject> =
     if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 
 fun parseProviders(init: JSONObject): List<Provider> =
@@ -166,6 +175,9 @@ fun parseMessage(obj: JSONObject): Message {
             obj.optString("text"),
             if (attachments == null) emptyList() else (0 until attachments.length()).map { attachments.optString(it) },
             obj.optJSONArray("images").objects().map { it.optInt("index") },
+            obj.optBoolean("report"),
+            obj.str("scheduled"),
+            obj.optBoolean("summary"),
         )
     }
     val blocks = obj.optJSONArray("blocks").objects().map { b ->

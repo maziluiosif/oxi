@@ -300,6 +300,10 @@ pub struct AppSettings {
     /// `crate::computer_use`). The app sends this to the SSH servers it connects to.
     #[serde(default)]
     pub computer_use: bool,
+    /// Let oxi's assistant use a password vault connector (Bitwarden) too. Off by default: it
+    /// reads email and web pages on its own (see `crate::assistant::limit_connectors`).
+    #[serde(default)]
+    pub assistant_vault_access: bool,
     /// Record raw provider/agent traffic for the Activity window (see
     /// `crate::agent::activity_log`). Off by default; the log itself is never written to disk.
     #[serde(default)]
@@ -512,6 +516,7 @@ impl Default for AppSettings {
             git_executable: String::new(),
             mcp_servers: Vec::new(),
             computer_use: false,
+            assistant_vault_access: false,
             activity_log_enabled: false,
             auto_update: true,
             router: super::router::RouterSettings::default(),

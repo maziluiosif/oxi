@@ -179,6 +179,16 @@ async fn claude(
     })
 }
 
+/// Preserve structured quota codes even when a CLI only prints a generic failure message.
+fn cli_failure(result: &serde_json::Value, fallback: String) -> String {
+    use crate::router::quota::{is_quota_error, provider_error};
+    std::iter::once(result)
+        .chain(result["errors"].as_array().into_iter().flatten())
+        .map(|error| provider_error(error, &fallback))
+        .find(|message| is_quota_error(message))
+        .unwrap_or(fallback)
+}
+
 /// The answer in `claude -p --output-format json` output: one result object.
 fn parse_claude(stdout: &[u8]) -> Result<String, String> {
     let text = String::from_utf8_lossy(stdout);
@@ -189,14 +199,17 @@ fn parse_claude(stdout: &[u8]) -> Result<String, String> {
         .ok_or("Claude Code printed no result")?;
     let answer = result["result"].as_str().unwrap_or_default();
     if result["is_error"] == true || result["subtype"].as_str().is_some_and(|s| s != "success") {
-        return Err(if answer.is_empty() {
-            format!(
-                "Claude Code stopped ({})",
-                result["subtype"].as_str().unwrap_or("error")
-            )
-        } else {
-            answer.to_string()
-        });
+        return Err(cli_failure(
+            &result,
+            if answer.is_empty() {
+                format!(
+                    "Claude Code stopped ({})",
+                    result["subtype"].as_str().unwrap_or("error")
+                )
+            } else {
+                answer.to_string()
+            },
+        ));
     }
     Ok(answer.to_string())
 }
@@ -306,14 +319,17 @@ fn parse_antigravity(stdout: &[u8]) -> Result<String, String> {
     let failed = result["is_error"] == true
         || (!status.is_empty() && !status.eq_ignore_ascii_case("success"));
     if failed {
-        return Err(if answer.is_empty() {
-            result["error"]
-                .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("Antigravity CLI stopped ({status})"))
-        } else {
-            answer.to_string()
-        });
+        return Err(cli_failure(
+            &result,
+            if answer.is_empty() {
+                result["error"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("Antigravity CLI stopped ({status})"))
+            } else {
+                answer.to_string()
+            },
+        ));
     }
     Ok(answer.to_string())
 }
@@ -376,6 +392,19 @@ fn tail(bytes: &[u8]) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_errors_keep_quota_codes_without_classifying_successful_answers() {
+        for error in [
+            parse_claude(
+                br#"{"is_error":true,"errors":[{"type":"rate_limit_error"}],"result":"failed"}"#,
+            ),
+            parse_antigravity(br#"{"status":"ERROR","error":{"code":429}}"#),
+        ] {
+            assert!(crate::router::quota::is_quota_error(&error.unwrap_err()));
+        }
+        assert!(parse_claude(br#"{"is_error":false,"result":"quota exceeded"}"#).is_ok());
+    }
 
     /// A stand-in CLI: a shell script, made executable, in a fresh folder.
     fn fake(name: &str, script: &str) -> (PathBuf, PathBuf) {

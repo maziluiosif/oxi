@@ -37,6 +37,8 @@ pub(crate) enum AppAction {
     ToggleWordWrap,
     ToggleMinimap,
     NewGeneralChat,
+    OpenAssistant,
+    FreshAssistant,
     ChatSplit,
     WorktreeSplit,
     FocusSplitPane,
@@ -305,6 +307,9 @@ fn build_menus() -> Vec<MenuSpec> {
                 c(keys("New Chat", cmd(), Key::N)),
                 c(keys("New Scratchpad", cmd_shift(), Key::N)),
                 c(run("New General Chat", NewGeneralChat)),
+                c(run("Open Assistant", OpenAssistant)),
+                c(run("New Assistant Conversation", FreshAssistant)
+                    .palette("Assistant: Start Fresh")),
                 Separator,
                 c(run("Open Folder…", OpenFolder).palette("File: Open Folder as Workspace")),
                 c(run("Connect to Remote Host…", ConnectRemote)
@@ -815,6 +820,8 @@ impl OxiApp {
             AppAction::ToggleWordWrap => self.toggle_word_wrap(),
             AppAction::ToggleMinimap => self.toggle_minimap(),
             AppAction::NewGeneralChat => self.new_general_chat(),
+            AppAction::OpenAssistant => self.open_assistant(),
+            AppAction::FreshAssistant => self.start_fresh_assistant(),
             AppAction::CloseAllEditorTabs => self.request_close_all_editor_tabs(),
             AppAction::ChatSplit => self.new_chat_split(),
             AppAction::WorktreeSplit => self.start_worktree_split(),

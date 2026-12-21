@@ -35,8 +35,10 @@ impl OxiApp {
     /// open in the main view.
     pub(crate) fn sidebar_offscreen_activity(&self) -> Vec<ActivityItem> {
         let mut items = Vec::new();
+        let assistant = self.assistant_workspace();
         for (wi, workspace) in self.conv.workspaces.iter().enumerate() {
-            if self.sidebar_chats_expanded(wi) {
+            // The assistant's own row says how it stands.
+            if self.sidebar_chats_expanded(wi) || Some(wi) == assistant {
                 continue;
             }
             for (si, session) in workspace.sessions.iter().enumerate() {

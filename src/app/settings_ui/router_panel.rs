@@ -91,7 +91,7 @@ impl OxiApp {
                     &mut router.failover,
                     "Continue with another provider when quota is reached",
                     Some(
-                        "Router can switch to enabled local or paid models within your budget. A manually selected ACP agent switches only to another enabled ACP agent without an API key. Pending approvals or running tools stop the switch.",
+                        "Router can switch to enabled local or paid models within your budget. Manually selected agents and subscriptions switch to enabled subscriptions. Pending approvals and unconfirmed tool actions can block a switch.",
                     ),
                 );
                 ui.add_enabled_ui(router.failover, |ui| {

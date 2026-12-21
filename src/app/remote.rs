@@ -88,6 +88,10 @@ enum Asked {
         file: String,
         index: usize,
     },
+    /// `assistant.get`: the server's assistant (`super::assistant`).
+    Assistant {
+        host: String,
+    },
     /// Shown as a sidebar notice when it fails.
     Action(&'static str),
 }
@@ -258,6 +262,8 @@ pub(crate) struct RemoteState {
     pub(crate) admin: super::remote_admin::RemoteAdminState,
     /// Live delegated tasks & Orchestrator workers reported by connected daemons (local + SSH).
     pub(crate) delegations: Vec<DaemonDelegationRow>,
+    /// Each server's assistant, by host; none for a server too old to have one.
+    pub(crate) assistants: HashMap<String, super::assistant::AssistantInfo>,
 }
 
 /// [`RemoteState::computer_use`] key of the machine running the app (and the local daemon host key).
@@ -310,6 +316,7 @@ impl Default for RemoteState {
             dismissed_roots: HashSet::new(),
             admin: Default::default(),
             delegations: Vec::new(),
+            assistants: HashMap::new(),
         }
     }
 }
@@ -340,6 +347,11 @@ impl RemoteState {
         self.clients
             .get(host)
             .filter(|c| c.state() == ConnState::Connected)
+    }
+
+    /// The window's context, once it drew a frame.
+    pub(super) fn ui_context(&self) -> Option<egui::Context> {
+        self.ctx.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub(crate) fn state(&self, host: &str) -> Option<ConnState> {
@@ -923,7 +935,7 @@ impl OxiApp {
     }
 
     /// The row of the chat whose session file is `file`.
-    fn key_for_file(&self, file: &str) -> Option<SessionKey> {
+    pub(super) fn key_for_file(&self, file: &str) -> Option<SessionKey> {
         self.conv.workspaces.iter().enumerate().find_map(|(wi, w)| {
             w.sessions
                 .iter()
@@ -1073,6 +1085,7 @@ impl OxiApp {
         if state != ConnState::Connected {
             return;
         }
+        self.remote_fetch_assistant(host);
         self.remote.load_failed.retain(|f| {
             if is_local {
                 crate::remote::is_remote(f)
@@ -1111,6 +1124,14 @@ impl OxiApp {
     fn on_remote_notification(&mut self, host: &str, method: &str, params: &Value) {
         let chat = params["chat"].as_str().unwrap_or_default();
         let file = daemon_location(host, chat);
+        if self.on_assistant_notification(host, method, params) {
+            self.remote_fetch_assistant(host);
+            if method == "assistant_context"
+                && let Some(wi) = self.assistant_workspace_on(host)
+            {
+                self.remote_list_chats(wi);
+            }
+        }
         match method {
             "chats_changed" => {
                 let root = str_of(params, "root");
@@ -1209,6 +1230,9 @@ impl OxiApp {
                     if let Some(wi) = self.conv.workspaces.iter().position(|w| w.root_path == loc) {
                         self.delete_workspace(wi);
                     }
+                    // Not removed while a chat in it still runs: look again next frame, which
+                    // hides it until it can go.
+                    self.conv.sidebar.vanished_check = None;
                     self.request(crate::git::GitOp::Refresh);
                     self.conv.explorer.cache.invalidate();
                 }
@@ -1243,6 +1267,7 @@ impl OxiApp {
 
     fn on_remote_answer(&mut self, asked: Asked, result: Result<Value, String>) {
         match asked {
+            Asked::Assistant { host } => self.on_assistant_answer(host, result),
             Asked::ComputerUse { host } => {
                 self.remote
                     .computer_use
@@ -1607,6 +1632,7 @@ impl OxiApp {
                 | Asked::QuotaClearCooldown { host }
                 | Asked::ComputerUse { host }
                 | Asked::DelegationsList { host }
+                | Asked::Assistant { host }
                 | Asked::Turn { host, .. } => {
                     in_use.insert(host.as_str());
                 }
@@ -1775,6 +1801,9 @@ impl OxiApp {
             }
         }
         self.follow_listed_turns(&listed);
+        if self.is_assistant_workspace(wi) {
+            self.try_switch_assistant_chapter(&host);
+        }
     }
 
     // After relaunch the selected chat may be idle while another needs approval.
@@ -2018,6 +2047,33 @@ impl OxiApp {
             },
             pending,
         ));
+    }
+
+    /// Read how `host`'s assistant stands.
+    fn remote_fetch_assistant(&mut self, host: &str) {
+        if let Some(client) = self.remote.connected(host) {
+            let pending = client.request("assistant.get", json!({}));
+            self.remote
+                .asked
+                .push((Asked::Assistant { host: host.into() }, pending));
+        }
+    }
+
+    /// Ask `host` for something whose answer only matters when it fails (`failed` says what).
+    pub(super) fn remote_action(
+        &mut self,
+        host: &str,
+        method: &str,
+        params: Value,
+        failed: &'static str,
+    ) {
+        match self.remote.connected(host) {
+            Some(client) => {
+                let pending = client.request(method, params);
+                self.remote.asked.push((Asked::Action(failed), pending));
+            }
+            None => self.conv.sidebar.notice = Some(format!("{failed}: not connected")),
+        }
     }
 
     pub(crate) fn remote_cancel_delegation(&mut self, host: &str, parent: &str, task: &str) {

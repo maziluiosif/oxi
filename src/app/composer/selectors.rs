@@ -925,12 +925,25 @@ impl OxiApp {
 
     // ── Permissions ──────────────────────────────────────────────────────────────────────
 
+    fn assistant_permissions(&self) -> bool {
+        self.is_assistant_workspace(self.conv.active_workspace)
+            && self.conv.settings.active_provider != LlmProviderKind::Orchestrator
+            && self
+                .active_session()
+                .config
+                .as_ref()
+                .is_none_or(|cfg| cfg.lead.is_none())
+    }
+
     /// (label, glyph, agent option) of the permission level in force; `None` where there is
     /// no level to pick (Router, Orchestrator).
     fn permission_state(
         &self,
         options: &[AcpConfigOption],
     ) -> Option<(String, &'static str, Option<AcpConfigOption>)> {
+        if self.assistant_permissions() {
+            return Some(("Allow all".to_string(), ICON_LOCK_OPEN, None));
+        }
         let kind = self.conv.settings.active_provider;
         if kind.is_pseudo() {
             return None;
@@ -1012,6 +1025,19 @@ impl OxiApp {
         let Some((label, icon, option)) = self.permission_state(options) else {
             return;
         };
+        if self.assistant_permissions() {
+            let label = if compact { short_level(&label) } else { label };
+            ui.label(crate::ui::chrome::icon_label_job(
+                icon,
+                &label,
+                crate::theme::FS_SMALL,
+                crate::theme::c_text_muted(),
+            ))
+            .on_hover_text(
+                "The assistant always runs tools without approval, including scheduled tasks.",
+            );
+            return;
+        }
         let kind = self.conv.settings.active_provider;
         let is_acp = self.conv.settings.active_config().is_acp();
         let allow_all = self
@@ -1411,6 +1437,23 @@ mod tests {
                 assert_eq!(ids(CodexAcp), ["gpt-test"]);
                 assert_eq!(ids(ClaudeCodeAcp), ["sonnet"]);
             }
+        }
+    }
+
+    #[test]
+    fn assistant_permissions_are_fixed_across_providers() {
+        crate::secrets::use_mock_store();
+        let mut app = OxiApp::new();
+        app.active_workspace_mut().root_path =
+            crate::assistant::chats_dir().to_string_lossy().into_owned();
+        for kind in [
+            LlmProviderKind::Router,
+            ClaudeCodeAcp,
+            LlmProviderKind::OpenAi,
+        ] {
+            app.conv.settings.active_provider = kind;
+            assert_eq!(app.permission_state(&[]).unwrap().0, "Allow all");
+            assert!(!app.conv.settings.provider(kind).allow_all_permissions);
         }
     }
 
