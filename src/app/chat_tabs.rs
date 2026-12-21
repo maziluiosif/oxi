@@ -13,7 +13,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
 
@@ -45,6 +46,15 @@ pub(crate) struct Layouts {
     pub(crate) groups: super::groups::GroupsView,
     /// Closed chats waiting for their archive time (ticket 10, `chat_close.rs`).
     pub(crate) closing: super::chat_close::Closing,
+    /// Restored layouts whose paths are being probed off the UI thread.
+    probes: Vec<LayoutProbe>,
+}
+
+/// Whether the paths a worktree's restored layout names exist, being answered on a thread of
+/// its own.
+struct LayoutProbe {
+    root: PathBuf,
+    rx: Receiver<HashMap<PathBuf, Presence>>,
 }
 
 impl Layouts {
@@ -384,34 +394,107 @@ impl OxiApp {
             .collect()
     }
 
-    /// Whether the paths a layout names exist. A remote worktree's are unknown, so its tabs
-    /// stay until it can answer.
-    fn probe_layout(&self, root: &Path) -> HashMap<PathBuf, Presence> {
-        let Some(layout) = self.layouts.store.layout(root) else {
-            return HashMap::new();
-        };
+    /// Asks, off the UI thread, whether the paths `root`'s layout names exist; the answer is
+    /// applied when it arrives (`apply_layout_probes`). A remote worktree's paths stay unknown,
+    /// so its tabs stay until it can answer.
+    fn start_layout_probe(&mut self, root: &Path) {
         if crate::remote::is_remote(&root.to_string_lossy()) {
-            return HashMap::new();
+            return;
         }
-        paths_to_probe(layout, root)
-            .into_iter()
-            .map(|path| {
-                let presence = if path.exists() {
-                    Presence::Present
-                } else {
-                    Presence::Missing
-                };
-                (path, presence)
-            })
-            .collect()
+        let Some(layout) = self.layouts.store.layout(root) else {
+            return;
+        };
+        let paths = paths_to_probe(layout, root);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.conv.git_ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("oxi-layout-probe".into())
+            .spawn(move || {
+                let answers: HashMap<PathBuf, Presence> = paths
+                    .into_iter()
+                    .map(|path| {
+                        let presence = match path.try_exists() {
+                            Ok(true) => Presence::Present,
+                            Ok(false) => Presence::Missing,
+                            Err(_) => Presence::Unknown,
+                        };
+                        (path, presence)
+                    })
+                    .collect();
+                let _ = tx.send(answers);
+                ctx.request_repaint();
+            });
+        if spawned.is_ok() {
+            self.layouts.probes.push(LayoutProbe {
+                root: root.to_path_buf(),
+                rx,
+            });
+        }
+    }
+
+    /// Every frame: applies the probe answers that arrived, and asks for another frame while
+    /// one is still out.
+    pub(crate) fn apply_layout_probes(&mut self, ctx: &egui::Context) {
+        if self.layouts.probes.is_empty() {
+            return;
+        }
+        let mut answered = Vec::new();
+        self.layouts
+            .probes
+            .retain(|probe| match probe.rx.try_recv() {
+                Ok(answers) => {
+                    answered.push((probe.root.clone(), answers));
+                    false
+                }
+                Err(TryRecvError::Empty) => true,
+                Err(TryRecvError::Disconnected) => false,
+            });
+        for (root, answers) in answered {
+            self.apply_layout_probe(&root, &answers);
+        }
+        if !self.layouts.probes.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
+    /// Waits for every probe still out and applies its answer.
+    #[cfg(test)]
+    pub(crate) fn wait_for_layout_probes(&mut self) {
+        for probe in std::mem::take(&mut self.layouts.probes) {
+            if let Ok(answers) = probe.rx.recv_timeout(Duration::from_secs(10)) {
+                self.apply_layout_probe(&probe.root, &answers);
+            }
+        }
+    }
+
+    /// Reconciles `root`'s layout again with the probe's answers: tabs whose chat, file or
+    /// directory turned out missing go. A worktree removed meanwhile is skipped.
+    fn apply_layout_probe(&mut self, root: &Path, answers: &HashMap<PathBuf, Presence>) {
+        if !self.layouts.is_loaded(root) {
+            return;
+        }
+        let Some(wi) = (0..self.conv.workspaces.len()).find(|&wi| self.layout_root(wi) == root)
+        else {
+            return;
+        };
+        let sessions = self.session_infos(wi);
+        let before = self.layouts.store.layout(root).cloned();
+        let effects = self.layouts.store.probe_answered(root, &sessions, answers);
+        if self.layouts.store.layout(root) != before.as_ref() {
+            self.layouts.changed();
+        }
+        self.carry_out_layout_effects(wi, &effects);
     }
 
     /// Once worktree `wi`'s chat list has loaded: reconciles its saved layout, or migrates it
-    /// if it has none (Q49). Returns how many chats migration archived.
+    /// if it has none (Q49). Returns how many chats migration archived. The saved layout's
+    /// paths are probed off the UI thread meanwhile: until the answer arrives, every path is
+    /// unknown, so its tabs stay.
     pub(crate) fn layout_chats_loaded(&mut self, wi: usize) -> Option<usize> {
         let root = self.layout_root(wi);
         let sessions = self.session_infos(wi);
-        let probe = self.probe_layout(&root);
+        let saved = self.layouts.store.layout(&root).is_some();
+        let probe = HashMap::<PathBuf, Presence>::new();
         let last_active = self
             .conv
             .settings
@@ -424,6 +507,9 @@ impl OxiApp {
             now: unix_secs(SystemTime::now()),
         };
         let loaded = self.layouts.store.chats_loaded(&root, &list, &probe);
+        if saved {
+            self.start_layout_probe(&root);
+        }
         self.layouts.loaded.insert(root);
         self.layouts.changed();
         self.carry_out_layout_effects(wi, &loaded.effects);

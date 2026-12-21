@@ -65,6 +65,8 @@ impl eframe::App for OxiApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // Restored tabs whose chat, file or directory the probe found missing go.
+        self.apply_layout_probes(ctx);
         // The current chat and the shown document follow the active tab.
         self.follow_layout();
         self.follow_file_tabs(ctx.input(|i| i.focused));

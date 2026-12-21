@@ -375,18 +375,6 @@ fn an_unreachable_remote_keeps_its_saved_tabs() {
     let remote_chat = TabKey::Chat(ChatRef::SessionFile(PathBuf::from(
         "ssh://devbox/chats/r1.jsonl",
     )));
-    struct NoFacts;
-    impl Facts for NoFacts {
-        fn chat(&self, _: &ChatRef) -> ChatFacts {
-            ChatFacts::default()
-        }
-        fn unsaved(&self, _: &DocRef) -> bool {
-            false
-        }
-        fn terminal_busy(&self, _: TabId) -> bool {
-            false
-        }
-    }
     store.apply(
         Path::new(root),
         Command::Open {
@@ -402,6 +390,70 @@ fn an_unreachable_remote_keeps_its_saved_tabs() {
     assert!(app.chat_tabs(2).is_none(), "not listed yet");
     let file = app.layouts.snapshot_for_test();
     assert_eq!(file.worktrees[Path::new(root)], saved, "kept as saved");
+}
+
+/// Idle chats, no unsaved files, no busy terminals: for building a saved layout.
+struct NoFacts;
+
+impl Facts for NoFacts {
+    fn chat(&self, _: &ChatRef) -> ChatFacts {
+        ChatFacts::default()
+    }
+    fn unsaved(&self, _: &DocRef) -> bool {
+        false
+    }
+    fn terminal_busy(&self, _: TabId) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_restored_layout_is_probed_off_the_ui_thread_and_a_missing_files_tab_goes_when_it_answers() {
+    let dir = crate::app_dirs::test_root()
+        .join(format!("chat-tabs-probe-{:?}", std::thread::current().id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let kept = TabKey::File(dir.join("kept.rs"));
+    let gone = TabKey::File(dir.join("gone.rs"));
+    std::fs::write(dir.join("kept.rs"), "").unwrap();
+    let mut app = app();
+    app.conv.workspaces[0] = workspace(
+        &dir.to_string_lossy(),
+        vec![OxiApp::blank_session("New chat")],
+    );
+    let mut store = LayoutStore::default();
+    store.insert(dir.clone(), Layout::new());
+    for key in [&kept, &gone] {
+        store.apply(
+            &dir,
+            Command::Open {
+                key: key.clone(),
+                place: Place::Active,
+            },
+            &NoFacts,
+        );
+    }
+    app.layouts.store = store;
+    let files = |app: &OxiApp| -> Vec<TabKey> {
+        let layout = app.layouts.store.layout(&dir).unwrap();
+        let group = layout.group(layout.active_group()).unwrap();
+        group
+            .tabs()
+            .iter()
+            .map(|tab| layout.tab(*tab).unwrap().key().clone())
+            .collect()
+    };
+
+    app.restore_layouts();
+    assert_eq!(
+        files(&app),
+        [kept.clone(), gone.clone()],
+        "not probed yet: unknown keeps"
+    );
+
+    app.wait_for_layout_probes();
+    assert_eq!(files(&app), [kept], "the missing file's tab goes");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Seam 3: the sidebar lists a worktree's chat tabs, in strip order.

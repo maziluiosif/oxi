@@ -70,6 +70,22 @@ impl LayoutStore {
         }
     }
 
+    /// The probe's answers about `root`'s layout arrived (probes run off the UI thread, so a
+    /// layout is first reconciled with every path unknown): reconciles it again with them, so
+    /// the tabs of chats, files and directories found missing go. A worktree with no layout is
+    /// left alone.
+    pub(crate) fn probe_answered(
+        &mut self,
+        root: &Path,
+        sessions: &[SessionInfo],
+        probe: &dyn Probe,
+    ) -> Vec<Effect> {
+        match self.worktrees.get_mut(root) {
+            Some(worktree) => reconcile(&mut worktree.layout, root, sessions, probe),
+            None => Vec::new(),
+        }
+    }
+
     /// The live part of reconcile on `root`'s session-list refresh; see [`refresh`]. A worktree
     /// with no layout yet is left alone: migration builds it once its chat list has loaded.
     pub(crate) fn chats_refreshed(&mut self, root: &Path, sessions: &[SessionInfo]) -> Vec<Effect> {
