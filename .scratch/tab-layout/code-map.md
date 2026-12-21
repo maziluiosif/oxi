@@ -156,7 +156,7 @@ src/app/layout/
   status.rs     // exists: Outcome, ChatSignals → ChatStatus, LayoutStore::{record_outcome, watch_chat, set_unseen} (unseen rules, 22), RollUp/roll_up (roll-ups), RollUp::smart_key → SmartKey; tests in status/tests.rs
   reconcile.rs  // exists: SessionInfo, Presence, Probe, paths_to_probe, reconcile (steps 2–10), refresh (live), LayoutStore::{retain_workspaces (step 1), chats_refreshed, probe_answered}; tests in reconcile/tests.rs
   migrate.rs    // exists: ChatList, Migration, ChatsLoaded, migrate, LayoutStore::chats_loaded (reconcile or migrate, Q49); tests in migrate/tests.rs
-  persist.rs    // exists: LayoutFile, LayoutJson (load/debounce/write), workspace_state_dir, scrollback_file, draft_file, DiskStamp::new, seam 2 tests
+  persist.rs    // exists: LayoutFile, LayoutJson (load/debounce/write), workspace_state_dir, scrollback_file, draft_file, DiskStamp::new; seam 2 tests in persist/tests.rs
 ```
 
 `Tab` carries `draft: Option<Draft>` (an unsaved buffer kept in a side file, with its file's `DiskStamp`; `Tab::draft()`, `LayoutStore::set_draft`) and `cwd: Option<PathBuf>` (a terminal's directory, `Tab::cwd()`) for reconcile steps 3 and 4. `persist.rs` saves `cwd` and `title` in `KindDto::Terminal` (ticket 18) and `draft` in `KindDto::File` / `Untitled` (ticket 23). `Tab.last_outcome: Option<Outcome>` (21) and `Tab.unseen: bool` (22) are saved as the chat kind's `last_outcome` and `unseen` (`KindDto::Chat`).
