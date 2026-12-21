@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.64.0] - 2026-12-21
+
+### Added
+- Add personal assistant, project & worktree tools, auto-merge
+- Choose models by task kind, stars and recent picks
+
+### Fixed
+- Hide subprocess consoles and disable autocrlf in assistant tests
+- Offer Claude dictation when the credentials file is stale
+- Stop usage reads from opening Antigravity sign-in pages
+
+
 ## [1.63.0] - 2026-12-21
 
 ### Added
@@ -2070,7 +2082,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.63.0...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.64.0...HEAD
+[1.64.0]: https://github.com/maziluiosif/oxi/compare/v1.63.0...v1.64.0
 [1.63.0]: https://github.com/maziluiosif/oxi/compare/v1.62.0...v1.63.0
 [1.62.0]: https://github.com/maziluiosif/oxi/compare/v1.61.1...v1.62.0
 [1.61.1]: https://github.com/maziluiosif/oxi/compare/v1.61.0...v1.61.1
