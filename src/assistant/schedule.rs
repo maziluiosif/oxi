@@ -4,6 +4,7 @@
 //! the phone and every desktop connected to that server see the same list. Repeating ones use
 //! the five cron fields in the server's local time.
 
+use super::replica::{self, Deletes, Replica};
 use std::path::PathBuf;
 
 use chrono::{
@@ -23,7 +24,10 @@ const LATE_AFTER_SECS: i64 = 10 * 60;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schedule {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
+    pub updated_at: i64,
     pub title: String,
     /// What the assistant is asked each time.
     pub prompt: String,
@@ -135,7 +139,9 @@ impl Change {
 }
 
 /// The schedules file. Only the server writes it.
+#[derive(Clone)]
 pub struct Store {
+    tombstones: Deletes,
     path: PathBuf,
     items: Vec<Schedule>,
     /// The file exists but could not be read: nothing is written over it.
@@ -144,17 +150,33 @@ pub struct Store {
 
 impl Store {
     pub fn load(path: PathBuf) -> Self {
-        let (items, broken) = match std::fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(items) => (items, false),
+        let (mut items, tombstones, broken) = match std::fs::read(&path) {
+            Ok(bytes) => match replica::decode::<Schedule>(&bytes) {
+                Ok(v) => (v.items, v.tombstones, false),
                 Err(e) => {
                     log::warn!("assistant schedules {}: {e}", path.display());
-                    (Vec::new(), true)
+                    (Vec::new(), Deletes::new(), true)
                 }
             },
-            Err(e) => (Vec::new(), e.kind() != std::io::ErrorKind::NotFound),
+            Err(e) => (
+                Vec::new(),
+                Deletes::new(),
+                e.kind() != std::io::ErrorKind::NotFound,
+            ),
         };
+        for item in &mut items {
+            if item.updated_at == 0 {
+                item.updated_at = item.created;
+            }
+            if item.id.is_empty() {
+                item.id = format!(
+                    "s{}",
+                    crate::assistant::replica::digest(serde_json::to_vec(&item).unwrap())
+                );
+            }
+        }
         Self {
+            tombstones,
             path,
             items,
             broken,
@@ -187,7 +209,7 @@ impl Store {
                 .iter()
                 .position(|s| s.cron.is_none() && s.next_run.is_none() && s.last_run.is_some())
         {
-            self.items.remove(done);
+            self.delete(&self.items[done].id.clone())?;
         }
         if self.items.len() >= MAX_SCHEDULES {
             return Err(format!(
@@ -195,7 +217,8 @@ impl Store {
             ));
         }
         let mut schedule = Schedule {
-            id: format!("s{:06x}", rand::random::<u32>() & 0xff_ffff),
+            id: format!("s{:032x}", rand::random::<u128>()),
+            updated_at: now.timestamp(),
             title: String::new(),
             prompt: String::new(),
             cron: None,
@@ -228,6 +251,7 @@ impl Store {
         let before = self.items[index].clone();
         let mut schedule = before.clone();
         apply(&mut schedule, change, now)?;
+        schedule.updated_at = now.timestamp().max(before.updated_at.saturating_add(1));
         self.items[index] = schedule.clone();
         self.save().inspect_err(|_| self.items[index] = before)?;
         Ok(schedule)
@@ -236,8 +260,17 @@ impl Store {
     pub fn delete(&mut self, id: &str) -> Result<Schedule, String> {
         let index = self.index(id)?;
         let removed = self.items.remove(index);
-        self.save()
-            .inspect_err(|_| self.items.insert(index, removed.clone()))?;
+        let deletes = self.tombstones.clone();
+        self.tombstones.insert(
+            removed.id.clone(),
+            Local::now()
+                .timestamp()
+                .max(removed.updated_at.saturating_add(1)),
+        );
+        self.save().inspect_err(|_| {
+            self.tombstones = deletes;
+            self.items.insert(index, removed.clone());
+        })?;
         Ok(removed)
     }
 
@@ -254,8 +287,9 @@ impl Store {
     /// `id` ran at `now`. Runs missed meanwhile are not made up for one by one.
     pub fn ran(&mut self, id: &str, now: DateTime<Local>) -> Result<(), String> {
         let index = self.index(id)?;
+        let before = self.items[index].clone();
         let schedule = &mut self.items[index];
-        schedule.last_run = Some(now.timestamp());
+        schedule.last_run = schedule.last_run.max(Some(now.timestamp()));
         schedule.next_run = schedule
             .cron
             .as_deref()
@@ -264,7 +298,7 @@ impl Store {
             .map(|at| at.timestamp());
         // A one-time schedule is done.
         schedule.enabled &= schedule.next_run.is_some();
-        self.save()
+        self.save().inspect_err(|_| self.items[index] = before)
     }
 
     pub fn get(&self, id: &str) -> Result<Schedule, String> {
@@ -279,6 +313,71 @@ impl Store {
             .ok_or_else(|| format!("No schedule with id `{id}`."))
     }
 
+    pub fn snapshot(&self) -> Result<Replica<Schedule>, String> {
+        if self.broken {
+            return Err(format!("Unreadable {}", self.path.display()));
+        }
+        Ok(Replica {
+            items: self.items.clone(),
+            tombstones: self.tombstones.clone(),
+        })
+    }
+
+    pub fn merge(&mut self, remote: Replica<Schedule>) -> Result<(), String> {
+        let before = self.snapshot()?;
+        let mut next = self.clone();
+        replica::merge_deletes(&mut next.tombstones, remote.tombstones);
+        for mut item in remote.items {
+            if item.id.is_empty() {
+                return Err("Missing schedule id".into());
+            }
+            if let Some(old) = next.items.iter_mut().find(|e| e.id == item.id) {
+                let last = old.last_run.max(item.last_run);
+                if (old.updated_at, json!(old).to_string())
+                    > (item.updated_at, json!(item).to_string())
+                {
+                    item = old.clone();
+                }
+                item.last_run = last;
+                *old = item;
+            } else {
+                next.items.push(item);
+            }
+        }
+        next.items
+            .retain(|e| next.tombstones.get(&e.id).is_none_or(|t| *t < e.updated_at));
+        for s in &mut next.items {
+            if let Some(cron) = &s.cron {
+                let base = s.updated_at.max(s.last_run.unwrap_or_default());
+                let when = Local
+                    .timestamp_opt(base, 0)
+                    .single()
+                    .ok_or("Invalid schedule timestamp")?;
+                s.next_run = if s.enabled {
+                    Some(
+                        Cron::parse(cron)?
+                            .next_after(when)
+                            .ok_or("No next run")?
+                            .timestamp(),
+                    )
+                } else {
+                    None
+                };
+            } else if s
+                .last_run
+                .is_some_and(|last| s.next_run.is_none_or(|due| due <= last))
+            {
+                s.enabled = false;
+                s.next_run = None;
+            }
+        }
+        if before != next.snapshot()? {
+            next.save()?;
+            *self = next;
+        }
+        Ok(())
+    }
+
     fn save(&self) -> Result<(), String> {
         if self.broken {
             return Err(format!(
@@ -290,7 +389,7 @@ impl Store {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        let bytes = serde_json::to_vec_pretty(&self.items).map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec_pretty(&self.snapshot()?).map_err(|e| e.to_string())?;
         crate::fsutil::write_atomic(&self.path, &bytes).map_err(|e| e.to_string())
     }
 }

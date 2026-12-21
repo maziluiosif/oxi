@@ -403,9 +403,22 @@ impl OxiApp {
     }
 
     /// The project's name as the sidebar shows it: the folder name alone, like the breadcrumb,
-    /// with its parent folder added only when another open project has the same name.
+    /// with its parent folder added only when another open project has the same name. Remote
+    /// projects include their server's display name (e.g. `oxi · mac-mini`).
     pub(crate) fn sidebar_project_label(&self, wi: usize) -> String {
         let root = &self.conv.workspaces[wi].root_path;
+        let host_label = |path: &str, base: String| match crate::remote::host_of(path) {
+            Some(host) => {
+                let display = self.conv.servers.display_name(host);
+                let raw_suffix = format!(" · {host}");
+                if let Some(prefix) = base.strip_suffix(&raw_suffix) {
+                    format!("{prefix} · {display}")
+                } else {
+                    base
+                }
+            }
+            None => base,
+        };
         let short = workspace_short_label(root);
         let clash = self.conv.workspaces.iter().enumerate().any(|(other, ws)| {
             other != wi
@@ -413,11 +426,12 @@ impl OxiApp {
                 && !self.is_scratch_workspace(other)
                 && workspace_short_label(&ws.root_path) == short
         });
-        if clash {
+        let label = if clash {
             workspace_sidebar_label(root)
         } else {
             short
-        }
+        };
+        host_label(root, label)
     }
 
     /// Project `wi`'s color. Projects claim their preferred hue in the order they were added;

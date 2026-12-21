@@ -162,11 +162,14 @@ class MainActivity : ComponentActivity() {
 
     private fun handle(intent: Intent?) {
         when (intent?.action) {
-            TurnWatch.ACTION_OPEN_CHAT -> vm.openChatAt(
+            TurnWatch.ACTION_OPEN_CHAT -> {
+                intent.getStringExtra("oxi.server")?.let { vm.switchServer(it) }
+                vm.openChatAt(
                 intent.getStringExtra(TurnWatch.EXTRA_ROOT).orEmpty(),
                 intent.getStringExtra(TurnWatch.EXTRA_CHAT) ?: return,
                 intent.getStringExtra(TurnWatch.EXTRA_TITLE).orEmpty(),
             )
+            }
             Intent.ACTION_SEND -> vm.share(
                 sharedText(intent),
                 listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)),

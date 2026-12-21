@@ -43,8 +43,16 @@ data class OpenChat(
     val context: Pair<Long, Long>? = null,
     /** Bumped when the draft was changed from outside the composer (a share, a failed send). */
     val draftSeed: Int = 0,
+    /** Link to the preceding Assistant chapter after rotation (UI-only continuity). */
+    val previousChapter: ChapterLink? = null,
+    /** Earlier Assistant chapters loaded strictly for UI display above [messages]. */
+    val archivedChapters: List<ArchivedChapter> = emptyList(),
+    /** Whether an older Assistant chapter is currently being fetched via `chat.open`. */
+    val loadingPreviousChapter: Boolean = false,
 ) {
     val contextPct: Int? get() = context?.takeIf { it.second > 0 }?.let { (it.first * 100 / it.second).toInt().coerceIn(0, 100) }
+    val oldestPreviousChapter: ChapterLink?
+        get() = if (archivedChapters.isNotEmpty()) archivedChapters.first().previousChapter else previousChapter
 }
 
 /** Shared into oxi from another app, waiting for a chat to go to. */
@@ -89,6 +97,7 @@ data class UiState(
     val update: UpdateState = UpdateState.None,
     val servers: List<Server> = emptyList(),
     val activeId: String? = null,
+    val hubStatus: String? = null,
     /** The add-server screen is open (it is the only screen while no server is paired). */
     val adding: Boolean = false,
     val conn: ConnState = ConnState.Idle,
@@ -176,6 +185,63 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         _ui.update { it.copy(servers = servers, voiceBackend = savedVoiceBackend) }
         loadDrafts()
         active?.let { switchServer(it, restore = true) }
+        viewModelScope.launch {
+            var missing: Long? = null
+            var discoveredAt = -60_000L
+            while (true) {
+                kotlinx.coroutines.delay(4000)
+                val state = _ui.value
+                if (!state.onAssistant || state.adding) { missing = null; continue }
+                if (android.os.SystemClock.elapsedRealtime() - discoveredAt >= 60_000) {
+                    discoveredAt = android.os.SystemClock.elapsedRealtime()
+                    AssistantHub.discover(oxi)
+                }
+                val order = AssistantHub.order(oxi)
+                val primary = order.firstOrNull() ?: continue
+                val activeServer = state.active ?: continue
+                if (order.size < 2 && activeServer == primary) continue
+                fun safe(): Boolean {
+                    val current = _ui.value
+                    val chat = current.chat ?: return false
+                    return current.activeId == activeServer.id && current.onAssistant && !chat.running &&
+                        !chat.sending && chat.approval == null && chat.attachments.isEmpty() && chat.attaching == 0 &&
+                        current.voice is VoiceState.Idle && draftFor(chat).isBlank()
+                }
+                if (state.conn is ConnState.Connected) {
+                    missing = null
+                    if (primary == activeServer || !safe()) continue
+                    val primaryInfo = AssistantHub.read(primary) ?: continue
+                    if (primaryInfo.fallback || primaryInfo.running) continue
+                    if (state.assistant?.fallback == true) {
+                        _ui.update { it.copy(hubStatus = "Syncing…") }
+                        val result = runCatching { AssistantHub.reconcile(primary, activeServer) }
+                        if (result.isFailure) {
+                            _ui.update { it.copy(hubStatus = "Sync error · retrying") }
+                            continue
+                        }
+                    }
+                    if (safe()) {
+                        AssistantStore.save(oxi, primary.id, primaryInfo)
+                        switchServer(primary.id)
+                        _ui.update { it.copy(hubStatus = "Synced") }
+                    }
+                } else {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val since = missing ?: now.also { missing = it }
+                    if (!canFailOver(now - since, !safe())) continue
+                    for (candidate in order) {
+                        if (candidate == activeServer || (candidate == primary && state.assistant?.fallback == true)) continue
+                        val remote = AssistantHub.read(candidate) ?: continue
+                        if (!remote.fallback || remote.running || !safe() || _ui.value.conn is ConnState.Connected) continue
+                        AssistantStore.save(oxi, candidate.id, remote)
+                        switchServer(candidate.id)
+                        _ui.update { it.copy(hubStatus = "Sync pending", assistant = remote) }
+                        missing = null
+                        break
+                    }
+                }
+            }
+        }
     }
 
     // ---- servers ---------------------------------------------------------------------------
@@ -361,8 +427,17 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
 
     // ---- the assistant ---------------------------------------------------------------------
 
-    private fun assistantChat(info: AssistantInfo) =
-        OpenChat(info.root, info.chat, TurnWatch.ASSISTANT_TITLE, null, loading = info.chat != null)
+    private fun assistantChat(info: AssistantInfo, archivedChapters: List<ArchivedChapter> = emptyList()) =
+        OpenChat(
+            info.root,
+            info.chat,
+            TurnWatch.ASSISTANT_TITLE,
+            null,
+            loading = info.chat != null,
+            archivedChapters = archivedChapters,
+        )
+
+    private val failedChapters = mutableSetOf<String>()
 
     private suspend fun refreshAssistant() {
         val server = _ui.value.activeId ?: return
@@ -377,6 +452,7 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         val info = runCatching { parseAssistant(client.request("assistant.get") as JSONObject) }.getOrNull() ?: return
         if (_ui.value.activeId != server) return
         AssistantStore.save(getApplication(), server, info)
+        if (info.fallback) AssistantStore.lookAgain(oxi, server)
         val app = getApplication<Application>()
         if (AssistantStore.seen(app, server) == null || _ui.value.onAssistant) AssistantStore.markSeen(app, server, info.deliveries)
         // What it handed over may need an answer while the app is away.
@@ -402,11 +478,11 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         }
     }
 
-    fun openAssistant() {
+    fun openAssistant(carryArchived: List<ArchivedChapter> = emptyList()) {
         val info = _ui.value.assistant ?: return
         persistDrafts()
         _ui.value.activeId?.let { prefs.edit().putString("root:$it", null).apply() }
-        _ui.update { it.copy(root = null, chats = emptyList(), chat = assistantChat(info), git = null, fromAssistant = false) }
+        _ui.update { it.copy(root = null, chats = emptyList(), chat = assistantChat(info, carryArchived), git = null, fromAssistant = false) }
         rememberChat()
         deliverShare()
         info.chat?.let { id ->
@@ -573,6 +649,7 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     private suspend fun reopen(root: String, id: String) {
         runCatching { client.request("chat.open", JSONObject().put("root", root).put("chat", id)) as JSONObject }
             .onSuccess { obj ->
+                val prevLink = parseChapterLink(obj.optJSONObject("previous_chapter"))
                 _ui.update { s ->
                     if (s.chat?.id != id) return@update s
                     s.copy(
@@ -587,14 +664,61 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                             plan = obj.optBoolean("plan"),
                             context = parseContext(obj.optJSONObject("context")),
                             status = obj.optString("status").takeIf { !obj.isNull("status") && it.isNotEmpty() },
+                            previousChapter = prevLink,
                             loading = false,
                             error = null,
                         )
                     )
                 }
                 if (obj.optBoolean("running")) watch.follow(root, id, obj.optString("title"), running = true)
+                val open = _ui.value.chat
+                if (root == _ui.value.assistant?.root && open?.id == id && open.archivedChapters.isEmpty() && prevLink != null) {
+                    loadPreviousChapter()
+                }
             }
             .onFailure { e -> _ui.update { s -> s.copy(chat = s.chat?.copy(loading = false, error = e.message)) } }
+    }
+
+    /** Fetch the next older Assistant chapter into [OpenChat.archivedChapters] (UI-only). */
+    fun loadPreviousChapter() {
+        val chat = _ui.value.chat ?: return
+        if (chat.root != _ui.value.assistant?.root || chat.loadingPreviousChapter) return
+        val activeId = chat.id ?: return
+        val link = chat.oldestPreviousChapter ?: return
+        if (link.id in failedChapters || chat.archivedChapters.any { it.id == link.id }) return
+        _ui.update { s ->
+            if (s.chat?.id != activeId) s
+            else s.copy(chat = s.chat.copy(loadingPreviousChapter = true))
+        }
+        viewModelScope.launch {
+            runCatching {
+                client.request("chat.open", JSONObject().put("root", chat.root).put("chat", link.id)) as JSONObject
+            }.onSuccess { obj ->
+                val archived = ArchivedChapter(
+                    id = link.id,
+                    title = obj.optString("title").ifBlank { link.title },
+                    rotatedAt = link.rotatedAt,
+                    messages = parseMessages(obj.optJSONArray("messages")),
+                    previousChapter = parseChapterLink(obj.optJSONObject("previous_chapter")),
+                )
+                _ui.update { s ->
+                    val current = s.chat ?: return@update s
+                    if (current.id != activeId) return@update s
+                    val updated = if (current.archivedChapters.any { it.id == archived.id }) {
+                        current.archivedChapters
+                    } else {
+                        listOf(archived) + current.archivedChapters
+                    }
+                    s.copy(chat = current.copy(archivedChapters = updated, loadingPreviousChapter = false))
+                }
+            }.onFailure {
+                failedChapters.add(link.id)
+                _ui.update { s ->
+                    if (s.chat?.id != activeId) s
+                    else s.copy(chat = s.chat.copy(loadingPreviousChapter = false))
+                }
+            }
+        }
     }
 
     fun closeChat() {
@@ -1155,7 +1279,20 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                     if (open != null && open.root == info.root && open.id != newChat &&
                         !open.sending && !open.running && draftFor(open).isBlank()
                     ) {
-                        openAssistant()
+                        val carried = if (open.id != null && open.messages.isNotEmpty()) {
+                            val snap = ArchivedChapter(
+                                id = open.id,
+                                title = open.title,
+                                rotatedAt = System.currentTimeMillis() / 1000L,
+                                messages = open.messages,
+                                previousChapter = open.previousChapter,
+                            )
+                            if (open.archivedChapters.any { it.id == snap.id }) open.archivedChapters
+                            else open.archivedChapters + snap
+                        } else {
+                            open.archivedChapters
+                        }
+                        openAssistant(carryArchived = carried)
                     } else {
                         assistantChanged()
                     }

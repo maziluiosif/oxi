@@ -3,6 +3,8 @@ use crate::model::{RouteNote, ToolLocation, ToolMetadata, ToolStatus};
 
 fn chat_msg(role: MsgRole, text: &str, blocks: Vec<AssistantBlock>) -> ChatMessage {
     ChatMessage {
+        msg_id: crate::model::new_message_id(),
+        created_at: chrono::Utc::now().timestamp_micros(),
         role,
         text: text.to_string(),
         is_summary: false,

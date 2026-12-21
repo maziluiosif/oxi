@@ -971,6 +971,55 @@ pub struct DiffViewState {
     pub git: Option<crate::ui::diff_view::DiffView>,
 }
 
+/// Older Assistant chapter loaded purely for continuous UI display above the active chapter.
+#[derive(Clone)]
+pub struct ArchivedChapter {
+    pub id: String,
+    pub rotated_at: i64,
+    pub messages: Vec<crate::model::ChatMessage>,
+    pub previous_chapter: Option<crate::model::ChapterLink>,
+}
+
+/// UI-only chain of earlier Assistant chapters for one active chapter file.
+#[derive(Default)]
+pub struct ChapterHistory {
+    /// Active assistant chapter file this chain belongs to.
+    pub active_file: Option<String>,
+    /// Oldest-first archived chapters immediately preceding the active chapter.
+    pub chapters: Vec<ArchivedChapter>,
+    /// Chapter id currently being fetched from a daemon (`chat.get`).
+    pub loading_prev: Option<String>,
+    /// Chapter ids that failed to load (avoid retrying endlessly).
+    pub failed: std::collections::HashSet<String>,
+    /// Measured heights for archived transcript units, keyed by `(chapter_id, unit_start)`.
+    pub heights: std::collections::HashMap<(String, usize), TranscriptUnitHeight>,
+    /// Total height of the archived section rendered last frame (to compute prepend delta).
+    pub last_prefix_height: f32,
+    /// Whether an older chapter was prepended and needs its scroll offset compensated next frame.
+    pub awaiting_prepend_delta: bool,
+}
+
+impl ChapterHistory {
+    pub fn reset(&mut self, active_file: Option<String>) {
+        self.active_file = active_file;
+        self.chapters.clear();
+        self.loading_prev = None;
+        self.failed.clear();
+        self.heights.clear();
+        self.last_prefix_height = 0.0;
+        self.awaiting_prepend_delta = false;
+    }
+
+    pub fn prepend(&mut self, chapter: ArchivedChapter) -> bool {
+        if self.chapters.iter().any(|c| c.id == chapter.id) {
+            return false;
+        }
+        self.chapters.insert(0, chapter);
+        self.awaiting_prepend_delta = true;
+        true
+    }
+}
+
 /// Chat transcript scrolling, virtualization caches and per-message UI.
 pub struct TranscriptState {
     pub scroll_id: egui::Id,
@@ -1015,6 +1064,8 @@ pub struct TranscriptState {
     pub secondary_click: Option<egui::Pos2>,
     /// The Cmd/Ctrl+F bar over the transcript, while open.
     pub find: Option<super::conversation::find::ChatFind>,
+    /// UI-only archived Assistant chapters displayed above the active chapter.
+    pub chapter_history: ChapterHistory,
 }
 
 impl Default for TranscriptState {
@@ -1038,6 +1089,7 @@ impl Default for TranscriptState {
             swallowing_secondary: false,
             secondary_click: None,
             find: None,
+            chapter_history: ChapterHistory::default(),
         }
     }
 }

@@ -227,8 +227,15 @@ pub struct TurnChanges {
     pub files: Option<Vec<crate::git::CompareFile>>,
 }
 
+pub fn new_message_id() -> String {
+    format!("{:032x}", rand::random::<u128>())
+}
+
 #[derive(Clone)]
 pub struct ChatMessage {
+    pub msg_id: String,
+    /// UTC Unix microseconds. Legacy messages use their ordinal near the epoch.
+    pub created_at: i64,
     pub role: MsgRole,
     /// User message only.
     pub text: String,
@@ -292,6 +299,8 @@ impl ChatMessage {
     /// A sent prompt.
     pub fn user(text: &str, attachments: &[UserAttachment]) -> Self {
         Self {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: text.to_string(),
             is_summary: false,
@@ -309,6 +318,8 @@ impl ChatMessage {
     /// The empty reply a turn streams into.
     pub fn streaming_assistant(route: Option<Box<RouteNote>>) -> Self {
         Self {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::Assistant,
             text: String::new(),
             is_summary: false,
@@ -489,6 +500,14 @@ impl ChatMessage {
     }
 }
 
+/// Link from an Assistant chapter to the chapter that preceded it after a rotation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChapterLink {
+    pub id: String,
+    pub title: String,
+    pub rotated_at: i64,
+}
+
 pub struct Session {
     /// Provider-owned child conversations, saved with their parent rather than independent agents.
     pub delegated: delegated::DelegatedChats,
@@ -523,6 +542,9 @@ pub struct Session {
     /// The session file's mtime when this process last read or wrote it. A different mtime
     /// on disk means another oxi process (the `oxi headless` daemon editors share) changed it.
     pub disk_mtime: Option<std::time::SystemTime>,
+    /// Previous Assistant chapter metadata after a chapter rotation (UI-only continuity;
+    /// never concatenated into `messages`).
+    pub previous_chapter: Option<ChapterLink>,
 }
 
 pub fn make_session_title(text: &str) -> String {

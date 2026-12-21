@@ -1044,4 +1044,56 @@ fn the_assistant_schedules_itself_and_hands_work_to_other_projects() {
     let first_msg = &server.chats[&next_chat].session.messages[0];
     assert!(first_msg.is_summary);
     assert!(first_msg.text.contains("Old chapter"));
+    let link = server.chats[&next_chat]
+        .session
+        .previous_chapter
+        .as_ref()
+        .expect("previous_chapter stored on rotated session");
+    assert_eq!(link.id, prev_chat);
+    assert_eq!(link.title, "Old chapter");
+    assert!(link.rotated_at > 0);
+
+    let opened = server
+        .open_chat(&json!({"root": root, "chat": next_chat}))
+        .unwrap();
+    assert_eq!(opened["previous_chapter"]["id"], prev_chat);
+    assert_eq!(opened["previous_chapter"]["title"], "Old chapter");
+
+    let fetched = server
+        .get_chat(&json!({"root": root, "chat": next_chat}))
+        .unwrap();
+    assert_eq!(fetched["previous_chapter"]["id"], prev_chat);
+    assert_eq!(fetched["previous_chapter"]["title"], "Old chapter");
+}
+
+#[test]
+fn assistant_routed_task_is_idempotent_and_returns_final_report() {
+    let (tx, rx) = mpsc::channel();
+    let (mut server, project) = fake_agent_server(tx, "routed-assistant-project");
+    server
+        .settings
+        .workspaces
+        .push(serde_json::from_value(json!({"root_path":project})).unwrap());
+    let request = json!({"id":crate::model::new_message_id(),"args":{"project":project,"prompt":"Check","provider":"claude"}});
+    for _ in 0..2 {
+        assert_eq!(
+            server
+                .assistant_route("assistant.route_task", &request)
+                .unwrap()["pending"],
+            true
+        );
+    }
+    assert_eq!(server.delegations.len(), 1);
+    let worker = server.delegations[0].status.chat.clone().unwrap();
+    while server.chats[&worker].run.is_some() {
+        server.handle(rx.recv_timeout(Duration::from_secs(20)).unwrap());
+    }
+    server.follow_delegations();
+    std::thread::sleep(Duration::from_millis(2100));
+    server.follow_delegations();
+    let result = server
+        .assistant_route("assistant.route_task", &request)
+        .unwrap();
+    assert!(result["report"].as_str().unwrap().contains("mode=default"));
+    assert_eq!(server.delegations.len(), 1);
 }

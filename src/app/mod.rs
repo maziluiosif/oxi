@@ -872,6 +872,7 @@ impl OxiApp {
             agent_context: None,
             wire_cache: None,
             disk_mtime: None,
+            previous_chapter: None,
         }
     }
 
@@ -1121,11 +1122,15 @@ impl OxiApp {
             session.delegated = messages.delegated;
             session.messages = messages.messages;
             session.config = messages.config;
+            session.previous_chapter = messages.previous_chapter;
             session.messages_loaded = true;
             if let Some(cache) = wire {
                 session.wire_cache = Some(cache);
             }
             self.recover_interrupted_run(key);
+            if key == self.active_session_key() && self.is_assistant_workspace(key.workspace_idx) {
+                self.maybe_preload_previous_chapter();
+            }
         }
     }
 

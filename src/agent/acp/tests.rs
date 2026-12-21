@@ -482,6 +482,8 @@ fn acp_metadata_diff_and_valid_long_args_survive_session_roundtrip() {
         json!({"sessionUpdate":"tool_call", "toolCallId":"a", "kind":"edit", "title":"Update Unicode", "status":"in_progress", "rawInput":{"content":"🦀".repeat(1200)}, "locations":[{"path":"a.rs","line":2}], "content":[{"type":"diff","path":"a.rs","oldText":"old","newText":"new"}]}),
     ]);
     let mut message = ChatMessage {
+        msg_id: crate::model::new_message_id(),
+        created_at: chrono::Utc::now().timestamp_micros(),
         role: MsgRole::Assistant,
         text: String::new(),
         is_summary: false,

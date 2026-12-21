@@ -8,7 +8,10 @@ use eframe::egui::{
 use crate::agent::ApprovalDecision;
 use crate::model::MsgRole;
 use crate::theme::*;
-use crate::ui::messages::{render_assistant_message_run, render_message};
+use crate::ui::messages::{
+    is_previous_chapter_handoff, render_assistant_message_run, render_chapter_divider,
+    render_message, set_rendering_archived,
+};
 
 use super::{OxiApp, PendingApproval};
 
@@ -795,6 +798,11 @@ impl OxiApp {
         let copy_selection = self.hold_selection_for_message_menu(ui.ctx());
         let wi = self.conv.active_workspace;
         let si = self.conv.workspaces[wi].active;
+        let is_assistant_ws = self.is_assistant_workspace(wi);
+        if is_assistant_ws {
+            self.sync_chapter_history_for_active();
+        }
+        let mut request_load_prev_chapter = false;
 
         let scroll_outer_w = ui.available_width();
         let force_scroll_bottom = self.conv.transcript.scroll_to_bottom_once;
@@ -871,6 +879,7 @@ impl OxiApp {
         // While finding, the view belongs to the match, not to the streaming tail.
         let stick_bottom = !manual_layout_change
             && !user_has_selection
+            && !self.conv.transcript.chapter_history.awaiting_prepend_delta
             && self.conv.transcript.find.is_none()
             && jump_request.is_none()
             && last_jump.is_none()
@@ -939,7 +948,9 @@ impl OxiApp {
                             &self.conv.workspaces[wi].root_path,
                         );
                         let message_count = self.conv.workspaces[wi].sessions[si].messages.len();
-                        if message_count == 0 {
+                        let has_archived_chapters = is_assistant_ws
+                            && !self.conv.transcript.chapter_history.chapters.is_empty();
+                        if message_count == 0 && !has_archived_chapters {
                             let usable_h = (transcript_h - bottom_overlay_h - 20.0).max(0.0);
                             self.render_empty_state(ui, usable_h);
                         } else {
@@ -947,6 +958,205 @@ impl OxiApp {
                             // viewport are actually rendered; the rest advance the cursor by
                             // their cached measured height. This keeps per-frame cost O(visible)
                             // regardless of conversation length.
+                            let viewport = ui
+                                .clip_rect()
+                                .expand2(egui::vec2(0.0, TRANSCRIPT_CULL_MARGIN));
+                            let width_bits = col_w.round().to_bits();
+                            let now = ui.input(|input| input.time);
+                            let tool_detail = self.conv.settings.tool_detail;
+                            crate::ui::messages::set_tool_detail(ui.ctx(), tool_detail);
+                            let transcript = &mut self.conv.transcript;
+                            if transcript.tool_detail != tool_detail {
+                                transcript.tool_detail = tool_detail;
+                                transcript.heights.clear();
+                                transcript.chapter_history.heights.clear();
+                            }
+                            if transcript.width_bits != width_bits {
+                                transcript.width_bits = width_bits;
+                                transcript.width_changed_at = now;
+                            }
+                            let resizing =
+                                now - transcript.width_changed_at < TRANSCRIPT_RESIZE_SETTLE;
+                            if resizing {
+                                ui.ctx()
+                                    .request_repaint_after(std::time::Duration::from_secs_f64(
+                                        TRANSCRIPT_RESIZE_SETTLE,
+                                    ));
+                            }
+                            let cull_enabled = !user_has_selection;
+                            let (pointer_over_transcript, scrolling) = ui.ctx().input(|input| {
+                                (
+                                    input
+                                        .pointer
+                                        .interact_pos()
+                                        .is_some_and(|pos| ui.clip_rect().contains(pos)),
+                                    input.smooth_scroll_delta.y.abs() > 0.5,
+                                )
+                            });
+                            let keep_rendered = pointer_over_transcript && !scrolling;
+                            let previously_rendered =
+                                std::mem::take(&mut self.conv.transcript.rendered);
+
+                            // UI-only archived Assistant chapters + simple divider bar above the
+                            // active chapter. Never concatenated into `session.messages`.
+                            if is_assistant_ws {
+                                let active_prev_link = self.conv.workspaces[wi].sessions[si]
+                                    .previous_chapter
+                                    .clone();
+                                let prefix_top = ui.cursor().min.y;
+                                let history = &mut self.conv.transcript.chapter_history;
+                                let oldest_prev = history
+                                    .chapters
+                                    .first()
+                                    .map(|c| c.previous_chapter.as_ref())
+                                    .unwrap_or(active_prev_link.as_ref());
+                                let can_load_more = history.loading_prev.is_none()
+                                    && oldest_prev.is_some_and(|l| {
+                                        !history.failed.contains(&l.id)
+                                            && !history.chapters.iter().any(|c| c.id == l.id)
+                                    });
+                                if history.loading_prev.is_some() || can_load_more {
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.set_width(col_w);
+                                        ui.with_layout(
+                                            egui::Layout::top_down(Align::Center),
+                                            |ui| {
+                                                if history.loading_prev.is_some() {
+                                                    ui.label(
+                                                        RichText::new("Loading earlier chapter…")
+                                                            .size(FS_TINY)
+                                                            .color(c_text_muted()),
+                                                    );
+                                                } else if crate::ui::chrome::ghost_button(
+                                                    ui,
+                                                    "Load earlier chapter",
+                                                    false,
+                                                )
+                                                .clicked()
+                                                {
+                                                    request_load_prev_chapter = true;
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(6.0);
+                                }
+                                if !history.chapters.is_empty() {
+                                    set_rendering_archived(ui.ctx(), true);
+                                    let chapter_count = history.chapters.len();
+                                    for ci in 0..chapter_count {
+                                        if ci > 0 {
+                                            let prev_rotated = history.chapters[ci - 1].rotated_at;
+                                            let divider_at = history.chapters[ci]
+                                                .previous_chapter
+                                                .as_ref()
+                                                .map(|l| l.rotated_at)
+                                                .filter(|&t| t > 0)
+                                                .unwrap_or(prev_rotated);
+                                            render_chapter_divider(ui, divider_at);
+                                        }
+                                        let ch_id = history.chapters[ci].id.clone();
+                                        let ch_units =
+                                            transcript_units(&history.chapters[ci].messages);
+                                        let hide_handoff = ci > 0
+                                            && history.chapters[ci]
+                                                .messages
+                                                .first()
+                                                .is_some_and(is_previous_chapter_handoff);
+                                        for (start, end) in ch_units {
+                                            if hide_handoff && start == 0 {
+                                                continue;
+                                            }
+                                            let ch_msgs = &history.chapters[ci].messages;
+                                            let fingerprint =
+                                                transcript_unit_fingerprint(&ch_msgs[start..end]);
+                                            let h_key = (ch_id.clone(), start);
+                                            let top = ui.cursor().min.y;
+                                            let cached_height = history
+                                                .heights
+                                                .get(&h_key)
+                                                .filter(|entry| {
+                                                    (entry.width_bits == width_bits || resizing)
+                                                        && entry.fingerprint == fingerprint
+                                                })
+                                                .map(|entry| entry.height);
+                                            if cull_enabled
+                                                && let Some(height) = cached_height
+                                                && (top > viewport.bottom()
+                                                    || top + height < viewport.top())
+                                            {
+                                                ui.add_space(height);
+                                                continue;
+                                            }
+                                            let unit_id =
+                                                ui.id().with(("archived_chapter", &ch_id, start));
+                                            ui.scope_builder(
+                                                egui::UiBuilder::new().id(unit_id),
+                                                |ui| {
+                                                    if ch_msgs[start].role == MsgRole::Assistant {
+                                                        let previous_agent = ch_msgs[..start]
+                                                            .iter()
+                                                            .rev()
+                                                            .filter(|m| {
+                                                                m.role == MsgRole::Assistant
+                                                            })
+                                                            .find_map(|m| m.route.as_deref())
+                                                            .map(|r| r.provider);
+                                                        render_assistant_message_run(
+                                                            ui,
+                                                            start,
+                                                            &ch_msgs[start..end],
+                                                            previous_agent,
+                                                        );
+                                                    } else {
+                                                        render_message(ui, start, &ch_msgs[start]);
+                                                    }
+                                                },
+                                            );
+                                            let height = ui.cursor().min.y - top;
+                                            history.heights.insert(
+                                                h_key,
+                                                super::state::TranscriptUnitHeight {
+                                                    width_bits,
+                                                    fingerprint,
+                                                    height,
+                                                },
+                                            );
+                                        }
+                                    }
+                                    set_rendering_archived(ui.ctx(), false);
+                                    let fallback_at =
+                                        history.chapters.last().map_or(0, |c| c.rotated_at);
+                                    let active_divider_at = active_prev_link
+                                        .as_ref()
+                                        .map(|l| l.rotated_at)
+                                        .filter(|&t| t > 0)
+                                        .unwrap_or(fallback_at);
+                                    render_chapter_divider(ui, active_divider_at);
+                                }
+                                let prefix_height = ui.cursor().min.y - prefix_top;
+                                if history.awaiting_prepend_delta {
+                                    let delta = prefix_height - history.last_prefix_height;
+                                    if !stick_bottom
+                                        && delta > 0.5
+                                        && let Some(mut state) =
+                                            egui::scroll_area::State::load(ui.ctx(), scroll_id)
+                                    {
+                                        state.offset.y += delta;
+                                        state.store(ui.ctx(), scroll_id);
+                                        ui.ctx().request_repaint();
+                                    }
+                                    history.awaiting_prepend_delta = false;
+                                }
+                                history.last_prefix_height = prefix_height;
+                            }
+
+                            let hide_active_handoff = has_archived_chapters
+                                && self.conv.workspaces[wi].sessions[si]
+                                    .messages
+                                    .first()
+                                    .is_some_and(is_previous_chapter_handoff);
                             let units =
                                 transcript_units(&self.conv.workspaces[wi].sessions[si].messages);
                             let find_matches = self.chat_find_matches(&units);
@@ -963,63 +1173,6 @@ impl OxiApp {
                                 .find
                                 .as_ref()
                                 .is_some_and(|find| find.reveal);
-                            let viewport = ui
-                                .clip_rect()
-                                .expand2(egui::vec2(0.0, TRANSCRIPT_CULL_MARGIN));
-                            let width_bits = col_w.round().to_bits();
-                            // A new width invalidates every cached height, and re-measuring the
-                            // whole history on each frame of a window resize drag made resizing
-                            // lag (~25 ms/frame at 300 turns). While the width keeps changing,
-                            // off-screen units reuse their height from the old width as an
-                            // estimate; once it settles they are all measured again in one frame.
-                            let now = ui.input(|input| input.time);
-                            let tool_detail = self.conv.settings.tool_detail;
-                            crate::ui::messages::set_tool_detail(ui.ctx(), tool_detail);
-                            let transcript = &mut self.conv.transcript;
-                            if transcript.tool_detail != tool_detail {
-                                transcript.tool_detail = tool_detail;
-                                transcript.heights.clear();
-                            }
-                            if transcript.width_bits != width_bits {
-                                transcript.width_bits = width_bits;
-                                transcript.width_changed_at = now;
-                            }
-                            let resizing =
-                                now - transcript.width_changed_at < TRANSCRIPT_RESIZE_SETTLE;
-                            if resizing {
-                                ui.ctx()
-                                    .request_repaint_after(std::time::Duration::from_secs_f64(
-                                        TRANSCRIPT_RESIZE_SETTLE,
-                                    ));
-                            }
-                            // Normally cull to keep per-frame cost O(visible). Two exceptions keep
-                            // text selection working:
-                            //   1. While a selection or drag-select exists, render every unit so
-                            //      egui does not drop an off-screen endpoint (it deselects the moment
-                            //      either endpoint's label is not rendered this frame).
-                            //   2. While the pointer rests over the transcript (not scrolling),
-                            //      never cull a unit that was rendered last frame. egui latches a
-                            //      press to a widget using the PREVIOUS frame's rects, so the
-                            //      message under the pointer must already be a real laid-out widget
-                            //      before the click; with stick-to-bottom nudging the offset every
-                            //      frame, plain culling made units near the margin flip between a
-                            //      label and an `add_space` placeholder. Keeping the rendered set
-                            //      sticky gives the same stability as rendering everything, at the
-                            //      cost of only the units that have actually been on screen —
-                            //      rendering the whole history cost ~27 ms/frame at 300 turns.
-                            let (pointer_over_transcript, scrolling) = ui.ctx().input(|input| {
-                                (
-                                    input
-                                        .pointer
-                                        .interact_pos()
-                                        .is_some_and(|pos| ui.clip_rect().contains(pos)),
-                                    input.smooth_scroll_delta.y.abs() > 0.5,
-                                )
-                            });
-                            let cull_enabled = !user_has_selection;
-                            let keep_rendered = pointer_over_transcript && !scrolling;
-                            let previously_rendered =
-                                std::mem::take(&mut self.conv.transcript.rendered);
                             // Find matches are marked inside the transcript's text only; the
                             // query is cleared again right after the units are drawn.
                             crate::theme::set_text_highlight_query(
@@ -1031,6 +1184,9 @@ impl OxiApp {
                                     .map(|find| find.query.clone()),
                             );
                             for (start, end) in units {
+                                if hide_active_handoff && start == 0 {
+                                    continue;
+                                }
                                 let messages = &self.conv.workspaces[wi].sessions[si].messages;
                                 let fingerprint =
                                     transcript_unit_fingerprint(&messages[start..end]);
@@ -1329,6 +1485,11 @@ impl OxiApp {
             ui.layer_id(),
             scroll_output.inner_rect.intersect(ui.clip_rect()),
         ));
+
+        if request_load_prev_chapter {
+            self.load_previous_chapter();
+            ui.ctx().request_repaint();
+        }
 
         // ScrollArea clamps to the new bottom after painting. Resizing or streaming can
         // reflow the transcript substantially, so present the pass using that final offset

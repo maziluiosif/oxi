@@ -27,7 +27,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** A chat this phone is waiting on. */
-data class Followed(val root: String, val title: String, val running: Boolean)
+data class Followed(val root: String, val title: String, val running: Boolean, val server: String? = null)
 
 /** A short plain line out of a markdown answer, for a notification. */
 fun snippet(markdown: String, max: Int = 360): String {
@@ -178,21 +178,25 @@ class TurnWatch(private val app: OxiApp) {
     }
 
     /** Tell about what the assistant delivered on its own, unless it was shown already. */
-    fun deliver(deliveries: List<Delivery>) {
-        val server = ServerStore.active(app)?.id ?: return
-        val root = AssistantStore.load(app, server)?.root ?: return
+    fun deliver(deliveries: List<Delivery>, source: String? = null, sourceRoot: String? = null) {
+        val server = source ?: ServerStore.active(app)?.id ?: return
+        val root = sourceRoot ?: AssistantStore.load(app, server)?.root ?: return
         val new = unseen(deliveries, AssistantStore.seen(app, server))
         if (deliveries.isNotEmpty()) AssistantStore.markSeen(app, server, deliveries)
         if (onScreen()) return
         new.forEach { d ->
             if (followed[d.chat]?.running == true) delivered += d.chat
-            val chat = Followed(root, d.title, false)
+            val chat = Followed(root, d.title, false, server)
             notifyDone(d.chat, chat, d.text.takeUnless { d.failed }, d.text.takeIf { d.failed }, tag = "delivery:${d.seq}")
         }
     }
 
     /** The assistant's run stopped at an approval while nobody was connected to hear of it. */
-    fun waiting(root: String, id: String, approval: JSONObject) {
+    fun waiting(root: String, id: String, approval: JSONObject, server: String? = null) {
+        if (server != null && ServerStore.active(app)?.id != server) {
+            if (!onScreen()) notifyApproval(id, Followed(root, ASSISTANT_TITLE, true, server), approval)
+            return
+        }
         follow(root, id, ASSISTANT_TITLE, running = true)
         approvals[id] = approval
         val shown = manager.activeNotifications.any { it.tag == TAG_APPROVAL && it.id == id.hashCode() }
@@ -268,13 +272,13 @@ class TurnWatch(private val app: OxiApp) {
         app, id.hashCode(),
         Intent(app, MainActivity::class.java).setAction(ACTION_OPEN_CHAT)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra(EXTRA_CHAT, id).putExtra(EXTRA_ROOT, chat.root).putExtra(EXTRA_TITLE, chat.title),
+            .putExtra("oxi.server", chat.server ?: ServerStore.active(app)?.id).putExtra(EXTRA_CHAT, id).putExtra(EXTRA_ROOT, chat.root).putExtra(EXTRA_TITLE, chat.title),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
     private fun action(name: String, id: String, chat: Followed, decision: String?, mutable: Boolean): PendingIntent {
         val intent = Intent(app, NoteActionReceiver::class.java).setAction(name)
-            .putExtra(EXTRA_CHAT, id).putExtra(EXTRA_ROOT, chat.root).putExtra(EXTRA_TITLE, chat.title)
+            .putExtra("oxi.server", chat.server ?: ServerStore.active(app)?.id).putExtra(EXTRA_CHAT, id).putExtra(EXTRA_ROOT, chat.root).putExtra(EXTRA_TITLE, chat.title)
         if (decision != null) intent.putExtra(EXTRA_DECISION, decision)
         // One per chat and choice: extras alone don't tell PendingIntents apart.
         val request = 31 * id.hashCode() + (decision ?: name).hashCode()
@@ -418,6 +422,16 @@ class NoteActionReceiver : BroadcastReceiver() {
         val pending = goAsync()
         app.scope.launch {
             try {
+                val owner = intent.getStringExtra("oxi.server")
+                if (owner != null && owner != ServerStore.active(app)?.id) {
+                    val server = ServerStore.load(app).first { it.id == owner }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        HubPeer(server).use { it.connect(); it.call(method, params) }
+                    }
+                    app.watch.clear(id)
+                    AssistantStore.lookAgain(app, owner)
+                    return@launch
+                }
                 app.connect()
                 // A broadcast gets about ten seconds.
                 withTimeout(8500) {

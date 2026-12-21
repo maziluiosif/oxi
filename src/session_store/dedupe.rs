@@ -15,7 +15,11 @@ fn trailing_duplicate_pair_prefix_len(messages: &[ChatMessage]) -> Option<usize>
     if messages[..half]
         .iter()
         .zip(&messages[half..])
-        .all(|(left, right)| chat_messages_equal(left, right))
+        .all(|(left, right)| {
+            (left.msg_id == right.msg_id
+                || (left.msg_id.starts_with("legacy-") && right.msg_id.starts_with("legacy-")))
+                && chat_messages_equal(left, right)
+        })
     {
         Some(half)
     } else {
@@ -108,6 +112,8 @@ mod tests {
 
     fn user(text: &str) -> ChatMessage {
         ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: text.into(),
             is_summary: false,
@@ -124,6 +130,8 @@ mod tests {
 
     fn assistant(answer: &str) -> ChatMessage {
         ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::Assistant,
             text: String::new(),
             is_summary: false,
@@ -140,14 +148,17 @@ mod tests {
 
     #[test]
     fn dedupe_removes_exact_duplicate_halves() {
-        let mut msgs = vec![
-            user("hi"),
-            assistant("hello"),
-            user("hi"),
-            assistant("hello"),
-        ];
+        let pair = [user("hi"), assistant("hello")];
+        let mut msgs: Vec<_> = pair.iter().cycle().take(4).cloned().collect();
         dedupe_trailing_duplicate_messages(&mut msgs);
         assert_eq!(msgs.len(), 2);
+    }
+
+    #[test]
+    fn repeated_text_with_distinct_ids_is_not_a_duplicate() {
+        let mut messages = vec![user("hi"), assistant("ok"), user("hi"), assistant("ok")];
+        dedupe_trailing_duplicate_messages(&mut messages);
+        assert_eq!(messages.len(), 4);
     }
 
     #[test]
@@ -178,16 +189,8 @@ mod tests {
 
     #[test]
     fn dedupe_quadruple_reduces_to_single() {
-        let mut msgs = vec![
-            user("a"),
-            assistant("b"),
-            user("a"),
-            assistant("b"),
-            user("a"),
-            assistant("b"),
-            user("a"),
-            assistant("b"),
-        ];
+        let pair = [user("hi"), assistant("hello")];
+        let mut msgs: Vec<_> = pair.iter().cycle().take(8).cloned().collect();
         dedupe_trailing_duplicate_messages(&mut msgs);
         // 8 -> 4 -> 2
         assert_eq!(msgs.len(), 2);
@@ -217,6 +220,8 @@ mod tests {
     #[test]
     fn chat_messages_equal_with_attachments() {
         let a = ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: "img".into(),
             is_summary: false,
@@ -233,6 +238,8 @@ mod tests {
             evidence: None,
         };
         let b = ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: "img".into(),
             is_summary: false,
@@ -254,6 +261,8 @@ mod tests {
     #[test]
     fn chat_messages_equal_different_attachments() {
         let a = ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: "img".into(),
             is_summary: false,
@@ -270,6 +279,8 @@ mod tests {
             evidence: None,
         };
         let b = ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: "img".into(),
             is_summary: false,

@@ -4902,6 +4902,8 @@ fn review_composer_pickers(rec: &mut Recorder<'_>) {
         let key = app.active_session_key();
         let session = app.session_mut_by_key(key);
         session.messages.push(ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: "Here are all the screenshots".into(),
             is_summary: false,

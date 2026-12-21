@@ -95,9 +95,14 @@ data class AssistantInfo(
     val context: AssistantContext? = null,
     val activity: List<Activity> = emptyList(),
     val deliveries: List<Delivery> = emptyList(),
+    val hosts: List<String> = emptyList(),
+    val alias: String = "",
+    val fallback: Boolean = false,
 ) {
     /** Unix seconds of the next scheduled run. */
     val nextRun: Long? get() = schedules.filter { it.enabled }.mapNotNull { it.nextRun }.minOrNull()
+    /** Whether the assistant itself is running or waits on work it delegated. */
+    val hasPendingWork: Boolean get() = running || activity.any { it.mine }
 }
 
 fun parseMemories(arr: JSONArray?): List<MemoryEntry> = arr.objects().map {
@@ -129,6 +134,21 @@ fun summaryCardTitle(text: String): String =
     if (text.trimStart().startsWith("Continued from previous chapter")) "Previous chapter"
     else "Conversation summary"
 
+/** Whether [message] is the synthetic index-0 handoff summary created on chapter rotation. */
+fun isPreviousChapterHandoff(message: Message): Boolean =
+    message is Message.User && message.summary &&
+        message.text.trimStart().startsWith("Continued from previous chapter")
+
+/** Short non-interactive label for the chapter rotation divider bar. */
+fun chapterDividerLabel(rotatedAt: Long): String {
+    if (rotatedAt > 0L) {
+        val fmt = java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault())
+        val date = fmt.format(java.util.Date(rotatedAt * 1000L))
+        return "New chapter \u00b7 $date \u00b7 Context reset"
+    }
+    return "New chapter \u00b7 Context reset"
+}
+
 fun parseSchedules(arr: JSONArray?): List<Schedule> = arr.objects().map {
     Schedule(
         id = it.optString("id"),
@@ -148,6 +168,10 @@ fun parseDelivery(o: JSONObject) =
 fun parseAssistant(o: JSONObject): AssistantInfo = AssistantInfo(
     root = o.optString("root"),
     chat = o.str("chat"),
+    fallback = o.optBoolean("fallback_mode"),
+    alias = o.optString("assistant_host"),
+    hosts = o.optJSONArray("assistant_hosts")?.let { a -> List(a.length()) { a.getString(it) } }
+        ?: listOfNotNull(o.str("hub_host")),
     running = o.optBoolean("running"),
     approval = o.optJSONObject("approval"),
     schedules = parseSchedules(o.optJSONArray("schedules")),
@@ -191,16 +215,20 @@ object AssistantStore {
     fun load(context: Context, server: String): AssistantInfo? {
         val prefs = ServerStore.prefs(context)
         val root = prefs.getString("assistant_root:$server", null) ?: return null
-        return AssistantInfo(root, prefs.getString("assistant_chat:$server", null))
+        val names = JSONArray(prefs.getString("assistant_hosts", "[]"))
+        return AssistantInfo(root, prefs.getString("assistant_chat:$server", null),
+            hosts = List(names.length()) { names.getString(it) }, fallback = prefs.getBoolean("assistant_fallback:$server", false))
     }
 
     fun save(context: Context, server: String, info: AssistantInfo) {
+        AssistantHub.remember(context, server, info)
         ServerStore.prefs(context).edit()
+            .putBoolean("assistant_fallback:$server", info.fallback)
             .putString("assistant_root:$server", info.root)
             .putString("assistant_chat:$server", info.chat)
             .remove("assistant_tries:$server")
             .apply()
-        plan(context, server, info.nextRun, System.currentTimeMillis() / 1000)
+        plan(context, server, info.nextRun, System.currentTimeMillis() / 1000, pendingWork = info.hasPendingWork)
     }
 
     fun forget(context: Context, server: String) {
@@ -217,11 +245,18 @@ object AssistantStore {
         ServerStore.prefs(context).edit().putLong("assistant_seen:$server", deliveries.lastOrNull()?.seq ?: 0).apply()
     }
 
-    /** Look at the server a little after [nextRun]. */
-    fun plan(context: Context, server: String, nextRun: Long?, now: Long) {
-        val at = nextRun?.let { maxOf(it, now) + FIRST_LOOK_SECS }
+    /** Look at the server a little after [nextRun], or soon while [pendingWork] is active. */
+    fun plan(context: Context, server: String, nextRun: Long?, now: Long, pendingWork: Boolean = false) {
+        val at = nextLookAt(nextRun, pendingWork, now)
         ServerStore.prefs(context).edit().apply { if (at == null) remove("assistant_next:$server") else putLong("assistant_next:$server", at) }.apply()
         alarm(context, at)
+    }
+
+    internal fun nextLookAt(nextRun: Long?, pendingWork: Boolean, now: Long): Long? {
+        val scheduled = nextRun?.let { maxOf(it, now) + FIRST_LOOK_SECS }
+        if (!pendingWork) return scheduled
+        val soon = now + FIRST_LOOK_SECS
+        return if (scheduled == null) soon else minOf(scheduled, soon)
     }
 
     /** The run is not over yet, or the computer is off: look again, less and less often. */
@@ -237,8 +272,8 @@ object AssistantStore {
 
     /** Alarms do not outlive a restart of the phone. */
     fun restore(context: Context) {
-        val server = ServerStore.active(context)?.id ?: return
-        val at = ServerStore.prefs(context).getLong("assistant_next:$server", 0)
+        val at = AssistantHub.order(context).map { ServerStore.prefs(context).getLong("assistant_next:${it.id}", 0) }
+            .filter { it > 0 }.minOrNull() ?: return
         if (at > 0) alarm(context, maxOf(at, System.currentTimeMillis() / 1000 + 30))
     }
 
@@ -278,12 +313,30 @@ class AssistantJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         val app = application as OxiApp
         work = app.scope.launch {
-            val server = ServerStore.active(app)?.id
-            if (server != null) {
-                val done = runCatching { look(app, server) }.getOrDefault(false)
-                // Unreachable, or not finished: the computer may be waking up, or work takes long.
-                if (!done) AssistantStore.lookAgain(app, server)
+            AssistantHub.discover(app)
+            val order = AssistantHub.order(app)
+            val started = android.os.SystemClock.elapsedRealtime()
+            for ((index, server) in order.withIndex()) {
+                if (index == 1) delay((28_000 - (android.os.SystemClock.elapsedRealtime() - started)).coerceAtLeast(0))
+                val info = AssistantHub.read(server) ?: continue
+                if (index > 0 && !info.fallback) continue
+                app.watch.deliver(info.deliveries, server.id, info.root)
+                if (info.chat != null && info.approval != null) {
+                    app.watch.waiting(info.root, info.chat, info.approval, server.id)
+                }
+                AssistantStore.save(app, server.id, info)
+                if (index > 0 || info.fallback) AssistantStore.lookAgain(app, server.id)
+                else {
+                    val active = ServerStore.active(app)
+                    if (active != null && active != server && active in order && AssistantStore.load(app, active.id)?.fallback == true) {
+                        runCatching { AssistantHub.reconcile(server, active) }
+                            .onFailure { AssistantStore.lookAgain(app, active.id) }
+                    }
+                }
+                jobFinished(params, false)
+                return@launch
             }
+            order.firstOrNull()?.let { AssistantStore.lookAgain(app, it.id) }
             jobFinished(params, false)
         }
         return true
@@ -291,28 +344,7 @@ class AssistantJob : JobService() {
 
     override fun onStopJob(params: JobParameters): Boolean {
         work?.cancel()
-        ServerStore.active(this)?.let { AssistantStore.lookAgain(this, it.id) }
-        return false
-    }
-
-    private suspend fun look(app: OxiApp, server: String): Boolean {
-        app.connect()
-        if (!app.client.awaitConnected(20_000)) return false
-        repeat(12) {
-            val info = parseAssistant(app.client.request("assistant.get") as? JSONObject ?: return false)
-            app.watch.deliver(info.deliveries)
-            if (info.chat != null && info.approval != null) {
-                app.watch.waiting(info.root, info.chat, info.approval)
-                return false
-            }
-            val now = System.currentTimeMillis() / 1000
-            val due = (info.nextRun ?: Long.MAX_VALUE) <= now
-            if (!info.running && !due) {
-                AssistantStore.save(app, server, info)
-                return true
-            }
-            delay(5000)
-        }
+        AssistantHub.order(this).firstOrNull()?.let { AssistantStore.lookAgain(this, it.id) }
         return false
     }
 }

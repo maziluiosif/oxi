@@ -7,6 +7,7 @@
 //! are only indexed by title in the preamble and fetched on demand with `memory_read` /
 //! `memory_search`.
 
+use super::replica::{self, Deletes, Replica};
 use std::path::PathBuf;
 
 use chrono::Local;
@@ -93,6 +94,7 @@ pub struct MemoryEntry {
     pub key: String,
     pub content: String,
     pub created: i64,
+    #[serde(default)]
     pub updated: i64,
     /// `"user"` when added/edited directly from the UI, `"assistant"` when saved by a tool.
     #[serde(default = "default_source")]
@@ -103,7 +105,23 @@ fn default_source() -> String {
     "assistant".to_string()
 }
 
+fn identity(section: Section, key: &str) -> String {
+    format!("{}/{}", section.slug(), normalize_key(key))
+}
 impl MemoryEntry {
+    fn identity(&self) -> String {
+        identity(self.section, &self.key)
+    }
+    fn rank(&self) -> (i64, &str, &str, &str, i64) {
+        (
+            self.updated,
+            &self.content,
+            &self.key,
+            &self.source,
+            self.created,
+        )
+    }
+
     pub fn to_wire(&self) -> Value {
         json!({
             "id": self.id,
@@ -143,7 +161,9 @@ pub struct MemoryDraft {
     pub source: String,
 }
 
+#[derive(Clone)]
 pub struct Store {
+    tombstones: Deletes,
     path: PathBuf,
     markdown_path: PathBuf,
     items: Vec<MemoryEntry>,
@@ -158,21 +178,29 @@ impl Store {
 
     pub fn load(path: PathBuf) -> Self {
         let markdown_path = path.with_file_name("memory.md");
-        let (items, broken) = match std::fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<Vec<MemoryEntry>>(&bytes) {
-                Ok(items) => (items, false),
+        let (mut items, tombstones, broken) = match std::fs::read(&path) {
+            Ok(bytes) => match replica::decode::<MemoryEntry>(&bytes) {
+                Ok(v) => (v.items, v.tombstones, false),
                 Err(e) => {
                     log::warn!("assistant: could not parse {}: {e}", path.display());
-                    (Vec::new(), true)
+                    (Vec::new(), Deletes::new(), true)
                 }
             },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                (Vec::new(), Deletes::new(), false)
+            }
             Err(e) => {
                 log::warn!("assistant: could not read {}: {e}", path.display());
-                (Vec::new(), true)
+                (Vec::new(), Deletes::new(), true)
             }
         };
+        for item in &mut items {
+            if item.updated == 0 {
+                item.updated = item.created;
+            }
+        }
         Self {
+            tombstones,
             path,
             markdown_path,
             items,
@@ -236,8 +264,29 @@ impl Store {
                     .position(|e| e.section == draft.section && normalize_key(&e.key) == norm)
             };
 
+        let semantic = identity(draft.section, &key);
+        let now = now.max(
+            self.tombstones
+                .get(&semantic)
+                .copied()
+                .unwrap_or_default()
+                .saturating_add(1),
+        );
         if let Some(index) = existing_idx {
+            if self
+                .items
+                .iter()
+                .enumerate()
+                .any(|(i, e)| i != index && e.identity() == semantic)
+            {
+                return Err("Memory key already exists".into());
+            }
+            let deletes = self.tombstones.clone();
             let prev = self.items[index].clone();
+            let now = now.max(prev.updated.saturating_add(1));
+            if prev.identity() != semantic {
+                self.tombstones.insert(prev.identity(), now);
+            }
             let entry = &mut self.items[index];
             entry.section = draft.section;
             entry.key = key;
@@ -246,6 +295,7 @@ impl Store {
             entry.source = draft.source;
             let saved = entry.clone();
             if let Err(e) = self.save() {
+                self.tombstones = deletes;
                 self.items[index] = prev;
                 return Err(e);
             }
@@ -315,7 +365,13 @@ impl Store {
             return Err("Provide `id` or `key`.".into());
         };
         let removed = self.items.remove(index);
+        let deletes = self.tombstones.clone();
+        self.tombstones.insert(
+            removed.identity(),
+            now_secs().max(removed.updated.saturating_add(1)),
+        );
         if let Err(e) = self.save() {
+            self.tombstones = deletes;
             self.items.insert(index, removed);
             return Err(e);
         }
@@ -531,6 +587,44 @@ impl Store {
         format!("m{}", max + 1)
     }
 
+    pub fn snapshot(&self) -> Result<Replica<MemoryEntry>, String> {
+        if self.broken {
+            return Err(format!("Unreadable {}", self.path.display()));
+        }
+        Ok(Replica {
+            items: self.items.clone(),
+            tombstones: self.tombstones.clone(),
+        })
+    }
+
+    pub fn merge(&mut self, remote: Replica<MemoryEntry>) -> Result<(), String> {
+        let before = self.snapshot()?;
+        let mut next = self.clone();
+        replica::merge_deletes(&mut next.tombstones, remote.tombstones);
+        for mut item in remote.items {
+            let key = item.identity();
+            if let Some(old) = next.items.iter_mut().find(|e| e.identity() == key) {
+                if item.rank() > old.rank() {
+                    item.id = old.id.clone();
+                    *old = item;
+                }
+            } else {
+                item.id = next.next_id();
+                next.items.push(item);
+            }
+        }
+        next.items.retain(|e| {
+            next.tombstones
+                .get(&e.identity())
+                .is_none_or(|t| *t < e.updated)
+        });
+        if before != next.snapshot()? {
+            next.save()?;
+            *self = next;
+        }
+        Ok(())
+    }
+
     fn save(&self) -> Result<(), String> {
         if self.broken {
             return Err(format!(
@@ -542,7 +636,7 @@ impl Store {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        let bytes = serde_json::to_vec_pretty(&self.items).map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec_pretty(&self.snapshot()?).map_err(|e| e.to_string())?;
         crate::fsutil::write_atomic(&self.path, &bytes).map_err(|e| e.to_string())?;
         let md = self.render_markdown();
         if let Err(e) = crate::fsutil::write_atomic(&self.markdown_path, md.as_bytes()) {

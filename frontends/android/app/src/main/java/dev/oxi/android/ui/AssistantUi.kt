@@ -63,6 +63,7 @@ import dev.oxi.android.Message
 import dev.oxi.android.OxiViewModel
 import dev.oxi.android.Schedule
 import dev.oxi.android.UiState
+import dev.oxi.android.chapterDividerLabel
 import dev.oxi.android.summaryCardTitle
 
 private val SUGGESTIONS = listOf(
@@ -171,6 +172,30 @@ fun ReportRow(m: Message.User) {
             val body = if (m.scheduled != null) m.text.substringAfter("\n\n") else m.text
             Text(body.trim(), style = MaterialTheme.typography.bodySmall, color = Oxi.muted, modifier = Modifier.padding(top = 8.dp))
         }
+    }
+}
+
+/** Simple, non-interactive divider bar marking a chapter rotation. */
+@Composable
+fun ChapterDividerRow(rotatedAt: Long) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HorizontalDivider(Modifier.weight(1f), color = Oxi.line)
+        Text(
+            chapterDividerLabel(rotatedAt),
+            style = MaterialTheme.typography.labelSmall,
+            color = Oxi.muted,
+            maxLines = 1,
+            modifier = Modifier
+                .padding(horizontal = 10.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Oxi.surface)
+                .border(1.dp, Oxi.line, RoundedCornerShape(50))
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+        )
+        HorizontalDivider(Modifier.weight(1f), color = Oxi.line)
     }
 }
 

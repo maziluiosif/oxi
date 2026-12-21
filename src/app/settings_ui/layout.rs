@@ -291,6 +291,12 @@ impl OxiApp {
                     || cur.notify_in_background != orig.notify_in_background
                     || cur.keep_awake_while_working != orig.keep_awake_while_working
                     || cur.steer_follow_ups != orig.steer_follow_ups
+                    || cur.primary_assistant_host != orig.primary_assistant_host
+                    || cur.assistant_hosts != orig.assistant_hosts
+                    || cur.assistant_manual_failover != orig.assistant_manual_failover
+                    || cur.assistant_primary_probe != orig.assistant_primary_probe
+                    || cur.assistant_cron_retiring != orig.assistant_cron_retiring
+                    || cur.assistant_cron_secondary != orig.assistant_cron_secondary
             }
             SettingsTab::Editor => {
                 cur.editor != orig.editor || cur.windows_terminal != orig.windows_terminal
