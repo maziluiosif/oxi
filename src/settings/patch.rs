@@ -63,6 +63,24 @@ pub fn is_empty_patch(patch: &Value) -> bool {
     patch.as_object().is_some_and(Map::is_empty)
 }
 
+/// The secrets aren't serialized, so the patched settings come back without them.
+pub(crate) fn carry_secrets(from: &super::AppSettings, to: &mut super::AppSettings) {
+    for (kind, cfg) in &from.providers {
+        if let Some(next) = to.providers.get_mut(kind) {
+            next.api_key = cfg.api_key.clone();
+        }
+    }
+    to.github_token = from.github_token.clone();
+    to.image_gen.api_key = from.image_gen.api_key.clone();
+    for server in &mut to.mcp_servers {
+        if let Some(old) = from.mcp_servers.iter().find(|s| s.name == server.name) {
+            server.bearer_token = old.bearer_token.clone();
+            server.env = old.env.clone();
+            server.headers = old.headers.clone();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

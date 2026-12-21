@@ -1155,6 +1155,9 @@ impl OxiApp {
     fn on_remote_notification(&mut self, host: &str, method: &str, params: &Value) {
         let chat = params["chat"].as_str().unwrap_or_default();
         let file = daemon_location(host, chat);
+        if method == "settings_changed" {
+            self.adopt_assistant_settings(host, params);
+        }
         if self.on_assistant_notification(host, method, params) {
             self.remote.assistant_errors.remove(host);
             self.remote_fetch_assistant(host);
@@ -1169,6 +1172,18 @@ impl OxiApp {
                 let root = str_of(params, "root");
                 for wi in self.workspaces_at(host, &root) {
                     self.remote_list_chats(wi);
+                }
+            }
+            "config" => {
+                if let Some(key) = self.key_for_file(&file)
+                    && let Ok(config) = serde_json::from_value(params["session_config"].clone())
+                {
+                    let session = self.session_mut_by_key(key);
+                    session.config = Some(config);
+                    session.wire_cache = None;
+                    if key == self.active_session_key() {
+                        self.restore_active_session_config();
+                    }
                 }
             }
             "agent_options" => self.show_remote_agent_options(&file, &params["options"]),

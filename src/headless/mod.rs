@@ -1014,14 +1014,12 @@ impl Server {
         {
             return config;
         }
-        if let Some(config) = &self.last_config {
-            return config.clone();
-        }
         self.settings
             .acp_workspace_preferences
             .get(root)
             .filter(|preference| preference.config.provider.is_acp())
             .map(|preference| preference.config.clone())
+            .or_else(|| self.last_config.clone())
             .unwrap_or_else(|| SessionConfig::from_provider(self.settings.active_config()))
     }
 
@@ -1075,6 +1073,10 @@ impl Server {
     }
 
     fn set_config(&mut self, params: &Value) -> Result<Value, String> {
+        self.set_config_scoped(params, true)
+    }
+
+    fn set_config_scoped(&mut self, params: &Value, remember: bool) -> Result<Value, String> {
         let root = root_param(params)?;
         let Some(id) = params["chat"].as_str().map(str::to_string) else {
             // A chat not sent yet: remember the pick for when it is.
@@ -1085,8 +1087,11 @@ impl Server {
         };
         self.load_chat(&root, &id)?;
         let base = self.ensure_config(&id);
-        let config = self.apply_config_params(&root, base.clone(), params)?;
-        self.remember_config(&root, &config);
+        let mut config = self.apply_config_params(&root, base.clone(), params)?;
+        config.keep_worker_role(Some(&base));
+        if remember {
+            self.remember_config(&root, &config);
+        }
         let chat = self.chats.get_mut(&id).expect("chat loaded");
         if config != base {
             chat.session.config = Some(config.clone());
@@ -1096,7 +1101,7 @@ impl Server {
             }
             self.notify(
                 "config",
-                json!({"chat": id, "config": config_json(&config)}),
+                json!({"chat": id, "config": config_json(&config), "session_config": config}),
             );
         }
         Ok(config_json(&config))

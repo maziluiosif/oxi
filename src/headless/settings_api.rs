@@ -7,7 +7,7 @@
 
 use serde_json::{Value, json};
 
-use crate::settings::patch::merge;
+use crate::settings::patch::{carry_secrets, merge};
 use crate::settings::{ALL_TOOL_NAMES, AppSettings, LlmProviderKind, ProviderConfig};
 
 use super::{Input, ReplyTo, Server, provider_from_slug, str_param};
@@ -321,24 +321,6 @@ fn settings_json(settings: &AppSettings) -> Result<Value, String> {
         "mcp_secrets": Value::Object(mcp_secrets),
         "path": AppSettings::config_path().to_string_lossy(),
     }))
-}
-
-/// The secrets aren't serialized, so the patched settings come back without them.
-fn carry_secrets(from: &AppSettings, to: &mut AppSettings) {
-    for (kind, cfg) in &from.providers {
-        if let Some(next) = to.providers.get_mut(kind) {
-            next.api_key = cfg.api_key.clone();
-        }
-    }
-    to.github_token = from.github_token.clone();
-    to.image_gen.api_key = from.image_gen.api_key.clone();
-    for server in &mut to.mcp_servers {
-        if let Some(old) = from.mcp_servers.iter().find(|s| s.name == server.name) {
-            server.bearer_token = old.bearer_token.clone();
-            server.env = old.env.clone();
-            server.headers = old.headers.clone();
-        }
-    }
 }
 
 #[cfg(test)]
