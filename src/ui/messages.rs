@@ -388,10 +388,7 @@ pub fn render_chapter_divider(ui: &mut Ui, rotated_at: i64) {
                 egui::StrokeKind::Inside,
             );
             painter.galley(
-                egui::pos2(
-                    pill_rect.left() + pill_pad.x,
-                    pill_rect.top() + pill_pad.y,
-                ),
+                egui::pos2(pill_rect.left() + pill_pad.x, pill_rect.top() + pill_pad.y),
                 galley,
                 c_text_muted(),
             );

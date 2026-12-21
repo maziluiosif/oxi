@@ -1126,10 +1126,8 @@ impl OxiApp {
                                         }
                                     }
                                     set_rendering_archived(ui.ctx(), false);
-                                    let fallback_at = history
-                                        .chapters
-                                        .last()
-                                        .map_or(0, |c| c.rotated_at);
+                                    let fallback_at =
+                                        history.chapters.last().map_or(0, |c| c.rotated_at);
                                     let active_divider_at = active_prev_link
                                         .as_ref()
                                         .map(|l| l.rotated_at)
@@ -1140,7 +1138,8 @@ impl OxiApp {
                                 let prefix_height = ui.cursor().min.y - prefix_top;
                                 if history.awaiting_prepend_delta {
                                     let delta = prefix_height - history.last_prefix_height;
-                                    if !stick_bottom && delta > 0.5
+                                    if !stick_bottom
+                                        && delta > 0.5
                                         && let Some(mut state) =
                                             egui::scroll_area::State::load(ui.ctx(), scroll_id)
                                     {
