@@ -88,6 +88,132 @@ fn try_decode_data_url_image(uri: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
+fn image_display_label(alt: &str, dest_url: &str) -> String {
+    if !alt.trim().is_empty() {
+        return alt.trim().to_string();
+    }
+    std::path::Path::new(dest_url)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| dest_url.to_string())
+}
+
+struct InlineImageSpec<'a> {
+    dest_url: &'a str,
+    alt: &'a str,
+    max_w: f32,
+    max_h: f32,
+    compact: bool,
+    retry: Option<(&'a str, &'a str)>,
+}
+
+fn render_image_placeholder(ui: &mut Ui, spec: &InlineImageSpec<'_>, detail: &str, loading: bool) {
+    use eframe::egui::{Frame, Margin};
+    let label = image_display_label(spec.alt, spec.dest_url);
+    let pad = if spec.compact { 6 } else { 10 };
+    let frame_w = spec
+        .max_w
+        .min(if spec.compact { 220.0 } else { 420.0 })
+        .max(80.0);
+    Frame::new()
+        .fill(c_bg_elevated_2())
+        .stroke(Stroke::new(1.0, c_border_subtle()))
+        .corner_radius(CornerRadius::same(crate::theme::RADIUS_BUTTON))
+        .inner_margin(Margin::same(pad))
+        .show(ui, |ui| {
+            ui.set_max_width((frame_w - (pad as f32 * 2.0)).max(40.0));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if loading {
+                    ui.add(eframe::egui::Spinner::new().size(14.0).color(c_accent()));
+                } else {
+                    ui.label(
+                        RichText::new(ICON_WARNING)
+                            .font(FontId::new(FS_SMALL, icon_font()))
+                            .color(c_text_muted()),
+                    );
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add(
+                        eframe::egui::Label::new(
+                            RichText::new(&label).size(FS_SMALL).color(c_text()),
+                        )
+                        .wrap(),
+                    );
+                    if !detail.is_empty() {
+                        ui.add(
+                            eframe::egui::Label::new(
+                                RichText::new(detail).size(FS_TINY).color(c_text_muted()),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    if let Some((host, remote_path)) = spec.retry
+                        && ui
+                            .small_button("Retry")
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                    {
+                        crate::chat_files::clear_remote_image_entry(host, remote_path);
+                        ui.ctx().request_repaint();
+                    }
+                });
+            });
+        })
+        .response
+        .on_hover_text(spec.dest_url);
+    ui.add_space(if spec.compact { 2.0 } else { 4.0 });
+}
+
+fn render_loaded_image(
+    ui: &mut Ui,
+    img: Image<'_>,
+    spec: &InlineImageSpec<'_>,
+    direct_bytes: Option<&[u8]>,
+) {
+    let img = img
+        .fit_to_original_size(1.0)
+        .max_size(eframe::egui::vec2(spec.max_w, spec.max_h))
+        .corner_radius(CornerRadius::same(crate::theme::RADIUS_BUTTON))
+        .show_loading_spinner(true)
+        .sense(Sense::click());
+    let uri = img.source(ui.ctx()).uri().map(str::to_owned);
+    if let Err(err) = img.load_for_size(ui.ctx(), eframe::egui::vec2(spec.max_w, spec.max_h)) {
+        let msg = err.to_string();
+        let detail = if msg.to_ascii_lowercase().contains("no such file")
+            || msg.to_ascii_lowercase().contains("not found")
+        {
+            "Image not found".to_string()
+        } else {
+            format!("Could not load image: {msg}")
+        };
+        render_image_placeholder(ui, spec, &detail, false);
+        return;
+    }
+    let resp = ui.add(img).on_hover_cursor(CursorIcon::ZoomIn);
+    if resp.clicked() {
+        if let Some(bytes) = direct_bytes {
+            crate::ui::image_viewer::open(ui.ctx(), bytes);
+        } else if let Some(uri) = uri
+            && let Ok(BytesPoll::Ready { bytes, .. }) = ui.ctx().try_load_bytes(&uri)
+        {
+            crate::ui::image_viewer::open(ui.ctx(), &bytes);
+        }
+    }
+    if !spec.alt.is_empty() {
+        if spec.dest_url.starts_with("http://") || spec.dest_url.starts_with("https://") {
+            resp.on_hover_text(format!("{}\n\n{}", spec.alt, spec.dest_url));
+        } else {
+            resp.on_hover_text(spec.alt);
+        }
+    } else if spec.dest_url.starts_with("http://") || spec.dest_url.starts_with("https://") {
+        resp.on_hover_text(spec.dest_url);
+    }
+    ui.add_space(if spec.compact { 2.0 } else { 4.0 });
+}
+
 pub(super) fn render_markdown_inline_image(
     ui: &mut Ui,
     wrap_w: f32,
@@ -100,51 +226,90 @@ pub(super) fn render_markdown_inline_image(
     } else {
         wrap_w.clamp(32.0, 560.0)
     };
-    let img: Image<'_> = if let Some(bytes) = try_decode_data_url_image(dest_url) {
-        let id = format!("bytes://md-inline-{}", inline_image_uri_id(dest_url));
-        Image::from_bytes(id, bytes)
-    } else if dest_url.starts_with("https://")
-        || dest_url.starts_with("http://")
-        || dest_url.starts_with("file://")
-    {
-        Image::from_uri(dest_url.to_owned())
-    } else {
-        ui.label(
-            RichText::new(format!("![{alt}]({dest_url})"))
-                .monospace()
-                .size(SZ_CODE_INLINE)
-                .color(c_text_muted()),
-        );
-        ui.add_space(4.0);
-        return;
-    };
-    // Native size capped to the column: the default `Fraction` fit scales to the remaining
-    // space of the wrapped row, which is only a line tall, so images rendered as tiny thumbs.
     let max_h = if compact { 120.0 } else { 480.0 };
-    let img = img
-        .fit_to_original_size(1.0)
-        .max_size(eframe::egui::vec2(max_w, max_h))
-        .corner_radius(CornerRadius::same(crate::theme::RADIUS_BUTTON))
-        .show_loading_spinner(true)
-        .sense(Sense::click());
-    let uri = img.source(ui.ctx()).uri().map(str::to_owned);
-    let resp = ui.add(img).on_hover_cursor(CursorIcon::ZoomIn);
-    if resp.clicked()
-        && let Some(uri) = uri
-        && let Ok(BytesPoll::Ready { bytes, .. }) = ui.ctx().try_load_bytes(&uri)
-    {
-        crate::ui::image_viewer::open(ui.ctx(), &bytes);
+    let spec = InlineImageSpec {
+        dest_url,
+        alt,
+        max_w,
+        max_h,
+        compact,
+        retry: None,
+    };
+
+    if let Some(bytes) = try_decode_data_url_image(dest_url) {
+        let id = format!("bytes://md-inline-{}", inline_image_uri_id(dest_url));
+        let img = Image::from_bytes(id, bytes.clone());
+        render_loaded_image(ui, img, &spec, Some(&bytes));
+        return;
     }
-    if !alt.is_empty() {
-        if dest_url.starts_with("http://") || dest_url.starts_with("https://") {
-            resp.on_hover_text(format!("{alt}\n\n{dest_url}"));
-        } else {
-            resp.on_hover_text(alt);
+
+    if dest_url.starts_with("https://") || dest_url.starts_with("http://") {
+        let img = Image::from_uri(dest_url.to_owned());
+        render_loaded_image(ui, img, &spec, None);
+        return;
+    }
+
+    if let Some(local_ref) = crate::chat_files::parse_local_file_ref(dest_url) {
+        let file_ctx = super::chat_file_context(ui.ctx());
+        if let Some(ref ctx_info) = file_ctx
+            && let Some(ref host) = ctx_info.remote_host
+        {
+            let remote_spec = InlineImageSpec {
+                dest_url: &local_ref.path,
+                retry: Some((host.as_str(), local_ref.path.as_str())),
+                ..spec
+            };
+            match crate::chat_files::poll_remote_image(
+                ui.ctx(),
+                host,
+                ctx_info.remote_root.as_deref(),
+                ctx_info.remote_chat.as_deref(),
+                &local_ref.path,
+            ) {
+                crate::chat_files::RemoteImageEntry::Loading => {
+                    render_image_placeholder(
+                        ui,
+                        &InlineImageSpec {
+                            retry: None,
+                            ..remote_spec
+                        },
+                        &format!("Loading from {host}\u{2026}"),
+                        true,
+                    );
+                }
+                crate::chat_files::RemoteImageEntry::Ready { uri, bytes } => {
+                    let img = Image::from_uri(uri);
+                    render_loaded_image(ui, img, &remote_spec, Some(&bytes));
+                }
+                crate::chat_files::RemoteImageEntry::Error(msg) => {
+                    render_image_placeholder(ui, &remote_spec, &msg, false);
+                }
+            }
+            return;
         }
-    } else if dest_url.starts_with("http://") || dest_url.starts_with("https://") {
-        resp.on_hover_text(dest_url);
+
+        if let Some(path) = crate::chat_files::expand_tilde_with_home(
+            &local_ref.path,
+            crate::app_dirs::home_dir().as_deref(),
+        ) {
+            let uri = crate::chat_files::to_loader_file_uri(&path);
+            let img = Image::from_uri(uri);
+            let local_spec = InlineImageSpec {
+                dest_url: &local_ref.path,
+                ..spec
+            };
+            render_loaded_image(ui, img, &local_spec, None);
+            return;
+        }
     }
-    ui.add_space(if compact { 2.0 } else { 4.0 });
+
+    ui.label(
+        RichText::new(format!("![{alt}]({dest_url})"))
+            .monospace()
+            .size(SZ_CODE_INLINE)
+            .color(c_text_muted()),
+    );
+    ui.add_space(4.0);
 }
 
 pub(super) fn append_inline_fallback(job: &mut LayoutJob, wrap_w: f32, s: &str, line_height: f32) {
@@ -653,5 +818,96 @@ mod link_selection_tests {
                 "{ui_font}/{mono_font}: list marker center {ord_marker_y2:.2} vs item center {ord_cap_y2:.2}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod inline_image_tests {
+    use eframe::egui::{self, RawInput};
+
+    fn collected_text(output: &egui::FullOutput) -> String {
+        let mut out = String::new();
+        for shape in &output.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                out.push_str(text.galley.text());
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn bare_absolute_local_image_does_not_render_raw_markdown() {
+        let ctx = egui::Context::default();
+        crate::theme::apply_theme(&ctx, "dark");
+        egui_extras::install_image_loaders(&ctx);
+        let dir = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-inline-img", "d");
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("floating_island.png");
+        image::RgbaImage::from_pixel(16, 12, image::Rgba([20, 120, 220, 255]))
+            .save(&img)
+            .unwrap();
+        let md = format!(
+            "![Cabană pe o insulă plutitoare la apus]({})",
+            img.display()
+        );
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            crate::markdown::render_markdown(ui, &md);
+        });
+        for _ in 0..10 {
+            let text = collected_text(&output);
+            assert!(
+                !text.contains("![Cabană"),
+                "must not render raw markdown: {text}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            output = ctx.run_ui(RawInput::default(), |ui| {
+                crate::markdown::render_markdown(ui, &md);
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn remote_inline_image_renders_error_placeholder_and_retry_without_raw_markdown() {
+        let ctx = egui::Context::default();
+        crate::theme::apply_theme(&ctx, "dark");
+        let host = "test-mini-host";
+        let remote_path = "/Users/manu/.gemini/antigravity-cli/brain/id/missing.jpg";
+        crate::chat_files::insert_remote_image_for_test(
+            host,
+            remote_path,
+            crate::chat_files::RemoteImageEntry::Error(
+                "File not found on test-mini-host".to_string(),
+            ),
+        );
+        let md = format!("![Cabană pe o insulă plutitoare la apus]({remote_path})");
+        let output = ctx.run_ui(RawInput::default(), |ui| {
+            crate::markdown::set_chat_file_context(
+                ui.ctx(),
+                Some(crate::chat_files::ChatFileContext {
+                    remote_host: Some(host.to_string()),
+                    remote_root: Some("/Users/manu/oxi-assistant".to_string()),
+                    remote_chat: None,
+                }),
+            );
+            crate::markdown::render_markdown(ui, &md);
+            crate::markdown::set_chat_file_context(ui.ctx(), None);
+        });
+        let text = collected_text(&output);
+        assert!(
+            !text.contains("![Cabană"),
+            "must not render raw markdown: {text}"
+        );
+        assert!(
+            text.contains("Cabană pe o insulă plutitoare la apus"),
+            "missing alt: {text}"
+        );
+        assert!(
+            text.contains("File not found on test-mini-host"),
+            "missing error: {text}"
+        );
+        assert!(text.contains("Retry"), "missing retry button: {text}");
+        crate::chat_files::clear_remote_image_entry(host, remote_path);
     }
 }

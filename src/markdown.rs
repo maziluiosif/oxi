@@ -201,6 +201,31 @@ fn consume_until_end(it: &mut ParserPeek<'_>, end: TagEnd) {
     }
 }
 
+fn chat_file_context_id() -> eframe::egui::Id {
+    eframe::egui::Id::new("oxi_chat_file_context")
+}
+
+/// Set the owning session/host context for inline image resolution during the current frame.
+pub fn set_chat_file_context(
+    ctx: &eframe::egui::Context,
+    file_ctx: Option<crate::chat_files::ChatFileContext>,
+) {
+    ctx.data_mut(|d| match file_ctx {
+        Some(c) => {
+            d.insert_temp(chat_file_context_id(), c);
+        }
+        None => {
+            d.remove::<crate::chat_files::ChatFileContext>(chat_file_context_id());
+        }
+    });
+}
+
+pub(crate) fn chat_file_context(
+    ctx: &eframe::egui::Context,
+) -> Option<crate::chat_files::ChatFileContext> {
+    ctx.data(|d| d.get_temp::<crate::chat_files::ChatFileContext>(chat_file_context_id()))
+}
+
 pub fn render_markdown(ui: &mut Ui, src: &str) {
     render_markdown_impl(ui, src, None, content_wrap_width(ui));
 }

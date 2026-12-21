@@ -606,10 +606,20 @@ impl OxiApp {
                                 });
                             ui.add_space(16.0);
                         }
+                        let subagent_file_ctx = crate::remote::split(
+                            &self.active_workspace().root_path,
+                        )
+                        .map(|(host, remote_root)| crate::chat_files::ChatFileContext {
+                            remote_host: Some(host.to_string()),
+                            remote_root: Some(remote_root.into_owned()),
+                            remote_chat: None,
+                        });
+                        crate::markdown::set_chat_file_context(ui.ctx(), subagent_file_ctx);
                         for (i, m) in c.messages.iter().enumerate() {
                             crate::ui::messages::render_message(ui, i, m);
                             ui.add_space(8.0);
                         }
+                        crate::markdown::set_chat_file_context(ui.ctx(), None);
                         if c.messages.is_empty() && children.is_empty() {
                             ui.label(
                                 RichText::new(if task {

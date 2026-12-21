@@ -947,6 +947,18 @@ impl OxiApp {
                             ui.ctx(),
                             &self.conv.workspaces[wi].root_path,
                         );
+                        let chat_file_ctx =
+                            crate::remote::split(&self.conv.workspaces[wi].root_path).map(
+                                |(host, remote_root)| crate::chat_files::ChatFileContext {
+                                    remote_host: Some(host.to_string()),
+                                    remote_root: Some(remote_root.into_owned()),
+                                    remote_chat: self.conv.workspaces[wi].sessions[si]
+                                        .session_file
+                                        .as_deref()
+                                        .map(|f| crate::remote::path_of(f).into_owned()),
+                                },
+                            );
+                        crate::markdown::set_chat_file_context(ui.ctx(), chat_file_ctx);
                         let message_count = self.conv.workspaces[wi].sessions[si].messages.len();
                         let has_archived_chapters = is_assistant_ws
                             && !self.conv.transcript.chapter_history.chapters.is_empty();
@@ -1336,6 +1348,7 @@ impl OxiApp {
                                 );
                             }
                             crate::theme::set_text_highlight_query(ui.ctx(), None);
+                            crate::markdown::set_chat_file_context(ui.ctx(), None);
                             if let Some(jump) = jump_request {
                                 let clearance = prompt_clearance(find_open);
                                 let at = ui.clip_rect().top() + clearance;
