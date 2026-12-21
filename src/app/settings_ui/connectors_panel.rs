@@ -29,9 +29,9 @@ use crate::theme::*;
 use crate::ui::chrome::{
     alert_banner, card_divider_color, field_hint, field_label, ghost_button, ghost_button_icon,
     icon_label_job, mini_button_icon_accent, modal_backdrop, modal_frame, modal_title, pill_tab,
-    primary_button_widget, segmented_control, setting_item, settings_password_field,
-    settings_section, settings_section_title, settings_text_area, settings_text_field,
-    sidebar_text_field, toggle,
+    primary_button_widget, segmented_control, setting_item, setting_switch,
+    settings_password_field, settings_section, settings_section_title, settings_text_area,
+    settings_text_field, sidebar_text_field, toggle,
 };
 
 const CARD_H: f32 = 126.0;
@@ -909,6 +909,7 @@ impl OxiApp {
         settings_section_title(ui, "Connectors", Some(&subtitle));
         self.poll_connector_jobs(ui.ctx());
         self.render_your_connectors(ui);
+        self.render_assistant_access(ui);
         self.render_browse_connectors(ui);
         self.render_install_modal(ui.ctx());
         self.render_edit_modal(ui.ctx());
@@ -1348,6 +1349,27 @@ impl OxiApp {
         if check {
             self.check_connectors(&ctx, true);
         }
+    }
+
+    /// The assistant gets every connector but the password vault; shown with a vault set up.
+    fn render_assistant_access(&mut self, ui: &mut Ui) {
+        let vault = (self.conv.settings.mcp_servers.iter()).any(crate::assistant::is_vault);
+        if !vault {
+            return;
+        }
+        settings_section(ui, "Assistant", None, |ui| {
+            let switch = setting_switch(
+                ui,
+                &mut self.conv.settings.assistant_vault_access,
+                "Let the assistant use the password vault",
+                Some(
+                    "It has all your other connectors. It also reads email and web pages on its own, so keep Bitwarden from it unless you need it there.",
+                ),
+            );
+            if switch.changed() {
+                self.save_settings_page();
+            }
+        });
     }
 
     fn render_browse_connectors(&mut self, ui: &mut Ui) {

@@ -306,6 +306,14 @@ fn has_visible_assistant_content(blocks: &[AssistantBlock], streaming: bool) -> 
     })
 }
 
+fn summary_card_title(text: &str) -> &'static str {
+    if text.trim_start().starts_with("Continued from previous chapter") {
+        "Previous chapter"
+    } else {
+        "Conversation summary"
+    }
+}
+
 pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::Response {
     let col_w = content_wrap_width(ui);
 
@@ -323,7 +331,7 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
                         if crate::ui::chrome::disclosure_row(
                             ui,
                             ui.id().with(("summary", msg_idx)),
-                            "Conversation summary",
+                            summary_card_title(&msg.text),
                             false,
                         ) {
                             ui.add_space(6.0);
@@ -1434,6 +1442,14 @@ fn system_report_disclosure_row(
 }
 
 fn parse_system_report(text: &str) -> SystemReportView {
+    if let Some(title) = crate::assistant::scheduled_title(text) {
+        return SystemReportView {
+            title: format!("Scheduled \u{00b7} {title}"),
+            body_markdown: crate::assistant::scheduled_prompt(text).trim().to_string(),
+            all_completed: false,
+            any_failed: false,
+        };
+    }
     if let Some(rest) = text.strip_prefix("[Delegated task] ") {
         let first_line = rest.lines().next().unwrap_or(rest).trim();
         let (who, state) = parse_task_header_line(first_line);
@@ -1560,7 +1576,9 @@ fn parse_task_header_line(line: &str) -> (Option<&str>, Option<&str>) {
 
 #[cfg(test)]
 mod answer_render_tests {
-    use super::{error_hint, floor_char_boundary, parse_system_report, split_error_tail};
+    use super::{
+        error_hint, floor_char_boundary, parse_system_report, split_error_tail, summary_card_title,
+    };
 
     #[test]
     fn system_report_parser_builds_clean_titles_and_unquoted_markdown() {
@@ -1647,5 +1665,21 @@ mod answer_render_tests {
         let inside_emoji = 2;
         assert_eq!(floor_char_boundary(text, inside_emoji), 1);
         assert!(text.is_char_boundary(floor_char_boundary(text, inside_emoji)));
+    }
+
+    #[test]
+    fn summary_card_title_distinguishes_previous_chapter() {
+        assert_eq!(
+            summary_card_title("Continued from previous chapter \u{201c}Old\u{201d}\n\nSummary"),
+            "Previous chapter"
+        );
+        assert_eq!(
+            summary_card_title("  Continued from previous chapter foo"),
+            "Previous chapter"
+        );
+        assert_eq!(
+            summary_card_title("## Active context\nSome summary"),
+            "Conversation summary"
+        );
     }
 }

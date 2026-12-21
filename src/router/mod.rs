@@ -100,9 +100,27 @@ pub async fn resolve(
     })
 }
 
+/// Direct turns can move between subscriptions, without silently starting metered API
+/// traffic. Codex over HTTP falls back to an API key unless the OAuth login is present.
+pub(crate) fn subscription(settings: &AppSettings, kind: LlmProviderKind) -> bool {
+    !kind.is_pseudo()
+        && settings.router.billing(kind) == crate::settings::Billing::Subscription
+        && (!kind.is_acp() || settings.provider(kind).api_key.trim().is_empty())
+        && (kind != LlmProviderKind::GptCodex
+            || crate::oauth::load_oauth_store().openai_codex.is_some())
+}
+
+/// Keep the user's exclusions and narrow a direct turn's fallback to subscription traffic.
+pub(crate) fn restrict_to_subscriptions(settings: &mut AppSettings) {
+    for kind in LlmProviderKind::ALL {
+        if !subscription(settings, kind) {
+            settings.router.prefs_mut(kind).enabled = false;
+        }
+    }
+}
+
 /// Concrete config for a one-shot helper completion (chat title, commit message, compaction
-/// summary) when `cfg` is the Router: a light task on an HTTP provider, decided from the quota
-/// state already known (no probing, this runs on the UI thread). Other configs pass through.
+/// summary). Use known quota on the completion thread, including supported one-shot CLIs.
 pub fn helper_config(
     settings: &AppSettings,
     cfg: crate::settings::ProviderConfig,
@@ -115,10 +133,11 @@ pub fn helper_config(
         return cfg;
     }
     let oauth = crate::oauth::load_oauth_store();
-    // Helpers only use HTTP providers. Avoid ACP installation/PATH discovery on the UI thread.
     let configured: Vec<_> = LlmProviderKind::ALL
         .into_iter()
-        .filter(|kind| !kind.is_acp() && !kind.is_pseudo())
+        .filter(|kind| {
+            !kind.is_pseudo() && (!kind.is_acp() || crate::agent::cli_complete::supports(*kind))
+        })
         .filter(|kind| settings.provider_is_configured(*kind, &oauth))
         .collect();
     let profile = classify::TaskProfile {
@@ -138,7 +157,7 @@ pub fn helper_config(
         configured: &configured,
         previous: None,
         exclude: &[],
-        http_only: true,
+        http_only: false,
         signals: &signals,
     });
     match picked {

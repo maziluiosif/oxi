@@ -795,6 +795,16 @@ pub(super) async fn run_prompt(
     };
     let (approval_policy_str, sandbox_policy) =
         turn_policies(effective_plan_mode, &mode, &cwd, approval_policy);
+    // Under `never` Codex refuses unlisted MCP tools. Let oxi answer their approvals
+    // automatically while real form questions still reach the user.
+    let approval_policy_str = if approval_policy_str == "never"
+        && approval_policy.allow_all
+        && crate::assistant::is_chats_dir(&cwd.to_string_lossy())
+    {
+        "on-request"
+    } else {
+        approval_policy_str
+    };
 
     let _ = event_tx.send(AgentEvent::AgentStart);
     let _ = event_tx.send(AgentEvent::SteerAvailable);
@@ -1133,6 +1143,22 @@ fn turn_policies(
     (ask, sandbox)
 }
 
+/// Only Codex's explicit tool approvals are automatic. A form requesting data is a
+/// question. Keep external names separate from oxi's own plan-mode allowlist.
+pub(super) fn mcp_tool_approval(params: &Value, allow_all: bool) -> Option<(String, Value)> {
+    let meta = &params["_meta"];
+    if meta["codex_approval_kind"] != "mcp_tool_call" {
+        return None;
+    }
+    let tool = meta["tool_name"].as_str()?;
+    let name = match params["serverName"].as_str()? {
+        "oxi" => tool.to_owned(),
+        server if allow_all => format!("mcp_{server}_{tool}"),
+        _ => return None,
+    };
+    Some((name, meta["tool_params"].clone()))
+}
+
 /// What oxi answers to a Codex approval request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Grant {
@@ -1344,6 +1370,35 @@ async fn handle_server_request(
             .await;
         }
         "mcpServer/elicitation/request" => {
+            if let Some((tool, args)) = mcp_tool_approval(&req.params, effective_policy.allow_all) {
+                let decision = if plan_mode && !crate::settings::oxi_tool_is_read_only(&tool) {
+                    Some(ApprovalDecision::Deny)
+                } else if *auto_approve
+                    || !effective_policy.requires_approval(&tool)
+                    || crate::agent::approval::tool_allowed(&tool, allowed_tools)
+                {
+                    Some(ApprovalDecision::Approve)
+                } else {
+                    let _ = event_tx.send(AgentEvent::ApprovalRequest {
+                        name: tool,
+                        args: Some(args),
+                    });
+                    let d = wait_decision(approval_rx, cancel, None, Some(&req.withdrawn)).await;
+                    let _ = event_tx.send(AgentEvent::ApprovalResolved);
+                    if req.withdrawn.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    d
+                };
+                let action = apply_decision(decision, auto_approve, bash_allowlist, allowed_tools);
+                let _ = write_line(
+                    stdin,
+                    &json!({ "jsonrpc": "2.0", "id": req.id,
+                             "result": { "action": action.wire(), "content": {} } }),
+                )
+                .await;
+                return;
+            }
             let mut elicit_params = req.params.clone();
             if elicit_params.get("mode").is_none() {
                 elicit_params["mode"] = json!("form");
@@ -1603,7 +1658,10 @@ async fn read_loop(
     {
         let _ = done.send(TurnCompletion {
             status: "failed".into(),
-            error: Some("Codex app-server closed the connection.".into()),
+            error: crate::router::quota::turn_error(
+                ctx.last_error.take(),
+                Some("Codex app-server closed the connection.".into()),
+            ),
         });
     }
 }

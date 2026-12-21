@@ -524,6 +524,7 @@ impl OxiApp {
         let compact = col_w < 560.0;
         let root = self.active_workspace().root_path.clone();
         let general = crate::app_dirs::is_general_chats_dir(&root);
+        let assistant = crate::assistant::is_assistant_workspace(&root);
         let estimated_h = if general {
             90.0
         } else if compact {
@@ -540,12 +541,20 @@ impl OxiApp {
         ui.set_max_width(col_w.min(640.0));
         ui.vertical(|ui| {
             ui.label(strong_rich(
-                "What should oxi help with?",
+                if assistant {
+                    "What can I do for you?"
+                } else {
+                    "What should oxi help with?"
+                },
                 if compact { FS_H2 } else { FS_H1 },
                 c_text_strong(),
             ));
             ui.add_space(5.0);
-            let subtitle = if general {
+            let subtitle = if assistant {
+                "I know all your projects and chats, can start work in any of them, and do things \
+                 on a schedule."
+                    .to_string()
+            } else if general {
                 "Files created in this chat go to ~/oxi-general.".to_string()
             } else {
                 let workspace = workspace_short_label(&root);
@@ -679,28 +688,53 @@ impl OxiApp {
             if general {
                 return;
             }
-            let prompts = [
-                (
-                    ICON_MAGIC,
-                    "Improve",
-                    "Suggest the changes that would help this project most",
-                ),
-                (
-                    ICON_SEARCH,
-                    "Review",
-                    "Find TODOs and risky code in this project",
-                ),
-                (
-                    ICON_EXPLORER,
-                    "Explain",
-                    "Explain how this project is structured",
-                ),
-                (
-                    ICON_PLAY,
-                    "Fix tests",
-                    "Run the tests and fix the first failing issue",
-                ),
-            ];
+            let prompts = if assistant {
+                [
+                    (
+                        ICON_ACTIVITY,
+                        "Status",
+                        "What is running right now, and does anything need me?",
+                    ),
+                    (
+                        ICON_UNDO,
+                        "Catch up",
+                        "What changed in my projects since yesterday?",
+                    ),
+                    (
+                        ICON_MAGIC,
+                        "Every morning",
+                        "Every morning, tell me what is left to finish in my projects",
+                    ),
+                    (
+                        ICON_SEARCH,
+                        "Find",
+                        "Find the chat where we last worked on ",
+                    ),
+                ]
+            } else {
+                [
+                    (
+                        ICON_MAGIC,
+                        "Improve",
+                        "Suggest the changes that would help this project most",
+                    ),
+                    (
+                        ICON_SEARCH,
+                        "Review",
+                        "Find TODOs and risky code in this project",
+                    ),
+                    (
+                        ICON_EXPLORER,
+                        "Explain",
+                        "Explain how this project is structured",
+                    ),
+                    (
+                        ICON_PLAY,
+                        "Fix tests",
+                        "Run the tests and fix the first failing issue",
+                    ),
+                ]
+            };
             let columns = if ui.available_width() < 284.0 { 1 } else { 2 };
             const GAP: f32 = SPACE_SM;
             let card_w = (ui.available_width() - GAP * (columns - 1) as f32) / columns as f32;

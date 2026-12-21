@@ -58,6 +58,10 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Mic
@@ -107,6 +111,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.oxi.android.Approval
 import dev.oxi.android.Block
+import dev.oxi.android.approvalTitle
+import dev.oxi.android.ConnState
 import dev.oxi.android.MainActivity
 import dev.oxi.android.Message
 import dev.oxi.android.Todo
@@ -131,6 +137,9 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
     var draft by remember(chat.root, chat.id, chat.draftSeed) { mutableStateOf(vm.draftFor(chat)) }
     var picker by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf(false) }
+    var schedules by remember { mutableStateOf(false) }
+    var memorySheet by remember { mutableStateOf(false) }
+    val assistant = state.assistant?.takeIf { state.onAssistant }
     var zoom by remember { mutableStateOf<ImageBitmap?>(null) }
     val images by vm.images.collectAsState()
     val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PICK)) { vm.attach(it) }
@@ -172,7 +181,36 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
     }
 
     Column(Modifier.fillMaxSize().background(Oxi.bg).imePadding()) {
-        TopBar(
+        if (assistant != null) TopBar(
+            title = "Assistant",
+            subtitle = listOfNotNull(
+                state.active?.name?.takeIf { state.servers.size > 1 },
+                when (state.conn) {
+                    is ConnState.Failed -> "offline, retrying"
+                    ConnState.Connecting -> "connecting…"
+                    else -> null
+                },
+                if (assistant.context?.compacting == true) "compacting…" else chat.contextPct?.let { "$it% context" },
+            ).joinToString(" · "),
+            leading = { Icon(Icons.Rounded.AutoAwesome, null, tint = Oxi.copper, modifier = Modifier.padding(end = 8.dp).size(20.dp)) },
+            actions = {
+                IconButton(onClick = { vm.openProjects() }) { Icon(Icons.Rounded.Folder, "Projects", tint = Oxi.muted) }
+                if (assistant.memorySupported || assistant.context != null) {
+                    IconButton(onClick = { memorySheet = true }) {
+                        Icon(
+                            Icons.Rounded.Psychology,
+                            "Memory and context",
+                            tint = if (assistant.context?.compacting == true) Oxi.copper else Oxi.muted,
+                        )
+                    }
+                }
+                IconButton(onClick = { schedules = true }) {
+                    Icon(Icons.Rounded.Schedule, "Scheduled", tint = if (assistant.nextRun != null) Oxi.copper else Oxi.muted)
+                }
+                if (chat.id != null) IconButton(onClick = { vm.freshAssistant() }) { Icon(Icons.Rounded.AddComment, "Start fresh", tint = Oxi.muted) }
+                ServerSwitchButton(vm, state)
+            },
+        ) else TopBar(
             title = chat.title.ifBlank { "New chat" },
             subtitle = listOfNotNull(
                 state.active?.name?.takeIf { state.servers.size > 1 },
@@ -189,6 +227,8 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (chat.loading && chat.messages.isEmpty()) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center), color = Oxi.copper)
+            } else if (chat.messages.isEmpty() && assistant != null) {
+                EmptyAssistant(Modifier.align(Alignment.Center)) { draft = it; vm.setDraft(chat, it) }
             } else if (chat.messages.isEmpty()) {
                 EmptyChat(chat, Modifier.align(Alignment.Center))
             }
@@ -200,7 +240,11 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
             ) {
                 itemsIndexed(chat.messages) { index, message ->
                     when (message) {
-                        is Message.User -> UserBubble(message, index, chat.id, vm, images) { zoom = it }
+                        is Message.User -> when {
+                            message.report -> ReportRow(message)
+                            message.summary -> SummaryRow(message)
+                            else -> UserBubble(message, index, chat.id, vm, images) { zoom = it }
+                        }
                         is Message.Assistant -> AssistantMessage(message, live = chat.running && index == chat.messages.lastIndex, vm, images) { zoom = it }
                     }
                 }
@@ -228,6 +272,7 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
                 ) { Icon(Icons.Rounded.ArrowDownward, "Jump to the end", tint = Oxi.text, modifier = Modifier.size(18.dp)) }
             }
         }
+        if (assistant != null) ActivityStrip(assistant.activity) { vm.openActivity(it) }
         val todoArgs = remember(chat.messages) { latestTodoArgs(chat.messages) }
         val todos = remember(todoArgs) { parseTodos(todoArgs) }
         if (todos != null && (chat.running || todos.any { it.status != "completed" })) TodoStrip(todos)
@@ -261,6 +306,8 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
         )
     }
     zoom?.let { ImageZoom(it) { zoom = null } }
+    if (schedules) SchedulesSheet(vm, state) { schedules = false }
+    if (memorySheet) MemorySheet(vm, state) { memorySheet = false }
     if (picker) ProviderSheet(vm, state, chat) { picker = false }
     if (rename) {
         var title by remember { mutableStateOf(chat.title) }
@@ -541,6 +588,13 @@ private fun toolVerb(t: Block.Tool): String {
         t.kind == "search" || n == "grep" || n == "glob" || n == "find" -> "Search"
         t.kind == "fetch" || n.contains("fetch") || n.contains("web") -> "Fetch"
         n == "todo_write" || n.contains("todo") -> "Plan"
+        n.endsWith("start_work") -> "Start work"
+        n.endsWith("message_chat") -> "Message chat"
+        n.endsWith("list_projects") -> "Look at projects"
+        n.endsWith("list_chats") -> "Look at chats"
+        n.endsWith("schedule_create") -> "Schedule"
+        n.endsWith("schedule_update") -> "Change schedule"
+        n.endsWith("schedule_delete") -> "Delete schedule"
         else -> t.name.replaceFirstChar { it.uppercase() }.ifBlank { "Tool" }
     }
 }
@@ -635,7 +689,7 @@ private fun ApprovalCard(a: Approval, vm: OxiViewModel) {
             .border(1.dp, Oxi.yellow.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
             .padding(14.dp)
     ) {
-        Text("Allow ${a.tool}?", style = MaterialTheme.typography.titleSmall, color = Oxi.yellow)
+        Text(approvalTitle(a.tool), style = MaterialTheme.typography.titleSmall, color = Oxi.yellow)
         Text(
             a.summary,
             style = MonoSmall,

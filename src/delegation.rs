@@ -28,9 +28,12 @@ pub const CANCEL: &str = "task_cancel";
 pub const NAMES: [&str; 3] = [DELEGATE, STATUS, CANCEL];
 
 /// Whether `text` is a synthetic completion report delivered back to a chat by oxi
-/// (either an orchestrator worker batch or a plain delegated task).
+/// (either an orchestrator worker batch or a plain delegated task), or a prompt one of the
+/// assistant's schedules sent. Nobody typed these.
 pub fn is_report_message(text: &str) -> bool {
-    crate::orchestrator::is_worker_report(text) || text.starts_with("[Delegated task] ")
+    crate::orchestrator::is_worker_report(text)
+        || text.starts_with("[Delegated task] ")
+        || text.starts_with(crate::assistant::SCHEDULED_PREFIX)
 }
 /// How long `delegate_task` waits for the app to take the request.
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -208,6 +211,12 @@ pub enum Request {
     /// Remove a worker's work tree: its changes were merged, or are not wanted.
     Discard {
         task: String,
+    },
+    /// The assistant used one of its tools (see [`crate::assistant`]).
+    Assistant {
+        tool: String,
+        args: Value,
+        reply: u64,
     },
 }
 

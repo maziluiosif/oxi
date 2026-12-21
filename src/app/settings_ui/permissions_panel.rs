@@ -149,7 +149,10 @@ impl OxiApp {
             |ui| {
                 let ask_count = OXI_TOOLS
                     .iter()
-                    .filter(|info| self.conv.settings.oxi_tool_asks(info.name))
+                    .filter(|info| {
+                        info.group != OxiToolGroup::Assistant
+                            && self.conv.settings.oxi_tool_asks(info.name)
+                    })
                     .count();
                 let auto_count = OXI_TOOLS.len().saturating_sub(ask_count);
                 let summary = format!("{ask_count} ask \u{00b7} {auto_count} auto");
@@ -159,6 +162,19 @@ impl OxiApp {
                     }
                 });
                 for group in OxiToolGroup::ALL {
+                    if group == OxiToolGroup::Assistant {
+                        setting_row(
+                            ui,
+                            "Assistant",
+                            Some(
+                                "Runs enabled tools without approval, including on a schedule. Project chats keep their own permissions.",
+                            ),
+                            |ui| {
+                                ui.label("Allow all");
+                            },
+                        );
+                        continue;
+                    }
                     let group_tools: Vec<_> =
                         OXI_TOOLS.iter().filter(|t| t.group == group).collect();
                     let g_ask = group_tools

@@ -344,7 +344,10 @@ impl OxiApp {
                     || cur.git_executable != orig.git_executable
             }
             SettingsTab::ImageGen => cur.image_gen != orig.image_gen,
-            SettingsTab::Connectors => cur.mcp_servers != orig.mcp_servers,
+            SettingsTab::Connectors => {
+                cur.mcp_servers != orig.mcp_servers
+                    || cur.assistant_vault_access != orig.assistant_vault_access
+            }
             SettingsTab::Server | SettingsTab::Storage => false,
             SettingsTab::About => cur.auto_update != orig.auto_update,
         }

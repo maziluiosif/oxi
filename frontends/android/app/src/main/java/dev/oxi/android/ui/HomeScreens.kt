@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Commit
 import androidx.compose.material.icons.rounded.Share
@@ -147,6 +148,9 @@ fun WorkspacesScreen(vm: OxiViewModel, state: UiState) {
                 Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 60.dp).padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (state.assistant != null) {
+                    IconButton(onClick = { vm.openAssistant() }) { Icon(Icons.Rounded.AutoAwesome, "Assistant", tint = Oxi.copper) }
+                }
                 Box(Modifier.weight(1f)) { ServerTitle(state) { servers = true } }
                 IconButton(onClick = { vm.refreshWorkspaces() }) { Icon(Icons.Rounded.Refresh, "Refresh") }
             }
@@ -184,6 +188,8 @@ fun WorkspacesScreen(vm: OxiViewModel, state: UiState) {
                 }
             }
         } else {
+            // The assistant has a screen of its own.
+            val projects = state.workspaces.filter { it.path != state.assistant?.root }
             LazyColumn(
                 Modifier.fillMaxSize().padding(pad),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
@@ -192,8 +198,8 @@ fun WorkspacesScreen(vm: OxiViewModel, state: UiState) {
                 item { UpdateBanner(vm, state) }
                 item { ShareBanner(vm, state, "Pick a project, then a chat") }
                 item { SectionLabel("Projects") }
-                items(state.workspaces, key = { it.path }) { ws -> WorkspaceRow(ws, state.home) { vm.openWorkspace(ws.path) } }
-                if (state.workspaces.isEmpty()) {
+                items(projects, key = { it.path }) { ws -> WorkspaceRow(ws, state.home) { vm.openWorkspace(ws.path) } }
+                if (projects.isEmpty()) {
                     item { Text("No projects with chats yet. Open a folder to start.", color = Oxi.muted, modifier = Modifier.padding(8.dp)) }
                 }
             }

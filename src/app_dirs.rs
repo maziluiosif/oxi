@@ -37,6 +37,11 @@ pub fn is_general_chats_dir(root_path: &str) -> bool {
     std::path::Path::new(root_path) == general_chats_dir()
 }
 
+/// `~/oxi-assistant`: where the assistant's chats run (see [`crate::assistant`]).
+pub fn assistant_chats_dir() -> PathBuf {
+    root(Kind::Home).join("oxi-assistant")
+}
+
 /// The user's home folder: `$HOME` when set, else the platform's profile folder. Windows rarely
 /// sets `HOME`; falling back to the working directory there scattered chats into whatever folder
 /// oxi was started from.
@@ -100,6 +105,7 @@ mod tests {
             cache_dir(),
             home_config_dir(),
             general_chats_dir(),
+            assistant_chats_dir(),
         ] {
             assert!(dir.starts_with(test_root()), "{}", dir.display());
         }

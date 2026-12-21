@@ -36,7 +36,10 @@ pub fn tool_side_effect(name: &str) -> ToolSideEffect {
     match name {
         "read" | "grep" | "find" | "ls" | "codebase_search" | "git_status" | "git_diff"
         | "web_search" | "web_fetch" | "todo_write" | "task" | "scratchpad_read" | "chat_read"
-        | "chat_search" | "task_status" | "task_cancel" => ToolSideEffect::ReadOnly,
+        | "chat_search" | "task_status" | "task_cancel" | "list_projects" | "list_chats"
+        | "worktree_list" => {
+            ToolSideEffect::ReadOnly
+        }
         // Starts another agent, which works on its own: always asked, never in plan mode.
         "delegate_task" => ToolSideEffect::UnknownExternal,
         // `generate_image` writes a PNG into the workspace (and may run a CLI or SSH command).
@@ -177,6 +180,18 @@ fn run_tool_inner(
                 }
                 context.call(name, args)
             });
+        let is_error = result.is_err();
+        let output = result.unwrap_or_else(|error| error);
+        let (output, full_output_path) = file_ops::maybe_spill_truncated(output);
+        return ToolResult {
+            output,
+            is_error,
+            diff: None,
+            full_output_path,
+        };
+    }
+    if crate::assistant::NAMES.contains(&name) {
+        let result = crate::assistant::call(env.delegation.as_deref(), name, args);
         let is_error = result.is_err();
         let output = result.unwrap_or_else(|error| error);
         let (output, full_output_path) = file_ops::maybe_spill_truncated(output);

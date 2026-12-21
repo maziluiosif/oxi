@@ -127,13 +127,13 @@ fn spawn_agent_attempt(
 ) -> tokio::task::JoinHandle<()> {
     executor.spawn(async move {
         let AgentRunRequest {
-            settings,
+            mut settings,
             tunnels,
             acp,
             mcp,
             acp_session_key,
             cwd,
-            chat_for_history,
+            mut chat_for_history,
             approval_rx,
             cancel,
             wire_candidate,
@@ -144,6 +144,7 @@ fn spawn_agent_attempt(
             steer,
         } = request;
 
+        crate::assistant::configure_attempt(&mut settings, &cwd, &acp_session_key);
         let cwd_ref = cwd.as_path();
         let cfg = settings.active_config().clone();
 
@@ -192,6 +193,17 @@ fn spawn_agent_attempt(
             return;
         }
 
+        let assistant_note =
+            crate::assistant::read_note(&crate::delegation::dir_for(&acp_session_key));
+        if assistant_note.is_some()
+            && let Some(i) = crate::settings::ALL_TOOL_NAMES
+                .iter()
+                .position(|n| *n == crate::delegation::DELEGATE)
+            && let Some(on) = settings.tools_enabled.get_mut(i)
+        {
+            // `start_work` takes its place.
+            *on = false;
+        }
         let mut system =
             crate::agent::prompt::build_system_prompt_for_workspace(&settings, cwd_ref);
         let mut enabled = settings.tools_enabled.clone();
@@ -240,6 +252,28 @@ fn spawn_agent_attempt(
         let mut tools = tool_definitions_json(&enabled, settings.bash_timeout_cap_secs);
         if evidence_mode.enabled() && !plan_mode {
             tools.extend(crate::evidence::tools::native_definitions());
+        }
+        // The assistant's own tools, and how things stand in front of the user's message (not in
+        // the system prompt, which has to stay the same for the prompt cache).
+        if let Some(note) = &assistant_note {
+            system.push_str("\n\n");
+            system.push_str(crate::assistant::INSTRUCTIONS);
+            tools.extend(
+                crate::assistant::tool_definitions()
+                    .into_iter()
+                    .filter(|def| {
+                        !plan_mode
+                            || def["function"]["name"]
+                                .as_str()
+                                .is_some_and(crate::agent::approval::allowed_in_plan_mode)
+                    }),
+            );
+            if let Some(last) = chat_for_history
+                .last_mut()
+                .filter(|m| m.role == crate::model::MsgRole::User)
+            {
+                last.text = format!("[oxi]\n{}\n[/oxi]\n\n{}", note.trim(), last.text);
+            }
         }
         // Connects new/changed servers and restarts dead ones; a no-op when everything is up.
         // Blocking (process spawns, HTTP handshakes), so keep it off the async workers.
@@ -382,7 +416,7 @@ fn spawn_agent_attempt(
 
 /// How long the router avoids a provider after a rate-limit / quota error when the provider
 /// did not report when its window resets.
-const QUOTA_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+pub(super) const QUOTA_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 fn first_line(s: &str) -> &str {
     let line = s.lines().next().unwrap_or(s);
@@ -475,7 +509,7 @@ pub fn spawn_acp_attach(
 ) -> tokio::task::JoinHandle<()> {
     executor.spawn(async move {
         let AcpAttachRun {
-            settings,
+            mut settings,
             acp,
             acp_session_key,
             cwd,
@@ -484,6 +518,7 @@ pub fn spawn_acp_attach(
             plan_mode,
             undo_journal,
         } = run;
+        crate::assistant::configure_attempt(&mut settings, &cwd, &acp_session_key);
         checkpoint_before_acp_turn(&cwd, &undo_journal).await;
         let attached = acp
             .attach(crate::agent::acp::AcpAttach {
@@ -567,6 +602,10 @@ async fn run_acp_turn(
             "{}\n\n{text}",
             crate::orchestrator::turn_preamble(team.as_ref(), &workers)
         )
+    } else if let Some(note) =
+        crate::assistant::read_note(&crate::delegation::dir_for(&acp_session_key))
+    {
+        format!("{}\n\n{text}", crate::assistant::turn_preamble(&note))
     } else {
         text
     };

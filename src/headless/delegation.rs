@@ -44,6 +44,8 @@ pub(super) struct HeadlessDelegatedTask {
     parent_chat: String,
     /// Parent workspace root path.
     parent_root: String,
+    /// Project the task works in: the parent's, except for work the assistant starts.
+    work_root: String,
     pub(super) status: Status,
     prompt: String,
     plan_mode: bool,
@@ -54,6 +56,12 @@ pub(super) struct HeadlessDelegatedTask {
     cleanup: Option<Cleanup>,
     checkout_lease: Option<std::fs::File>,
     parent_deleted: bool,
+    /// Snapshot commit for assistant-started worktrees that auto-merge on completion.
+    base: Option<String>,
+    /// True for assistant `start_work` tasks created in a worktree that auto-merges on completion.
+    auto_merge: bool,
+    /// Summary of auto-merge / cleanup appended to the assistant's delivery report.
+    merge_note: Option<String>,
 }
 
 impl HeadlessDelegatedTask {
@@ -117,6 +125,16 @@ impl HeadlessDelegatedTask {
             "cleaning_up": self.cleanup.is_some() || self.discard_pending,
         })
     }
+}
+
+/// See [`Server::start_assistant_task`].
+pub(super) struct AssistantWork {
+    pub root: String,
+    pub config: ProviderConfig,
+    pub title: String,
+    pub prompt: String,
+    pub worktree: bool,
+    pub existing: Option<String>,
 }
 
 fn prepare_in_background(
@@ -424,6 +442,7 @@ impl Server {
                 parent: parent.to_string(),
                 parent_chat: parent_chat.to_string(),
                 parent_root: parent_root.to_string(),
+                work_root: parent_root.to_string(),
                 status: record.status,
                 prompt: String::new(),
                 plan_mode: false,
@@ -434,6 +453,9 @@ impl Server {
                 cleanup: None,
                 checkout_lease: None,
                 parent_deleted: false,
+                base: None,
+                auto_merge: false,
+                merge_note: None,
             };
             task.save();
             self.delegations.push(task);
@@ -441,7 +463,7 @@ impl Server {
         Ok(())
     }
 
-    fn delegation_parent(&self, dir: &Path) -> Option<(String, String, String)> {
+    pub(super) fn delegation_parent(&self, dir: &Path) -> Option<(String, String, String)> {
         self.chats.iter().find_map(|(id, chat)| {
             let acp_key = acp_session_key_for(id, chat.session.config.as_ref());
             (crate::delegation::dir_for(&acp_key) == dir)
@@ -478,7 +500,7 @@ impl Server {
             .to_string()
     }
 
-    fn chat_is_busy(&self, chat_id: &str) -> bool {
+    pub(super) fn chat_is_busy(&self, chat_id: &str) -> bool {
         self.chats
             .get(chat_id)
             .is_some_and(|c| c.run.is_some() || !c.queued.is_empty())
@@ -491,6 +513,12 @@ impl Server {
                     .chat
                     .as_deref()
                     .is_some_and(|f| self.chat_is_busy(f)))
+    }
+
+    fn holds_checkout(&self, t: &HeadlessDelegatedTask) -> bool {
+        self.active_worker(t)
+            || t.cleanup.is_some()
+            || (!t.is_worker() && t.status.worktree.is_none() && !t.status.state.ended())
     }
 
     fn running_workers(&self, dir: &Path, except: Option<usize>) -> usize {
@@ -512,6 +540,10 @@ impl Server {
                 }
             }
             Request::Spawn { batch, workers } => self.spawn_workers(dir, &batch, workers),
+            Request::Assistant { tool, args, reply } => {
+                let result = self.assistant_call(dir, &tool, &args);
+                crate::orchestrator::reply(dir, reply, &result);
+            }
             Request::Message { task, text, reply } => {
                 let result = self.message_worker(dir, &task, text);
                 crate::orchestrator::reply(dir, reply, &result);
@@ -598,6 +630,7 @@ impl Server {
                     parent: parent.clone(),
                     parent_chat,
                     parent_root: parent_root.clone(),
+                    work_root: parent_root.clone(),
                     status,
                     prompt: task_prompt(&parent_label, &prompt),
                     plan_mode,
@@ -608,6 +641,9 @@ impl Server {
                     cleanup: None,
                     checkout_lease: None,
                     parent_deleted: false,
+                    base: None,
+                    auto_merge: false,
+                    merge_note: None,
                 };
                 delegated.save();
                 if delegated.prep_rx.is_none() {
@@ -753,6 +789,7 @@ impl Server {
                 dir: dir.to_path_buf(),
                 parent: parent_acp.clone(),
                 parent_chat,
+                work_root: root.clone(),
                 parent_root: root,
                 status,
                 prompt: worker_prompt(&lead, w.access, own_tree, &w.prompt),
@@ -764,6 +801,9 @@ impl Server {
                 cleanup: None,
                 checkout_lease,
                 parent_deleted: false,
+                base: None,
+                auto_merge: false,
+                merge_note: None,
             };
             task.save();
             touched_parent = Some(parent_acp);
@@ -772,6 +812,144 @@ impl Server {
         if let Some(parent) = touched_parent {
             self.notify_delegations_for(&parent);
         }
+    }
+
+    /// Chat `id` is doing something the assistant handed it.
+    pub(super) fn is_assistant_work(&self, id: &str) -> bool {
+        self.delegations.iter().any(|t| {
+            !t.status.state.ended()
+                && t.status.chat.as_deref() == Some(id)
+                && crate::assistant::is_chats_dir(&t.parent_root)
+        })
+    }
+
+    /// A task the assistant hands to `work_root`: a new chat there, or (`existing`) one more
+    /// turn of a chat it already has. Reports back like any delegated task.
+    ///
+    /// Returns the task id and an optional short note explaining worktree / fallback placement.
+    pub(super) fn start_assistant_task(
+        &mut self,
+        dir: &Path,
+        work: AssistantWork,
+    ) -> Result<(String, Option<String>), String> {
+        let (parent_chat, parent, parent_root) = self
+            .delegation_parent(dir)
+            .ok_or("The assistant's chat is not open in oxi.")?;
+        let task = format!("d{:08x}", rand::random::<u32>());
+        let mut delegated = HeadlessDelegatedTask {
+            dir: dir.to_path_buf(),
+            parent: parent.clone(),
+            parent_chat,
+            parent_root,
+            work_root: work.root.clone(),
+            status: Status {
+                task: task.clone(),
+                state: TaskState::Starting,
+                provider: work.config.provider.slug().to_string(),
+                model: work.config.model_id.clone(),
+                title: work.title,
+                chat: work.existing.clone(),
+                worktree: None,
+                result: None,
+                error: None,
+                worker: None,
+            },
+            prompt: work.prompt,
+            plan_mode: false,
+            prep_rx: None,
+            ended_at: None,
+            delivered: false,
+            discard_pending: false,
+            cleanup: None,
+            checkout_lease: None,
+            parent_deleted: false,
+            base: None,
+            auto_merge: false,
+            merge_note: None,
+        };
+        let mut note = None;
+        if let Some(id) = work.existing {
+            self.load_chat(&work.root, &id)?;
+            let chat = self.chats.remove(&id).ok_or("That chat is gone.")?;
+            let prompt = Prompt {
+                text: delegated.prompt.clone(),
+                attachments: Vec::new(),
+                plan: None,
+                evidence: None,
+                request: None,
+                agent_options: Vec::new(),
+            };
+            self.start_turn(chat, prompt)?;
+            delegated.status.state = TaskState::Running;
+            self.notify("chats_changed", json!({"root": work.root}));
+        } else {
+            let root = PathBuf::from(&work.root);
+            if git_has_commits(&root) {
+                let mut own_tree = work.worktree;
+                if !own_tree {
+                    match crate::delegation::reserve_checkout(&checkout_path(&work.root))? {
+                        Some(lease) => delegated.checkout_lease = Some(lease),
+                        None => {
+                            own_tree = true;
+                            note = Some(
+                                "Started in an isolated git worktree because another task holds the main checkout; it will auto-merge when done cleanly."
+                                    .to_string(),
+                            );
+                        }
+                    }
+                } else {
+                    note = Some(
+                        "Started in an isolated git worktree; it will auto-merge when done cleanly."
+                            .to_string(),
+                    );
+                }
+                if own_tree {
+                    delegated.auto_merge = true;
+                    delegated.prep_rx = Some(prepare_in_background(move || {
+                        let base = crate::git::handoff::snapshot(&root)?;
+                        let worktree = crate::git::worktree::create_at(&root, Some(&base))?;
+                        Ok(Prepared {
+                            worktree: Some(worktree),
+                            base: Some(base),
+                        })
+                    }));
+                } else {
+                    self.start_delegated_chat(&mut delegated, &work.root, &work.config);
+                    if delegated.status.state == TaskState::Failed {
+                        return Err(delegated
+                            .status
+                            .error
+                            .unwrap_or_else(|| "The chat did not start.".into()));
+                    }
+                }
+            } else {
+                if let Ok(Some(lease)) =
+                    crate::delegation::reserve_checkout(&checkout_path(&work.root))
+                {
+                    delegated.checkout_lease = Some(lease);
+                    note = Some(
+                        "Started directly in the project folder: not a git repository with commits yet, so no worktree was created."
+                            .to_string(),
+                    );
+                } else {
+                    note = Some(
+                        "Started directly in the project folder: not a git repository with commits yet, so no worktree was created (another task may be active in this folder)."
+                            .to_string(),
+                    );
+                }
+                self.start_delegated_chat(&mut delegated, &work.root, &work.config);
+                if delegated.status.state == TaskState::Failed {
+                    return Err(delegated
+                        .status
+                        .error
+                        .unwrap_or_else(|| "The chat did not start.".into()));
+                }
+            }
+        }
+        delegated.save();
+        self.delegations.push(delegated);
+        self.notify_delegations_for(&parent);
+        Ok((task, note))
     }
 
     fn start_delegated_chat(
@@ -825,7 +1003,7 @@ impl Server {
                 task.status.worktree = Some(wt.clone());
                 self.notify(
                     "worktree_added",
-                    json!({"path": wt, "parent_root": task.parent_root}),
+                    json!({"path": wt, "parent_root": task.work_root}),
                 );
                 wt
             }
@@ -834,8 +1012,11 @@ impl Server {
                 .worker
                 .as_ref()
                 .map(|w| w.root.clone())
-                .unwrap_or_else(|| task.parent_root.clone()),
+                .unwrap_or_else(|| task.work_root.clone()),
         };
+        if !task.is_worker() {
+            task.base = prepared.base.clone();
+        }
         if let Some(w) = task.status.worker.as_mut() {
             w.base = prepared.base;
             if let Some(path) = &prepared.worktree {
@@ -850,7 +1031,7 @@ impl Server {
         self.start_delegated_chat(task, &root, &config);
     }
 
-    fn follow_delegations(&mut self) {
+    pub(super) fn follow_delegations(&mut self) {
         let mut tasks = std::mem::take(&mut self.delegations);
         let mut dirty_parents: Vec<String> = Vec::new();
         let mut mark_dirty = |parent: &str| {
@@ -901,15 +1082,30 @@ impl Server {
             if task.status.state == TaskState::Running && self.check_delegated_chat(task) {
                 mark_dirty(&task.parent);
             }
-            if task.checkout_lease.is_some() && !self.active_worker(task) {
+            if task.checkout_lease.is_some() && !self.holds_checkout(task) {
                 task.checkout_lease = None;
             }
         }
 
-        // Reports: a plain task's as soon as it ended; a worker's once its batch ended.
+        drop(mark_dirty);
+        self.delegations = tasks;
+        self.finish_discards(&mut dirty_parents);
+        self.start_assistant_auto_merges(&mut dirty_parents);
+        let mut tasks = std::mem::take(&mut self.delegations);
+        let mut mark_dirty = |parent: &str| {
+            if !dirty_parents.iter().any(|p| p == parent) {
+                dirty_parents.push(parent.to_string());
+            }
+        };
+
+        // Reports: a plain task's as soon as it ended (and any auto-merge finished); a worker's
+        // once its batch ended.
         for i in 0..tasks.len() {
             let task = &tasks[i];
             if !task.status.state.ended() || task.delivered {
+                continue;
+            }
+            if task.cleanup.is_some() || needs_auto_merge(task) {
                 continue;
             }
             if task
@@ -923,7 +1119,28 @@ impl Server {
                 if !crate::delegation::fetched(&tasks[i].dir, &tasks[i].status.task) {
                     let chat_id = tasks[i].parent_chat.clone();
                     let root = tasks[i].parent_root.clone();
-                    let text = report_message(&tasks[i].status);
+                    let kept_note = tasks[i]
+                        .status
+                        .worktree
+                        .as_deref()
+                        .filter(|_| {
+                            tasks[i].auto_merge
+                                && tasks[i].merge_note.is_none()
+                                && matches!(
+                                    tasks[i].status.state,
+                                    TaskState::Failed | TaskState::Cancelled
+                                )
+                        })
+                        .map(|wt| {
+                            format!(
+                                "Worktree kept intact at {wt} (no auto-merge was run because the task did not complete cleanly)."
+                            )
+                        });
+                    let text = format_assistant_report(
+                        &tasks[i].status,
+                        tasks[i].merge_note.as_deref(),
+                        kept_note.as_deref(),
+                    );
                     self.deliver_to_chat(&chat_id, &root, text);
                 }
                 mark_dirty(&tasks[i].parent);
@@ -971,9 +1188,48 @@ impl Server {
         }
 
         self.delegations = tasks;
-        self.finish_discards(&mut dirty_parents);
         for parent in dirty_parents {
             self.notify_delegations_for(&parent);
+        }
+    }
+
+    fn start_assistant_auto_merges(&mut self, dirty_parents: &mut Vec<String>) {
+        for i in 0..self.delegations.len() {
+            if !needs_auto_merge(&self.delegations[i]) {
+                continue;
+            }
+            let root = self.delegations[i].work_root.clone();
+            let wt = self.delegations[i].status.worktree.clone().unwrap();
+            let base = self.delegations[i].base.clone().unwrap();
+            let id = self.delegations[i].status.task.clone();
+            let parent = self.delegations[i].parent.clone();
+            match crate::delegation::reserve_checkout(&checkout_path(&root)) {
+                Ok(Some(lease)) => {
+                    self.delegations[i].checkout_lease = Some(lease);
+                    self.start_cleanup(i, None, move || {
+                        auto_merge_assistant_worktree(&id, &root, &wt, &base)
+                    });
+                    if !dirty_parents.iter().any(|p| p == &parent) {
+                        dirty_parents.push(parent);
+                    }
+                }
+                Ok(None) => {
+                    // Serialized behind an active direct task or another merge on this project.
+                }
+                Err(e) => {
+                    let msg = format!(
+                        "Auto-merge skipped for task {id}; worktree kept at {wt}: {e}"
+                    );
+                    let t = &mut self.delegations[i];
+                    t.auto_merge = false;
+                    t.merge_note = Some(msg.clone());
+                    t.status.error = Some(msg);
+                    t.save();
+                    if !dirty_parents.iter().any(|p| p == &parent) {
+                        dirty_parents.push(parent);
+                    }
+                }
+            }
         }
     }
 
@@ -1071,7 +1327,7 @@ impl Server {
         true
     }
 
-    fn deliver_to_chat(&mut self, chat_id: &str, root: &str, text: String) {
+    pub(super) fn deliver_to_chat(&mut self, chat_id: &str, root: &str, text: String) {
         if self.load_chat(root, chat_id).is_err() {
             return;
         }
@@ -1289,9 +1545,18 @@ impl Server {
                 let parent_deleted = t.parent_deleted;
                 let parent = t.parent.clone();
                 let parent_chat = t.parent_chat.clone();
+                let was_assistant_auto_merge = t.auto_merge && !t.is_worker();
                 let t = &mut self.delegations[i];
                 t.cleanup = None;
                 t.discard_pending = false;
+                if was_assistant_auto_merge {
+                    t.checkout_lease = None;
+                    t.auto_merge = false;
+                    let note = match &result {
+                        Ok(msg) | Err(msg) => msg.clone(),
+                    };
+                    t.merge_note = Some(note);
+                }
                 crate::orchestrator::record_cleanup(&mut t.status, &result);
                 t.save();
                 if let Some(reply) = reply {
@@ -1300,15 +1565,7 @@ impl Server {
                 if result.is_ok()
                     && let Some(wt) = root.as_deref()
                 {
-                    let to_close: Vec<String> = self
-                        .chats
-                        .iter()
-                        .filter(|(_, c)| c.root == wt)
-                        .map(|(id, c)| acp_session_key_for(id, c.session.config.as_ref()))
-                        .collect();
-                    for acp_key in to_close {
-                        self.acp.close(&acp_key);
-                    }
+                    self.close_worktree_sessions(wt);
                     self.notify("worktree_removed", json!({"path": wt}));
                 }
                 if !parent_deleted || result.is_err() {
@@ -1340,5 +1597,744 @@ impl Server {
         self.delegations.retain(|t| {
             !t.parent_deleted || t.cleanup.is_some() || t.discard_pending || t.prep_rx.is_some()
         });
+    }
+
+    pub(super) fn close_worktree_sessions(&mut self, wt: &str) {
+        let wt_norm = crate::session_store::normalize_root(wt);
+        let wt_canon = Path::new(&wt_norm).canonicalize().ok();
+        let to_close: Vec<String> = self
+            .chats
+            .iter()
+            .filter(|(_, c)| {
+                let root_norm = crate::session_store::normalize_root(&c.root);
+                root_norm == wt_norm
+                    || wt_canon.as_deref().is_some_and(|wc| {
+                        Path::new(&root_norm)
+                            .canonicalize()
+                            .ok()
+                            .is_some_and(|rc| rc == wc)
+                    })
+            })
+            .map(|(id, c)| acp_session_key_for(id, c.session.config.as_ref()))
+            .collect();
+        for acp_key in to_close {
+            self.acp.close(&acp_key);
+        }
+    }
+
+    pub(super) fn recorded_worktree_base(&self, wt: &str) -> Option<String> {
+        let wt_norm = crate::session_store::normalize_root(wt);
+        self.delegations.iter().rev().find_map(|t| {
+            let task_wt = t.status.worktree.as_deref()?;
+            (crate::session_store::normalize_root(task_wt) == wt_norm)
+                .then(|| t.base.clone().or_else(|| t.status.worker.as_ref()?.base.clone()))
+                .flatten()
+        })
+    }
+
+    pub(super) fn worktree_has_active_chat(&self, wt: &str) -> bool {
+        let wt_norm = crate::session_store::normalize_root(wt);
+        let wt_canon = Path::new(&wt_norm).canonicalize().ok();
+        let same = |candidate: &str| {
+            let norm = crate::session_store::normalize_root(candidate);
+            norm == wt_norm
+                || wt_canon.as_deref().is_some_and(|wc| {
+                    Path::new(&norm)
+                        .canonicalize()
+                        .ok()
+                        .is_some_and(|rc| rc == wc)
+                })
+        };
+        let active_chat = self.chats.iter().any(|(_, c)| {
+            same(&c.root) && (c.run.is_some() || c.pending_approval.is_some())
+        });
+        let active_task = self.delegations.iter().any(|t| {
+            t.status.worktree.as_deref().is_some_and(same)
+                && (!t.status.state.ended() || t.cleanup.is_some())
+        });
+        active_chat || active_task
+    }
+}
+
+const MAX_DELEGATED_REPORT_CHARS: usize = 1500;
+const POST_MERGE_CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PostMergeCheck {
+    Passed,
+    Failed(String),
+    NotApplicable,
+    Unavailable(String),
+}
+
+/// Truncate `text` to at most `max_chars` Unicode scalar values, preferring a line boundary in the
+/// last third of the window so reports stay readable and never split UTF-8 characters.
+fn truncate_utf8(text: &str, max_chars: usize) -> (String, bool) {
+    if text.chars().count() <= max_chars {
+        return (text.to_string(), false);
+    }
+    let byte_limit = text
+        .char_indices()
+        .nth(max_chars)
+        .map_or(text.len(), |(idx, _)| idx);
+    let slice = &text[..byte_limit];
+    let min_nl = byte_limit * 2 / 3;
+    let cut = slice
+        .rfind('\n')
+        .filter(|&pos| pos >= min_nl)
+        .unwrap_or(byte_limit);
+    (text[..cut].trim_end().to_string(), true)
+}
+
+fn format_assistant_report(
+    status: &Status,
+    merge_note: Option<&str>,
+    kept_worktree_note: Option<&str>,
+) -> String {
+    let mut bounded = status.clone();
+    let mut truncated = false;
+    if let Some(result) = bounded.result.as_deref() {
+        let (short, did_truncate) = truncate_utf8(result.trim(), MAX_DELEGATED_REPORT_CHARS);
+        bounded.result = Some(short);
+        truncated = did_truncate;
+    }
+    let mut text = report_message(&bounded);
+    if truncated {
+        let chat_ref = status
+            .chat
+            .as_deref()
+            .map(|c| {
+                Path::new(c)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(c)
+            })
+            .unwrap_or("unknown");
+        text.push_str(&format!(
+            "\n\n[Report truncated at {MAX_DELEGATED_REPORT_CHARS} chars; use chat_read on \"{chat_ref}\" for full details.]"
+        ));
+    }
+    if let Some(note) = merge_note
+        && status.error.as_deref() != Some(note)
+    {
+        text.push_str(&format!("\n\nWorktree: {note}"));
+    } else if let Some(note) = kept_worktree_note {
+        text.push_str(&format!("\n\n{note}"));
+    }
+    text
+}
+
+fn summarize_check_error(stderr: &str, stdout: &str) -> String {
+    let source = if !stderr.trim().is_empty() {
+        stderr
+    } else {
+        stdout
+    };
+    let error_lines: Vec<&str> = source
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .filter(|l| l.contains("error") || l.contains("-->"))
+        .take(6)
+        .collect();
+    let chosen: Vec<&str> = if error_lines.is_empty() {
+        source
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .take(5)
+            .collect()
+    } else {
+        error_lines
+    };
+    truncate_utf8(&chosen.join("\n"), 500).0
+}
+
+pub(super) fn run_post_merge_check(root: &Path, timeout: Duration) -> PostMergeCheck {
+    if !root.join("Cargo.toml").is_file() {
+        return PostMergeCheck::NotApplicable;
+    }
+    let mut child = match std::process::Command::new("cargo")
+        .args(["check", "--lib", "--message-format=short"])
+        .current_dir(root)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return PostMergeCheck::Unavailable(format!("could not run cargo check: {e}")),
+    };
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut s) = stdout_pipe {
+            let _ = std::io::Read::read_to_string(&mut s, &mut buf);
+        }
+        buf
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut s) = stderr_pipe {
+            let _ = std::io::Read::read_to_string(&mut s, &mut buf);
+        }
+        buf
+    });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_reader.join();
+                    let _ = stderr_reader.join();
+                    return PostMergeCheck::Unavailable(format!(
+                        "cargo check timed out after {}s",
+                        timeout.as_secs()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return PostMergeCheck::Unavailable(format!("cargo check wait error: {e}"));
+            }
+        }
+    };
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    if status.success() {
+        PostMergeCheck::Passed
+    } else {
+        PostMergeCheck::Failed(summarize_check_error(&stderr, &stdout))
+    }
+}
+
+fn git_has_commits(root: &Path) -> bool {
+    git2::Repository::discover(root)
+        .and_then(|repo| repo.head().and_then(|head| head.peel_to_commit()).map(|_| ()))
+        .is_ok()
+}
+
+fn needs_auto_merge(t: &HeadlessDelegatedTask) -> bool {
+    t.auto_merge
+        && t.status.state == TaskState::Completed
+        && t.status.worktree.is_some()
+        && t.base.is_some()
+        && t.cleanup.is_none()
+}
+
+fn auto_merge_assistant_worktree(
+    id: &str,
+    root: &str,
+    wt: &str,
+    base: &str,
+) -> Result<String, String> {
+    auto_merge_assistant_worktree_with_check(id, root, wt, base, |dir| {
+        run_post_merge_check(dir, POST_MERGE_CHECK_TIMEOUT)
+    })
+}
+
+pub(super) fn auto_merge_assistant_worktree_with_check(
+    id: &str,
+    root: &str,
+    wt: &str,
+    base: &str,
+    check: impl FnOnce(&Path) -> PostMergeCheck,
+) -> Result<String, String> {
+    let applied = crate::git::handoff::apply_onto(Path::new(root), Path::new(wt), base)
+        .map_err(|e| format!("Auto-merge skipped for task {id}; worktree kept at {wt}: {e}"))?;
+    if !applied.conflicts.is_empty() || !applied.unresolved.is_empty() {
+        let mut parts = Vec::new();
+        if !applied.conflicts.is_empty() {
+            parts.push(format!(
+                "conflict markers left in: {}",
+                applied.conflicts.join(", ")
+            ));
+        }
+        if !applied.unresolved.is_empty() {
+            parts.push(format!(
+                "unresolved binary/deleted paths (main checkout kept its version): {}",
+                applied.unresolved.join(", ")
+            ));
+        }
+        return Err(format!(
+            "Auto-merge stopped with conflicts ({}). Worktree kept intact at {wt}.",
+            parts.join("; ")
+        ));
+    }
+    if applied.files.is_empty() {
+        crate::orchestrator::remove_applied_tree(Path::new(wt), &applied.tree)?;
+        return Ok(format!(
+            "No file changes were made; worktree {wt} and its branch were removed."
+        ));
+    }
+    let files = applied.files.join(", ");
+    let count = applied.files.len();
+    match check(Path::new(root)) {
+        PostMergeCheck::Passed => {
+            crate::orchestrator::remove_applied_tree(Path::new(wt), &applied.tree)?;
+            Ok(format!(
+                "Merged {count} file(s) cleanly into the main checkout as uncommitted changes ({files}), `cargo check --lib` passed, and removed worktree {wt} and its branch."
+            ))
+        }
+        PostMergeCheck::Failed(err) => Err(format!(
+            "Merged {count} file(s) cleanly into the main checkout ({files}), but `cargo check --lib` failed. Worktree kept at {wt} for inspection.\n{err}"
+        )),
+        PostMergeCheck::NotApplicable => {
+            crate::orchestrator::remove_applied_tree(Path::new(wt), &applied.tree)?;
+            Ok(format!(
+                "Merged {count} file(s) cleanly into the main checkout as uncommitted changes ({files}); integrat fără conflicte, netestat combinat (nu e repo Rust). Removed worktree {wt} and its branch."
+            ))
+        }
+        PostMergeCheck::Unavailable(reason) => {
+            crate::orchestrator::remove_applied_tree(Path::new(wt), &applied.tree)?;
+            Ok(format!(
+                "Merged {count} file(s) cleanly into the main checkout as uncommitted changes ({files}); integrat fără conflicte, netestat combinat ({reason}). Removed worktree {wt} and its branch."
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn init_repo(name: &str) -> PathBuf {
+        let dir = crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), name, "d");
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        std::fs::write(dir.join("a.txt"), "line1\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-m", "init"]);
+        dir.canonicalize().unwrap()
+    }
+
+    fn branch_exists(repo: &Path, branch: &str) -> bool {
+        Command::new("git")
+            .args(["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+            .current_dir(repo)
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    fn current_branch(dir: &Path) -> String {
+        let out = Command::new("git")
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn test_server_with_assistant(name: &str) -> (Server, String, String, PathBuf) {
+        crate::secrets::use_mock_store();
+        let (tx, _rx) = mpsc::channel();
+        let mut server = Server::new(tx, crate::headless::AgentExecutor::new().unwrap(), false);
+        server.settings_pinned = true;
+        // Isolate assistant chat files per test so parallel tests sharing `chats_dir()` stay clean.
+        let asst_dir = crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), name, "asst")
+            .join("oxi-assistant");
+        std::fs::create_dir_all(&asst_dir).unwrap();
+        let asst_root = crate::session_store::normalize_root(
+            &asst_dir.canonicalize().unwrap().to_string_lossy(),
+        );
+        let config = SessionConfig::from_provider(server.settings.active_config());
+        let mut chat = Chat::new(asst_root.clone(), empty_session("Assistant".into(), config));
+        chat.save().unwrap();
+        let chat_id = chat.id().unwrap().to_string();
+        let acp_key = acp_session_key_for(&chat_id, chat.session.config.as_ref());
+        let mailbox = crate::delegation::dir_for(&acp_key);
+        std::fs::create_dir_all(&mailbox).unwrap();
+        server.chats.insert(chat_id.clone(), chat);
+        (server, chat_id, asst_root, mailbox)
+    }
+
+    fn pump_until(server: &mut Server, mut done: impl FnMut(&Server) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(server) {
+            assert!(Instant::now() < deadline, "timed out waiting for delegation");
+            server.follow_delegations();
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn make_worktree_task(
+        server: &Server,
+        parent_chat: &str,
+        parent_root: &str,
+        mailbox: &Path,
+        repo: &Path,
+    ) -> (HeadlessDelegatedTask, PathBuf, String) {
+        let base = crate::git::handoff::snapshot(repo).unwrap();
+        let wt = crate::git::worktree::create_at(repo, Some(&base)).unwrap();
+        let wt_norm = crate::session_store::normalize_root(&wt.to_string_lossy());
+        let branch = current_branch(&wt);
+        let parent_acp = acp_session_key_for(
+            parent_chat,
+            server.chats[parent_chat].session.config.as_ref(),
+        );
+        let task = HeadlessDelegatedTask {
+            dir: mailbox.to_path_buf(),
+            parent: parent_acp,
+            parent_chat: parent_chat.to_string(),
+            parent_root: parent_root.to_string(),
+            work_root: crate::session_store::normalize_root(&repo.to_string_lossy()),
+            status: Status {
+                task: format!("t{:08x}", rand::random::<u32>()),
+                state: TaskState::Completed,
+                provider: "openai".into(),
+                model: "test".into(),
+                title: "WT task".into(),
+                chat: None,
+                worktree: Some(wt_norm),
+                result: Some("Done concisely.".into()),
+                error: None,
+                worker: None,
+            },
+            prompt: "task".into(),
+            plan_mode: false,
+            prep_rx: None,
+            ended_at: Some(Instant::now() - Duration::from_secs(5)),
+            delivered: false,
+            discard_pending: false,
+            cleanup: None,
+            checkout_lease: None,
+            parent_deleted: false,
+            base: Some(base),
+            auto_merge: true,
+            merge_note: None,
+        };
+        (task, wt, branch)
+    }
+
+    #[test]
+    fn assistant_second_concurrent_task_gets_auto_worktree_with_snapshot() {
+        let repo = init_repo("asst_wt_select");
+        std::fs::write(repo.join("a.txt"), "uncommitted\n").unwrap();
+        let repo_str = crate::session_store::normalize_root(&repo.to_string_lossy());
+        let (mut server, _chat_id, _asst_root, mailbox) =
+            test_server_with_assistant("asst_wt_select");
+        let cfg = server.settings.active_config().clone();
+
+        // First task acquires the main checkout lease (will fail to hit a real API, so construct
+        // an active direct task holding the lease directly).
+        let lease = crate::delegation::reserve_checkout(&checkout_path(&repo_str))
+            .unwrap()
+            .expect("first lease must succeed");
+        let parent_acp = acp_session_key_for(&_chat_id, server.chats[&_chat_id].session.config.as_ref());
+        server.delegations.push(HeadlessDelegatedTask {
+            dir: mailbox.clone(),
+            parent: parent_acp,
+            parent_chat: _chat_id.clone(),
+            parent_root: _asst_root.clone(),
+            work_root: repo_str.clone(),
+            status: Status {
+                task: "t_direct".into(),
+                state: TaskState::Running,
+                provider: "openai".into(),
+                model: "test".into(),
+                title: "Direct".into(),
+                chat: None,
+                worktree: None,
+                result: None,
+                error: None,
+                worker: None,
+            },
+            prompt: "direct".into(),
+            plan_mode: false,
+            prep_rx: None,
+            ended_at: None,
+            delivered: false,
+            discard_pending: false,
+            cleanup: None,
+            checkout_lease: Some(lease),
+            parent_deleted: false,
+            base: None,
+            auto_merge: false,
+            merge_note: None,
+        });
+
+        // Second simultaneous task with worktree=false automatically gets a worktree + snapshot.
+        let (task_id, note) = server
+            .start_assistant_task(
+                &mailbox,
+                AssistantWork {
+                    root: repo_str.clone(),
+                    config: cfg,
+                    title: "Second".into(),
+                    prompt: "Edit in isolation".into(),
+                    worktree: false,
+                    existing: None,
+                },
+            )
+            .unwrap();
+        assert!(
+            note.as_deref().is_some_and(|n| n.contains("worktree")),
+            "expected auto-worktree note: {note:?}"
+        );
+        let idx = server
+            .delegations
+            .iter()
+            .position(|t| t.status.task == task_id)
+            .unwrap();
+        assert!(server.delegations[idx].auto_merge);
+        let rx = server.delegations[idx].prep_rx.take().expect("prep_rx set");
+        let prepared = rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .expect("worktree prepared");
+        let wt = prepared.worktree.expect("worktree path");
+        assert!(prepared.base.is_some(), "snapshot base saved");
+        assert_eq!(
+            std::fs::read_to_string(wt.join("a.txt")).unwrap(),
+            "uncommitted\n",
+            "worktree snapshot must include uncommitted changes"
+        );
+        let _ = crate::orchestrator::remove_worker_tree(&wt);
+    }
+
+    #[test]
+    fn assistant_auto_merge_clean_merges_and_removes_worktree() {
+        let repo = init_repo("asst_wt_clean");
+        let (mut server, chat_id, asst_root, mailbox) =
+            test_server_with_assistant("asst_wt_clean");
+        let (task, wt, branch) = make_worktree_task(&server, &chat_id, &asst_root, &mailbox, &repo);
+        std::fs::write(wt.join("a.txt"), "line1\nline2\n").unwrap();
+        std::fs::write(wt.join("added.txt"), "new file\n").unwrap();
+        server.delegations.push(task);
+
+        pump_until(&mut server, |s| s.delegations[0].delivered);
+
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "line1\nline2\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("added.txt")).unwrap(),
+            "new file\n"
+        );
+        assert!(!wt.exists(), "worktree should be removed");
+        assert!(!branch_exists(&repo, &branch), "oxi branch should be removed");
+        let note = server.delegations[0].merge_note.as_deref().unwrap_or("");
+        assert!(
+            note.contains("Merged") && note.contains("Removed")
+                && note.contains("integrat fără conflicte, netestat combinat"),
+            "{note}"
+        );
+        assert!(server.delegations[0].checkout_lease.is_none());
+    }
+
+    #[test]
+    fn assistant_auto_merge_no_changes_removes_worktree() {
+        let repo = init_repo("asst_wt_empty");
+        let (mut server, chat_id, asst_root, mailbox) =
+            test_server_with_assistant("asst_wt_empty");
+        let (task, wt, branch) = make_worktree_task(&server, &chat_id, &asst_root, &mailbox, &repo);
+        server.delegations.push(task);
+
+        pump_until(&mut server, |s| s.delegations[0].delivered);
+
+        assert!(!wt.exists(), "empty worktree should be removed");
+        assert!(!branch_exists(&repo, &branch), "oxi branch should be removed");
+        let note = server.delegations[0].merge_note.as_deref().unwrap_or("");
+        assert!(note.contains("No file changes"), "{note}");
+    }
+
+    #[test]
+    fn assistant_auto_merge_conflict_keeps_worktree_and_reports_files() {
+        let repo = init_repo("asst_wt_conflict");
+        let (mut server, chat_id, asst_root, mailbox) =
+            test_server_with_assistant("asst_wt_conflict");
+        let (task, wt, branch) = make_worktree_task(&server, &chat_id, &asst_root, &mailbox, &repo);
+        std::fs::write(repo.join("a.txt"), "main edit\n").unwrap();
+        std::fs::write(wt.join("a.txt"), "worker edit\n").unwrap();
+        server.delegations.push(task);
+
+        pump_until(&mut server, |s| s.delegations[0].delivered);
+
+        assert!(wt.exists(), "conflicting worktree must be kept");
+        assert!(branch_exists(&repo, &branch), "conflicting branch must be kept");
+        let note = server.delegations[0].merge_note.as_deref().unwrap_or("");
+        assert!(
+            note.contains("a.txt") && note.contains("conflict"),
+            "expected conflict report with filename: {note}"
+        );
+        assert_eq!(
+            server.delegations[0].status.error.as_deref(),
+            Some(note)
+        );
+        let _ = crate::orchestrator::remove_worker_tree(&wt);
+    }
+
+    #[test]
+    fn assistant_failed_task_keeps_worktree_untouched() {
+        let repo = init_repo("asst_wt_failed");
+        let (mut server, chat_id, asst_root, mailbox) =
+            test_server_with_assistant("asst_wt_failed");
+        let (mut task, wt, branch) =
+            make_worktree_task(&server, &chat_id, &asst_root, &mailbox, &repo);
+        std::fs::write(wt.join("a.txt"), "partial work\n").unwrap();
+        task.status.state = TaskState::Failed;
+        task.status.error = Some("agent failed".into());
+        server.delegations.push(task);
+
+        pump_until(&mut server, |s| s.delegations[0].delivered);
+
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "line1\n",
+            "main checkout must stay untouched on failure"
+        );
+        assert!(wt.exists(), "failed worktree must be kept");
+        assert!(branch_exists(&repo, &branch), "failed branch must be kept");
+        assert!(server.delegations[0].merge_note.is_none());
+        let _ = crate::orchestrator::remove_worker_tree(&wt);
+    }
+
+    #[test]
+    fn post_merge_check_passed_removes_worktree() {
+        let repo = init_repo("asst_wt_chk_ok");
+        let base = crate::git::handoff::snapshot(&repo).unwrap();
+        let wt = crate::git::worktree::create_at(&repo, Some(&base)).unwrap();
+        let branch = current_branch(&wt);
+        std::fs::write(wt.join("a.txt"), "line1\nok\n").unwrap();
+
+        let msg = auto_merge_assistant_worktree_with_check(
+            "t1",
+            &repo.to_string_lossy(),
+            &wt.to_string_lossy(),
+            &base,
+            |_| PostMergeCheck::Passed,
+        )
+        .unwrap();
+        assert!(msg.contains("cargo check --lib` passed"), "{msg}");
+        assert!(!wt.exists());
+        assert!(!branch_exists(&repo, &branch));
+    }
+
+    #[test]
+    fn post_merge_check_failed_keeps_worktree_and_summarizes_error() {
+        let repo = init_repo("asst_wt_chk_fail");
+        let base = crate::git::handoff::snapshot(&repo).unwrap();
+        let wt = crate::git::worktree::create_at(&repo, Some(&base)).unwrap();
+        let branch = current_branch(&wt);
+        std::fs::write(wt.join("a.txt"), "line1\nbroken\n").unwrap();
+
+        let err = auto_merge_assistant_worktree_with_check(
+            "t2",
+            &repo.to_string_lossy(),
+            &wt.to_string_lossy(),
+            &base,
+            |_| PostMergeCheck::Failed("error[E0425]: cannot find value `x`".into()),
+        )
+        .unwrap_err();
+        assert!(err.contains("cargo check --lib` failed"), "{err}");
+        assert!(err.contains("E0425"), "{err}");
+        assert!(wt.exists(), "worktree must be kept when build check fails");
+        assert!(branch_exists(&repo, &branch));
+        let _ = crate::orchestrator::remove_worker_tree(&wt);
+    }
+
+    #[test]
+    fn post_merge_check_not_applicable_and_unavailable_finalize_with_note() {
+        for (tag, result) in [
+            ("asst_wt_chk_na", PostMergeCheck::NotApplicable),
+            (
+                "asst_wt_chk_to",
+                PostMergeCheck::Unavailable("cargo check timed out after 60s".into()),
+            ),
+        ] {
+            let repo = init_repo(tag);
+            let base = crate::git::handoff::snapshot(&repo).unwrap();
+            let wt = crate::git::worktree::create_at(&repo, Some(&base)).unwrap();
+            let branch = current_branch(&wt);
+            std::fs::write(wt.join("a.txt"), "line1\nupdated\n").unwrap();
+
+            let msg = auto_merge_assistant_worktree_with_check(
+                "t3",
+                &repo.to_string_lossy(),
+                &wt.to_string_lossy(),
+                &base,
+                |_| result.clone(),
+            )
+            .unwrap();
+            assert!(
+                msg.contains("integrat fără conflicte, netestat combinat"),
+                "{msg}"
+            );
+            assert!(!wt.exists());
+            assert!(!branch_exists(&repo, &branch));
+        }
+    }
+
+    #[test]
+    fn delegated_report_short_is_unmodified() {
+        let status = Status {
+            task: "d1".into(),
+            state: TaskState::Completed,
+            provider: "openai".into(),
+            model: "test".into(),
+            title: "Short".into(),
+            chat: Some("/tmp/session-short123.json".into()),
+            worktree: None,
+            result: Some("All tests passed.".into()),
+            error: None,
+            worker: None,
+        };
+        let out = format_assistant_report(&status, Some("Merged cleanly."), None);
+        assert!(out.contains("All tests passed."));
+        assert!(!out.contains("truncated"));
+        assert!(out.contains("Worktree: Merged cleanly."));
+    }
+
+    #[test]
+    fn delegated_report_long_utf8_truncates_cleanly_with_chat_id() {
+        let line = "Modificare finalizată cu succes — verificări ✅ șțâîă\n";
+        let long_report = line.repeat(60);
+        assert!(long_report.chars().count() > MAX_DELEGATED_REPORT_CHARS);
+        let status = Status {
+            task: "d2".into(),
+            state: TaskState::Completed,
+            provider: "openai".into(),
+            model: "test".into(),
+            title: "Long".into(),
+            chat: Some("/tmp/ws/session-abc123.json".into()),
+            worktree: None,
+            result: Some(long_report),
+            error: None,
+            worker: None,
+        };
+        let out = format_assistant_report(&status, Some("Merged 2 file(s)."), None);
+        assert!(out.contains("Task d2"));
+        assert!(out.contains("chat_read on \"session-abc123\""), "{out}");
+        assert!(out.contains("Worktree: Merged 2 file(s)."), "{out}");
+        assert!(out.chars().count() < 1900, "unexpected length: {}", out.chars().count());
     }
 }

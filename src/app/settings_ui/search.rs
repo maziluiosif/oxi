@@ -179,7 +179,7 @@ const ENTRIES: &[Entry] = &[
         SettingsTab::Permissions,
         "Built-in tool permissions",
         "Built-in tool permissions",
-        "ask before oxi tools confirmation approval permission mcp orchestrator delegation notes chat evidence auto",
+        "ask before oxi tools confirmation approval permission mcp orchestrator delegation notes chat evidence auto assistant allow all",
     ),
     (
         SettingsTab::Permissions,
@@ -650,6 +650,9 @@ pub(super) fn search(query: &str) -> Vec<SettingsHit> {
         ));
     }
     for info in crate::settings::OXI_TOOLS {
+        if info.group == crate::settings::OxiToolGroup::Assistant {
+            continue;
+        }
         let page = tab_title(SettingsTab::Permissions);
         let group = info.group.label();
         let haystack = format!(
