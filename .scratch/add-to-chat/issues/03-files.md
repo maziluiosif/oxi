@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. Section "Files". Decisions Q11, Q15.
 
