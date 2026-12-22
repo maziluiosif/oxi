@@ -505,6 +505,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_screenshot_is_saved_and_the_agent_told_its_size_and_path() {
+        let (fake, mgr) = FakeChromium::start().await;
+        let me = chat("a");
+        run(&mgr, Some(&me), NAVIGATE, &json!({"url": FIRST}))
+            .await
+            .unwrap();
+        for (args, kind) in [
+            (json!({}), "viewport"),
+            (json!({"full_page": true}), "full-page"),
+        ] {
+            let told = run(&mgr, Some(&me), SCREENSHOT, &args).await.unwrap();
+            let path = told
+                .strip_prefix(&format!("Saved {kind} screenshot (3x2) to: "))
+                .unwrap_or_else(|| panic!("{told}"));
+            assert!(Path::new(path).starts_with(BrowserManager::screenshots_dir()));
+            assert_eq!(std::fs::read(path).unwrap(), *fake.screenshot);
+        }
+    }
+
+    #[tokio::test]
+    async fn screenshots_taken_at_once_get_a_file_each() {
+        let (_fake, mgr) = FakeChromium::start().await;
+        let mut shots = Vec::new();
+        for _ in 0..12 {
+            let page = mgr.open_page(Some(FIRST)).await.unwrap();
+            let mgr = Arc::clone(&mgr);
+            shots.push(tokio::spawn(
+                async move { mgr.screenshot(&page, false).await },
+            ));
+        }
+        let mut files = std::collections::HashSet::new();
+        for shot in shots {
+            files.insert(shot.await.unwrap().unwrap());
+        }
+        assert_eq!(files.len(), 12);
+    }
+
+    #[tokio::test]
     async fn chats_that_navigate_at_once_stay_apart() {
         let (_fake, mgr) = FakeChromium::start().await;
         let (one, two) = (chat("one"), chat("two"));

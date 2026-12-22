@@ -43,10 +43,6 @@ pub(crate) enum ChatContent {
     Text(ChatText),
     /// An image. The composer shows images without a name, so `about` can say what it is;
     /// `name` is what the notice calls it when it can't be attached.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no surface captures images yet")
-    )]
     Image {
         name: String,
         bytes: Vec<u8>,

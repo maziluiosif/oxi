@@ -862,17 +862,39 @@ impl BrowserManager {
         page.outcome(result)
     }
 
+    /// [`Self::capture`], as agents are told about it.
     pub async fn screenshot(
         self: &Arc<Self>,
         id: &PageId,
         full_page: bool,
     ) -> Result<String, String> {
+        let shot = self.capture(id, full_page).await?;
+        Ok(format!(
+            "Saved {} screenshot ({}x{}) to: {}",
+            if shot.full_page {
+                "full-page"
+            } else {
+                "viewport"
+            },
+            shot.width,
+            shot.height,
+            shot.path.display()
+        ))
+    }
+
+    /// Takes a picture of a page and saves it in [`Self::screenshots_dir`]. A native WebView's is
+    /// always of the visible area.
+    pub(crate) async fn capture(
+        self: &Arc<Self>,
+        id: &PageId,
+        full_page: bool,
+    ) -> Result<Screenshot, String> {
         let page = self.page(id)?;
         let result = async {
             let Some(cdp) = page.chromium() else {
                 let bytes = self.webview.screenshot_png(&page).await?;
                 let (vp_w, vp_h) = page.viewport();
-                return on_blocking_thread(move || save_screenshot_png(&bytes, false, vp_w, vp_h))
+                return on_blocking_thread(move || save_screenshot_png(bytes, false, vp_w, vp_h))
                     .await;
             };
             let _call = self.drive(&page, cdp).await;
@@ -889,18 +911,18 @@ impl BrowserManager {
                 )
                 .await?;
             let (vp_w, vp_h) = page.viewport();
-            let out = on_blocking_thread(move || {
+            let shot = on_blocking_thread(move || {
                 let b64 = shot["data"]
                     .as_str()
                     .ok_or_else(|| "browser returned empty screenshot".to_string())?;
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(b64)
                     .map_err(|e| format!("invalid base64 screenshot: {e}"))?;
-                save_screenshot_png(&bytes, full_page, vp_w, vp_h)
+                save_screenshot_png(bytes, full_page, vp_w, vp_h)
             })
             .await?;
             self.refresh_chromium_page(&page, true).await;
-            Ok(out)
+            Ok(shot)
         }
         .await;
         page.outcome(result)
@@ -1211,32 +1233,50 @@ async fn on_blocking_thread<T: Send + 'static>(
         .map_err(|e| format!("saving the screenshot failed: {e}"))?
 }
 
+/// A picture of a page, saved to disk.
+pub(crate) struct Screenshot {
+    pub(crate) png: Vec<u8>,
+    full_page: bool,
+    width: u32,
+    height: u32,
+    path: PathBuf,
+}
+
+/// The time in milliseconds, or the next one not given out yet: pages can be captured at once.
+fn unused_ms() -> u64 {
+    static LAST: Mutex<u64> = Mutex::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    *last = now.max(*last + 1);
+    *last
+}
+
 fn save_screenshot_png(
-    bytes: &[u8],
+    png: Vec<u8>,
     full_page: bool,
     fallback_w: u32,
     fallback_h: u32,
-) -> Result<String, String> {
-    let (w, h) = image::load_from_memory(bytes)
+) -> Result<Screenshot, String> {
+    let (width, height) = image::load_from_memory(&png)
         .map(|img| (img.width(), img.height()))
         .unwrap_or((fallback_w, fallback_h));
 
     let dir = BrowserManager::screenshots_dir();
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("failed creating screenshot directory: {e}"))?;
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let path = dir.join(format!("browser-{ts}.png"));
-    crate::fsutil::write_atomic(&path, bytes)
+    let path = dir.join(format!("browser-{}.png", unused_ms()));
+    crate::fsutil::write_atomic(&path, &png)
         .map_err(|e| format!("failed saving screenshot: {e}"))?;
 
-    Ok(format!(
-        "Saved {} screenshot ({w}x{h}) to: {}",
-        if full_page { "full-page" } else { "viewport" },
-        path.display()
-    ))
+    Ok(Screenshot {
+        png,
+        full_page,
+        width,
+        height,
+        path,
+    })
 }
 
 /// A page's console messages and network errors, as agents and chats get them.

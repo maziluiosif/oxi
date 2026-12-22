@@ -17,6 +17,7 @@ use crate::browser::chat_identity::ChatIdentity;
 use crate::browser::fake_chromium::FakeChromium;
 use crate::browser::tools;
 
+mod screenshots;
 mod side_by_side;
 
 const PAGE: &str = "http://localhost:3000/";
@@ -201,6 +202,7 @@ fn render(app: OxiApp) -> Harness<'static, OxiApp> {
                     }
                     assert!(app.render_groups(ui), "the worktree's tabs have loaded");
                     app.render_file_picker(ui.ctx());
+                    crate::ui::chrome::render_toast(ui.ctx());
                 }
             },
             app,
@@ -678,7 +680,7 @@ fn tooltips_and_menus_show_through_a_page_only_while_drawn() {
                 egui::Area::new(egui::Id::new("over"))
                     .order(order)
                     .fixed_pos(egui::pos2(30.0, 40.0))
-                    .show(ui.ctx(), |ui| ui.label("Save screenshot"));
+                    .show(ui.ctx(), |ui| ui.label("Add Screenshot to Chat"));
             }
             over = super::native::rects_over_pages(ui.ctx());
         });
@@ -698,7 +700,7 @@ fn toolbar_tooltips_open_away_from_the_page() {
     let (mut app, _fake) = app();
     open(&mut app, PAGE);
     let mut harness = render(app);
-    let button = harness.get_by_label("Save screenshot").rect();
+    let button = harness.get_by_label("Add Screenshot to Chat").rect();
     harness.hover_at(button.center());
     let mut tooltip = None;
     for _ in 0..60 {

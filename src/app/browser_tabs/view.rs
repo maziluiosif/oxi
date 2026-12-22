@@ -49,6 +49,7 @@ enum Ask {
     Load(String),
     BrowserSettings,
     AddToChat(ChatContent),
+    AddScreenshot,
 }
 
 impl PageView {
@@ -179,6 +180,7 @@ impl OxiApp {
                 self.open_settings_page();
             }
             Some(Ask::AddToChat(content)) => self.add_to_chat(ui.ctx(), Ok(content)),
+            Some(Ask::AddScreenshot) => self.add_page_screenshot_to_chat(ui.ctx(), tab),
             None => {}
         }
     }
@@ -248,10 +250,17 @@ impl Page<'_> {
                         if tool(ui, ICON_EXTERNAL, hint, !self.url.is_empty()).clicked() {
                             let _ = webbrowser::open(&self.url);
                         }
-                        let shoot = tool(ui, ICON_CAMERA, "Save screenshot", self.open.is_some());
+                        let hint = "Add Screenshot to Chat";
+                        let shoot = tool(ui, ICON_CAMERA, hint, self.open.is_some());
                         if shoot.clicked() {
-                            self.save_screenshot();
+                            ask = Some(Ask::AddScreenshot);
                         }
+                        shoot.context_menu(|ui| {
+                            if ui.button("Save Screenshot").clicked() {
+                                self.save_screenshot();
+                                ui.close();
+                            }
+                        });
                         self.console_button(ui, view);
                         ask = self.address_bar(ui, view).map(Ask::Load).or(ask.take());
                     });
@@ -451,17 +460,22 @@ impl Page<'_> {
     }
 }
 
-/// What the console lists for `page`, as a text attachment named after the page's host. The
-/// address is inside the fence with the rest: a page can put what it likes in it.
+/// What the console lists for `page`, as a text attachment.
 fn console_content(page: &PageSnapshot) -> ChatContent {
-    let host = url::Url::parse(&page.url).ok().filter(url::Url::has_host);
-    let name = host.map_or("console".to_owned(), |url| {
-        let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
-        format!("console: {host}")
-    });
     let listed = format_console_logs(&page.console_logs, &page.network_errors);
     let text = format!("Page: {}\n\n{listed}", page.url);
-    ChatContent::Text(ChatText::fenced(name, "", &text))
+    ChatContent::Text(page_text("console", &page.url, &text))
+}
+
+/// `text` about the page at `url`, as a text attachment named after the page's host. The address
+/// belongs in `text`, inside the fence: a page can put what it likes in it.
+pub(super) fn page_text(what: &str, url: &str, text: &str) -> ChatText {
+    let host = url::Url::parse(url).ok().filter(url::Url::has_host);
+    let name = host.map_or(what.to_owned(), |url| {
+        let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
+        format!("{what}: {host}")
+    });
+    ChatText::fenced(name, "", text)
 }
 
 /// A toolbar button, named `label` on hover and to screen readers.

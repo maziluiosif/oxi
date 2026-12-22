@@ -42,11 +42,26 @@ struct State {
     launches: usize,
     /// Addresses with `refused` in them load after all.
     accepting: bool,
+    screenshots: Screenshots,
+    screenshots_asked: usize,
+}
+
+/// What comes of asking a page for a screenshot.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum Screenshots {
+    #[default]
+    Taken,
+    /// The answer waits until this changes.
+    Pending,
+    /// The answer has no picture in it.
+    Empty,
 }
 
 #[derive(Clone)]
 pub(crate) struct FakeChromium {
     state: Arc<Mutex<State>>,
+    /// Every page's screenshot, a PNG of 3 × 2 pixels unlike any other fake's.
+    pub(crate) screenshot: Arc<Vec<u8>>,
 }
 
 impl FakeChromium {
@@ -56,6 +71,9 @@ impl FakeChromium {
         let port = listener.local_addr().unwrap().port();
         let fake = Self {
             state: Arc::default(),
+            screenshot: Arc::new(png(image::RgbaImage::from_fn(3, 2, |_, _| {
+                image::Rgba(rand::random())
+            }))),
         };
         // Chromium always starts with a blank page of its own.
         fake.add_target("startup");
@@ -149,11 +167,8 @@ impl FakeChromium {
 
     /// Send one 1x1 frame, as a page does when it repaints while streaming.
     pub(crate) fn paint(&self, target: &str) {
-        let mut png = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::new(1, 1)
-            .write_to(&mut png, image::ImageFormat::Png)
-            .unwrap();
-        let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+        let data =
+            base64::engine::general_purpose::STANDARD.encode(png(image::RgbaImage::new(1, 1)));
         self.emit(
             target,
             "Page.screencastFrame",
@@ -176,6 +191,22 @@ impl FakeChromium {
             json!({"targetInfo": {"targetId": popup, "type": "page", "url": "", "openerId": opener}}),
         );
         popup
+    }
+
+    /// A page goes to `url` by itself, as a click on a link does.
+    pub(crate) fn follow_link(&self, target: &str, url: &str) {
+        let mut state = self.state();
+        state
+            .targets
+            .get_mut(target)
+            .unwrap()
+            .history
+            .push(url.to_string());
+        drop(state);
+        self.tell_browser(
+            "Target.targetInfoChanged",
+            json!({"targetInfo": {"targetId": target, "type": "page", "url": url}}),
+        );
     }
 
     /// A page closes without being asked to, as `window.close` does.
@@ -203,6 +234,15 @@ impl FakeChromium {
     /// The server behind `refused` addresses starts.
     pub(crate) fn accept_refused(&self) {
         self.state().accepting = true;
+    }
+
+    pub(crate) fn set_screenshots(&self, screenshots: Screenshots) {
+        self.state().screenshots = screenshots;
+    }
+
+    /// How many screenshots were asked for.
+    pub(crate) fn screenshots_asked(&self) -> usize {
+        self.state().screenshots_asked
     }
 
     async fn serve(self, stream: TcpStream) {
@@ -300,6 +340,9 @@ impl FakeChromium {
                 .evaluate(id, params["expression"].as_str().unwrap())
                 .await;
         }
+        if method == "Page.captureScreenshot" && params["format"] == "png" {
+            return self.capture().await;
+        }
         let mut state = self.state();
         let accepting = state.accepting;
         let Some(target) = state.targets.get_mut(id) else {
@@ -354,6 +397,18 @@ impl FakeChromium {
         json!({})
     }
 
+    async fn capture(&self) -> Value {
+        self.state().screenshots_asked += 1;
+        while self.state().screenshots == Screenshots::Pending {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        if self.state().screenshots == Screenshots::Empty {
+            return json!({});
+        }
+        let data = base64::engine::general_purpose::STANDARD.encode(&*self.screenshot);
+        json!({"data": data})
+    }
+
     /// Scripts are not run: these are the answers the tests need. `slow` never finishes in time.
     async fn evaluate(&self, id: &str, script: &str) -> Value {
         if script == "slow" {
@@ -372,4 +427,10 @@ impl FakeChromium {
         };
         json!({"result": {"value": value}})
     }
+}
+
+fn png(picture: image::RgbaImage) -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    png.into_inner()
 }
