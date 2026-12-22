@@ -664,6 +664,10 @@ async fn spawn_attempt(
         mcp_servers,
         Some(&evidence_dir),
         delegation_dir.as_deref(),
+        Some(&crate::browser::chat_identity::ChatIdentity::new(
+            spec.session_key,
+            spec.cwd,
+        )),
     )?;
 
     let words = split_shell_words(spec.command_line);

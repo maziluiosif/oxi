@@ -2,7 +2,7 @@
 //!
 //! The engine runs any number of pages, each with its own [`PageId`], state and connection. It has
 //! no notion of a current page: every call names the page it acts on. The app keeps which tab shows
-//! which page, and [`agent_pages`] which one agents work in.
+//! which page, and [`agent_pages`] which one each chat's agent works in.
 //!
 //! A page runs in a native WebView ([`webview`]) or in a managed Chromium-based browser (Chrome,
 //! Brave, Edge, Chromium, Arc, or a user-configured binary) driven over the Chrome DevTools
@@ -15,6 +15,7 @@
 
 pub(crate) mod agent_pages;
 pub(crate) mod cdp;
+pub mod chat_identity;
 mod chromium;
 pub(crate) mod discovery;
 #[cfg(test)]
@@ -290,6 +291,14 @@ impl BrowserManager {
                 label: label.into(),
                 updated_at: Instant::now(),
             });
+            self.request_repaint();
+        }
+    }
+
+    /// The agent that was working in the page went to another one.
+    pub(crate) fn clear_agent_activity(&self, id: &PageId) {
+        if let Ok(page) = self.page(id) {
+            page.state().agent_activity = None;
             self.request_repaint();
         }
     }

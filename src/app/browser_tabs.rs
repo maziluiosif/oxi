@@ -20,6 +20,7 @@ mod placing;
 mod view;
 mod viewport;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -28,6 +29,7 @@ use eframe::egui;
 
 use super::OxiApp;
 use super::layout::{Command, Place, Reveal, TabId, TabKey};
+use crate::browser::agent_pages::OpenedPage;
 use crate::browser::{BrowserManager, PageId, PageInfo, Popup};
 use pages::{PageEvent, PageLink};
 use view::PageView;
@@ -42,10 +44,13 @@ pub(crate) struct BrowserTabs {
     /// What background work on pages reports back.
     events: (mpsc::Sender<PageEvent>, mpsc::Receiver<PageEvent>),
     /// Agents' pages and popups still waiting for a tab.
-    waiting_agent_pages: Vec<PageId>,
+    waiting_agent_pages: Vec<OpenedPage>,
     waiting_popups: Vec<Popup>,
     /// The pages drawn this frame, and where.
     drawn: Vec<(PageId, egui::Rect)>,
+    /// Where folders really are, looked up once each: agents of the background server name
+    /// their worktree that way.
+    real_folders: RefCell<HashMap<PathBuf, PathBuf>>,
 }
 
 #[derive(Default)]
@@ -68,6 +73,7 @@ pub(crate) struct PageMarks {
 
 impl BrowserTabs {
     pub(crate) fn new(engine: Arc<BrowserManager>) -> Self {
+        engine.agents.attach_app();
         Self {
             engine,
             tabs: HashMap::new(),
@@ -75,7 +81,19 @@ impl BrowserTabs {
             waiting_agent_pages: Vec::new(),
             waiting_popups: Vec::new(),
             drawn: Vec::new(),
+            real_folders: RefCell::default(),
         }
+    }
+
+    /// Whether worktree `root` is the folder an agent calls `named`.
+    fn same_folder(&self, root: &Path, named: &Path) -> bool {
+        if root == named || root.to_str().is_some_and(|r| Path::new(r.trim()) == named) {
+            return true;
+        }
+        let mut real = self.real_folders.borrow_mut();
+        real.entry(root.to_path_buf())
+            .or_insert_with(|| root.canonicalize().unwrap_or_else(|_| root.to_path_buf()))
+            == named
     }
 
     pub(crate) fn engine(&self) -> &Arc<BrowserManager> {
@@ -209,9 +227,11 @@ impl OxiApp {
         engine.set_custom_binary_path(&self.conv.settings.browser_binary_path);
         // In this order: a popup needs the tab of the page that opened it.
         self.take_page_events();
-        self.place_agent_pages();
+        self.start_tabs_for_agents();
+        self.place_agent_pages(ctx);
         self.place_popups();
         self.follow_pages(ctx);
+        self.tell_agents();
     }
 }
 

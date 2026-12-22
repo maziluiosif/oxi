@@ -9,7 +9,7 @@ use super::cdp::{ConsoleEntry, NetworkError};
 use super::chromium::CdpPage;
 use super::webview::NativePage;
 
-const ACTIVITY_SHOWN_FOR: Duration = Duration::from_secs(8);
+pub(super) const ACTIVITY_SHOWN_FOR: Duration = Duration::from_secs(8);
 
 /// Names one page for as long as oxi runs. Ids are never reused, so a stale one is an error
 /// rather than some other page.

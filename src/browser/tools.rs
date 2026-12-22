@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{BrowserManager, PageId};
+use super::BrowserManager;
+use super::agent_pages::{self, Scope};
+use super::chat_identity::ChatIdentity;
 
 pub const NAVIGATE: &str = "browser_navigate";
 pub const SNAPSHOT: &str = "browser_snapshot";
@@ -53,6 +55,13 @@ pub(crate) fn guidance(enabled: &[&str]) -> Option<String> {
             " Use browser_snapshot to inspect the current page and get element refs like [e1].",
         );
     }
+    if names.contains(&TABS) {
+        guide.push_str(
+            " Each chat has its own current page, the one it last opened or switched to, and every \
+             browser tool acts on that. To work in a page the user has open, find it with \
+             browser_tabs and switch to it. You can close only pages this chat opened.",
+        );
+    }
     if names.contains(&CONSOLE) {
         guide.push_str(" Use browser_console for JS errors and failed requests.");
     }
@@ -64,7 +73,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": NAVIGATE,
-            "description": "Open a website in an integrated Oxi browser tab by default. Navigate to a URL (http://, https://, or about:blank), or perform back/forward/reload. Returns the page title, URL, numbered interactive elements ([e1], [e2], ...), and visible text.",
+            "description": "Open a website in an integrated Oxi browser tab by default. Navigates this chat's current page to a URL (http://, https://, or about:blank), opening a new page if the chat has none; or goes back/forward or reloads. Returns the page title, URL, numbered interactive elements ([e1], [e2], ...), and visible text.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -75,7 +84,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": SNAPSHOT,
-            "description": "Capture a structured snapshot of the current page in Oxi's built-in browser: URL, title, numbered interactive elements ([e1], [e2], ...) for browser_click/browser_type, visible text, and error count.",
+            "description": "Capture a structured snapshot of this chat's current page in Oxi's built-in browser: URL, title, numbered interactive elements ([e1], [e2], ...) for browser_click/browser_type, visible text, and error count.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
         json!({
@@ -132,7 +141,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": EVAL,
-            "description": "Evaluate a JavaScript expression in the active browser tab (supports Promises) and return the JSON-serialized result.",
+            "description": "Evaluate a JavaScript expression in this chat's current page (supports Promises) and return the JSON-serialized result.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -143,7 +152,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": SCREENSHOT,
-            "description": "Take a PNG screenshot of the active tab in Oxi's built-in browser and save it to disk, returning the file path and dimensions.",
+            "description": "Take a PNG screenshot of this chat's current page in Oxi's built-in browser and save it to disk, returning the file path and dimensions.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -153,19 +162,19 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": TABS,
-            "description": "Manage tabs in Oxi's built-in browser: list open tabs, open a new tab, switch active tab, or close a tab.",
+            "description": "Manage this worktree's tabs in Oxi's built-in browser. `list` shows them all, the user's included, with this chat's current page marked *. The other browser tools act on the current page: the one this chat last opened or switched to. `switch` makes any listed tab the current page, for example one the user asks you to look at. `open` opens a new one. `close` works only on tabs this chat opened.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["list", "open", "switch", "close"], "description": "Tab operation (default: \"list\")." },
                     "url": { "type": "string", "description": "URL for action=\"open\" (optional)." },
-                    "tab_id": { "type": "string", "description": "Tab ID for action=\"switch\" or \"close\"." }
+                    "tab_id": { "type": "string", "description": "Tab ID from the list, for action=\"switch\" or \"close\" (close: the current page if omitted)." }
                 }
             }
         }),
         json!({
             "name": CONSOLE,
-            "description": "Read recent browser console logs (log, warn, error, uncaught exceptions) and failed network requests (HTTP 4xx/5xx or failed loads) from the active tab.",
+            "description": "Read recent browser console logs (log, warn, error, uncaught exceptions) and failed network requests (HTTP 4xx/5xx or failed loads) from this chat's current page.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -175,7 +184,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": WAIT,
-            "description": "Wait for a CSS selector or text to appear in the active tab, or wait briefly for async UI updates (max 30 seconds).",
+            "description": "Wait for a CSS selector or text to appear in this chat's current page, or wait briefly for async UI updates (max 30 seconds).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -205,47 +214,50 @@ pub fn openai_tool_definitions() -> Vec<Value> {
         .collect()
 }
 
-/// Dispatch a browser tool call. When invoked from an external `oxi acp-todo-mcp` process with
-/// a running Oxi GUI bridge, forwards over localhost HTTP so the page opens in one of its browser tabs;
-/// otherwise executes directly in-process.
-pub fn call(name: &str, args: &Value) -> Result<String, String> {
-    if let Some(remote_result) = super::ipc::try_call_remote(name, args) {
+/// Dispatch a browser tool call from `chat`. When invoked from an external `oxi acp-todo-mcp`
+/// process with a running Oxi GUI bridge, forwards over localhost HTTP so the page opens in one of
+/// its browser tabs; otherwise executes directly in-process.
+pub fn call(chat: Option<&ChatIdentity>, name: &str, args: &Value) -> Result<String, String> {
+    if let Some(remote_result) = super::ipc::try_call_remote(chat, name, args) {
         return remote_result;
     }
-    call_local(name, args)
+    call_local(chat, name, args)
 }
 
 /// Execute a browser tool directly against this process's [`BrowserManager`].
-pub(crate) fn call_local(name: &str, args: &Value) -> Result<String, String> {
-    let mgr = BrowserManager::shared();
-    crate::runtime::runtime()?.block_on(run(&mgr, name, args))
-}
-
-/// Run a tool on the page agents work in.
-pub(crate) async fn run(
-    mgr: &Arc<BrowserManager>,
+pub(crate) fn call_local(
+    chat: Option<&ChatIdentity>,
     name: &str,
     args: &Value,
 ) -> Result<String, String> {
+    let mgr = BrowserManager::shared();
+    crate::runtime::runtime()?.block_on(run(&mgr, chat, name, args))
+}
+
+/// Run a tool for `chat`, on its current page.
+pub(crate) async fn run(
+    mgr: &Arc<BrowserManager>,
+    chat: Option<&ChatIdentity>,
+    name: &str,
+    args: &Value,
+) -> Result<String, String> {
+    if !NAMES.contains(&name) {
+        return Err(format!("unknown browser tool `{name}`"));
+    }
+    let scope = &mgr.agents.scope(mgr, chat).await?;
     if name == TABS {
-        return tabs(mgr, args).await;
+        return tabs(mgr, scope, args).await;
     }
     let activity = describe_activity(name, args);
     if name == NAVIGATE && !matches!(args["action"].as_str(), Some("back" | "forward" | "reload")) {
         let url = args["url"]
             .as_str()
             .ok_or_else(|| "missing required `url` argument".to_string())?;
-        return mgr
-            .agents
-            .navigate(mgr, url, |page| mgr.note_agent_activity(page, activity))
-            .await;
-    }
-    if !NAMES.contains(&name) {
-        return Err(format!("unknown browser tool `{name}`"));
+        return mgr.agents.navigate(mgr, scope, url, activity).await;
     }
 
-    let page = &mgr.agents.current_or_open(mgr).await?;
-    mgr.note_agent_activity(page, activity);
+    let page = &mgr.agents.require_current(mgr, scope)?;
+    let working = mgr.agents.work_in(mgr, scope, page, activity.clone());
     match name {
         NAVIGATE => match args["action"].as_str() {
             Some("back") => mgr.history_step(page, -1).await,
@@ -266,8 +278,10 @@ pub(crate) async fn run(
                 .click(page, element_ref, selector, coords, button, double_click)
                 .await?;
             // The click opened a page that later calls will act on, so show that one too.
-            match mgr.agents.current(mgr) {
+            match mgr.agents.current(mgr, scope) {
                 Some(popup) if popup != *page => {
+                    drop(working);
+                    let _working = mgr.agents.work_in(mgr, scope, &popup, activity);
                     let _ = mgr.wait_loaded(&popup).await;
                     let snap = mgr.snapshot(&popup).await?;
                     Ok(format!("{clicked}\n\nNow on tab {popup}\n\n{snap}"))
@@ -321,69 +335,42 @@ pub(crate) async fn run(
     }
 }
 
-async fn tabs(mgr: &Arc<BrowserManager>, args: &Value) -> Result<String, String> {
+async fn tabs(mgr: &Arc<BrowserManager>, scope: &Scope, args: &Value) -> Result<String, String> {
+    let agents = &mgr.agents;
+    let activity = describe_activity(TABS, args);
     let named = args["tab_id"]
         .as_str()
         .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(PageId::new);
+        .filter(|id| !id.is_empty());
     match args["action"].as_str().unwrap_or("list") {
         "open" | "new" => {
-            let page = mgr.agents.open(mgr, args["url"].as_str()).await?;
-            mgr.note_agent_activity(&page, describe_activity(TABS, args));
+            let page = agents.open(mgr, scope, args["url"].as_str()).await?;
+            let _working = agents.work_in(mgr, scope, &page, activity);
             // A page that fails to load is still open, and its snapshot says what happened.
             let _ = mgr.wait_loaded(&page).await;
             let url = mgr.page_snapshot(&page).map(|p| p.url).unwrap_or_default();
             Ok(format!("Opened tab {page} ({url})"))
         }
         "switch" | "activate" => {
-            let page = named.ok_or_else(|| "missing `tab_id` for switch action".to_string())?;
-            if mgr.page_snapshot(&page).is_none() {
-                return Err(format!("tab `{page}` not found"));
-            }
-            mgr.agents.select(mgr, page.clone());
-            mgr.note_agent_activity(&page, describe_activity(TABS, args));
+            let id = named.ok_or_else(|| "missing `tab_id` for switch action".to_string())?;
+            let page = agents.switch(mgr, scope, id).await?;
+            let _working = agents.work_in(mgr, scope, &page, activity);
+            let _ = mgr.wait_loaded(&page).await;
             let snap = mgr.snapshot(&page).await.unwrap_or_default();
             Ok(format!("Switched to tab {page}\n\n{snap}")
                 .trim_end()
                 .to_string())
         }
         "close" => {
-            let page = named
-                .or_else(|| mgr.agents.current(mgr))
-                .ok_or_else(|| "no tab to close".to_string())?;
-            mgr.close_page(&page).await?;
+            let page = agents.close(mgr, scope, named).await?;
             Ok(format!("Closed tab {page}"))
         }
         _ => {
-            let current = mgr.agents.current(mgr);
-            let lines: Vec<String> = mgr
-                .pages()
-                .iter()
-                .enumerate()
-                .map(|(i, page)| {
-                    let marker = if current.as_ref() == Some(&page.id) {
-                        "*"
-                    } else {
-                        " "
-                    };
-                    let title = if page.title.is_empty() {
-                        "(untitled)"
-                    } else {
-                        &page.title
-                    };
-                    format!(
-                        "{marker} [{}] {title} — {} (id: {})",
-                        i + 1,
-                        page.url,
-                        page.id
-                    )
-                })
-                .collect();
-            if lines.is_empty() {
+            let pages = agents.list(mgr, scope);
+            if pages.is_empty() {
                 return Ok("No open tabs.".to_string());
             }
-            Ok(lines.join("\n"))
+            Ok(agent_pages::describe(&pages))
         }
     }
 }
@@ -436,91 +423,222 @@ mod tests {
         }
     }
 
+    use std::path::Path;
+
+    use crate::browser::PageId;
     use crate::browser::fake_chromium::FakeChromium;
 
+    const FIRST: &str = "http://localhost:3000/first";
+    const SECOND: &str = "http://localhost:3000/second";
+
+    fn chat(name: &str) -> ChatIdentity {
+        ChatIdentity::new(name, Path::new("/work"))
+    }
+
+    /// The page the listing for `who` marks as current.
+    async fn current(mgr: &Arc<BrowserManager>, who: &ChatIdentity) -> Option<PageId> {
+        let scope = mgr.agents.scope(mgr, Some(who)).await.unwrap();
+        mgr.agents.current(mgr, &scope)
+    }
+
     #[tokio::test]
-    async fn tools_act_on_the_agents_page() {
+    async fn tools_act_on_the_page_the_chat_last_opened_or_switched_to() {
         let (_fake, mgr) = FakeChromium::start().await;
-        let call = async |name: &str, args: Value| run(&mgr, name, &args).await;
+        let me = chat("a");
+        let call = async |name: &str, args: Value| run(&mgr, Some(&me), name, &args).await;
 
         assert_eq!(call(TABS, json!({})).await.unwrap(), "No open tabs.");
-        let first = "http://localhost:3000/first";
-        let snap = call(NAVIGATE, json!({"url": first})).await.unwrap();
-        assert!(snap.contains(first), "{snap}");
-        let a = mgr.agents.current(&mgr).unwrap();
-
-        let second = "http://localhost:3000/second";
-        let opened = call(TABS, json!({"action": "open", "url": second})).await;
-        let b = mgr.agents.current(&mgr).unwrap();
-        assert_eq!(opened.unwrap(), format!("Opened tab {b} ({second})"));
-        assert!(call(SNAPSHOT, json!({})).await.unwrap().contains(second));
+        let snap = call(NAVIGATE, json!({"url": FIRST})).await.unwrap();
+        assert!(snap.contains(FIRST), "{snap}");
+        let a = current(&mgr, &me).await.unwrap();
+        let opened = call(TABS, json!({"action": "open", "url": SECOND})).await;
+        let b = current(&mgr, &me).await.unwrap();
+        assert_eq!(opened.unwrap(), format!("Opened tab {b} ({SECOND})"));
+        assert!(call(SNAPSHOT, json!({})).await.unwrap().contains(SECOND));
 
         let switch = json!({"action": "switch", "tab_id": a.to_string()});
-        assert!(call(TABS, switch).await.unwrap().contains(first));
-        assert!(call(SNAPSHOT, json!({})).await.unwrap().contains(first));
-        let listed = call(TABS, json!({"action": "list"})).await.unwrap();
+        assert!(call(TABS, switch.clone()).await.unwrap().contains(FIRST));
+        assert!(call(SNAPSHOT, json!({})).await.unwrap().contains(FIRST));
+        let mark = "opened by this chat";
         assert_eq!(
-            listed,
+            call(TABS, json!({"action": "list"})).await.unwrap(),
             format!(
-                "* [1] Title of {first} — {first} (id: {a})\n  [2] Title of {second} — {second} (id: {b})"
+                "* [1] Title of {FIRST} — {FIRST} (id: {a}, {mark})\n  [2] Title of {SECOND} — {SECOND} (id: {b}, {mark})"
             )
         );
 
-        // Closing the current page leads back to the one before.
+        // Closing it leaves the chat without one, though it has another page open.
         call(TABS, json!({"action": "close"})).await.unwrap();
-        assert_eq!(mgr.agents.current(&mgr), Some(b));
+        let error = call(SNAPSHOT, json!({})).await.unwrap_err();
         assert!(
-            call(TABS, json!({"action": "switch", "tab_id": a.to_string()}))
-                .await
-                .is_err()
+            error.contains(SECOND) && error.contains("switch"),
+            "{error}"
         );
+        assert!(call(TABS, switch).await.is_err());
+        call(NAVIGATE, json!({"url": FIRST})).await.unwrap();
+        assert_eq!(mgr.pages().len(), 2);
+        assert_ne!(current(&mgr, &me).await, Some(b));
     }
 
     #[tokio::test]
-    async fn agents_never_take_over_a_page_the_user_opened() {
+    async fn every_other_tool_needs_a_current_page() {
         let (_fake, mgr) = FakeChromium::start().await;
-        let mine = "http://localhost:3000/mine";
-        let page = mgr.open_page(Some(mine)).await.unwrap();
-        mgr.wait_loaded(&page).await.unwrap();
-
-        let args = json!({"url": "http://localhost:3000/agent"});
-        run(&mgr, NAVIGATE, &args).await.unwrap();
-
-        assert_eq!(mgr.page_snapshot(&page).unwrap().url, mine);
-        let opened = mgr.agents.take_opened();
-        assert_eq!(opened, [mgr.agents.current(&mgr).unwrap()]);
-        assert_ne!(opened, [page]);
-        assert!(mgr.agents.take_opened().is_empty(), "each is told once");
+        let me = chat("a");
+        for (name, args) in [
+            (NAVIGATE, json!({"action": "reload"})),
+            (NAVIGATE, json!({"action": "back"})),
+            (SNAPSHOT, json!({})),
+            (CLICK, json!({"ref": "e1"})),
+            (TYPE, json!({"text": "a"})),
+            (PRESS, json!({"key": "Enter"})),
+            (SCROLL, json!({})),
+            (EVAL, json!({"expression": "1"})),
+            (SCREENSHOT, json!({})),
+            (CONSOLE, json!({})),
+            (WAIT, json!({})),
+            (TABS, json!({"action": "close"})),
+        ] {
+            let error = run(&mgr, Some(&me), name, &args).await.unwrap_err();
+            assert!(error.contains(NAVIGATE), "{name}: {error}");
+        }
+        assert!(mgr.pages().is_empty());
     }
 
     #[tokio::test]
-    async fn a_popup_from_the_agents_page_takes_over_until_it_closes() {
-        let (fake, mgr) = FakeChromium::start().await;
-        let url = "http://localhost:3000/login";
-        run(&mgr, NAVIGATE, &json!({"url": url})).await.unwrap();
-        let page = mgr.agents.current(&mgr).unwrap();
+    async fn chats_that_navigate_at_once_stay_apart() {
+        let (_fake, mgr) = FakeChromium::start().await;
+        let (one, two) = (chat("one"), chat("two"));
+        let to = |url: &str| json!({"url": url});
+        let (first, second) = (to(FIRST), to(SECOND));
+        for _ in 0..2 {
+            let (a, b) = tokio::join!(
+                run(&mgr, Some(&one), NAVIGATE, &first),
+                run(&mgr, Some(&two), NAVIGATE, &second),
+            );
+            assert!(a.unwrap().contains(FIRST));
+            assert!(b.unwrap().contains(SECOND));
+        }
+        assert_eq!(mgr.pages().len(), 2);
 
-        fake.open_popup(&fake.showing(url));
-        let popup = loop {
-            match mgr.agents.current(&mgr).unwrap() {
-                current if current != page => break current,
-                _ => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+        // Each may look at the other's page, but not close it.
+        let theirs = current(&mgr, &two).await.unwrap().to_string();
+        let close = json!({"action": "close", "tab_id": theirs});
+        let error = run(&mgr, Some(&one), TABS, &close).await.unwrap_err();
+        assert!(error.contains("not opened by this chat"), "{error}");
+        let switch = json!({"action": "switch", "tab_id": theirs});
+        run(&mgr, Some(&one), TABS, &switch).await.unwrap();
+        let close = json!({"action": "close"});
+        assert!(run(&mgr, Some(&one), TABS, &close).await.is_err());
+        assert_eq!(mgr.pages().len(), 2);
+        run(&mgr, Some(&two), TABS, &close).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_chat_reaches_no_page_of_another_worktree() {
+        let (_fake, mgr) = FakeChromium::start().await;
+        let here = chat("a");
+        let there = ChatIdentity::new("b", Path::new("/elsewhere"));
+        let args = json!({"url": FIRST});
+        run(&mgr, Some(&here), NAVIGATE, &args).await.unwrap();
+        let page = current(&mgr, &here).await.unwrap().to_string();
+        let list = run(&mgr, Some(&there), TABS, &json!({})).await;
+        assert_eq!(list.unwrap(), "No open tabs.");
+        for action in ["switch", "close"] {
+            let args = json!({"action": action, "tab_id": page});
+            let error = run(&mgr, Some(&there), TABS, &args).await.unwrap_err();
+            assert!(error.contains("not found"), "{error}");
+        }
+    }
+
+    async fn popup_of(mgr: &Arc<BrowserManager>, page: &PageId) -> PageId {
+        loop {
+            let pages = mgr.pages();
+            if let Some(popup) = pages.iter().find(|p| p.opener.as_ref() == Some(page)) {
+                return popup.id.clone();
             }
-        };
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_popup_from_the_driven_page_takes_over_until_it_closes() {
+        let (fake, mgr) = FakeChromium::start().await;
+        let (me, other) = (chat("a"), chat("b"));
+        run(&mgr, Some(&me), NAVIGATE, &json!({"url": FIRST}))
+            .await
+            .unwrap();
+        run(&mgr, Some(&other), NAVIGATE, &json!({"url": SECOND}))
+            .await
+            .unwrap();
+        let page = current(&mgr, &me).await.unwrap();
+        let others = current(&mgr, &other).await;
+
+        fake.open_popup(&fake.showing(FIRST));
+        let popup = popup_of(&mgr, &page).await;
+        assert_eq!(current(&mgr, &me).await, Some(popup.clone()));
+        assert_eq!(current(&mgr, &other).await, others);
         // Switching back sticks, though the popup is still open.
-        mgr.agents.select(&mgr, page.clone());
-        assert_eq!(mgr.agents.current(&mgr), Some(page.clone()));
-        mgr.agents.select(&mgr, popup.clone());
+        let to = |id: &PageId| json!({"action": "switch", "tab_id": id.to_string()});
+        run(&mgr, Some(&me), TABS, &to(&page)).await.unwrap();
+        assert_eq!(current(&mgr, &me).await, Some(page.clone()));
+        // It belongs to the chat, which can close it.
+        let close = json!({"action": "close", "tab_id": popup.to_string()});
+        run(&mgr, Some(&me), TABS, &close).await.unwrap();
+
+        fake.open_popup(&fake.showing(FIRST));
+        let popup = popup_of(&mgr, &page).await;
+        assert_eq!(current(&mgr, &me).await, Some(popup.clone()));
         mgr.close_page(&popup).await.unwrap();
-        assert_eq!(mgr.agents.current(&mgr), Some(page));
+        assert_eq!(current(&mgr, &me).await, Some(page));
     }
 
     #[tokio::test]
     async fn calls_that_find_no_page_share_the_one_they_open() {
         let (_fake, mgr) = FakeChromium::start().await;
-        let args = json!({});
-        let (one, two) = tokio::join!(run(&mgr, SNAPSHOT, &args), run(&mgr, SNAPSHOT, &args),);
+        let me = chat("a");
+        let args = json!({"url": FIRST});
+        let (one, two) = tokio::join!(
+            run(&mgr, Some(&me), NAVIGATE, &args),
+            run(&mgr, Some(&me), NAVIGATE, &args),
+        );
         assert!(one.is_ok() && two.is_ok());
         assert_eq!(mgr.pages().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_page_whose_tab_the_user_closed_is_out_of_reach_before_it_ends() {
+        use crate::browser::agent_pages::{AppTab, AppView};
+        let (_fake, mgr) = FakeChromium::start().await;
+        let me = chat("a");
+        run(&mgr, Some(&me), NAVIGATE, &json!({"url": FIRST}))
+            .await
+            .unwrap();
+        let scope = mgr.agents.scope(&mgr, Some(&me)).await.unwrap();
+        let page = mgr.agents.current(&mgr, &scope).unwrap();
+        let tab = AppTab {
+            worktree: me.worktree.clone(),
+            name: "tab-1".into(),
+            page: Some(page.clone()),
+            url: FIRST.into(),
+            title: String::new(),
+            error: None,
+        };
+        let shows = |tabs| AppView { active: None, tabs };
+        mgr.agents.follow_app(&mgr, shows(vec![tab]), |_| None);
+        assert_eq!(mgr.agents.current(&mgr, &scope), Some(page));
+        mgr.agents.follow_app(&mgr, shows(Vec::new()), |_| None);
+        assert_eq!(mgr.agents.current(&mgr, &scope), None);
+        assert_eq!(mgr.pages().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_marker_leaves_a_page_with_the_agent() {
+        let (_fake, mgr) = FakeChromium::start().await;
+        let me = chat("a");
+        let open = |url: &str| json!({"action": "open", "url": url});
+        run(&mgr, Some(&me), TABS, &open(FIRST)).await.unwrap();
+        run(&mgr, Some(&me), TABS, &open(SECOND)).await.unwrap();
+        let active: Vec<bool> = mgr.pages().iter().map(|p| p.agent_active).collect();
+        assert_eq!(active, [false, true]);
     }
 }

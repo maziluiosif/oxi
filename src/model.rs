@@ -485,6 +485,12 @@ impl ChatMessage {
     }
 }
 
+/// Starts every [`ChatId::unsaved_key`] of this run.
+fn unsaved_prefix() -> &'static str {
+    static PREFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PREFIX.get_or_init(|| format!("mem:{:016x}:", rand::random::<u64>()))
+}
+
 /// One chat for the life of the process. Unlike its row index it stays put while chats are
 /// added or removed around it, and unlike its session file it exists before the first message.
 /// Never saved: each run hands out new ones.
@@ -501,6 +507,17 @@ impl ChatId {
     /// The id as a number: a new chat's tab names it this way (`layout::ChatRef::InMemory`).
     pub fn raw(self) -> u64 {
         self.0
+    }
+
+    /// Names the chat while it has no session file, to its agent and in what the agent sends
+    /// back. No other chat, of this run or another, ever has the same one.
+    pub fn unsaved_key(self) -> String {
+        format!("{}{}", unsaved_prefix(), self.0)
+    }
+
+    /// The chat an [`Self::unsaved_key`] of this run names.
+    pub fn from_unsaved_key(key: &str) -> Option<Self> {
+        key.strip_prefix(unsaved_prefix())?.parse().ok().map(Self)
     }
 }
 

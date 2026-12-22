@@ -10,6 +10,7 @@ use serde_json::json;
 
 use super::*;
 use crate::app::state::Workspace;
+use crate::browser::chat_identity::ChatIdentity;
 use crate::browser::fake_chromium::FakeChromium;
 use crate::browser::tools;
 
@@ -17,6 +18,7 @@ mod side_by_side;
 
 const PAGE: &str = "http://localhost:3000/";
 const OTHER: &str = "http://localhost:3000/other";
+const THIRD: &str = "http://localhost:3000/third";
 
 /// Worktree `wi`, with two saved chats. Their session files are in a folder no test can write.
 fn workspace(wi: usize) -> Workspace {
@@ -116,12 +118,62 @@ fn groups(app: &OxiApp, wi: usize) -> Vec<Vec<String>> {
         .collect()
 }
 
-fn agent_navigates(app: &OxiApp, url: &str) {
+/// Who the agent of chat `si` of worktree `wi` says it is.
+fn chat(app: &OxiApp, wi: usize, si: usize) -> ChatIdentity {
+    let key = app.acp_session_key(app.session_key(wi, si));
+    ChatIdentity::new(&key, &app.layout_root(wi))
+}
+
+/// An agent's call, with frames passing while it runs.
+#[track_caller]
+fn call(
+    app: &mut OxiApp,
+    who: Option<&ChatIdentity>,
+    name: &'static str,
+    args: serde_json::Value,
+) -> Result<String, String> {
     let engine = app.browser_tabs.engine().clone();
-    crate::runtime::runtime()
+    let who = who.cloned();
+    let call = crate::runtime::runtime()
         .unwrap()
-        .block_on(tools::run(&engine, tools::NAVIGATE, &json!({"url": url})))
-        .unwrap();
+        .spawn(async move { tools::run(&engine, who.as_ref(), name, &args).await });
+    wait(app, "the call's answer", |_| call.is_finished());
+    // Its page gets its tab.
+    app.sync_browser_tabs(&egui::Context::default());
+    crate::runtime::runtime().unwrap().block_on(call).unwrap()
+}
+
+#[track_caller]
+fn navigate(app: &mut OxiApp, who: &ChatIdentity, url: &str) {
+    call(app, Some(who), tools::NAVIGATE, json!({"url": url})).unwrap();
+}
+
+fn title(url: &str) -> String {
+    format!("Title of {url}")
+}
+
+/// Chat Two beside chat One, whose group has the focus.
+fn split(app: &mut OxiApp) {
+    app.open_chat_beside(app.session_key(0, 1));
+    let one = app.chat_tab_of(0, 0).unwrap();
+    app.show_tab(one);
+    assert_eq!(groups(app, 0), [["One"], ["Two"]]);
+}
+
+/// Each group's front tab, by title.
+fn fronts(app: &OxiApp) -> Vec<String> {
+    let layout = app.active_layout().unwrap();
+    let groups = layout.groups().into_iter();
+    groups
+        .map(|group| {
+            let tab = layout.group(group).unwrap().active().unwrap();
+            match app.chat_tab_of(0, 0) == Some(tab) {
+                true => "One".to_owned(),
+                false if app.chat_tab_of(0, 1) == Some(tab) => "Two".to_owned(),
+                false => app.browser_tab_title(0, tab),
+            }
+        })
+        .collect()
 }
 
 /// The centre as the window draws it, one frame at a time.
@@ -318,29 +370,224 @@ fn pages_keep_running_behind_other_tabs_and_worktrees() {
 }
 
 #[test]
-fn agents_share_a_background_tab_that_takes_no_focus() {
+fn each_chats_page_opens_in_its_own_worktree_behind_what_is_in_front() {
     let (mut app, _fake) = app();
     let mine = open(&mut app, PAGE);
-    agent_navigates(&app, OTHER);
-    wait(&mut app, "the agent's tab", |app| {
-        groups(app, 0)[0].len() == 4
-    });
-    assert_eq!(app.browser_tab_in_front(), Some(mine));
-    assert_eq!(app.browser_tab_title(0, mine), format!("Title of {PAGE}"));
+    let (here, there) = (chat(&app, 0, 0), chat(&app, 1, 1));
+    navigate(&mut app, &here, OTHER);
+    navigate(&mut app, &there, THIRD);
 
-    // From another worktree it is still the same page.
-    app.select_workspace(1);
-    agent_navigates(&app, "http://localhost:3000/third");
-    app.sync_browser_tabs(&egui::Context::default());
-    assert_eq!(groups(&app, 1)[0].len(), 2);
+    assert_eq!(app.conv.active_workspace, 0);
+    assert_eq!(app.browser_tab_in_front(), Some(mine));
+    let (page, other, third) = (title(PAGE), title(OTHER), title(THIRD));
+    assert_eq!(groups(&app, 0), [["One", "Two", &page, &other]]);
+    assert_eq!(groups(&app, 1), [["One", "Two", &third]]);
+    let list = call(&mut app, Some(&there), tools::TABS, json!({})).unwrap();
+    assert!(list.contains(THIRD) && !list.contains(OTHER), "{list}");
+
+    // Only the page being worked in is marked.
     let root = app.layout_root(0);
     let agents = app.strip_tabs(0).unwrap()[3].tab();
-    assert_eq!(
-        app.browser_tab_url(&root, agents).as_deref(),
-        Some("http://localhost:3000/third")
-    );
     assert!(app.browser_tabs.marks(&root, agents).agent_active);
     assert!(!app.browser_tabs.marks(&root, mine).agent_active);
+}
+
+#[test]
+fn an_agent_can_switch_to_the_users_page_but_not_close_it() {
+    let (mut app, _fake) = app();
+    let mine = open(&mut app, PAGE);
+    let me = chat(&app, 0, 0);
+    let error = call(&mut app, Some(&me), tools::SNAPSHOT, json!({})).unwrap_err();
+    assert!(error.contains(PAGE) && error.contains("switch"), "{error}");
+
+    let id = page_of(&app, mine).unwrap().to_string();
+    let switch = json!({"action": "switch", "tab_id": id});
+    call(&mut app, Some(&me), tools::TABS, switch).unwrap();
+    navigate(&mut app, &me, OTHER);
+    assert_eq!(app.browser_tab_title(0, mine), title(OTHER));
+    let close = json!({"action": "close"});
+    let error = call(&mut app, Some(&me), tools::TABS, close).unwrap_err();
+    assert!(error.contains("not opened by this chat"), "{error}");
+    assert!(page_of(&app, mine).is_some());
+}
+
+#[test]
+fn after_the_user_closes_a_chats_page_it_navigates_in_a_new_one() {
+    let (mut app, _fake) = app();
+    let me = chat(&app, 0, 0);
+    navigate(&mut app, &me, PAGE);
+    let tab = app.strip_tabs(0).unwrap()[2].tab();
+    app.request_close_tab(tab);
+    let error = call(&mut app, Some(&me), tools::SNAPSHOT, json!({})).unwrap_err();
+    assert!(error.contains("no open pages"), "{error}");
+    navigate(&mut app, &me, OTHER);
+    assert_eq!(groups(&app, 0), [["One", "Two", &title(OTHER)]]);
+}
+
+#[test]
+fn while_split_an_agents_page_comes_to_the_front_of_the_group_without_its_chat() {
+    let (mut app, _fake) = app();
+    split(&mut app);
+    let (one, two) = (chat(&app, 0, 0), chat(&app, 0, 1));
+    navigate(&mut app, &one, PAGE);
+    assert_eq!(fronts(&app), ["One", &title(PAGE)]);
+    let focused = app.front_tab().map(|(tab, _)| tab);
+    assert_eq!(focused, app.chat_tab_of(0, 0));
+
+    // The other chat's page goes to the group on the left.
+    let two_tab = app.chat_tab_of(0, 1).unwrap();
+    app.show_tab(two_tab);
+    navigate(&mut app, &two, OTHER);
+    assert_eq!(fronts(&app), [title(OTHER), "Two".to_owned()]);
+    let focused = app.front_tab().map(|(tab, _)| tab);
+    assert_eq!(focused, Some(two_tab));
+}
+
+#[test]
+fn with_auto_open_off_an_agents_page_stays_behind_its_chat() {
+    let (mut app, _fake) = app();
+    split(&mut app);
+    app.conv.settings.browser_auto_open = false;
+    let one = chat(&app, 0, 0);
+    navigate(&mut app, &one, PAGE);
+    assert_eq!(fronts(&app), ["One", "Two"]);
+    assert_eq!(groups(&app, 0)[0], ["One", &title(PAGE)]);
+}
+
+#[test]
+fn an_agents_page_never_replaces_the_page_the_user_is_in() {
+    let (mut app, _fake) = app();
+    split(&mut app);
+    let mine = open(&mut app, PAGE);
+    let one = chat(&app, 0, 0);
+    navigate(&mut app, &one, OTHER);
+    assert_eq!(app.browser_tab_in_front(), Some(mine));
+    assert_eq!(groups(&app, 0)[0], ["One", &title(OTHER)]);
+}
+
+#[test]
+fn a_popup_from_an_agents_page_becomes_its_page_and_takes_no_focus() {
+    let (mut app, fake) = app();
+    let me = chat(&app, 0, 0);
+    navigate(&mut app, &me, PAGE);
+    let page = app.strip_tabs(0).unwrap()[2].tab();
+    app.show_tab(page);
+    fake.open_popup(&fake.showing(PAGE));
+    wait(&mut app, "the popup", |app| groups(app, 0)[0].len() == 4);
+    assert_eq!(app.browser_tab_in_front(), Some(page));
+
+    navigate(&mut app, &me, OTHER);
+    let popup = app.strip_tabs(0).unwrap()[3].tab();
+    assert_eq!(app.browser_tab_title(0, popup), title(OTHER));
+    assert_eq!(app.browser_tab_title(0, page), title(PAGE));
+}
+
+#[test]
+fn a_wrong_or_stale_identity_reaches_no_page() {
+    let (mut app, _fake) = app();
+    open(&mut app, PAGE);
+    let new = OxiApp::blank_session("New");
+    let unsaved = new.chat_id.unsaved_key();
+    let root = app.layout_root(0);
+    let known = chat(&app, 0, 0);
+    for wrong in [
+        ChatIdentity::new("/oxi-browser-chats/gone.jsonl", &root),
+        // A chat the app doesn't have, of this run and of an earlier one.
+        ChatIdentity::new(&unsaved, &root),
+        ChatIdentity::new("mem:0:0", &root),
+        ChatIdentity::new(&known.chat, &app.layout_root(1)),
+        ChatIdentity::new(&chat(&app, 1, 0).chat, &root),
+    ] {
+        for (name, args) in [
+            (tools::TABS, json!({})),
+            (tools::NAVIGATE, json!({"url": OTHER})),
+        ] {
+            let error = call(&mut app, Some(&wrong), name, args).unwrap_err();
+            assert!(error.contains("doesn't have this chat"), "{error}");
+        }
+    }
+    assert_eq!(app.browser_tabs.engine().pages().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chat_may_name_its_worktree_by_its_real_path() {
+    let (app, _fake) = app();
+    let dir = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-browser-real", "d");
+    let link = dir.join("link");
+    std::fs::create_dir_all(dir.join("real")).unwrap();
+    std::os::unix::fs::symlink(dir.join("real"), &link).unwrap();
+    assert!(
+        app.browser_tabs
+            .same_folder(&link, &link.canonicalize().unwrap())
+    );
+    assert!(!app.browser_tabs.same_folder(&link, &dir));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_new_chat_keeps_its_page_once_it_is_saved() {
+    let (mut app, _fake) = app();
+    app.conv.workspaces[0].sessions[0].session_file = None;
+    let before = chat(&app, 0, 0);
+    navigate(&mut app, &before, PAGE);
+    // Another chat above it moves its row.
+    let other = OxiApp::blank_session("Other");
+    app.conv.workspaces[0].sessions.insert(0, other);
+    app.conv.workspaces[0].sessions[1].session_file = Some("/oxi-browser-chats/new.jsonl".into());
+    app.sync_browser_tabs(&egui::Context::default());
+    let after = chat(&app, 0, 1);
+    assert_ne!(before, after);
+    for who in [&before, &after] {
+        let snap = call(&mut app, Some(who), tools::SNAPSHOT, json!({})).unwrap();
+        assert!(snap.contains(PAGE), "{snap}");
+    }
+}
+
+#[test]
+fn a_call_without_a_chat_uses_the_active_worktrees_own_page() {
+    let (mut app, _fake) = app();
+    let me = chat(&app, 0, 0);
+    navigate(&mut app, &me, PAGE);
+    let go = |url: &str| json!({"url": url});
+    call(&mut app, None, tools::NAVIGATE, go(OTHER)).unwrap();
+    app.select_workspace(1);
+    let error = call(&mut app, None, tools::SNAPSHOT, json!({})).unwrap_err();
+    assert!(error.contains("no open pages"), "{error}");
+    call(&mut app, None, tools::NAVIGATE, go(THIRD)).unwrap();
+    assert_eq!(groups(&app, 1), [["One", "Two", &title(THIRD)]]);
+    app.select_workspace(0);
+    let snap = call(&mut app, None, tools::SNAPSHOT, json!({})).unwrap();
+    assert!(snap.contains(OTHER), "{snap}");
+}
+
+#[test]
+fn switching_to_a_restored_tab_loads_its_page_in_place() {
+    let (mut app, _fake) = app();
+    let tab = open(&mut app, PAGE);
+    // As after a restart: the tab has its address, and no page.
+    let root = app.layout_root(0);
+    let page = page_of(&app, tab).unwrap();
+    app.browser_tabs.tabs.remove(&(root, tab));
+    app.browser_tabs.close_page(&page);
+    let one = app.chat_tab_of(0, 0).unwrap();
+    app.show_tab(one);
+
+    let me = chat(&app, 0, 0);
+    let error = call(&mut app, Some(&me), tools::SNAPSHOT, json!({})).unwrap_err();
+    let name = format!("tab-{}", tab.number());
+    assert!(error.contains(&name) && error.contains(PAGE), "{error}");
+    assert!(page_of(&app, tab).is_none());
+
+    let there = chat(&app, 1, 0);
+    let switch = json!({"action": "switch", "tab_id": name});
+    assert!(call(&mut app, Some(&there), tools::TABS, switch.clone()).is_err());
+    let close = json!({"action": "close", "tab_id": name});
+    assert!(call(&mut app, Some(&me), tools::TABS, close).is_err());
+    let snap = call(&mut app, Some(&me), tools::TABS, switch).unwrap();
+    assert!(snap.contains(PAGE), "{snap}");
+    assert!(page_of(&app, tab).is_some());
+    assert_eq!(app.front_tab().map(|(tab, _)| tab), Some(one));
 }
 
 #[test]

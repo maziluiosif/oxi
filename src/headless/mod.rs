@@ -119,10 +119,7 @@ pub(super) fn acp_session_key_for(id: &str, config: Option<&SessionConfig>) -> S
 
 /// Strip `#lead` / `#worker` role suffixes from an ACP session key to recover the chat file id.
 pub(super) fn chat_id_from_acp(acp_key: &str) -> &str {
-    acp_key
-        .strip_suffix("#lead")
-        .or_else(|| acp_key.strip_suffix("#worker"))
-        .unwrap_or(acp_key)
+    crate::orchestrator::Role::plain_key(acp_key)
 }
 
 struct Prompt {

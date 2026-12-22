@@ -208,6 +208,7 @@ mod tests {
             undo_journal: None,
             delegation: None,
             image_gen: None,
+            browser_chat: None,
         };
         let e = tool_generate_image(Path::new("."), &json!({"prompt": "x"}), &env).unwrap_err();
         assert!(e.contains("Settings"));
