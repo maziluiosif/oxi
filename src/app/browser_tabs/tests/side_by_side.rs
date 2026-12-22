@@ -145,6 +145,41 @@ fn each_page_gets_its_own_clicks_scrolling_and_typing() {
 }
 
 #[test]
+fn a_double_click_is_two_clicks_the_second_counted_as_such() {
+    let mut pages = side_by_side();
+    // The test's frames are a quarter of a second apart.
+    pages.harness.ctx.options_mut(|options| {
+        options.input_options.max_double_click_delay = 60.0;
+    });
+    let at = pages.in_page(pages.left);
+    for _ in 0..2 {
+        pages.harness.event(Event::PointerMoved(at));
+        for pressed in [true, false] {
+            pages.harness.event(Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        pages.harness.run_steps(1);
+    }
+    // Input is given in order, so once this is there, all of the clicks are.
+    pages.type_letter(Key::X);
+    pages.given(OTHER, "the letter", |input| input["text"] == "x");
+    let clicks: Vec<(Value, Value)> = pages
+        .fake
+        .input(&pages.fake.showing(OTHER))
+        .into_iter()
+        .filter(|input| input["clickCount"].is_number())
+        .map(|input| (input["type"].clone(), input["clickCount"].clone()))
+        .collect();
+    let (down, up) = ("mousePressed", "mouseReleased");
+    let expected = [(down, 1), (up, 1), (down, 2), (up, 2)];
+    assert_eq!(clicks, expected.map(|(kind, n)| (kind.into(), n.into())));
+}
+
+#[test]
 fn the_other_group_key_and_tabs_move_the_keys_between_pages_and_oxi() {
     let mut pages = side_by_side();
     pages.press(CMD, Key::Backslash);

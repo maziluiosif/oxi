@@ -323,10 +323,12 @@ impl BrowserManager {
         self.page(id).ok().map(|p| p.snapshot())
     }
 
-    pub fn note_agent_activity(&self, id: &PageId, label: impl Into<String>) {
+    /// An agent's call in the page starts, or with `running` false has just ended.
+    pub(crate) fn note_agent_activity(&self, id: &PageId, label: impl Into<String>, running: bool) {
         if let Ok(page) = self.page(id) {
             page.state().agent_activity = Some(AgentBrowserActivity {
                 label: label.into(),
+                running,
                 updated_at: Instant::now(),
             });
             self.request_repaint();
@@ -594,17 +596,24 @@ impl BrowserManager {
     pub async fn snapshot(self: &Arc<Self>, id: &PageId) -> Result<String, String> {
         let page = self.page(id)?;
         let result = async {
-            let Some(cdp) = page.chromium() else {
-                return self.native_snapshot(&page).await;
+            let _call = match page.chromium() {
+                Some(cdp) => Some(self.drive(&page, cdp).await),
+                None => None,
             };
-            let _call = self.drive(&page, cdp).await;
-            let sess = &*cdp.session;
-            let snap = build_page_snapshot(sess).await?;
-            self.refresh_chromium_page(&page, true).await;
-            Ok(snap)
+            self.snapshot_now(&page).await
         }
         .await;
         page.outcome(result)
+    }
+
+    /// The page's snapshot, for a call that has the page's turn already.
+    async fn snapshot_now(&self, page: &Arc<Page>) -> Result<String, String> {
+        let Some(cdp) = page.chromium() else {
+            return self.native_snapshot(page).await;
+        };
+        let snap = build_page_snapshot(&cdp.session).await?;
+        self.refresh_chromium_page(page, true).await;
+        Ok(snap)
     }
 
     pub async fn click(
@@ -654,8 +663,9 @@ impl BrowserManager {
                 "middle" => "middle",
                 _ => "left",
             };
-            let clicks = if double_click { 2 } else { 1 };
-            dispatch_mouse_click(sess, x, y, cdp_btn, clicks).await?;
+            for count in 1..=if double_click { 2 } else { 1 } {
+                dispatch_mouse_click(sess, x, y, cdp_btn, count).await?;
+            }
             tokio::time::sleep(Duration::from_millis(250)).await;
             wait_for_ready_state(sess, Duration::from_secs(4)).await;
             let snap = build_page_snapshot(sess).await?;
@@ -860,7 +870,8 @@ impl BrowserManager {
             let Some(cdp) = page.chromium() else {
                 let bytes = self.webview.screenshot_png(&page).await?;
                 let (vp_w, vp_h) = page.viewport();
-                return save_screenshot_png(&bytes, false, vp_w, vp_h);
+                return on_blocking_thread(move || save_screenshot_png(&bytes, false, vp_w, vp_h))
+                    .await;
             };
             let _call = self.drive(&page, cdp).await;
             let sess = &*cdp.session;
@@ -875,15 +886,17 @@ impl BrowserManager {
                     Duration::from_secs(20),
                 )
                 .await?;
-            let b64 = shot["data"]
-                .as_str()
-                .ok_or_else(|| "browser returned empty screenshot".to_string())?;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(b64)
-                .map_err(|e| format!("invalid base64 screenshot: {e}"))?;
-
             let (vp_w, vp_h) = page.viewport();
-            let out = save_screenshot_png(&bytes, full_page, vp_w, vp_h)?;
+            let out = on_blocking_thread(move || {
+                let b64 = shot["data"]
+                    .as_str()
+                    .ok_or_else(|| "browser returned empty screenshot".to_string())?;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|e| format!("invalid base64 screenshot: {e}"))?;
+                save_screenshot_png(&bytes, full_page, vp_w, vp_h)
+            })
+            .await?;
             self.refresh_chromium_page(&page, true).await;
             Ok(out)
         }
@@ -916,95 +929,47 @@ impl BrowserManager {
         let page = self.page(id)?;
         let result = async {
             let timeout = Duration::from_millis(timeout_ms.clamp(100, 30_000));
-            let Some(cdp) = page.chromium() else {
-                if selector.is_none() && text.is_none() {
-                    tokio::time::sleep(timeout.min(Duration::from_secs(10))).await;
-                    return self.native_snapshot(&page).await;
-                }
-                let deadline = Instant::now() + timeout;
-                while Instant::now() < deadline && !page.is_closed() {
-                    let matched = if let Some(sel) = selector {
-                        let js = format!(
-                            "Boolean(document.querySelector({}))",
-                            serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string())
-                        );
-                        self.webview
-                            .eval_raw(&page, &js, Duration::from_secs(3))
-                            .await
-                            .ok()
-                            .and_then(|v| v.as_bool())
-                            == Some(true)
-                    } else if let Some(needle) = text {
-                        let js = format!(
-                            "(document.body && document.body.innerText || '').includes({})",
-                            serde_json::to_string(needle).unwrap_or_else(|_| "\"\"".to_string())
-                        );
-                        self.webview
-                            .eval_raw(&page, &js, Duration::from_secs(3))
-                            .await
-                            .ok()
-                            .and_then(|v| v.as_bool())
-                            == Some(true)
-                    } else {
-                        true
-                    };
-                    if matched {
-                        return self.native_snapshot(&page).await;
-                    }
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                }
-                return Err(format!(
-                    "timed out after {}ms waiting for {}",
-                    timeout.as_millis(),
-                    selector
-                        .map(|s| format!("selector `{s}`"))
-                        .or_else(|| text.map(|t| format!("text `{t}`")))
-                        .unwrap_or_else(|| "condition".to_string())
-                ));
+            let _call = match page.chromium() {
+                Some(cdp) => Some(self.drive(&page, cdp).await),
+                None => None,
             };
-            let _call = self.drive(&page, cdp).await;
-            let sess = &*cdp.session;
-
-            if selector.is_none() && text.is_none() {
-                tokio::time::sleep(timeout.min(Duration::from_secs(10))).await;
-                let snap = build_page_snapshot(sess).await?;
-                self.refresh_chromium_page(&page, true).await;
-                return Ok(snap);
-            }
-
+            let quoted = |s: &str| serde_json::to_string(s).map_err(|e| e.to_string());
+            let (condition, waiting_for) = match (selector, text) {
+                (Some(sel), _) => (
+                    format!("Boolean(document.querySelector({}))", quoted(sel)?),
+                    format!("selector `{sel}`"),
+                ),
+                (None, Some(needle)) => (
+                    format!(
+                        "(document.body && document.body.innerText || '').includes({})",
+                        quoted(needle)?
+                    ),
+                    format!("text `{needle}`"),
+                ),
+                (None, None) => {
+                    tokio::time::sleep(timeout.min(Duration::from_secs(10))).await;
+                    return self.snapshot_now(&page).await;
+                }
+            };
             let deadline = Instant::now() + timeout;
             while Instant::now() < deadline && !page.is_closed() {
-                let matched = if let Some(sel) = selector {
-                    let js = format!(
-                        "Boolean(document.querySelector({}))",
-                        serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string())
-                    );
-                    eval_raw(sess, &js).await.ok().and_then(|v| v.as_bool()) == Some(true)
-                } else if let Some(needle) = text {
-                    let js = format!(
-                        "(document.body && document.body.innerText || '').includes({})",
-                        serde_json::to_string(needle).unwrap_or_else(|_| "\"\"".to_string())
-                    );
-                    eval_raw(sess, &js).await.ok().and_then(|v| v.as_bool()) == Some(true)
-                } else {
-                    true
+                let holds = match page.chromium() {
+                    Some(cdp) => eval_raw(&cdp.session, &condition).await,
+                    None => {
+                        self.webview
+                            .eval_raw(&page, &condition, Duration::from_secs(3))
+                            .await
+                    }
                 };
-                if matched {
-                    let snap = build_page_snapshot(sess).await?;
-                    self.refresh_chromium_page(&page, true).await;
-                    return Ok(snap);
+                if holds.is_ok_and(|holds| holds == Value::Bool(true)) {
+                    return self.snapshot_now(&page).await;
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
-
             self.refresh_chromium_page(&page, true).await;
             Err(format!(
-                "timed out after {}ms waiting for {}",
-                timeout.as_millis(),
-                selector
-                    .map(|s| format!("selector `{s}`"))
-                    .or_else(|| text.map(|t| format!("text `{t}`")))
-                    .unwrap_or_else(|| "condition".to_string())
+                "timed out after {}ms waiting for {waiting_for}",
+                timeout.as_millis()
             ))
         }
         .await;
@@ -1014,7 +979,7 @@ impl BrowserManager {
     /// Give a page the size it is shown at. Native WebViews take theirs from the bounds the app
     /// passes each frame.
     pub async fn resize_page(&self, id: &PageId, width: u32, height: u32) -> Result<(), String> {
-        let size = (width.clamp(360, 2560), height.clamp(240, 1600));
+        let size = page_size(width, height);
         let page = self.page(id)?;
         self.set_default_viewport(size);
         let Some(cdp) = page.chromium() else {
@@ -1030,6 +995,12 @@ impl BrowserManager {
         }
         Ok(())
     }
+}
+
+/// The size a Chromium page gets where it is drawn at `width` by `height`. Outside these limits
+/// its picture is scaled instead.
+pub(crate) fn page_size(width: u32, height: u32) -> (u32, u32) {
+    (width.clamp(400, 2000), height.clamp(300, 1400))
 }
 
 fn no_such_page(id: &PageId) -> String {
@@ -1158,38 +1129,28 @@ async fn clear_focused_input(sess: &cdp::CdpSession) -> Result<(), String> {
     Ok(())
 }
 
+/// One click. `count` is 2 for the second click of a double click.
 async fn dispatch_mouse_click(
     sess: &cdp::CdpSession,
     x: f64,
     y: f64,
     button: &str,
-    clicks: u32,
+    count: u32,
 ) -> Result<(), String> {
     sess.send(
         "Input.dispatchMouseEvent",
         json!({"type": "mouseMoved", "x": x, "y": y}),
     )
     .await?;
-    for c in 1..=clicks.max(1) {
+    for kind in ["mousePressed", "mouseReleased"] {
         sess.send(
             "Input.dispatchMouseEvent",
             json!({
-                "type": "mousePressed",
+                "type": kind,
                 "x": x,
                 "y": y,
                 "button": button,
-                "clickCount": c,
-            }),
-        )
-        .await?;
-        sess.send(
-            "Input.dispatchMouseEvent",
-            json!({
-                "type": "mouseReleased",
-                "x": x,
-                "y": y,
-                "button": button,
-                "clickCount": c,
+                "clickCount": count,
             }),
         )
         .await?;
@@ -1238,6 +1199,14 @@ async fn dispatch_named_key(sess: &cdp::CdpSession, raw_key: &str) -> Result<(),
     )
     .await?;
     Ok(())
+}
+
+async fn on_blocking_thread<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| format!("saving the screenshot failed: {e}"))?
 }
 
 fn save_screenshot_png(
@@ -1538,7 +1507,7 @@ mod tests {
             .await
             .unwrap();
         mgr.resize_page(&b, 700, 500).await.unwrap();
-        mgr.note_agent_activity(&b, "Agent typing");
+        mgr.note_agent_activity(&b, "Agent typing", false);
 
         let target = fake.showing(A);
         eventually("the text", || fake.typed(&target) == "for a").await;
@@ -1554,6 +1523,23 @@ mod tests {
         assert_eq!((b.viewport_w, b.viewport_h), (700, 500));
         assert!(a.agent_activity.is_none());
         assert_eq!(b.agent_activity.unwrap().label, "Agent typing");
+    }
+
+    #[tokio::test]
+    async fn an_agents_double_click_is_both_clicks() {
+        let (fake, mgr) = FakeChromium::start().await;
+        let page = open(&mgr, A).await;
+        let at = Some((5.0, 5.0));
+        mgr.click(&page, None, None, at, "left", true)
+            .await
+            .unwrap();
+        let counts: Vec<u64> = fake
+            .input(&fake.showing(A))
+            .iter()
+            .filter(|input| input["type"] == "mousePressed")
+            .map(|input| input["clickCount"].as_u64().unwrap())
+            .collect();
+        assert_eq!(counts, [1, 2]);
     }
 
     #[tokio::test]
@@ -2144,7 +2130,7 @@ Connection: close
             let click = UserInput::Click {
                 at: (50.0, 50.0),
                 button: "left",
-                clicks: 1,
+                count: 1,
             };
             mgr.user_input(page, click).unwrap();
         }
@@ -2159,6 +2145,21 @@ Connection: close
         }
         is(a, value, "xyz").await;
         is(b, value, "uvw").await;
+
+        // The second click of a double click selects the word.
+        for count in [1, 2] {
+            let click = UserInput::Click {
+                at: (12.0, 12.0),
+                button: "left",
+                count,
+            };
+            mgr.user_input(a, click).unwrap();
+        }
+        let selected =
+            "(t => t.value.slice(t.selectionStart, t.selectionEnd))(document.getElementById('t'))";
+        is(a, selected, "xyz").await;
+        let to_the_end = stroke(Key::ArrowRight, Modifiers::NONE, None);
+        mgr.user_input(a, UserInput::Key(to_the_end)).unwrap();
 
         // The caret moves, and shortcuts reach the page: its own, and the editing ones.
         let press = |page, key, modifiers| {

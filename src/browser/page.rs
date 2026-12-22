@@ -9,6 +9,7 @@ use super::cdp::{ConsoleEntry, NetworkError};
 use super::chromium::CdpPage;
 use super::webview::NativePage;
 
+/// How long an agent still counts as working in a page after its last call there ended.
 pub(super) const ACTIVITY_SHOWN_FOR: Duration = Duration::from_secs(8);
 
 /// Names one page for as long as oxi runs. Ids are never reused, so a stale one is an error
@@ -38,6 +39,8 @@ pub struct FrameImage {
 #[derive(Debug, Clone)]
 pub struct AgentBrowserActivity {
     pub label: String,
+    /// The call hasn't ended yet.
+    pub running: bool,
     pub updated_at: Instant,
 }
 
@@ -102,11 +105,11 @@ pub(super) struct PageState {
 }
 
 impl PageState {
-    /// What an agent is doing in the page, for a while after it last did something.
+    /// What an agent is doing in the page, until a while after its last call ended.
     fn shown_activity(&self) -> Option<&AgentBrowserActivity> {
         self.agent_activity
             .as_ref()
-            .filter(|a| a.updated_at.elapsed() <= ACTIVITY_SHOWN_FOR)
+            .filter(|a| a.running || a.updated_at.elapsed() <= ACTIVITY_SHOWN_FOR)
     }
 }
 

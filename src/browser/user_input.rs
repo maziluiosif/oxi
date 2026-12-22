@@ -24,7 +24,8 @@ pub enum UserInput {
     Click {
         at: (f64, f64),
         button: &'static str,
-        clicks: u32,
+        /// Which click of a quick series it is: 2 for the second of a double click.
+        count: u32,
     },
     Wheel {
         at: (f64, f64),
@@ -322,8 +323,8 @@ impl BrowserManager {
             UserInput::Click {
                 at: (x, y),
                 button,
-                clicks,
-            } => dispatch_mouse_click(session, x, y, button, clicks).await,
+                count,
+            } => dispatch_mouse_click(session, x, y, button, count).await,
             UserInput::Wheel {
                 at: (x, y),
                 delta: (dx, dy),

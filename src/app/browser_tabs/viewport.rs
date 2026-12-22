@@ -10,7 +10,7 @@ use eframe::egui::{
 };
 
 use super::pages::page_action;
-use crate::browser::{BrowserManager, PageId, PageSnapshot, UserInput};
+use crate::browser::{BrowserManager, PageId, PageSnapshot, UserInput, page_size};
 use crate::theme::*;
 
 #[derive(Default)]
@@ -69,8 +69,7 @@ impl Viewport {
         snap: &PageSnapshot,
         size: Vec2,
     ) {
-        let width = (size.x.round() as u32).clamp(400, 2000);
-        let height = (size.y.round() as u32).clamp(300, 1400);
+        let (width, height) = page_size(size.x.round() as u32, size.y.round() as u32);
         if width.abs_diff(snap.viewport_w) < 32 && height.abs_diff(snap.viewport_h) < 32 {
             return;
         }
@@ -154,10 +153,10 @@ impl Viewport {
             None
         };
         let mut inputs = Vec::new();
-        if let Some((button, clicks)) = click
+        if let Some((button, count)) = click
             && let Some(at) = widget.interact_pointer_pos().and_then(on_page)
         {
-            inputs.push(UserInput::Click { at, button, clicks });
+            inputs.push(UserInput::Click { at, button, count });
         }
         if widget.hovered() {
             let (scroll, pointer) = ui.input(|i| (i.smooth_scroll_delta, i.pointer.hover_pos()));

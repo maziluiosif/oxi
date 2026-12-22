@@ -79,6 +79,13 @@ struct TabState {
     reveal: bool,
 }
 
+/// What a terminal or browser tab says about itself.
+struct TitledLabel<'a> {
+    icon: &'a str,
+    title: &'a str,
+    marks: PageMarks,
+}
+
 /// What a tab's menu offers about the two groups.
 #[derive(Clone, Copy)]
 struct SplitState {
@@ -204,29 +211,21 @@ impl OxiApp {
                                 }
                                 (StripTab::Terminal(id, n), _) => {
                                     let title = self.terminal_tab_title(wi, *id, *n);
-                                    let marks = PageMarks::default();
-                                    self.titled_tab(
-                                        ui,
-                                        wi,
-                                        *id,
-                                        (ICON_TERMINAL, &title),
-                                        marks,
-                                        state,
-                                        splits,
-                                    )
+                                    let label = TitledLabel {
+                                        icon: ICON_TERMINAL,
+                                        title: &title,
+                                        marks: PageMarks::default(),
+                                    };
+                                    self.titled_tab(ui, wi, *id, label, state, splits)
                                 }
                                 (StripTab::Browser(id), _) => {
                                     let title = self.browser_tab_title(wi, *id);
-                                    let marks = self.browser_tabs.marks(&self.layout_root(wi), *id);
-                                    self.titled_tab(
-                                        ui,
-                                        wi,
-                                        *id,
-                                        (ICON_GLOBE, &title),
-                                        marks,
-                                        state,
-                                        splits,
-                                    )
+                                    let label = TitledLabel {
+                                        icon: ICON_GLOBE,
+                                        title: &title,
+                                        marks: self.browser_tabs.marks(&self.layout_root(wi), *id),
+                                    };
+                                    self.titled_tab(ui, wi, *id, label, state, splits)
                                 }
                                 (_, Some(label)) => self.file_tab(ui, tab, label, state, splits),
                                 (_, None) => None,
@@ -363,14 +362,12 @@ impl OxiApp {
 
     /// One terminal or browser tab: its icon, its page's marks, its title, and ✕ (a pin when
     /// pinned). A middle click closes it too.
-    #[allow(clippy::too_many_arguments)]
     fn titled_tab(
         &self,
         ui: &mut Ui,
         wi: usize,
         tab: TabId,
-        (icon, title): (&str, &str),
-        marks: PageMarks,
+        TitledLabel { icon, title, marks }: TitledLabel<'_>,
         state: TabState,
         splits: SplitState,
     ) -> Option<StripAction> {

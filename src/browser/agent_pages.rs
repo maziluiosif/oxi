@@ -170,7 +170,7 @@ impl State {
                     let stack = self.current.get(driver);
                     stack.is_some_and(|stack| stack.contains(opener))
                 });
-            let worktree = self.worktree_of(opener).flatten();
+            let worktree = self.worktree_of(opener).cloned();
             if let Some(driver) = &driver {
                 let stack = self.current.entry(driver.clone()).or_default();
                 stack.push(page.id.clone());
@@ -196,18 +196,28 @@ impl State {
         }
     }
 
-    /// The worktree `page` is in. The outer `None`: not a page agents can reach.
-    fn worktree_of(&self, page: &PageId) -> Option<Option<PathBuf>> {
-        let tabs = self.app.iter().flat_map(|app| &app.tabs);
-        if let Some(tab) = tabs.into_iter().find(|tab| tab.page.as_ref() == Some(page)) {
-            return Some(Some(tab.worktree.clone()));
-        }
-        let origin = self.origins.get(page).filter(|origin| !origin.placed)?;
-        Some(origin.worktree.clone())
+    fn tab_of(&self, page: &PageId) -> Option<&AppTab> {
+        let mut tabs = self.app.iter().flat_map(|app| &app.tabs);
+        tabs.find(|tab| tab.page.as_ref() == Some(page))
     }
 
+    /// Where `page` came from, while it is still to get its tab.
+    fn untabbed(&self, page: &PageId) -> Option<&Origin> {
+        self.origins.get(page).filter(|origin| !origin.placed)
+    }
+
+    /// The worktree `page` is in, if it is known to be in one.
+    fn worktree_of(&self, page: &PageId) -> Option<&PathBuf> {
+        match self.tab_of(page) {
+            Some(tab) => Some(&tab.worktree),
+            None => self.untabbed(page)?.worktree.as_ref(),
+        }
+    }
+
+    /// Whether `scope` may act on `page`: it has a tab or is to get one, in the same worktree.
     fn reaches(&self, scope: &Scope, page: &PageId) -> bool {
-        self.worktree_of(page).as_ref() == Some(&scope.worktree)
+        (self.tab_of(page).is_some() || self.untabbed(page).is_some())
+            && self.worktree_of(page) == scope.worktree.as_ref()
     }
 
     fn current(&self, scope: &Scope) -> Option<PageId> {
@@ -246,12 +256,19 @@ pub(crate) struct Working {
 
 impl Drop for Working {
     fn drop(&mut self) {
-        if let Some(work) = self.mgr.agents.state().work.get_mut(&self.page) {
-            work.calls = work.calls.saturating_sub(1);
-            work.at = Instant::now();
+        let mut state = self.mgr.agents.state();
+        // The page may have closed under the call.
+        let Some(work) = state.work.get_mut(&self.page) else {
+            return;
+        };
+        work.calls = work.calls.saturating_sub(1);
+        work.at = Instant::now();
+        // While another call runs, the page shows that one. Noted under the lock, so a call that
+        // starts now is noted after it.
+        if work.calls == 0 {
+            let label = std::mem::take(&mut self.label);
+            self.mgr.note_agent_activity(&self.page, label, false);
         }
-        self.mgr
-            .note_agent_activity(&self.page, std::mem::take(&mut self.label));
     }
 }
 
@@ -458,8 +475,7 @@ impl AgentPages {
         });
         work.driver = scope.driver.clone();
         work.calls += 1;
-        drop(state);
-        mgr.note_agent_activity(page, label.clone());
+        mgr.note_agent_activity(page, label.clone(), true);
         Working {
             mgr: Arc::clone(mgr),
             page: page.clone(),
@@ -745,5 +761,52 @@ mod tests {
         };
         let (answer, ()) = tokio::join!(switch, app);
         assert!(answer.unwrap_err().contains("no browser"));
+    }
+
+    #[tokio::test]
+    async fn a_long_call_keeps_its_marker_and_its_popups_until_a_while_after_it_ends() {
+        let (fake, mgr) = FakeChromium::start().await;
+        let scope = Scope {
+            driver: Driver::Unnamed(None),
+            worktree: None,
+        };
+        let agents = &mgr.agents;
+        let page = agents.open(&mgr, &scope, None).await.unwrap();
+        let target = fake.target_ids().pop().unwrap();
+        let marked = || mgr.page(&page).unwrap().info().agent_active;
+        let much_later = || {
+            let past = Instant::now() - ACTIVITY_SHOWN_FOR * 2;
+            if let Some(work) = agents.state().work.get_mut(&page) {
+                work.at = past;
+            }
+            if let Some(activity) = &mut mgr.page(&page).unwrap().state().agent_activity {
+                activity.updated_at = past;
+            }
+        };
+        let popup = async || {
+            fake.open_popup(&target);
+            loop {
+                if let Some(popup) = mgr.pages().into_iter().find(|p| p.opener.is_some()) {
+                    break popup.id;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+
+        let long = agents.work_in(&mgr, &scope, &page, "waiting".into());
+        drop(agents.work_in(&mgr, &scope, &page, "looking".into()));
+        much_later();
+        assert!(marked(), "a call is still running");
+        let during = popup().await;
+        assert!(agents.opened_by_agent(&mgr, &during));
+        mgr.close_page(&during).await.unwrap();
+
+        much_later();
+        drop(long);
+        assert!(marked(), "it has only just ended");
+        much_later();
+        assert!(!marked());
+        let after = popup().await;
+        assert!(!agents.opened_by_agent(&mgr, &after), "the user's own");
     }
 }
