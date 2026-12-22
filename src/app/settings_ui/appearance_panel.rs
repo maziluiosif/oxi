@@ -4,8 +4,9 @@ use eframe::egui::{self, Ui};
 
 use crate::theme::*;
 use crate::ui::chrome::{
-    setting_segmented, setting_select, setting_slider, setting_switch, settings_section,
-    settings_section_title,
+    CONTROL_W, ghost_button_icon, icon_button_plain, icon_button_plain_enabled, setting_item,
+    setting_row, setting_segmented, setting_select, setting_slider, setting_switch,
+    settings_disclosure, settings_section, settings_section_title, settings_text_field_width,
 };
 use crate::ui::select_menu::SelectOption;
 
@@ -232,34 +233,71 @@ impl OxiApp {
             ),
             |ui| {
                 let mut hosts = self.conv.settings.assistant_hosts.clone();
+                let count = hosts.len();
                 for (index, host) in self.conv.settings.assistant_hosts.iter().enumerate() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(format!(
-                            "{} · {host}",
-                            if index == 0 { "Primary" } else { "Standby" }
-                        ));
-                        if index > 0 && ui.small_button("↑").clicked() {
-                            hosts.swap(index, index - 1);
+                    let role = if index == 0 {
+                        "Primary: runs the assistant and its schedules."
+                    } else {
+                        "Standby: keeps a copy, and takes over when the primary is away."
+                    };
+                    let name = self.hub_host_name(host);
+                    setting_row(ui, &name, Some(role), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if icon_button_plain(ui, ICON_CLOSE, CONTROL_HEIGHT, false)
+                            .on_hover_text("Remove from the hub")
+                            .clicked()
+                        {
+                            hosts.remove(index);
                         }
-                        if index + 1 < hosts.len() && ui.small_button("↓").clicked() {
+                        let last = index + 1 == count;
+                        if count > 1
+                            && icon_button_plain_enabled(
+                                ui,
+                                ICON_ANGLE_DOWN,
+                                CONTROL_HEIGHT,
+                                false,
+                                !last,
+                            )
+                            .on_hover_text("Lower priority")
+                            .clicked()
+                        {
                             hosts.swap(index, index + 1);
                         }
-                        if ui.small_button("Remove").clicked() {
-                            hosts.remove(index);
+                        if count > 1
+                            && icon_button_plain_enabled(
+                                ui,
+                                ICON_ANGLE_UP,
+                                CONTROL_HEIGHT,
+                                false,
+                                index > 0,
+                            )
+                            .on_hover_text("Higher priority")
+                            .clicked()
+                        {
+                            hosts.swap(index, index - 1);
                         }
                     });
                 }
-                ui.horizontal_wrapped(|ui| {
-                    for host in std::iter::once("local")
-                        .chain(self.conv.servers.servers.iter().map(|s| s.host.as_str()))
-                    {
-                        if !hosts.iter().any(|h| h == host)
-                            && ui.small_button(format!("+ {host}")).clicked()
-                        {
-                            hosts.push(host.into());
-                        }
-                    }
-                });
+                let addable: Vec<String> = std::iter::once("local")
+                    .chain(self.conv.servers.servers.iter().map(|s| s.host.as_str()))
+                    .filter(|host| !hosts.iter().any(|h| h == host))
+                    .map(str::to_string)
+                    .collect();
+                if !addable.is_empty() {
+                    setting_item(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for host in addable {
+                                let name = self.hub_host_name(&host);
+                                if ghost_button_icon(ui, ICON_PLUS, &name, false)
+                                    .on_hover_text("Add to the hub")
+                                    .clicked()
+                                {
+                                    hosts.push(host);
+                                }
+                            }
+                        });
+                    });
+                }
                 let settings = &mut self.conv.settings;
                 let previous = settings.assistant_cron_secondary.clone();
                 if hosts != settings.assistant_hosts {
@@ -268,27 +306,71 @@ impl OxiApp {
                     settings.assistant_cron_secondary = None;
                 }
                 if settings.assistant_hosts.len() > 1 {
-                    ui.checkbox(
+                    setting_switch(
+                        ui,
                         &mut settings.assistant_manual_failover,
-                        "Manual failover only (automatic after 28 s by default)",
+                        "Manual failover only",
+                        Some("Off: a standby takes over after 28 seconds without the primary."),
                     );
-                    ui.collapsing("Secondary schedules · opt in", |ui| {
-                        ui.label(concat!(
-                            "Choose one always-on server. It must first reach the primary TCP endpoint. ",
-                            "After 15 minutes of timeouts it can run schedules. ",
-                            "Network partitions can still cause duplicate actions."
-                        ));
-                        ui.horizontal_wrapped(|ui| {
-                            ui.selectable_value(&mut settings.assistant_cron_secondary,None,"Off");
-                            for host in settings.assistant_hosts.iter().skip(1).filter(|h|*h!="local"){
-                                ui.selectable_value(&mut settings.assistant_cron_secondary,Some(host.clone()),host);
-                            }
-                        });
-                        if settings.assistant_cron_secondary.is_some(){
-                            ui.label("Primary IP and TCP port (as seen by secondary)");
-                            ui.text_edit_singleline(&mut settings.assistant_primary_probe);
-                            if settings.assistant_primary_probe.parse::<std::net::SocketAddr>().is_err(){
-                                ui.colored_label(c_warning_fg(),"Disabled until a valid IP:port is provided");
+                    settings_disclosure(ui, "Secondary schedules", &[], |ui| {
+                        let standbys: Vec<String> = settings
+                            .assistant_hosts
+                            .iter()
+                            .skip(1)
+                            .filter(|h| *h != "local")
+                            .cloned()
+                            .collect();
+                        let current = settings
+                            .assistant_cron_secondary
+                            .clone()
+                            .unwrap_or_else(|| "Off".to_string());
+                        if let Some(picked) = setting_select(
+                            ui,
+                            "assistant_cron_secondary",
+                            "Runs schedules when the primary is down",
+                            Some(
+                                "Choose one always-on server. It must first reach the primary \
+                                 over TCP; after 15 minutes of timeouts it runs the schedules. A \
+                                 split network can still make both run them.",
+                            ),
+                            &current,
+                            || {
+                                std::iter::once("Off".to_string())
+                                    .chain(standbys.iter().cloned())
+                                    .map(|name| {
+                                        let selected = name == current;
+                                        SelectOption::new(name, selected)
+                                    })
+                                    .collect()
+                            },
+                        ) {
+                            settings.assistant_cron_secondary =
+                                picked.checked_sub(1).and_then(|i| standbys.get(i).cloned());
+                        }
+                        if settings.assistant_cron_secondary.is_some() {
+                            setting_row(
+                                ui,
+                                "Primary address",
+                                Some("IP and TCP port, as the secondary sees them."),
+                                |ui| {
+                                    settings_text_field_width(
+                                        ui,
+                                        &mut settings.assistant_primary_probe,
+                                        "192.168.1.10:22",
+                                        CONTROL_W,
+                                    )
+                                },
+                            );
+                            if settings
+                                .assistant_primary_probe
+                                .parse::<std::net::SocketAddr>()
+                                .is_err()
+                            {
+                                ui.label(
+                                    egui::RichText::new("Off until this is a valid IP:port.")
+                                        .size(FS_TINY)
+                                        .color(c_warning_fg()),
+                                );
                             }
                         }
                     });
@@ -301,8 +383,18 @@ impl OxiApp {
                 if let Some(host) = &settings.assistant_cron_retiring {
                     ui.colored_label(c_warning_fg(),format!("Waiting for {host} to confirm schedules are off before arming another server."));
                 }
-                self.hub_banner(ui, true);
+                if self.conv.settings.assistant_hosts.len() > 1 {
+                    setting_item(ui, |ui| self.hub_banner(ui, true));
+                }
             },
         );
+    }
+
+    fn hub_host_name(&self, host: &str) -> String {
+        if host == "local" {
+            "This computer".to_string()
+        } else {
+            self.conv.servers.display_name(host)
+        }
     }
 }

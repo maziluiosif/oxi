@@ -245,7 +245,8 @@
 		border-radius: 4px;
 		opacity: 0;
 	}
-	.tab:hover .x {
+	.tab:hover .x,
+	.x:focus-visible {
 		opacity: 1;
 	}
 	.x:hover {

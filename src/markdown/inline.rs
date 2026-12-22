@@ -67,6 +67,21 @@ pub(super) fn inline_code_format(density: InlineDensity) -> TextFormat {
     f
 }
 
+/// Room for the pill painted around inline code: without it the pill's padding covers the word
+/// space on both sides and `the `code` here` reads as one word. Call once the job is complete,
+/// since [`LayoutJob::append`] only merges sections that have no leading space.
+pub(super) fn space_code_pills(job: &mut LayoutJob) {
+    let fill = c_md_code_bg();
+    let mut after_code = false;
+    for section in &mut job.sections {
+        let code = section.format.background == fill;
+        if code != after_code {
+            section.leading_space = crate::theme::CODE_PILL_PAD_X;
+        }
+        after_code = code;
+    }
+}
+
 #[inline]
 fn inline_image_uri_id(uri: &str) -> u64 {
     let mut h = DefaultHasher::new();
@@ -451,6 +466,7 @@ pub(super) fn render_inline_until(
                                 );
                                 active_link = Some((0, 0, url));
                             }
+                            space_code_pills(&mut job);
                             selectable_text_job_with_links(ui, std::mem::take(&mut job), &links);
                             links.clear();
                             set_job_wrap(&mut job, wrap_w);
@@ -506,6 +522,7 @@ pub(super) fn render_inline_until(
                 }
             }
             finish_link(&mut job, &mut links, active_link.take());
+            space_code_pills(&mut job);
             selectable_text_job_with_links(ui, job, &links);
         },
     );

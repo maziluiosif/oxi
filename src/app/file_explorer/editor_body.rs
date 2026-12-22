@@ -1021,7 +1021,7 @@ impl OxiApp {
                         let has_selection =
                             output.cursor_range.is_some_and(|range| !range.is_empty());
                         if navigation_supported || has_selection {
-                            output.response.context_menu(|ui| {
+                            crate::ui::chrome::context_menu(&output.response, |ui| {
                                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                 let menu_button = |ui: &mut Ui, label: &str, shortcut: &str| {
                                     ui.add(egui::Button::new(label).gap(8.0).right_text(

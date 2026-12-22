@@ -227,4 +227,4 @@ pub fn confirm_modal(
 }
 
 /// Shared width for the small centered modal dialogs.
-pub const MODAL_W: f32 = 300.0;
+pub const MODAL_W: f32 = 360.0;

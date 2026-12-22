@@ -37,6 +37,8 @@ const COMPACT_LEVEL_W: f32 = 84.0;
 const GAP: f32 = 6.0;
 const OVERFLOW_W: f32 = 26.0;
 const MODEL_MIN: f32 = 52.0;
+/// Widest the model picker gets when nothing else needs the room.
+const MODEL_MAX: f32 = 380.0;
 pub(super) const MIN_SELECTOR_WIDTH: f32 = MODEL_MIN + GAP + OVERFLOW_W;
 
 /// Size caps for the composer's selectors: roomy when the bar has space, compact otherwise
@@ -306,7 +308,16 @@ impl OxiApp {
                 .map(|(_, width, _)| width + GAP)
                 .sum::<f32>()
             - overflow_reserve)
-            .clamp(MODEL_MIN, caps.model_w);
+            .clamp(
+                MODEL_MIN,
+                // With everything shown in full and room to spare, a long model name uses it
+                // instead of ending in "…" next to empty space.
+                if caps.model_w >= roomy.model_w {
+                    MODEL_MAX
+                } else {
+                    caps.model_w
+                },
+            );
         self.render_model_picker(ui, &options, &model_label, model_width);
         let compact = caps.model_w < roomy.model_w;
         for (control, width, _) in controls {

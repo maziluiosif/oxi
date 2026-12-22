@@ -604,13 +604,11 @@ impl OxiApp {
         let response = response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("Sort projects, work trees and chats");
-        egui::Popup::from_toggle_button_response(&response)
-            .gap(4.0)
+        crate::ui::chrome::button_menu(&response)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .frame(crate::ui::chrome::popup_frame().inner_margin(egui::Margin::same(4)))
             .show(|ui| {
                 ui.set_min_width(140.0);
-                section_menu_title(ui, "Sort by");
+                crate::ui::chrome::menu_caption(ui, "Sort by");
                 let sort = self.conv.settings.sidebar_sort;
                 let mut picked = None;
                 for option in SidebarSort::ALL {
@@ -876,16 +874,6 @@ pub(super) fn split_project_label(label: &str, remote: bool) -> (&str, Option<&s
         Some((name, host)) if remote => (name, Some(host)),
         _ => (label, None),
     }
-}
-
-/// A group title inside a section's options menu.
-fn section_menu_title(ui: &mut Ui, title: &str) {
-    ui.add_space(2.0);
-    ui.label(
-        RichText::new(title)
-            .size(FS_TINY)
-            .color(c_sidebar_section()),
-    );
 }
 
 /// A menu item with a check before it when it is the current choice. Returns whether it was

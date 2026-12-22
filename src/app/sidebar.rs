@@ -172,7 +172,7 @@ impl OxiApp {
             if new_chat.clicked() {
                 self.new_chat();
             }
-            new_chat.context_menu(|ui| self.render_new_chat_menu(ui));
+            crate::ui::chrome::context_menu(&new_chat, |ui| self.render_new_chat_menu(ui));
 
             let more = menu_toggle(
                 ui,
@@ -180,7 +180,7 @@ impl OxiApp {
                 ICON_ANGLE_DOWN,
                 "More ways to start a chat",
             );
-            egui::Popup::from_toggle_button_response(&more)
+            crate::ui::chrome::button_menu(&more)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| self.render_new_chat_menu(ui));
 
@@ -195,7 +195,7 @@ impl OxiApp {
                     add_open,
                 )
                 .on_hover_text("Add a project: a folder here, or one on another machine");
-                egui::Popup::from_toggle_button_response(&add)
+                crate::ui::chrome::button_menu(&add)
                     .id(add_id)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {

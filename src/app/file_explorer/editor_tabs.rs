@@ -305,17 +305,20 @@ impl OxiApp {
                                     } else if response.clicked() {
                                         select = Some(index);
                                     }
-                                    let response = if document.is_scratchpad {
-                                        response.on_hover_text("Scratchpad")
-                                    } else {
-                                        response.on_hover_ui(|ui| {
-                                            ui.label(super::support::display_path(
+                                    // The path helps only where it says more than the tab.
+                                    let tooltip = (response.hovered() && !document.is_scratchpad)
+                                        .then(|| {
+                                            super::support::display_path(
                                                 &workspace_root,
                                                 &document.path,
-                                            ));
+                                            )
                                         })
+                                        .filter(|path| tab.elided || **path != *label);
+                                    let response = match tooltip {
+                                        Some(path) => response.on_hover_text(path),
+                                        None => response,
                                     };
-                                    response.context_menu(|ui| {
+                                    crate::ui::chrome::context_menu(&response, |ui| {
                                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                         let save_label = if document.is_scratchpad {
                                             "Save As…"
@@ -854,6 +857,8 @@ fn text_tab_button(ui: &mut Ui, label: &str) -> egui::Response {
 
 struct EditorTab {
     response: egui::Response,
+    /// The label didn't fit.
+    elided: bool,
     close_clicked: bool,
 }
 
@@ -895,6 +900,7 @@ fn editor_tab(
     });
     // A short name still gets a tab wide enough to hit comfortably, but no wider: a roomy
     // minimum left most of a short tab empty and pushed later tabs out of view.
+    let elided = galley.elided;
     let width =
         (galley.rect.width() + label_inset + right_slot).max(if pinned { 56.0 } else { 72.0 });
     let (_, rect) = ui.allocate_space(egui::vec2(width, ui.available_height()));
@@ -974,6 +980,7 @@ fn editor_tab(
         }
         return EditorTab {
             response,
+            elided,
             close_clicked: false,
         };
     }
@@ -1022,6 +1029,7 @@ fn editor_tab(
     }
     EditorTab {
         response,
+        elided,
         close_clicked: close.clicked(),
     }
 }

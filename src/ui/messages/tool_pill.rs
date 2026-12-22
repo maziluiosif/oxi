@@ -1432,7 +1432,7 @@ fn command_context_menu(ui: &mut Ui, rect: eframe::egui::Rect, persist_id: Id, c
         persist_id.with("command_menu"),
         eframe::egui::Sense::click(),
     );
-    response.context_menu(|ui| {
+    crate::ui::chrome::context_menu(&response, |ui| {
         if ui
             .button("Open in terminal")
             .on_hover_text(

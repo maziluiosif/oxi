@@ -682,7 +682,7 @@ impl OxiApp {
                 self.conv.explorer.collapsed_roots.remove(root);
             }
         }
-        response.context_menu(|ui| self.render_root_context_menu(ui, root));
+        crate::ui::chrome::context_menu(&response, |ui| self.render_root_context_menu(ui, root));
     }
 
     fn render_explorer_directory(
@@ -843,11 +843,12 @@ impl OxiApp {
                     self.conv.explorer.expanded.insert(entry.path.clone());
                 }
             }
-            response
-                .on_hover_ui(|ui| {
-                    ui.label(super::support::display_path(tree.root, path));
-                })
-                .context_menu(|ui| self.render_path_context_menu(ui, path, true));
+            let response = response.on_hover_ui(|ui| {
+                ui.label(super::support::display_path(tree.root, path));
+            });
+            crate::ui::chrome::context_menu(&response, |ui| {
+                self.render_path_context_menu(ui, path, true)
+            });
         }
         expanded.then(|| path.clone())
     }
@@ -910,7 +911,9 @@ impl OxiApp {
             self.open_editor_file(path.clone());
             self.conv.editor.focus_editor_next_frame = true;
         }
-        response.context_menu(|ui| self.render_path_context_menu(ui, path, false));
+        crate::ui::chrome::context_menu(&response, |ui| {
+            self.render_path_context_menu(ui, path, false)
+        });
     }
 
     fn explorer_is_renaming(&self, path: &Path) -> bool {
@@ -986,98 +989,77 @@ impl OxiApp {
 
     fn render_root_context_menu(&mut self, ui: &mut Ui, root: &Path) {
         ui.set_min_width(210.0);
-        if ui.button("New file").clicked() {
-            self.start_file_operation(FileOperation::NewFile(root.to_path_buf()));
-            ui.close();
-        }
-        if ui.button("Rename…").clicked() {
-            self.start_file_operation(FileOperation::Rename(root.to_path_buf()));
-            ui.close();
-        }
+        self.folder_menu_items(ui, root);
         if ui.button("Open folder…").clicked() {
             self.open_workspace_folder();
-            ui.close();
-        }
-        if ui.button("Copy path").clicked() {
-            ui.ctx().copy_text(root.display().to_string());
-            chrome::show_toast(ui.ctx(), "Path copied");
-            ui.close();
-        }
-        ui.separator();
-        if ui.button("New folder…").clicked() {
-            self.start_file_operation(FileOperation::NewFolder(root.to_path_buf()));
-            ui.close();
-        }
-        if ui.button("Find in folder…").clicked() {
-            self.show_project_search_in(root);
             ui.close();
         }
         if ui.button("Open global scratchpad").clicked() {
             self.open_scratchpad();
             ui.close();
         }
+        ui.separator();
+        if ui.button("Rename…").clicked() {
+            self.start_file_operation(FileOperation::Rename(root.to_path_buf()));
+            ui.close();
+        }
+    }
+
+    /// What every folder's menu starts with, the project's own included.
+    fn folder_menu_items(&mut self, ui: &mut Ui, folder: &Path) {
+        if ui.button("New file…").clicked() {
+            self.start_file_operation(FileOperation::NewFile(folder.to_path_buf()));
+            ui.close();
+        }
+        if ui.button("New folder…").clicked() {
+            self.start_file_operation(FileOperation::NewFolder(folder.to_path_buf()));
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Find in folder…").clicked() {
+            self.show_project_search_in(folder);
+            ui.close();
+        }
+        copy_path_item(ui, folder);
     }
 
     fn render_path_context_menu(&mut self, ui: &mut Ui, path: &Path, directory: bool) {
         ui.set_min_width(if directory { 210.0 } else { 170.0 });
         if directory {
-            if ui.button("New file").clicked() {
-                self.start_file_operation(FileOperation::NewFile(path.to_path_buf()));
-                ui.close();
-            }
-            if ui.button("Rename…").clicked() {
-                self.start_file_operation(FileOperation::Rename(path.to_path_buf()));
-                ui.close();
-            }
-            if ui.button("Open folder…").clicked() {
-                crate::os_open::open_path(path);
-                ui.close();
-            }
-            if ui.button("Copy path").clicked() {
-                ui.ctx().copy_text(path.display().to_string());
-                chrome::show_toast(ui.ctx(), "Path copied");
-                ui.close();
-            }
-            ui.separator();
-            if ui.button("New folder…").clicked() {
-                self.start_file_operation(FileOperation::NewFolder(path.to_path_buf()));
-                ui.close();
-            }
-            if ui.button("Find in folder…").clicked() {
-                self.show_project_search_in(path);
-                ui.close();
-            }
-            ui.separator();
-            if ui
-                .button(RichText::new("Delete folder…").color(c_danger()))
-                .clicked()
-            {
-                self.start_file_operation(FileOperation::DeleteFolder(path.to_path_buf()));
-                ui.close();
-            }
+            self.folder_menu_items(ui, path);
         } else {
-            if ui.button("Rename…").clicked() {
-                self.start_file_operation(FileOperation::Rename(path.to_path_buf()));
-                ui.close();
-            }
-            if ui.button(crate::os_open::reveal_label()).clicked() {
-                crate::os_open::reveal_path(path);
-                ui.close();
-            }
-            if ui.button("Copy path").clicked() {
-                ui.ctx().copy_text(path.display().to_string());
-                chrome::show_toast(ui.ctx(), "Path copied");
-                ui.close();
-            }
-            ui.separator();
-            if ui
-                .button(RichText::new("Delete file…").color(c_danger()))
-                .clicked()
-            {
-                self.start_file_operation(FileOperation::Delete(path.to_path_buf()));
-                ui.close();
-            }
+            copy_path_item(ui, path);
         }
+        if ui.button(crate::os_open::reveal_label()).clicked() {
+            crate::os_open::reveal_path(path);
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Rename…").clicked() {
+            self.start_file_operation(FileOperation::Rename(path.to_path_buf()));
+            ui.close();
+        }
+        let delete = if directory {
+            "Delete folder…"
+        } else {
+            "Delete file…"
+        };
+        if ui.button(RichText::new(delete).color(c_danger())).clicked() {
+            self.start_file_operation(if directory {
+                FileOperation::DeleteFolder(path.to_path_buf())
+            } else {
+                FileOperation::Delete(path.to_path_buf())
+            });
+            ui.close();
+        }
+    }
+}
+
+fn copy_path_item(ui: &mut Ui, path: &Path) {
+    if ui.button("Copy path").clicked() {
+        ui.ctx().copy_text(path.display().to_string());
+        chrome::show_toast(ui.ctx(), "Path copied");
+        ui.close();
     }
 }
 

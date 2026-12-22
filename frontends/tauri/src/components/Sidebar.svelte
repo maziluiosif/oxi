@@ -2,7 +2,7 @@
 	import {app, folderLabel, type SidebarView} from '../lib/state.svelte';
 	import {overlay} from '../lib/overlay.svelte';
 	import {formatKeys} from '../lib/commands';
-	import {dateGroup, relativeTime} from '../lib/tools';
+	import {dateGroup, relativeTime, revealLabel} from '../lib/tools';
 	import type {ChatSummary} from '../lib/types';
 	import Icon from './Icon.svelte';
 	import FileTree from './FileTree.svelte';
@@ -78,7 +78,7 @@
 		overlay.openMenu(event, [
 			{label: 'New Chat Here', icon: 'plus', action: () => app.newChat(root)},
 			{label: 'Show Files', icon: 'folder', action: () => ((app.activeRoot = root), (app.sidebarView = 'files'))},
-			{label: 'Reveal in Finder', icon: 'folderOpen', action: () => reveal(root)},
+			{label: revealLabel, icon: 'folderOpen', action: () => reveal(root)},
 			{label: 'Copy Path', icon: 'copy', action: () => navigator.clipboard.writeText(root)},
 			{separator: true},
 			{label: 'Remove from Sidebar', icon: 'x', danger: true, action: () => app.removeWorkspace(root)},
@@ -121,7 +121,7 @@
 		<Icon name="search" size={14} />
 		<input placeholder="Search chats" bind:value={filter} spellcheck="false" />
 		{#if filter}
-			<button class="icon-btn sm" onclick={() => (filter = '')}><Icon name="x" size={12} /></button>
+			<button class="icon-btn sm" title="Clear" onclick={() => (filter = '')}><Icon name="x" size={12} /></button>
 		{/if}
 	</div>
 	<div class="list">
@@ -135,7 +135,12 @@
 					role="button"
 					tabindex="0"
 					onclick={() => toggleFold(root)}
-					onkeydown={e => e.key === 'Enter' && toggleFold(root)}
+					aria-expanded={!folded}
+					onkeydown={e => {
+						if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+						e.preventDefault();
+						toggleFold(root);
+					}}
 					oncontextmenu={e => workspaceMenu(e, root)}
 					title={root}
 				>
@@ -174,7 +179,9 @@
 							</button>
 						{/each}
 					{:else}
-						{#if !filter}
+						{#if filter}
+							<div class="group">No matching chats</div>
+						{:else}
 							<button class="chat empty-row" onclick={() => app.newChat(root)}>
 								<span class="chat-title">No chats yet — start one</span>
 							</button>
@@ -289,7 +296,6 @@
 		color: var(--text-2);
 		font-weight: 550;
 		font-size: var(--fs-sm);
-		outline: none;
 	}
 	.ws:hover {
 		background: var(--bg-hover);
@@ -317,7 +323,8 @@
 		opacity: 0;
 		transition: opacity 0.12s;
 	}
-	.ws:hover .ws-actions {
+	.ws:hover .ws-actions,
+	.ws:focus-within .ws-actions {
 		opacity: 1;
 	}
 	.group {

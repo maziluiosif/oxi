@@ -101,15 +101,17 @@ impl OxiApp {
             .collect();
 
         let screen = ctx.content_rect();
-        egui::Window::new("Activity")
+        let size = egui::vec2(
+            (screen.width() * 0.7).min(980.0),
+            (screen.height() * 0.7).min(720.0),
+        );
+        egui::Window::new(crate::ui::chrome::window_title("Activity"))
             .id(view_id())
+            .default_pos(crate::ui::chrome::window_default_pos(ctx, size))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size(egui::vec2(
-                (screen.width() * 0.7).min(980.0),
-                (screen.height() * 0.7).min(720.0),
-            ))
+            .default_size(size)
             .min_size(egui::vec2(420.0, 260.0))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {

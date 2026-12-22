@@ -11,7 +11,12 @@
 	import Evidence from './Evidence.svelte';
 	import Icon from './Icon.svelte';
 
-	let {message, root, startedAt = null}: {message: AssistantMessage; root: string; startedAt?: number | null} = $props();
+	let {
+		message,
+		root,
+		startedAt = null,
+		onretry,
+	}: {message: AssistantMessage; root: string; startedAt?: number | null; onretry?: () => void} = $props();
 
 	const blocks = $derived(message.blocks ?? []);
 	// Steps: everything up to the last tool call or thinking; the answer after them stays in view
@@ -75,7 +80,13 @@
 			.trim(),
 	);
 	const empty = $derived(!blocks.length || blocks.every(b => b.type === 'answer' && !b.text.trim()));
-	const isError = (text: string) => /^\s*\[Error\]/.test(text);
+	// oxi ends a failed answer with an `[Error] …` line, after whatever it had already said.
+	function splitError(text: string, last: boolean): {body: string; error: string | null} {
+		const tail = last && !message.streaming ? text.lastIndexOf('\n[Error] ') : -1;
+		const at = /^\s*\[Error\]/.test(text) ? 0 : tail;
+		if (at < 0) return {body: text, error: null};
+		return {body: text.slice(0, at), error: text.slice(at).replace(/^\s*\[Error\]\s*/, '').trim()};
+	}
 
 	let copied = $state(false);
 	function copyAnswer() {
@@ -108,13 +119,20 @@
 				<div class="block">
 					{#if block.type === 'answer'}
 						{#if block.text.trim()}
-							{#if isError(block.text)}
-								<div class="error selectable">
+							{@const {body, error} = splitError(block.text, i === blocks.length - 1)}
+							{#if body.trim()}
+								<Markdown text={body} streaming={message.streaming && i === blocks.length - 1} {root} />
+							{/if}
+							{#if error !== null}
+								<div class="error" role="alert">
 									<Icon name="alert" size={15} />
-									<span>{block.text.replace(/^\s*\[Error\]\s*/, '').trim()}</span>
+									<div class="error-body">
+										<span class="selectable">{error || 'The reply failed.'}</span>
+										{#if onretry && i === blocks.length - 1}
+											<button class="btn sm" onclick={onretry}><Icon name="refresh" size={12} /> Send again</button>
+										{/if}
+									</div>
 								</div>
-							{:else}
-								<Markdown text={block.text} streaming={message.streaming && i === blocks.length - 1} {root} />
 							{/if}
 						{/if}
 					{:else if block.type === 'thinking'}
@@ -202,7 +220,13 @@
 	.error :global(svg) {
 		margin-top: 2px;
 	}
-	.error span {
+	.error-body {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 8px;
 		color: var(--text);
 	}
 	.pending {
@@ -244,7 +268,8 @@
 		opacity: 0;
 		transition: opacity 0.15s;
 	}
-	.assistant:hover .foot {
+	.assistant:hover .foot,
+	.foot:focus-within {
 		opacity: 1;
 	}
 	.route {

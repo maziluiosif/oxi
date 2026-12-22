@@ -125,7 +125,7 @@ impl OxiApp {
                         self.toggle_settings_page();
                     }
                     if self.conv.servers.has_remote() {
-                        settings_btn.context_menu(|ui| {
+                        crate::ui::chrome::context_menu(&settings_btn, |ui| {
                             if ui.button("App settings").clicked() {
                                 self.open_settings_for(super::servers::SettingsScope::App);
                                 ui.close();

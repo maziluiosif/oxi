@@ -472,7 +472,7 @@ impl OxiApp {
         } else {
             response.on_hover_text(tip.join("\n"))
         };
-        response.context_menu(|ui| {
+        crate::ui::chrome::context_menu(&response, |ui| {
             sidebar_menu_heading(ui, kind, &root_label, &root_path);
             if ui.button("New chat here").clicked() {
                 self.select_workspace(wi);
@@ -540,13 +540,13 @@ impl OxiApp {
                     }
                     let remove = ui.add_enabled(
                         !ws_running,
-                        egui::Button::new(
-                            RichText::new("Remove work tree…").color(if ws_running {
+                        egui::Button::new(RichText::new("Remove work tree…").color(
+                            if ws_running {
                                 c_text_faint()
                             } else {
                                 c_danger()
-                            }),
-                        ),
+                            },
+                        )),
                     );
                     if ws_running {
                         remove.on_disabled_hover_text("A chat in this work tree is still running");
@@ -575,7 +575,11 @@ impl OxiApp {
             if project_header {
                 ui.separator();
                 if ui
-                    .button(if pinned { "Unpin project" } else { "Pin project" })
+                    .button(if pinned {
+                        "Unpin project"
+                    } else {
+                        "Pin project"
+                    })
                     .on_hover_text("Pinned projects stay in their own section at the top")
                     .clicked()
                 {
@@ -827,7 +831,7 @@ impl OxiApp {
                                     }
                                 }
                             }
-                            response.context_menu(|ui| {
+                            crate::ui::chrome::context_menu(&response, |ui| {
                                 sidebar_menu_heading(ui, "Chat", &title, &root_label);
                                 let row_key = self.session_key(wi, si);
                                 if row_key != self.active_session_key()
@@ -1339,16 +1343,7 @@ fn session_rename_field(ui: &mut Ui, rect: egui::Rect, draft: &mut String) -> Op
 
 /// Keep the origin visible even when the menu covers the clicked row.
 fn sidebar_menu_heading(ui: &mut Ui, kind: &str, title: &str, detail: &str) {
-    ui.add(
-        egui::Label::new(
-            RichText::new(format!("{kind} · {title}"))
-                .size(FS_SMALL)
-                .color(c_text_muted()),
-        )
-        .truncate(),
-    )
-    .on_hover_text(detail);
-    ui.separator();
+    crate::ui::chrome::menu_caption(ui, &format!("{kind} · {title}")).on_hover_text(detail);
 }
 
 #[cfg(test)]
