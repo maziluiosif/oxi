@@ -1,5 +1,5 @@
 //! Bottom terminal panel: a resizable, hideable frame hosting live PTY shells with smart tab
-//! titles, inline rename, workspace LRU parking, find-in-terminal, send-to-chat, and side-by-side
+//! titles, inline rename, workspace LRU parking, find-in-terminal, Add to Chat, and side-by-side
 //! split panes.
 
 use std::collections::HashMap;
@@ -10,13 +10,13 @@ use eframe::egui::{
     RichText, Sense, Stroke,
 };
 
-use crate::model::UserAttachment;
 use crate::settings::{TERMINAL_H_MAX, TERMINAL_H_MIN};
 use crate::terminal::{TerminalFindMatch, TerminalFindOverlay, TerminalSession};
 use crate::theme::*;
 use crate::ui::chrome::InlineRenameOutcome;
 
 use super::OxiApp;
+use super::selection_to_chat::{ChatContent, ChatText};
 
 /// Height of the panel header row (title + tabs + action buttons).
 const HEADER_H: f32 = 32.0;
@@ -26,7 +26,7 @@ const FIND_BAR_H: f32 = 30.0;
 const RESIZE_H: f32 = 6.0;
 /// Width of the draggable vertical splitter between split terminal panes.
 const SPLIT_SEP_W: f32 = 8.0;
-/// Default number of recent output lines attached when sending terminal output without a selection.
+/// Number of recent output lines Add to Chat takes from a terminal without a selection.
 const RECENT_OUTPUT_LINES: usize = 40;
 /// Minimum interval between output-triggered terminal find rescans while streaming.
 const FIND_RESCAN_INTERVAL: Duration = Duration::from_millis(250);
@@ -141,7 +141,7 @@ struct TabAction {
     close: Option<usize>,
     start_rename: Option<usize>,
     reset_title: Option<usize>,
-    send_to_chat: Option<usize>,
+    add_to_chat: Option<usize>,
     restart: Option<usize>,
     open_in_split: Option<usize>,
     unsplit: bool,
@@ -376,29 +376,13 @@ impl OxiApp {
         self.terminal_ui.rename_focus_next_frame = true;
     }
 
-    /// Attach the terminal's current selection (or last 40 non-empty lines) to the chat composer.
-    fn send_terminal_to_chat(&mut self, tab_index: usize) {
-        let Some(term) = self.terminals.get(tab_index) else {
-            self.notify_composer("Terminal has no output to send.");
-            return;
+    /// Adds terminal `tab_index`'s selection, or its recent output, to a chat.
+    fn add_terminal_to_chat(&mut self, ctx: &egui::Context, tab_index: usize) {
+        let content = match self.terminals.get(tab_index) {
+            Some(term) => terminal_content(term, &term.display_title(tab_index)),
+            None => Err(NO_OUTPUT.to_owned()),
         };
-        let content = term
-            .selected_text()
-            .or_else(|| term.recent_output_snippet(RECENT_OUTPUT_LINES));
-        let Some(content) = content.filter(|text| !text.trim().is_empty()) else {
-            self.notify_composer("Terminal has no output to send.");
-            return;
-        };
-        let title = term.display_title(tab_index);
-        let attachment = UserAttachment::Text {
-            name: format!("terminal: {title}"),
-            text: format!("```\n{}\n```", content.trim_end_matches('\n')),
-        };
-        self.conv.composer.pending_texts.push(attachment);
-        self.reveal_chat_view();
-        self.conv.terminal_panel.focus_next_frame = false;
-        self.terminal_ui.focus_pane_next_frame = None;
-        self.conv.composer.focus_next_frame = true;
+        self.add_to_chat(ctx, content);
     }
 
     /// Open the inline Find-in-terminal bar and focus its query input.
@@ -670,7 +654,7 @@ impl OxiApp {
         let mut spawn_new = false;
         let mut toggle_find = false;
         let mut toggle_split = false;
-        let mut send_focused_to_chat = false;
+        let mut add_focused_to_chat = false;
         let mut restart_focused = false;
         let mut hide_panel = false;
 
@@ -780,8 +764,9 @@ impl OxiApp {
                                 ui.close();
                             }
                             ui.separator();
-                            if ui.button("Send to chat").clicked() {
-                                action.send_to_chat = Some(index);
+                            let selected = self.terminals[index].selected_text().is_some();
+                            if ui.button(add_to_chat_label(selected)).clicked() {
+                                action.add_to_chat = Some(index);
                                 ui.close();
                             }
                             if self.terminal_ui.secondary_terminal == Some(index) {
@@ -854,15 +839,15 @@ impl OxiApp {
                     {
                         toggle_find = true;
                     }
-                    if send_to_chat_button(ui)
+                    if add_to_chat_button(ui, add_to_chat_label(has_selection))
                         .on_hover_text(if has_selection {
-                            "Send selected terminal text to chat"
+                            "Add Selection to Chat"
                         } else {
-                            "Send recent terminal output to chat"
+                            "Add to Chat (recent output)"
                         })
                         .clicked()
                     {
-                        send_focused_to_chat = true;
+                        add_focused_to_chat = true;
                     }
                 });
             },
@@ -918,8 +903,8 @@ impl OxiApp {
             self.terminal_ui.focused_pane = 0;
             self.terminal_ui.focus_pane_next_frame = Some(0);
         }
-        if let Some(index) = action.send_to_chat {
-            self.send_terminal_to_chat(index);
+        if let Some(index) = action.add_to_chat {
+            self.add_terminal_to_chat(ui.ctx(), index);
         }
         if let Some(index) = action.restart {
             self.restart_terminal(ui.ctx(), index);
@@ -937,8 +922,8 @@ impl OxiApp {
                 self.open_terminal_find();
             }
         }
-        if send_focused_to_chat {
-            self.send_terminal_to_chat(self.focused_terminal_index());
+        if add_focused_to_chat {
+            self.add_terminal_to_chat(ui.ctx(), self.focused_terminal_index());
         }
         if restart_focused {
             let idx = self.focused_terminal_index();
@@ -1214,7 +1199,7 @@ impl OxiApp {
         };
 
         let mut context_copy = false;
-        let mut context_send_to_chat = false;
+        let mut context_add_to_chat = false;
         let mut context_find = false;
         let mut context_toggle_split = false;
 
@@ -1233,13 +1218,8 @@ impl OxiApp {
                             context_copy = true;
                             ui.close();
                         }
-                        let send_label = if has_sel {
-                            "Send selection to chat"
-                        } else {
-                            "Send recent output to chat"
-                        };
-                        if ui.button(send_label).clicked() {
-                            context_send_to_chat = true;
+                        if ui.button(add_to_chat_label(has_sel)).clicked() {
+                            context_add_to_chat = true;
                             ui.close();
                         }
                         ui.separator();
@@ -1294,8 +1274,8 @@ impl OxiApp {
         if context_copy && let Some(text) = self.terminals[tab_index].selected_text() {
             ui.ctx().copy_text(text);
         }
-        if context_send_to_chat {
-            self.send_terminal_to_chat(tab_index);
+        if context_add_to_chat {
+            self.add_terminal_to_chat(ui.ctx(), tab_index);
             return false;
         }
         if context_find {
@@ -1413,10 +1393,30 @@ fn adjust_indices_after_close(
     (new_active, new_secondary, new_focused)
 }
 
-/// Compact header action button for sending terminal selection / recent output to chat.
-fn send_to_chat_button(ui: &mut egui::Ui) -> egui::Response {
+const NO_OUTPUT: &str = "The terminal has no output to add.";
+
+/// What Add to Chat takes from `term`: the selected text, else its last lines, as an attachment
+/// named after `title`.
+fn terminal_content(term: &TerminalSession, title: &str) -> Result<ChatContent, String> {
+    term.selected_text()
+        .or_else(|| term.recent_output_snippet(RECENT_OUTPUT_LINES))
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| ChatContent::Text(ChatText::fenced(format!("terminal: {title}"), "", &text)))
+        .ok_or_else(|| NO_OUTPUT.to_owned())
+}
+
+/// What the action is called on a terminal with (`selected`) or without a selection.
+fn add_to_chat_label(selected: bool) -> &'static str {
+    if selected {
+        "Add Selection to Chat"
+    } else {
+        "Add to Chat"
+    }
+}
+
+/// Compact header action button that adds the selection or recent output to a chat.
+fn add_to_chat_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     const H: f32 = CONTROL_HEIGHT;
-    let label = "Send to chat";
     let font = FontId::proportional(FS_SMALL);
     let galley = ui
         .painter()

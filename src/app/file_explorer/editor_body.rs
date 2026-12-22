@@ -2076,7 +2076,7 @@ impl OxiApp {
         });
         self.conv.editor.editor_selection_chars = editor_selection;
         if selection_to_chat {
-            self.add_editor_selection_to_chat();
+            self.add_editor_selection_to_chat(ui.ctx());
         }
         if let Some(byte) = goto_definition_byte {
             self.go_to_definition(byte, ui.ctx());

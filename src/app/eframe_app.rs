@@ -776,7 +776,7 @@ impl OxiApp {
                 .active_document()
                 .is_some_and(|document| document.media.is_none());
         if selection_to_chat && editing {
-            self.add_editor_selection_to_chat();
+            self.add_editor_selection_to_chat(ctx);
         }
         if goto_symbol && editing {
             self.open_file_picker_with("@");

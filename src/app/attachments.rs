@@ -66,7 +66,7 @@ fn file_name(path: &Path) -> String {
 }
 
 /// What became of one file.
-enum Outcome {
+pub(super) enum Outcome {
     Attached,
     Mentioned,
     Opened,
@@ -409,7 +409,9 @@ impl OxiApp {
         }
     }
 
-    fn attach_image_bytes(&mut self, name: &str, bytes: Vec<u8>) -> Outcome {
+    /// Attaches an image to the composer, within the limits of a message. `name` is what a
+    /// refusal calls it.
+    pub(super) fn attach_image_bytes(&mut self, name: &str, bytes: Vec<u8>) -> Outcome {
         if self.no_project_open() {
             return Outcome::Refused("Open a folder to attach files.".into());
         }
@@ -471,7 +473,7 @@ impl OxiApp {
     }
 
     /// Put `@rel ` into the draft (with a space before it when needed).
-    fn insert_mention(&mut self, rel: &str) {
+    pub(super) fn insert_mention(&mut self, rel: &str) {
         let mention = format!("@{rel}");
         let input = &mut self.conv.composer.input;
         if input.split_whitespace().any(|w| w == mention) {
