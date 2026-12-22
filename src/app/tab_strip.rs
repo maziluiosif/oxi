@@ -941,7 +941,7 @@ pub(crate) fn take_tab_bracket(input: &mut egui::InputState) -> Option<TabStep> 
     bracket_step(&input.events.remove(position))
 }
 
-fn bracket_step(event: &egui::Event) -> Option<TabStep> {
+pub(super) fn bracket_step(event: &egui::Event) -> Option<TabStep> {
     let egui::Event::Key {
         key,
         physical_key,
@@ -974,7 +974,7 @@ pub(crate) fn take_tab_digit(input: &mut egui::InputState) -> Option<usize> {
     tab_digit(&input.events.remove(position), mac)
 }
 
-fn tab_digit(event: &egui::Event, mac: bool) -> Option<usize> {
+pub(super) fn tab_digit(event: &egui::Event, mac: bool) -> Option<usize> {
     let egui::Event::Key {
         key,
         physical_key,

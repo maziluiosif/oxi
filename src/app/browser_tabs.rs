@@ -9,9 +9,11 @@
 //! - [`pages`] starts, follows and ends the pages.
 //! - [`placing`] gives a tab to pages oxi didn't open from one: an agent's, and popups.
 //! - [`view`] draws a tab: its toolbar, console and empty page.
+//! - [`keys`] decides which keys a page gets while it has keyboard focus.
 //! - [`viewport`] draws a Chromium page and forwards input to it.
 //! - [`native`] places native WebViews over the window, and hides them.
 
+mod keys;
 mod native;
 mod pages;
 mod placing;
@@ -169,6 +171,14 @@ impl OxiApp {
         let entry = self.browser_tabs.entry(&root, tab);
         entry.view.focus_next_frame(empty && entry.link.is_none());
         true
+    }
+
+    /// The user clicked into the page of browser tab `tab`: its group comes to the front.
+    fn focus_group_of(&mut self, tab: TabId) {
+        let group = self.active_layout().and_then(|layout| layout.group_of(tab));
+        if let Some(group) = group {
+            self.focus_group(group);
+        }
     }
 
     /// The last address of browser tab `tab`'s page.

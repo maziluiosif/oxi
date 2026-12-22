@@ -4738,6 +4738,7 @@ dependencies = [
  "vt100",
  "walkdir",
  "webbrowser",
+ "webview2-com",
  "whisper-rs",
  "windows",
  "windows-native-keyring-store",

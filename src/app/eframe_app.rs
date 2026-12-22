@@ -25,6 +25,7 @@ impl eframe::App for OxiApp {
         #[cfg(target_os = "macos")]
         self.take_menu_actions();
         self.replay_queued_actions(ctx, raw_input);
+        self.take_keys_kept_from_page(raw_input);
         if self.conv.shortcuts_query.is_some() {
             return;
         }
@@ -388,7 +389,8 @@ impl OxiApp {
     #[cfg(not(windows))]
     fn poll_windows_clipboard_image_paste(&mut self, _ctx: &egui::Context) {}
 
-    fn handle_app_keys(&mut self, ctx: &egui::Context) {
+    pub(super) fn handle_app_keys(&mut self, ctx: &egui::Context) {
+        self.send_keys_to_page(ctx);
         let sheet_was_open = self.conv.shortcuts_query.is_some();
         if sheet_was_open {
             // Some macOS menu shortcuts arrive as actions, without a key event.

@@ -14,12 +14,16 @@
 //! - [`WebViewBridge`] is `Send + Sync`, lives inside [`super::BrowserManager`], and queues
 //!   commands to [`NativeWebViewHost`] (owned by `OxiApp` on the main thread) while immediately
 //!   requesting an `egui` repaint so commands are drained without polling delay.
+//! - A page the user clicks into takes the OS's keyboard focus without oxi hearing of it.
+//!   [`NativeWebViewHost::sync_focus`] keeps it in step with egui's, and `webview_keys` takes
+//!   oxi's own keys out on their way to the page.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use eframe::egui;
 use serde_json::Value;
 use tokio::sync::{Notify, oneshot};
 
@@ -825,9 +829,14 @@ pub(crate) fn build_scroll_js(direction: &str, amount: f64) -> String {
 /// A physical pixel rectangle: x, y, width, height.
 pub(crate) type Bounds = (i32, i32, u32, u32);
 
+/// Whether a press is oxi's: its modifiers, its key, and the key at that place on a US keyboard.
+pub(crate) type Keeps = fn(egui::Modifiers, egui::Key, Option<egui::Key>) -> bool;
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod host {
+    use super::super::webview_keys;
     use super::*;
+    use egui::Event;
     use raw_window_handle::HasWindowHandle;
     use wry::dpi::{PhysicalPosition, PhysicalSize};
     use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
@@ -911,11 +920,26 @@ mod host {
         views: Vec<NativeView>,
         /// Where a page was last shown, for sizing new ones.
         last_bounds: Bounds,
+        /// Which keys oxi keeps from a focused page.
+        #[cfg(target_os = "windows")]
+        keeps: Keeps,
+        /// The keys it kept.
+        kept: (mpsc::Sender<Event>, mpsc::Receiver<Event>),
+        #[cfg(target_os = "macos")]
+        key_monitor: webview_keys::KeyMonitor,
+        /// The page the OS last reported to have keyboard focus.
+        #[cfg(target_os = "windows")]
+        os_focus: Arc<Mutex<Option<PageId>>>,
+        /// The page that had the keyboard when last looked at.
+        had_focus: Option<PageId>,
+        /// The page that was last asked to have it.
+        wanted_focus: Option<PageId>,
     }
 
     impl NativeWebViewHost {
         /// Create the host and attach its command channel to the shared [`BrowserManager`].
-        pub(crate) fn new() -> Self {
+        /// `keeps` says which keys never reach a page.
+        pub(crate) fn new(keeps: Keeps) -> Self {
             let (cmd_tx, cmd_rx) = mpsc::channel();
             let (event_tx, event_rx) = mpsc::channel();
             let profile_dir = BrowserManager::webview_profile_dir();
@@ -926,7 +950,17 @@ mod host {
             *bridge.cmd_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(cmd_tx);
             bridge.attached.store(true, Ordering::Release);
 
+            let kept = mpsc::channel();
             Self {
+                #[cfg(target_os = "macos")]
+                key_monitor: webview_keys::KeyMonitor::new(keeps, kept.0.clone()),
+                #[cfg(target_os = "windows")]
+                os_focus: Arc::default(),
+                #[cfg(target_os = "windows")]
+                keeps,
+                kept,
+                had_focus: None,
+                wanted_focus: None,
                 cmd_rx,
                 event_tx,
                 event_rx,
@@ -937,23 +971,27 @@ mod host {
             }
         }
 
-        pub(crate) fn is_running(&self) -> bool {
-            !self.views.is_empty()
+        /// The keys oxi kept from a page since the last call, as key events.
+        pub(crate) fn take_kept_keys(&self) -> impl Iterator<Item = Event> {
+            self.kept.1.try_iter()
+        }
+
+        /// Whether a page oxi draws itself has keyboard focus. The macOS menu bar would take its
+        /// shortcuts too.
+        pub(crate) fn set_drawn_page_has_keys(&self, _has: bool) {
+            #[cfg(target_os = "macos")]
+            self.key_monitor.set_drawn_page_has_keys(_has);
         }
 
         /// Drain all pending agent/UI commands, then show exactly the pages in `shown`, each at
         /// its physical rectangle, and hide every other one.
-        pub(crate) fn sync<W: HasWindowHandle>(
-            &mut self,
-            window: &W,
-            shown: &[(PageId, Bounds)],
-            reclaim_parent_focus: bool,
-        ) {
+        pub(crate) fn sync<W: HasWindowHandle>(&mut self, window: &W, shown: &[(PageId, Bounds)]) {
             self.drain_events(window);
             self.drain_commands(window);
             self.drain_events(window);
 
-            let mut any_hidden = false;
+            let focused = self.focused_page();
+            let mut focused_hidden = false;
             for view in &mut self.views {
                 let shown_at = shown
                     .iter()
@@ -966,20 +1004,101 @@ mod host {
                             view.bounds
                         }
                     });
-                any_hidden |= view.place(shown_at);
+                let hidden = view.place(shown_at);
+                focused_hidden |= hidden && focused.as_ref() == Some(&view.page.id);
                 if let Some(bounds) = shown_at {
                     self.last_bounds = bounds;
                     BrowserManager::shared().set_default_viewport((bounds.2, bounds.3));
                 }
             }
 
-            if reclaim_parent_focus || any_hidden {
+            if focused_hidden {
                 self.focus_parent();
             }
         }
 
+        /// Give the keyboard to the page in `wanted`, or back to oxi. Returns the page the user
+        /// has clicked into since the last call instead, if there is one: oxi hears of a click
+        /// in a page only this way. `window_focused` is whether egui's window says it has the
+        /// OS focus.
+        pub(crate) fn sync_focus(
+            &mut self,
+            wanted: Option<&PageId>,
+            window_focused: bool,
+        ) -> Option<PageId> {
+            let has = self.focused_page();
+            let had = std::mem::replace(&mut self.had_focus, has.clone());
+            if has.is_some() && has != had && has.as_ref() != wanted {
+                return has;
+            }
+            let newly_wanted = self.wanted_focus.as_ref() != wanted;
+            self.wanted_focus = wanted.cloned();
+            match wanted {
+                Some(page) if has.as_ref() != Some(page) => {
+                    // Not while something else has the keyboard, such as the page's inspector or
+                    // another app.
+                    if (newly_wanted || self.oxi_has_keys(window_focused))
+                        && let Ok(view) = self.view(page)
+                        && view.webview.focus().is_ok()
+                    {
+                        self.had_focus = Some(page.clone());
+                    }
+                }
+                None if has.is_some() => self.focus_parent(),
+                _ => {}
+            }
+            None
+        }
+
+        /// Whether the OS sends keys to oxi's own view. The window has the focus on macOS
+        /// whichever of its views has the keys, and on Windows only when no page has them.
+        #[cfg(target_os = "macos")]
+        fn oxi_has_keys(&self, _window_focused: bool) -> bool {
+            use wry::WebViewExtMacOS as _;
+
+            self.views.first().is_some_and(|view| {
+                let webview = view.webview.webview();
+                let keys = webview.window().and_then(|window| window.firstResponder());
+                // SAFETY: called on the main thread, where views are.
+                let oxi = unsafe { webview.superview() };
+                match (keys, oxi) {
+                    (Some(keys), Some(oxi)) => std::ptr::addr_eq(&*keys, &*oxi),
+                    _ => false,
+                }
+            })
+        }
+
+        #[cfg(target_os = "windows")]
+        fn oxi_has_keys(&self, window_focused: bool) -> bool {
+            window_focused
+        }
+
+        /// The page the OS sends keys to.
+        #[cfg(target_os = "macos")]
+        fn focused_page(&self) -> Option<PageId> {
+            use objc2_app_kit::NSView;
+            use wry::WebViewExtMacOS as _;
+
+            let view = self.views.iter().find(|view| {
+                let webview = view.webview.webview();
+                webview
+                    .window()
+                    .and_then(|window| window.firstResponder())
+                    .and_then(|responder| responder.downcast::<NSView>().ok())
+                    .is_some_and(|responder| responder.isDescendantOf(&webview))
+            })?;
+            Some(view.page.id.clone())
+        }
+
+        #[cfg(target_os = "windows")]
+        fn focused_page(&self) -> Option<PageId> {
+            let focused = self.os_focus.lock().unwrap_or_else(|e| e.into_inner());
+            // A page that closed with the keyboard may not have said it lost it.
+            focused.clone().filter(|page| self.view(page).is_ok())
+        }
+
         /// Return OS keyboard focus from the child WebViews back to Oxi's parent window (`egui`).
-        pub(crate) fn focus_parent(&self) {
+        fn focus_parent(&self) {
             // They all have the same parent.
             if let Some(view) = self.views.first() {
                 let _ = view.webview.focus_parent();
@@ -1019,6 +1138,8 @@ mod host {
                 .with_url(url)
                 .with_bounds(to_wry_rect(bounds))
                 .with_visible(false)
+                // Else it would take the keyboard as it opens, on Windows.
+                .with_focused(false)
                 .with_clipboard(true)
                 .with_devtools(true)
                 .with_hotkeys_zoom(true)
@@ -1070,6 +1191,16 @@ mod host {
                 .build_as_child(window)
                 .map_err(|e| format!("failed to create native WebView: {e}"))?;
 
+            #[cfg(target_os = "windows")]
+            if let Err(e) = webview_keys::watch(
+                &webview,
+                &page.id,
+                &self.os_focus,
+                self.keeps,
+                self.kept.0.clone(),
+            ) {
+                log::warn!("webview: {e}");
+            }
             {
                 let mut state = page.state();
                 (state.viewport_w, state.viewport_h) = (bounds.2, bounds.3);
@@ -1086,8 +1217,9 @@ mod host {
         /// Close a page's view. Dropping it while it has keyboard focus would lose the focus.
         fn close_view(&mut self, id: &PageId) {
             if let Some(index) = self.views.iter().position(|v| v.page.id == *id) {
+                let had_keys = self.focused_page().as_ref() == Some(id);
                 let view = self.views.remove(index);
-                if view.visible {
+                if had_keys {
                     let _ = view.webview.focus_parent();
                 }
             }
@@ -1386,24 +1518,25 @@ pub(crate) struct NativeWebViewHost;
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 impl NativeWebViewHost {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(_keeps: Keeps) -> Self {
         Self
     }
 
-    pub(crate) fn is_running(&self) -> bool {
-        false
+    pub(crate) fn take_kept_keys(&self) -> impl Iterator<Item = egui::Event> {
+        std::iter::empty()
     }
 
-    pub(crate) fn sync<W>(
+    pub(crate) fn set_drawn_page_has_keys(&self, _has: bool) {}
+
+    pub(crate) fn sync<W>(&mut self, _window: &W, _shown: &[(PageId, Bounds)]) {}
+
+    pub(crate) fn sync_focus(
         &mut self,
-        _window: &W,
-        _shown: &[(PageId, Bounds)],
-        _reclaim_parent_focus: bool,
-    ) {
+        _wanted: Option<&PageId>,
+        _window_focused: bool,
+    ) -> Option<PageId> {
+        None
     }
-
-    #[allow(dead_code)]
-    pub(crate) fn focus_parent(&self) {}
 
     pub(crate) fn shutdown(&mut self) {}
 }

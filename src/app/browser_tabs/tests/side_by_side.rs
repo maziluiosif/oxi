@@ -1,0 +1,285 @@
+//! A page in each group: which one gets the clicks, the scrolling and the keys, and which keys oxi
+//! keeps.
+
+use eframe::egui::{Event, Key, PointerButton, Pos2, Vec2};
+use serde_json::Value;
+
+use super::*;
+
+const CMD: Modifiers = if cfg!(target_os = "macos") {
+    Modifiers {
+        mac_cmd: true,
+        ..Modifiers::COMMAND
+    }
+} else {
+    Modifiers {
+        ctrl: true,
+        ..Modifiers::COMMAND
+    }
+};
+
+/// [`OTHER`] in the left group and [`PAGE`] in the right one, both with a picture, the left one
+/// focused.
+struct SideBySide {
+    harness: Harness<'static, OxiApp>,
+    fake: FakeChromium,
+    left: TabId,
+    right: TabId,
+}
+
+fn side_by_side() -> SideBySide {
+    let (mut app, fake) = app();
+    let two = app.session_key(0, 1);
+    app.open_chat_beside(two);
+    let right = open(&mut app, PAGE);
+    let left = open(&mut app, OTHER);
+    let mut harness = render(app);
+    for url in [PAGE, OTHER] {
+        fake.paint(&fake.showing(url));
+    }
+    let pages = [left, right].map(|tab| page_of(harness.state(), tab).unwrap());
+    step_until(&mut harness, "both pictures", |app| {
+        let engine = app.browser_tabs.engine();
+        pages
+            .iter()
+            .all(|page| engine.page_snapshot(page).unwrap().frame.is_some())
+    });
+    SideBySide {
+        harness,
+        fake,
+        left,
+        right,
+    }
+}
+
+impl SideBySide {
+    /// A point in the page of `tab`.
+    fn in_page(&self, tab: TabId) -> Pos2 {
+        let page = page_of(self.harness.state(), tab).unwrap();
+        let drawn = &self.harness.state().browser_tabs.drawn;
+        let (_, rect) = drawn.iter().find(|(id, _)| *id == page).expect("shown");
+        rect.center_top() + egui::vec2(0.0, 40.0)
+    }
+
+    fn click(&mut self, at: Pos2, button: PointerButton) {
+        self.harness.event(Event::PointerMoved(at));
+        for pressed in [true, false] {
+            self.harness.event(Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            self.harness.run_steps(1);
+        }
+        self.harness.run_steps(2);
+    }
+
+    fn press(&mut self, modifiers: Modifiers, key: Key) {
+        self.harness.key_press_modifiers(modifiers, key);
+        self.harness.run_steps(3);
+    }
+
+    fn type_letter(&mut self, key: Key) {
+        self.harness.key_down(key);
+        self.harness.event(Event::Text(key.name().to_lowercase()));
+        self.harness.key_up(key);
+        self.harness.run_steps(3);
+    }
+
+    fn typed(&self, url: &str) -> String {
+        self.fake.typed(&self.fake.showing(url))
+    }
+
+    /// Waits until the page at `url` was given something like this.
+    #[track_caller]
+    fn given(&mut self, url: &str, what: &str, like: impl Fn(&Value) -> bool) {
+        let (fake, target) = (self.fake.clone(), self.fake.showing(url));
+        step_until(&mut self.harness, what, |_| {
+            fake.input(&target).iter().any(&like)
+        });
+    }
+
+    fn front(&self) -> Option<TabId> {
+        self.harness.state().browser_tab_in_front()
+    }
+}
+
+#[test]
+fn each_page_gets_its_own_clicks_scrolling_and_typing() {
+    let mut pages = side_by_side();
+    assert_eq!(pages.front(), Some(pages.left));
+
+    pages.click(pages.in_page(pages.right), PointerButton::Primary);
+    assert_eq!(
+        pages.front(),
+        Some(pages.right),
+        "a click focuses its group"
+    );
+    pages.given(PAGE, "the click", |input| input["type"] == "mousePressed");
+    pages.type_letter(Key::R);
+    pages.given(PAGE, "the letter", |input| input["text"] == "r");
+
+    pages.click(pages.in_page(pages.left), PointerButton::Secondary);
+    assert_eq!(pages.front(), Some(pages.left), "and so does a right click");
+    pages.type_letter(Key::L);
+    pages.given(OTHER, "the letter", |input| input["text"] == "l");
+    assert_eq!(
+        (pages.typed(PAGE), pages.typed(OTHER)),
+        ("r".into(), "l".into())
+    );
+
+    // Scrolling goes where the pointer is, and moves no focus.
+    let right = pages.in_page(pages.right);
+    pages.harness.event(Event::PointerMoved(right));
+    pages.harness.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, -120.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    });
+    pages.given(PAGE, "the scroll", |input| input["type"] == "mouseWheel");
+    let left = pages.fake.input(&pages.fake.showing(OTHER));
+    assert!(left.iter().all(|input| input["type"] != "mouseWheel"));
+    assert_eq!(pages.front(), Some(pages.left));
+}
+
+#[test]
+fn the_other_group_key_and_tabs_move_the_keys_between_pages_and_oxi() {
+    let mut pages = side_by_side();
+    pages.press(CMD, Key::Backslash);
+    assert_eq!(pages.front(), Some(pages.right));
+    pages.type_letter(Key::R);
+    pages.given(PAGE, "the letter", |input| input["text"] == "r");
+
+    pages.press(CMD, Key::Backslash);
+    pages.type_letter(Key::L);
+    pages.given(OTHER, "the letter", |input| input["text"] == "l");
+
+    // A chat in the page's group takes the keys, and hands them back.
+    let layout = pages.harness.state().active_layout().unwrap();
+    let group = layout.group(layout.group_of(pages.left).unwrap()).unwrap();
+    let chat = group.tabs()[0];
+    pages.harness.state_mut().show_tab(chat);
+    pages.harness.run_steps(3);
+    pages.type_letter(Key::C);
+    assert_eq!(pages.harness.state().conv.composer.input, "c");
+    let left = pages.left;
+    pages.harness.state_mut().show_tab(left);
+    pages.harness.run_steps(3);
+    pages.type_letter(Key::M);
+    pages.given(OTHER, "the letter", |input| input["text"] == "m");
+    assert_eq!(pages.harness.state().conv.composer.input, "c");
+    assert_eq!(
+        (pages.typed(PAGE), pages.typed(OTHER)),
+        ("r".into(), "lm".into())
+    );
+}
+
+#[test]
+fn a_focused_page_gets_every_key_but_the_tab_shortcuts() {
+    let mut pages = side_by_side();
+    pages.click(pages.in_page(pages.left), PointerButton::Primary);
+    let command_bit = if cfg!(target_os = "macos") { 4 } else { 2 };
+
+    pages.press(CMD, Key::F);
+    pages.given(OTHER, "find", |input| {
+        input["code"] == "KeyF" && input["modifiers"] == command_bit
+    });
+    assert!(!pages.harness.state().chat_find_open());
+    for key in [Key::Escape, Key::Tab, Key::ArrowRight] {
+        pages.press(Modifiers::NONE, key);
+    }
+    for code in ["Escape", "Tab", "ArrowRight"] {
+        pages.given(OTHER, code, |input| input["code"] == code);
+    }
+    pages.harness.event(Event::Copy);
+    pages.harness.event(Event::Paste("pasted".into()));
+    pages.harness.run_steps(2);
+    for code in ["KeyC", "KeyV"] {
+        pages.given(OTHER, code, |input| {
+            input["code"] == code && input["modifiers"] == command_bit
+        });
+    }
+    // None of them moved the focus away.
+    pages.type_letter(Key::X);
+    pages.given(OTHER, "the letter", |input| input["text"] == "x");
+
+    let before = pages.fake.input(&pages.fake.showing(OTHER)).len();
+    let count = |pages: &SideBySide| groups(pages.harness.state(), 0).concat().len();
+    let tabs = count(&pages);
+    pages.press(Modifiers::CTRL, Key::Tab);
+    assert_ne!(pages.front(), Some(pages.left), "stepped to the next tab");
+    let left = pages.left;
+    pages.harness.state_mut().show_tab(left);
+    pages.harness.run_steps(3);
+    let target = pages.fake.showing(OTHER);
+    pages.press(CMD, Key::N);
+    assert_eq!(count(&pages), tabs + 1, "a new chat");
+    pages.harness.state_mut().show_tab(left);
+    pages.harness.run_steps(3);
+    let presses = pages.fake.input(&target).split_off(before);
+    assert!(
+        presses.iter().all(|input| input["type"] == "keyUp"),
+        "{presses:?}"
+    );
+    pages.press(CMD, Key::W);
+    assert_eq!(count(&pages), tabs, "the page's tab closed");
+    assert!(page_of(pages.harness.state(), left).is_none());
+}
+
+#[test]
+fn resizing_the_split_resizes_both_pages() {
+    let mut pages = side_by_side();
+    let widths = |app: &OxiApp| {
+        [pages.left, pages.right].map(|tab| {
+            let page = page_of(app, tab).unwrap();
+            let snapshot = app.browser_tabs.engine().page_snapshot(&page);
+            snapshot.unwrap().viewport_w
+        })
+    };
+    step_until(&mut pages.harness, "equal widths", |app| {
+        let [left, right] = widths(app);
+        left.abs_diff(right) < 40 && left < 700
+    });
+    let ratio = Command::Resize(0.62);
+    pages.harness.state_mut().apply_layout(0, ratio);
+    step_until(&mut pages.harness, "the new widths", |app| {
+        let [left, right] = widths(app);
+        left > 720 && right < 520
+    });
+}
+
+#[test]
+fn a_click_only_the_os_saw_moves_the_keys_and_the_group() {
+    let mut pages = side_by_side();
+    // The chat has the keys, and a native page beside it is clicked.
+    let layout = pages.harness.state().active_layout().unwrap();
+    let group = layout.group(layout.group_of(pages.left).unwrap()).unwrap();
+    let chat = group.tabs()[0];
+    pages.harness.state_mut().show_tab(chat);
+    pages.harness.run_steps(3);
+    let page = page_of(pages.harness.state(), pages.right).unwrap();
+    let ctx = pages.harness.ctx.clone();
+    pages.harness.state_mut().page_clicked(&ctx, &page);
+    pages.harness.run_steps(3);
+    assert_eq!(pages.front(), Some(pages.right));
+    assert_eq!(pages.harness.state().page_with_keys(&ctx), Some(page));
+
+    // A dialog over it has the keys until it goes.
+    pages.harness.state_mut().conv.shortcuts_query = Some(String::new());
+    assert_eq!(pages.harness.state().page_with_keys(&ctx), None);
+}
+
+#[test]
+fn a_page_whose_group_lost_the_front_gives_up_the_keys() {
+    let mut pages = side_by_side();
+    let ctx = pages.harness.ctx.clone();
+    let left = page_of(pages.harness.state(), pages.left);
+    assert_eq!(pages.harness.state().page_with_keys(&ctx), left);
+    // Something comes to the front beside it that takes no keys itself.
+    let right = Command::Focus(pages.right);
+    pages.harness.state_mut().apply_layout(0, right);
+    pages.harness.run_steps(2);
+    assert_eq!(pages.harness.state().page_with_keys(&ctx), None);
+}
