@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.66.0] - 2026-12-21
+
+### Added
+- Make the assistant dependable and show what it is doing
+
+### Changed
+- Improved assistant
+- Let the personal Assistant inspect and change settings and scoped model choices
+- Hide the Windows console while moving a project to the Recycle Bin
+- Retain rejected payloads, restore explicitly reopened projects and isolate removal tests
+- Remove projects safely across desktop, assistant and Android and retain unsent composer drafts
+
+### Fixed
+- Build the queued webview command only where it is used
+- Change over to the new version after an update
+- Keep cleared lists cleared
+- Stabilize headless CDP routing, profile locking, and DOM traversal
+- Render inline chat images and serve remote file:// links via daemon (#462)
+
+
 ## [1.65.1] - 2026-12-21
 
 ### Changed
@@ -2098,7 +2118,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming LLM responses, built-in workspace tools, per-workspace session
   persistence, configurable provider profiles, and OAuth for Codex.
 
-[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.65.1...HEAD
+[Unreleased]: https://github.com/maziluiosif/oxi/compare/v1.66.0...HEAD
+[1.66.0]: https://github.com/maziluiosif/oxi/compare/v1.65.1...v1.66.0
 [1.65.1]: https://github.com/maziluiosif/oxi/compare/v1.65.0...v1.65.1
 [1.65.0]: https://github.com/maziluiosif/oxi/compare/v1.64.0...v1.65.0
 [1.64.0]: https://github.com/maziluiosif/oxi/compare/v1.63.0...v1.64.0
