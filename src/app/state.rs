@@ -346,6 +346,11 @@ impl EditorDocument {
                 })
     }
 
+    /// Its Markdown preview shows in place of the editor.
+    pub(crate) fn shows_markdown_preview(&self) -> bool {
+        self.diff.is_none() && self.markdown_preview_open && self.supports_markdown_preview()
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }

@@ -265,7 +265,7 @@ impl OxiApp {
         self.conv.editor.documents[index].viewport_width_bits = Some(prospective_width_bits);
         let mut goto_definition_byte = None;
         let mut editor_selection = None;
-        let mut selection_to_chat = false;
+        let mut add_to_chat_picked = false;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
 
@@ -1020,7 +1020,13 @@ impl OxiApp {
                         let mut context_goto = false;
                         let has_selection =
                             output.cursor_range.is_some_and(|range| !range.is_empty());
-                        if navigation_supported || has_selection {
+                        // A diff has nothing to add as a whole.
+                        let add_to_chat = if has_selection {
+                            Some("Add Selection to Chat")
+                        } else {
+                            document.diff.is_none().then_some("Add to Chat")
+                        };
+                        if navigation_supported || add_to_chat.is_some() {
                             output.response.context_menu(|ui| {
                                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                 let menu_button = |ui: &mut Ui, label: &str, shortcut: &str| {
@@ -1058,10 +1064,10 @@ impl OxiApp {
                                     });
                                     ui.close();
                                 }
-                                if has_selection
+                                if let Some(label) = add_to_chat
                                     && menu_button(
                                         ui,
-                                        "Add Selection to Chat",
+                                        label,
                                         if cfg!(target_os = "macos") {
                                             "⌥⌘L"
                                         } else {
@@ -1070,7 +1076,7 @@ impl OxiApp {
                                     )
                                     .clicked()
                                 {
-                                    selection_to_chat = true;
+                                    add_to_chat_picked = true;
                                     ui.close();
                                 }
                             });
@@ -2073,8 +2079,8 @@ impl OxiApp {
             }
         });
         self.conv.editor.editor_selection_chars = editor_selection;
-        if selection_to_chat {
-            self.add_editor_selection_to_chat(ui.ctx());
+        if add_to_chat_picked {
+            self.add_editor_to_chat(ui.ctx());
         }
         if let Some(byte) = goto_definition_byte {
             self.go_to_definition(byte, ui.ctx());
@@ -2284,7 +2290,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_text_right_click_without_selection_opens_no_empty_popup() {
+    fn plain_text_right_click_without_selection_offers_only_add_to_chat() {
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
         let content = "Just a plain note.\n".to_string();
@@ -2345,11 +2351,14 @@ mod tests {
         });
         harness.run_steps(4);
 
+        assert!(harness.query_by_label_contains("Add to Chat").is_some());
         assert!(
-            !egui::Popup::is_any_open(&harness.ctx),
-            "right-clicking with no available actions should not open an empty context menu"
+            harness
+                .query_by_label_contains("Go to Definition")
+                .is_none()
         );
     }
+
     /// Below a short file, its menu and the picker lie over the empty area, where a click on the
     /// editor itself moves the caret to the end.
     #[test]

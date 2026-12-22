@@ -1057,6 +1057,10 @@ impl OxiApp {
                 chrome::show_toast(ui.ctx(), "Path copied");
                 ui.close();
             }
+            if ui.button("Add to Chat").clicked() {
+                self.add_to_chat(ui.ctx(), self.file_content(path));
+                ui.close();
+            }
             ui.separator();
             if ui.button("New folder…").clicked() {
                 self.start_file_operation(FileOperation::NewFolder(path.to_path_buf()));
@@ -1086,6 +1090,10 @@ impl OxiApp {
             if ui.button("Copy path").clicked() {
                 ui.ctx().copy_text(path.display().to_string());
                 chrome::show_toast(ui.ctx(), "Path copied");
+                ui.close();
+            }
+            if ui.button("Add to Chat").clicked() {
+                self.add_to_chat(ui.ctx(), self.file_content(path));
                 ui.close();
             }
             ui.separator();

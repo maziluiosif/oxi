@@ -3,8 +3,8 @@
 //! [`OxiApp::add_to_chat`]; asking which chat gets it, opening one, limits, notices and focus
 //! are decided here. It never sends a message.
 //!
-//! The editor's surface is here too (Cmd/Ctrl+Alt+L; Cmd+Shift+L is Sublime's Split into Lines):
-//! its selection becomes a text attachment named `path:start-end`.
+//! A selection in the editor becomes a text attachment named `path:start-end`
+//! ([`selection_text`]); what else the editor adds is in `file_explorer/files_to_chat.rs`.
 
 use std::path::Path;
 use std::time::SystemTime;
@@ -15,7 +15,6 @@ use super::OxiApp;
 use super::attachments::Outcome;
 use super::file_explorer::fuzzy_path_score;
 use super::layout::ChatRef;
-use crate::model::UserAttachment;
 
 /// The most chats the picker lists.
 const MAX_CHATS: usize = 100;
@@ -43,10 +42,6 @@ pub(crate) enum ChatContent {
     Text(ChatText),
     /// An image. The composer shows images without a name, so `about` can say what it is;
     /// `name` is what the notice calls it when it can't be attached.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no surface captures images yet")
-    )]
     Image {
         name: String,
         bytes: Vec<u8>,
@@ -54,7 +49,6 @@ pub(crate) enum ChatContent {
     },
     /// A file or folder of the worktree, mentioned as `@path`: its path from the worktree's
     /// root, with `/` separators and no spaces.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no surface captures paths yet"))]
     Path(String),
 }
 
@@ -256,19 +250,8 @@ impl OxiApp {
         // A subagent's transcript would cover the composer.
         self.close_subagent(ctx, self.active_session_key());
         self.conv.composer.notice = None;
-        match content {
-            ChatContent::Text(text) => self.attach_text(text),
-            ChatContent::Image { name, bytes, about } => {
-                match self.attach_image_bytes(&name, bytes) {
-                    Outcome::Refused(why) => self.notify_composer(why),
-                    _ => {
-                        if let Some(about) = about {
-                            self.attach_text(about);
-                        }
-                    }
-                }
-            }
-            ChatContent::Path(path) => self.insert_mention(&path),
+        if let Outcome::Refused(why) = self.attach_content(content) {
+            self.notify_composer(why);
         }
         self.terminal_ui.focus_pane_next_frame = None;
         self.focus_active_view_next_frame();
@@ -290,37 +273,6 @@ impl OxiApp {
             }
         }
         Some(())
-    }
-
-    fn attach_text(&mut self, ChatText { name, text }: ChatText) {
-        self.conv
-            .composer
-            .pending_texts
-            .push(UserAttachment::Text { name, text });
-    }
-
-    /// Adds the editor's selection to a chat.
-    pub(crate) fn add_editor_selection_to_chat(&mut self, ctx: &egui::Context) {
-        let Some(document) = self.conv.editor.active_document() else {
-            return;
-        };
-        let root = Path::new(&self.active_workspace().root_path);
-        let path = document
-            .path
-            .strip_prefix(root)
-            .unwrap_or(&document.path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let content = self
-            .conv
-            .editor
-            .editor_selection_chars
-            .filter(|(start, end)| start < end)
-            .map(|(start, end)| {
-                ChatContent::Text(selection_text(&document.content, start, end, &path))
-            })
-            .ok_or_else(|| "Select some code in the editor first.".to_owned());
-        self.add_to_chat(ctx, content);
     }
 }
 
@@ -355,7 +307,7 @@ fn rank_choices<'a>(choices: &'a [ChatChoice], query: &str) -> Vec<&'a ChatChoic
 }
 
 /// The selected chars `start..end` of `content` as a fenced attachment named after their lines.
-fn selection_text(content: &str, start: usize, end: usize, path: &str) -> ChatText {
+pub(crate) fn selection_text(content: &str, start: usize, end: usize, path: &str) -> ChatText {
     let byte = |chars: usize| {
         content
             .char_indices()

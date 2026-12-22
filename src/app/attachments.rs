@@ -1,5 +1,5 @@
 //! Files the user attaches to a prompt, from the composer's attach button or dropped on the
-//! window.
+//! window. Add to Chat (`selection_to_chat`) follows the same rules.
 //!
 //! - Images go along as images (the model sees them when it supports vision). Non-web formats
 //!   like BMP, TIFF, ICO, or HEIC/HEIF (on macOS) are converted to PNG automatically.
@@ -25,6 +25,7 @@ use crate::theme::{
 };
 
 use super::OxiApp;
+use super::selection_to_chat::{ChatContent, ChatText};
 
 /// Text files attached as text up to this size.
 const MAX_TEXT_BYTES: u64 = 512 * 1024;
@@ -63,6 +64,17 @@ fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Whether text of `len` bytes can be attached; `Err` says why not, calling it `name`.
+pub(super) fn check_text_size(name: &str, len: u64) -> Result<(), String> {
+    if len > MAX_TEXT_BYTES {
+        return Err(format!(
+            "{name} is too large to attach as text (up to {} KB).",
+            MAX_TEXT_BYTES / 1024
+        ));
+    }
+    Ok(())
 }
 
 /// What became of one file.
@@ -293,41 +305,12 @@ impl OxiApp {
         if self.no_project_open() {
             return Outcome::Refused("Open a folder to attach files.".into());
         }
-        let name = file_name(path);
-        let Ok(meta) = std::fs::metadata(path) else {
-            return Outcome::Refused(format!("Can't read {name}."));
-        };
-        let wi = self.conv.active_workspace;
-        let remote = self.is_remote_workspace(wi);
-        let root = PathBuf::from(self.active_workspace().root_path.trim());
-        let inside = !remote
-            && std::fs::canonicalize(path)
-                .ok()
-                .zip(std::fs::canonicalize(&root).ok())
-                .is_some_and(|(p, r)| p.starts_with(r));
-        let relative = || {
-            std::fs::canonicalize(path)
-                .ok()
-                .zip(std::fs::canonicalize(&root).ok())
-                .and_then(|(p, r)| p.strip_prefix(r).ok().map(Path::to_path_buf))
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-        };
-
-        if meta.is_dir() {
-            return match relative().filter(|r| inside && !r.is_empty() && !r.contains(' ')) {
-                Some(rel) => {
-                    self.insert_mention(&rel);
-                    Outcome::Mentioned
-                }
-                None => Outcome::Refused(format!(
-                    "{name} is a folder outside this project; attach its files instead."
-                )),
-            };
-        }
-
         // Dropping onto an open editor pane opens viewable files directly in an Oxi tab.
-        if into_editor {
-            if inside {
+        if into_editor
+            && let Ok(meta) = std::fs::metadata(path)
+            && !meta.is_dir()
+        {
+            if self.path_in_worktree(path).is_some() {
                 self.open_editor_file(path.to_path_buf());
                 return Outcome::Opened;
             }
@@ -338,23 +321,107 @@ impl OxiApp {
                 return Outcome::Opened;
             }
         }
+        match self.path_content(path) {
+            Ok(content) => self.attach_content(content),
+            Err(why) => Outcome::Refused(why),
+        }
+    }
+
+    /// Adds `content` to the composer, after what it has.
+    pub(super) fn attach_content(&mut self, content: ChatContent) -> Outcome {
+        match content {
+            ChatContent::Text(text) => self.attach_text(text),
+            ChatContent::Image { name, bytes, about } => {
+                let outcome = self.attach_image_bytes(&name, bytes);
+                if matches!(outcome, Outcome::Refused(_)) {
+                    return outcome;
+                }
+                if let Some(about) = about {
+                    self.attach_text(about);
+                }
+            }
+            ChatContent::Path(path) => {
+                self.insert_mention(&path);
+                return Outcome::Mentioned;
+            }
+        }
+        Outcome::Attached
+    }
+
+    fn attach_text(&mut self, ChatText { name, text }: ChatText) {
+        self.conv
+            .composer
+            .pending_texts
+            .push(UserAttachment::Text { name, text });
+    }
+
+    /// `path` from the active worktree's root, with `/` separators; empty for the root itself.
+    /// `None` outside it, and for a local path in an SSH worktree, where it means nothing.
+    fn path_in_worktree(&self, path: &Path) -> Option<String> {
+        let root = Path::new(self.active_workspace().root_path.trim());
+        if crate::vfs::is_remote(path) != crate::vfs::is_remote(root) {
+            return None;
+        }
+        let path = crate::vfs::canonicalize(path).ok()?;
+        let root = crate::vfs::canonicalize(root).ok()?;
+        let relative = path.strip_prefix(root).ok()?;
+        Some(relative.to_string_lossy().replace('\\', "/"))
+    }
+
+    /// What a chat gets for the file or folder at `path`, as it is now: a mention where one
+    /// works, else the image or text in it. `Err` says why it can't be attached. The limits of
+    /// a message are the chat's and are checked by [`OxiApp::attach_content`].
+    pub(super) fn path_content(&self, path: &Path) -> Result<ChatContent, String> {
+        let name = file_name(path);
+        let relative = self.path_in_worktree(path).filter(|rel| !rel.is_empty());
+        let spaced = relative.as_ref().is_some_and(|rel| rel.contains(' '));
+        let mention = relative.filter(|_| !spaced);
+        // A server's file: nothing on this disk says what it is.
+        if crate::vfs::is_remote(path) {
+            return match mention {
+                Some(rel) => Ok(ChatContent::Path(rel)),
+                None if spaced => Err(format!(
+                    "{name} has a space in its path, so it can't be mentioned; only an open file can be added as text."
+                )),
+                None => Err(format!("{name} is outside this project.")),
+            };
+        }
+        let Ok(meta) = std::fs::metadata(path) else {
+            return Err(format!("Can't read {name}."));
+        };
+
+        if meta.is_dir() {
+            return match mention {
+                Some(rel) => Ok(ChatContent::Path(rel)),
+                None if spaced => Err(format!(
+                    "{name} has a space in its path, so it can't be mentioned; attach its files instead."
+                )),
+                None => Err(format!(
+                    "{name} is a folder outside this project; attach its files instead."
+                )),
+            };
+        }
 
         if image_mime(path).is_some() {
             if meta.len() > MAX_IMAGE_ATTACHMENT_BYTES as u64 {
-                return Outcome::Refused(format!(
+                return Err(format!(
                     "{name} is too large (images up to {} MB).",
                     MAX_IMAGE_ATTACHMENT_BYTES / (1024 * 1024)
                 ));
             }
             return match std::fs::read(path) {
-                Ok(bytes) => self.attach_image_bytes(&name, bytes),
-                Err(e) => Outcome::Refused(format!("Can't read {name}: {e}.")),
+                Ok(bytes) => Ok(ChatContent::Image {
+                    name,
+                    bytes,
+                    about: None,
+                }),
+                Err(e) => Err(format!("Can't read {name}: {e}.")),
             };
         }
 
         if is_document(path) {
             if meta.len() > MAX_DOCUMENT_BYTES {
-                return Outcome::Refused(format!("{name} is too large to read."));
+                return Err(format!("{name} is too large to read."));
             }
             let text = std::fs::read(path)
                 .ok()
@@ -367,45 +434,30 @@ impl OxiApp {
                     } else {
                         text
                     };
-                    self.conv
-                        .composer
-                        .pending_texts
-                        .push(UserAttachment::Text { name, text });
-                    Outcome::Attached
+                    Ok(ChatContent::Text(ChatText { name, text }))
                 }
-                None => Outcome::Refused(format!(
+                None => Err(format!(
                     "No text found in {name} (a scanned PDF needs OCR first)."
                 )),
             };
         }
 
         // Anything else must be text to be of use.
-        if inside {
-            let rel = relative().unwrap_or_default();
-            if !rel.is_empty() && !rel.contains(' ') && looks_like_text(path) {
-                self.insert_mention(&rel);
-                return Outcome::Mentioned;
-            }
+        if let Some(rel) = mention
+            && looks_like_text(path)
+        {
+            return Ok(ChatContent::Path(rel));
         }
-        if meta.len() > MAX_TEXT_BYTES {
-            return Outcome::Refused(format!(
-                "{name} is too large to attach as text (up to {} KB).",
-                MAX_TEXT_BYTES / 1024
-            ));
-        }
+        check_text_size(&name, meta.len())?;
         match std::fs::read(path).map(String::from_utf8) {
             Ok(Ok(text)) => {
                 let lang = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                self.conv.composer.pending_texts.push(UserAttachment::Text {
-                    name,
-                    text: format!("```{lang}\n{}\n```", text.trim_end_matches('\n')),
-                });
-                Outcome::Attached
+                Ok(ChatContent::Text(ChatText::fenced(name, lang, &text)))
             }
-            Ok(Err(_)) => Outcome::Refused(format!(
+            Ok(Err(_)) => Err(format!(
                 "{name} isn't text, an image or a document, so it can't be attached."
             )),
-            Err(e) => Outcome::Refused(format!("Can't read {name}: {e}.")),
+            Err(e) => Err(format!("Can't read {name}: {e}.")),
         }
     }
 
@@ -582,5 +634,44 @@ mod tests {
         assert!(app.drop_targets_editor(&ctx, None));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn dropped_files_are_mentioned_attached_or_refused() {
+        use crate::app::selection_to_chat::tests::{Folder, app, attached};
+
+        let folder = Folder::new();
+        let elsewhere = Folder::new();
+        let readme = elsewhere.0.join("README.md");
+        std::fs::write(&readme, "Run it:\n```sh\nmake\n```\n").unwrap();
+        let binary = folder.0.join("data.bin");
+        std::fs::write(&binary, [0u8, 1, 2, 3, 255]).unwrap();
+        let mut app = app(&folder);
+
+        let files = vec![
+            folder.0.join("a.rs"),
+            readme,
+            binary,
+            elsewhere.0.clone(),
+            folder.0.join("gone.rs"),
+        ];
+        app.attach_paths(files, false);
+
+        assert_eq!(app.conv.composer.input, "@a.rs ");
+        assert_eq!(attached(&app), ["README.md"]);
+        let UserAttachment::Text { text, .. } = &app.conv.composer.pending_texts[0] else {
+            unreachable!("attached() checks this");
+        };
+        // The code block inside doesn't end the fence.
+        assert_eq!(text, "````md\nRun it:\n```sh\nmake\n```\n````");
+        let (notice, _) = app.conv.composer.notice.as_ref().unwrap();
+        let outside = file_name(&elsewhere.0);
+        assert_eq!(
+            *notice,
+            format!(
+                "data.bin isn't text, an image or a document, so it can't be attached. \
+                 {outside} is a folder outside this project; attach its files instead. \
+                 Can't read gone.rs."
+            )
+        );
     }
 }

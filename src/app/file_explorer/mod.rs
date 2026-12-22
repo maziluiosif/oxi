@@ -21,6 +21,7 @@ mod explorer_tree;
 mod file_operations;
 mod file_picker;
 mod file_tabs;
+mod files_to_chat;
 mod find_replace;
 mod folding;
 mod hot_exit;
@@ -127,11 +128,12 @@ impl OxiApp {
             self.conv.editor.error = None;
         }
 
-        if self.conv.editor.active_document().is_some_and(|document| {
-            document.diff.is_none()
-                && document.markdown_preview_open
-                && document.supports_markdown_preview()
-        }) {
+        if self
+            .conv
+            .editor
+            .active_document()
+            .is_some_and(|document| document.shows_markdown_preview())
+        {
             self.render_editor_markdown_preview(ui);
             return;
         }
