@@ -40,8 +40,24 @@ pub(crate) enum Place {
     Active,
     /// The end of the other group, splitting the view if there is only one group (⌥-click).
     Other,
-    /// Right after this tab: a fork after its source.
+    /// The end of the other group while split, else of the active group: `/browser <url>`, a PDF
+    /// link. Unlike [`Place::Other`], it never splits the view.
+    Beside,
+    /// Right after this tab: a fork after its source, a popup after the page that opened it.
     After(TabId),
+    /// The end of this group, or of the active group if it is gone: a page an agent opens.
+    In(GroupId),
+}
+
+/// How far a new browser tab comes forward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reveal {
+    /// In front of its group, which becomes the focused one.
+    Focus,
+    /// In front of its group. The focused group and the worktree in front stay.
+    Front,
+    /// Behind its group's active tab (in an empty group, it is the active tab).
+    Background,
 }
 
 /// A UI action on one worktree's layout.
@@ -61,6 +77,13 @@ pub(crate) enum Command {
     /// Opens a new terminal tab whose shell starts in `cwd`, at the end of the active group (⌘T).
     OpenTerminal {
         cwd: PathBuf,
+    },
+    /// Opens a new browser tab, always one of its own, on `url` (`None`: an empty page). The
+    /// [`Effect::BrowserOpened`] it returns names the tab.
+    OpenBrowser {
+        url: Option<String>,
+        place: Place,
+        reveal: Reveal,
     },
     /// New File: an untitled buffer at the end of the active group, in front, numbered with the
     /// lowest number no untitled tab of the worktree has.
@@ -94,7 +117,7 @@ pub(crate) enum Command {
         confirmed: Vec<ConfirmItem>,
     },
     /// Closes every unpinned tab of the worktree that shows a file, a diff or the scratchpad
-    /// (Close All Tabs): chats and terminals stay.
+    /// (Close All Tabs): chats, terminals and web pages stay.
     CloseEditorTabs {
         confirmed: Vec<ConfirmItem>,
     },
@@ -176,6 +199,10 @@ pub(crate) enum Effect {
     DeleteChatDraft(ChatRef),
     KillTerminal(TabId),
     DeleteScrollback(TabId),
+    /// This browser tab is new, or came back through ⌘⇧T, and no page belongs to it yet.
+    BrowserOpened(TabId),
+    /// End the closed browser tab's page.
+    EndPage(TabId),
     /// Delete the saved copy of a closed tab's discarded unsaved buffer.
     DeleteDraft(TabId),
     Confirm(Confirm),
@@ -353,6 +380,32 @@ impl LayoutStore {
         };
         let changed = tab.title.as_deref() != Some(title.as_str());
         tab.title = Some(title);
+        changed
+    }
+
+    /// Keeps the last URL and title of browser tab `tab`'s page, for its label, ⌘⇧T and after a
+    /// restart. An empty one counts as none. Other tabs keep nothing. Returns whether that
+    /// changed anything to save.
+    pub(crate) fn set_browser_page(
+        &mut self,
+        root: &Path,
+        tab: TabId,
+        url: Option<String>,
+        title: Option<String>,
+    ) -> bool {
+        let Some(tab) = self
+            .worktrees
+            .get_mut(root)
+            .and_then(|w| w.layout.tab_mut(tab))
+            .filter(|t| t.key == TabKey::Browser)
+        else {
+            return false;
+        };
+        let url = url.filter(|url| !url.is_empty());
+        let title = title.filter(|title| !title.is_empty());
+        let changed = tab.url != url || tab.title != title;
+        tab.url = url;
+        tab.title = title;
         changed
     }
 

@@ -611,3 +611,35 @@ fn a_tabs_close_button_and_cmd_w_close_chats() {
     app.close_current_chat_tab();
     assert!(tab_titles(app, 0).is_empty(), "nothing left to close");
 }
+
+#[test]
+fn cmd_w_on_a_web_page_closes_it_and_not_the_chat_behind_it() {
+    use crate::app::layout::{Command, Place, Reveal, TabKey};
+    let mut app = app();
+    app.apply_layout(
+        0,
+        Command::OpenBrowser {
+            url: Some("http://localhost:3000/".into()),
+            place: Place::Active,
+            reveal: Reveal::Focus,
+        },
+    );
+    assert_eq!(app.front_tab().unwrap().1, &TabKey::Browser);
+    let mut harness = egui_kittest::Harness::builder().build_ui_state(
+        |ui, app: &mut OxiApp| app.handle_tab_command_keys(ui.ctx()),
+        app,
+    );
+    harness.run_steps(1);
+
+    let close = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD.plus(egui::Modifiers::COMMAND)
+    } else {
+        egui::Modifiers::CTRL
+    };
+    harness.key_press_modifiers(close, egui::Key::W);
+    harness.run_steps(2);
+
+    let app = harness.state();
+    assert_ne!(app.front_tab().unwrap().1, &TabKey::Browser);
+    assert_eq!(tab_titles(app, 0), ["A1", "A2"]);
+}

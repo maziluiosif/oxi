@@ -45,7 +45,8 @@ pub(crate) enum DiffSource {
     Unsaved,
 }
 
-/// What a tab shows. Two tabs of one worktree never have the same key, except terminals.
+/// What a tab shows. Two tabs of one worktree never have the same key, except terminals
+/// and browser tabs.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TabKey {
     Chat(ChatRef),
@@ -62,6 +63,8 @@ pub(crate) enum TabKey {
     Commit(String),
     /// A terminal. Every terminal tab is its own: its identity is its tab id.
     Terminal,
+    /// A web page. Like a terminal, its identity is its tab id: two tabs can show the same URL.
+    Browser,
     /// The scratchpad, one document shared by every worktree.
     Scratchpad,
 }
@@ -83,7 +86,7 @@ impl TabKey {
     }
 
     /// Whether the editor shows this tab: a file, untitled buffer, the scratchpad, a diff or a
-    /// commit. Chats and terminals have views of their own.
+    /// commit. Chats, terminals and web pages have views of their own.
     pub(crate) fn in_editor(&self) -> bool {
         match self {
             Self::File(_)
@@ -91,7 +94,7 @@ impl TabKey {
             | Self::Scratchpad
             | Self::Diff { .. }
             | Self::Commit(_) => true,
-            Self::Chat(_) | Self::Terminal => false,
+            Self::Chat(_) | Self::Terminal | Self::Browser => false,
         }
     }
 
@@ -101,7 +104,7 @@ impl TabKey {
         match self {
             Self::File(path) | Self::Diff { path, .. } => Some(Self::File(path.clone())),
             Self::Untitled(_) | Self::Scratchpad => Some(self.clone()),
-            Self::Chat(_) | Self::Commit(_) | Self::Terminal => None,
+            Self::Chat(_) | Self::Commit(_) | Self::Terminal | Self::Browser => None,
         }
     }
 
@@ -127,7 +130,12 @@ impl TabKey {
 
     /// Whether at most one tab of a worktree may have this key.
     pub(super) fn is_unique(&self) -> bool {
-        !matches!(self, Self::Terminal)
+        !matches!(self, Self::Terminal | Self::Browser)
+    }
+
+    /// Whether a tab with this key can be a preview.
+    pub(super) fn can_preview(&self) -> bool {
+        !matches!(self, Self::Chat(_) | Self::Browser)
     }
 }
 
@@ -164,7 +172,7 @@ impl Draft {
 pub(crate) struct Tab {
     pub(super) key: TabKey,
     pub(super) pinned: bool,
-    /// Replaced by the next preview opened in its group. Chats are never previews.
+    /// Replaced by the next preview opened in its group. Chats and web pages are never previews.
     pub(super) preview: bool,
     /// An owned chat (orchestrator worker, delegated task) shown from its lead: closing the tab
     /// closes only the view, and the tab is never saved.
@@ -175,8 +183,10 @@ pub(crate) struct Tab {
     /// A terminal's working directory, when known.
     pub(super) cwd: Option<PathBuf>,
     /// A terminal's last title (what ran in it), kept so a restored tab is named the same until
-    /// its shell starts again.
+    /// its shell starts again. A browser tab's page's last title.
     pub(super) title: Option<String>,
+    /// A browser tab's page's last URL; `None` for an empty page.
+    pub(super) url: Option<String>,
     /// How a chat tab's last turn ended; `None` before its first turn ends.
     pub(super) last_outcome: Option<Outcome>,
     /// A chat that finished, failed or started needing the user while nobody looked: its
@@ -185,6 +195,22 @@ pub(crate) struct Tab {
 }
 
 impl Tab {
+    /// A permanent, unpinned tab with nothing else known about it.
+    pub(super) fn new(key: TabKey) -> Self {
+        Self {
+            key,
+            pinned: false,
+            preview: false,
+            view_only: false,
+            draft: None,
+            cwd: None,
+            title: None,
+            url: None,
+            last_outcome: None,
+            unseen: false,
+        }
+    }
+
     pub(crate) fn key(&self) -> &TabKey {
         &self.key
     }
@@ -211,9 +237,14 @@ impl Tab {
         self.cwd.as_deref()
     }
 
-    /// A terminal tab's last title, kept across restarts.
+    /// A terminal or browser tab's last title, kept across restarts.
     pub(crate) fn title(&self) -> Option<&str> {
         self.title.as_deref()
+    }
+
+    /// A browser tab's page's last URL, kept across restarts.
+    pub(crate) fn url(&self) -> Option<&str> {
+        self.url.as_deref()
     }
 
     pub(crate) fn last_outcome(&self) -> Option<Outcome> {
@@ -303,8 +334,8 @@ pub(super) fn clamp_split_ratio(ratio: f32) -> f32 {
 /// Invariants, kept by every command:
 /// - There is at least one group; the only group may be empty (the landing view). Any other
 ///   group has tabs: one losing its last tab is removed and the split collapses.
-/// - Each key is on at most one tab, except terminals.
-/// - A group has at most one preview tab; chats are never previews.
+/// - Each key is on at most one tab, except terminals and browser tabs.
+/// - A group has at most one preview tab; chats and web pages are never previews.
 /// - Pinned tabs sit first in their group.
 /// - A group's active tab is one of its tabs, and the active group is one of the groups.
 #[derive(Clone, Debug, PartialEq)]
@@ -360,7 +391,7 @@ impl Layout {
         self.tabs.get(&tab)
     }
 
-    /// The tab with this key (the first one, for terminals).
+    /// The tab with this key (the first one, for terminals and web pages).
     pub(crate) fn find(&self, key: &TabKey) -> Option<TabId> {
         self.tabs
             .iter()
@@ -540,14 +571,18 @@ impl Layout {
 
     /// Makes `tab` its group's active tab and its group the active group.
     pub(super) fn focus(&mut self, tab: TabId) -> bool {
-        let Some(group) = self.group_of(tab) else {
+        let Some(group) = self.show_in_group(tab) else {
             return false;
         };
-        if let Some(g) = self.groups.get_mut(&group) {
-            g.active = Some(tab);
-        }
         self.active_group = group;
         true
+    }
+
+    /// Makes `tab` its group's active tab, whichever group is active. Returns the group.
+    pub(super) fn show_in_group(&mut self, tab: TabId) -> Option<GroupId> {
+        let group = self.group_of(tab)?;
+        self.groups.get_mut(&group)?.active = Some(tab);
+        Some(group)
     }
 
     /// `group`'s preview tab.

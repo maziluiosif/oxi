@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::super::{
-    ChatFacts, ChatList, ChatRef, Command, DocRef, Facts, Place, Presence, TabId, TabKey,
+    ChatFacts, ChatList, ChatRef, Command, DocRef, Facts, Place, Presence, Reveal, TabId, TabKey,
 };
 use super::*;
 
@@ -230,6 +230,52 @@ fn terminal_tabs_keep_their_directory_and_title_across_a_save_and_load() {
     let layout = &loaded.worktrees[&root()];
     assert_eq!(layout.tab(tab).unwrap().cwd(), Some(cwd.as_path()));
     assert_eq!(layout.tab(tab).unwrap().title(), Some("zsh"));
+}
+
+#[test]
+fn browser_tabs_keep_their_url_and_title_across_a_save_and_load() {
+    let dir = TempDir::new("browser");
+    let mut fx = Fixture::new();
+    let url = "http://localhost:3000/?q=a%20b#top";
+    for url in [Some(url.to_string()), None] {
+        fx.apply(Command::OpenBrowser {
+            url,
+            place: Place::Active,
+            reveal: Reveal::Focus,
+        });
+    }
+    let tabs = fx.layout().group(fx.layout().active_group()).unwrap();
+    let [page, blank] = tabs.tabs()[..] else {
+        panic!("two tabs")
+    };
+    fx.store
+        .set_browser_page(&root(), page, Some(url.into()), Some("My app".into()));
+    fx.apply(Command::Pin(page));
+
+    save(&dir.json(), &fx.file());
+
+    let written: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.json()).unwrap()).unwrap();
+    assert_eq!(
+        written["worktrees"][ROOT]["tabs"],
+        serde_json::json!({
+            "t1": { "kind": "browser", "url": url, "title": "My app", "pinned": true },
+            "t2": { "kind": "browser" },
+        })
+    );
+    // Loaded as the app loads it: read, then reconciled.
+    let mut store = LayoutStore::from_file(&load(&dir.json()).file);
+    let chats = ChatList {
+        sessions: &[],
+        last_active: None,
+        now: 0,
+    };
+    store.chats_loaded(&root(), &chats, &HashMap::<PathBuf, Presence>::new());
+    let layout = store.layout(&root()).unwrap();
+    assert_eq!(layout, fx.layout());
+    assert_eq!(layout.tab(page).unwrap().url(), Some(url));
+    assert_eq!(layout.tab(page).unwrap().title(), Some("My app"));
+    assert_eq!(layout.tab(blank).unwrap().url(), None);
 }
 
 #[test]
@@ -531,7 +577,7 @@ fn a_tab_kind_this_oxi_does_not_know_is_skipped() {
             "active_group": "g0",
             "groups": { "g0": { "tabs": ["t1", "t2"], "active": "t1" } },
             "tabs": {
-                "t1": { "kind": "browser", "url": "https://example.com" },
+                "t1": { "kind": "hologram", "url": "https://example.com" },
                 "t2": { "kind": "file", "path": "/w/proj/a.rs" }
             }
         } }
