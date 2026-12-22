@@ -14,6 +14,7 @@ use super::*;
 use crate::app::layout::Command;
 use crate::app::state::Workspace;
 use crate::app::terminal_tabs::KeyFocus;
+use crate::model::UserAttachment;
 
 /// A worktree folder on disk with `a.rs`, its path canonical as documents keep it.
 pub(crate) struct Folder(pub(crate) PathBuf);
@@ -123,7 +124,7 @@ pub(crate) fn click_at(
 }
 
 /// Opens `a.rs`, selects all of it and presses the Add to Chat key.
-fn add_editor_selection(harness: &mut Harness<'_, OxiApp>, folder: &Folder) {
+pub(crate) fn add_editor_selection(harness: &mut Harness<'_, OxiApp>, folder: &Folder) {
     harness.state_mut().open_editor_file(folder.0.join("a.rs"));
     harness.run_steps(4);
     click_at(

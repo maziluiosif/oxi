@@ -44,6 +44,8 @@ pub(crate) enum FileTabAction {
     OpenFile,
     /// The file's path, or a commit's hash.
     CopyPath,
+    /// The file, or the buffer's text, to a chat (not for diffs and commits).
+    AddToChat,
 }
 
 /// What the strip draws for a file, diff or commit tab, from its document when it is open.
@@ -218,6 +220,12 @@ impl OxiApp {
                     }
                     Some(TabKey::Commit(hash)) => ctx.copy_text(hash),
                     _ => {}
+                }
+                return;
+            }
+            FileTabAction::AddToChat => {
+                if let Some(key) = key {
+                    self.add_to_chat(ctx, self.tab_content(&key));
                 }
                 return;
             }

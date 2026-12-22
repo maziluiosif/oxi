@@ -146,6 +146,7 @@ fn file_tab_menu(ui: &mut Ui, look: &FileTabLook) -> Option<FileTabAction> {
         if file {
             item(ui, "Copy Path", FileTabAction::CopyPath);
         }
+        item(ui, "Add to Chat", FileTabAction::AddToChat);
     }
     picked
 }

@@ -47,6 +47,9 @@ One action, **Add to Chat**, on every surface. It captures what the user is look
 - A file with unsaved changes is attached as text, from the buffer, since a mention would give the agent the version on disk.
 - A file outside the worktree is attached as text, since a mention would not resolve.
 - *(default)* Where a mention can't work, the rules the composer already has for dropped files apply (`attach_path` in `src/app/attachments.rs`): a path with a space is attached as text, images go as images, documents as their extracted text, and the existing size limits and refusals hold. In an SSH worktree, Explorer files are the server's, so they are mentioned and never read from the local disk.
+  - *(default)* There, a path with a space is refused with the reason, unless the file is open: then its buffer's text is attached.
+- *(default)* An open file that is gone from disk is attached as text, from the buffer.
+- *(default)* In a diff that can be edited, only a selection can be added: without one, the editor's menu has no item and the shortcut asks for a selection. Staged changes and commits add nothing, and a notice says so.
 
 ### Choosing the chat
 
