@@ -26,13 +26,6 @@
 - **macOS keeps** ⌘Q, ⌘H, ⌘M, ⌘`, ⌃⌘F and ⌃⌘Space *(chosen)*. No browser gives its pages these.
 - **On macOS the menu bar is asked before the page,** so ⌘C, ⌘F and the rest never reached it on either backend. A key monitor now gives them to the page first. A native page that has no use for a key hands it back; oxi then does the editing it stands for (copy, cut, paste, undo, redo, select all) and drops anything else, so it never sets off oxi's menu.
 - **Chromium's clipboard is its own when headless.** Text is carried across. Images are not, and neither is a copy made inside an iframe.
+- **After the review:** a double click on a Chromium page sent three clicks. It now sends two, counted 1 and 2.
 - **Not in a Chromium page:** hovering, dragging (so no selecting text with the mouse), and input methods. It was so before.
-- **Open, needs a person:** the first four boxes and the last. Chromium's part is tested. For native pages, the real macOS code was run in a small off-screen program with two WKWebViews: kept keys, page keys, select all, undo, a move of focus into, between and out of pages, and hiding a focused page all worked there. Copy and paste were left out, to spare the clipboard. The Windows code was type-checked for the MSVC target with the rest of the engine stubbed, never run. On Linux nothing was compiled; it has no code of its own here. Check in the app, on macOS and Windows, with a native page in each group:
-  - both play a video or an animation at once; clicks, scrolling and typing go to the page under them; dragging the divider resizes both
-  - a click into the page of the group not in front moves the accent line there, also when the composer had the caret
-  - ⌘\ goes from page to page, and from a page to a chat, whose composer then takes typing; selecting a page's tab lets you type in it at once
-  - in a page: ⌘N, ⌘T, ⌥⇧⌘B, ⌥⌘N, ⌘W, ⌘⇧T, Ctrl+Tab, ⌘⇧] / [, ⌘1–9 (Windows: Ctrl+N, Ctrl+T, Ctrl+Alt+Shift+B, Ctrl+W, Ctrl+Shift+T, Ctrl+Tab, Alt+1–9) act on oxi's tabs, and the page sees none
-  - in a text field of a page: copy, cut, paste, undo, redo, select all, ⌘F, Esc, Tab and the arrows; a site with its own ⌘K or ⌘F gets it; an accent or an input method still composes
-  - with DevTools docked in the page, typing in its console stays there
-  - on Windows, switch to another app and back: the page still has the keys
-  - the same keys with the backend set to Chromium
+- **Open, needs a person:** the first four boxes and the last. Chromium's part is tested. For native pages, the real macOS code was run in a small off-screen program with two WKWebViews: kept keys, page keys, select all, undo, a move of focus into, between and out of pages, and hiding a focused page all worked there. Copy and paste were left out, to spare the clipboard. The Windows code was type-checked for the MSVC target with the rest of the engine stubbed, never run. On Linux nothing was compiled; it has no code of its own here. The checks, with a native page in each group and on Chromium, are in [`browser-checks.md`](../browser-checks.md).

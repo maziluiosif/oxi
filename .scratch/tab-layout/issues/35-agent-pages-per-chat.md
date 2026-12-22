@@ -30,6 +30,7 @@
 - **The identity is untrusted.** It is the chat's session file and its worktree, as JSON in `OXI_BROWSER_CHAT` and in the bridge's `chat`. The app must have that chat in that worktree, and looks again on every call. A wrong, stale or unreadable one is an error, never "no chat". What this can't stop: a program running as the user that reads the bridge token and forges both parts correctly.
 - **An unsaved chat's agent key** is now `mem:<run>:<chat id>`, not its row numbers, which could name another chat after rows move or a restart.
 - **A call waits for the app's next frame** (at most 1 s, then the last answer counts), and up to 3 s for a chat the app doesn't list yet, such as one the background server just started. A server chat whose project isn't open in the app gets an error; its page used to open in the active worktree.
+- **After the review:** the activity marker used to go 8 s after a call began, even while it ran. It now stays until 8 s after the page's last call ended, as popups always counted.
 - **Chosen here:**
   - Closing the current page leaves the chat without one, even if it has others open. Only a popup leads back to the page that opened it.
   - A popup counts as the chat's if the chat worked in the opener within the last 8 s, as long as the marker shows. A later one is the user's.
@@ -37,4 +38,4 @@
   - A chat's popup stays behind the page that opened it if that is the focused tab.
   - `browser_navigate` with back, forward or reload needs a current page.
   - Headless, chats in one worktree see each other's pages in `browser_tabs`, as in the app.
-- **Not checked in the real app:** native WebViews, and live Claude and Codex sessions. The MCP process and the bridge are tested with a stand-in GUI.
+- **Not checked in the real app:** native WebViews, and live Claude and Codex sessions. The checks are in [`browser-checks.md`](../browser-checks.md). The MCP process and the bridge are tested with a stand-in GUI.

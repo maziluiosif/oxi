@@ -27,14 +27,12 @@
 
 - **What landed.** `src/app/browser_tabs.rs` keeps the engine's pages by worktree root and tab id, and replaces `browser_panel.rs`. `src/browser/agent_pages.rs` replaces `selected.rs`. Browser and terminal tabs share `titled_tab` in `tab_strip.rs`. Tests: `browser_tabs/tests.rs`, over the fake Chromium, and `tools.rs`. An app made in a test gets an engine that cannot start a real browser.
 - **Where the next tickets go.** 34: `browser_tabs/viewport.rs` (input) and `native.rs` (bounds, hiding, focus). 35: `browser/agent_pages.rs` (which page a call acts on) and `browser_tabs/placing.rs` (where its tab goes). 36: `browser_tabs/pages.rs` (start, follow, end). `view.rs` is the toolbar, console and empty page.
-- **Open, needs a person:** the native-page box. The rule for when a page hides is tested, a real WKWebView or WebView2 is not. Check in the app, on macOS and Windows (this includes what ticket 31 left open):
-  - opening, switching and closing browser tabs, in one worktree and across two; `/browser` and `/browser <url>`
-  - the page hides when its tab isn't in front, and under "+", "⌄" and context menus, Settings, dialogs, the shortcuts sheet, the activity log window and a tab drag, and comes back after each
-  - a `target=_blank` link opens right after its page, and a page that closes itself closes its tab
-  - with a page in each group, each stays inside its own group
-  - a new tab has the caret in its address bar, and a click in the page takes it from there
-  - reload, screenshot, DevTools, and dropping a file on the page
+- **Open, needs a person:** the native-page box. The rule for when a page hides is tested, a real WKWebView or WebView2 is not. The checks, on macOS and Windows, are in [`browser-checks.md`](../browser-checks.md) (they include what ticket 31 left open).
 - **Not compiled:** the Windows and Linux code was read, not built.
+- **After the review:**
+  - Hidden native pages are no longer slowed down on macOS (`with_background_throttling`). In a small program with two hidden WKWebViews, one with the setting and one without, over 7 minutes, a 10 ms timer ran 20 times in 20 s against 4–7, and a loop of requests about 90 times against 17–27. WebView2 suspends a page only when the app calls `TrySuspend`, so Windows needs nothing.
+  - `window.close()` in a native page closes its tab, by the browsers' own rule: a page another page opened, or one with no history behind it. Checked in WKWebView, and against real Chrome for the rule. A page oxi opens for a popup has no opener as far as the engine knows, so a script (`close_script` in `webview.rs`) decides.
+  - Screenshots work on WebView2, through `CapturePreview`. Type-checked for the MSVC target, never run.
 - **An empty tab has no page** *(chosen)*. The engine starts when the tab gets an address, so "+" › Browser never starts a browser by itself.
 - **A restored tab** shows its address and the empty page until Reload or Enter. Loading it when first shown is ticket 36. Until then, changing the backend or resetting the session in Settings, or a browser crash, closes the browser tabs, because their pages end.
 - **Agents never get a page the user opened** *(chosen)*, unless they switch to it with `browser_tabs`. With the panel, a call could navigate whatever page was selected. When the agents' page closes, the one before it is current again.

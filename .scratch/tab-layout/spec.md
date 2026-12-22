@@ -167,7 +167,7 @@ oxi adopts a layout modelled on Orca:
 141. As an oxi user, I want pages to keep running while I look at another tab or worktree, so that a dev server page or a long upload isn't interrupted.
 142. As an oxi user, I want ⌘⇧T to reopen a closed page at its last URL, and restored pages to load only when first shown, so that closing is safe and startup stays fast.
 143. As an oxi user, I want a page in each group to be live at once, so that I can compare two pages side by side.
-144. As an oxi user, I want oxi's tab shortcuts to work while a page has focus, and every other key to reach the page, so that clicking into a page never traps me.
+144. As an oxi user, I want oxi's tab shortcuts and ⌘\ to work while a page has focus, and every other key but the system's own to reach the page, so that clicking into a page never traps me.
 145. As an oxi user running several agents, I want each chat to act on its own page, so that agents never navigate each other's pages or mine.
 146. As an oxi user, I want an agent to be able to switch to a page I have open, but never to close it, so that "look at the page I have open" works safely.
 147. As an oxi user, I want pages opened by agents never to take focus or cover the chat, and to show that an agent is working in them, so that I can keep typing and still follow along.
@@ -291,7 +291,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
 | Q73 | A page an agent opens never takes focus or covers the chat. While split it comes to the front of the group the chat isn't in; otherwise, or with auto-open off, it is a background tab. It also stays in the background if the user is typing in that other group or has a focused web page there *(added with ticket 35)*. oxi never splits by itself for it. | Keeps the chat visible (Q24/Q45). An automatic split would rearrange the user's layout. |
 | Q74 | Closing a page never asks. ⌘⇧T reopens its last URL. A restart restores URL and title, and loads the page when first shown. The page's own back / forward history and form input are not kept. | Pages are cheap to reload. Loading every restored page would slow startup. |
 | Q75 | A page in each group is live at once, on native WebView and on Chromium. | Half a split must not be blank or frozen, and per-chat pages (Q71) need several live pages anyway. |
-| Q76 | oxi's tab shortcuts (new, close, reopen, step, select) win while a page has focus. Every other key goes to the page. | ⌘W and Ctrl+Tab must not stop working after a click into a page. |
+| Q76 | oxi's tab shortcuts (new, close, reopen, step, select) and ⌘\ (Ctrl+\) win while a page has focus. macOS keeps ⌘Q, ⌘H, ⌘M, ⌘`, ⌃⌘F and ⌃⌘Space. Every other key goes to the page. | ⌘W and Ctrl+Tab must not stop working after a click into a page, and ⌘\ is the way out of one by keyboard. No browser gives its pages the system's keys. |
 | Q77 | All pages share one profile (cookies and logins), as before. | Not part of this change; signing in once per worktree would be a nuisance. |
 
 ### Scope and rollout
@@ -619,7 +619,7 @@ All key-handling sites are updated together: command definitions and the palette
 | Step sidebar rows | ⌥⌘→ / ⌥⌘← | Ctrl+PageDown / Ctrl+PageUp | Same keys; on Mac they no longer step editor tabs |
 | Toggle bottom terminal panel | Ctrl+` | Ctrl+` | Unchanged |
 
-Off Mac, Ctrl+Shift+[ / ] stay Fold/Unfold, Ctrl+1–9 stay nth project and Ctrl+Shift+1–9 stay server shortcuts. While a terminal has focus, Ctrl+T and Ctrl+W go to the shell, and Ctrl+Shift+W closes the tab (Q54). While a page has focus, the tab shortcuts still go to oxi and every other key goes to the page (Q76).
+Off Mac, Ctrl+Shift+[ / ] stay Fold/Unfold, Ctrl+1–9 stay nth project and Ctrl+Shift+1–9 stay server shortcuts. While a terminal has focus, Ctrl+T and Ctrl+W go to the shell, and Ctrl+Shift+W closes the tab (Q54). While a page has focus, the tab shortcuts and ⌘\ (Ctrl+\, the way out of the page) still go to oxi. On macOS the system keeps ⌘Q, ⌘H, ⌘M, ⌘` (next window), ⌃⌘F (full screen) and ⌃⌘Space (emoji picker). Every other key goes to the page (Q76).
 
 ## Testing Decisions
 
