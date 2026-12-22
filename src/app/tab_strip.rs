@@ -13,7 +13,8 @@
 //! single or bulk. Dragging a tab moves it among its group's pinned or other tabs, or onto a
 //! tab of the other group's strip. Split Right / Move to Other Group and Merge Groups are in
 //! every tab's menu (see `groups.rs`). A chat tab's menu also renames the chat (one name for
-//! both), copies its session file's path, or marks it read or unread.
+//! both), copies its session file's path, or marks it read or unread; a terminal tab's adds its
+//! output to a chat.
 
 mod file_tab;
 mod strip_tabs;
@@ -27,6 +28,7 @@ use super::browser_tabs::PageMarks;
 use super::chat_tabs::ChatTab;
 use super::file_explorer::FileTabAction;
 use super::layout::{ChatStatus, Command, GroupId, TabId};
+use super::terminal_panel::add_to_chat_label;
 use crate::theme::*;
 use crate::ui::provider_icon::{IconTone, paint_provider_icon};
 pub(crate) use strip_tabs::StripTab;
@@ -132,6 +134,8 @@ enum StripAction {
     CopyPath(String),
     /// Mark as Read (`false`) or Mark as Unread (`true`).
     MarkUnseen(usize, bool),
+    /// A terminal tab's Add to Chat.
+    AddToChat(TabId),
     NewChat,
     NewTerminal,
     NewBrowserTab,
@@ -216,7 +220,7 @@ impl OxiApp {
                                         title: &title,
                                         marks: PageMarks::default(),
                                     };
-                                    self.titled_tab(ui, wi, *id, label, state, splits)
+                                    self.titled_tab(ui, wi, tab, label, state, splits)
                                 }
                                 (StripTab::Browser(id), _) => {
                                     let title = self.browser_tab_title(wi, *id);
@@ -225,7 +229,7 @@ impl OxiApp {
                                         title: &title,
                                         marks: self.browser_tabs.marks(&self.layout_root(wi), *id),
                                     };
-                                    self.titled_tab(ui, wi, *id, label, state, splits)
+                                    self.titled_tab(ui, wi, tab, label, state, splits)
                                 }
                                 (_, Some(label)) => self.file_tab(ui, tab, label, state, splits),
                                 (_, None) => None,
@@ -299,6 +303,7 @@ impl OxiApp {
             Some(StripAction::MarkUnseen(si, unseen)) => {
                 self.set_chat_unseen(self.session_key(wi, si), unseen);
             }
+            Some(StripAction::AddToChat(tab)) => self.add_terminal_tab_to_chat(ui.ctx(), tab),
             Some(StripAction::NewChat) => {
                 self.new_chat();
                 self.reveal_chat_view();
@@ -366,11 +371,12 @@ impl OxiApp {
         &self,
         ui: &mut Ui,
         wi: usize,
-        tab: TabId,
+        shown: &StripTab,
         TitledLabel { icon, title, marks }: TitledLabel<'_>,
         state: TabState,
         splits: SplitState,
     ) -> Option<StripAction> {
+        let tab = shown.tab();
         let text_color = if state.active {
             c_text()
         } else {
@@ -432,12 +438,30 @@ impl OxiApp {
             action = Some(dropped);
         }
         response.context_menu(|ui| {
-            if let Some(picked) = tab_menu(ui, tab, pinned, splits) {
+            let picked = tab_menu(ui, tab, pinned, splits).or_else(|| match shown {
+                StripTab::Terminal(..) => self.terminal_tab_menu(ui, wi, tab),
+                _ => None,
+            });
+            if let Some(picked) = picked {
                 action = Some(picked);
                 ui.close();
             }
         });
         action
+    }
+
+    /// A terminal tab's own menu item, after the ones every tab has.
+    fn terminal_tab_menu(&self, ui: &mut Ui, wi: usize, tab: TabId) -> Option<StripAction> {
+        ui.separator();
+        let session = self.terminal_tabs.session(&self.layout_root(wi), tab);
+        let selected = session.is_some_and(|session| session.selected_text().is_some());
+        ui.add_enabled(
+            session.is_some(),
+            egui::Button::new(add_to_chat_label(selected)),
+        )
+        .on_disabled_hover_text("The tab's shell hasn't started")
+        .clicked()
+        .then_some(StripAction::AddToChat(tab))
     }
 
     /// One chat tab: provider icon, status glyph, title and ✕ (a pin when pinned), its menu, and

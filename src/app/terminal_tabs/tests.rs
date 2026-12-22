@@ -517,11 +517,17 @@ fn printed(app: &mut OxiApp, wi: usize, tab: TabId, text: &str) {
         .filter(|line| !line.is_empty())
         .last()
         .unwrap();
+    wait_for_text(app, wi, tab, last_line);
+}
+
+/// Waits until terminal tab `tab` of workspace `wi` shows `text`.
+#[cfg(unix)]
+fn wait_for_text(app: &OxiApp, wi: usize, tab: TabId, text: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
         if app
             .terminal_tab_text(wi, tab)
-            .is_some_and(|shown| shown.contains(last_line))
+            .is_some_and(|shown| shown.contains(text))
         {
             return;
         }
@@ -649,4 +655,208 @@ fn a_terminal_tab_whose_directory_is_gone_starts_its_shell_in_the_worktree_root(
 
     assert_eq!(app.terminal_tab_cwd(0, tab), root);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Add to Chat on a terminal tab.
+#[cfg(unix)]
+mod add_to_chat {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
+    use super::*;
+    use crate::app::selection_to_chat::tests as chat;
+    use crate::model::UserAttachment;
+
+    /// A window with terminal tab "build" in front, which has printed `text` (a `printf` format),
+    /// beside chats One (current) and Two.
+    fn window_on_terminal(folder: &chat::Folder, text: &str) -> Harness<'static, OxiApp> {
+        let mut app = chat::app(folder);
+        app.open_terminal_tab();
+        let tab = app.terminal_tab_in_front().unwrap();
+        printed(&mut app, 0, tab, text);
+        let shell = app.terminal_tabs.entry(&app.layout_root(0), tab);
+        shell.session.as_mut().unwrap().custom_title = Some("build".into());
+        chat::window(app)
+    }
+
+    /// Where the focused terminal is drawn.
+    fn terminal_rect(window: &Harness<'_, OxiApp>) -> egui::Rect {
+        let terminal = window.ctx.memory(|memory| memory.focused());
+        let terminal = terminal.expect("the terminal has focus");
+        window.ctx.read_response(terminal).unwrap().rect
+    }
+
+    /// The front chat's text attachments, each its name and its text.
+    fn attachments(app: &OxiApp) -> Vec<(&str, &str)> {
+        let texts = app.conv.composer.pending_texts.iter();
+        texts
+            .map(|attachment| match attachment {
+                UserAttachment::Text { name, text } => (name.as_str(), text.as_str()),
+                UserAttachment::Image { .. } => panic!("no image was added"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_terminal_tabs_menu_adds_its_last_40_lines_to_the_chosen_chat() {
+        let folder = chat::Folder::new();
+        let lines = |from: usize, to: usize| -> Vec<String> {
+            (from..=to).map(|n| format!("line {n}")).collect()
+        };
+        let text = format!("{}\\n\\n\\n", lines(1, 50).join("\\n"));
+        let mut window = window_on_terminal(&folder, &text);
+
+        let at = terminal_rect(&window).center();
+        chat::pick_from_menu(&mut window, at, "Add to Chat");
+        assert_eq!(chat::picker_rows(&window)[0], "One, Current");
+        chat::choose_chat(&mut window, "Two");
+
+        let app = window.state();
+        assert_eq!(app.current_chat_key(), Some(app.session_key(0, 1)));
+        let last_40 = format!("```\n{}\n```", lines(11, 50).join("\n"));
+        assert_eq!(attachments(app), [("terminal: build", &*last_40)]);
+        assert!(chat::composer_focused(&window));
+    }
+
+    /// Drags over the whole first line of the focused terminal.
+    fn select_first_line(window: &mut Harness<'_, OxiApp>) {
+        let terminal = terminal_rect(window);
+        let y = terminal.top() + 8.0;
+        let (from, to) = (terminal.left() + 2.0, terminal.right() - 20.0);
+        window.hover_at(egui::pos2(from, y));
+        window.run_steps(1);
+        window.drag_at(egui::pos2(from, y));
+        window.run_steps(1);
+        window.hover_at(egui::pos2(to, y));
+        window.run_steps(1);
+        window.drop_at(egui::pos2(to, y));
+        window.run_steps(2);
+    }
+
+    #[test]
+    fn a_terminal_tabs_menu_adds_the_selection_when_there_is_one() {
+        let folder = chat::Folder::new();
+        let mut window = window_on_terminal(&folder, "first line\\nsecond line\\n");
+        select_first_line(&mut window);
+
+        let at = terminal_rect(&window).center();
+        chat::click_at(&mut window, at, egui::PointerButton::Secondary);
+        assert!(window.query_by_label("Copy").is_some());
+        assert!(window.query_by_label("Add to Chat").is_none());
+        window.get_by_label("Add Selection to Chat").click();
+        window.run_steps(4);
+        chat::confirm_chat(&mut window);
+
+        let app = window.state();
+        assert_eq!(
+            attachments(app),
+            [("terminal: build", "```\nfirst line\n```")]
+        );
+        assert!(chat::composer_focused(&window));
+    }
+
+    #[test]
+    fn an_empty_terminal_tab_has_nothing_to_add_and_no_picker_opens() {
+        let folder = chat::Folder::new();
+        let mut app = chat::app(&folder);
+        app.open_terminal_tab();
+        let tab = app.terminal_tab_in_front().unwrap();
+        run_sleep(&mut app, 0, tab);
+        let mut window = chat::window(app);
+
+        let at = terminal_rect(&window).center();
+        chat::pick_from_menu(&mut window, at, "Add to Chat");
+
+        let notice = "The terminal has no output to add.";
+        assert!(window.query_by_label_contains(notice).is_some());
+        assert!(chat::picker_rows(&window).is_empty());
+        assert!(attachments(window.state()).is_empty());
+    }
+
+    /// A window with a terminal tab in front whose program handles the mouse and shows the
+    /// reports it gets: "^[[<2;10;5M" is the right button going down.
+    fn window_on_mouse_program(folder: &chat::Folder) -> (Harness<'static, OxiApp>, TabId) {
+        let mut app = chat::app(folder);
+        app.open_terminal_tab();
+        let tab = app.terminal_tab_in_front().unwrap();
+        let mut program = portable_pty::CommandBuilder::new("sh");
+        let run = "stty raw -echo; printf '\\033[?1000h\\033[?1006hready'; exec cat -uv";
+        program.args(["-c", run]);
+        let ctx = egui::Context::default();
+        let (mut session, _) = crate::terminal::TerminalSession::spawn_command(&ctx, program, 1024)
+            .expect("sh starts");
+        session.custom_title = Some("build".into());
+        app.terminal_tabs
+            .insert_for_test(&app.layout_root(0), tab, session);
+        wait_for_text(&app, 0, tab, "ready");
+        (chat::window(app), tab)
+    }
+
+    #[test]
+    fn the_right_click_goes_to_a_program_that_handles_the_mouse() {
+        let folder = chat::Folder::new();
+        let (mut window, tab) = window_on_mouse_program(&folder);
+
+        let at = terminal_rect(&window).center();
+        chat::click_at(&mut window, at, egui::PointerButton::Secondary);
+
+        wait_for_text(window.state(), 0, tab, "^[[<2;");
+        assert!(window.query_by_label("Copy").is_none());
+        assert!(window.query_by_label("Add to Chat").is_none());
+    }
+
+    #[test]
+    fn the_strips_menu_over_a_program_that_handles_the_mouse_does_not_click_in_it() {
+        let folder = chat::Folder::new();
+        let (mut window, tab) = window_on_mouse_program(&folder);
+
+        let in_strip = window.get_by_label("build").rect().center();
+        chat::pick_from_menu(&mut window, in_strip, "Add to Chat");
+        assert_eq!(chat::picker_rows(&window)[0], "One, Current");
+        window.key_press(egui::Key::Escape);
+        window.run_steps(3);
+
+        // The program shows clicks in order, so one on the menu would show before this one.
+        let at = terminal_rect(&window).center();
+        chat::click_at(&mut window, at, egui::PointerButton::Secondary);
+        wait_for_text(window.state(), 0, tab, "^[[<2;");
+        let shown = window.state().terminal_tab_text(0, tab).unwrap();
+        assert!(!shown.contains("^[[<0;"), "{shown}");
+    }
+
+    #[test]
+    fn the_strips_menu_adds_a_terminal_tab_that_is_not_in_front() {
+        let folder = chat::Folder::new();
+        let mut window = window_on_terminal(&folder, "first line\\nsecond line\\n");
+        window.state_mut().select_session_in_workspace(0, 0);
+        window.run_steps(2);
+        assert_eq!(window.state().terminal_tab_in_front(), None);
+
+        let tab = window.get_by_label("build").rect().center();
+        chat::pick_from_menu(&mut window, tab, "Add to Chat");
+        chat::confirm_chat(&mut window);
+
+        let output = "```\nfirst line\nsecond line\n```";
+        assert_eq!(attachments(window.state()), [("terminal: build", output)]);
+        assert!(chat::composer_focused(&window));
+    }
+
+    #[test]
+    fn a_terminal_tab_whose_shell_has_not_started_cannot_be_added_from_the_strip() {
+        let folder = chat::Folder::new();
+        let mut app = chat::app(&folder);
+        app.open_terminal_tab();
+        app.select_session_in_workspace(0, 0);
+        let mut window = chat::window(app);
+
+        let tab = window.get_by_label("Shell 1").rect().center();
+        chat::click_at(&mut window, tab, egui::PointerButton::Secondary);
+        let add = window.get_by_label("Add to Chat");
+        assert!(add.accesskit_node().is_disabled());
+        let add = add.rect().center();
+        chat::click_at(&mut window, add, egui::PointerButton::Primary);
+
+        assert!(chat::picker_rows(&window).is_empty());
+        assert!(attachments(window.state()).is_empty());
+    }
 }
