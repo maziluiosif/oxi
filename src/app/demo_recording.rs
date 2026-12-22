@@ -3703,13 +3703,21 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
             "visible: {label}"
         );
     }
-    // Pinned and Projects have titles, like "Needs you" and "Running".
-    for label in ["Pinned", "Projects"] {
-        assert!(
-            rec.harness.query_all_by_label(label).count() > 0,
-            "section title: {label}"
-        );
-    }
+    // One Projects title, like "Needs you" and "Running", with pinned projects first under it.
+    assert!(rec.harness.query_all_by_label("Projects").count() > 0);
+    assert_eq!(rec.harness.query_all_by_label("Pinned").count(), 0);
+    assert!(
+        rec.harness.get_by_label("Project api-server").rect().top()
+            < rec.harness.get_by_label("Project blog").rect().top(),
+        "the pinned project leads"
+    );
+    // Its "Add a project" menu.
+    rec.harness.get_by_label("Add a project").click();
+    rec.harness.run_steps(3);
+    assert!(rec.harness.query_all_by_label("Open folder…").count() > 0);
+    rec.still("projects-add-menu");
+    rec.harness.key_press(egui::Key::Escape);
+    rec.harness.run_steps(3);
     // The Projects options: how projects, work trees and chats sort.
     rec.harness.get_by_label("Projects").hover();
     rec.harness.run_steps(3);
@@ -3734,14 +3742,8 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
         "picking closes the menu"
     );
 
-    // Chat search is History's, in the right sidebar: the search button or the shortcut
-    // opens it with the field focused, and Escape clears the query.
-    rec.harness.get_by_label("Search chats").click();
-    rec.harness.run_steps(3);
-    assert!(rec.app().history_shown(), "search button opens History");
-    rec.harness.key_press(egui::Key::Escape);
-    rec.harness.run_steps(3);
-    rec.app().toggle_right_sidebar();
+    // Chat search is History's, in the right sidebar: the shortcut opens it with the
+    // field focused, and Escape clears the query.
     rec.harness.key_press_modifiers(
         egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
         egui::Key::E,
@@ -3759,14 +3761,6 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
         "Escape clears the query"
     );
     rec.app().toggle_right_sidebar();
-    rec.harness
-        .get_by_label("More ways to start a chat")
-        .click();
-    rec.harness.run_steps(3);
-    assert!(rec.harness.query_all_by_label("New general chat").count() > 0);
-    rec.still("projects-new-chat-menu");
-    rec.harness.key_press(egui::Key::Escape);
-    rec.harness.run_steps(3);
     assert!(
         rec.harness
             .query_all_by_label(&format!("Project mirror/{name}"))
@@ -3805,7 +3799,7 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
     // With a project pinned, a drag adds no hint: the rows stay where they were.
     assert_eq!(
         rec.harness
-            .query_all_by_label("Pinned · Drop here to pin")
+            .query_all_by_label("Projects · Drop here to pin")
             .count(),
         0
     );
@@ -3827,9 +3821,13 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
     );
     rec.still("projects-dropped");
 
-    // Dragged back into Projects, it is unpinned; the sort places it.
+    // Dragged onto the unpinned projects, it is unpinned; the sort places it.
     let from = rec.harness.get_by_label("Project blog").rect().center();
-    let target = rec.harness.get_by_label("Projects").rect().center();
+    let target = rec
+        .harness
+        .get_by_label(&format!("Project mirror/{name}"))
+        .rect()
+        .center();
     rec.drag_to(from, target);
     rec.still("projects-unpinning");
     rec.drop_at(target);
@@ -3975,7 +3973,7 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
     assert_eq!(
         pins.get(1),
         Some(&app.conv.workspaces[twin].root_path),
-        "dropped right after api-server, inside Pinned"
+        "dropped right after api-server, pinned"
     );
 
     // "Go to Project…" lists projects with their Ctrl+N shortcuts.

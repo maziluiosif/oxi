@@ -404,7 +404,7 @@ impl OxiApp {
         }
         // Dropping another project on a pinned one pins it above, or below a folded one when
         // released over its lower half (an unfolded project's chats follow its row). Unpinned
-        // projects have no order to drop into: their section takes the drop as a whole.
+        // projects have no order to drop into: they take the drop as a whole.
         if project_header && pinned && !dragging_this && !sidebar_changed {
             let after = folded
                 && ui
@@ -541,7 +541,7 @@ impl OxiApp {
                 ui.separator();
                 if ui
                     .button(if pinned { "Unpin project" } else { "Pin project" })
-                    .on_hover_text("Pinned projects stay in their own section at the top")
+                    .on_hover_text("Pinned projects stay at the top of the list")
                     .clicked()
                 {
                     self.set_project_pinned(wi, !pinned);

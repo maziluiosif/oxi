@@ -319,7 +319,7 @@ fn the_sidebar_lists_a_worktrees_chat_tabs_in_strip_order() {
     let mut app = app();
     app.restore_layouts();
     app.new_chat();
-    // A title of its own: the toolbar's New chat button has the same label.
+    // A title of its own, to tell it from any other new chat.
     app.active_session_mut().title = "Fresh".into();
     let a1 = app.chat_tab_of(0, row(&app, 0, "A1")).unwrap();
     app.apply_layout(
@@ -331,17 +331,7 @@ fn the_sidebar_lists_a_worktrees_chat_tabs_in_strip_order() {
     );
     assert_eq!(tab_titles(&app, 0), ["A2", "Fresh", "A1"]);
 
-    let mut harness = egui_kittest::Harness::builder()
-        .with_size(egui::vec2(320.0, 900.0))
-        .build_ui_state(
-            |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
-                0 => crate::theme::apply_theme(ui.ctx(), "dark"),
-                1 | 2 => {}
-                _ => app.render_sidebar(ui),
-            },
-            app,
-        );
-    harness.run_steps(6);
+    let mut harness = sidebar_harness(app);
     let top = |label: &str| {
         let row = harness.query_all_by_label(label).next();
         row.unwrap_or_else(|| panic!("{label} is listed"))
@@ -369,6 +359,133 @@ fn the_sidebar_lists_a_worktrees_chat_tabs_in_strip_order() {
     harness.get_by_label("Checkout oxi-tabs-b").click();
     harness.run_steps(2);
     assert_eq!(active_title(harness.state()), "B1");
+}
+
+fn sidebar_harness(app: OxiApp) -> egui_kittest::Harness<'static, OxiApp> {
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(320.0, 600.0))
+        .build_ui_state(
+            |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
+                0 => crate::theme::apply_theme(ui.ctx(), "dark"),
+                1 | 2 => {}
+                _ => app.render_sidebar(ui),
+            },
+            app,
+        );
+    harness.run_steps(6);
+    harness
+}
+
+fn press(harness: &mut egui_kittest::Harness<'_, OxiApp>, pos: egui::Pos2, pressed: bool) {
+    harness.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+}
+
+/// Drags project `name` onto the middle of the row labelled `onto`, checks `during` while it
+/// is held there, and drops it.
+fn drag_project(
+    harness: &mut egui_kittest::Harness<'_, OxiApp>,
+    name: &str,
+    onto: &str,
+    during: impl Fn(&egui_kittest::Harness<'_, OxiApp>),
+) {
+    let from = harness.get_by_label(name).rect().center();
+    let to = harness.get_by_label(onto).rect().center();
+    harness.event(egui::Event::PointerMoved(from));
+    harness.step();
+    press(harness, from, true);
+    for i in 1..=8 {
+        let pos = from + (to - from) * (i as f32 / 8.0);
+        harness.event(egui::Event::PointerMoved(pos));
+        harness.step();
+    }
+    harness.run_steps(2);
+    during(harness);
+    press(harness, to, false);
+    harness.run_steps(3);
+}
+
+/// One Projects title: dropping a project on it pins it to the top of the list, dropping a
+/// pinned one on the unpinned projects unpins it.
+#[test]
+fn dragging_onto_the_projects_title_pins_and_onto_unpinned_projects_unpins() {
+    let mut app = app();
+    app.restore_layouts();
+    let mut harness = sidebar_harness(app);
+    let names = |harness: &egui_kittest::Harness<'_, OxiApp>| {
+        let app = harness.state();
+        let tops = app.sidebar_projects();
+        tops.into_iter()
+            .map(|wi| app.sidebar_project_label(wi))
+            .collect::<Vec<_>>()
+    };
+    let hint = "Projects · Drop here to pin";
+    let last = names(&harness)[1].clone();
+    let first = names(&harness)[0].clone();
+    drag_project(
+        &mut harness,
+        &format!("Project {last}"),
+        "Projects",
+        |harness| assert!(harness.query_by_label(hint).is_some(), "nothing pinned yet"),
+    );
+    let pinned = |harness: &egui_kittest::Harness<'_, OxiApp>| {
+        harness.state().conv.settings.pinned_projects.clone()
+    };
+    assert_eq!(pinned(&harness), [format!("/tmp/{last}")]);
+    assert_eq!(names(&harness), [last.clone(), first.clone()]);
+    assert!(harness.query_by_label("Pinned").is_none());
+
+    // The title pins at the top, above the ones already pinned.
+    drag_project(
+        &mut harness,
+        &format!("Project {first}"),
+        "Projects",
+        |harness| assert!(harness.query_by_label(hint).is_none(), "one is pinned"),
+    );
+    assert_eq!(
+        pinned(&harness),
+        [format!("/tmp/{first}"), format!("/tmp/{last}")]
+    );
+
+    harness.state_mut().conv.settings.pinned_projects = vec![format!("/tmp/{last}")];
+    harness.run_steps(2);
+    drag_project(
+        &mut harness,
+        &format!("Project {last}"),
+        &format!("Project {first}"),
+        |_| {},
+    );
+    assert!(pinned(&harness).is_empty(), "unpinned");
+}
+
+/// "Add a project" is on the Projects title, also with no projects; sorting needs some.
+#[test]
+fn the_projects_title_adds_a_project_even_with_none_open() {
+    let mut harness = sidebar_harness(app());
+    let add = harness.get_by_label("Add a project").rect();
+    let sort = harness.get_by_label("Projects options").rect();
+    assert!(sort.right() <= add.left(), "sort, then add");
+    for gone in ["New chat", "Search chats", "More ways to start a chat"] {
+        assert!(harness.query_by_label(gone).is_none(), "{gone}");
+    }
+
+    let conv = &mut harness.state_mut().conv;
+    conv.workspaces.truncate(1);
+    conv.no_workspace = true;
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Projects options").is_none());
+    harness.get_by_label("Add a project").click();
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label("Connect to remote host (SSH)…")
+            .is_some()
+    );
 }
 
 /// Seam 3: the strip shows each chat tab with its title.

@@ -15,8 +15,7 @@ use eframe::egui::{
 use crate::theme::*;
 
 use super::OxiApp;
-use super::commands::shortcut_label;
-use projects::{ProjectDrag, ProjectSection, ProjectSlot};
+use projects::{ProjectDrag, ProjectSlot};
 pub(super) use workspace_list::session_rename_field;
 
 impl OxiApp {
@@ -29,9 +28,6 @@ impl OxiApp {
         let hold = ui.rect_contains_pointer(ui.clip_rect())
             || egui::DragAndDrop::has_payload_of_type::<ProjectDrag>(ui.ctx());
         self.hold_sidebar_order(hold);
-
-        self.render_sidebar_toolbar(ui);
-        ui.add_space(SPACE_SM);
 
         if let Some(notice) = self.conv.sidebar.notice.clone() {
             use super::state::NoticeDoes;
@@ -80,181 +76,6 @@ impl OxiApp {
         // again from content made Conversations report a subtly different size than Explorer.
     }
 
-    /// New chat (its shortcut, and a menu of the other ways to start one), then search and
-    /// add project. Antigravity's "+ New Conversation" in one row with its neighbours.
-    fn render_sidebar_toolbar(&mut self, ui: &mut Ui) {
-        const CHEVRON_W: f32 = 18.0;
-        const GAP: f32 = 2.0;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
-            ui.set_height(CONTROL_HEIGHT);
-            // New chat takes only what its label (and shortcut, when there is room) needs;
-            // its menu sits right next to it, search and add project at the far end.
-            let key = shortcut_label(egui::Modifiers::COMMAND, egui::Key::N);
-            let shortcut = ui.painter().layout_job(crate::ui::chrome::shortcut_job(
-                &key,
-                FS_TINY,
-                c_text_faint(),
-            ));
-            let label_w = |text: &str, font: FontId| {
-                ui.painter()
-                    .layout_no_wrap(text.to_owned(), font, c_text_strong())
-                    .rect
-                    .width()
-            };
-            // The padding, gap and glyph of `flat_button_icon`, plus the label.
-            let natural_w = 8.0
-                + label_w(ICON_PLUS, FontId::new(FS_SMALL, icon_font()))
-                + 5.0
-                + label_w("New chat", FontId::proportional(FS_SMALL))
-                + 8.0;
-            let shortcut_w = 10.0 + shortcut.size().x;
-            let rest_w = CHEVRON_W + 2.0 * CONTROL_HEIGHT + 3.0 * GAP;
-            let show_shortcut = natural_w + shortcut_w + rest_w <= ui.available_width();
-            let new_w = natural_w + if show_shortcut { shortcut_w } else { 0.0 };
-            let new_chat = crate::ui::chrome::flat_button_icon(
-                ui,
-                ICON_PLUS,
-                "New chat",
-                FS_SMALL,
-                egui::vec2(new_w, CONTROL_HEIGHT),
-                c_text_strong(),
-            )
-            .on_hover_text("Start a new chat in the active project");
-            if show_shortcut {
-                let pos = egui::pos2(
-                    new_chat.rect.right() - 8.0 - shortcut.size().x,
-                    new_chat.rect.center().y - shortcut.size().y * 0.5,
-                );
-                ui.painter().galley(pos, shortcut, c_text_faint());
-            }
-            if new_chat.clicked() {
-                self.new_chat();
-            }
-            new_chat.context_menu(|ui| self.render_new_chat_menu(ui));
-
-            let more = menu_toggle(
-                ui,
-                egui::vec2(CHEVRON_W, CONTROL_HEIGHT),
-                ICON_ANGLE_DOWN,
-                "More ways to start a chat",
-            );
-            egui::Popup::from_toggle_button_response(&more)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| self.render_new_chat_menu(ui));
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = GAP;
-                let add_id = ui.id().with("sidebar_add_project");
-                let add_open = egui::Popup::is_id_open(ui.ctx(), add_id);
-                let add = crate::ui::chrome::icon_button_plain(
-                    ui,
-                    ICON_FOLDER_PLUS,
-                    CONTROL_HEIGHT,
-                    add_open,
-                )
-                .on_hover_text("Add a project: a folder here, or one on another machine");
-                egui::Popup::from_toggle_button_response(&add)
-                    .id(add_id)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| {
-                        let active_remote = self.conv.servers.active.host().map(str::to_string);
-                        if let Some(host) = active_remote {
-                            let label = self.conv.servers.display_name(&host);
-                            if ui
-                                .button(format!("Open folder on {label}…"))
-                                .on_hover_text("Browse folders on this remote server")
-                                .clicked()
-                            {
-                                self.open_remote_dialog_for(&host);
-                                ui.close();
-                            }
-                            if ui
-                                .button("Add another server (SSH)…")
-                                .on_hover_text(
-                                    "Connect to another machine over SSH; its oxi server runs the agents there.",
-                                )
-                                .clicked()
-                            {
-                                self.open_remote_dialog();
-                                ui.close();
-                            }
-                        } else {
-                            if ui
-                                .button("Open folder…")
-                                .on_hover_text(
-                                    "Add a project folder. Each project has its own chats; \
-                                     tools run with that folder as cwd.",
-                                )
-                                .clicked()
-                            {
-                                self.open_workspace_folder();
-                                ui.close();
-                            }
-                            if ui
-                                .button("Connect to remote host (SSH)…")
-                                .on_hover_text(
-                                    "Open a folder on another machine over SSH; \
-                                     its oxi server runs the agents there.",
-                                )
-                                .clicked()
-                            {
-                                self.open_remote_dialog();
-                                ui.close();
-                            }
-                        }
-                    });
-
-                let search_key = shortcut_label(
-                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                    egui::Key::E,
-                );
-                // Chat search is History's, in the right sidebar.
-                let search =
-                    crate::ui::chrome::icon_button_plain(ui, ICON_SEARCH, CONTROL_HEIGHT, false);
-                search.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Search chats")
-                });
-                if search
-                    .on_hover_text(format!("Search chats in History ({search_key})"))
-                    .clicked()
-                {
-                    self.search_history();
-                }
-            });
-        });
-    }
-
-    /// The other ways to start a chat, under New chat's chevron and its right-click menu.
-    fn render_new_chat_menu(&mut self, ui: &mut Ui) {
-        if ui
-            .button("New general chat")
-            .on_hover_text("A chat that isn't about any project, run in ~/oxi-general")
-            .clicked()
-        {
-            self.new_general_chat();
-            ui.close();
-        }
-        if ui
-            .button("New chat side by side")
-            .on_hover_text("Open a new chat next to this one, e.g. to ask a second agent")
-            .clicked()
-        {
-            self.new_chat_beside();
-            ui.close();
-        }
-        if ui
-            .button("New work tree chat")
-            .on_hover_text(
-                "Start the same project in a work tree of its own and switch to it, e.g. to give the task to a second agent",
-            )
-            .clicked()
-        {
-            self.new_worktree_chat();
-            ui.close();
-        }
-    }
-
     fn render_sidebar_session_list(&mut self, ui: &mut Ui) {
         // Workspace headers sit a step above the chat rows' default size, matching
         // the app-wide type scale (theme.rs) so it still tracks the UI density zoom.
@@ -263,6 +84,7 @@ impl OxiApp {
 
         let active_remote = self.conv.servers.active.host().map(str::to_string);
         if active_remote.is_none() && self.conv.no_workspace && self.conv.workspaces.len() == 1 {
+            self.render_projects_header(ui, false, false);
             ui.add_space(12.0);
             ui.label(
                 egui::RichText::new("No projects yet. Open a folder to start.")
@@ -290,6 +112,7 @@ impl OxiApp {
         {
             let name = self.conv.servers.display_name(&host);
             let conn = self.remote.state(&host);
+            self.render_projects_header(ui, false, false);
             ui.add_space(12.0);
             match conn {
                 Some(crate::remote::client::ConnState::Connecting) => {
@@ -349,26 +172,22 @@ impl OxiApp {
         }
         let dragging = egui::DragAndDrop::has_payload_of_type::<ProjectDrag>(ui.ctx());
         let any_pinned = tops.iter().any(|&wi| self.project_is_pinned(wi));
-        // Two titled sections: Pinned (only with a pinned project, or as the place to pin the
-        // first one while a project is dragged) in drag order, then Projects, sorted.
-        let in_pinned = any_pinned || dragging;
-        if in_pinned {
-            let title = self.render_sidebar_section_header(ui, ProjectSection::Pinned, !any_pinned);
-            if self.pinned_header_drop(ui, title) {
-                return;
-            }
+        // One list under one title: pinned projects in drag order, then the others, sorted.
+        let title = self.render_projects_header(ui, !tops.is_empty(), dragging && !any_pinned);
+        if self.projects_header_drop(ui, title) {
+            return;
         }
-        let mut projects_title = None;
+        // Where the unpinned projects start.
+        let mut unpinned_top = None;
         // The active project's header row and where its block ends, for the sticky copy.
         let mut sticky = None;
         for &wi in &tops {
             let pinned = self.project_is_pinned(wi);
-            if projects_title.is_none() && !pinned {
-                if in_pinned && self.render_pinned_drop_end(ui) {
+            if unpinned_top.is_none() && !pinned {
+                if any_pinned && self.render_pinned_drop_end(ui) {
                     return;
                 }
-                projects_title =
-                    Some(self.render_sidebar_section_header(ui, ProjectSection::Projects, false));
+                unpinned_top = Some(ui.cursor().min.y);
             }
             let children = self.sidebar_worktrees(wi);
             let top = ui.cursor().min;
@@ -408,17 +227,11 @@ impl OxiApp {
                 sticky = Some((wi, header, ui.cursor().min.y));
             }
         }
-        if projects_title.is_none() {
-            if in_pinned && self.render_pinned_drop_end(ui) {
-                return;
-            }
-            // Empty, it stays as the place to unpin.
-            projects_title =
-                Some(self.render_sidebar_section_header(ui, ProjectSection::Projects, false));
+        if unpinned_top.is_none() && any_pinned && self.render_pinned_drop_end(ui) {
+            return;
         }
-        if let Some(title) = projects_title
-            && self.projects_section_drop(ui, title)
-        {
+        let unpinned_top = unpinned_top.unwrap_or(ui.cursor().min.y);
+        if self.unpinned_projects_drop(ui, unpinned_top) {
             return;
         }
         self.project_drag_autoscroll(ui);
@@ -501,35 +314,4 @@ impl OxiApp {
         self.select_session_in_workspace(wi, next);
         self.reveal_chat_view();
     }
-}
-
-/// A narrow icon button that opens a menu, highlighted while its menu is open.
-fn menu_toggle(ui: &mut Ui, size: egui::Vec2, icon: &str, label: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
-    });
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
-    let radius = CornerRadius::same(RADIUS_CHIP);
-    if open || resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(
-            rect,
-            radius,
-            if open { c_row_active() } else { c_row_hover() },
-        );
-    }
-    crate::ui::chrome::keyboard_focus_ring(ui, &resp, radius);
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        icon,
-        FontId::new(FS_TINY, icon_font()),
-        if open || resp.hovered() {
-            c_accent()
-        } else {
-            c_text_muted()
-        },
-    );
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label)
 }
