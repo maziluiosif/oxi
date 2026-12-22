@@ -9,11 +9,12 @@ use eframe::egui::{
 
 use super::super::OxiApp;
 use super::super::layout::TabId;
+use super::super::selection_to_chat::{ChatContent, ChatText};
 use super::TabAt;
 use super::keys::{hold_focus, page_widget};
 use super::pages::{PageEvent, page_action};
 use super::viewport::Viewport;
-use crate::browser::{BrowserManager, EngineStatus, PageId, PageSnapshot};
+use crate::browser::{BrowserManager, EngineStatus, PageId, PageSnapshot, format_console_logs};
 use crate::theme::*;
 
 const TOOL_H: f32 = 22.0;
@@ -47,6 +48,7 @@ enum Focus {
 enum Ask {
     Load(String),
     BrowserSettings,
+    AddToChat(ChatContent),
 }
 
 impl PageView {
@@ -161,7 +163,7 @@ impl OxiApp {
             if view.console_open {
                 let mut console_ui = ui.new_child(egui::UiBuilder::new().max_rect(console));
                 console_ui.shrink_clip_rect(console);
-                page.console(&mut console_ui);
+                ask = page.console(&mut console_ui).or(ask.take());
             }
             ui.advance_cursor_after_rect(area);
         });
@@ -176,6 +178,7 @@ impl OxiApp {
                 self.conv.settings_page.tab = super::super::state::SettingsTab::Agent;
                 self.open_settings_page();
             }
+            Some(Ask::AddToChat(content)) => self.add_to_chat(ui.ctx(), Ok(content)),
             None => {}
         }
     }
@@ -369,7 +372,8 @@ impl Page<'_> {
     }
 
     /// The page's console messages and network errors.
-    fn console(&self, ui: &mut Ui) {
+    fn console(&self, ui: &mut Ui) -> Option<Ask> {
+        let mut ask = None;
         let snap = self.open.as_ref().map(|(_, snap)| snap);
         let logs = snap.map_or(&[][..], |s| &s.console_logs);
         let network_errors = snap.map_or(&[][..], |s| &s.network_errors);
@@ -381,21 +385,16 @@ impl Page<'_> {
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "Console ({}) · Network errors ({})",
-                            logs.len(),
-                            network_errors.len()
-                        ))
-                        .size(FS_TINY)
-                        .strong()
-                        .color(c_text()),
-                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.small_button("Clear").clicked() {
                             self.act(
                                 |m, id| async move { m.console_logs(&id, true).await.map(|_| ()) },
                             );
+                        }
+                        let listed = !logs.is_empty() || !network_errors.is_empty();
+                        let add = egui::Button::new("Add to Chat").small();
+                        if ui.add_enabled(listed, add).clicked() {
+                            ask = snap.map(|snap| Ask::AddToChat(console_content(snap)));
                         }
                         if let Some((id, _)) = &self.open
                             && self.engine.use_native_webview()
@@ -403,6 +402,16 @@ impl Page<'_> {
                         {
                             self.engine.open_devtools(id);
                         }
+                        // Last, in the room the buttons leave.
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            let title = RichText::new(format!(
+                                "Console ({}) · Network errors ({})",
+                                logs.len(),
+                                network_errors.len()
+                            ));
+                            let title = title.size(FS_TINY).strong().color(c_text());
+                            ui.add(egui::Label::new(title).truncate());
+                        });
                     });
                 });
                 ui.separator();
@@ -438,7 +447,21 @@ impl Page<'_> {
                         }
                     });
             });
+        ask
     }
+}
+
+/// What the console lists for `page`, as a text attachment named after the page's host. The
+/// address is inside the fence with the rest: a page can put what it likes in it.
+fn console_content(page: &PageSnapshot) -> ChatContent {
+    let host = url::Url::parse(&page.url).ok().filter(url::Url::has_host);
+    let name = host.map_or("console".to_owned(), |url| {
+        let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
+        format!("console: {host}")
+    });
+    let listed = format_console_logs(&page.console_logs, &page.network_errors);
+    let text = format!("Page: {}\n\n{listed}", page.url);
+    ChatContent::Text(ChatText::fenced(name, "", &text))
 }
 
 /// A toolbar button, named `label` on hover and to screen readers.

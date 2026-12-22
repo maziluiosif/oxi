@@ -8,6 +8,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
+mod console_to_chat;
 mod restore;
 
 use super::*;
@@ -199,6 +200,7 @@ fn render(app: OxiApp) -> Harness<'static, OxiApp> {
                         return;
                     }
                     assert!(app.render_groups(ui), "the worktree's tabs have loaded");
+                    app.render_file_picker(ui.ctx());
                 }
             },
             app,

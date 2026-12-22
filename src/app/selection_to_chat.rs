@@ -27,11 +27,13 @@ pub(crate) struct ChatText {
 }
 
 impl ChatText {
-    /// `text` in a code fence.
+    /// `text` in a code fence, longer than any run of backticks in it, so none ends it early.
     pub(crate) fn fenced(name: String, lang: &str, text: &str) -> Self {
+        let runs = text.split(|c| c != '`').map(str::len);
+        let fence = "`".repeat(runs.max().unwrap_or(0).max(2) + 1);
         Self {
             name,
-            text: format!("```{lang}\n{}\n```", text.trim_end_matches('\n')),
+            text: format!("{fence}{lang}\n{}\n{fence}", text.trim_end_matches('\n')),
         }
     }
 }
