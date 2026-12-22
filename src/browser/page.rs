@@ -47,6 +47,11 @@ pub struct PageInfo {
     pub id: PageId,
     pub url: String,
     pub title: String,
+    /// The page that opened this one by itself.
+    pub opener: Option<PageId>,
+    pub error_count: usize,
+    /// An agent is working in it, or just was.
+    pub agent_active: bool,
 }
 
 /// Everything needed to draw one page, without waiting on the browser.
@@ -89,6 +94,16 @@ pub(super) struct PageState {
     pub last_error: Option<String>,
     /// Still on its way to the address it was opened with.
     pub first_load_pending: bool,
+    pub opener: Option<PageId>,
+}
+
+impl PageState {
+    /// What an agent is doing in the page, for a while after it last did something.
+    fn shown_activity(&self) -> Option<&AgentBrowserActivity> {
+        self.agent_activity
+            .as_ref()
+            .filter(|a| a.updated_at.elapsed() <= ACTIVITY_SHOWN_FOR)
+    }
 }
 
 pub(super) enum PageBackend {
@@ -182,11 +197,15 @@ impl Page {
     }
 
     pub(super) fn info(&self) -> PageInfo {
+        let error_count = self.error_count();
         let state = self.state();
         PageInfo {
             id: self.id.clone(),
             url: state.url.clone(),
             title: state.title.clone(),
+            opener: state.opener.clone(),
+            error_count,
+            agent_active: state.shown_activity().is_some(),
         }
     }
 
@@ -205,10 +224,7 @@ impl Page {
             console_logs,
             network_errors,
             error_count,
-            agent_activity: state
-                .agent_activity
-                .clone()
-                .filter(|a| a.updated_at.elapsed() <= ACTIVITY_SHOWN_FOR),
+            agent_activity: state.shown_activity().cloned(),
             last_error: state.last_error.clone(),
         }
     }

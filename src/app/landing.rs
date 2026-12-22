@@ -6,7 +6,7 @@ use eframe::egui::{self, Ui};
 use super::OxiApp;
 use super::commands::shortcut_label;
 use crate::theme::{
-    FS_H2, FS_SMALL, ICON_FILE, ICON_PLUS, ICON_TERMINAL, c_text_faint, c_text_muted,
+    FS_H2, FS_SMALL, ICON_FILE, ICON_GLOBE, ICON_PLUS, ICON_TERMINAL, c_text_faint, c_text_muted,
     format_relative_time, sidebar_session_title_display, workspace_short_label,
 };
 
@@ -17,12 +17,13 @@ const COLUMN_W: f32 = 380.0;
 enum Pick {
     NewChat,
     NewTerminal,
+    NewBrowserTab,
     OpenFile,
     Chat(usize),
 }
 
 impl OxiApp {
-    /// New Chat (⌘N), New Terminal (⌘T) and Open File (⌘P), then the worktree's recently
+    /// New Chat (⌘N), New Terminal (⌘T), New Browser Tab (⌥⇧⌘B) and Open File (⌘P), then the worktree's recently
     /// archived chats; a click on one brings it back as a tab.
     pub(crate) fn render_landing_view(&mut self, ui: &mut Ui) {
         let wi = self.conv.active_workspace;
@@ -54,23 +55,27 @@ impl OxiApp {
             ui.allocate_ui(egui::vec2(width, ui.available_height()), |ui| {
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    let row = |ui: &mut Ui, icon, label, key| {
+                    let row = |ui: &mut Ui, icon, label, modifiers, key| {
                         crate::ui::chrome::menu_item_row(
                             ui,
                             Some(icon),
                             label,
-                            Some(&shortcut_label(cmd, key)),
+                            Some(&shortcut_label(modifiers, key)),
                             false,
                             false,
                         )
                     };
-                    if row(ui, ICON_PLUS, "New Chat", egui::Key::N).clicked() {
+                    if row(ui, ICON_PLUS, "New Chat", cmd, egui::Key::N).clicked() {
                         pick = Some(Pick::NewChat);
                     }
-                    if row(ui, ICON_TERMINAL, "New Terminal", egui::Key::T).clicked() {
+                    if row(ui, ICON_TERMINAL, "New Terminal", cmd, egui::Key::T).clicked() {
                         pick = Some(Pick::NewTerminal);
                     }
-                    if row(ui, ICON_FILE, "Open File", egui::Key::P).clicked() {
+                    let browser = cmd.plus(egui::Modifiers::ALT).plus(egui::Modifiers::SHIFT);
+                    if row(ui, ICON_GLOBE, "New Browser Tab", browser, egui::Key::B).clicked() {
+                        pick = Some(Pick::NewBrowserTab);
+                    }
+                    if row(ui, ICON_FILE, "Open File", cmd, egui::Key::P).clicked() {
                         pick = Some(Pick::OpenFile);
                     }
                     if recent.is_empty() {
@@ -103,6 +108,7 @@ impl OxiApp {
         match pick {
             Some(Pick::NewChat) => self.new_chat(),
             Some(Pick::NewTerminal) => self.open_terminal_tab(),
+            Some(Pick::NewBrowserTab) => self.new_browser_tab(),
             Some(Pick::OpenFile) => self.open_file_picker(),
             Some(Pick::Chat(si)) => self.select_session_in_workspace(wi, si),
             None => {}

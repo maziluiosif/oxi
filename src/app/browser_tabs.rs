@@ -1,0 +1,209 @@
+//! Browser tabs: web pages in the centre's tab strip, beside chats, files and terminals.
+//!
+//! The layout keeps each browser tab with its page's last address and title. The link to the
+//! engine's page, and what the tab shows around it, are kept here, by worktree root and tab id. A
+//! switch of tab or worktree hides a page without stopping it. Closing the tab ends its page, and
+//! a page that ends by itself closes its tab. A tab with no address has no page yet: it shows the
+//! empty page, and gets one when it is given an address.
+//!
+//! - [`pages`] starts, follows and ends the pages.
+//! - [`placing`] gives a tab to pages oxi didn't open from one: an agent's, and popups.
+//! - [`view`] draws a tab: its toolbar, console and empty page.
+//! - [`viewport`] draws a Chromium page and forwards input to it.
+//! - [`native`] places native WebViews over the window, and hides them.
+
+mod native;
+mod pages;
+mod placing;
+mod view;
+mod viewport;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+
+use eframe::egui;
+
+use super::OxiApp;
+use super::layout::{Command, Place, Reveal, TabId, TabKey};
+use crate::browser::{BrowserManager, PageId, PageInfo, Popup};
+use pages::{PageEvent, PageLink};
+use view::PageView;
+
+/// A browser tab: its worktree's root and its id there.
+type TabAt = (PathBuf, TabId);
+
+/// Every browser tab's page, and what the tab shows around it.
+pub(crate) struct BrowserTabs {
+    engine: Arc<BrowserManager>,
+    tabs: HashMap<TabAt, BrowserTab>,
+    /// What background work on pages reports back.
+    events: (mpsc::Sender<PageEvent>, mpsc::Receiver<PageEvent>),
+    /// Agents' pages and popups still waiting for a tab.
+    waiting_agent_pages: Vec<PageId>,
+    waiting_popups: Vec<Popup>,
+    /// The pages drawn this frame, and where.
+    drawn: Vec<(PageId, egui::Rect)>,
+}
+
+#[derive(Default)]
+struct BrowserTab {
+    link: PageLink,
+    /// What the page was when last looked at, this frame.
+    info: Option<PageInfo>,
+    /// Why the tab's page couldn't be opened.
+    error: Option<String>,
+    view: PageView,
+}
+
+/// What the strip marks on a browser tab.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PageMarks {
+    pub(crate) errors: usize,
+    /// An agent is working in the page.
+    pub(crate) agent_active: bool,
+}
+
+impl BrowserTabs {
+    pub(crate) fn new(engine: Arc<BrowserManager>) -> Self {
+        Self {
+            engine,
+            tabs: HashMap::new(),
+            events: mpsc::channel(),
+            waiting_agent_pages: Vec::new(),
+            waiting_popups: Vec::new(),
+            drawn: Vec::new(),
+        }
+    }
+
+    pub(crate) fn engine(&self) -> &Arc<BrowserManager> {
+        &self.engine
+    }
+
+    fn tab(&self, root: &Path, tab: TabId) -> Option<&BrowserTab> {
+        self.tabs.get(&(root.to_path_buf(), tab))
+    }
+
+    fn entry(&mut self, root: &Path, tab: TabId) -> &mut BrowserTab {
+        self.tabs.entry((root.to_path_buf(), tab)).or_default()
+    }
+
+    /// The tab that shows `page`.
+    fn tab_of(&self, page: &PageId) -> Option<&TabAt> {
+        self.tabs
+            .iter()
+            .find(|(_, tab)| tab.link.page() == Some(page))
+            .map(|(at, _)| at)
+    }
+
+    pub(crate) fn marks(&self, root: &Path, tab: TabId) -> PageMarks {
+        self.tab(root, tab)
+            .and_then(|tab| tab.info.as_ref())
+            .map_or_else(PageMarks::default, |info| PageMarks {
+                errors: info.error_count,
+                agent_active: info.agent_active,
+            })
+    }
+
+    /// Forgets what was drawn, before the window is drawn again.
+    pub(crate) fn begin_frame(&mut self) {
+        self.drawn.clear();
+    }
+}
+
+impl OxiApp {
+    /// "+" › Browser, ⌥⇧⌘B, a bare `/browser`, the palette and the landing view: an empty page at
+    /// the end of the active group, its address bar focused.
+    pub(crate) fn new_browser_tab(&mut self) {
+        self.open_browser_tab(None, Place::Active);
+    }
+
+    /// `/browser <url>` and PDF links: `url` in a new tab, in the other group while split.
+    pub(crate) fn open_browser_url(&mut self, url: &str) {
+        let url = url.trim();
+        self.open_browser_tab((!url.is_empty()).then(|| url.to_owned()), Place::Beside);
+    }
+
+    fn open_browser_tab(&mut self, url: Option<String>, place: Place) {
+        if self.conv.no_workspace {
+            self.notify_composer("Open a project first: a web page is a tab of a project.");
+            return;
+        }
+        if self.active_layout().is_none() {
+            self.notify_composer("This project's tabs are still loading. Try again in a moment.");
+            return;
+        }
+        let open = Command::OpenBrowser {
+            url,
+            place,
+            reveal: Reveal::Focus,
+        };
+        self.apply_layout(self.conv.active_workspace, open);
+        self.uncover_tab_view();
+        self.focus_active_view_next_frame();
+    }
+
+    /// Brings browser tab `tab` of the active worktree to the front.
+    pub(crate) fn show_browser_tab(&mut self, tab: TabId) {
+        self.apply_layout(self.conv.active_workspace, Command::Focus(tab));
+        self.uncover_tab_view();
+        self.focus_active_view_next_frame();
+    }
+
+    /// The browser tab in front of the active worktree: its focused group's active tab.
+    pub(crate) fn browser_tab_in_front(&self) -> Option<TabId> {
+        match self.front_tab()? {
+            (tab, TabKey::Browser) => Some(tab),
+            _ => None,
+        }
+    }
+
+    /// Takes keyboard focus for the browser tab in front when next drawn: the address bar's on an
+    /// empty page. `false` when no browser tab is in front.
+    pub(crate) fn focus_browser_tab_in_front(&mut self) -> bool {
+        let Some(tab) = self.browser_tab_in_front() else {
+            return false;
+        };
+        let root = self.layout_root(self.conv.active_workspace);
+        let empty = self.browser_tab_url(&root, tab).is_none();
+        let entry = self.browser_tabs.entry(&root, tab);
+        entry.view.focus_next_frame(empty && entry.link.is_none());
+        true
+    }
+
+    /// The last address of browser tab `tab`'s page.
+    fn browser_tab_url(&self, root: &Path, tab: TabId) -> Option<String> {
+        let tab = self.layouts.store.layout(root)?.tab(tab)?;
+        tab.url().map(str::to_owned)
+    }
+
+    /// What browser tab `tab` of workspace `wi` is called: its page's title, else its address,
+    /// else "New Tab".
+    pub(crate) fn browser_tab_title(&self, wi: usize, tab: TabId) -> String {
+        self.layouts
+            .store
+            .layout(&self.layout_root(wi))
+            .and_then(|layout| {
+                let tab = layout.tab(tab)?;
+                tab.title().or(tab.url())
+            })
+            .unwrap_or("New Tab")
+            .to_owned()
+    }
+
+    /// Every frame, before anything is drawn: brings the tabs and the engine's pages in step.
+    pub(crate) fn sync_browser_tabs(&mut self, ctx: &egui::Context) {
+        let engine = Arc::clone(&self.browser_tabs.engine);
+        engine.set_repaint_ctx(ctx.clone());
+        engine.set_backend(self.conv.settings.browser_backend);
+        engine.set_custom_binary_path(&self.conv.settings.browser_binary_path);
+        // In this order: a popup needs the tab of the page that opened it.
+        self.take_page_events();
+        self.place_agent_pages();
+        self.place_popups();
+        self.follow_pages(ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests;

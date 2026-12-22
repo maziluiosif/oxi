@@ -68,6 +68,8 @@ pub enum SettingsExitAction {
     NewTerminal,
     /// An untitled buffer (⌥⌘N).
     NewFile,
+    /// ⌥⇧⌘B: an empty browser tab.
+    NewBrowserTab,
     /// Show or hide the left sidebar (⌘B, the top-left corner).
     ToggleSidebar,
     /// Open the right sidebar on Explorer's Files (⌘E).
@@ -85,7 +87,6 @@ pub enum SettingsExitAction {
     },
     /// The status bar's branch: Source Control's Branches tab, or hide it.
     ToggleGitBranches,
-    ToggleBrowserPanel,
     /// The status bar's command palette button (⌘⇧P).
     CommandPalette,
 }
@@ -1064,7 +1065,6 @@ pub struct ConversationState {
     pub chores: Vec<super::chores::Chore>,
     pub right_sidebar: super::right_sidebar::RightSidebarState,
     pub git_ui: GitUiState,
-    pub browser_ui: super::browser_panel::BrowserPanelState,
     pub git: crate::git::GitState,
     /// Destructive action awaiting confirmation in the shared modal (delete chat /
     /// workspace / model, git discard). At most one at a time, app-wide.

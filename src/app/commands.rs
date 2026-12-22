@@ -83,7 +83,6 @@ pub(crate) enum Panel {
     RightSidebar,
     SourceControl,
     History,
-    Browser,
     Terminal,
     ActivityLog,
     WordWrap,
@@ -321,6 +320,11 @@ fn build_menus() -> Vec<MenuSpec> {
             entries: vec![
                 c(keys("New Chat", cmd(), Key::N)),
                 c(new_terminal),
+                c(keys(
+                    "New Browser Tab",
+                    cmd_shift().plus(Modifiers::ALT),
+                    Key::B,
+                )),
                 c(new_file),
                 c(keys("New Scratchpad", cmd_shift(), Key::N)),
                 c(run("New General Chat", NewGeneralChat)),
@@ -514,9 +518,6 @@ fn build_menus() -> Vec<MenuSpec> {
                 c(keys("History", cmd_shift(), Key::H)
                     .palette("View: Show History")
                     .panel(Panel::History)),
-                c(keys("Browser", cmd_shift().plus(Modifiers::ALT), Key::B)
-                    .palette("View: Toggle Browser")
-                    .panel(Panel::Browser)),
                 c(keys("Terminal", terminal.0, terminal.1)
                     .palette("View: Toggle Terminal")
                     .panel(Panel::Terminal)),
@@ -881,7 +882,6 @@ impl OxiApp {
             Panel::RightSidebar => self.conv.right_sidebar.open,
             Panel::SourceControl => self.source_control_shown(),
             Panel::History => self.history_shown(),
-            Panel::Browser => self.conv.browser_ui.open,
             Panel::Terminal => self.conv.terminal_panel.open,
             Panel::ActivityLog => super::activity_window::activity_window_open(ctx),
             Panel::WordWrap => self.conv.settings.editor.word_wrap,

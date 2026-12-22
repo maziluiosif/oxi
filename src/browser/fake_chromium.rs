@@ -35,13 +35,13 @@ struct State {
 }
 
 #[derive(Clone)]
-pub(super) struct FakeChromium {
+pub(crate) struct FakeChromium {
     state: Arc<Mutex<State>>,
 }
 
 impl FakeChromium {
     /// Start the fake and a manager that launches it instead of a real browser.
-    pub(super) async fn start() -> (Self, Arc<BrowserManager>) {
+    pub(crate) async fn start() -> (Self, Arc<BrowserManager>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let fake = Self {
@@ -57,6 +57,7 @@ impl FakeChromium {
         });
         let mut mgr = BrowserManager::new();
         mgr.fake_chromium = Some((port, "/devtools/browser/fake".to_string()));
+        mgr.status().detected_binary = Some("Fake Chromium".to_string());
         (fake, Arc::new(mgr))
     }
 
@@ -78,12 +79,12 @@ impl FakeChromium {
         }
     }
 
-    pub(super) fn target_ids(&self) -> Vec<String> {
+    pub(crate) fn target_ids(&self) -> Vec<String> {
         self.state().targets.keys().cloned().collect()
     }
 
     /// The target currently showing `url`.
-    pub(super) fn showing(&self, url: &str) -> String {
+    pub(crate) fn showing(&self, url: &str) -> String {
         self.state()
             .targets
             .iter()
@@ -92,24 +93,24 @@ impl FakeChromium {
             .unwrap_or_else(|| panic!("no page shows {url}"))
     }
 
-    pub(super) fn typed(&self, target: &str) -> String {
+    pub(crate) fn typed(&self, target: &str) -> String {
         self.state().targets[target].typed.clone()
     }
 
-    pub(super) fn streaming(&self, target: &str) -> bool {
+    pub(crate) fn streaming(&self, target: &str) -> bool {
         self.state().targets[target].streaming
     }
 
-    pub(super) fn commands(&self, target: &str) -> Vec<String> {
+    pub(crate) fn commands(&self, target: &str) -> Vec<String> {
         self.state().targets[target].commands.clone()
     }
 
-    pub(super) fn has_quit(&self) -> bool {
+    pub(crate) fn has_quit(&self) -> bool {
         self.state().closed
     }
 
     /// Send an event from one page.
-    pub(super) fn emit(&self, target: &str, method: &str, params: Value) {
+    pub(crate) fn emit(&self, target: &str, method: &str, params: Value) {
         let state = self.state();
         let events = state.targets[target].events.as_ref().unwrap();
         events
@@ -117,7 +118,7 @@ impl FakeChromium {
             .unwrap();
     }
 
-    pub(super) fn log_error(&self, target: &str, text: &str) {
+    pub(crate) fn log_error(&self, target: &str, text: &str) {
         self.emit(
             target,
             "Runtime.consoleAPICalled",
@@ -126,7 +127,7 @@ impl FakeChromium {
     }
 
     /// Send one 1x1 frame, as a page does when it repaints while streaming.
-    pub(super) fn paint(&self, target: &str) {
+    pub(crate) fn paint(&self, target: &str) {
         let mut png = std::io::Cursor::new(Vec::new());
         image::RgbaImage::new(1, 1)
             .write_to(&mut png, image::ImageFormat::Png)
@@ -140,7 +141,7 @@ impl FakeChromium {
     }
 
     /// `opener` opens a page by itself, as `window.open` does.
-    pub(super) fn open_popup(&self, opener: &str) {
+    pub(crate) fn open_popup(&self, opener: &str) {
         self.add_target("popup");
         self.tell_browser(
             "Target.targetCreated",
@@ -149,13 +150,13 @@ impl FakeChromium {
     }
 
     /// A page closes without being asked to, as `window.close` does.
-    pub(super) fn destroy(&self, target: &str) {
+    pub(crate) fn destroy(&self, target: &str) {
         self.state().targets.remove(target);
         self.tell_browser("Target.targetDestroyed", json!({"targetId": target}));
     }
 
     /// The whole browser disappears.
-    pub(super) fn crash(&self) {
+    pub(crate) fn crash(&self) {
         let mut state = self.state();
         state.browser = None;
         state.targets.clear();

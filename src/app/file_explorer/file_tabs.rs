@@ -165,8 +165,8 @@ impl OxiApp {
         }
     }
 
-    /// The labels of the file, untitled, diff and commit tabs among `tabs` (`None` for chats and
-    /// terminals): file names, with as much of their folders as tells two of the same name
+    /// The labels of the file, untitled, diff and commit tabs among `tabs` (`None` for chats,
+    /// terminals and web pages): file names, with as much of their folders as tells two of the same name
     /// apart, what a diff compares (`x.rs (Working Tree)`), `Untitled-n`, `Commit a1b2c3d`.
     pub(crate) fn file_tab_labels(&self, tabs: &[StripTab]) -> Vec<Option<String>> {
         let paths: Vec<&Path> = tabs
@@ -177,7 +177,8 @@ impl OxiApp {
                 StripTab::Chat(_)
                 | StripTab::Untitled(..)
                 | StripTab::Commit { .. }
-                | StripTab::Terminal(..) => None,
+                | StripTab::Terminal(..)
+                | StripTab::Browser(_) => None,
             })
             .collect();
         let mut names = super::editor_tabs::disambiguated_tab_labels(&paths).into_iter();
@@ -189,7 +190,7 @@ impl OxiApp {
                     .next()
                     .map(|name| format!("{name} ({})", super::diff_tabs::source_label(source))),
                 StripTab::Commit { hash, .. } => Some(super::diff_tabs::commit_label(hash)),
-                StripTab::Chat(_) | StripTab::Terminal(..) => None,
+                StripTab::Chat(_) | StripTab::Terminal(..) | StripTab::Browser(_) => None,
             })
             .collect()
     }

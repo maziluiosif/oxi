@@ -1,7 +1,7 @@
 //! Where a clicked link goes.
 //!
 //! - Standard web links (`http`, `https`, `mailto`) go to the browser, except direct `.pdf` web
-//!   URLs which open right inside Oxi's integrated Browser panel.
+//!   URLs which open in an oxi browser tab.
 //! - Links to files in the active workspace (`src/main.rs`, `src/main.rs#L42`, `src/main.rs:42:7`,
 //!   `file:///…/src/main.rs`) open in an Oxi editor or preview tab at that line.
 //! - Explicit local file links outside the workspace (`file:///…`, `~/…`, or absolute paths)
@@ -120,8 +120,8 @@ fn is_web_link(link: &str) -> bool {
         .any(|scheme| lower.starts_with(scheme))
 }
 
-/// Direct web PDF links (`https://.../paper.pdf`) open in Oxi's built-in Browser panel so the
-/// user can read them directly inside Oxi without leaving the app.
+/// Direct web PDF links (`https://.../paper.pdf`) open in a browser tab, so the user can
+/// read them without leaving oxi.
 fn is_in_app_web_pdf_link(link: &str) -> bool {
     let trimmed = link.trim();
     let lower = trimmed.to_ascii_lowercase();

@@ -12,7 +12,7 @@ mod activity_window;
 mod agent_handlers;
 mod agent_status;
 mod attachments;
-pub(crate) mod browser_panel;
+pub(crate) mod browser_tabs;
 mod chat_close;
 mod chat_history;
 pub(crate) mod chat_search;
@@ -144,6 +144,8 @@ pub struct OxiApp {
     /// Main-thread host for embedded native WebView tabs (`WKWebView` / `WebView2`), attached once
     /// the real GUI window exists (see [`OxiApp::attach_native_webview`]).
     pub(crate) native_webview: Option<crate::browser::webview::NativeWebViewHost>,
+    /// The pages behind browser tabs (see [`browser_tabs`]).
+    pub(crate) browser_tabs: browser_tabs::BrowserTabs,
     /// Menu items and palette commands waiting to be replayed as input (see
     /// [`OxiApp::queue_action`]).
     queued_actions: Vec<commands::QueuedAction>,
@@ -189,8 +191,8 @@ impl OxiApp {
         // The focused group's view: a file beside a focused chat leaves the keys to the chat.
         if self.editor_in_front() {
             self.conv.editor.focus_editor_next_frame = true;
-        } else if !self.focus_terminal_tab_in_front() {
-            // A terminal tab in front takes focus instead of the composer.
+        } else if !self.focus_terminal_tab_in_front() && !self.focus_browser_tab_in_front() {
+            // A terminal or browser tab in front takes focus instead of the composer.
             self.conv.composer.focus_next_frame = true;
         }
     }
@@ -226,10 +228,8 @@ impl OxiApp {
         let startup_notice = startup_notice();
         crate::agent::activity_log::set_enabled(settings.activity_log_enabled);
         let right_sidebar = right_sidebar::RightSidebarState::from_settings(&settings);
-        let browser_panel_open = settings.browser_panel_open;
-        let browser_panel_width = settings.browser_panel_width;
         let browser_binary_path = settings.browser_binary_path.clone();
-        let browser_mgr = crate::browser::BrowserManager::shared();
+        let browser_mgr = crate::browser::BrowserManager::for_app();
         browser_mgr.set_backend(settings.browser_backend);
         browser_mgr.set_custom_binary_path(&browser_binary_path);
         let _ = crate::browser::ipc::ensure_started();
@@ -368,11 +368,6 @@ impl OxiApp {
                 chores: Vec::new(),
                 right_sidebar,
                 git_ui: state::GitUiState::default(),
-                browser_ui: browser_panel::BrowserPanelState {
-                    open: browser_panel_open,
-                    width: browser_panel_width,
-                    ..Default::default()
-                },
                 git: crate::git::GitState::default(),
                 confirm_prompt: None,
                 worktree_risk: None,
@@ -433,6 +428,7 @@ impl OxiApp {
             #[cfg(target_os = "macos")]
             menu_bar: None,
             native_webview: None,
+            browser_tabs: browser_tabs::BrowserTabs::new(browser_mgr),
             queued_actions: Vec::new(),
             pending_app_actions: Vec::new(),
             chat_watch: Default::default(),

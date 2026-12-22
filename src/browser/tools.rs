@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::selected::SelectedPage;
 use super::{BrowserManager, PageId};
 
 pub const NAVIGATE: &str = "browser_navigate";
@@ -23,8 +22,8 @@ pub const NAMES: [&str; 11] = [
     NAVIGATE, SNAPSHOT, CLICK, TYPE, PRESS, SCROLL, EVAL, SCREENSHOT, TABS, CONSOLE, WAIT,
 ];
 
-pub(crate) const BROWSER_INTRO: &str =
-    "Whenever a browser is needed, use oxi's integrated Browser panel";
+/// How the rule starts, in every version that sent one: imported chats are recognised by it.
+pub(crate) const BROWSER_INTRO: &str = "Whenever a browser is needed, use oxi's integrated";
 
 /// Keep the default visible even to agents that defer discovery of MCP tools.
 pub(crate) fn browser_rule(enabled: &[&str]) -> Option<String> {
@@ -38,7 +37,7 @@ pub(crate) fn browser_rule(enabled: &[&str]) -> Option<String> {
         return None;
     };
     Some(format!(
-        "{BROWSER_INTRO} via oxi's browser_* tools, including for localhost and web UI testing.{open} \
+        "{BROWSER_INTRO} browser tabs via oxi's browser_* tools, including for localhost and web UI testing.{open} \
          Do not use Computer Use, desktop automation, shell open commands or an external browser \
          for browsing unless the user explicitly requests it. If blocked, explain why and ask before switching."
     ))
@@ -65,7 +64,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": NAVIGATE,
-            "description": "Open a website in Oxi's integrated Browser panel by default. Navigate to a URL (http://, https://, or about:blank), or perform back/forward/reload. Returns the page title, URL, numbered interactive elements ([e1], [e2], ...), and visible text.",
+            "description": "Open a website in an integrated Oxi browser tab by default. Navigate to a URL (http://, https://, or about:blank), or perform back/forward/reload. Returns the page title, URL, numbered interactive elements ([e1], [e2], ...), and visible text.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -207,7 +206,7 @@ pub fn openai_tool_definitions() -> Vec<Value> {
 }
 
 /// Dispatch a browser tool call. When invoked from an external `oxi acp-todo-mcp` process with
-/// a running Oxi GUI bridge, forwards over localhost HTTP so the GUI's live Browser panel updates;
+/// a running Oxi GUI bridge, forwards over localhost HTTP so the page opens in one of its browser tabs;
 /// otherwise executes directly in-process.
 pub fn call(name: &str, args: &Value) -> Result<String, String> {
     if let Some(remote_result) = super::ipc::try_call_remote(name, args) {
@@ -219,26 +218,25 @@ pub fn call(name: &str, args: &Value) -> Result<String, String> {
 /// Execute a browser tool directly against this process's [`BrowserManager`].
 pub(crate) fn call_local(name: &str, args: &Value) -> Result<String, String> {
     let mgr = BrowserManager::shared();
-    mgr.request_auto_open();
-    crate::runtime::runtime()?.block_on(run(&mgr, SelectedPage::shared(), name, args))
+    crate::runtime::runtime()?.block_on(run(&mgr, name, args))
 }
 
-/// Run a tool on the selected page.
-async fn run(
+/// Run a tool on the page agents work in.
+pub(crate) async fn run(
     mgr: &Arc<BrowserManager>,
-    selected: &SelectedPage,
     name: &str,
     args: &Value,
 ) -> Result<String, String> {
     if name == TABS {
-        return tabs(mgr, selected, args).await;
+        return tabs(mgr, args).await;
     }
     let activity = describe_activity(name, args);
     if name == NAVIGATE && !matches!(args["action"].as_str(), Some("back" | "forward" | "reload")) {
         let url = args["url"]
             .as_str()
             .ok_or_else(|| "missing required `url` argument".to_string())?;
-        return selected
+        return mgr
+            .agents
             .navigate(mgr, url, |page| mgr.note_agent_activity(page, activity))
             .await;
     }
@@ -246,7 +244,7 @@ async fn run(
         return Err(format!("unknown browser tool `{name}`"));
     }
 
-    let page = &selected.current_or_open(mgr).await?;
+    let page = &mgr.agents.current_or_open(mgr).await?;
     mgr.note_agent_activity(page, activity);
     match name {
         NAVIGATE => match args["action"].as_str() {
@@ -268,7 +266,7 @@ async fn run(
                 .click(page, element_ref, selector, coords, button, double_click)
                 .await?;
             // The click opened a page that later calls will act on, so show that one too.
-            match selected.current(mgr) {
+            match mgr.agents.current(mgr) {
                 Some(popup) if popup != *page => {
                     let _ = mgr.wait_loaded(&popup).await;
                     let snap = mgr.snapshot(&popup).await?;
@@ -323,11 +321,7 @@ async fn run(
     }
 }
 
-async fn tabs(
-    mgr: &Arc<BrowserManager>,
-    selected: &SelectedPage,
-    args: &Value,
-) -> Result<String, String> {
+async fn tabs(mgr: &Arc<BrowserManager>, args: &Value) -> Result<String, String> {
     let named = args["tab_id"]
         .as_str()
         .map(str::trim)
@@ -335,7 +329,7 @@ async fn tabs(
         .map(PageId::new);
     match args["action"].as_str().unwrap_or("list") {
         "open" | "new" => {
-            let page = selected.open(mgr, args["url"].as_str()).await?;
+            let page = mgr.agents.open(mgr, args["url"].as_str()).await?;
             mgr.note_agent_activity(&page, describe_activity(TABS, args));
             // A page that fails to load is still open, and its snapshot says what happened.
             let _ = mgr.wait_loaded(&page).await;
@@ -347,7 +341,7 @@ async fn tabs(
             if mgr.page_snapshot(&page).is_none() {
                 return Err(format!("tab `{page}` not found"));
             }
-            selected.select(mgr, page.clone());
+            mgr.agents.select(mgr, page.clone());
             mgr.note_agent_activity(&page, describe_activity(TABS, args));
             let snap = mgr.snapshot(&page).await.unwrap_or_default();
             Ok(format!("Switched to tab {page}\n\n{snap}")
@@ -356,13 +350,13 @@ async fn tabs(
         }
         "close" => {
             let page = named
-                .or_else(|| selected.current(mgr))
+                .or_else(|| mgr.agents.current(mgr))
                 .ok_or_else(|| "no tab to close".to_string())?;
             mgr.close_page(&page).await?;
             Ok(format!("Closed tab {page}"))
         }
         _ => {
-            let current = selected.current(mgr);
+            let current = mgr.agents.current(mgr);
             let lines: Vec<String> = mgr
                 .pages()
                 .iter()
@@ -445,20 +439,19 @@ mod tests {
     use crate::browser::fake_chromium::FakeChromium;
 
     #[tokio::test]
-    async fn tools_act_on_the_selected_page() {
+    async fn tools_act_on_the_agents_page() {
         let (_fake, mgr) = FakeChromium::start().await;
-        let selected = SelectedPage::default();
-        let call = async |name: &str, args: Value| run(&mgr, &selected, name, &args).await;
+        let call = async |name: &str, args: Value| run(&mgr, name, &args).await;
 
         assert_eq!(call(TABS, json!({})).await.unwrap(), "No open tabs.");
         let first = "http://localhost:3000/first";
         let snap = call(NAVIGATE, json!({"url": first})).await.unwrap();
         assert!(snap.contains(first), "{snap}");
-        let a = selected.current(&mgr).unwrap();
+        let a = mgr.agents.current(&mgr).unwrap();
 
         let second = "http://localhost:3000/second";
         let opened = call(TABS, json!({"action": "open", "url": second})).await;
-        let b = selected.current(&mgr).unwrap();
+        let b = mgr.agents.current(&mgr).unwrap();
         assert_eq!(opened.unwrap(), format!("Opened tab {b} ({second})"));
         assert!(call(SNAPSHOT, json!({})).await.unwrap().contains(second));
 
@@ -473,9 +466,9 @@ mod tests {
             )
         );
 
-        // Closing the selected page falls back to its neighbour.
+        // Closing the current page leads back to the one before.
         call(TABS, json!({"action": "close"})).await.unwrap();
-        assert_eq!(selected.current(&mgr), Some(b));
+        assert_eq!(mgr.agents.current(&mgr), Some(b));
         assert!(
             call(TABS, json!({"action": "switch", "tab_id": a.to_string()}))
                 .await
@@ -484,14 +477,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agents_never_take_over_a_page_the_user_opened() {
+        let (_fake, mgr) = FakeChromium::start().await;
+        let mine = "http://localhost:3000/mine";
+        let page = mgr.open_page(Some(mine)).await.unwrap();
+        mgr.wait_loaded(&page).await.unwrap();
+
+        let args = json!({"url": "http://localhost:3000/agent"});
+        run(&mgr, NAVIGATE, &args).await.unwrap();
+
+        assert_eq!(mgr.page_snapshot(&page).unwrap().url, mine);
+        let opened = mgr.agents.take_opened();
+        assert_eq!(opened, [mgr.agents.current(&mgr).unwrap()]);
+        assert_ne!(opened, [page]);
+        assert!(mgr.agents.take_opened().is_empty(), "each is told once");
+    }
+
+    #[tokio::test]
+    async fn a_popup_from_the_agents_page_takes_over_until_it_closes() {
+        let (fake, mgr) = FakeChromium::start().await;
+        let url = "http://localhost:3000/login";
+        run(&mgr, NAVIGATE, &json!({"url": url})).await.unwrap();
+        let page = mgr.agents.current(&mgr).unwrap();
+
+        fake.open_popup(&fake.showing(url));
+        let popup = loop {
+            match mgr.agents.current(&mgr).unwrap() {
+                current if current != page => break current,
+                _ => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+            }
+        };
+        // Switching back sticks, though the popup is still open.
+        mgr.agents.select(&mgr, page.clone());
+        assert_eq!(mgr.agents.current(&mgr), Some(page.clone()));
+        mgr.agents.select(&mgr, popup.clone());
+        mgr.close_page(&popup).await.unwrap();
+        assert_eq!(mgr.agents.current(&mgr), Some(page));
+    }
+
+    #[tokio::test]
     async fn calls_that_find_no_page_share_the_one_they_open() {
         let (_fake, mgr) = FakeChromium::start().await;
-        let selected = SelectedPage::default();
         let args = json!({});
-        let (one, two) = tokio::join!(
-            run(&mgr, &selected, SNAPSHOT, &args),
-            run(&mgr, &selected, SNAPSHOT, &args),
-        );
+        let (one, two) = tokio::join!(run(&mgr, SNAPSHOT, &args), run(&mgr, SNAPSHOT, &args),);
         assert!(one.is_ok() && two.is_ok());
         assert_eq!(mgr.pages().len(), 1);
     }

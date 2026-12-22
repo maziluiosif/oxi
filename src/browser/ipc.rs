@@ -1,6 +1,6 @@
 //! Localhost HTTP bridge so external MCP subprocesses (`oxi acp-todo-mcp` used by Claude Code,
 //! Codex, OpenCode, Gemini CLI, etc.) and the local `oxi headless --daemon` drive the exact same
-//! live `BrowserManager` rendered in Oxi's interactive Browser panel.
+//! live `BrowserManager` behind Oxi's browser tabs.
 //!
 //! Security: binds strictly to `127.0.0.1:0`, requires a per-process 256-bit random bearer token,
 //! and writes its discovery file inside `config_dir()/run/browser.endpoint` with user-only
@@ -171,7 +171,7 @@ pub(crate) fn active_endpoint() -> Option<BridgeEndpoint> {
 
 /// Bridge endpoint to hand to child MCP processes: prefers this process's own bridge,
 /// otherwise discovers a running Oxi GUI's bridge from `config_dir()/run/browser.endpoint`
-/// (which is how `oxi headless --daemon` routes ACP browser calls to the live GUI panel).
+/// (which is how `oxi headless --daemon` routes ACP browser calls to the live GUI's browser tabs).
 pub(crate) fn resolved_endpoint() -> Option<BridgeEndpoint> {
     active_endpoint().or_else(read_persisted_endpoint)
 }
@@ -247,7 +247,7 @@ fn post_tool(
 }
 
 /// Forward a browser tool call from an external `oxi acp-todo-mcp` process or `oxi headless --daemon`
-/// to a running Oxi GUI bridge so the live Browser panel updates in real time.
+/// to a running Oxi GUI bridge so the page shows in a browser tab.
 /// Returns `None` when this process hosts the bridge itself or when no live GUI bridge is reachable
 /// (allowing a clean fallback to in-process headless Chromium).
 pub(crate) fn try_call_remote(name: &str, args: &Value) -> Option<Result<String, String>> {

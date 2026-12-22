@@ -1,8 +1,8 @@
-//! Built-in controllable browser for Oxi agents and interactive live Browser panel.
+//! Built-in controllable browser, for browser tabs and Oxi agents.
 //!
 //! The engine runs any number of pages, each with its own [`PageId`], state and connection. It has
-//! no notion of a current page: every call names the page it acts on, and which one a panel or an
-//! agent works with is up to them (see [`selected`]).
+//! no notion of a current page: every call names the page it acts on. The app keeps which tab shows
+//! which page, and [`agent_pages`] which one agents work in.
 //!
 //! A page runs in a native WebView ([`webview`]) or in a managed Chromium-based browser (Chrome,
 //! Brave, Edge, Chromium, Arc, or a user-configured binary) driven over the Chrome DevTools
@@ -10,23 +10,23 @@
 //! under Oxi's data directory.
 //!
 //! Both Oxi's built-in agent tools and external ACP/CLI agents (Claude Code, Codex, OpenCode,
-//! Gemini CLI via `oxi_mcp` + [`ipc`]) share the same live `BrowserManager` instance that drives
-//! the interactive Browser panel in the UI.
+//! Gemini CLI via `oxi_mcp` + [`ipc`]) share the live `BrowserManager` instance behind the app's
+//! browser tabs.
 
+pub(crate) mod agent_pages;
 pub(crate) mod cdp;
 mod chromium;
 pub(crate) mod discovery;
 #[cfg(test)]
-mod fake_chromium;
+pub(crate) mod fake_chromium;
 pub(crate) mod ipc;
 mod page;
-pub(crate) mod selected;
 pub(crate) mod tools;
 pub(crate) mod webview;
 pub(crate) mod ws;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -72,7 +72,7 @@ pub struct BrowserManager {
     custom_binary_path: Mutex<String>,
     pub(crate) webview: webview::WebViewBridge,
     frame_seq: AtomicU64,
-    auto_open_pending: AtomicBool,
+    pub(crate) agents: agent_pages::AgentPages,
     repaint_ctx: Mutex<Option<eframe::egui::Context>>,
     #[cfg(test)]
     fake_chromium: Option<(u16, String)>,
@@ -101,11 +101,26 @@ impl BrowserManager {
             custom_binary_path: Mutex::new(String::new()),
             webview: webview::WebViewBridge::new(),
             frame_seq: AtomicU64::new(0),
-            auto_open_pending: AtomicBool::new(false),
+            agents: agent_pages::AgentPages::default(),
             repaint_ctx: Mutex::new(None),
             #[cfg(test)]
             fake_chromium: None,
         }
+    }
+
+    /// The engine the app's browser tabs use.
+    #[cfg(not(test))]
+    pub(crate) fn for_app() -> Arc<Self> {
+        Self::shared()
+    }
+
+    /// Tests must never start a real browser: every page fails to open until one is given a
+    /// fake Chromium.
+    #[cfg(test)]
+    pub(crate) fn for_app() -> Arc<Self> {
+        let mut mgr = Self::new();
+        mgr.fake_chromium = Some((0, String::new()));
+        Arc::new(mgr)
     }
 
     fn status(&self) -> MutexGuard<'_, EngineStatus> {
@@ -149,10 +164,14 @@ impl BrowserManager {
     }
 
     fn add_popup(&self, popup: Popup) {
-        self.popups
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(popup);
+        if let Ok(page) = self.page(&popup.page) {
+            page.state().opener.clone_from(&popup.opener);
+        }
+        let mut popups = self.popups.lock().unwrap_or_else(|e| e.into_inner());
+        // Nothing takes them where there is no app.
+        popups.retain(|p| self.page(&p.page).is_ok());
+        popups.push(popup);
+        drop(popups);
         self.request_repaint();
     }
 
@@ -250,16 +269,6 @@ impl BrowserManager {
     /// What a page shows right now, read by `egui` every frame. `None` once it has closed.
     pub fn page_snapshot(&self, id: &PageId) -> Option<PageSnapshot> {
         self.page(id).ok().map(|p| p.snapshot())
-    }
-
-    /// Returns true once when an agent invoked a browser tool and wants the UI panel revealed.
-    pub fn take_auto_open_request(&self) -> bool {
-        self.auto_open_pending.swap(false, Ordering::AcqRel)
-    }
-
-    pub fn request_auto_open(&self) {
-        self.auto_open_pending.store(true, Ordering::Release);
-        self.request_repaint();
     }
 
     pub fn note_agent_activity(&self, id: &PageId, label: impl Into<String>) {
@@ -945,7 +954,7 @@ impl BrowserManager {
         Ok(())
     }
 
-    /// Forward a direct user click from Oxi's Browser panel viewport. Like the other `user_`
+    /// Forward a direct user click from a browser tab. Like the other `user_`
     /// calls, only for Chromium pages: native WebViews take input from the OS.
     pub async fn user_click(
         self: &Arc<Self>,
@@ -965,7 +974,7 @@ impl BrowserManager {
         Ok(())
     }
 
-    /// Forward a direct user mouse wheel event from Oxi's Browser panel viewport.
+    /// Forward a direct user mouse wheel event from a browser tab.
     pub async fn user_wheel(
         self: &Arc<Self>,
         id: &PageId,
@@ -996,7 +1005,7 @@ impl BrowserManager {
         Ok(())
     }
 
-    /// Forward direct text typing from Oxi's Browser panel viewport.
+    /// Forward direct text typing from a browser tab.
     pub async fn user_insert_text(self: &Arc<Self>, id: &PageId, text: &str) -> Result<(), String> {
         let page = self.page(id)?;
         if let Some(cdp) = page.chromium() {
@@ -1011,7 +1020,7 @@ impl BrowserManager {
         Ok(())
     }
 
-    /// Forward a direct special key from Oxi's Browser panel viewport.
+    /// Forward a direct special key from a browser tab.
     pub async fn user_press_key(self: &Arc<Self>, id: &PageId, key: &str) -> Result<(), String> {
         let page = self.page(id)?;
         if let Some(cdp) = page.chromium() {

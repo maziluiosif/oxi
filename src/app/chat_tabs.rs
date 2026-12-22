@@ -246,6 +246,8 @@ impl OxiApp {
                     archive_changed = true;
                 }
                 Effect::KillTerminal(tab) => self.terminal_tabs.kill(&self.layout_root(wi), *tab),
+                Effect::BrowserOpened(tab) => self.browser_tab_opened(wi, *tab),
+                Effect::EndPage(tab) => self.browser_tabs.end_page(&self.layout_root(wi), *tab),
                 Effect::DeleteScrollback(tab) => self.delete_terminal_scrollback(wi, *tab),
                 Effect::DeleteDraft(tab) => self.delete_file_draft(wi, *tab),
                 Effect::UnarchiveChat(ChatRef::SessionFile(file)) => {

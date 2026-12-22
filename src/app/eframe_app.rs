@@ -17,7 +17,7 @@ impl eframe::App for OxiApp {
         if let Some(mut host) = self.native_webview.take() {
             host.shutdown();
         }
-        crate::browser::BrowserManager::shared().shutdown();
+        self.browser_tabs.engine().shutdown();
         crate::browser::ipc::cleanup_endpoint_file();
     }
 
@@ -79,7 +79,7 @@ impl eframe::App for OxiApp {
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
         self.bind_git_ctx(ctx);
-        self.poll_browser_panel(ctx);
+        self.sync_browser_tabs(ctx);
         self.guard_editor_exit(ctx);
         self.poll_windows_clipboard_image_paste(ctx);
         self.handle_hold_space_dictation(ctx);
@@ -177,7 +177,7 @@ impl eframe::App for OxiApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.conv.browser_ui.drawn = None;
+        self.browser_tabs.begin_frame();
         self.conv.composer.last_card_rect = None;
         // Panel/child sizing caches may still describe the previous viewport on the
         // first resize pass. Resolve them before presenting the newly sized window.
@@ -200,7 +200,7 @@ impl eframe::App for OxiApp {
         );
         crate::ui::window_chrome::title_bar_drag_strip(ui);
 
-        // Persistent status bar (settings/terminal/browser toggles + branch) — claims the very
+        // Persistent status bar (settings/terminal toggles + branch) — claims the very
         // bottom strip of the window, below the terminal panel. It stays visible on Settings too;
         // clicking any non-settings toggle leaves Settings and returns to the normal chat layout.
         if !self.distraction_free() {
@@ -412,7 +412,7 @@ impl OxiApp {
     /// Global shortcuts that work outside the composer TextEdit.
     /// Cmd/Ctrl+N new chat, Cmd/Ctrl+` (and Ctrl+` on macOS) terminal, Cmd/Ctrl+B chats sidebar,
     /// Cmd/Ctrl+Alt+B the right sidebar, Cmd/Ctrl+Shift+B shows Source Control in it,
-    /// Cmd/Ctrl+Alt+Shift+B the browser, Cmd/Ctrl+E workspace explorer, Cmd/Ctrl+Shift+N opens
+    /// Cmd/Ctrl+Alt+Shift+B a new browser tab, Cmd/Ctrl+E workspace explorer, Cmd/Ctrl+Shift+N opens
     /// the scratchpad, Cmd/Ctrl+P opens any workspace file, Cmd/Ctrl+Shift+P the
     /// command palette, Cmd/Ctrl+, settings,
     /// Cmd/Ctrl+S saves, Cmd/Ctrl+T opens a terminal tab, Cmd/Ctrl+W closes the editor or terminal
@@ -444,7 +444,7 @@ impl OxiApp {
             show_source_control,
             show_history,
             toggle_right_sidebar,
-            toggle_browser,
+            new_browser_tab,
             open_file,
             command_palette,
             open_settings,
@@ -681,8 +681,8 @@ impl OxiApp {
         if toggle_right_sidebar {
             self.request_settings_exit(super::state::SettingsExitAction::ToggleRightSidebar);
         }
-        if toggle_browser {
-            self.request_settings_exit(super::state::SettingsExitAction::ToggleBrowserPanel);
+        if new_browser_tab && pickers_free {
+            self.request_settings_exit(super::state::SettingsExitAction::NewBrowserTab);
         }
         if open_file && !self.conv.settings_page.open && !self.conv.editor.file_picker_open {
             self.open_file_picker();
@@ -726,6 +726,7 @@ impl OxiApp {
             && !self.conv.editor.file_picker_open
             && !self.editor_in_front()
             && self.terminal_tab_in_front().is_none()
+            && self.browser_tab_in_front().is_none()
         {
             self.open_chat_find();
         }

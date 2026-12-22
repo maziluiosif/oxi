@@ -210,6 +210,7 @@ impl OxiApp {
         self.layouts.store.retain_workspaces(&roots);
         self.layouts.loaded.retain(|root| roots.contains(root));
         self.terminal_tabs.retain_roots(&roots);
+        self.browser_tabs.retain_roots(&roots);
         self.layouts.changed();
     }
 

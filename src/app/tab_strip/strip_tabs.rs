@@ -33,6 +33,8 @@ pub(crate) enum StripTab {
     },
     /// A terminal tab, and its place among the strip's terminals (for "Shell n").
     Terminal(TabId, usize),
+    /// A web page.
+    Browser(TabId),
 }
 
 impl StripTab {
@@ -44,15 +46,15 @@ impl StripTab {
             | Self::Untitled(tab, _)
             | Self::Diff { tab, .. }
             | Self::Commit { tab, .. }
-            | Self::Terminal(tab, _) => *tab,
+            | Self::Terminal(tab, _)
+            | Self::Browser(tab) => *tab,
         }
     }
 }
 
 impl OxiApp {
     /// Worktree `wi`'s tabs, left group first, each group in strip order. `None` until its chat
-    /// list has loaded. A chat tab whose chat is not listed (yet) is left out, and so are kinds
-    /// the strip does not show yet.
+    /// list has loaded. A chat tab whose chat is not listed (yet) is left out.
     pub(crate) fn strip_tabs(&self, wi: usize) -> Option<Vec<StripTab>> {
         let root = self.layout_root(wi);
         if !self.layouts.is_loaded(&root) {
@@ -95,8 +97,7 @@ impl OxiApp {
                         tabs.push(StripTab::Terminal(tab, terminals));
                         terminals += 1;
                     }
-                    // Web pages join the strip with their UI (ticket 33); nothing opens one yet.
-                    TabKey::Browser => {}
+                    TabKey::Browser => tabs.push(StripTab::Browser(tab)),
                 }
             }
         }
@@ -114,8 +115,8 @@ impl OxiApp {
         Some((tab, layout.tab(tab)?.key()))
     }
 
-    /// A click on tab `tab` of the active worktree's strip: its chat, file or terminal comes to
-    /// the front.
+    /// A click on tab `tab` of the active worktree's strip: its chat, file, terminal or web page
+    /// comes to the front.
     pub(crate) fn show_tab(&mut self, tab: TabId) {
         let wi = self.conv.active_workspace;
         let Some(shown) = self
@@ -130,6 +131,7 @@ impl OxiApp {
                 self.reveal_chat_view();
             }
             StripTab::Terminal(..) => self.show_terminal_tab(tab),
+            StripTab::Browser(_) => self.show_browser_tab(tab),
             StripTab::File { .. }
             | StripTab::Scratchpad(_)
             | StripTab::Untitled(..)

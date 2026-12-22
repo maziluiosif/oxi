@@ -34,7 +34,7 @@ const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "browser",
-        "Toggle the built-in browser panel; /browser <url> opens it at that address",
+        "Open a browser tab; /browser <url> opens it at that address",
     ),
 ];
 

@@ -955,7 +955,7 @@ impl OxiApp {
                 Some(SlashCommand::Browser(_))
             )
         {
-            ("Open browser", "Open or toggle built-in browser (Enter)")
+            ("Open browser", "Open a browser tab (Enter)")
         } else if can_send && (waiting || setup) {
             let attached = self.composer_has_attachments();
             let steerable = self

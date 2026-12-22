@@ -1,12 +1,13 @@
-//! The centre's tab strip: the active worktree's tabs, chats, files, diffs, commits and
-//! terminals alike. It fills the window's title-bar band (there is no chat header above it),
+//! The centre's tab strip: the active worktree's tabs, chats, files, diffs, commits,
+//! terminals and web pages alike. It fills the window's title-bar band (there is no chat header above it),
 //! clear of the window controls at either edge; its empty space still drags the window.
 //!
 //! A chat tab shows its chat's provider icon, status glyph and title, bold while the chat is
 //! unseen; a file, untitled buffer, diff or commit tab its icon and label (see [`file_tab`]); a
-//! terminal tab what runs in it. The tab in front is highlighted. The strip scrolls sideways
-//! when the tabs overflow; "+", right after the last tab, opens a new chat, terminal or untitled
-//! file, and "⌄" at the strip's right end lists every tab. A tab's ✕, a middle click or its menu's Close closes it; a closed chat is stopped and
+//! terminal tab what runs in it; a browser tab its page's title, how many errors the page has, and
+//! a marker while an agent works in it. The tab in front is highlighted. The strip scrolls sideways
+//! when the tabs overflow; "+", right after the last tab, opens a new chat, terminal, browser
+//! tab or untitled file, and "⌄" at the strip's right end lists every tab. A tab's ✕, a middle click or its menu's Close closes it; a closed chat is stopped and
 //! archived. Every tab's menu also has Close Others, Close to the Right and Pin / Unpin. A pinned
 //! tab sits first and shows a pin in place of its ✕ (a click unpins it); no close reaches it,
 //! single or bulk. Dragging a tab moves it among its group's pinned or other tabs, or onto a
@@ -22,6 +23,7 @@ use eframe::egui::{self, CornerRadius, FontId, Sense, Ui};
 
 use super::OxiApp;
 use super::agent_status::{GLYPH, paint_status_glyph};
+use super::browser_tabs::PageMarks;
 use super::chat_tabs::ChatTab;
 use super::file_explorer::FileTabAction;
 use super::layout::{ChatStatus, Command, GroupId, TabId};
@@ -103,7 +105,8 @@ impl TabStep {
 /// What the strip asks for this frame.
 enum StripAction {
     Show(usize),
-    ShowTerminal(TabId),
+    /// A terminal or browser tab.
+    ShowTab(TabId),
     /// A tab's ✕, middle click or Close.
     Close(TabId),
     CloseOthers(TabId),
@@ -124,6 +127,7 @@ enum StripAction {
     MarkUnseen(usize, bool),
     NewChat,
     NewTerminal,
+    NewBrowserTab,
     NewFile,
     /// A file, untitled buffer, the scratchpad, a diff or a commit's tab.
     File(TabId, FileTabAction),
@@ -199,7 +203,30 @@ impl OxiApp {
                                     self.chat_tab(ui, wi, *chat, state, splits)
                                 }
                                 (StripTab::Terminal(id, n), _) => {
-                                    self.terminal_tab(ui, wi, *id, *n, state, splits)
+                                    let title = self.terminal_tab_title(wi, *id, *n);
+                                    let marks = PageMarks::default();
+                                    self.titled_tab(
+                                        ui,
+                                        wi,
+                                        *id,
+                                        (ICON_TERMINAL, &title),
+                                        marks,
+                                        state,
+                                        splits,
+                                    )
+                                }
+                                (StripTab::Browser(id), _) => {
+                                    let title = self.browser_tab_title(wi, *id);
+                                    let marks = self.browser_tabs.marks(&self.layout_root(wi), *id);
+                                    self.titled_tab(
+                                        ui,
+                                        wi,
+                                        *id,
+                                        (ICON_GLOBE, &title),
+                                        marks,
+                                        state,
+                                        splits,
+                                    )
                                 }
                                 (_, Some(label)) => self.file_tab(ui, tab, label, state, splits),
                                 (_, None) => None,
@@ -225,7 +252,7 @@ impl OxiApp {
             if let Some(picked) = self.tab_dropdown(ui, wi, &tabs, &labels, front) {
                 action = Some(match picked {
                     StripTab::Chat(chat) => StripAction::Show(chat.si),
-                    StripTab::Terminal(id, _) => StripAction::ShowTerminal(id),
+                    StripTab::Terminal(id, _) | StripTab::Browser(id) => StripAction::ShowTab(id),
                     other => StripAction::File(other.tab(), FileTabAction::Show),
                 });
             }
@@ -244,7 +271,7 @@ impl OxiApp {
                 self.select_session_in_workspace(wi, si);
                 self.reveal_chat_view();
             }
-            Some(StripAction::ShowTerminal(tab)) => self.show_terminal_tab(tab),
+            Some(StripAction::ShowTab(tab)) => self.show_tab(tab),
             Some(StripAction::Close(tab)) => self.request_close_tab(tab),
             Some(StripAction::CloseOthers(tab)) => {
                 self.request_close_tabs(Command::close_others(tab));
@@ -278,6 +305,7 @@ impl OxiApp {
                 self.reveal_chat_view();
             }
             Some(StripAction::NewTerminal) => self.open_terminal_tab(),
+            Some(StripAction::NewBrowserTab) => self.new_browser_tab(),
             Some(StripAction::NewFile) => self.new_untitled_file(),
             Some(StripAction::File(tab, action)) => self.file_tab_action(ui.ctx(), tab, action),
             None => {}
@@ -333,49 +361,77 @@ impl OxiApp {
         }
     }
 
-    /// One terminal tab: a terminal glyph, what runs in it, and ✕ (a pin when pinned). A middle
-    /// click closes it too.
-    fn terminal_tab(
+    /// One terminal or browser tab: its icon, its page's marks, its title, and ✕ (a pin when
+    /// pinned). A middle click closes it too.
+    #[allow(clippy::too_many_arguments)]
+    fn titled_tab(
         &self,
         ui: &mut Ui,
         wi: usize,
         tab: TabId,
-        n: usize,
+        (icon, title): (&str, &str),
+        marks: PageMarks,
         state: TabState,
         splits: SplitState,
     ) -> Option<StripAction> {
-        let title = self.terminal_tab_title(wi, tab, n);
         let text_color = if state.active {
             c_text()
         } else {
             c_text_muted()
         };
         let font = FontId::proportional(FS_SMALL);
+        let errors = (marks.errors > 0).then(|| {
+            let count = marks.errors.to_string();
+            ui.painter()
+                .layout_no_wrap(count, FontId::proportional(FS_TINY), c_error_fg())
+        });
+        let glyph_w = if marks.agent_active { GLYPH + GAP } else { 0.0 };
+        let marks_w = glyph_w + errors.as_ref().map_or(0.0, |count| count.size().x + GAP);
         let galley = ui
             .painter()
-            .layout_job(label_job(&title, font, text_color, 0.0));
+            .layout_job(label_job(title, font, text_color, marks_w));
         let cut_short = galley.elided;
-        let shell = TabShell::new(ui, galley.size().x, &title, state);
+        let announced = match marks.errors {
+            0 => title.to_owned(),
+            1 => format!("{title}, 1 error"),
+            n => format!("{title}, {n} errors"),
+        };
+        let shell = TabShell::new(ui, marks_w + galley.size().x, &announced, state);
         crate::ui::chrome::paint_icon_glyph(
             ui.painter(),
             shell.icon_center(),
-            ICON_TERMINAL,
+            icon,
             FS_SMALL,
             text_color,
         );
-        shell.paint_label(ui, shell.after_icon(), galley, text_color);
+        let mut left = shell.after_icon();
+        if marks.agent_active {
+            let glyph = egui::Rect::from_center_size(
+                egui::pos2(left + GLYPH / 2.0, shell.rect.center().y),
+                egui::vec2(GLYPH, GLYPH),
+            );
+            let response = ui.interact(glyph, shell.response.id.with("agent"), Sense::hover());
+            paint_status_glyph(ui, response, ChatStatus::Working);
+            left += glyph_w;
+        }
+        if let Some(count) = errors {
+            let next = left + count.size().x + GAP;
+            shell.paint_label(ui, left, count, c_error_fg());
+            left = next;
+        }
+        shell.paint_label(ui, left, galley, text_color);
         let pinned = self.tab_pinned(wi, tab);
         let mut action = shell
-            .corner(ui, &title, pinned, false)
+            .corner(ui, title, pinned, false)
             .map(|click| corner_action(click, tab, StripAction::Close(tab)));
         let mut response = shell.response;
         if cut_short {
-            response = response.on_hover_text(&title);
+            response = response.on_hover_text(title);
         }
         if action.is_none() && response.clicked() {
-            action = Some(StripAction::ShowTerminal(tab));
+            action = Some(StripAction::ShowTab(tab));
         }
-        if let Some(dropped) = self.tab_drop(ui, &response, tab, &title) {
+        if let Some(dropped) = self.tab_drop(ui, &response, tab, title) {
             action = Some(dropped);
         }
         response.context_menu(|ui| {
@@ -536,11 +592,18 @@ impl OxiApp {
                         &self.conv.workspaces[wi].sessions[chat.si].title,
                     ),
                     (StripTab::Terminal(id, n), _) => self.terminal_tab_title(wi, *id, *n),
+                    (StripTab::Browser(id), _) => self.browser_tab_title(wi, *id),
                     (_, Some(label)) => label.clone(),
                     (_, None) => continue,
                 };
+                let label: egui::WidgetText = match tab {
+                    StripTab::Browser(_) => {
+                        crate::ui::chrome::icon_label_job(ICON_GLOBE, &title, FS_SMALL, c_text())
+                    }
+                    _ => title.into(),
+                };
                 if ui
-                    .add(egui::Button::selectable(Some(tab.tab()) == front, title).truncate())
+                    .add(egui::Button::selectable(Some(tab.tab()) == front, label).truncate())
                     .clicked()
                 {
                     picked = Some(tab.clone());
@@ -815,7 +878,7 @@ fn tab_menu(
     picked
 }
 
-/// "+", after the last tab: a new chat, terminal or untitled file tab.
+/// "+", after the last tab: a new chat, terminal, browser or untitled file tab.
 fn new_tab_menu(ui: &mut Ui) -> Option<StripAction> {
     let mut picked = None;
     let button = menu_button(ui, ICON_PLUS, "New tab");
@@ -829,6 +892,16 @@ fn new_tab_menu(ui: &mut Ui) -> Option<StripAction> {
         let terminal = egui::Button::new("Terminal").shortcut_text(shortcut(egui::Key::T));
         if ui.add(terminal).clicked() {
             picked = Some(StripAction::NewTerminal);
+            ui.close();
+        }
+        let browser = egui::Button::new("Browser").shortcut_text(super::commands::shortcut_label(
+            egui::Modifiers::COMMAND
+                .plus(egui::Modifiers::ALT)
+                .plus(egui::Modifiers::SHIFT),
+            egui::Key::B,
+        ));
+        if ui.add(browser).clicked() {
+            picked = Some(StripAction::NewBrowserTab);
             ui.close();
         }
         // ⌥⌘N on macOS only: Ctrl+Alt+N is AltGr+N on some layouts.

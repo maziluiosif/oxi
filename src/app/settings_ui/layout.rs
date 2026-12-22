@@ -365,6 +365,7 @@ impl OxiApp {
             SettingsExitAction::NewChat => self.new_chat(),
             SettingsExitAction::NewTerminal => self.open_terminal_tab(),
             SettingsExitAction::NewFile => self.new_untitled_file(),
+            SettingsExitAction::NewBrowserTab => self.new_browser_tab(),
             SettingsExitAction::BackToChat => {
                 self.focus_active_view_next_frame();
             }
@@ -388,7 +389,6 @@ impl OxiApp {
                 self.show_history();
                 self.focus_active_view_next_frame();
             }
-            SettingsExitAction::ToggleBrowserPanel => self.toggle_browser_panel(),
             SettingsExitAction::CommandPalette => self.open_file_picker_with(">"),
             SettingsExitAction::ToggleGitBranches => {
                 self.toggle_source_control_tab(crate::app::git_panel::GitTab::Branches)

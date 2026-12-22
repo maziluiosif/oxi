@@ -133,6 +133,7 @@ fn label(app: &OxiApp, tab: &StripTab) -> String {
         }
         StripTab::Commit { hash, .. } => format!("Commit {hash}"),
         StripTab::Terminal(..) => "Terminal".into(),
+        StripTab::Browser(_) => "Browser".into(),
     }
 }
 

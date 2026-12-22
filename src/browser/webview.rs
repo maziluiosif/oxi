@@ -1,5 +1,5 @@
 //! Native OS WebView backend (`wry`: `WKWebView` on macOS, `WebView2` on Windows) for Oxi's
-//! integrated Browser panel.
+//! browser tabs.
 //!
 //! Unlike the headless Chromium + CDP backend, a native WebView renders directly as a child OS
 //! view inside Oxi's window with real OS keyboard/mouse/scroll input for the user (and persistent

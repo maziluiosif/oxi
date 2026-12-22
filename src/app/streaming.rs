@@ -37,7 +37,7 @@ impl OxiApp {
         self.conv.composer.alternate_send = false;
         match url {
             Some(url) => self.open_browser_url(&url),
-            None => self.toggle_browser_panel(),
+            None => self.new_browser_tab(),
         }
     }
 
@@ -1280,10 +1280,12 @@ mod browser_tests {
 
     #[test]
     #[ignore = "launches the integrated Chromium engine against an isolated local page"]
-    fn open_from_composer_loads_the_panel_without_an_agent() {
+    fn open_from_composer_loads_a_tab_without_an_agent() {
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
-        app.conv.browser_ui.open = false;
+        let mgr = BrowserManager::shared();
+        app.browser_tabs = crate::app::browser_tabs::BrowserTabs::new(mgr.clone());
+        app.restore_layouts();
         let server = crate::runtime::runtime().unwrap().block_on(async {
             let server = MockServer::start().await;
             Mock::given(path("/test"))
@@ -1299,10 +1301,9 @@ mod browser_tests {
         let before = app.active_session().messages.len();
         app.conv.composer.input = format!("deschide {url}");
         app.send_message();
-        assert!(app.conv.browser_ui.open);
+        assert!(app.browser_tab_in_front().is_some());
         assert!(app.conv.composer.input.is_empty());
         assert_eq!(app.active_session().messages.len(), before);
-        let mgr = BrowserManager::shared();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let snap = loop {
             let snap = mgr.pages().pop();

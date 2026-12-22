@@ -53,7 +53,7 @@ pub enum BrowserBackend {
     #[default]
     NativeWebView,
     /// Managed headless Chromium controlled over Chrome DevTools Protocol (CDP) and streamed
-    /// into the Browser panel.
+    /// into the browser tab.
     ChromiumCdp,
 }
 
@@ -196,19 +196,13 @@ pub struct AppSettings {
     /// first launch after the upgrade opens the right sidebar either way.)
     #[serde(default, skip_serializing)]
     pub(crate) git_width: Option<f32>,
-    /// Whether the right in-app browser panel is shown.
-    #[serde(default)]
-    pub browser_panel_open: bool,
-    /// Persisted width of the right browser panel.
-    #[serde(default = "default_browser_panel_width")]
-    pub browser_panel_width: f32,
-    /// Preferred engine backend for the built-in Browser panel.
+    /// Preferred engine backend for browser tabs.
     #[serde(default)]
     pub browser_backend: BrowserBackend,
     /// Optional custom path to a Chromium-based browser binary for the built-in browser.
     #[serde(default)]
     pub browser_binary_path: String,
-    /// Automatically reveal the browser panel when an agent uses a browser tool.
+    /// Bring a page an agent opens to the front of the group its chat isn't in (ticket 35).
     #[serde(default = "default_browser_auto_open")]
     pub browser_auto_open: bool,
     /// Max width of the chat message/composer column. Wider than the sidebar/git panel
@@ -415,10 +409,6 @@ fn default_right_sidebar_width() -> f32 {
 pub const RIGHT_SIDEBAR_W_MIN: f32 = 240.0;
 pub const RIGHT_SIDEBAR_W_MAX: f32 = 640.0;
 
-fn default_browser_panel_width() -> f32 {
-    520.0
-}
-
 fn default_browser_auto_open() -> bool {
     true
 }
@@ -498,8 +488,6 @@ impl Default for AppSettings {
             right_sidebar_tab: RightSidebarTab::default(),
             layout_v1_migrated: true,
             git_width: None,
-            browser_panel_open: false,
-            browser_panel_width: default_browser_panel_width(),
             browser_backend: BrowserBackend::default(),
             browser_binary_path: String::new(),
             browser_auto_open: default_browser_auto_open(),
