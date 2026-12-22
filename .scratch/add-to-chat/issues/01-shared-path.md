@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. Sections "Naming", "After choosing", "Limits". Decisions Q2, Q4, Q5.
 
