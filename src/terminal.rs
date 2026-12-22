@@ -932,6 +932,9 @@ impl TerminalSession {
         resp: &egui::Response,
     ) {
         let hovered = resp.hovered();
+        // A press on something over the terminal, like a menu, is not the terminal's: it leaves
+        // the selection alone, which the menu's items act on, and doesn't reach the program.
+        let uncovered = resp.contains_pointer();
         let (mode, encoding) = {
             match self.parser.lock() {
                 Ok(p) => (
@@ -959,9 +962,6 @@ impl TerminalSession {
             // Update the drag first. Wheel input can arrive while `Response::hovered()` is false
             // because egui gives the active drag exclusive pointer ownership.
             let events = ui.input(|i| i.events.clone());
-            // A press on something over the terminal, like its context menu, leaves the
-            // selection alone: the menu's items act on it.
-            let uncovered = resp.contains_pointer();
             for event in events {
                 match event {
                     Event::PointerButton {
@@ -1107,7 +1107,7 @@ impl TerminalSession {
                     pressed,
                     modifiers,
                 } => {
-                    if !rect.contains(pos) && self.mouse.held.is_none() {
+                    if !(rect.contains(pos) && uncovered) && self.mouse.held.is_none() {
                         continue;
                     }
                     let Some(base) = button_base(button) else {
