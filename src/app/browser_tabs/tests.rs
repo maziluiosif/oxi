@@ -16,6 +16,8 @@ use crate::browser::chat_identity::ChatIdentity;
 use crate::browser::fake_chromium::FakeChromium;
 use crate::browser::tools;
 
+mod side_by_side;
+
 const PAGE: &str = "http://localhost:3000/";
 const OTHER: &str = "http://localhost:3000/other";
 const THIRD: &str = "http://localhost:3000/third";
@@ -186,7 +188,7 @@ fn render(app: OxiApp) -> Harness<'static, OxiApp> {
                 1 | 2 => {}
                 _ => {
                     app.sync_browser_tabs(ui.ctx());
-                    app.handle_global_shortcuts(ui.ctx());
+                    app.handle_app_keys(ui.ctx());
                     app.browser_tabs.begin_frame();
                     if app.conv.settings_page.open {
                         return;

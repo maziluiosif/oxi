@@ -10,6 +10,7 @@ use eframe::egui::{
 use super::super::OxiApp;
 use super::super::layout::TabId;
 use super::TabAt;
+use super::keys::{hold_focus, page_widget};
 use super::pages::{PageEvent, page_action};
 use super::viewport::Viewport;
 use crate::browser::{BrowserManager, EngineStatus, PageId, PageSnapshot};
@@ -38,7 +39,7 @@ pub(super) struct PageView {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Focus {
     Address,
-    /// Away from whatever held it, so typing never lands in a chat beside the page.
+    /// Even before there is a page, so typing never lands in a chat beside it.
     Page,
 }
 
@@ -114,6 +115,12 @@ impl OxiApp {
         let view = &mut entry.view;
         let mut ask = None;
         let mut drawn = None;
+        let mut clicked = false;
+        let in_front = self.browser_tab_in_front() == Some(tab);
+        if !in_front {
+            // Asked for before another tab came to the front.
+            view.focus = None;
+        }
         Frame::new().fill(c_bg_main()).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ask = page.toolbar(ui, view);
@@ -132,12 +139,24 @@ impl OxiApp {
                 Some((id, snap)) => {
                     // Even before there is a picture: only a page on screen streams one.
                     drawn = Some((id.clone(), content));
+                    let widget = page.widget(&content_ui, content, in_front);
+                    clicked = widget.clicked() || widget.secondary_clicked();
                     if !status.using_native_webview {
-                        view.viewport.show(&mut content_ui, &engine, id, snap);
+                        view.viewport.show(&content_ui, &widget, &engine, id, snap);
                     }
                 }
-                None if !entry.link.is_none() => opening(&mut content_ui, &status),
-                None => ask = empty_page(&mut content_ui, &status).or(ask.take()),
+                None if !entry.link.is_none() => {
+                    page.widget(&content_ui, content, in_front);
+                    opening(&mut content_ui, &status);
+                }
+                None => {
+                    if !page.url.is_empty() {
+                        // Its page stopped or couldn't start. The keyboard stays here for when
+                        // it is back.
+                        page.widget(&content_ui, content, in_front);
+                    }
+                    ask = empty_page(&mut content_ui, &status).or(ask.take());
+                }
             }
             if view.console_open {
                 let mut console_ui = ui.new_child(egui::UiBuilder::new().max_rect(console));
@@ -148,6 +167,9 @@ impl OxiApp {
         });
         self.browser_tabs.drawn.extend(drawn);
         self.browser_tabs.tabs.insert(at, entry);
+        if clicked && !in_front {
+            self.focus_group_of(tab);
+        }
         match ask {
             Some(Ask::Load(address)) => self.load_in_tab(&root, tab, &address),
             Some(Ask::BrowserSettings) => {
@@ -168,6 +190,28 @@ impl Page<'_> {
         if let Some((id, _)) = &self.open {
             page_action(self.engine, id, work);
         }
+    }
+
+    /// The page as something that can have keyboard focus and, in Chromium, be clicked. A native
+    /// WebView is over it, and takes its clicks from the OS.
+    fn widget(&self, ui: &Ui, rect: egui::Rect, in_front: bool) -> egui::Response {
+        let sense = if self.engine.use_native_webview() {
+            egui::Sense::focusable_noninteractive()
+        } else {
+            egui::Sense::click_and_drag()
+        };
+        let widget = ui.interact(rect, page_widget(self.at), sense);
+        widget.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Other, ui.is_enabled(), "Web page")
+        });
+        if widget.clicked() || widget.secondary_clicked() {
+            widget.request_focus();
+        } else if !in_front {
+            // The other group came to the front, and what it shows may not take the keys.
+            widget.surrender_focus();
+        }
+        hold_focus(ui, widget.id);
+        widget
     }
 
     /// Back, forward, reload, the address, console and errors, screenshot, and open in the system
@@ -278,16 +322,16 @@ impl Page<'_> {
         );
         match view.focus.take() {
             Some(Focus::Address) => field.request_focus(),
-            Some(Focus::Page) => ui.memory_mut(|memory| {
-                if let Some(focused) = memory.focused() {
-                    memory.surrender_focus(focused);
-                }
-            }),
+            Some(Focus::Page) => ui.memory_mut(|m| m.request_focus(page_widget(self.at))),
             None => {}
         }
         let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         let address = view.address.trim();
-        (entered && !address.is_empty()).then(|| address.to_owned())
+        if !entered || address.is_empty() {
+            return None;
+        }
+        view.focus = Some(Focus::Page);
+        Some(address.to_owned())
     }
 
     /// What an agent is doing in the page, a passing notice, and why the page didn't open or load.

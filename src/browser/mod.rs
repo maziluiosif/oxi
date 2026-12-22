@@ -23,7 +23,10 @@ pub(crate) mod fake_chromium;
 pub(crate) mod ipc;
 mod page;
 pub(crate) mod tools;
+mod user_input;
 pub(crate) mod webview;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod webview_keys;
 pub(crate) mod ws;
 
 use std::collections::HashSet;
@@ -41,6 +44,7 @@ pub use cdp::{ConsoleEntry, NetworkError};
 pub(crate) use page::Page;
 pub use page::{AgentBrowserActivity, PageId, PageInfo, PageSnapshot, Popup};
 use page::{PageBackend, PageState};
+pub use user_input::{KeyStroke, UserInput};
 
 const DEFAULT_VIEWPORT_W: u32 = 1280;
 const DEFAULT_VIEWPORT_H: u32 = 800;
@@ -239,6 +243,15 @@ impl BrowserManager {
             .as_ref()
         {
             ctx.request_repaint_after(delay);
+        }
+    }
+
+    /// Puts text on the system clipboard, with the next frame.
+    fn copy_text(&self, text: &str) {
+        let ctx = self.repaint_ctx.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ctx) = ctx.as_ref() {
+            ctx.copy_text(text.to_owned());
+            ctx.request_repaint();
         }
     }
 
@@ -1017,84 +1030,6 @@ impl BrowserManager {
         }
         Ok(())
     }
-
-    /// Forward a direct user click from a browser tab. Like the other `user_`
-    /// calls, only for Chromium pages: native WebViews take input from the OS.
-    pub async fn user_click(
-        self: &Arc<Self>,
-        id: &PageId,
-        x: f64,
-        y: f64,
-        button: &str,
-        clicks: u32,
-    ) -> Result<(), String> {
-        let page = self.page(id)?;
-        if let Some(cdp) = page.chromium() {
-            let _input = cdp.input.lock().await;
-            page.outcome(dispatch_mouse_click(&cdp.session, x, y, button, clicks).await)?;
-        }
-        self.after_user_input(&page, Duration::from_millis(120))
-            .await;
-        Ok(())
-    }
-
-    /// Forward a direct user mouse wheel event from a browser tab.
-    pub async fn user_wheel(
-        self: &Arc<Self>,
-        id: &PageId,
-        x: f64,
-        y: f64,
-        dx: f64,
-        dy: f64,
-    ) -> Result<(), String> {
-        let page = self.page(id)?;
-        if let Some(cdp) = page.chromium() {
-            let _input = cdp.input.lock().await;
-            let _ = cdp
-                .session
-                .send(
-                    "Input.dispatchMouseEvent",
-                    json!({
-                        "type": "mouseWheel",
-                        "x": x,
-                        "y": y,
-                        "deltaX": dx,
-                        "deltaY": dy,
-                    }),
-                )
-                .await;
-        }
-        self.after_user_input(&page, Duration::from_millis(80))
-            .await;
-        Ok(())
-    }
-
-    /// Forward direct text typing from a browser tab.
-    pub async fn user_insert_text(self: &Arc<Self>, id: &PageId, text: &str) -> Result<(), String> {
-        let page = self.page(id)?;
-        if let Some(cdp) = page.chromium() {
-            let _input = cdp.input.lock().await;
-            let _ = cdp
-                .session
-                .send("Input.insertText", json!({"text": text}))
-                .await;
-        }
-        self.after_user_input(&page, Duration::from_millis(60))
-            .await;
-        Ok(())
-    }
-
-    /// Forward a direct special key from a browser tab.
-    pub async fn user_press_key(self: &Arc<Self>, id: &PageId, key: &str) -> Result<(), String> {
-        let page = self.page(id)?;
-        if let Some(cdp) = page.chromium() {
-            let _input = cdp.input.lock().await;
-            let _ = dispatch_named_key(&cdp.session, key).await;
-        }
-        self.after_user_input(&page, Duration::from_millis(80))
-            .await;
-        Ok(())
-    }
 }
 
 fn no_such_page(id: &PageId) -> String {
@@ -1598,14 +1533,15 @@ mod tests {
         let (fake, mgr) = FakeChromium::start().await;
         let (a, b) = (open(&mgr, A).await, open(&mgr, B).await);
 
-        mgr.user_insert_text(&a, "for a").await.unwrap();
+        mgr.user_input(&a, UserInput::Text("for a".into())).unwrap();
         mgr.type_text(&b, None, None, "for b", false, false)
             .await
             .unwrap();
         mgr.resize_page(&b, 700, 500).await.unwrap();
         mgr.note_agent_activity(&b, "Agent typing");
 
-        assert_eq!(fake.typed(&fake.showing(A)), "for a");
+        let target = fake.showing(A);
+        eventually("the text", || fake.typed(&target) == "for a").await;
         assert_eq!(fake.typed(&fake.showing(B)), "for b");
         let (a, b) = (
             mgr.page_snapshot(&a).unwrap(),
@@ -1666,15 +1602,7 @@ mod tests {
                 mgr.console_logs(&id, false).await,
                 mgr.wait_for(&id, None, None, 100).await,
                 mgr.resize_page(&id, 800, 600).await.map(|()| String::new()),
-                mgr.user_click(&id, 1.0, 1.0, "left", 1)
-                    .await
-                    .map(|()| String::new()),
-                mgr.user_wheel(&id, 1.0, 1.0, 0.0, 1.0)
-                    .await
-                    .map(|()| String::new()),
-                mgr.user_insert_text(&id, "x").await.map(|()| String::new()),
-                mgr.user_press_key(&id, "Enter")
-                    .await
+                mgr.user_input(&id, UserInput::Text("x".into()))
                     .map(|()| String::new()),
                 mgr.close_page(&id).await.map(|()| String::new()),
             ];
@@ -1959,21 +1887,49 @@ Connection: close
     }
 
     #[tokio::test]
-    async fn a_shown_page_comes_to_the_front_of_its_window() {
+    async fn a_page_gets_its_keys_in_the_order_they_came() {
         let (fake, mgr) = FakeChromium::start().await;
         let a = open(&mgr, A).await;
-        mgr.set_shown(std::slice::from_ref(&a));
         let target = fake.showing(A);
-        let raised = || {
-            fake.commands(&target)
-                .iter()
-                .filter(|c| *c == "Page.bringToFront")
-                .count()
-        };
-        eventually("the page to be raised", || raised() == 1).await;
-        // Its popup opens as a tab over it, and would freeze its picture.
+        let text: String = ('a'..='z').cycle().take(200).collect();
+        for letter in text.chars() {
+            let letter = letter.to_string();
+            let stroke = KeyStroke {
+                key: eframe::egui::Key::from_name(&letter.to_uppercase()).unwrap(),
+                physical_key: None,
+                modifiers: eframe::egui::Modifiers::NONE,
+                pressed: true,
+                repeat: false,
+                text: Some(letter),
+            };
+            mgr.user_input(&a, UserInput::Key(stroke)).unwrap();
+        }
+        eventually("the text", || fake.typed(&target).len() == text.len()).await;
+        assert_eq!(fake.typed(&target), text);
+    }
+
+    #[tokio::test]
+    async fn a_shown_page_renders_even_behind_another_in_its_window() {
+        let (fake, mgr) = FakeChromium::start().await;
+        let a = mgr.open_page(None).await.unwrap();
+        let target = fake.showing("about:blank");
+        assert!(!fake.kept_visible(&target));
+        // Its popup is a tab over it, in the same window. Both are shown, side by side.
         fake.open_popup(&target);
-        eventually("the page to be raised again", || raised() == 2).await;
+        let mut popups = Vec::new();
+        eventually("the popup", || {
+            popups.extend(mgr.take_popups());
+            !popups.is_empty()
+        })
+        .await;
+        mgr.set_shown(&[a.clone(), popups[0].page.clone()]);
+        eventually("both to render", || {
+            fake.kept_visible(&target) && fake.kept_visible("popup")
+        })
+        .await;
+        mgr.set_shown(&[a]);
+        eventually("the hidden one to rest", || !fake.kept_visible("popup")).await;
+        assert!(fake.kept_visible(&target));
     }
 
     #[tokio::test]
@@ -2114,11 +2070,145 @@ Connection: close
         })
         .await;
 
+        // It shares its opener's window. Side by side, both stay live.
+        mgr.set_shown(&[other.clone(), popup.clone()]);
+        mgr.eval_js(
+            popup,
+            "void setInterval(() => document.getElementById('out').textContent = Date.now(), 50)",
+        )
+        .await
+        .unwrap();
+        // Past what driving them alone would stream.
+        tokio::time::sleep(Duration::from_secs(9)).await;
+        let frames = || [&other, popup].map(|p| mgr.page_snapshot(p).unwrap().frame_seq);
+        let mut seen = [frames(), frames()];
+        let mut fresh = [0, 0];
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            seen = [seen[1], frames()];
+            for page in [0, 1] {
+                fresh[page] += usize::from(seen[0][page] != seen[1][page]);
+            }
+        }
+        assert!(
+            fresh.iter().all(|new| *new >= 10),
+            "a page and its popup should both be live: {fresh:?} pictures in 2 s"
+        );
+
+        live_user_input(&mgr, &other, popup).await;
+
         for id in [&page, &other, popup] {
             assert!(mgr.engine_status().running);
             mgr.close_page(id).await.unwrap();
         }
         assert!(!mgr.engine_status().running, "stops with its last page");
         server.abort();
+    }
+
+    /// Clicks, scrolls and types in two pages side by side, as the user would.
+    async fn live_user_input(mgr: &Arc<BrowserManager>, a: &PageId, b: &PageId) {
+        use eframe::egui::{Context, Key, Modifiers, OutputCommand};
+        let cmd = if cfg!(target_os = "macos") {
+            Modifiers::MAC_CMD | Modifiers::COMMAND
+        } else {
+            Modifiers::CTRL | Modifiers::COMMAND
+        };
+        let stroke = |key: Key, modifiers, text: Option<&str>| KeyStroke {
+            key,
+            physical_key: Some(key),
+            modifiers,
+            pressed: true,
+            repeat: false,
+            text: text.map(str::to_string),
+        };
+        let is = async |page: &PageId, script: &str, expected: &str| {
+            let mut last = String::new();
+            for _ in 0..100 {
+                last = mgr.eval_js(page, script).await.unwrap();
+                if last == expected {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("{script} is {last:?}, not {expected:?}");
+        };
+        let clipboard = Context::default();
+        mgr.set_repaint_ctx(clipboard.clone());
+        for page in [a, b] {
+            mgr.eval_js(
+                page,
+                "void (document.body.innerHTML = '<textarea id=t style=\"position:fixed;left:0;top:0;width:300px;height:100px\"></textarea><div style=\"height:5000px\"></div>', window.keys = [], addEventListener('keydown', e => keys.push(e.key + (e.metaKey || e.ctrlKey ? '+' : ''))))",
+            )
+            .await
+            .unwrap();
+            let click = UserInput::Click {
+                at: (50.0, 50.0),
+                button: "left",
+                clicks: 1,
+            };
+            mgr.user_input(page, click).unwrap();
+        }
+        let value = "document.getElementById('t').value";
+        for (page, letters) in [(a, "xyz"), (b, "uvw")] {
+            for letter in letters.chars() {
+                let letter = letter.to_string();
+                let key = Key::from_name(&letter.to_uppercase()).unwrap();
+                let press = stroke(key, Modifiers::NONE, Some(&letter));
+                mgr.user_input(page, UserInput::Key(press)).unwrap();
+            }
+        }
+        is(a, value, "xyz").await;
+        is(b, value, "uvw").await;
+
+        // The caret moves, and shortcuts reach the page: its own, and the editing ones.
+        let press = |page, key, modifiers| {
+            let press = stroke(key, modifiers, None);
+            mgr.user_input(page, UserInput::Key(press)).unwrap();
+        };
+        press(a, Key::ArrowLeft, Modifiers::NONE);
+        press(a, Key::Backspace, Modifiers::NONE);
+        is(a, value, "xz").await;
+        press(a, Key::Z, cmd);
+        is(a, value, "xyz").await;
+        press(a, Key::F, cmd);
+        press(a, Key::Escape, Modifiers::NONE);
+        is(a, "keys.slice(-2).join()", "f+,Escape").await;
+
+        // Copied in one page, pasted in the other, by way of the system clipboard.
+        press(a, Key::A, cmd);
+        mgr.user_input(a, UserInput::Copy(stroke(Key::C, cmd, None)))
+            .unwrap();
+        let mut copied = Vec::new();
+        eventually("the copy", || {
+            copied.extend(clipboard.output_mut(|o| std::mem::take(&mut o.commands)));
+            !copied.is_empty()
+        })
+        .await;
+        assert!(matches!(&copied[..], [OutputCommand::CopyText(text)] if text == "xyz"));
+        mgr.eval_js(
+            b,
+            "void addEventListener('paste', () => keys.push('paste'))",
+        )
+        .await
+        .unwrap();
+        let paste = UserInput::Paste(stroke(Key::V, cmd, None), "\"é\n".into());
+        mgr.user_input(b, paste).unwrap();
+        is(b, value, "uvw\"é\n").await;
+        is(b, "keys.at(-1)", "paste").await;
+        mgr.user_input(a, UserInput::Copy(stroke(Key::X, cmd, None)))
+            .unwrap();
+        is(a, value, "").await;
+
+        for page in [a, b] {
+            mgr.user_input(
+                page,
+                UserInput::Wheel {
+                    at: (500.0, 300.0),
+                    delta: (0.0, 200.0),
+                },
+            )
+            .unwrap();
+            is(page, "scrollY > 0", "true").await;
+        }
     }
 }

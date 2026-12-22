@@ -1,5 +1,5 @@
 //! Native WebViews (`WKWebView` / `WebView2`) in the window: where each page goes, and when it
-//! hides. They sit above everything oxi draws.
+//! hides, and when it has the keyboard. They sit above everything oxi draws.
 
 use std::time::Duration;
 
@@ -7,6 +7,7 @@ use eframe::egui;
 
 use super::super::OxiApp;
 use super::super::tab_strip::TabDrag;
+use super::keys::{oxi_keeps, page_widget};
 use crate::browser::PageId;
 use crate::browser::webview::NativeWebViewHost;
 
@@ -15,7 +16,9 @@ impl OxiApp {
     /// Left unattached in headless/server/test runs, where pages run in Chromium instead.
     pub(crate) fn attach_native_webview(&mut self) {
         if crate::settings::BrowserBackend::native_supported() && self.native_webview.is_none() {
-            self.native_webview = Some(NativeWebViewHost::new());
+            self.native_webview = Some(NativeWebViewHost::new(|modifiers, key, physical| {
+                oxi_keeps(modifiers, key, physical, cfg!(target_os = "macos"))
+            }));
             self.browser_tabs
                 .engine
                 .set_backend(self.conv.settings.browser_backend);
@@ -45,7 +48,8 @@ impl OxiApp {
     }
 
     /// Tells the engine which pages are on screen, and places the native ones: each at its tab's
-    /// rect, or hidden. Call after everything has been drawn.
+    /// rect, or hidden. Then the OS's keyboard focus follows egui's into and out of a page, or
+    /// egui's follows a click in one. Call after everything has been drawn.
     pub(crate) fn sync_native_webview(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let engine = std::sync::Arc::clone(&self.browser_tabs.engine);
         let drawn = &self.browser_tabs.drawn;
@@ -54,29 +58,58 @@ impl OxiApp {
         if self.native_webview.is_none() {
             return;
         }
+        let native = engine.use_native_webview();
         let mut shown = Vec::new();
-        if engine.use_native_webview() {
+        if native {
             shown = self.uncovered_pages(ctx);
             if shown.len() < on_screen.len() {
                 // What covers a page counts as visible for one frame after it goes.
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
-        let clicked_outside = ctx.input(|i| {
-            i.pointer.any_pressed()
-                && i.pointer
-                    .interact_pos()
-                    .is_none_or(|pos| !self.browser_tabs.drawn.iter().any(|(_, r)| r.contains(pos)))
-        });
         let ppp = ctx.pixels_per_point();
         let bounds: Vec<_> = shown
             .into_iter()
             .map(|(page, rect)| (page, to_px(rect, ppp)))
             .collect();
-        if let Some(host) = self.native_webview.as_mut() {
-            let reclaim_focus =
-                host.is_running() && (clicked_outside || ctx.egui_wants_keyboard_input());
-            host.sync(frame, &bounds, reclaim_focus);
+        let keys_in = self.page_with_keys(ctx);
+        let Some(host) = self.native_webview.as_mut() else {
+            return;
+        };
+        host.sync(frame, &bounds);
+        host.set_drawn_page_has_keys(!native && keys_in.is_some());
+        let wanted = keys_in.filter(|_| native);
+        let window_focused = ctx.input(|i| i.focused);
+        if let Some(page) = host.sync_focus(wanted.as_ref(), window_focused) {
+            self.page_clicked(ctx, &page);
+            ctx.request_repaint();
+        }
+    }
+
+    /// The user clicked into native page `page`: it has the keyboard, and its group comes to the
+    /// front.
+    pub(super) fn page_clicked(&mut self, ctx: &egui::Context, page: &PageId) {
+        let Some(at) = self.browser_tabs.tab_of(page).cloned() else {
+            return;
+        };
+        ctx.memory_mut(|memory| memory.request_focus(page_widget(&at)));
+        if self.browser_tab_in_front() != Some(at.1) {
+            self.focus_group_of(at.1);
+        }
+    }
+
+    /// Adds the keys oxi kept from a native page to the frame's `input`, as if its own window had
+    /// got them. Called from `raw_input_hook`.
+    pub(crate) fn take_keys_kept_from_page(&mut self, input: &mut egui::RawInput) {
+        let Some(host) = &self.native_webview else {
+            return;
+        };
+        for event in host.take_kept_keys() {
+            if let egui::Event::Key { modifiers, .. } = &event {
+                // The handlers read the frame's modifiers, which only oxi's window keeps up.
+                input.modifiers = *modifiers;
+            }
+            input.events.push(event);
         }
     }
 }

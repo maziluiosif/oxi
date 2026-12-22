@@ -160,10 +160,7 @@ fn a_restored_page_that_cannot_load_says_why_and_reload_tries_again() {
     // Not the title of the browser's error page.
     harness.get_by_label("Close My app");
 
-    let navigations = |fake: &FakeChromium| {
-        let commands = fake.commands(&fake.showing(REFUSED));
-        commands.iter().filter(|c| *c == "Page.navigate").count()
-    };
+    let navigations = |fake: &FakeChromium| fake.navigations(&fake.showing(REFUSED));
     let before = navigations(&fake);
     harness.get_by_label("Reload").click();
     harness.run_steps(2);
@@ -369,4 +366,44 @@ fn an_agent_hears_why_a_restored_page_cannot_start() {
     let switch = json!({"action": "switch", "tab_id": format!("tab-{}", tab.number())});
     let error = call(&mut app, Some(&me), tools::TABS, switch).unwrap_err();
     assert!(error.contains("oxi is quitting"), "{error}");
+}
+
+fn typing_in_page(harness: &Harness<'_, OxiApp>, tab: TabId) -> bool {
+    let at = (harness.state().layout_root(0), tab);
+    harness.ctx.memory(|m| m.focused()) == Some(crate::app::browser_tabs::keys::page_widget(&at))
+}
+
+#[test]
+fn a_tab_keeps_the_keyboard_while_its_page_opens_and_after_the_engine_stops() {
+    let (app, fake, tab) = restarted_with("keyboard", PAGE);
+    let mut harness = render(app);
+    let show_focused = |harness: &mut Harness<'_, OxiApp>| {
+        harness.state_mut().show_browser_tab(tab);
+        assert!(harness.state_mut().focus_browser_tab_in_front());
+        harness.run_steps(1);
+    };
+    show_focused(&mut harness);
+    assert_eq!(page_of(harness.state(), tab), None, "still opening");
+    assert!(typing_in_page(&harness, tab));
+    step_until(&mut harness, "the page", |app| page_of(app, tab).is_some());
+    assert!(typing_in_page(&harness, tab));
+
+    fake.crash();
+    step_until(&mut harness, "the news", |app| page_of(app, tab).is_none());
+    harness.run_steps(3);
+    assert!(typing_in_page(&harness, tab));
+    harness.event(egui::Event::Text("lost".into()));
+    harness.run_steps(1);
+    assert_eq!(harness.state().conv.composer.input, "");
+
+    // As when an agent switches to it. (A click on Reload takes the keyboard, on any page.)
+    let root = harness.state().layout_root(0);
+    harness.state_mut().wake_page(&root, tab);
+    step_until(&mut harness, "the page again", |app| {
+        page_of(app, tab).is_some()
+    });
+    harness.event(egui::Event::Text("typed".into()));
+    step_until(&mut harness, "the text", |_| {
+        fake.typed(&fake.showing(PAGE)) == "typed"
+    });
 }

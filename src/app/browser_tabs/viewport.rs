@@ -1,22 +1,20 @@
-//! A Chromium page inside its tab: its live picture, and the clicks, scrolling and keys that go to
+//! A Chromium page inside its tab: its live picture, and the clicks and scrolling that go to
 //! it. A native WebView draws itself and takes its input from the OS.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Color32, ColorImage, Key, RichText, Sense, Stroke, TextureHandle, TextureOptions, Ui,
+    self, Align2, Color32, ColorImage, FontId, Response, Stroke, TextureHandle, TextureOptions, Ui,
     Vec2,
 };
 
 use super::pages::page_action;
-use crate::browser::{BrowserManager, PageId, PageSnapshot};
+use crate::browser::{BrowserManager, PageId, PageSnapshot, UserInput};
 use crate::theme::*;
 
 #[derive(Default)]
 pub(super) struct Viewport {
-    /// The page has keyboard focus.
-    focused: bool,
     texture: Option<TextureHandle>,
     uploaded_frame_seq: u64,
     last_refresh: Option<Instant>,
@@ -87,49 +85,47 @@ impl Viewport {
         }
     }
 
-    /// Draws `page` into the rest of `ui` and sends it the input meant for it.
+    /// Draws `page` over `widget`, and sends it the clicks and scrolling there. Its keys go
+    /// another way ([`super::keys`]).
     pub(super) fn show(
         &mut self,
-        ui: &mut Ui,
+        ui: &Ui,
+        widget: &Response,
         engine: &Arc<BrowserManager>,
         page: &PageId,
         snap: &PageSnapshot,
     ) {
-        let Vec2 { x: vp_w, y: vp_h } = ui.available_size();
+        let area = widget.rect;
         self.upload_frame(ui.ctx(), snap);
         self.refresh(ui.ctx(), engine, page);
-        self.fit_page(engine, page, snap, Vec2::new(vp_w, vp_h));
+        self.fit_page(engine, page, snap, area.size());
+        ui.painter().rect_filled(area, 0.0, c_bg_main());
         let Some(tex) = self.texture.as_ref() else {
-            ui.centered_and_justified(|ui| {
-                ui.label(
-                    RichText::new("Loading page preview...")
-                        .size(FS_SMALL)
-                        .color(c_text_muted()),
-                );
-            });
+            ui.painter().text(
+                area.center(),
+                Align2::CENTER_CENTER,
+                "Loading page preview...",
+                FontId::proportional(FS_SMALL),
+                c_text_muted(),
+            );
             return;
         };
 
         let tex_size = tex.size_vec2();
-        let scale = (vp_w / tex_size.x.max(1.0)).min(vp_h / tex_size.y.max(1.0));
-        let draw_size = Vec2::new((tex_size.x * scale).max(1.0), (tex_size.y * scale).max(1.0));
-
-        let (area_rect, response) =
-            ui.allocate_exact_size(Vec2::new(vp_w, vp_h), Sense::click_and_drag());
+        let scale = (area.width() / tex_size.x.max(1.0)).min(area.height() / tex_size.y.max(1.0));
+        let draw_size = (tex_size * scale).max(Vec2::splat(1.0));
         let img_pos = egui::pos2(
-            area_rect.left() + ((vp_w - draw_size.x) * 0.5).max(0.0),
-            area_rect.top(),
+            area.left() + ((area.width() - draw_size.x) * 0.5).max(0.0),
+            area.top(),
         );
         let img_rect = egui::Rect::from_min_size(img_pos, draw_size);
-
-        ui.painter().rect_filled(area_rect, 0.0, c_bg_main());
         ui.painter().image(
             tex.id(),
             img_rect,
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             Color32::WHITE,
         );
-        if self.focused {
+        if widget.has_focus() {
             ui.painter().rect_stroke(
                 img_rect,
                 0.0,
@@ -138,112 +134,43 @@ impl Viewport {
             );
         }
 
-        let map_pos = |pos: egui::Pos2| -> Option<(f64, f64)> {
+        let on_page = |pos: egui::Pos2| -> Option<(f64, f64)> {
             if !img_rect.contains(pos) {
                 return None;
             }
-            let nx = ((pos.x - img_rect.left()) / img_rect.width().max(1.0)) as f64;
-            let ny = ((pos.y - img_rect.top()) / img_rect.height().max(1.0)) as f64;
-            Some((nx * (snap.viewport_w as f64), ny * (snap.viewport_h as f64)))
+            let at = (pos - img_rect.min) / img_rect.size();
+            Some((
+                f64::from(at.x) * f64::from(snap.viewport_w),
+                f64::from(at.y) * f64::from(snap.viewport_h),
+            ))
         };
-
-        if response.double_clicked()
-            && let Some(pos) = response.interact_pointer_pos()
-            && let Some((x, y)) = map_pos(pos)
+        let click = if widget.double_clicked() {
+            Some(("left", 2))
+        } else if widget.clicked() {
+            Some(("left", 1))
+        } else if widget.secondary_clicked() {
+            Some(("right", 1))
+        } else {
+            None
+        };
+        let mut inputs = Vec::new();
+        if let Some((button, clicks)) = click
+            && let Some(at) = widget.interact_pointer_pos().and_then(on_page)
         {
-            self.focused = true;
-            page_action(engine, page, move |m, id| async move {
-                m.user_click(&id, x, y, "left", 2).await
-            });
-        } else if response.clicked()
-            && let Some(pos) = response.interact_pointer_pos()
-            && let Some((x, y)) = map_pos(pos)
-        {
-            self.focused = true;
-            page_action(engine, page, move |m, id| async move {
-                m.user_click(&id, x, y, "left", 1).await
-            });
-        } else if response.secondary_clicked()
-            && let Some(pos) = response.interact_pointer_pos()
-            && let Some((x, y)) = map_pos(pos)
-        {
-            self.focused = true;
-            page_action(engine, page, move |m, id| async move {
-                m.user_click(&id, x, y, "right", 1).await
-            });
-        } else if ui.input(|i| i.pointer.any_pressed()) && !response.hovered() && self.focused {
-            self.focused = false;
+            inputs.push(UserInput::Click { at, button, clicks });
         }
-
-        // Scroll forwarding when hovering over the browser viewport.
-        if response.hovered() {
-            let (scroll_delta, pointer_pos) = ui.input(|i| {
-                (
-                    i.smooth_scroll_delta,
-                    i.pointer.hover_pos().unwrap_or(img_rect.center()),
-                )
-            });
-            if scroll_delta.length_sq() > 1.0
-                && let Some((x, y)) = map_pos(pointer_pos)
+        if widget.hovered() {
+            let (scroll, pointer) = ui.input(|i| (i.smooth_scroll_delta, i.pointer.hover_pos()));
+            if scroll.length_sq() > 1.0
+                && let Some(at) = pointer.and_then(on_page)
             {
-                let dx = -(scroll_delta.x as f64);
-                let dy = -(scroll_delta.y as f64);
-                page_action(engine, page, move |m, id| async move {
-                    m.user_wheel(&id, x, y, dx, dy).await
-                });
+                let delta = (-f64::from(scroll.x), -f64::from(scroll.y));
+                inputs.push(UserInput::Wheel { at, delta });
             }
         }
-
-        // Keyboard forwarding when the browser viewport has focus (and URL bar does not).
-        if self.focused && !ui.ctx().egui_wants_keyboard_input() {
-            let mut text_to_send = String::new();
-            let mut keys_to_send: Vec<&'static str> = Vec::new();
-            ui.input(|i| {
-                for ev in &i.events {
-                    match ev {
-                        egui::Event::Text(t) | egui::Event::Paste(t) if !t.is_empty() => {
-                            text_to_send.push_str(t)
-                        }
-                        egui::Event::Key {
-                            key,
-                            pressed: true,
-                            modifiers,
-                            ..
-                        } if !modifiers.command && !modifiers.ctrl => {
-                            let mapped = match key {
-                                Key::Enter => Some("Enter"),
-                                Key::Backspace => Some("Backspace"),
-                                Key::Delete => Some("Delete"),
-                                Key::Tab => Some("Tab"),
-                                Key::Escape => Some("Escape"),
-                                Key::ArrowUp => Some("ArrowUp"),
-                                Key::ArrowDown => Some("ArrowDown"),
-                                Key::ArrowLeft => Some("ArrowLeft"),
-                                Key::ArrowRight => Some("ArrowRight"),
-                                Key::Home => Some("Home"),
-                                Key::End => Some("End"),
-                                Key::PageUp => Some("PageUp"),
-                                Key::PageDown => Some("PageDown"),
-                                _ => None,
-                            };
-                            if let Some(k) = mapped {
-                                keys_to_send.push(k);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            });
-            if !text_to_send.is_empty() {
-                page_action(engine, page, move |m, id| async move {
-                    m.user_insert_text(&id, &text_to_send).await
-                });
-            }
-            for k in keys_to_send {
-                page_action(engine, page, move |m, id| async move {
-                    m.user_press_key(&id, k).await
-                });
-            }
+        for input in inputs {
+            // It fails only for a page that has just closed.
+            let _ = engine.user_input(page, input);
         }
     }
 }

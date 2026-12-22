@@ -23,7 +23,10 @@ struct Target {
     typed: String,
     /// Shows the browser's own error page in place of its address.
     failed: bool,
-    commands: Vec<String>,
+    navigations: usize,
+    /// Every `Input.` command's parameters.
+    input: Vec<Value>,
+    kept_visible: bool,
     streaming: bool,
     events: Option<Events>,
 }
@@ -108,8 +111,19 @@ impl FakeChromium {
         self.state().targets[target].streaming
     }
 
-    pub(crate) fn commands(&self, target: &str) -> Vec<String> {
-        self.state().targets[target].commands.clone()
+    /// It renders even when another page covers it in its window.
+    pub(crate) fn kept_visible(&self, target: &str) -> bool {
+        self.state().targets[target].kept_visible
+    }
+
+    /// The clicks, scrolls and keys a page was given.
+    pub(crate) fn input(&self, target: &str) -> Vec<Value> {
+        self.state().targets[target].input.clone()
+    }
+
+    /// How often a page was told to load an address.
+    pub(crate) fn navigations(&self, target: &str) -> usize {
+        self.state().targets[target].navigations
     }
 
     pub(crate) fn has_quit(&self) -> bool {
@@ -283,9 +297,12 @@ impl FakeChromium {
         let Some(target) = state.targets.get_mut(id) else {
             return json!({});
         };
-        target.commands.push(method.to_string());
+        if method.starts_with("Input.") {
+            target.input.push(params.clone());
+        }
         match method {
             "Page.navigate" => {
+                target.navigations += 1;
                 let url = params["url"].as_str().unwrap();
                 // Loading the same address again replaces its entry.
                 if target.history.last().is_none_or(|last| last != url) {
@@ -317,6 +334,12 @@ impl FakeChromium {
             }
             "Page.startScreencast" => target.streaming = true,
             "Page.stopScreencast" => target.streaming = false,
+            "Emulation.setFocusEmulationEnabled" => {
+                target.kept_visible = params["enabled"].as_bool().unwrap();
+            }
+            "Input.dispatchKeyEvent" => target
+                .typed
+                .push_str(params["text"].as_str().unwrap_or_default()),
             "Input.insertText" => target.typed.push_str(params["text"].as_str().unwrap()),
             _ => {}
         }

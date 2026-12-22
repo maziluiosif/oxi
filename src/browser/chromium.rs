@@ -6,7 +6,7 @@
 
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::page::{FrameImage, Page, PageBackend, PageId, PageState, Popup};
+use super::user_input::InputQueue;
 use super::{BrowserManager, cdp, discovery, wait_for_ready_state};
 
 /// How long a page keeps streaming frames after the last call on it.
@@ -32,6 +33,8 @@ pub(super) struct CdpPage {
     /// Keeps the steps of one click or key press together. Separate from `calls`, so the user can
     /// still use a page an agent is waiting on.
     pub input: AsyncMutex<()>,
+    /// What the user did in the page that it hasn't been given yet.
+    queued_input: Mutex<InputQueue>,
     /// Whether the screencast is on. Held while it starts, stops or changes size.
     stream: AsyncMutex<bool>,
     shown: AtomicBool,
@@ -49,6 +52,7 @@ impl CdpPage {
             browser,
             calls: Arc::new(AsyncMutex::new(())),
             input: AsyncMutex::new(()),
+            queued_input: Mutex::default(),
             stream: AsyncMutex::new(false),
             shown: AtomicBool::new(false),
             driven_at: Mutex::new(None),
@@ -56,6 +60,10 @@ impl CdpPage {
             refreshing: AtomicBool::new(false),
             refresh_again: AtomicBool::new(false),
         }
+    }
+
+    pub(super) fn queued_input(&self) -> MutexGuard<'_, InputQueue> {
+        self.queued_input.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn is_driven(&self) -> bool {
@@ -118,9 +126,11 @@ impl CdpPage {
         let mut on = self.stream.lock().await;
         let wanted = self.is_watched();
         if wanted && !*on {
+            self.keep_visible(true).await;
             self.start_stream(size).await;
         } else if !wanted && *on {
             self.session.stop_screencast().await;
+            self.keep_visible(false).await;
         }
         *on = wanted;
     }
@@ -133,9 +143,17 @@ impl CdpPage {
         }
     }
 
-    /// A page shares its window with the pages it opened, and only the front one renders.
-    async fn bring_to_front(&self) {
-        let _ = self.session.send("Page.bringToFront", json!({})).await;
+    /// Render the page as the one in front of its window, whether or not it is. It shares the
+    /// window with the pages it opened, and Chromium renders only one of them otherwise. It also
+    /// keeps the page's own keyboard focus, so it shows a caret beside another page.
+    async fn keep_visible(&self, keep: bool) {
+        let _ = self
+            .session
+            .send(
+                "Emulation.setFocusEmulationEnabled",
+                json!({"enabled": keep}),
+            )
+            .await;
     }
 
     async fn close_target(&self) {
@@ -399,7 +417,7 @@ impl BrowserManager {
         engine: &mut Chromium,
         url: Option<&str>,
     ) -> Result<Arc<Page>, String> {
-        // A window of its own: pages sharing one can't both render.
+        // A window of its own, as in any browser that opens one page beside another.
         let created = engine
             .browser
             .send(
@@ -551,12 +569,6 @@ impl BrowserManager {
                     opener: opener.as_ref().map(|p| p.id.clone()),
                 });
                 self.spawn_refresh(page);
-                // The popup covered the page that opened it in their shared window.
-                if let Some(cdp) = opener.as_ref().and_then(|p| p.chromium())
-                    && cdp.shown.load(Ordering::Acquire)
-                {
-                    cdp.bring_to_front().await;
-                }
             }
             Err(e) => log::warn!("browser: failed attaching to a popup: {e}"),
         }
@@ -639,9 +651,6 @@ impl BrowserManager {
             };
             rt.spawn(async move {
                 let Some(cdp) = page.chromium() else { return };
-                if show {
-                    cdp.bring_to_front().await;
-                }
                 cdp.sync_stream(page.viewport()).await;
             });
         }
@@ -760,18 +769,6 @@ impl BrowserManager {
             self.publish_frame(page, frame);
         }
         self.request_repaint();
-    }
-
-    /// After forwarding user input: with a live screencast the picture updates by itself, so only
-    /// refresh the address and title in the background. Without one, wait briefly and capture a
-    /// frame.
-    pub(super) async fn after_user_input(self: &Arc<Self>, page: &Arc<Page>, settle: Duration) {
-        if page.chromium().is_some_and(|c| c.session.streaming()) {
-            self.spawn_refresh(Arc::clone(page));
-            return;
-        }
-        tokio::time::sleep(settle).await;
-        self.refresh_chromium_page(page, true).await;
     }
 }
 
