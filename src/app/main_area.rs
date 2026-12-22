@@ -25,7 +25,13 @@ impl OxiApp {
                 self.conv.sidebar.held_order = None;
             }
             if self.conv.sidebar.open {
-                let w = self.conv.sidebar.width.clamp(SIDEBAR_W_MIN, SIDEBAR_W_MAX);
+                // Whole points, so the border on its edge is sharp.
+                let w = self
+                    .conv
+                    .sidebar
+                    .width
+                    .clamp(SIDEBAR_W_MIN, SIDEBAR_W_MAX)
+                    .round();
                 // Like the chat/git split below, the sidebar owns an exact column. A long session
                 // list can report a wider `min_rect` when its floating scrollbar wakes on hover;
                 // letting that propagate through `allocate_ui_with_layout` steals a few pixels
@@ -60,7 +66,7 @@ impl OxiApp {
 
             let right_open = self.conv.right_sidebar.open;
             let right_w = if right_open {
-                self.conv.right_sidebar.clamped_width()
+                self.conv.right_sidebar.clamped_width().round()
             } else {
                 0.0
             };
@@ -114,7 +120,8 @@ impl OxiApp {
 
             // Right sidebar
             if right_open {
-                self.render_right_sidebar_resize_sep(ui, full_h);
+                let border_x = ui.cursor().min.x + 0.5;
+                let border = self.render_right_sidebar_resize_sep(ui, full_h);
                 ui.allocate_ui_with_layout(
                     egui::vec2(right_w, full_h),
                     egui::Layout::top_down(egui::Align::Min),
@@ -124,6 +131,10 @@ impl OxiApp {
                         ui.expand_to_include_rect(ui.max_rect());
                     },
                 );
+                // After the sidebar, whose fill would cover it. On the sidebar's side of the
+                // edge: a native browser page covers the other side.
+                ui.painter()
+                    .vline(border_x, chat_rect.y_range(), Stroke::new(1.0, border));
             }
         });
     }
@@ -223,7 +234,8 @@ impl OxiApp {
         });
     }
 
-    pub(super) fn render_right_sidebar_resize_sep(&mut self, ui: &mut Ui, full_h: f32) {
+    /// Drags the right sidebar's edge. Returns the color of the border to draw there.
+    fn render_right_sidebar_resize_sep(&mut self, ui: &mut Ui, full_h: f32) -> Color32 {
         const SEP_W: f32 = 6.0;
         let boundary_x = ui.cursor().min.x;
         let sep_rect = egui::Rect::from_min_max(
@@ -251,16 +263,12 @@ impl OxiApp {
             self.run_state_mut(self.active_session_key()).stream_error =
                 Some(format!("Save settings: {e}"));
         }
-        let col = if sep.hovered() || sep.dragged() {
+        if sep.hovered() || sep.dragged() {
             c_accent()
         } else {
-            c_border_subtle()
-        };
-        ui.painter().vline(
-            sep_rect.center().x,
-            sep_rect.y_range(),
-            Stroke::new(1.0, col),
-        );
+            // Not the subtle border: some themes (Zed) have it almost the sidebar's own color.
+            c_border()
+        }
     }
 
     pub(super) fn render_sidebar_resize_sep(
@@ -301,10 +309,12 @@ impl OxiApp {
         let col = if sep.hovered() || sep.dragged() {
             c_accent()
         } else {
-            crate::theme::c_border_subtle()
+            // As on the right sidebar.
+            c_border()
         };
+        // Inside the sidebar: the chat column, drawn next, would cover it past the edge.
         ui.painter()
-            .vline(boundary_x, sep_rect.y_range(), Stroke::new(1.0, col));
+            .vline(boundary_x - 0.5, sep_rect.y_range(), Stroke::new(1.0, col));
     }
 }
 
