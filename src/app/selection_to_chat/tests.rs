@@ -105,7 +105,11 @@ pub(crate) fn window(app: OxiApp) -> Harness<'static, OxiApp> {
     harness
 }
 
-fn click_at(harness: &mut Harness<'_, OxiApp>, pos: egui::Pos2, button: egui::PointerButton) {
+pub(crate) fn click_at(
+    harness: &mut Harness<'_, OxiApp>,
+    pos: egui::Pos2,
+    button: egui::PointerButton,
+) {
     harness.event(egui::Event::PointerMoved(pos));
     for pressed in [true, false] {
         harness.event(egui::Event::PointerButton {
@@ -668,7 +672,7 @@ fn select_first_line_part(harness: &mut Harness<'_, OxiApp>, header_bottom: f32)
 }
 
 /// A right click at `pos`, then a click on the menu's `label`.
-fn pick_from_menu(harness: &mut Harness<'_, OxiApp>, pos: egui::Pos2, label: &str) {
+pub(crate) fn pick_from_menu(harness: &mut Harness<'_, OxiApp>, pos: egui::Pos2, label: &str) {
     click_at(harness, pos, egui::PointerButton::Secondary);
     // The header's button may be called the same; the menu is drawn over everything. An item
     // can have its keys after its name.
