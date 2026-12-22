@@ -14,6 +14,12 @@ use super::status::Outcome;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct TabId(pub(super) u32);
 
+impl TabId {
+    pub(crate) fn number(self) -> u32 {
+        self.0
+    }
+}
+
 /// A group of tabs, unique within its worktree's layout. Ids are never reused, so a group that
 /// was removed and a group created later never compare equal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

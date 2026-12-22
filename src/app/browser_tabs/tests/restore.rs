@@ -293,3 +293,80 @@ fn a_crash_keeps_the_tabs_and_never_starts_the_browser_again_by_itself() {
         page_of(app, shown).is_some()
     });
 }
+
+/// Switches to `tab` as chat `me`, by the name `browser_tabs` lists it under, and checks that
+/// its page loads behind `front` and is the one the chat's next calls act on.
+#[track_caller]
+fn agent_switches(app: &mut OxiApp, me: &ChatIdentity, tab: TabId, front: TabId) {
+    let name = format!("tab-{}", tab.number());
+    let listed = call(app, Some(me), tools::TABS, json!({})).unwrap();
+    assert!(listed.contains(&name), "{listed}");
+    let error = call(app, Some(me), tools::SNAPSHOT, json!({})).unwrap_err();
+    assert!(error.contains("no current page"), "{error}");
+    assert_eq!(page_of(app, tab), None, "listing it doesn't load it");
+
+    let switch = json!({"action": "switch", "tab_id": name});
+    let snap = call(app, Some(me), tools::TABS, switch).unwrap();
+    assert!(snap.contains(PAGE), "{snap}");
+    let page = page_of(app, tab).expect("its page");
+    let snap = call(app, Some(me), tools::SNAPSHOT, json!({})).unwrap();
+    assert!(snap.contains(PAGE), "{snap}");
+    navigate(app, me, OTHER);
+    assert_eq!(page_of(app, tab), Some(page), "the same page");
+    let root = app.layout_root(0);
+    assert_eq!(app.browser_tab_url(&root, tab).as_deref(), Some(OTHER));
+    assert_eq!(app.front_tab().map(|(tab, _)| tab), Some(front));
+}
+
+#[test]
+fn after_a_restart_an_agent_switches_to_a_restored_tab_and_works_in_it() {
+    let (mut app, fake, tab) = restarted_with("agent", PAGE);
+    let (me, front) = (chat(&app, 0, 0), first_chat(&app));
+    assert_eq!(app.front_tab().map(|(tab, _)| tab), Some(front));
+    agent_switches(&mut app, &me, tab, front);
+    assert_eq!(fake.target_ids().len(), 1);
+}
+
+#[test]
+fn after_a_crash_an_agent_has_no_page_until_it_switches_to_the_tab() {
+    let (mut app, fake) = app();
+    let front = first_chat(&app);
+    app.show_tab(front);
+    let me = chat(&app, 0, 0);
+    navigate(&mut app, &me, PAGE);
+    let tab = app.strip_tabs(0).unwrap()[2].tab();
+    fake.crash();
+    wait(&mut app, "the news", |app| page_of(app, tab).is_none());
+    assert!(error_of(&app, tab).is_some());
+
+    agent_switches(&mut app, &me, tab, front);
+    assert_eq!(fake.launches(), 2);
+    assert_eq!(error_of(&app, tab), None);
+}
+
+#[test]
+fn after_a_profile_reset_a_chats_navigation_opens_a_page_it_owns() {
+    let (mut app, fake) = app();
+    let me = chat(&app, 0, 0);
+    navigate(&mut app, &me, PAGE);
+    app.browser_tabs.engine().reset_profile().unwrap();
+
+    // Even before the app has drawn a frame, its page is not the one that ended.
+    navigate(&mut app, &me, OTHER);
+    assert_eq!(groups(&app, 0)[0].len(), 4, "the old tab stays");
+    assert_eq!(fake.target_ids().len(), 1);
+    call(&mut app, Some(&me), tools::TABS, json!({"action": "close"})).unwrap();
+    wait(&mut app, "the tab's end", |app| {
+        groups(app, 0)[0].len() == 3
+    });
+}
+
+#[test]
+fn an_agent_hears_why_a_restored_page_cannot_start() {
+    let (mut app, _fake, tab) = restarted_with("agent-fails", PAGE);
+    let me = chat(&app, 0, 0);
+    app.browser_tabs.engine().quit();
+    let switch = json!({"action": "switch", "tab_id": format!("tab-{}", tab.number())});
+    let error = call(&mut app, Some(&me), tools::TABS, switch).unwrap_err();
+    assert!(error.contains("oxi is quitting"), "{error}");
+}

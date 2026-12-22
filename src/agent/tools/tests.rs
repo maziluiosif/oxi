@@ -40,6 +40,7 @@ fn all_enabled() -> ToolEnv {
         evidence: None,
         delegation: None,
         image_gen: None,
+        browser_chat: None,
     }
 }
 

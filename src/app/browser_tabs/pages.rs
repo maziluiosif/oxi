@@ -68,7 +68,7 @@ impl BrowserTab {
 }
 
 impl BrowserTabs {
-    fn close_page(&self, page: &PageId) {
+    pub(super) fn close_page(&self, page: &PageId) {
         page_action(&self.engine, page, |engine, id| async move {
             engine.close_page(&id).await
         });

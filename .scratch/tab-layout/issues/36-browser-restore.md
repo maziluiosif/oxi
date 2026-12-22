@@ -21,7 +21,8 @@
 ## Comments
 
 - **What landed.** `OxiApp::wake_page(root, tab)` in `browser_tabs/pages.rs` starts a tab's page at its saved address without showing it. A tab calls it when it comes into view, which is when it is drawn and wasn't in the frame before. `BrowserManager::stopped_with_engine` tells a page that ended with its engine from one that closed. `BrowserManager::quit` is what `on_exit` calls now. Tests: `browser_tabs/tests/restore.rs`, `browser/mod.rs`, and `live_browser_leaves_no_process_behind` (ignored), which runs real Chrome on a temporary profile.
-- **For ticket 35:** when an agent switches to a tab that has no page, call `wake_page`. It does nothing if the tab has a page, is getting one, or has no address. It runs on the UI thread and returns before the page exists; `follow_pages` and `PageLink` say when it does. Whoever merges second connects them. Until then only showing the tab loads it.
+- **Agents (ticket 35):** switching to a tab without a page calls `wake_page`, and the agent waits for the page or for the tab's error. An error from before the switch, such as a crash's, doesn't count.
+- **When the engine stops, chats lose their current page and what they opened,** as after a restart. The next navigation opens a new page, in a new tab. The old tab stays, listed as `tab-N`, and the chat can switch to it but no longer close it.
 - **A crash is treated like a backend change** *(chosen)*. The tabs stay. One on screen says "The browser stopped, and this page with it" and waits for Reload, or for being shown again. It never starts the browser again by itself, so a page that crashes it can't do so in a loop.
 - **A page that couldn't open is tried again each time its tab comes into view,** Settings included, so a new browser path takes effect on the way back.
 - **A restored tab keeps its saved title** until the page has loaded one of its own. The title of the browser's error page is never saved in its place.

@@ -11,6 +11,8 @@ use std::io::{BufRead as _, Write as _};
 
 use serde_json::{Value, json};
 
+use crate::browser::chat_identity::{CHAT_ENV, ChatIdentity};
+
 /// Command line argument that runs oxi as this MCP server instead of the app. The name predates
 /// the scratchpad tools; agents that saved it in their session config keep working.
 pub const SUBCOMMAND: &str = "acp-todo-mcp";
@@ -28,9 +30,11 @@ pub(super) struct ServerSpec {
 }
 
 /// Executable, arguments, and environment pairs needed to launch oxi's stdio MCP server.
+/// `chat`: the chat it belongs to, whose page its browser tools act on.
 pub(super) fn server_spec(
     evidence_dir: Option<&std::path::Path>,
     delegation_dir: Option<&std::path::Path>,
+    chat: Option<&ChatIdentity>,
 ) -> Option<ServerSpec> {
     let exe = std::env::current_exe().ok()?;
     // Test binaries live in `target/<profile>/deps/`; the app binary sits one level up.
@@ -48,6 +52,9 @@ pub(super) fn server_spec(
             crate::delegation::DIR_ENV.to_string(),
             dir.to_string_lossy().into_owned(),
         ));
+    }
+    if let Some(chat) = chat {
+        env.push((CHAT_ENV.to_string(), chat.to_json().to_string()));
     }
     if let Some(ep) = crate::browser::ipc::resolved_endpoint() {
         env.push((crate::browser::ipc::BRIDGE_URL_ENV.to_string(), ep.url));
@@ -71,8 +78,9 @@ pub(super) fn server_spec(
 pub(super) fn acp_entry(
     evidence_dir: Option<&std::path::Path>,
     delegation_dir: Option<&std::path::Path>,
+    chat: Option<&ChatIdentity>,
 ) -> Option<Value> {
-    let ServerSpec { command, args, env } = server_spec(evidence_dir, delegation_dir)?;
+    let ServerSpec { command, args, env } = server_spec(evidence_dir, delegation_dir, chat)?;
     let env: Vec<Value> = env
         .into_iter()
         .map(|(name, value)| json!({ "name": name, "value": value }))
@@ -407,7 +415,9 @@ fn handle(msg: &Value) -> Option<Value> {
                     true,
                 )
             } else {
-                match crate::browser::tools::call(name, &msg["params"]["arguments"]) {
+                match ChatIdentity::from_env().and_then(|chat| {
+                    crate::browser::tools::call(chat.as_ref(), name, &msg["params"]["arguments"])
+                }) {
                     Ok(text) => (text, false),
                     Err(e) => (e, true),
                 }

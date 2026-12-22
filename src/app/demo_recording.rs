@@ -138,6 +138,7 @@ fn setup(
             evidence: None,
             delegation: None,
             image_gen: None,
+            browser_chat: None,
         },
     }
 }

@@ -105,6 +105,7 @@ async fn run_async(req: CompleteRequest, tx: &Sender<CompleteEvent>) -> Result<S
         evidence: None,
         delegation: None,
         image_gen: None,
+        browser_chat: None,
     };
 
     if cfg.is_acp() {

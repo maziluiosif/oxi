@@ -940,6 +940,7 @@ mod integration_tests {
             evidence: None,
             delegation: None,
             image_gen: None,
+            browser_chat: None,
         };
         let mut messages = vec![json!({"role": "user", "content": "write hello.txt"})];
         let tools = vec![json!({
@@ -1050,6 +1051,7 @@ mod integration_tests {
             evidence: None,
             delegation: None,
             image_gen: None,
+            browser_chat: None,
         };
         let inbox = crate::agent::steer::SteerInbox::default();
         // Written while the first request was on its way.
@@ -1136,6 +1138,7 @@ mod integration_tests {
             evidence: None,
             delegation: None,
             image_gen: None,
+            browser_chat: None,
         };
         let mut messages = vec![json!({"role": "user", "content": "write hello.txt"})];
         let tools = vec![json!({
@@ -1208,6 +1211,7 @@ mod integration_tests {
             evidence: None,
             delegation: None,
             image_gen: None,
+            browser_chat: None,
         };
         let mut messages = vec![json!({"role": "user", "content": "write hello.txt"})];
         let tools = vec![json!({
@@ -1299,6 +1303,7 @@ mod integration_tests {
             evidence: None,
             delegation: None,
             image_gen: None,
+            browser_chat: None,
         };
         let mut messages = vec![json!({"role": "user", "content": "read hello.txt"})];
         let tools = vec![json!({
@@ -1424,6 +1429,7 @@ mod integration_tests {
             evidence: None,
             delegation: None,
             image_gen: None,
+            browser_chat: None,
         };
         let mut messages = vec![json!({"role": "user", "content": "make an app"})];
         let tools = vec![json!({
