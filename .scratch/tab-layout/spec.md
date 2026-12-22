@@ -1,12 +1,12 @@
 # Spec: Tabbed workspace layout (projects / worktrees / chats)
 
-Status: resolved
+Status: ready-for-agent
 
 This spec is the single source of truth for the design.
 - The **Decision log** (under Implementation Decisions) records why each decision was made. An implementation must not reopen those decisions silently.
 - Items marked *(default)* were filled in by the spec author and not discussed with the maintainer. They may change during implementation. Record any change here.
 - `code-map.md` in this folder lists where each part touches the code today. The tickets in `issues/` point to its sections by heading instead of copying file paths. Refresh it when the code moves; delete it when the last ticket closes.
-- The work is split into 25 tickets under `issues/`, numbered in dependency order.
+- The work is split into tickets under `issues/`. 01–25 are numbered in dependency order; 26–30 are follow-ups, of which 26 and 27 are still open. 31–36 (browser tabs) were added later.
 
 ## Problem Statement
 
@@ -98,7 +98,7 @@ oxi adopts a layout modelled on Orca:
 52. As an oxi user, I want pinned tabs to sit first, show a pin glyph and have no close button, so that I can protect the tabs I rely on.
 53. As an oxi user, I want tab pinning to replace sidebar chat pinning, with my existing pinned chats becoming pinned tabs, so that there is one way to pin.
 54. As an oxi user, I want the strip to scroll sideways on overflow and a "⌄" dropdown listing every tab, so that I can reach any tab when there are many.
-55. As an oxi user, I want a "+" button with Chat, Terminal and New File, so that I choose what kind of tab to create.
+55. As an oxi user, I want a "+" button with Chat, Terminal, Browser and New File, so that I choose what kind of tab to create.
 56. As an oxi user, I want New File to create an untitled buffer that becomes a file tab when I save it, merging into an existing tab if that path is already open, so that I can draft before choosing a path.
 57. As an oxi user, I want middle-click to close a tab (except a pinned one), so that closing is quick.
 58. As an oxi user, I want a tab context menu with Close, Close Others, Close to the Right, Pin/Unpin, Split Right / Move to Other Group, Rename, Copy Path, Reveal in Explorer and Mark Read/Unread, so that every tab action is in one place.
@@ -141,7 +141,7 @@ oxi adopts a layout modelled on Orca:
 
 87. As an oxi user, I want switching worktree to always be allowed, with unsaved buffers kept in memory with their worktree, so that I never have to save or discard to move on.
 88. As an oxi user, I want each worktree to remember its tabs, groups, split ratio and active tab, so that switching back restores my context exactly.
-89. As an oxi user, I want a worktree with no tabs to show a landing view with New Chat, New Terminal, Open File and its recently archived chats, so that an empty worktree is a starting point, not a blank screen.
+89. As an oxi user, I want a worktree with no tabs to show a landing view with New Chat, New Terminal, New Browser Tab, Open File and its recently archived chats, so that an empty worktree is a starting point, not a blank screen.
 90. As an oxi user, I want creating a worktree to switch to it and open one chat tab, so that a new worktree is ready to work in.
 91. As an oxi user, I want "New work tree chat side by side" to become "New work tree chat", which creates the worktree and switches to it, so that splits stay within one worktree.
 92. As an oxi user, I want removing a worktree or project to warn me about its unsaved buffers, confirm stopping its running chats and terminals, and then delete its saved layout and side files, so that removal is clean and deliberate.
@@ -156,6 +156,21 @@ oxi adopts a layout modelled on Orca:
 98. As an oxi user, I want terminal tabs kept out of the left sidebar, so that it stays a chat navigator.
 99. As an oxi user, I want Ctrl+T and Ctrl+W to go to the shell off Mac while a terminal has focus, so that shell shortcuts keep working.
 100. As a Windows or Linux user, I want Ctrl+Shift+W to close the tab while a terminal has focus, so that I can still close a terminal tab from the keyboard.
+
+### Browser tabs
+
+136. As an oxi user, I want each web page to be its own tab in the strip, so that pages can be pinned, moved, split and closed like everything else, with no tabs inside a tab.
+137. As an oxi user, I want "+" › Browser, ⌥⇧⌘B, the palette, a bare `/browser` and the landing view to open a new page with the address bar focused, so that a page is as quick to open as a chat or a terminal.
+138. As an oxi user, I want `/browser <url>` and PDF links to open beside my chat while split, and other web links to keep going to my system browser, so that links behave predictably.
+139. As an oxi user, I want a popup to open as a tab right after the page that opened it, so that I can see where it came from.
+140. As an oxi user, I want one toolbar row per page (back, forward, reload, address, console and errors, screenshot, open in system browser), with the console showing only that page's messages, so that I can tell which page an error belongs to.
+141. As an oxi user, I want pages to keep running while I look at another tab or worktree, so that a dev server page or a long upload isn't interrupted.
+142. As an oxi user, I want ⌘⇧T to reopen a closed page at its last URL, and restored pages to load only when first shown, so that closing is safe and startup stays fast.
+143. As an oxi user, I want a page in each group to be live at once, so that I can compare two pages side by side.
+144. As an oxi user, I want oxi's tab shortcuts to work while a page has focus, and every other key to reach the page, so that clicking into a page never traps me.
+145. As an oxi user running several agents, I want each chat to act on its own page, so that agents never navigate each other's pages or mine.
+146. As an oxi user, I want an agent to be able to switch to a page I have open, but never to close it, so that "look at the page I have open" works safely.
+147. As an oxi user, I want pages opened by agents never to take focus or cover the chat, and to show that an agent is working in them, so that I can keep typing and still follow along.
 
 ### Status, unseen and notifications
 
@@ -223,7 +238,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
 | Q9 | Right-sidebar History is chat history, archived chats included. The git log stays a Source Control sub-tab. | Closing archives, so archived chats need a home. Matches Orca's agent history panel. |
 | Q10 | The right sidebar tabs are Explorer (Files \| Search, which also shows Find References), Source Control (Changes / Branches / Git History / Compare) and History. Their open state, width and selected tab are global. | Orca has per-worktree right-tab state but barely uses it. |
 | Q11 | Terminal tabs are added, and the bottom terminal panel stays as it is. One shell per terminal tab. Closing the tab kills the shell. Background tabs keep running. Terminals are not listed in the left sidebar. | The maintainer chose to keep the existing panel workflow. |
-| Q12 | The "+" menu offers Chat, Terminal and New File. The scratchpad stays as today (⌘⇧N). | — |
+| Q12 | The "+" menu offers Chat, Terminal, Browser (Q68) and New File. The scratchpad stays as today (⌘⇧N). | — |
 | Q13 | Diffs and commit diffs are their own tab kinds. The working-tree side stays editable. Combined "all changes" diffs are out of scope. Diff tabs are not persisted. | Orca does the same; diffs are cheap to rebuild from git. |
 | Q14 | Switching worktree is always allowed. Unsaved buffers stay with their worktree's tabs. | — |
 | Q15 | The left sidebar keeps the Inbox, pinned projects, stepping and sort modes. History moves to the right sidebar. The general chat is an ordinary project. | — |
@@ -268,6 +283,16 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
 | Q65 | "Send to both" needs two chats you can send to; view-only owned chats don't count. | — |
 | Q66 | **No chat header.** The tab strip takes the title-bar band, clear of the window controls. The breadcrumb, project switcher, title and the "New chat side by side" / "Merge groups" button are dropped; the palette, find and Send to both move (story 134). | With tabs, the header only repeated the strip. |
 | Q67 | **Tab drags in the title bar.** On macOS the root view refuses AppKit's title-bar window drag; oxi's own drag strip moves the window from empty band space only. A tab dropped after a strip's last tab, or onto the other group's content, goes last in its section there; over its own group's content nothing happens. A copy of the dragged tab follows the pointer (story 135). | With the strip in the title bar, AppKit moved the window before oxi saw the drag. |
+| Q68 | **Each web page is its own tab, in a worktree.** The browser's inner tab strip goes. Extends Q12. | One Browser tab holding its own strip would put tabs inside a tab, and "+" already means "make a new one". |
+| Q69 | **The docked browser panel is removed**, with its resize handle, its open and width settings, the status bar globe and "Stop browser process". The engine stops when its last page closes. | Follows Q1. A panel and tabs would be two places for the same page. Stopping the engine would kill every worktree's pages. |
+| Q70 | Every entry point opens a new page; nothing toggles. Web links other than PDFs still go to the system browser. | Matches ⌘N and ⌘T. Sending all links to the built-in browser is a separate change. |
+| Q71 | **Each chat has its own current page.** Navigating without one opens a new page. Any other tool without one fails, listing the worktree's pages and asking the agent to switch. A call that names no chat uses the active worktree. | One shared page lets agents navigate each other's pages. Falling back to the user's focused page was considered and rejected: it could navigate away from something the user is reading. |
+| Q72 | An agent can list and switch to any page in its worktree, and then act on it, but can close only pages its own chat opened. | "Look at the page I have open" needs an explicit switch. Closing the user's page would lose their state. |
+| Q73 | A page an agent opens never takes focus or covers the chat. While split it comes to the front of the group the chat isn't in; otherwise, or with auto-open off, it is a background tab. oxi never splits by itself for it. | Keeps the chat visible (Q24/Q45). An automatic split would rearrange the user's layout. |
+| Q74 | Closing a page never asks. ⌘⇧T reopens its last URL. A restart restores URL and title, and loads the page when first shown. The page's own back / forward history and form input are not kept. | Pages are cheap to reload. Loading every restored page would slow startup. |
+| Q75 | A page in each group is live at once, on native WebView and on Chromium. | Half a split must not be blank or frozen, and per-chat pages (Q71) need several live pages anyway. |
+| Q76 | oxi's tab shortcuts (new, close, reopen, step, select) win while a page has focus. Every other key goes to the page. | ⌘W and Ctrl+Tab must not stop working after a click into a page. |
+| Q77 | All pages share one profile (cookies and logins), as before. | Not part of this change; signing in once per worktree would be a nuisance. |
 
 ### Scope and rollout
 
@@ -298,6 +323,10 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
      - hot exit with the changed-on-disk banner; the phase-1 quit prompt is removed
      - terminal scrollback
      - workspace-state folders, their cleanup and the Storage row
+  6. **Browser tabs** (added after the first five; tickets 31–36)
+     - the browser engine addresses each page on its own
+     - browser tabs replace the docked panel
+     - side-by-side pages, per-chat agent pages, reopen and restore
 
 ### The layout module (the main seam)
 
@@ -324,7 +353,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
 - **Invariants:**
   - A worktree always has at least one group, and the only group may be empty (the landing view).
   - Every tab belongs to the worktree of its layout. There are no cross-worktree splits.
-  - Each tab key appears at most once per worktree, except terminals.
+  - Each tab key appears at most once per worktree, except terminals and browser pages.
   - Each group has at most one preview tab.
   - Pinned tabs sit first in their group.
   - Closing or moving the last tab of a non-only group removes that group and collapses the split.
@@ -334,6 +363,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
   - **Diff:** an absolute path plus the existing diff source: Working Tree, Staged, Compare (merge base or turn snapshot, with an optional old path) or Unsaved (draft vs disk).
   - **Commit diff:** a commit id; the whole commit.
   - **Terminal:** its own tab id; never deduplicated.
+  - **Browser:** its own tab id; never deduplicated, so two tabs can show the same URL. The tab keeps the page's last URL and title.
   - **Scratchpad:** a single global document. It can be a tab in several worktrees at once, sharing undo and cursor *(default)*.
 - **Owned chats** (orchestrator workers, delegated tasks) open only as view-only tabs. Those tabs are never persisted, never added by reconcile, and closing them closes only the view.
 - **Removed state:**
@@ -344,6 +374,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
   - the Chat|Editor split, the Chat|Chat split view and the pending split
   - the sidebar mode
   - the git panel's open flag (it becomes right-sidebar state)
+  - the docked browser panel, its inner tab strip and the status bar globe (Q69)
   - the in-memory completion-unseen flag (it becomes a view of the persisted flag, or is removed)
 - **Runtime state kept beside the layout** (not serialised):
   - keyed by worktree and tab id: diff view state, terminal handles, scroll positions, the reopen stack (in memory, 10 entries per worktree)
@@ -363,13 +394,16 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
 | Commit in Git History | active group | yes |
 | Chat row click | the tab's existing group, switching worktree if needed | — |
 | Archived chat in History, or any send that unarchives | end of the active group of the chat's own worktree | — |
+| `/browser <url>`, a PDF link | other group if split, else active; always a new tab | no |
+| A popup or `target=_blank` in a page | directly after the page that opened it | no |
+| Page opened by an agent | the group the chat isn't in, in front, if split and auto-open is on; else a background tab at the end of the chat's group, or of the active group if the chat has no tab. Never takes focus (Q73) | no |
 | Fork chat | directly after the source tab | — |
-| ⌘N, ⌘T, New File, open owned chat | end of the active group *(default)* | — |
+| ⌘N, ⌘T, New Browser Tab, New File, open owned chat | end of the active group *(default)* | — |
 
 Double-clicking, editing, pinning or dragging a preview tab makes it permanent.
 
 - **Back/forward** covers every tab kind. There is one history across every worktree, local and remote; it moves between groups and switches worktree. A worktree with no tabs is not a stop, and tabs opened in a background worktree are not recorded (ticket 28).
-- **The landing view** of an empty worktree offers New Chat (⌘N), New Terminal (⌘T) and Open File (⌘P). It also lists the worktree's recently archived chats *(default)*.
+- **The landing view** of an empty worktree offers New Chat (⌘N), New Terminal (⌘T), New Browser Tab (⌥⇧⌘B) and Open File (⌘P). It also lists the worktree's recently archived chats *(default)*.
 - **When the centre is narrower than 640 px**, the second group is hidden but not removed. A hidden group does not count as visible for the unseen rule *(default)*.
 
 ### Closing
@@ -382,6 +416,7 @@ Double-clicking, editing, pinning or dragging a preview tab makes it permanent.
 | File, Working Tree diff | Save / Don't Save / Cancel if unsaved, unless another tab of the same document stays open. |
 | Other diffs, commit diff | Close. |
 | Terminal | Kill the shell, asking first if a foreground program other than the shell is running. Delete its scrollback file. |
+| Browser | End the page, without asking. The engine stops with its last page. An agent whose page was closed gets a new one on its next navigation (Q71, Q74). |
 | Scratchpad | Close the tab; content persists globally. |
 
 - ⌘W on a pinned tab does nothing *(default)*. A pinned chat's sidebar row shows a pin glyph instead of ✕ (Q57).
@@ -393,6 +428,23 @@ Double-clicking, editing, pinning or dragging a preview tab makes it permanent.
   - unarchives a chat and reopens it at its previous index in its previous group (or the active group if that group is gone)
   - skips deleted chats
   - reopens files and diffs, but never terminals
+  - reopens a browser page at its last URL, as a new page
+
+### Browser pages
+
+- **Pages and tabs.** Every engine page has exactly one browser tab, and the app keeps the link between the page and its worktree and tab id beside the layout, like terminal handles. A page that is opened by any route gets a tab; closing either one closes the other.
+- **The engine addresses pages by id.** Navigation, input, evaluation, screenshots, console, viewport size and frames all name their page. There is no engine-wide active page. Both backends work this way: native WebView (macOS, Windows) and Chromium over CDP (Linux, headless, or by setting).
+- **Drawing.** Each group whose active tab is a page draws it live. A page not in front is hidden, not stopped. Native pages sit above everything oxi draws, so they stay hidden while a menu, dialog, floating window or Settings is open, as today, and while a tab is being dragged *(default)*.
+- **Agents.**
+  - A browser call carries its chat's identity: directly for the built-in agent, and through the MCP environment and the localhost bridge for external agents. Older MCP processes and other callers send none, and use the active worktree's own current page *(default)*.
+  - A chat's current page is the one it last opened or switched to. It is in memory only: after a restart a chat has no current page and owns none *(default)*.
+  - A popup from a page a chat is driving becomes that chat's current page and belongs to it. It doesn't take focus *(default)*.
+  - `browser_tabs` lists only the pages of the chat's worktree.
+  - A tab shows an activity marker while an agent works in its page.
+- **Restored pages** keep their URL and title until first shown, or until an agent switches to them. The URL is stored in `layout.json` in full *(default)*, which is a private file.
+- **Changing the backend or resetting the profile** in Settings ends every page. Their tabs stay and load again when next shown *(default)*.
+- **Remote worktrees:** pages load from this computer, so `localhost` means this computer, as before *(default)*.
+- **Headless** has no tabs. Without a running app to forward to, it keeps its own Chromium, with one current page per chat identity.
 
 ### Status model
 
@@ -459,7 +511,8 @@ Double-clicking, editing, pinning or dragging a preview tab makes it permanent.
                   "draft": { "disk_mtime": 1765690000, "disk_len": 2048 } },
           "t3": { "kind": "terminal", "cwd": "/Users/x/proj", "title": "zsh", "scrollback": true },
           "t4": { "kind": "untitled", "n": 1, "draft": {} },
-          "t5": { "kind": "scratchpad" }
+          "t5": { "kind": "scratchpad" },
+          "t6": { "kind": "browser", "url": "http://localhost:3000/", "title": "My app" }
         }
       }
     }
@@ -472,6 +525,7 @@ Double-clicking, editing, pinning or dragging a preview tab makes it permanent.
 - **Settings changes:**
   - New keys: `right_sidebar_open`, `right_sidebar_width`, `right_sidebar_tab`. The git panel's open state and width migrate into them.
   - The sidebar mode goes away.
+  - `browser_panel_open` and `browser_panel_width` go away. An open panel is not migrated to a tab: its pages never survived a restart. `browser_auto_open` stays, with the meaning in Q73.
   - The per-workspace pinned-chat list becomes unused once it is migrated into tab pins.
 
 ### Reconcile (load-time repair)
@@ -546,7 +600,7 @@ All key-handling sites are updated together: command definitions and the palette
 |---|---|---|---|
 | Toggle left sidebar | ⌘B | Ctrl+B | Sidebar "Chats" mode |
 | Toggle right sidebar | ⌥⌘B | Ctrl+Alt+B | New (Ctrl+Alt+L sets the AltGr precedent) |
-| Toggle browser panel *(default)* | ⌥⇧⌘B | Ctrl+Alt+Shift+B | ⌥⌘B / Ctrl+Alt+B, now the right sidebar's |
+| New browser tab | ⌥⇧⌘B | Ctrl+Alt+Shift+B | Toggle browser panel |
 | Explorer (Files) | ⌘E | Ctrl+E | Left sidebar Explorer mode |
 | Find in Files | ⌘⇧F | Ctrl+Shift+F | Left sidebar Search mode |
 | Source Control | ⌘⇧B | Ctrl+Shift+B | The git panel |
@@ -565,7 +619,7 @@ All key-handling sites are updated together: command definitions and the palette
 | Step sidebar rows | ⌥⌘→ / ⌥⌘← | Ctrl+PageDown / Ctrl+PageUp | Same keys; on Mac they no longer step editor tabs |
 | Toggle bottom terminal panel | Ctrl+` | Ctrl+` | Unchanged |
 
-Off Mac, Ctrl+Shift+[ / ] stay Fold/Unfold, Ctrl+1–9 stay nth project and Ctrl+Shift+1–9 stay server shortcuts. While a terminal has focus, Ctrl+T and Ctrl+W go to the shell, and Ctrl+Shift+W closes the tab (Q54).
+Off Mac, Ctrl+Shift+[ / ] stay Fold/Unfold, Ctrl+1–9 stay nth project and Ctrl+Shift+1–9 stay server shortcuts. While a terminal has focus, Ctrl+T and Ctrl+W go to the shell, and Ctrl+Shift+W closes the tab (Q54). While a page has focus, the tab shortcuts still go to oxi and every other key goes to the page (Q76).
 
 ## Testing Decisions
 
@@ -591,6 +645,8 @@ Off Mac, Ctrl+Shift+[ / ] stay Fold/Unfold, Ctrl+1–9 stay nth project and Ctrl
   - migration runs for a worktree without a layout entry, and never for one that has an entry
   - a chat archived here is unarchived by a new user message after its archive time, but not by a rename or a late turn record
   - the current chat falls back to the most recently focused chat tab, and is None with no chat tabs
+  - browser tabs: never deduplicated, closed without asking, reopened at their last URL, opened after their source or in the background without changing the active tab
+  - which page a chat's call acts on: its own, none (navigate opens one, other tools list the pages), after a switch, and after the page was closed; a chat can't close a page it didn't open
 - **Seam 2, persistence (thin).** Tests against a temporary directory with an injected clock:
   - a serde round-trip
   - diff, commit, owned and file-less chat tabs are left out when writing, and active tabs fall back to a neighbour
@@ -619,6 +675,8 @@ Off Mac, Ctrl+Shift+[ / ] stay Fold/Unfold, Ctrl+1–9 stay nth project and Ctrl
 - The Tauri frontend: adopting per-worktree tabs, close = archive, the status model and the layout file semantics. Its current global tab list stays as it is.
 - Archive in other clients (headless, remote, Android, Ink, Sublime), and sharing archive state through the headless protocol.
 - More than two groups, vertical splits, and cross-worktree splits.
+- Sending ordinary web links to the built-in browser, separate cookies per worktree or chat, bookmarks, downloads and browsing history (Q70, Q77).
+- Forwarding a remote worktree's `localhost` to the built-in browser.
 - Combined "all changes" diff tabs, a git graph tab and a PR tab.
 - Moving terminals between the bottom panel and tabs, and scrollback restore for the bottom panel.
 - Terminal processes that survive quitting (this would need a background process, as Orca has).
