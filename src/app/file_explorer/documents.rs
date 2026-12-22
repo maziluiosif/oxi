@@ -11,6 +11,9 @@ pub(super) const MAX_TEXT_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 impl OxiApp {
     pub(crate) fn open_scratchpad(&mut self) {
+        if !self.ensure_files_can_open() {
+            return;
+        }
         let path = crate::scratchpad::path();
         let _guard = crate::scratchpad::lock(&path);
         if let Some(index) = self
@@ -31,7 +34,6 @@ impl OxiApp {
             .ok();
         self.conv.editor.documents.push(EditorDocument {
             preview: None,
-            pinned: false,
             markdown_preview_open: false,
             path,
             is_scratchpad: true,
@@ -124,6 +126,9 @@ impl OxiApp {
     /// (for example a PDF, Word doc, spreadsheet, GIF, or readable document linked from chat or
     /// dropped onto the editor pane). Files inside the workspace delegate to the standard path.
     pub(crate) fn open_external_preview_file(&mut self, path: PathBuf, line: Option<usize>) {
+        if !self.ensure_files_can_open() {
+            return;
+        }
         let root = PathBuf::from(&self.active_workspace().root_path);
         let safe_root = crate::vfs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         let Ok(safe_path) = crate::vfs::canonicalize(&path) else {
@@ -183,6 +188,9 @@ impl OxiApp {
     }
 
     pub(super) fn open_editor_file_impl(&mut self, path: PathBuf, reveal_in_explorer: bool) {
+        if !self.ensure_files_can_open() {
+            return;
+        }
         let root = PathBuf::from(&self.active_workspace().root_path);
         let safe_root = crate::vfs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         let safe_path = match crate::vfs::canonicalize(&path) {
@@ -245,7 +253,6 @@ impl OxiApp {
     ) -> usize {
         self.conv.editor.documents.push(EditorDocument {
             preview: None,
-            pinned: false,
             markdown_preview_open: false,
             path: safe_path,
             is_scratchpad: false,

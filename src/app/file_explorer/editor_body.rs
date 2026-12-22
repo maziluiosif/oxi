@@ -2178,7 +2178,6 @@ mod tests {
         let content = "fn demo() {\n    let value = 42;\n}\n".to_string();
         let doc = EditorDocument {
             preview: None,
-            pinned: false,
             markdown_preview_open: false,
             path: PathBuf::from("example.rs"),
             is_scratchpad: false,
@@ -2198,6 +2197,7 @@ mod tests {
             media: None,
             diff: None,
         };
+        app.restore_layouts();
         app.conv.editor.documents.push(doc);
         app.conv.editor.active = Some(0);
 
@@ -2292,7 +2292,6 @@ mod tests {
         let content = "Just a plain note.\n".to_string();
         let doc = EditorDocument {
             preview: None,
-            pinned: false,
             markdown_preview_open: false,
             path: PathBuf::from("notes.md"),
             is_scratchpad: true,
@@ -2312,6 +2311,7 @@ mod tests {
             media: None,
             diff: None,
         };
+        app.restore_layouts();
         app.conv.editor.documents.push(doc);
         app.conv.editor.active = Some(0);
 

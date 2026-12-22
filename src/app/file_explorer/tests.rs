@@ -5,7 +5,6 @@ use std::path::PathBuf;
 fn document(path: PathBuf) -> EditorDocument {
     EditorDocument {
         preview: None,
-        pinned: false,
         markdown_preview_open: false,
         path,
         is_scratchpad: false,
@@ -398,22 +397,33 @@ fn reloading_a_clean_tab_hands_back_the_replaced_text_for_undo() {
 
 #[test]
 fn close_all_tabs_closes_clean_tabs_and_asks_before_dropping_edits() {
-    crate::secrets::use_mock_store();
-    let mut app = crate::app::OxiApp::new();
-    app.conv.editor.documents = vec![clean_document("a.rs".into()), clean_document("b.rs".into())];
-    app.conv.editor.active = Some(1);
+    let root = temp_folder("oxi-close-all-tabs");
+    for name in ["a.rs", "b.rs"] {
+        std::fs::write(root.join(name), "text").unwrap();
+    }
+    let mut app = app_with_tabs(&root);
+    let open_both = |app: &mut crate::app::OxiApp| {
+        for name in ["a.rs", "b.rs"] {
+            app.open_editor_file(root.join(name));
+        }
+    };
+    open_both(&mut app);
     app.request_close_all_editor_tabs();
     assert!(app.conv.editor.documents.is_empty());
+    assert!(file_tabs(&app).is_empty());
     assert!(app.conv.editor.prompt.is_none());
 
-    app.conv.editor.documents = vec![clean_document("a.rs".into()), document("b.rs".into())];
-    app.conv.editor.active = Some(0);
+    open_both(&mut app);
+    let edited = &mut app.conv.editor.documents[1];
+    edited.content = "edited".into();
+    edited.dirty = true;
     app.request_close_all_editor_tabs();
     assert_eq!(app.conv.editor.documents.len(), 2);
     assert!(matches!(
         app.conv.editor.prompt,
         Some(super::super::state::EditorPrompt::CloseAll)
     ));
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -487,7 +497,7 @@ fn deleting_a_folder_removes_its_contents_unless_a_file_inside_is_unsaved() {
     std::fs::create_dir_all(folder.join("nested")).unwrap();
     std::fs::write(folder.join("nested/file.txt"), "original").unwrap();
 
-    let mut app = crate::app::OxiApp::new();
+    let mut app = app_with_tabs(&root);
     app.conv.editor.documents = vec![document(folder.join("nested/file.txt"))];
     app.conv.editor.active = Some(0);
     app.apply_file_operation(FileOperation::DeleteFolder(folder.clone()));
@@ -513,7 +523,7 @@ fn deleting_a_folder_keeps_the_same_tabs_selected() {
     let folder = root.join("x");
     std::fs::create_dir_all(&folder).unwrap();
 
-    let mut app = crate::app::OxiApp::new();
+    let mut app = app_with_tabs(&root);
     app.conv.editor.documents = ["a.md", "x/one.md", "x/two.md", "c.md", "d.md"]
         .into_iter()
         .map(|name| clean_document(root.join(name)))
@@ -542,7 +552,7 @@ fn deleting_a_folder_through_a_symlinked_parent_still_protects_unsaved_files() {
     std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
     let listed = root.join("link/x");
 
-    let mut app = crate::app::OxiApp::new();
+    let mut app = app_with_tabs(&root);
     app.conv.editor.documents = vec![document(root.join("real/x/file.md"))];
     app.conv.editor.active = Some(0);
     app.apply_file_operation(FileOperation::DeleteFolder(listed.clone()));
@@ -571,7 +581,7 @@ fn a_partly_deleted_folder_closes_only_the_tabs_whose_files_are_gone() {
     std::fs::write(root.join("outside.md"), "original").unwrap();
     std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
 
-    let mut app = crate::app::OxiApp::new();
+    let mut app = app_with_tabs(&root);
     app.conv.editor.documents = vec![
         clean_document(ro.join("deep/c.md")),
         clean_document(root.join("outside.md")),

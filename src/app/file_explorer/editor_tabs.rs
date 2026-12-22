@@ -1,14 +1,12 @@
-//! Editor tab strip and tab-level actions.
+//! The editor's Markdown header row, its jump and close keys, and file tab labels.
 
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, FontId, Frame, Layout, Margin, Ui};
 
 use crate::theme::*;
-use crate::ui::chrome::icon_glyph_rich;
 
 use super::super::OxiApp;
-use super::super::layout::TabKey;
 
 pub(super) fn disambiguated_tab_labels(paths: &[&Path]) -> Vec<String> {
     paths
@@ -57,199 +55,44 @@ pub(super) fn copy_path_label(root: &Path, path: &Path) -> String {
 impl OxiApp {
     /// The editor's header row: the Markdown preview toggle, and no row at all for any other
     /// document. The open files, diffs and commits are tabs of the strip above (see
-    /// `file_tabs`), with back / forward at its left. A worktree without a strip always gets
-    /// the row, with a Chat pill, back / forward through the editor's locations and a list of
-    /// its open documents.
+    /// `file_tabs`), with back / forward at its left.
     pub(super) fn render_editor_tabs(&mut self, ui: &mut Ui) {
-        let mut toggle_preview = None;
-        let mut select_document = None;
-        let mut close_all = false;
-        let mut navigate_back = false;
-        let mut navigate_forward = false;
-        let can_go_back = !self.conv.editor.navigation_back.is_empty();
-        let can_go_forward = !self.conv.editor.navigation_forward.is_empty();
-        let strip = self.strip_tabs(self.conv.active_workspace).is_some();
-        let active_key = self.active_session_key();
-        let chat_streaming =
-            self.active_waiting_response() || self.session_has_acp_background_tools(active_key);
-        let chat_needs_approval = self
-            .run_state(active_key)
-            .is_some_and(|r| r.pending_approval.is_some());
-        let chat_unseen = self.chat_unseen(active_key.workspace_idx, active_key.session_idx);
-        let mut return_to_chat = false;
-        let active_index = self.conv.editor.active;
-        let active_document = self.conv.editor.active_document();
+        let Some(index) = self.conv.editor.active else {
+            return;
+        };
+        let Some(document) = self.conv.editor.documents.get_mut(index) else {
+            return;
+        };
         // A diff shows the file's changes, not its preview.
-        let markdown = active_document
-            .filter(|document| document.diff.is_none() && document.supports_markdown_preview());
-        if strip && markdown.is_none() {
+        if document.diff.is_some() || !document.supports_markdown_preview() {
             return;
         }
-        let preview_on = markdown.is_some_and(|document| document.markdown_preview_open);
-        // Without a strip, the open documents are listed under "⌄" here.
-        let document_names: Vec<String> = if strip {
-            Vec::new()
-        } else {
-            let paths: Vec<&Path> = self
-                .conv
-                .editor
-                .documents
-                .iter()
-                .map(|document| {
-                    if document.is_scratchpad {
-                        Path::new("Scratchpad")
-                    } else {
-                        document.path.as_path()
-                    }
-                })
-                .collect();
-            disambiguated_tab_labels(&paths)
-        };
-
+        let preview_on = document.markdown_preview_open;
+        let mut toggled = false;
         Frame::new()
             .fill(c_bg_elevated_2())
             .inner_margin(Margin::symmetric(6, 0))
             .show(ui, |ui| {
                 ui.set_height(crate::ui::window_chrome::TITLEBAR_H);
                 // Not `ui.horizontal`: that caps the row at `interact_size.y`.
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    if !strip {
-                        if editor_chat_pill(ui, chat_streaming, chat_needs_approval, chat_unseen)
-                            .clicked()
-                        {
-                            return_to_chat = true;
-                        }
-                        ui.add_space(4.0);
-                        let back = crate::ui::chrome::icon_button_plain_enabled(
-                            ui,
-                            ICON_CHEVRON_LEFT,
-                            26.0,
-                            false,
-                            can_go_back,
-                        )
-                        .on_hover_text("Navigate back");
-                        navigate_back = back.clicked();
-                        let forward = crate::ui::chrome::icon_button_plain_enabled(
-                            ui,
-                            ICON_CHEVRON_RIGHT,
-                            26.0,
-                            false,
-                            can_go_forward,
-                        )
-                        .on_hover_text("Navigate forward");
-                        navigate_forward = forward.clicked();
-                    }
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if markdown.is_some()
-                            && text_toggle_button(ui, "Preview", preview_on)
-                                .on_hover_text(if preview_on {
-                                    "Show the Markdown source"
-                                } else {
-                                    "Show the Markdown preview · includes unsaved changes"
-                                })
-                                .clicked()
-                        {
-                            toggle_preview = active_index;
-                        }
-                        if !strip {
-                            // Frameless like the neighbouring buttons: a boxed button here read
-                            // as a stray rectangle at the end of the row.
-                            egui::containers::menu::MenuButton::from_button(
-                                egui::Button::new(icon_glyph_rich(
-                                    ICON_ANGLE_DOWN,
-                                    FS_SMALL,
-                                    c_text_muted(),
-                                ))
-                                .frame(false)
-                                .min_size(egui::vec2(24.0, CONTROL_HEIGHT)),
-                            )
-                            .ui(ui, |ui| {
-                                ui.set_min_width(180.0);
-                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                                for (index, name) in document_names.iter().enumerate() {
-                                    if ui
-                                        .selectable_label(active_index == Some(index), name)
-                                        .clicked()
-                                    {
-                                        select_document = Some(index);
-                                        ui.close();
-                                    }
-                                }
-                                if !document_names.is_empty() {
-                                    ui.separator();
-                                    if ui.button("Close all tabs").clicked() {
-                                        close_all = true;
-                                        ui.close();
-                                    }
-                                }
-                            })
-                            .0
-                            .on_hover_text("Open files");
-                        }
-                    });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    toggled = text_toggle_button(ui, "Preview", preview_on)
+                        .on_hover_text(if preview_on {
+                            "Show the Markdown source"
+                        } else {
+                            "Show the Markdown preview · includes unsaved changes"
+                        })
+                        .clicked();
                 });
             });
-        if return_to_chat {
-            self.reveal_chat_view();
-            self.conv.composer.focus_next_frame = true;
-        }
-        if navigate_back {
-            self.navigate_editor_history(false);
-        } else if navigate_forward {
-            self.navigate_editor_history(true);
-        }
-        if let Some(index) = select_document {
-            self.select_editor_tab(index);
-        }
-        if let Some(index) = toggle_preview {
-            let document = &mut self.conv.editor.documents[index];
-            document.markdown_preview_open = !document.markdown_preview_open;
-            self.conv.editor.focus_editor_next_frame = !document.markdown_preview_open;
-        }
-        if close_all {
-            self.request_close_all_editor_tabs();
+        if toggled {
+            document.markdown_preview_open = !preview_on;
+            self.conv.editor.focus_editor_next_frame = preview_on;
         }
     }
 
-    /// Show document `index` as the active tab, as a click on it does.
-    fn select_editor_tab(&mut self, index: usize) {
-        self.conv.editor.git_full_highlight_path = None;
-        self.show_document(index);
-        self.conv.editor.focus_editor_next_frame = true;
-        if let Some(path) = self
-            .conv
-            .editor
-            .documents
-            .get(index)
-            .filter(|document| !document.is_scratchpad)
-            .map(|document| document.path.clone())
-        {
-            self.reveal_editor_file_in_explorer(&path);
-        }
-    }
-
-    /// Sublime's Ctrl+Tab in the editor: the next (or previous) document tab, wrapping.
-    pub(crate) fn cycle_editor_tab(&mut self, back: bool) {
-        let count = self.conv.editor.documents.len();
-        let Some(active) = self.conv.editor.active.filter(|_| count > 1) else {
-            return;
-        };
-        let next = if back {
-            (active + count - 1) % count
-        } else {
-            (active + 1) % count
-        };
-        self.select_editor_tab(next);
-    }
-
-    /// Sublime's keys while a document shows: Jump Back / Forward through the navigation
-    /// history. A worktree without tabs (the strip steps and picks tabs, chats and files alike)
-    /// also gets Cmd+Shift+] / [ for the next / previous document (Ctrl+Tab everywhere) and
-    /// Cmd+1…9 (Alt+1…9 elsewhere) for the nth, 9 being the last.
-    pub(crate) fn handle_editor_tab_keys(&mut self, ctx: &egui::Context) {
-        use egui::Event;
+    /// Sublime's Jump Back / Forward through the navigation history, while a document shows.
+    pub(crate) fn handle_jump_keys(&mut self, ctx: &egui::Context) {
         if self.conv.editor.active.is_none()
             || super::chord_pending(ctx)
             || self.conv.settings_page.open
@@ -258,10 +101,9 @@ impl OxiApp {
             return;
         }
         let mac = cfg!(target_os = "macos");
-        let strip = self.strip_tabs(self.conv.active_workspace).is_some();
-        let step = ctx.input_mut(|input| {
-            let position = input.events.iter().position(|event| {
-                let Event::Key {
+        let jump = ctx.input_mut(|input| {
+            let (position, jump) = input.events.iter().enumerate().find_map(|(at, event)| {
+                let egui::Event::Key {
                     key,
                     physical_key,
                     pressed: true,
@@ -269,59 +111,26 @@ impl OxiApp {
                     ..
                 } = event
                 else {
-                    return false;
+                    return None;
                 };
-                tab_key(*key, *physical_key, *modifiers, mac).is_some_and(|shortcut| {
-                    !strip || matches!(shortcut, TabShortcut::Back | TabShortcut::Forward)
-                })
+                Some((at, jump_key(*key, *physical_key, *modifiers, mac)?))
             })?;
-            let Event::Key {
-                key,
-                physical_key,
-                modifiers,
-                ..
-            } = input.events.remove(position)
-            else {
-                return None;
-            };
-            tab_key(key, physical_key, modifiers, mac)
+            input.events.remove(position);
+            Some(jump)
         });
-        let count = self.conv.editor.documents.len();
-        match step {
-            Some(TabShortcut::Next) => self.cycle_editor_tab(false),
-            Some(TabShortcut::Previous) => self.cycle_editor_tab(true),
-            Some(TabShortcut::Back) => self.navigate_editor_history(false),
-            Some(TabShortcut::Forward) => self.navigate_editor_history(true),
-            Some(TabShortcut::Nth(n)) if count > 0 => {
-                let index = if n == 9 { count - 1 } else { n - 1 };
-                if index < count {
-                    self.select_editor_tab(index);
-                }
-            }
-            _ => {}
+        if let Some(jump) = jump {
+            self.navigate_editor_history(jump == Jump::Forward);
         }
     }
 
-    /// Cmd/Ctrl+W: close the file, untitled, diff or commit tab in front (asking first when it
-    /// has unsaved edits no other tab shows). Without a strip, the active document.
+    /// Cmd/Ctrl+W: close the file, untitled, scratchpad, diff or commit tab in front (asking
+    /// first when it has unsaved edits no other tab shows). A file tab closes even before its
+    /// document has loaded, or when it failed to.
     pub(crate) fn close_active_editor_tab(&mut self) {
-        match self.front_tab() {
-            Some((
-                tab,
-                TabKey::File(_)
-                | TabKey::Untitled(_)
-                | TabKey::Scratchpad
-                | TabKey::Diff { .. }
-                | TabKey::Commit(_),
-            )) => {
-                // A file tab closes even before its document has loaded (or when it failed to).
-                self.request_close_tab(tab);
-            }
-            _ => {
-                if let Some(index) = self.conv.editor.active {
-                    self.request_close_editor_tab(index);
-                }
-            }
+        if let Some((tab, key)) = self.front_tab()
+            && key.in_editor()
+        {
+            self.request_close_tab(tab);
         }
     }
 }
@@ -366,59 +175,33 @@ fn text_toggle_button(ui: &mut Ui, label: &str, on: bool) -> egui::Response {
     response
 }
 
-/// A tab-switching shortcut. (A tab's identity key is `layout::TabKey`.)
+/// Sublime's Jump Back / Jump Forward through the navigation history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TabShortcut {
-    Next,
-    Previous,
-    /// Sublime's Jump Back / Jump Forward through the navigation history.
+enum Jump {
     Back,
     Forward,
-    /// 1-based; 9 means the last tab.
-    Nth(usize),
 }
 
-fn tab_key(
+/// Ctrl+- on macOS, Alt+- elsewhere, jumps back; with Shift, forward.
+fn jump_key(
     key: egui::Key,
     physical_key: Option<egui::Key>,
     modifiers: egui::Modifiers,
     mac: bool,
-) -> Option<TabShortcut> {
-    use egui::Key;
-    let physical = physical_key.unwrap_or(key);
-    // Jump Back / Forward: Ctrl+- on macOS, Alt+- elsewhere; with Shift, forward.
-    let jump = if mac {
+) -> Option<Jump> {
+    let held = if mac {
         modifiers.ctrl && !modifiers.mac_cmd && !modifiers.alt
     } else {
         modifiers.alt && !modifiers.ctrl
     };
-    if jump && physical == Key::Minus {
-        return Some(if modifiers.shift {
-            TabShortcut::Forward
-        } else {
-            TabShortcut::Back
-        });
-    }
-    if mac {
-        let cmd = modifiers.mac_cmd && !modifiers.ctrl;
-        if cmd && modifiers.shift && !modifiers.alt {
-            return match physical {
-                Key::CloseBracket => Some(TabShortcut::Next),
-                Key::OpenBracket => Some(TabShortcut::Previous),
-                _ => None,
-            };
-        }
-        // ⌥⌘→ / ← step the sidebar's rows, whatever shows.
-        if cmd && !modifiers.alt && !modifiers.shift {
-            return digit(physical).map(TabShortcut::Nth);
-        }
+    if !held || physical_key.unwrap_or(key) != egui::Key::Minus {
         return None;
     }
-    // Ctrl+PgDn / PgUp step the sidebar's rows, whatever shows.
-    if modifiers.alt && !modifiers.ctrl && !modifiers.shift {
-        return digit(physical).map(TabShortcut::Nth);
-    }
-    None
+    Some(if modifiers.shift {
+        Jump::Forward
+    } else {
+        Jump::Back
+    })
 }
 
 /// The digit keys 1…9, in order.
@@ -439,164 +222,39 @@ pub(crate) fn digit(key: egui::Key) -> Option<usize> {
     DIGIT_KEYS.iter().position(|&k| k == key).map(|at| at + 1)
 }
 
-/// Pinned "Chat" pill on the left of the editor tab bar so returning to the active conversation
-/// never requires closing open files or hunting through the sidebar. Shows live agent status.
-fn editor_chat_pill(
-    ui: &mut Ui,
-    streaming: bool,
-    needs_approval: bool,
-    unseen_completion: bool,
-) -> egui::Response {
-    let label = if needs_approval {
-        "Chat · Approval"
-    } else {
-        "Chat"
-    };
-    let font = FontId::proportional(FS_SMALL);
-    let galley =
-        ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, egui::Color32::PLACEHOLDER));
-    let indicator_w = 14.0;
-    let width = galley.size().x + indicator_w + 18.0;
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(width, CONTROL_HEIGHT), egui::Sense::click());
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
-    });
-    let hovered = resp.hovered() || resp.has_focus();
-    if hovered {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let radius = egui::CornerRadius::same(RADIUS_CHIP);
-    let (fill, border, text_col) = if needs_approval {
-        let pulse = if ui.input(|i| i.focused) {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(60));
-            (0.5 + 0.5 * (ui.input(|i| i.time) * 3.6).sin()) as f32
-        } else {
-            0.7
-        };
-        (
-            blend_color(c_info_bg(), c_accent(), 0.16 + 0.14 * pulse),
-            c_accent().gamma_multiply(0.55 + 0.45 * pulse),
-            c_text_strong(),
-        )
-    } else if hovered {
-        (c_row_hover(), egui::Color32::TRANSPARENT, c_text_strong())
-    } else {
-        // Frameless at rest, like the status bar's buttons: only an approval request earns
-        // the box, so it stands out when it shows.
-        (
-            egui::Color32::TRANSPARENT,
-            egui::Color32::TRANSPARENT,
-            c_text(),
-        )
-    };
-    ui.painter().rect_filled(rect, radius, fill);
-    if border != egui::Color32::TRANSPARENT {
-        ui.painter().rect_stroke(
-            rect,
-            radius,
-            egui::Stroke::new(1.0, border),
-            egui::StrokeKind::Inside,
-        );
-    }
-    crate::ui::chrome::keyboard_focus_ring(ui, &resp, radius);
-    let icon_center = egui::pos2(rect.left() + 12.0, rect.center().y);
-    if needs_approval {
-        ui.painter().circle_filled(icon_center, 3.5, c_accent());
-    } else if streaming {
-        let angle = (ui.input(|i| i.time) * 5.0) as f32;
-        let r = 4.5;
-        let p = egui::pos2(
-            icon_center.x + r * angle.cos(),
-            icon_center.y + r * angle.sin(),
-        );
-        ui.painter()
-            .circle_stroke(icon_center, r, egui::Stroke::new(1.2, c_border()));
-        ui.painter().circle_filled(p, 1.8, c_accent());
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(50));
-    } else if unseen_completion {
-        ui.painter().circle_filled(icon_center, 3.5, c_accent());
-    } else {
-        ui.painter().text(
-            icon_center,
-            egui::Align2::CENTER_CENTER,
-            ICON_CHEVRON_LEFT,
-            FontId::new(FS_TINY, icon_font()),
-            if hovered { c_accent() } else { c_text_muted() },
-        );
-    }
-    ui.painter().galley(
-        egui::pos2(rect.left() + 21.0, rect.center().y - galley.size().y * 0.5),
-        galley,
-        text_col,
-    );
-    let hover = if needs_approval {
-        "Agent is waiting for approval — return to chat"
-    } else if streaming {
-        "Agent is working — return to chat (keeps editor tabs open)"
-    } else {
-        "Return to chat (keeps editor tabs open)"
-    };
-    resp.on_hover_text(hover)
-}
-
 #[cfg(test)]
-mod tab_key_tests {
-    use super::{TabShortcut, tab_key};
+mod jump_key_tests {
+    use super::{Jump, jump_key};
     use eframe::egui::{Key, Modifiers};
 
     #[test]
-    fn sublime_tab_bindings() {
-        let cmd = Modifiers::MAC_CMD.plus(Modifiers::COMMAND);
-        let shifted = cmd.plus(Modifiers::SHIFT);
-        // Shift+] arrives as `}` on a US layout; the physical key is still `]`.
+    fn sublime_jump_bindings() {
+        let ctrl_shift = Modifiers::CTRL.plus(Modifiers::SHIFT);
         assert_eq!(
-            tab_key(
-                Key::CloseCurlyBracket,
-                Some(Key::CloseBracket),
-                shifted,
-                true
-            ),
-            Some(TabShortcut::Next)
+            jump_key(Key::Minus, None, Modifiers::CTRL, true),
+            Some(Jump::Back)
+        );
+        // Shift+- arrives as `_` on a US layout; the physical key is still `-`.
+        assert_eq!(
+            jump_key(Key::Minus, Some(Key::Minus), ctrl_shift, true),
+            Some(Jump::Forward)
         );
         assert_eq!(
-            tab_key(Key::OpenBracket, None, shifted, true),
-            Some(TabShortcut::Previous)
+            jump_key(Key::Minus, None, Modifiers::ALT, false),
+            Some(Jump::Back)
         );
         assert_eq!(
-            tab_key(Key::Num3, None, cmd, true),
-            Some(TabShortcut::Nth(3))
-        );
-        // Cmd+] alone is Indent.
-        assert_eq!(tab_key(Key::CloseBracket, None, cmd, true), None);
-        assert_eq!(
-            tab_key(Key::ArrowLeft, None, cmd.plus(Modifiers::ALT), true),
+            jump_key(Key::Minus, None, Modifiers::CTRL, false),
             None,
-            "⌥⌘← steps the sidebar's rows"
+            "Ctrl+- zooms off macOS"
         );
-        assert_eq!(
-            tab_key(
-                Key::PageDown,
-                None,
-                Modifiers::CTRL.plus(Modifiers::COMMAND),
-                false
-            ),
-            None,
-            "Ctrl+PgDn steps the sidebar's rows"
-        );
-        assert_eq!(
-            tab_key(Key::Num9, None, Modifiers::ALT, false),
-            Some(TabShortcut::Nth(9))
-        );
+        assert_eq!(jump_key(Key::Num3, None, Modifiers::CTRL, true), None);
     }
 }
 
 #[cfg(test)]
 mod tab_tests {
     use super::*;
-    use crate::app::state::{EditorDocument, EditorState};
     use egui_kittest::kittest::Queryable;
 
     fn labels(paths: &[&str]) -> Vec<String> {
@@ -648,73 +306,32 @@ mod tab_tests {
         );
     }
 
-    fn editor() -> EditorState {
-        EditorState {
-            documents: ["a", "b", "c", "d"]
-                .map(|path| EditorDocument {
-                    preview: None,
-                    pinned: false,
-                    markdown_preview_open: false,
-                    path: path.into(),
-                    is_scratchpad: false,
-                    untitled: None,
-                    content: String::new(),
-                    saved_content: String::new(),
-                    disk_modified: None,
-                    externally_modified: false,
-                    syntax_state: None,
-                    content_revision: 0,
-                    dirty: false,
-                    layout_cache: Default::default(),
-                    minimap_cache: None,
-                    viewport_width_bits: None,
-                    viewport_anchor_line: 0,
-                    media: None,
-                    diff: None,
-                    view: Default::default(),
-                })
-                .into(),
-            ..Default::default()
-        }
-    }
-
     #[test]
     fn close_all_tabs_prompts_and_saves_only_unpinned_tabs() {
+        use super::super::file_tabs::tests::{Folder, app, tab};
         use crate::app::state::EditorPrompt;
 
-        struct TestRoot(PathBuf);
-        impl Drop for TestRoot {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
+        let folder = Folder::new(&["pinned.txt", "unpinned.txt", "clean.txt"]);
+        let pinned = folder.join("pinned.txt");
+        let unpinned = folder.join("unpinned.txt");
+        let mut app = app(&[&folder]);
+        app.restore_layouts();
+        for path in [&pinned, &unpinned, &folder.join("clean.txt")] {
+            app.open_editor_file(path.clone());
         }
-        let root = TestRoot(crate::fsutil::unique_temp_path(
-            &std::env::temp_dir(),
-            "oxi-close-all",
-            "d",
-        ));
-        std::fs::create_dir(&root.0).unwrap();
-        let pinned = root.0.join("pinned.txt");
-        let unpinned = root.0.join("unpinned.txt");
-        crate::secrets::use_mock_store();
-        let mut app = OxiApp::new();
-        app.conv.editor = editor();
-        for (index, path) in [pinned.clone(), unpinned.clone()].into_iter().enumerate() {
-            std::fs::write(&path, "original\n").unwrap();
-            let document = &mut app.conv.editor.documents[index];
-            document.path = path;
-            document.pinned = index == 0;
-            document.saved_content = "original\n".into();
+        for document in &mut app.conv.editor.documents[..2] {
             document.content = "edited\n".into();
             document.dirty = true;
         }
-        app.conv.editor.active = Some(0);
+        let tab = tab(&app, "pinned.txt").tab();
+        app.pin_tab(0, tab, true);
+        app.show_tab(tab);
         app.request_close_all_editor_tabs();
         assert!(matches!(
             app.conv.editor.prompt,
             Some(EditorPrompt::CloseAll)
         ));
-        assert_eq!(app.conv.editor.documents.len(), 4);
+        assert_eq!(app.conv.editor.documents.len(), 3);
 
         let mut theme_ready = false;
         let mut harness = egui_kittest::Harness::builder().build_ui_state(
@@ -740,50 +357,14 @@ mod tab_tests {
         let remaining = editor.active_document().unwrap();
         assert_eq!(remaining.path, pinned);
         assert!(remaining.is_dirty());
-        assert_eq!(std::fs::read_to_string(pinned).unwrap(), "original\n");
+        assert_eq!(
+            std::fs::read_to_string(pinned).unwrap(),
+            "pinned.txt on disk"
+        );
         assert_eq!(std::fs::read_to_string(unpinned).unwrap(), "edited\n");
 
         harness.state_mut().request_close_all_editor_tabs();
         assert!(harness.state().conv.editor.prompt.is_none());
         assert_eq!(harness.state().conv.editor.documents.len(), 1);
-    }
-
-    #[test]
-    fn open_files_menu_stays_compact_without_a_strip() {
-        crate::secrets::use_mock_store();
-        let mut app = OxiApp::new();
-        app.conv.editor = editor();
-        app.conv.editor.active = Some(0);
-        let mut theme_ready = false;
-        let mut harness = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(1_000.0, 400.0))
-            .build_ui_state(
-                |ui, app| {
-                    if !theme_ready {
-                        crate::theme::apply_theme(ui.ctx(), "dark");
-                        theme_ready = true;
-                        return;
-                    }
-                    app.render_editor_tabs(ui);
-                },
-                app,
-            );
-        harness.run_steps(3);
-
-        // Without a strip, "⌄" at the end of the editor's header lists the open files.
-        harness.get_by_label(ICON_ANGLE_DOWN).click();
-        harness.run_steps(3);
-
-        let close_all = harness.get_by_label("Close all tabs").rect();
-        assert!(
-            close_all.width() < 260.0,
-            "open tabs menu inflated to {:.1}px wide",
-            close_all.width()
-        );
-        assert!(
-            close_all.height() <= 30.0,
-            "Close All Tabs wrapped to {:.1}px tall",
-            close_all.height()
-        );
     }
 }

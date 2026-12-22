@@ -25,21 +25,13 @@ impl OxiApp {
     /// New File: an untitled buffer at the end of the active group, in front, its editor
     /// focused.
     pub(crate) fn new_untitled_file(&mut self) {
-        let wi = self.conv.active_workspace;
-        let n = if self.layouts.is_loaded(&self.layout_root(wi)) {
-            self.apply_layout(wi, Command::NewUntitled);
-            match self.front_tab() {
-                Some((_, TabKey::Untitled(n))) => *n,
-                _ => return,
-            }
-        } else {
-            // Before the worktree's tabs have loaded, its open documents are all there is.
-            let documents = &self.conv.editor.documents;
-            (1..)
-                .find(|n| !documents.iter().any(|d| d.untitled == Some(*n)))
-                .unwrap_or(1)
-        };
-        self.push_untitled_document(n);
+        if !self.ensure_files_can_open() {
+            return;
+        }
+        self.apply_layout(self.conv.active_workspace, Command::NewUntitled);
+        if let Some((_, &TabKey::Untitled(n))) = self.front_tab() {
+            self.push_untitled_document(n);
+        }
     }
 
     /// Opens an empty document for untitled buffer `n` of the shown worktree and shows it.
@@ -47,7 +39,6 @@ impl OxiApp {
         let editor = &mut self.conv.editor;
         editor.documents.push(EditorDocument {
             preview: None,
-            pinned: false,
             markdown_preview_open: false,
             path: PathBuf::from(untitled_name(n)),
             is_scratchpad: false,
@@ -126,10 +117,13 @@ impl OxiApp {
         };
         let (written, path, modified) = write_document(&prefs, document, path)?;
         self.refresh_git_after_save();
-        if self.layouts.is_loaded(&self.layout_root(wi)) {
-            let path = path.clone();
-            self.apply_layout(wi, Command::SaveUntitled { n, path });
-        }
+        self.apply_layout(
+            wi,
+            Command::SaveUntitled {
+                n,
+                path: path.clone(),
+            },
+        );
         let editor = &mut self.conv.editor;
         editor.text_edit_ids.remove(Path::new(&untitled_name(n)));
         if let Some(documents) = worktree_documents(editor, &root_path, shown) {

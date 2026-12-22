@@ -197,25 +197,11 @@ impl OxiApp {
         }
     }
 
-    /// Bring the chat transcript to the front of the main content column, hiding whatever was
-    /// covering it — an open editor tab or the history git-diff view. Selecting a session or
-    /// starting a new chat should always surface that chat, no matter which view was showing.
-    /// The editor tab is only stashed in `hidden_active` (never discarded), so its document and
-    /// any unsaved edits stay recoverable when the editor is re-opened. The chat's tab comes to
-    /// the front of the strip.
+    /// Bring the current chat's tab to the front, whatever covered it. Selecting a session or
+    /// starting a new chat always surfaces that chat. An open file keeps its tab and its unsaved
+    /// edits; [`OxiApp::follow_file_tabs`] hides the editor.
     pub(crate) fn reveal_chat_view(&mut self) {
-        self.uncover_tab_view();
         self.focus_current_chat_tab();
-    }
-
-    /// Hides the editor so the tab in front shows (a terminal tab, say), without bringing the
-    /// current chat's tab forward as [`OxiApp::reveal_chat_view`] does. Where the worktree has
-    /// tabs, the layout already says what shows, and the editor may stay beside it in the other
-    /// group ([`OxiApp::follow_file_tabs`] hides it otherwise).
-    pub(crate) fn uncover_tab_view(&mut self) {
-        if self.active_layout().is_none() && self.conv.editor.active.is_some() {
-            self.conv.editor.hidden_active = self.conv.editor.active.take();
-        }
     }
 
     pub fn new() -> Self {
@@ -623,18 +609,14 @@ impl OxiApp {
     }
 
     /// Whether the current chat's transcript is on screen: it is a shown group's active tab
-    /// (before the worktree's tabs load, the editor isn't over it). Settings, the landing view
+    /// (before the worktree's tabs load, the chat is all that shows). Settings, the landing view
     /// or an unfocused app all count as the chat being out of sight.
     pub(crate) fn active_chat_is_visible(&self, ctx: &egui::Context) -> bool {
         let app_focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
         let Some(current) = self.current_chat_key() else {
             return false;
         };
-        let shown = if self.active_layout().is_some() {
-            self.shown_chats().contains(&current)
-        } else {
-            !self.editor_in_front()
-        };
+        let shown = self.active_layout().is_none() || self.shown_chats().contains(&current);
         app_focused && !self.conv.settings_page.open && shown
     }
 

@@ -49,15 +49,12 @@ impl FileDrafts {
 
 impl OxiApp {
     /// The tab whose draft can keep `document` of workspace `wi`: an unsaved-able file or
-    /// untitled buffer that is a tab of the worktree's layout, once that has loaded.
+    /// untitled buffer that is a tab of the worktree's layout.
     fn draft_tab(&self, wi: usize, document: &EditorDocument) -> Option<TabId> {
         if document.is_scratchpad || document.media.is_some() {
             return None;
         }
         let root = self.layout_root(wi);
-        if !self.layouts.is_loaded(&root) {
-            return None;
-        }
         self.layouts
             .store
             .layout(&root)?
@@ -73,9 +70,8 @@ impl OxiApp {
     }
 
     /// Whether quitting would lose `document` of workspace `wi`: it has unsaved changes no
-    /// draft keeps. That is the scratchpad when it could not save itself, and a document whose
-    /// worktree's tabs have not loaded (a remote before its chat list) or that no file tab
-    /// shows (only a diff).
+    /// draft keeps. That is the scratchpad when it could not save itself, and a document that no
+    /// file tab shows (only a diff).
     pub(crate) fn lost_on_quit(&self, wi: usize, document: &EditorDocument) -> bool {
         document.is_dirty() && self.draft_tab(wi, document).is_none()
     }
@@ -372,7 +368,6 @@ fn document(
 ) -> EditorDocument {
     EditorDocument {
         preview: None,
-        pinned: false,
         markdown_preview_open: false,
         path,
         is_scratchpad: false,

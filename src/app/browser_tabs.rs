@@ -163,14 +163,12 @@ impl OxiApp {
             reveal: Reveal::Focus,
         };
         self.apply_layout(self.conv.active_workspace, open);
-        self.uncover_tab_view();
         self.focus_active_view_next_frame();
     }
 
     /// Brings browser tab `tab` of the active worktree to the front.
     pub(crate) fn show_browser_tab(&mut self, tab: TabId) {
         self.apply_layout(self.conv.active_workspace, Command::Focus(tab));
-        self.uncover_tab_view();
         self.focus_active_view_next_frame();
     }
 

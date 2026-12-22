@@ -378,15 +378,18 @@ impl OxiApp {
         self.conv.composer.notice = Some((msg.into(), std::time::Instant::now()));
     }
 
+    /// The notice to show, dropped once it has been up long enough.
+    pub(super) fn current_composer_notice(&mut self) -> Option<String> {
+        let notice = &mut self.conv.composer.notice;
+        notice.take_if(|(_, raised_at)| raised_at.elapsed().as_secs_f32() > COMPOSER_NOTICE_SECS);
+        notice.as_ref().map(|(msg, _)| msg.clone())
+    }
+
     /// Small warning line inside the composer card; auto-expires.
     fn render_composer_notice(&mut self, ui: &mut Ui) {
-        let Some((msg, raised_at)) = self.conv.composer.notice.clone() else {
+        let Some(msg) = self.current_composer_notice() else {
             return;
         };
-        if raised_at.elapsed().as_secs_f32() > COMPOSER_NOTICE_SECS {
-            self.conv.composer.notice = None;
-            return;
-        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             ui.label(

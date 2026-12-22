@@ -62,6 +62,14 @@ impl EditorState {
         self.restore(restored);
     }
 
+    /// The shown worktree is gone: drop its open files and bring back those of worktree `to`,
+    /// also when that has the same root (the home folder, removed as the last project).
+    pub(crate) fn leave_removed_worktree(&mut self, to: &str) {
+        drop(self.park());
+        let restored = self.parked_documents.remove(to).unwrap_or_default();
+        self.restore(restored);
+    }
+
     /// Take every document but the scratchpad out of the editor, with the tabs selected.
     fn park(&mut self) -> ParkedDocuments {
         let mut parked = Vec::new();
@@ -85,29 +93,17 @@ impl EditorState {
         }
     }
 
-    /// Show `restored` with the scratchpad still open: in the pinned tabs if it is pinned,
-    /// else last.
+    /// Show `restored` with the scratchpad still open, last.
     fn restore(&mut self, restored: ParkedDocuments) {
         let scratchpads = std::mem::replace(&mut self.documents, restored.documents);
-        let mut active = restored.active;
         let mut hidden_active = restored.hidden_active;
         for scratchpad in scratchpads {
-            let at = if scratchpad.pinned {
-                self.documents.partition_point(|d| d.pinned)
-            } else {
-                self.documents.len()
-            };
-            for index in [&mut active, &mut hidden_active].into_iter().flatten() {
-                if *index >= at {
-                    *index += 1;
-                }
-            }
-            self.documents.insert(at, scratchpad);
+            self.documents.push(scratchpad);
         }
-        if active.is_none() && hidden_active.is_none() {
+        if restored.active.is_none() && hidden_active.is_none() {
             hidden_active = self.documents.iter().position(|d| d.is_scratchpad);
         }
-        self.active = active;
+        self.active = restored.active;
         self.hidden_active = hidden_active;
         self.file_picker_previous_active = None;
     }
@@ -151,7 +147,6 @@ mod tests {
     fn document(path: PathBuf, dirty: bool) -> EditorDocument {
         EditorDocument {
             preview: None,
-            pinned: false,
             markdown_preview_open: false,
             path,
             is_scratchpad: false,
@@ -221,6 +216,7 @@ mod tests {
         app.conv.active_workspace = 0;
         app.conv.no_workspace = false;
         app.flow.sessions.clear();
+        app.restore_layouts();
         app
     }
 
@@ -273,13 +269,14 @@ mod tests {
         let first = &folders.0[0];
         let mut app = app_with_worktrees(&folders.0);
         app.conv.editor.documents = vec![document(first.join("a.rs"), true)];
-        app.conv.editor.active = Some(0);
+        app.show_document(0);
 
         app.select_session_in_workspace(1, 0);
         assert_eq!(app.conv.active_workspace, 1);
         assert!(open_paths(&app).is_empty());
 
         app.select_session_in_workspace(0, 0);
+        app.follow_file_tabs(true);
         assert_eq!(open_paths(&app), [first.join("a.rs")]);
         // The chat comes forward; the file is one tab click away.
         assert_eq!(active_path(&app), None);
@@ -454,10 +451,8 @@ mod tests {
         let mut app = app_with_worktrees(&folders.0);
         let mut scratchpad = document(PathBuf::from("scratchpad.md"), true);
         scratchpad.is_scratchpad = true;
-        scratchpad.pinned = true;
-        let mut pinned = document(first.join("pinned.rs"), false);
-        pinned.pinned = true;
-        app.conv.editor.documents = vec![scratchpad, pinned, document(first.join("a.rs"), true)];
+        let other = document(first.join("other.rs"), false);
+        app.conv.editor.documents = vec![scratchpad, other, document(first.join("a.rs"), true)];
         app.conv.editor.active = Some(2);
 
         app.select_workspace(1);
@@ -470,20 +465,19 @@ mod tests {
             .push(document(second.join("b.rs"), false));
 
         app.select_workspace(0);
-        // Pinned tabs stay in front, the scratchpad among them.
         assert_eq!(
             open_paths(&app),
             [
-                first.join("pinned.rs"),
-                PathBuf::from("scratchpad.md"),
-                first.join("a.rs")
+                first.join("other.rs"),
+                first.join("a.rs"),
+                PathBuf::from("scratchpad.md")
             ]
         );
         assert_eq!(active_path(&app), Some(first.join("a.rs").as_path()));
         app.select_workspace(1);
         assert_eq!(
             open_paths(&app),
-            [PathBuf::from("scratchpad.md"), second.join("b.rs")]
+            [second.join("b.rs"), PathBuf::from("scratchpad.md")]
         );
     }
 }

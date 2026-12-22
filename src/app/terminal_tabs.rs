@@ -130,14 +130,12 @@ impl OxiApp {
             return;
         }
         self.apply_layout(wi, Command::OpenTerminal { cwd: root });
-        self.uncover_tab_view();
         self.focus_active_view_next_frame();
     }
 
     /// Brings terminal tab `tab` of the active worktree to the front, its shell taking focus.
     pub(crate) fn show_terminal_tab(&mut self, tab: TabId) {
         self.apply_layout(self.conv.active_workspace, Command::Focus(tab));
-        self.uncover_tab_view();
         self.focus_active_view_next_frame();
     }
 

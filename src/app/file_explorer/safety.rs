@@ -22,13 +22,10 @@ impl OxiApp {
     }
 
     /// Whether a pinned tab shows `document` (its file's tab, or a diff of it), so Close All
-    /// leaves it. Without a strip, the old editor tab's own pin.
+    /// leaves it.
     fn document_pinned(&self, document: &EditorDocument) -> bool {
         let wi = self.conv.active_workspace;
         let root = self.layout_root(wi);
-        if !self.layouts.is_loaded(&root) {
-            return document.pinned;
-        }
         let Some(layout) = self.layouts.store.layout(&root) else {
             return false;
         };
@@ -47,21 +44,13 @@ impl OxiApp {
             })
     }
 
-    pub(crate) fn request_close_editor_tab(&mut self, index: usize) {
-        if self.conv.editor.documents[index].is_scratchpad {
-            self.autosave_scratchpad(index);
-        }
-        let document = &self.conv.editor.documents[index];
-        if document.is_dirty() {
-            self.conv.editor.prompt = Some(EditorPrompt::Close(document.path.clone()));
-        } else {
-            self.close_editor_document(index);
-        }
-    }
-
     /// Close every unpinned editor tab, diff and commit tabs included; unsaved documents ask first
     /// (Save all / Don't save / Cancel).
     pub(crate) fn request_close_all_editor_tabs(&mut self) {
+        // A connecting remote's saved tabs are not on screen yet: nothing to close.
+        if self.active_layout().is_none() {
+            return;
+        }
         if let Some(index) = self
             .conv
             .editor
@@ -84,30 +73,20 @@ impl OxiApp {
         }
     }
 
-    /// Closes every unpinned editor tab, the user having answered for the unsaved ones. With a
-    /// strip, that is the layout's Close All, which also closes the tabs whose file has not
-    /// loaded yet and asks again about files that got unsaved changes meanwhile.
+    /// Closes every unpinned editor tab, the user having answered for the unsaved ones: the
+    /// layout's Close All, which also closes the tabs whose file has not loaded yet and asks
+    /// again about files that got unsaved changes meanwhile.
     fn close_all_editor_documents(&mut self) {
-        let wi = self.conv.active_workspace;
-        if self.layouts.is_loaded(&self.layout_root(wi)) {
-            let confirmed = self
-                .conv
-                .editor
-                .documents
-                .iter()
-                .filter(|d| self.dirty_document_in_prompt(d, &EditorPrompt::CloseAll))
-                .filter_map(|d| super::file_tabs::document_key(d).document())
-                .map(ConfirmItem::UnsavedDocument)
-                .collect();
-            self.request_close_tabs(Command::CloseEditorTabs { confirmed });
-            return;
-        }
-        self.close_diff_tabs();
-        for index in (0..self.conv.editor.documents.len()).rev() {
-            if !self.conv.editor.documents[index].pinned {
-                self.close_editor_document(index);
-            }
-        }
+        let confirmed = self
+            .conv
+            .editor
+            .documents
+            .iter()
+            .filter(|d| self.dirty_document_in_prompt(d, &EditorPrompt::CloseAll))
+            .filter_map(|d| super::file_tabs::document_key(d).document())
+            .map(ConfirmItem::UnsavedDocument)
+            .collect();
+        self.request_close_tabs(Command::CloseEditorTabs { confirmed });
     }
 
     /// Save the dirty documents covered by the prompt, stopping on the first failure. Quitting

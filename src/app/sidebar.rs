@@ -298,6 +298,9 @@ impl OxiApp {
     /// Ctrl+Tab / Ctrl+Shift+Tab: the next or previous chat of the active workspace, in the
     /// order the sidebar lists them, wrapping around.
     pub(crate) fn cycle_chat(&mut self, back: bool) {
+        if self.no_project_open() {
+            return;
+        }
         let wi = self.conv.active_workspace;
         let Some(workspace) = self.conv.workspaces.get(wi) else {
             return;

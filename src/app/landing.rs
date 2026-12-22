@@ -1,5 +1,5 @@
 //! The landing view: the centre of a worktree with no tabs, a starting point instead of
-//! a blank screen.
+//! a blank screen. And the start screen, the centre with no project open.
 
 use eframe::egui::{self, Ui};
 
@@ -9,6 +9,7 @@ use crate::theme::{
     FS_H2, FS_SMALL, ICON_FILE, ICON_GLOBE, ICON_PLUS, ICON_TERMINAL, c_text_faint, c_text_muted,
     format_relative_time, sidebar_session_title_display, workspace_short_label,
 };
+use crate::ui::chrome::{ghost_button, primary_button};
 
 /// How many recently archived chats the landing view lists.
 const RECENT_ARCHIVED: usize = 8;
@@ -112,6 +113,41 @@ impl OxiApp {
             Some(Pick::OpenFile) => self.open_file_picker(),
             Some(Pick::Chat(si)) => self.select_session_in_workspace(wi, si),
             None => {}
+        }
+    }
+
+    /// The centre with no project open: open a folder, or chat about nothing in particular.
+    pub(crate) fn render_start_screen(&mut self, ui: &mut Ui) {
+        let mut open_folder = false;
+        let mut general_chat = false;
+        // There is no composer to show it.
+        let notice = self.current_composer_notice();
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() * 0.3).clamp(24.0, 220.0));
+            ui.label(
+                egui::RichText::new("No project open")
+                    .size(FS_H2)
+                    .color(c_text_muted()),
+            );
+            ui.add_space(18.0);
+            open_folder = primary_button(ui, "Open folder…").clicked();
+            ui.add_space(6.0);
+            general_chat = ghost_button(ui, "Start a general chat", false)
+                .on_hover_text("A chat that isn't about any project, run in ~/oxi-general")
+                .clicked();
+            if let Some(notice) = notice {
+                ui.add_space(14.0);
+                ui.label(
+                    egui::RichText::new(notice)
+                        .size(FS_SMALL)
+                        .color(c_text_muted()),
+                );
+            }
+        });
+        if open_folder {
+            self.open_workspace_folder();
+        } else if general_chat {
+            self.new_general_chat();
         }
     }
 

@@ -190,11 +190,6 @@ impl OxiApp {
         projects
     }
 
-    /// The stand-in workspace open while the user has none of their own.
-    fn is_scratch_workspace(&self, wi: usize) -> bool {
-        self.conv.no_workspace && wi == 0
-    }
-
     /// The chats of checkout `wi` in sidebar order, each with its group: pinned first, then
     /// the rest, then archived ones (listed only in History and search). Within a group,
     /// newest first by `settings.sidebar_sort`, or as held under the pointer.

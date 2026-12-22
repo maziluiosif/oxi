@@ -184,24 +184,41 @@ const NO_MATCHES: &[&str] = &[
 ];
 
 impl OxiApp {
-    /// Open the picker with a mode prefix already typed (`@` symbols, `:` line).
+    /// Open the picker with a mode prefix already typed (`@` symbols, `:` line, `>` commands).
+    /// It opens with no project too: only its files and symbols need one.
     pub(crate) fn open_file_picker_with(&mut self, query: &str) {
-        self.open_file_picker();
+        self.show_file_picker();
         self.conv.editor.file_picker_query = query.to_owned();
         self.conv.editor.file_picker_caret_to_end = true;
     }
 
     /// Goto Symbol in Project: the picker lists every function/type in the workspace.
     pub(crate) fn open_project_symbol_picker(&mut self, ctx: &egui::Context) {
-        self.open_file_picker();
+        if !self.ensure_files_can_open() {
+            return;
+        }
+        self.show_file_picker();
         self.conv.editor.file_picker_project_symbols = true;
         self.load_project_symbols(ctx);
     }
 
+    /// ⌘P: the picker on the workspace's files, where a file can open.
     pub(crate) fn open_file_picker(&mut self) {
+        if self.ensure_files_can_open() {
+            self.show_file_picker();
+        }
+    }
+
+    fn show_file_picker(&mut self) {
+        let no_project = self.no_project_open();
         // Show the last list right away and refresh it in the background, so files created
         // since then appear a moment later instead of the picker waiting for a full walk.
-        let root = self.active_workspace().root_path.clone();
+        // With no project there is no folder to list: typing over a prefix finds no files.
+        let root = if no_project {
+            String::new()
+        } else {
+            self.active_workspace().root_path.clone()
+        };
         let cache = &mut self.conv.editor.file_picker_cache;
         if cache.root != root {
             *cache = PickerCache {
@@ -210,7 +227,9 @@ impl OxiApp {
                 ..Default::default()
             };
         }
-        if cache.walk.is_none() {
+        if no_project {
+            cache.loaded = true;
+        } else if cache.walk.is_none() {
             let (sender, receiver) = std::sync::mpsc::channel();
             let spawned = std::thread::Builder::new()
                 .name("oxi-file-picker".into())
@@ -964,9 +983,7 @@ impl OxiApp {
     /// "Switch Git Branch…": the open workspace's local branches, the checked-out one first.
     fn branch_entries(&self, query: &str) -> Vec<PickerEntry> {
         let git = &self.conv.git;
-        // Index zero is the hidden scratch workspace while it still exists: no repository.
-        let has_workspace = !self.conv.no_workspace || self.conv.active_workspace != 0;
-        if has_workspace && !self.branch_list_current() {
+        if !self.no_project_open() && !self.branch_list_current() {
             return vec![PickerEntry {
                 primary: "Loading branches…".into(),
                 ..Default::default()
@@ -1844,6 +1861,18 @@ mod tests {
 
     fn indices(ranked: &[RankedChat]) -> Vec<usize> {
         ranked.iter().map(|r| r.index).collect()
+    }
+
+    #[test]
+    fn with_no_project_the_palette_opens_and_lists_no_files() {
+        use super::super::{file_tabs::tests::Folder, no_tabs_tests::app_without_project};
+        let home = Folder::new(&["a.rs"]);
+        let mut app = app_without_project(&home);
+
+        app.open_file_picker_with(">");
+        assert!(app.conv.editor.file_picker_open);
+        let cache = &app.conv.editor.file_picker_cache;
+        assert!(cache.loaded && cache.files.is_empty() && cache.walk.is_none());
     }
 
     #[test]

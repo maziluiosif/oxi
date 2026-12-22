@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Ui};
 
 use super::super::OxiApp;
-use super::super::layout::{Command, Place, TabId, TabKey};
+use super::super::layout::{Place, TabKey};
 use super::{DiffSource, DocumentDiff, MediaKind};
 use crate::git::GitOp;
 use crate::ui::diff_view::{BlockAction, DiffView};
@@ -86,7 +86,6 @@ impl OxiApp {
 
     /// Opens the diff tab of `relative` (repository-relative) against `source`, or focuses it,
     /// at the change on 0-based `line` (else the first change). A single click opens a preview.
-    /// A worktree whose tabs have not loaded shows the diff in the file's document instead.
     pub(crate) fn open_diff_tab(
         &mut self,
         relative: &str,
@@ -112,12 +111,10 @@ impl OxiApp {
         preview: bool,
         place: Place,
     ) {
-        let wi = self.conv.active_workspace;
-        let root = self.layout_root(wi);
-        if !self.layouts.is_loaded(&root) {
-            self.show_diff_in_document(relative, source, line);
+        if !self.ensure_files_can_open() {
             return;
         }
+        let root = self.layout_root(self.conv.active_workspace);
         let key = TabKey::Diff {
             path: self.diff_tab_path(relative),
             source: source.clone(),
@@ -128,10 +125,7 @@ impl OxiApp {
 
     /// Opens the tab of commit `hash`, or focuses it. A single click opens a preview.
     pub(crate) fn open_commit_tab(&mut self, hash: &str, preview: bool) {
-        if !self
-            .layouts
-            .is_loaded(&self.layout_root(self.conv.active_workspace))
-        {
+        if !self.ensure_files_can_open() {
             return;
         }
         self.open_editor_tab(TabKey::Commit(hash.to_owned()), preview, Place::Active);
@@ -358,29 +352,6 @@ impl OxiApp {
                 document.diff = None;
             }
         }
-    }
-
-    /// Closes the active worktree's diff and commit tabs ("Close all tabs").
-    pub(crate) fn close_diff_tabs(&mut self) {
-        let wi = self.conv.active_workspace;
-        let root = self.layout_root(wi);
-        let Some(layout) = self.layouts.store.layout(&root) else {
-            return;
-        };
-        let tabs: Vec<TabId> = layout
-            .groups()
-            .into_iter()
-            .flat_map(|g| layout.group(g).map_or(&[][..], |g| g.tabs()).to_vec())
-            .filter(|&tab| {
-                layout
-                    .tab(tab)
-                    .is_some_and(|t| matches!(t.key(), TabKey::Diff { .. } | TabKey::Commit(_)))
-            })
-            .collect();
-        for tab in tabs {
-            self.apply_layout(wi, Command::close(tab));
-        }
-        self.forget_closed_diff_tabs(&root);
     }
 
     /// The tab in front when it shows Git's patch: a commit, or a diff of a file with no text.

@@ -146,6 +146,17 @@ impl OxiApp {
         }
     }
 
+    /// Whether the start screen shows: the hidden scratch workspace is in front, because no
+    /// project is open. Nothing can open there but a folder or a general chat.
+    pub(crate) fn no_project_open(&self) -> bool {
+        self.is_scratch_workspace(self.conv.active_workspace)
+    }
+
+    /// Whether workspace `wi` is the hidden stand-in open while the user has none of their own.
+    pub(crate) fn is_scratch_workspace(&self, wi: usize) -> bool {
+        self.conv.no_workspace && wi == 0
+    }
+
     pub(crate) fn open_workspace_folder(&mut self) {
         let Some(folder) = rfd::FileDialog::new().pick_folder() else {
             return;
@@ -167,6 +178,14 @@ impl OxiApp {
             .iter()
             .position(|w| w.root_path == path)
         {
+            if self.is_scratch_workspace(i) {
+                // The home folder, which the hidden scratch workspace stands in: it becomes a
+                // project.
+                self.conv.no_workspace = false;
+                self.conv.workspaces[0].added_at = Some(crate::settings::unix_now());
+                self.layout_chats_loaded(0);
+                self.sync_workspaces_to_settings();
+            }
             self.select_workspace(i);
             return;
         }
@@ -277,6 +296,9 @@ impl OxiApp {
 
     /// Attach an image currently stored in the OS clipboard (see [`clipboard_image_png`]).
     pub(crate) fn paste_clipboard_image(&mut self) -> bool {
+        if self.no_project_open() {
+            return false; // No composer to attach it to.
+        }
         if self.conv.composer.pending_images.len() >= MAX_PENDING_IMAGES {
             self.notify_composer(format!("At most {MAX_PENDING_IMAGES} images per message"));
             return true;
@@ -619,7 +641,7 @@ impl OxiApp {
     /// [`OxiApp::drop_workspace`]. The removal prompt's OK uses
     /// [`OxiApp::remove_workspace`], which stops them first.
     pub(crate) fn delete_workspace(&mut self, wi: usize) {
-        if (self.conv.no_workspace && wi == 0) || wi >= self.conv.workspaces.len() {
+        if self.is_scratch_workspace(wi) || wi >= self.conv.workspaces.len() {
             return;
         }
         let running = (0..self.conv.workspaces[wi].sessions.len()).any(|si| {
@@ -637,7 +659,7 @@ impl OxiApp {
     /// shown one shows the most recently visited one left; removing the last one swaps in the
     /// hidden scratch workspace (see `no_workspace`).
     pub(crate) fn drop_workspace(&mut self, wi: usize) {
-        if (self.conv.no_workspace && wi == 0) || wi >= self.conv.workspaces.len() {
+        if self.is_scratch_workspace(wi) || wi >= self.conv.workspaces.len() {
             return;
         }
         let deleting_active = wi == self.conv.active_workspace;
@@ -695,10 +717,7 @@ impl OxiApp {
             self.conv.composer.history_index = None;
             self.conv.composer.history_draft.clear();
             let new_root = self.active_workspace().root_path.clone();
-            self.conv
-                .editor
-                .switch_worktree(&removed.root_path, &new_root);
-            self.conv.editor.parked_documents.remove(&removed.root_path);
+            self.conv.editor.leave_removed_worktree(&new_root);
             self.ensure_active_session_loaded();
             self.refresh_git_cwd();
         }

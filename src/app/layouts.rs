@@ -204,7 +204,9 @@ impl OxiApp {
 
     /// Drops the layouts of workspaces that were removed.
     pub(crate) fn forget_removed_layouts(&mut self) {
-        let roots: Vec<PathBuf> = (0..self.conv.workspaces.len())
+        // The hidden scratch workspace has no layout, also when its folder was the project removed.
+        let skip = usize::from(self.conv.no_workspace);
+        let roots: Vec<PathBuf> = (skip..self.conv.workspaces.len())
             .map(|wi| self.layout_root(wi))
             .collect();
         self.layouts.store.retain_workspaces(&roots);

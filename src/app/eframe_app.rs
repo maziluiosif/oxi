@@ -407,7 +407,7 @@ impl OxiApp {
             return;
         }
         self.handle_font_size_keys(ctx);
-        self.handle_editor_tab_keys(ctx);
+        self.handle_jump_keys(ctx);
         self.handle_global_shortcuts(ctx);
     }
 
@@ -533,8 +533,7 @@ impl OxiApp {
             })
         });
         let chat_step = chat_step.or_else(|| ctx.input_mut(super::tab_strip::take_tab_bracket));
-        // ⌘1–9 (Alt+1–9 elsewhere) picks a tab of the strip (without one, an open document:
-        // `handle_editor_tab_keys` has taken the key already).
+        // ⌘1–9 (Alt+1–9 elsewhere) picks a tab of the strip.
         // A pending Cmd/Ctrl+K chord owns the digit (⌘K ⌘1 folds).
         let tab_digit = if self.conv.settings_page.open
             || self.conv.editor.file_picker_open
@@ -545,8 +544,7 @@ impl OxiApp {
             ctx.input_mut(super::tab_strip::take_tab_digit)
         };
         // Tab-style switching (⌥⌘← / → through the sidebar's chats and chatless rows, ⌥⌘↓ / ↑
-        // to show more or less of the open chat's project). While a document shows,
-        // `handle_editor_tab_keys` has already taken ← / → for its tabs.
+        // to show more or less of the open chat's project).
         let sidebar_step = ctx.input_mut(super::sidebar::stepping::take_sidebar_step);
         // ⌥⇧⌘↑ / ⌥⇧⌘↓ (Ctrl+Shift+Alt+Up / Down elsewhere) step through the chat's prompts while
         // the transcript shows (kept off ⌥⌘↑ / ↓, which fold/unfold the sidebar project, and
@@ -621,14 +619,10 @@ impl OxiApp {
         if let Some(step) = chat_step
             && pickers_free
         {
-            // The strip's tabs, chats and files alike. A worktree without tabs yet walks the
-            // open files in the editor, as in Sublime, and the chats over the chat.
+            // The strip's tabs, chats and files alike. A worktree without tabs yet walks its
+            // chats.
             if !self.step_tab(step) {
-                if self.conv.editor.active_document().is_some() {
-                    self.cycle_editor_tab(step.back());
-                } else {
-                    self.cycle_chat(step.back());
-                }
+                self.cycle_chat(step.back());
             }
         }
         if let Some(n) = tab_digit

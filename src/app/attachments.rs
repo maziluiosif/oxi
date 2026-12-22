@@ -290,6 +290,9 @@ impl OxiApp {
     }
 
     fn attach_path(&mut self, path: &Path, into_editor: bool) -> Outcome {
+        if self.no_project_open() {
+            return Outcome::Refused("Open a folder to attach files.".into());
+        }
         let name = file_name(path);
         let Ok(meta) = std::fs::metadata(path) else {
             return Outcome::Refused(format!("Can't read {name}."));
@@ -407,6 +410,9 @@ impl OxiApp {
     }
 
     fn attach_image_bytes(&mut self, name: &str, bytes: Vec<u8>) -> Outcome {
+        if self.no_project_open() {
+            return Outcome::Refused("Open a folder to attach files.".into());
+        }
         if self.conv.composer.pending_images.len() >= MAX_PENDING_IMAGES {
             return Outcome::Refused(format!("At most {MAX_PENDING_IMAGES} images per message."));
         }

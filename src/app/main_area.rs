@@ -93,14 +93,11 @@ impl OxiApp {
                         if self.render_groups(ui) {
                             return;
                         }
-                        // Before the worktree's tabs have loaded: an empty title-bar band where
-                        // the strip goes, so nothing slides under the window controls.
+                        // No project open, or its tabs have not loaded: an empty title-bar band
+                        // where the strip goes, so nothing slides under the window controls.
                         super::tab_strip::title_band(ui);
-                        // Before the worktree's tabs have loaded: the editor or the chat. No
-                        // right margin over the editor: its scrollbar sits on the pane's edge,
-                        // like Sublime's, instead of leaving an empty strip after it.
-                        if self.editor_in_front() {
-                            self.render_text_editor(ui);
+                        if self.no_project_open() {
+                            self.render_start_screen(ui);
                         } else {
                             Frame::new()
                                 .fill(c_bg_main())

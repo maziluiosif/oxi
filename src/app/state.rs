@@ -292,7 +292,6 @@ pub enum FileOperation {
 }
 
 pub struct EditorDocument {
-    pub pinned: bool,
     /// Keep a separate live Markdown preview tab open for this document.
     pub markdown_preview_open: bool,
     pub path: PathBuf,
@@ -1026,7 +1025,8 @@ pub struct ConversationState {
     pub workspaces: Vec<Workspace>,
     pub active_workspace: usize,
     /// The only entry in `workspaces` is the hidden scratch one: the sidebar shows an empty
-    /// state and nothing is persisted until the user opens a folder.
+    /// state, the centre the start screen (see `OxiApp::no_project_open`), and nothing is
+    /// persisted until the user opens a folder.
     pub no_workspace: bool,
     pub composer: ComposerState,
     pub sidebar: SidebarState,

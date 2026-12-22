@@ -11,8 +11,8 @@
 //!   layout: a file tab in front shows its document, loading it from disk the first time (tabs
 //!   restored after a restart load lazily); a chat in front hides the editor.
 //!
-//! A worktree whose layout has not loaded (a remote before its chat list arrives, the stand-in
-//! used without any workspace) keeps the editor as before, without tabs.
+//! A file is only open where it has a tab. With no project open, or before a remote worktree's
+//! tabs have loaded, nothing opens: every opener asks [`OxiApp::ensure_files_can_open`] first.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -262,30 +262,30 @@ impl OxiApp {
         Some(self.layouts.store.layout(&root)?.tab(tab)?.key().clone())
     }
 
-    /// Whether a file, an untitled buffer, the scratchpad, a diff or a commit is the tab in
-    /// front.
-    fn file_tab_in_front(&self) -> bool {
-        self.front_tab().is_some_and(|(_, key)| {
-            matches!(
-                key,
-                TabKey::File(_)
-                    | TabKey::Untitled(_)
-                    | TabKey::Scratchpad
-                    | TabKey::Diff { .. }
-                    | TabKey::Commit(_)
-            )
-        })
-    }
-
-    /// Whether the editor is what has focus: a file, diff or commit is the focused group's tab,
-    /// or (without tabs) a document is shown. The editor can also show beside a focused chat
+    /// Whether the editor is what has focus: a file, an untitled buffer, the scratchpad, a diff
+    /// or a commit is the focused group's tab. The editor can also show beside a focused chat
     /// (see [`OxiApp::editor_tab`]); that does not count.
     pub(crate) fn editor_in_front(&self) -> bool {
-        if self.active_layout().is_some() {
-            self.file_tab_in_front()
-        } else {
-            self.conv.editor.active_document().is_some()
+        self.front_tab().is_some_and(|(_, key)| key.in_editor())
+    }
+
+    /// Whether a file can open in the active worktree: only where it gets a tab. With no project
+    /// open it can't; on a remote whose tabs have not loaded it can't yet, and the chat says so.
+    /// A local worktree's chats are on disk, so its tabs load now if they had not.
+    pub(crate) fn ensure_files_can_open(&mut self) -> bool {
+        if self.no_project_open() {
+            return false;
         }
+        let wi = self.conv.active_workspace;
+        if self.layouts.is_loaded(&self.layout_root(wi)) {
+            return true;
+        }
+        if crate::remote::is_remote(&self.conv.workspaces[wi].root_path) {
+            self.notify_composer("Connecting to server…");
+            return false;
+        }
+        self.layout_chats_loaded(wi);
+        true
     }
 
     /// [`OxiApp::follow_file_tabs`] at once, with the window focus it last saw.
@@ -322,7 +322,8 @@ impl OxiApp {
         });
     }
 
-    /// Shows document `index` of the shown worktree, opening or focusing its tab.
+    /// Shows document `index` of the shown worktree, opening or focusing its tab. The worktree's
+    /// tabs have loaded, or it would have no document ([`OxiApp::ensure_files_can_open`]).
     pub(crate) fn show_document(&mut self, index: usize) {
         let editor = &mut self.conv.editor;
         let Some(document) = editor.documents.get(index) else {
@@ -336,14 +337,11 @@ impl OxiApp {
             .map(|(_, place)| place);
         editor.active = Some(index);
         editor.hidden_active = None;
-        let wi = self.conv.active_workspace;
-        if self.layouts.is_loaded(&self.layout_root(wi)) {
-            let command = match preview {
-                Some(place) => self.open_command(key, true, place),
-                None => self.open_command(key, false, Place::Active),
-            };
-            self.apply_layout(wi, command);
-        }
+        let command = match preview {
+            Some(place) => self.open_command(key, true, place),
+            None => self.open_command(key, false, Place::Active),
+        };
+        self.apply_layout(self.conv.active_workspace, command);
     }
 
     /// A single click on a file in Explorer: its tab opens as a preview, which the next single
@@ -359,6 +357,9 @@ impl OxiApp {
     }
 
     fn preview_editor_file_at(&mut self, path: PathBuf, place: Place) {
+        if !self.ensure_files_can_open() {
+            return;
+        }
         let wanted = crate::vfs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         let remote = crate::vfs::is_remote(&wanted);
         self.conv.editor.file_tabs.preview = Some((wanted, place));
@@ -489,9 +490,6 @@ impl OxiApp {
         self.conv.editor.remove_document(index);
         let wi = self.conv.active_workspace;
         let root = self.layout_root(wi);
-        if !self.layouts.is_loaded(&root) {
-            return;
-        }
         // Its file tab and the diffs that edit it.
         let doc = key.document();
         let tabs: Vec<TabId> = self

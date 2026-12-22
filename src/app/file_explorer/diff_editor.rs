@@ -14,7 +14,6 @@ mod pane;
 mod tests;
 
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -596,54 +595,13 @@ impl OxiApp {
                 .is_some_and(|document| document.diff.is_some())
     }
 
-    /// A worktree without tabs (its layout has not loaded): diff mode on the file's document.
-    /// Returns false when the file can't be edited as text (deleted, binary).
-    pub(super) fn show_diff_in_document(
-        &mut self,
-        relative: &str,
-        source: DiffSource,
-        line: Option<usize>,
-    ) -> bool {
-        let path = PathBuf::from(&self.active_workspace().root_path).join(relative);
-        // Images get their own diff (old and new picture); other media has nothing to show.
-        let media = super::MediaKind::from_path(&path);
-        if !crate::vfs::is_file(&path) || media.is_some_and(|kind| kind != super::MediaKind::Image)
-        {
-            return false;
-        }
-        let Ok(wanted) = crate::vfs::canonicalize(&path) else {
-            return false;
-        };
-        self.open_editor_file_only(path);
-        let Some(index) = self.conv.editor.active.filter(|&index| {
-            self.conv.editor.documents[index].path == wanted
-                && self.conv.editor.documents[index].media == media
-        }) else {
-            return false;
-        };
-        let document = &mut self.conv.editor.documents[index];
-        match document.diff.as_mut() {
-            Some(diff) if diff.source == source => diff.reveal = Some(line),
-            _ => document.diff = Some(DocumentDiff::new(source, relative.to_owned(), line)),
-        }
-        self.conv.editor.git_full_highlight_path = None;
-        self.conv.editor.focus_editor_next_frame = true;
-        true
-    }
-
     /// The file and source of the diff in front, for highlighting it in Git lists.
     pub(crate) fn active_diff_target(&self) -> Option<(String, DiffSource)> {
         match self.front_tab() {
             Some((_, crate::app::layout::TabKey::Diff { path, source })) => {
                 Some((self.repo_relative(path), source.clone()))
             }
-            Some(_) => None,
-            None => self
-                .conv
-                .editor
-                .active_document()
-                .and_then(|document| document.diff.as_ref())
-                .map(|diff| (diff.relative.clone(), diff.source.clone())),
+            _ => None,
         }
     }
 
@@ -672,38 +630,18 @@ impl OxiApp {
                 );
                 document.content[..byte].matches('\n').count()
             });
-        let line = at.or(caret);
-        if self
-            .layouts
-            .is_loaded(&self.layout_root(self.conv.active_workspace))
-        {
-            self.open_diff_tab(&relative, source, line, false);
-            return;
-        }
-        let document = &mut self.conv.editor.documents[index];
-        document.diff = Some(DocumentDiff::new(source, relative, line));
-        self.show_document(index);
-        self.conv.editor.focus_editor_next_frame = true;
+        self.open_diff_tab(&relative, source, at.or(caret), false);
     }
 
     /// "Close diff, keep editing the file": the file's tab comes to the front and the diff tab
-    /// closes. A worktree without tabs leaves diff mode.
+    /// closes.
     pub(crate) fn close_document_diff(&mut self, index: usize) {
-        match self.front_tab() {
-            Some((tab, crate::app::layout::TabKey::Diff { .. })) => {
-                self.show_document(index);
-                self.close_tabs(
-                    self.conv.active_workspace,
-                    crate::app::layout::Command::close(tab),
-                );
-            }
-            // A file tab shows the text.
-            Some(_) => {}
-            None => {
-                if let Some(document) = self.conv.editor.documents.get_mut(index) {
-                    document.diff = None;
-                }
-            }
+        if let Some((tab, crate::app::layout::TabKey::Diff { .. })) = self.front_tab() {
+            self.show_document(index);
+            self.close_tabs(
+                self.conv.active_workspace,
+                crate::app::layout::Command::close(tab),
+            );
         }
         self.conv.editor.focus_editor_next_frame = true;
     }

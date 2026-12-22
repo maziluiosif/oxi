@@ -42,6 +42,8 @@ mod untitled;
 mod worktree_files;
 
 #[cfg(test)]
+mod no_tabs_tests;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use code_navigation::CodeNavState;

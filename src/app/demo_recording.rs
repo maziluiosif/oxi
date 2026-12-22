@@ -1084,7 +1084,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             }
             rec.app().conv.git_ui.tab = crate::app::git_panel::GitTab::Changes;
         }
-        rec.app().close_diff_tabs();
+        close_diff_tabs(rec.app());
         rec.harness.run_steps(2);
         // An image's diff: the staged picture next to the changed one, then under the divider.
         {
@@ -1130,9 +1130,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             rec.harness
                 .ctx
                 .data_mut(|d| d.insert_temp(egui::Id::new("oxi_image_diff_swipe"), false));
-            if let Some(index) = rec.app().conv.editor.active {
-                rec.app().request_close_editor_tab(index);
-            }
+            rec.app().close_active_editor_tab();
             git(&["rm", "-q", "-f", "--cached", "logo.png"]);
             std::fs::remove_file(&logo).unwrap();
             rec.harness.run_steps(4);
@@ -5720,4 +5718,25 @@ fn render_evidence_stage(rec: &mut Recorder<'_>) {
         "Verify every change with Evidence mode",
         "Before/after captures and checks run by oxi, cited in a proof report.",
     );
+}
+
+/// Closes the active worktree's diff and commit tabs, and keeps its files.
+fn close_diff_tabs(app: &mut OxiApp) {
+    use crate::app::layout::TabKey;
+    let Some(layout) = app.active_layout() else {
+        return;
+    };
+    let tabs: Vec<_> = layout
+        .groups()
+        .into_iter()
+        .flat_map(|group| layout.group(group).map_or(&[][..], |g| g.tabs()).to_vec())
+        .filter(|&tab| {
+            layout
+                .tab(tab)
+                .is_some_and(|t| matches!(t.key(), TabKey::Diff { .. } | TabKey::Commit(_)))
+        })
+        .collect();
+    for tab in tabs {
+        app.request_close_tab(tab);
+    }
 }

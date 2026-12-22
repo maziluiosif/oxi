@@ -158,12 +158,18 @@ impl OxiApp {
         }
     }
 
-    fn finish_remote_open(
+    pub(super) fn finish_remote_open(
         &mut self,
         path: PathBuf,
         reveal: bool,
         result: Result<super::documents::LoadedDocument, String>,
     ) {
+        // The user went to a worktree without tabs meanwhile: nowhere to show it.
+        if self.active_layout().is_none() {
+            self.cancel_preview_open();
+            self.forget_pending_search_hit();
+            return;
+        }
         if let Some(index) = self
             .conv
             .editor

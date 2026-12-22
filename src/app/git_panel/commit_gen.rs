@@ -30,8 +30,7 @@ impl OxiApp {
     }
 
     fn has_git_workspace(&self) -> bool {
-        // Index zero is the hidden scratch workspace while it still exists.
-        !self.conv.no_workspace || self.conv.active_workspace != 0
+        !self.no_project_open()
     }
 
     fn needs_full_git_snapshot(&self) -> bool {

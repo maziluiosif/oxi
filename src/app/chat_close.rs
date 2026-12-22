@@ -54,6 +54,9 @@ impl OxiApp {
     /// (the landing view): there is no composer, and actions on "the current chat" do nothing.
     /// Before the worktree's chat list has loaded, the chat its row cache points at.
     pub(crate) fn current_chat_key(&self) -> Option<SessionKey> {
+        if self.no_project_open() {
+            return None;
+        }
         let wi = self.conv.active_workspace;
         let root = self.layout_root(wi);
         if !self.layouts.is_loaded(&root) {

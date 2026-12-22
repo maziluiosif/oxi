@@ -741,6 +741,9 @@ impl OxiApp {
 
     /// Open `path` at `hit`, recording the jump in the back history like Go to Definition.
     fn open_search_hit(&mut self, jump: SearchJump) {
+        if !self.ensure_files_can_open() {
+            return;
+        }
         if let Some(current) = self.conv.editor.active_document() {
             let byte =
                 char_index_to_byte(&current.content, self.conv.editor.navigation_cursor_char);
@@ -760,6 +763,11 @@ impl OxiApp {
             self.conv.project_search.pending_remote_hit =
                 Some((self.active_workspace().root_path.clone(), jump));
         }
+    }
+
+    /// The file of a clicked hit won't show: its place in it is forgotten.
+    pub(super) fn forget_pending_search_hit(&mut self) {
+        self.conv.project_search.pending_remote_hit = None;
     }
 
     fn reveal_search_hit(&mut self, jump: &SearchJump) -> bool {
