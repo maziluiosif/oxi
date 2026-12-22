@@ -30,8 +30,11 @@ use super::state::SessionKey;
 /// Below this centre width only the focused group shows; the other is hidden, not removed.
 pub(crate) const SPLIT_MIN_W: f32 = 640.0;
 
-/// The gap between the groups, which is also the divider.
-const GAP: f32 = 14.0;
+/// The gap between the groups: the divider's line, with no margin beside it.
+const GAP: f32 = 1.0;
+/// How far the divider can be grabbed over the left and the right group. Less on the left, where
+/// the group's scroll bar is.
+const DIVIDER_GRAB: (f32, f32) = (2.0, 6.0);
 /// No group is drawn narrower than this while both show.
 const PANE_MIN_W: f32 = 300.0;
 const DEFAULT_RATIO: f32 = 0.5;
@@ -366,13 +369,15 @@ impl OxiApp {
                     .active_layout()
                     .and_then(Layout::split_ratio)
                     .unwrap_or(DEFAULT_RATIO);
-                let left_w = split_left_width(area.width(), stored);
+                // Whole points, so the line is sharp and the groups meet it exactly.
+                let left_w = split_left_width(area.width(), stored).round();
                 let left_rect = Rect::from_min_size(area.min, egui::vec2(left_w, area.height()));
                 let right_rect =
                     Rect::from_min_max(egui::pos2(left_rect.right() + GAP, area.top()), area.max);
-                self.render_divider(ui, area, left_rect, right_rect, stored);
                 self.render_group(ui, left, left_rect, true);
                 self.render_group(ui, right, right_rect, true);
+                // Last, to be on top where it can be grabbed over the groups.
+                self.render_divider(ui, area, left_rect, right_rect, stored);
                 vec![(left, left_rect), (right, right_rect)]
             }
             _ => Vec::new(),
@@ -397,6 +402,7 @@ impl OxiApp {
             area.top(),
             area.height(),
             GAP,
+            DIVIDER_GRAB,
             PANE_MIN_W,
             PANE_MIN_W,
             lo,
@@ -413,13 +419,23 @@ impl OxiApp {
         let focused = self
             .active_layout()
             .is_some_and(|layout| layout.active_group() == group);
-        // A press anywhere in an unfocused group focuses it, before anything in it reacts.
+        // A press anywhere in an unfocused group focuses it, before anything in it reacts. Not
+        // where the divider is grabbed.
+        let mut presses = rect;
+        if split {
+            let area = ui.max_rect();
+            if rect.left() > area.left() {
+                presses.min.x += DIVIDER_GRAB.1;
+            } else {
+                presses.max.x -= DIVIDER_GRAB.0;
+            }
+        }
         let pressed = ui.input(|input| {
             input.pointer.primary_pressed()
                 && input
                     .pointer
                     .interact_pos()
-                    .is_some_and(|pos| rect.contains(pos))
+                    .is_some_and(|pos| presses.contains(pos))
         });
         if split && !focused && pressed {
             self.focus_group(group);

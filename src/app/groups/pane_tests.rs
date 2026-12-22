@@ -499,3 +499,33 @@ fn empty_strip_space_moves_the_window_and_a_tab_does_not() {
         "empty band space moves the window"
     );
 }
+
+#[test]
+fn the_divider_is_dragged_from_beside_its_line_without_focusing_that_group() {
+    let (app, ..) = app();
+    let mut harness = render(app);
+    harness.run_steps(2);
+    let ratio = |harness: &Harness<'_, OxiApp>| {
+        let layout = harness.state().active_layout().unwrap();
+        (layout.split_ratio().unwrap(), layout.active_group())
+    };
+    let (before, focused) = ratio(&harness);
+    let width = harness.ctx.content_rect().width();
+    let line = super::split_left_width(width, before).round();
+    // Beside the line, on the side of the group without focus.
+    let layout = harness.state().active_layout().unwrap();
+    let left_focused = harness.state().shown_groups()[0] == layout.active_group();
+    let x = if left_focused { line + 4.0 } else { line - 1.0 };
+    let from = egui::pos2(x, 400.0);
+    harness.hover_at(from);
+    harness.run_steps(2);
+    harness.drag_at(from);
+    harness.run_steps(2);
+    harness.hover_at(from + egui::vec2(100.0, 0.0));
+    harness.run_steps(2);
+    harness.drop_at(from + egui::vec2(100.0, 0.0));
+    harness.run_steps(2);
+    let (after, still_focused) = ratio(&harness);
+    assert!(after > before + 0.03, "{before} -> {after}");
+    assert_eq!(still_focused, focused);
+}

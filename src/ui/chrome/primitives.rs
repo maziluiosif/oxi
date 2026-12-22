@@ -18,7 +18,9 @@ pub enum InlineRenameOutcome {
 /// - `left_x`: left edge of the two-pane region.
 /// - `total_width`: combined width of left pane + splitter + right pane.
 /// - `top_y` / `height`: vertical span of the splitter.
-/// - `sep_w`: interactive hit-strip width (e.g. `6.0` or `8.0`).
+/// - `sep_w`: width the splitter takes between the panes; its line is in the middle.
+/// - `grab`: how far it can be grabbed past `sep_w`, over the left and the right pane. Panes it
+///   reaches over must be drawn first, so it is on top of them.
 /// - `min_left` / `min_right`: minimum pixel widths for the two panes.
 /// - `min_ratio` / `max_ratio`: allowed normalized ratio bounds.
 /// - `default_ratio`: ratio restored on double-click.
@@ -34,6 +36,7 @@ pub fn vertical_splitter(
     top_y: f32,
     height: f32,
     sep_w: f32,
+    grab: (f32, f32),
     min_left: f32,
     min_right: f32,
     min_ratio: f32,
@@ -43,7 +46,11 @@ pub fn vertical_splitter(
 ) -> bool {
     let boundary_x = ui.cursor().min.x;
     let sep_rect = Rect::from_min_size(egui::pos2(boundary_x, top_y), egui::vec2(sep_w, height));
-    let sep = ui.interact(sep_rect, id, Sense::click_and_drag());
+    let grab_rect = Rect::from_min_max(
+        sep_rect.min - egui::vec2(grab.0, 0.0),
+        sep_rect.max + egui::vec2(grab.1, 0.0),
+    );
+    let sep = ui.interact(grab_rect, id, Sense::click_and_drag());
     if sep.hovered() || sep.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }

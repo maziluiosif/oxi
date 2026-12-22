@@ -163,7 +163,7 @@ fn even_split_by_default_and_both_groups_keep_their_minimum_width() {
     }
     // At the narrowest split both groups get their minimum, whatever was stored.
     assert!(
-        (effective_split_ratio(SPLIT_MIN_W, 0.7) - 0.5).abs() < 0.03,
+        (effective_split_ratio(SPLIT_MIN_W, 0.7) - 0.5).abs() < 0.035,
         "drawn near even"
     );
     assert!((effective_split_ratio(2000.0, 0.7) - 0.7).abs() < 1e-6);
