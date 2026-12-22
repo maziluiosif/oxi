@@ -27,6 +27,8 @@ mod user_input;
 pub(crate) mod webview;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod webview_keys;
+#[cfg(target_os = "macos")]
+mod webview_slot;
 pub(crate) mod ws;
 
 use std::collections::HashSet;

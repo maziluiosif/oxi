@@ -39,7 +39,7 @@ Use the page's console (DevTools) for `window.close()`.
 - [ ] **M15.** In a text field: copy, cut, paste, undo, redo, select all, Esc, Tab and the arrows. → They work as in a browser. (34)
 - [ ] **M16.** Press ⌘F and ⌘K on a site that uses them. → The site gets them, and oxi doesn't react. (34)
 - [ ] **M17.** Type an accent with a dead key, and text with an input method. → Both compose in the page. (34)
-- [ ] **M18.** Dock DevTools in the page and type in its console. → The text stays there. (34)
+- [ ] **M18.** Open DevTools in a page and type in its console, with a page in each group too. Drag the divider, switch tabs and come back. → DevTools stays inside its own tab, hides with it, and keeps the text. (34)
 
 ### After a restart
 

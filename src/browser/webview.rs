@@ -918,6 +918,8 @@ pub(crate) type Keeps = fn(egui::Modifiers, egui::Key, Option<egui::Key>) -> boo
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod host {
     use super::super::webview_keys;
+    #[cfg(target_os = "macos")]
+    use super::super::webview_slot::Slot;
     use super::*;
     use egui::Event;
     use raw_window_handle::HasWindowHandle;
@@ -958,6 +960,8 @@ mod host {
     struct NativeView {
         page: Arc<Page>,
         webview: WebView,
+        #[cfg(target_os = "macos")]
+        slot: Slot,
         bounds: Bounds,
         visible: bool,
         /// The load oxi asked for, until it has ended.
@@ -1003,7 +1007,7 @@ mod host {
             if let Some(bounds) = shown_at
                 && bounds != self.bounds
             {
-                let _ = self.webview.set_bounds(to_wry_rect(bounds));
+                self.move_to(bounds);
                 self.bounds = bounds;
                 let mut state = self.page.state();
                 (state.viewport_w, state.viewport_h) = (bounds.2, bounds.3);
@@ -1011,10 +1015,30 @@ mod host {
             let visible = shown_at.is_some();
             let hidden = self.visible && !visible;
             if visible != self.visible {
-                let _ = self.webview.set_visible(visible);
+                self.set_visible(visible);
                 self.visible = visible;
             }
             hidden
+        }
+
+        #[cfg(target_os = "macos")]
+        fn move_to(&self, bounds: Bounds) {
+            self.slot.place(bounds);
+        }
+
+        #[cfg(target_os = "windows")]
+        fn move_to(&self, bounds: Bounds) {
+            let _ = self.webview.set_bounds(to_wry_rect(bounds));
+        }
+
+        #[cfg(target_os = "macos")]
+        fn set_visible(&self, visible: bool) {
+            self.slot.set_visible(visible);
+        }
+
+        #[cfg(target_os = "windows")]
+        fn set_visible(&self, visible: bool) {
+            let _ = self.webview.set_visible(visible);
         }
 
         fn update_history(&self) {
@@ -1134,7 +1158,7 @@ mod host {
                 BrowserManager::shared().request_repaint_after(LoadWatch::GRACE);
             }
 
-            let focused = self.focused_page();
+            let focused = self.page_or_inspector_with_keys();
             let mut focused_hidden = false;
             for view in &mut self.views {
                 let shown_at = shown
@@ -1198,17 +1222,12 @@ mod host {
         /// whichever of its views has the keys, and on Windows only when no page has them.
         #[cfg(target_os = "macos")]
         fn oxi_has_keys(&self, _window_focused: bool) -> bool {
-            use wry::WebViewExtMacOS as _;
-
-            self.views.first().is_some_and(|view| {
-                let webview = view.webview.webview();
-                let keys = webview.window().and_then(|window| window.firstResponder());
-                // SAFETY: called on the main thread, where views are.
-                let oxi = unsafe { webview.superview() };
-                match (keys, oxi) {
-                    (Some(keys), Some(oxi)) => std::ptr::addr_eq(&*keys, &*oxi),
-                    _ => false,
-                }
+            // They all have the same parent.
+            let oxi = self.views.first().and_then(|view| view.slot.parent());
+            oxi.is_some_and(|oxi| {
+                oxi.window()
+                    .and_then(|window| window.firstResponder())
+                    .is_some_and(|keys| std::ptr::addr_eq(&*keys, &*oxi))
             })
         }
 
@@ -1239,6 +1258,20 @@ mod host {
             let focused = self.os_focus.lock().unwrap_or_else(|e| e.into_inner());
             // A page that closed with the keyboard may not have said it lost it.
             focused.clone().filter(|page| self.view(page).is_ok())
+        }
+
+        /// The page that has the keyboard, itself or through its docked inspector. Were it to go,
+        /// so would the keyboard.
+        #[cfg(target_os = "macos")]
+        fn page_or_inspector_with_keys(&self) -> Option<PageId> {
+            let view = self.views.iter().find(|view| view.slot.has_keys())?;
+            Some(view.page.id.clone())
+        }
+
+        /// WebView2's inspector has a window of its own.
+        #[cfg(target_os = "windows")]
+        fn page_or_inspector_with_keys(&self) -> Option<PageId> {
+            self.focused_page()
         }
 
         /// Return OS keyboard focus from the child WebViews back to Oxi's parent window (`egui`).
@@ -1348,6 +1381,9 @@ mod host {
                 .build_as_child(window)
                 .map_err(|e| format!("failed to create native WebView: {e}"))?;
 
+            #[cfg(target_os = "macos")]
+            let slot = Slot::around(&webview, bounds)
+                .ok_or("failed to place the native WebView in the window")?;
             #[cfg(target_os = "windows")]
             watch_close(&webview, &page.id, self.event_tx.clone());
             #[cfg(target_os = "windows")]
@@ -1367,6 +1403,8 @@ mod host {
             let mut view = NativeView {
                 page,
                 webview,
+                #[cfg(target_os = "macos")]
+                slot,
                 bounds,
                 visible: false,
                 loading: None,
@@ -1379,7 +1417,7 @@ mod host {
         /// Close a page's view. Dropping it while it has keyboard focus would lose the focus.
         fn close_view(&mut self, id: &PageId) {
             if let Some(index) = self.views.iter().position(|v| v.page.id == *id) {
-                let had_keys = self.focused_page().as_ref() == Some(id);
+                let had_keys = self.page_or_inspector_with_keys().as_ref() == Some(id);
                 let view = self.views.remove(index);
                 if had_keys {
                     let _ = view.webview.focus_parent();
