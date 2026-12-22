@@ -1239,7 +1239,8 @@ fn save_screenshot_png(
     ))
 }
 
-fn format_console_logs(logs: &[ConsoleEntry], net_errs: &[NetworkError]) -> String {
+/// A page's console messages and network errors, as agents and chats get them.
+pub(crate) fn format_console_logs(logs: &[ConsoleEntry], net_errs: &[NetworkError]) -> String {
     if logs.is_empty() && net_errs.is_empty() {
         return "No console messages or network errors recorded.".to_string();
     }
