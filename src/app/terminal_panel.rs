@@ -232,7 +232,7 @@ impl OxiApp {
     }
 
     /// Index of the terminal tab belonging to the currently focused pane.
-    fn focused_terminal_index(&self) -> usize {
+    pub(super) fn focused_terminal_index(&self) -> usize {
         if self.terminals.is_empty() {
             return 0;
         }
@@ -377,12 +377,11 @@ impl OxiApp {
     }
 
     /// Adds terminal `tab_index`'s selection, or its recent output, to a chat.
-    fn add_terminal_to_chat(&mut self, ctx: &egui::Context, tab_index: usize) {
-        let content = match self.terminals.get(tab_index) {
-            Some(term) => terminal_content(term, &term.display_title(tab_index)),
-            None => Err(NO_OUTPUT.to_owned()),
-        };
-        self.add_to_chat(ctx, content);
+    pub(super) fn add_terminal_to_chat(&mut self, ctx: &egui::Context, tab_index: usize) {
+        self.add_to_chat(
+            ctx,
+            terminal_content(self.terminals.get(tab_index), tab_index),
+        );
         if let Some(adding) = &mut self.adding_to_chat {
             adding.from_terminal_panel = true;
         }
@@ -1396,20 +1395,25 @@ fn adjust_indices_after_close(
     (new_active, new_secondary, new_focused)
 }
 
-const NO_OUTPUT: &str = "The terminal has no output to add.";
-
-/// What Add to Chat takes from `term`: the selected text, else its last lines, as an attachment
-/// named after `title`.
-fn terminal_content(term: &TerminalSession, title: &str) -> Result<ChatContent, String> {
-    term.selected_text()
-        .or_else(|| term.recent_output_snippet(RECENT_OUTPUT_LINES))
-        .filter(|text| !text.trim().is_empty())
-        .map(|text| ChatContent::Text(ChatText::fenced(format!("terminal: {title}"), "", &text)))
-        .ok_or_else(|| NO_OUTPUT.to_owned())
+/// What Add to Chat takes from a terminal, in the panel or in a tab: the selected text, else its
+/// last lines, as an attachment named after its title. `n` is its place among the others, for
+/// "Shell n". `None` is a terminal that hasn't started.
+pub(super) fn terminal_content(
+    term: Option<&TerminalSession>,
+    n: usize,
+) -> Result<ChatContent, String> {
+    term.and_then(|term| {
+        let text = term
+            .selected_text()
+            .or_else(|| term.recent_output_snippet(RECENT_OUTPUT_LINES))?;
+        let name = format!("terminal: {}", term.display_title(n));
+        Some(ChatContent::Text(ChatText::fenced(name, "", &text)))
+    })
+    .ok_or_else(|| "The terminal has no output to add.".to_owned())
 }
 
 /// What the action is called on a terminal with (`selected`) or without a selection.
-fn add_to_chat_label(selected: bool) -> &'static str {
+pub(super) fn add_to_chat_label(selected: bool) -> &'static str {
     if selected {
         "Add Selection to Chat"
     } else {
@@ -1424,7 +1428,7 @@ fn add_to_chat_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER);
-    let icon_w = 13.0;
+    let icon_w = 15.0;
     let width = galley.size().x + icon_w + 14.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, H), Sense::click());
     resp.widget_info(|| {
@@ -1440,7 +1444,7 @@ fn add_to_chat_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     crate::ui::chrome::paint_icon_glyph(
         ui.painter(),
         egui::pos2(rect.left() + 6.0 + icon_w * 0.5, rect.center().y),
-        ICON_SEND,
+        ICON_ATTACH,
         FS_SMALL,
         color,
     );

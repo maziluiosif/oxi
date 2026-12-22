@@ -21,6 +21,8 @@ use eframe::egui::{self, Align2, FontId, Ui};
 use super::OxiApp;
 use super::layout::persist;
 use super::layout::{Command, TabId, TabKey};
+use super::tab_strip::StripTab;
+use super::terminal_panel::{add_to_chat_label, terminal_content};
 use crate::terminal::{TerminalSession, scrollback};
 use crate::theme::*;
 
@@ -48,6 +50,11 @@ impl TerminalTabs {
         self.shells.get(&(root.to_path_buf(), tab))
     }
 
+    /// The tab's shell, once it has started.
+    pub(super) fn session(&self, root: &Path, tab: TabId) -> Option<&TerminalSession> {
+        self.get(root, tab)?.session.as_ref()
+    }
+
     fn entry(&mut self, root: &Path, tab: TabId) -> &mut TabShell {
         self.shells.entry((root.to_path_buf(), tab)).or_default()
     }
@@ -55,8 +62,7 @@ impl TerminalTabs {
     /// Whether the tab's shell runs a program. Windows can't tell a program from the shell at
     /// its prompt, so a live shell counts as busy there.
     pub(crate) fn busy(&self, root: &Path, tab: TabId) -> bool {
-        self.get(root, tab)
-            .and_then(|shell| shell.session.as_ref())
+        self.session(root, tab)
             .is_some_and(TerminalSession::has_foreground_job)
     }
 
@@ -226,8 +232,7 @@ impl OxiApp {
     #[cfg(test)]
     pub(crate) fn terminal_tab_running(&self, wi: usize, tab: TabId) -> bool {
         self.terminal_tabs
-            .get(&self.layout_root(wi), tab)
-            .and_then(|shell| shell.session.as_ref())
+            .session(&self.layout_root(wi), tab)
             .is_some_and(TerminalSession::is_alive)
     }
 
@@ -235,8 +240,8 @@ impl OxiApp {
     /// around it trimmed. `None` before its shell starts.
     #[cfg(test)]
     pub(crate) fn terminal_tab_text(&self, wi: usize, tab: TabId) -> Option<String> {
-        let shell = self.terminal_tabs.get(&self.layout_root(wi), tab)?;
-        shell.session.as_ref()?.recent_output_snippet(usize::MAX)
+        let session = self.terminal_tabs.session(&self.layout_root(wi), tab)?;
+        session.recent_output_snippet(usize::MAX)
     }
 
     /// What terminal tab `tab` of workspace `wi` is called in the strip: what runs in it; before
@@ -244,11 +249,7 @@ impl OxiApp {
     /// among the strip's terminals).
     pub(crate) fn terminal_tab_title(&self, wi: usize, tab: TabId, n: usize) -> String {
         let root = self.layout_root(wi);
-        let session = self
-            .terminal_tabs
-            .get(&root, tab)
-            .and_then(|shell| shell.session.as_ref());
-        match session {
+        match self.terminal_tabs.session(&root, tab) {
             Some(session) if session.is_alive() => session.display_title(n),
             Some(session) => format!("{} (exited)", session.display_title(n)),
             None => self
@@ -258,6 +259,19 @@ impl OxiApp {
                 .and_then(|layout| layout.tab(tab)?.title())
                 .map_or_else(|| format!("Shell {}", n + 1), str::to_owned),
         }
+    }
+
+    /// Adds the selection of terminal tab `tab` of the active worktree, or its recent output, to
+    /// a chat.
+    pub(super) fn add_terminal_tab_to_chat(&mut self, ctx: &egui::Context, tab: TabId) {
+        let wi = self.conv.active_workspace;
+        let tabs = self.strip_tabs(wi).unwrap_or_default();
+        let n = tabs.iter().find_map(|t| match t {
+            StripTab::Terminal(id, n) if *id == tab => Some(*n),
+            _ => None,
+        });
+        let session = self.terminal_tabs.session(&self.layout_root(wi), tab);
+        self.add_to_chat(ctx, terminal_content(session, n.unwrap_or_default()));
     }
 
     /// Asks the terminal tab in front to take keyboard focus when next drawn. `false` when no
@@ -341,9 +355,11 @@ impl OxiApp {
         if drawn.focused {
             shell.focused_in = Some(frame);
         }
+        let mut add_to_chat = false;
         if !session.mouse_reporting_active() {
             drawn.response.context_menu(|ui| {
                 let selection = session.selected_text();
+                let add = add_to_chat_label(selection.is_some());
                 let copy = ui.add_enabled(selection.is_some(), egui::Button::new("Copy"));
                 if copy.clicked()
                     && let Some(text) = selection
@@ -351,7 +367,14 @@ impl OxiApp {
                     ui.ctx().copy_text(text);
                     ui.close();
                 }
+                if ui.button(add).clicked() {
+                    add_to_chat = true;
+                    ui.close();
+                }
             });
+        }
+        if add_to_chat {
+            self.add_terminal_tab_to_chat(ui.ctx(), tab);
         }
     }
 
