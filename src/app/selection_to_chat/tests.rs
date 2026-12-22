@@ -1025,6 +1025,14 @@ fn single_line_and_multibyte_selection() {
     assert_eq!(text, "```md\nîș\n```");
 }
 
+#[test]
+fn backticks_in_the_text_do_not_end_its_fence() {
+    let fenced = |text| ChatText::fenced(String::new(), "md", text).text;
+    assert_eq!(fenced("a ``b`` c"), "```md\na ``b`` c\n```");
+    assert_eq!(fenced("a\n```\nb\n"), "````md\na\n```\nb\n````");
+    assert_eq!(fenced("`````\n```"), "``````md\n`````\n```\n``````");
+}
+
 fn choice(title: &str, standing: Standing, age_secs: u64) -> ChatChoice {
     let at = std::time::Duration::from_secs(1_000_000 - age_secs);
     ChatChoice {
