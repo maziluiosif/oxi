@@ -4,7 +4,8 @@
 //!
 //! Security: binds strictly to `127.0.0.1:0`, requires a per-process 256-bit random bearer token,
 //! and writes its discovery file inside `config_dir()/run/browser.endpoint` with user-only
-//! permissions (`0o700` dir, `0o600` file on Unix).
+//! permissions (`0o700` dir, `0o600` file on Unix). A call also says which chat it is from. That is
+//! only a claim, which `agent_pages` checks against the app's own chats.
 
 use std::fs;
 use std::path::Path;
@@ -17,6 +18,8 @@ use rand::Rng as _;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+
+use super::chat_identity::ChatIdentity;
 
 pub const BRIDGE_URL_ENV: &str = "OXI_BROWSER_BRIDGE_URL";
 pub const BRIDGE_TOKEN_ENV: &str = "OXI_BROWSER_BRIDGE_TOKEN";
@@ -185,6 +188,7 @@ enum ForwardError {
 
 fn post_tool(
     ep: &BridgeEndpoint,
+    chat: Option<&ChatIdentity>,
     name: &str,
     args: &Value,
 ) -> Result<Result<String, String>, ForwardError> {
@@ -198,10 +202,13 @@ fn post_tool(
 
     let url = ep.url.clone();
     let token = ep.token.clone();
-    let body = json!({
+    let mut body = json!({
         "name": name,
         "arguments": args,
     });
+    if let Some(chat) = chat {
+        body["chat"] = chat.to_json();
+    }
 
     rt.block_on(async move {
         let client = reqwest::Client::builder()
@@ -250,7 +257,11 @@ fn post_tool(
 /// to a running Oxi GUI bridge so the page shows in a browser tab.
 /// Returns `None` when this process hosts the bridge itself or when no live GUI bridge is reachable
 /// (allowing a clean fallback to in-process headless Chromium).
-pub(crate) fn try_call_remote(name: &str, args: &Value) -> Option<Result<String, String>> {
+pub(crate) fn try_call_remote(
+    chat: Option<&ChatIdentity>,
+    name: &str,
+    args: &Value,
+) -> Option<Result<String, String>> {
     // 1. Explicit env bridge (passed to `oxi acp-todo-mcp` at spawn).
     if let (Ok(url), Ok(token)) = (
         std::env::var(BRIDGE_URL_ENV),
@@ -260,7 +271,7 @@ pub(crate) fn try_call_remote(name: &str, args: &Value) -> Option<Result<String,
         let token = token.trim().to_string();
         if !url.is_empty() && !token.is_empty() {
             let env_ep = BridgeEndpoint { url, token };
-            match post_tool(&env_ep, name, args) {
+            match post_tool(&env_ep, chat, name, args) {
                 Ok(res) => return Some(res),
                 Err(ForwardError::Protocol(e)) => return Some(Err(e)),
                 Err(ForwardError::Unreachable) => {
@@ -268,7 +279,7 @@ pub(crate) fn try_call_remote(name: &str, args: &Value) -> Option<Result<String,
                     if let Some(fresh) = read_persisted_endpoint()
                         && fresh != env_ep
                     {
-                        match post_tool(&fresh, name, args) {
+                        match post_tool(&fresh, chat, name, args) {
                             Ok(res) => return Some(res),
                             Err(ForwardError::Protocol(e)) => return Some(Err(e)),
                             Err(ForwardError::Unreachable) => {}
@@ -289,7 +300,7 @@ pub(crate) fn try_call_remote(name: &str, args: &Value) -> Option<Result<String,
     // 3. Separate process (e.g. `oxi headless --daemon` or `oxi acp-todo-mcp` started before GUI):
     //    discover a running Oxi GUI bridge dynamically.
     let persisted = read_persisted_endpoint()?;
-    match post_tool(&persisted, name, args) {
+    match post_tool(&persisted, chat, name, args) {
         Ok(res) => Some(res),
         Err(ForwardError::Protocol(e)) => Some(Err(e)),
         Err(ForwardError::Unreachable) => None,
@@ -412,9 +423,14 @@ async fn handle_connection(
         .cloned()
         .unwrap_or_else(|| json!({}));
 
-    let result = tokio::task::spawn_blocking(move || super::tools::call_local(&name, &args))
+    let result = match ChatIdentity::from_json(&parsed["chat"]) {
+        Ok(chat) => tokio::task::spawn_blocking(move || {
+            super::tools::call_local(chat.as_ref(), &name, &args)
+        })
         .await
-        .unwrap_or_else(|e| Err(format!("browser task failed: {e}")));
+        .unwrap_or_else(|e| Err(format!("browser task failed: {e}"))),
+        Err(e) => Err(e),
+    };
 
     match result {
         Ok(output) => {
@@ -475,6 +491,29 @@ mod tests {
         assert!(!path.exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_call_with_a_broken_chat_gets_an_error_and_runs_nothing() {
+        let rt = crate::runtime::runtime().unwrap();
+        let addr = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                handle_connection(&mut stream, "secret").await.unwrap();
+            });
+            addr
+        });
+        let reply: Value = rt.block_on(async {
+            let call = reqwest::Client::new()
+                .post(format!("http://{addr}/tool"))
+                .bearer_auth("secret")
+                .json(&json!({"name": "browser_tabs", "arguments": {}, "chat": "a"}));
+            call.send().await.unwrap().json().await.unwrap()
+        });
+        assert_eq!(reply["ok"], false);
+        assert!(reply["error"].as_str().unwrap().contains("names its chat"));
     }
 
     #[test]

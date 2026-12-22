@@ -339,6 +339,7 @@ mod tests {
             }),
             delegation: Some(PathBuf::from("unused-parent-mailbox")),
             image_gen: None,
+            browser_chat: None,
         };
         let rt = tokio::runtime::Runtime::new().unwrap();
         let runner = SubagentRunner::new(
@@ -458,6 +459,7 @@ mod tests {
             evidence: None,
             delegation: None,
             image_gen: None,
+            browser_chat: None,
         };
         let (usage_tx, usage_rx) = mpsc::channel();
         let runner = SubagentRunner::new(

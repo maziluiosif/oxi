@@ -1450,7 +1450,14 @@ async fn spawn_conn(
         crate::delegation::available().then(|| crate::delegation::dir_for(session_key));
     if let (Some(list), Some(todo)) = (
         mcp.as_array_mut(),
-        oxi_mcp::acp_entry(Some(&evidence_dir), delegation_dir.as_deref()),
+        oxi_mcp::acp_entry(
+            Some(&evidence_dir),
+            delegation_dir.as_deref(),
+            Some(&crate::browser::chat_identity::ChatIdentity::new(
+                session_key,
+                cwd,
+            )),
+        ),
     ) {
         list.push(todo);
     }

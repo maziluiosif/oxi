@@ -485,8 +485,10 @@ impl OxiApp {
                 setting_switch(
                     ui,
                     &mut self.conv.settings.browser_auto_open,
-                    "Auto-open browser tabs when agents browse",
-                    Some("A page an agent opens gets a browser tab in the background."),
+                    "Bring agents' pages to the front while split",
+                    Some(
+                        "With two groups side by side, a page an agent opens comes to the front of the group its chat isn't in. Otherwise it opens as a background tab. It never takes the keyboard or covers the chat.",
+                    ),
                 );
                 setting_block(
                     ui,

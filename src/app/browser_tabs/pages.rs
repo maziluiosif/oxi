@@ -56,7 +56,7 @@ where
 }
 
 impl BrowserTabs {
-    fn close_page(&self, page: &PageId) {
+    pub(super) fn close_page(&self, page: &PageId) {
         page_action(&self.engine, page, |engine, id| async move {
             engine.close_page(&id).await
         });
@@ -109,6 +109,16 @@ impl OxiApp {
         match self.browser_tab_url(&root, tab) {
             Some(url) => self.browser_tabs.start_page(&root, tab, url),
             None => drop(self.browser_tabs.entry(&root, tab)),
+        }
+    }
+
+    /// An agent switched to browser tab `tab`, which kept its address but has no page yet: the
+    /// page starts, without the tab coming to the front.
+    pub(super) fn start_tab_page(&mut self, root: &Path, tab: TabId) {
+        if self.browser_tabs.entry(root, tab).link.is_none()
+            && let Some(url) = self.browser_tab_url(root, tab)
+        {
+            self.browser_tabs.start_page(root, tab, url);
         }
     }
 

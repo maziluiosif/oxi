@@ -802,10 +802,7 @@ impl OxiApp {
         // from the `mem:` key (used while warming a brand-new chat) to its file path, so retire
         // the now-orphaned warm subprocess to avoid leaking an idle Claude Code process.
         if session_file.is_some() {
-            let warm = self.acp_key_with_role(
-                key,
-                format!("mem:{}:{}", key.workspace_idx, key.session_idx),
-            );
+            let warm = self.acp_key_with_role(key, self.session_by_key(key).chat_id.unsaved_key());
             self.acp.close(&warm);
         }
         let acp_session_key = self.acp_session_key(key);
@@ -1099,7 +1096,7 @@ impl OxiApp {
     pub(crate) fn acp_session_key(&self, key: SessionKey) -> String {
         let base = match &self.session_by_key(key).session_file {
             Some(path) => path.clone(),
-            None => format!("mem:{}:{}", key.workspace_idx, key.session_idx),
+            None => self.session_by_key(key).chat_id.unsaved_key(),
         };
         self.acp_key_with_role(key, base)
     }

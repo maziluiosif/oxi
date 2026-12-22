@@ -7,6 +7,7 @@ pub(in crate::agent::acp) fn build_codex_args(
     mcp_servers: &[McpServerConfig],
     evidence_dir: Option<&Path>,
     delegation_dir: Option<&Path>,
+    chat: Option<&crate::browser::chat_identity::ChatIdentity>,
 ) -> Vec<String> {
     let mut args = Vec::new();
     let has_app_server = extra_args.iter().any(|a| a == "app-server");
@@ -20,7 +21,7 @@ pub(in crate::agent::acp) fn build_codex_args(
     if !has_stdio {
         args.push("--stdio".into());
     }
-    if let Some(server) = oxi_mcp::server_spec(evidence_dir, delegation_dir) {
+    if let Some(server) = oxi_mcp::server_spec(evidence_dir, delegation_dir, chat) {
         push_codex_stdio_mcp(&mut args, "oxi", &server.command, &server.args, &server.env);
         push_codex_tools_preapproved(&mut args, "oxi");
     }
