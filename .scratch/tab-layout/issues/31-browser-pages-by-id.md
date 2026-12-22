@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** resolved
+**Status:** ready-for-human
 
 **Spec:** `../spec.md`. "Browser pages". Decisions Q71, Q75.
 

@@ -4,7 +4,7 @@
 
 **Blocked by:** 33 (Browser tabs replace the panel)
 
-**Status:** resolved
+**Status:** ready-for-human
 
 **Spec:** `../spec.md`. User story 142. "Browser pages", "Closing", "Removing a worktree or project". Decision Q74.
 

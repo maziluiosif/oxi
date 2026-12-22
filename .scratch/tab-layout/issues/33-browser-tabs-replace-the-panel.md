@@ -4,7 +4,7 @@
 
 **Blocked by:** 31 (Pages by id), 32 (Browser tab kind)
 
-**Status:** resolved
+**Status:** ready-for-human
 
 **Spec:** `../spec.md`. User stories 55, 89, 136–141. "Browser pages", "Opening rules", "Keyboard shortcuts". Decisions Q12, Q68, Q69, Q70, Q77.
 

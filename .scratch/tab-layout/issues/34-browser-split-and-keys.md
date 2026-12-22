@@ -4,7 +4,7 @@
 
 **Blocked by:** 33 (Browser tabs replace the panel)
 
-**Status:** resolved
+**Status:** ready-for-human
 
 **Spec:** `../spec.md`. User stories 143, 144. "Browser pages", "Keyboard shortcuts". Decisions Q75, Q76.
 
