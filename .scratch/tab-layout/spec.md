@@ -288,7 +288,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
 | Q70 | Every entry point opens a new page; nothing toggles. Web links other than PDFs still go to the system browser. | Matches ⌘N and ⌘T. Sending all links to the built-in browser is a separate change. |
 | Q71 | **Each chat has its own current page.** Navigating without one opens a new page. Any other tool without one fails, listing the worktree's pages and asking the agent to switch. A call that names no chat uses the active worktree. | One shared page lets agents navigate each other's pages. Falling back to the user's focused page was considered and rejected: it could navigate away from something the user is reading. |
 | Q72 | An agent can list and switch to any page in its worktree, and then act on it, but can close only pages its own chat opened. | "Look at the page I have open" needs an explicit switch. Closing the user's page would lose their state. |
-| Q73 | A page an agent opens never takes focus or covers the chat. While split it comes to the front of the group the chat isn't in; otherwise, or with auto-open off, it is a background tab. oxi never splits by itself for it. | Keeps the chat visible (Q24/Q45). An automatic split would rearrange the user's layout. |
+| Q73 | A page an agent opens never takes focus or covers the chat. While split it comes to the front of the group the chat isn't in; otherwise, or with auto-open off, it is a background tab. It also stays in the background if the user is typing in that other group or has a focused web page there *(added with ticket 35)*. oxi never splits by itself for it. | Keeps the chat visible (Q24/Q45). An automatic split would rearrange the user's layout. |
 | Q74 | Closing a page never asks. ⌘⇧T reopens its last URL. A restart restores URL and title, and loads the page when first shown. The page's own back / forward history and form input are not kept. | Pages are cheap to reload. Loading every restored page would slow startup. |
 | Q75 | A page in each group is live at once, on native WebView and on Chromium. | Half a split must not be blank or frozen, and per-chat pages (Q71) need several live pages anyway. |
 | Q76 | oxi's tab shortcuts (new, close, reopen, step, select) win while a page has focus. Every other key goes to the page. | ⌘W and Ctrl+Tab must not stop working after a click into a page. |
@@ -396,7 +396,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
 | Archived chat in History, or any send that unarchives | end of the active group of the chat's own worktree | — |
 | `/browser <url>`, a PDF link | other group if split, else active; always a new tab | no |
 | A popup or `target=_blank` in a page | directly after the page that opened it | no |
-| Page opened by an agent | the group the chat isn't in, in front, if split and auto-open is on; else a background tab at the end of the chat's group, or of the active group if the chat has no tab. Never takes focus (Q73) | no |
+| Page opened by an agent | the group the chat isn't in, in front, if split, auto-open is on and the user isn't working there; else a background tab at the end of the chat's group, or of the active group if the chat has no tab. Never takes focus (Q73) | no |
 | Fork chat | directly after the source tab | — |
 | ⌘N, ⌘T, New Browser Tab, New File, open owned chat | end of the active group *(default)* | — |
 
