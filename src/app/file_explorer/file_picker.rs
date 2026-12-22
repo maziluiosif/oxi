@@ -3,7 +3,8 @@
 //! a file at a line; Cmd/Ctrl+Shift+R lists the whole project's symbols. `>query` is the command
 //! palette (Cmd/Ctrl+Shift+P): every menu command, run as if its keys were pressed. `#query`
 //! switches chat (Cmd/Ctrl+Shift+O), across every workspace, and `%query` project. The palette
-//! also opens two sub-pickers: "Switch Provider / Model…" and "Switch Git Branch…".
+//! also opens two sub-pickers: "Switch Provider / Model…" and "Switch Git Branch…". Add to Chat
+//! asks here which chat gets its content.
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,7 @@ use walkdir::WalkDir;
 use crate::theme::*;
 
 use super::super::OxiApp;
+use super::super::selection_to_chat::{ChatTarget, Standing};
 use super::support::{GitIgnore, fuzzy_match_positions, fuzzy_path_score, should_ignore};
 
 /// Where a picker row leads.
@@ -47,16 +49,20 @@ enum PickerTarget {
     },
     /// A local branch in "Switch Git Branch…".
     Branch(String),
+    /// A chat that can get what Add to Chat adds.
+    AddToChat(ChatTarget),
 }
 
-/// A sub-picker reached from the command palette. Backspace on an empty query returns to the
-/// palette; Escape closes the picker.
+/// A sub-picker: a list of its own, whose query has no prefixes. Backspace on an empty query
+/// returns to the command palette it was reached from; Escape closes the picker.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PickerSubmode {
     #[default]
     None,
     ProviderModel,
     GitBranch,
+    /// Not reached from the palette: shows while [`OxiApp::adding_to_chat`] waits for its chat.
+    AddToChat,
 }
 
 /// Palette rows that open a sub-picker, after the menu commands.
@@ -89,7 +95,7 @@ pub(crate) struct PickerCache {
     loaded: bool,
     walk: Option<Receiver<Vec<PickerFile>>>,
     ranked: Option<(RankKey, Arc<Vec<PickerEntry>>)>,
-    /// The palette sub-picker showing, if any.
+    /// The palette sub-picker showing, if any; read it with [`OxiApp::picker_submode`].
     submode: PickerSubmode,
     /// Configured providers, refreshed each frame while the provider sub-picker shows.
     providers: Vec<LlmProviderKind>,
@@ -240,7 +246,27 @@ impl OxiApp {
                 cache.walk = Some(receiver);
             }
         }
-        cache.submode = PickerSubmode::None;
+        self.show_empty_picker();
+    }
+
+    /// Open the picker on the chats Add to Chat can go to (see [`OxiApp::chat_choices`]). What
+    /// it adds can take a moment to capture, so another picker may have opened meanwhile: it
+    /// closes, and focus goes back to what had it before that one.
+    pub(crate) fn open_chat_choice_picker(&mut self) {
+        let replaced = self.conv.editor.file_picker_open;
+        if replaced {
+            self.cancel_file_picker();
+        }
+        let focus = self.conv.editor.file_picker_return_focus.take();
+        self.show_empty_picker();
+        self.conv.editor.file_picker_return_focus = focus.filter(|_| replaced);
+    }
+
+    /// Open the picker with no query, whatever it listed before.
+    fn show_empty_picker(&mut self) {
+        self.adding_to_chat = None;
+        self.focus_after_press = None;
+        self.conv.editor.file_picker_cache.submode = PickerSubmode::None;
         self.conv.editor.file_picker_query.clear();
         self.conv.editor.file_picker_last_query.clear();
         self.conv.editor.file_picker_selected = 0;
@@ -357,6 +383,25 @@ impl OxiApp {
             self.conv.editor.navigation_target = Some((path, caret..caret));
         }
         self.conv.editor.file_picker_open = false;
+        self.adding_to_chat = None;
+    }
+
+    /// Escape or a click outside: close the picker with nothing chosen.
+    pub(crate) fn dismiss_file_picker(&mut self, ctx: &egui::Context) {
+        if self.adding_to_chat.is_some() {
+            self.finish_adding_to_chat(ctx, None);
+        } else {
+            self.cancel_file_picker();
+        }
+    }
+
+    /// The sub-picker showing.
+    fn picker_submode(&self) -> PickerSubmode {
+        if self.adding_to_chat.is_some() {
+            PickerSubmode::AddToChat
+        } else {
+            self.conv.editor.file_picker_cache.submode
+        }
     }
 
     /// The Goto Symbol outline of `path` (an open document), with 1-based line numbers.
@@ -470,7 +515,7 @@ impl OxiApp {
     fn cached_picker_entries(&mut self, root: &Path, query: &str) -> Arc<Vec<PickerEntry>> {
         // A few dozen commands, ordered by recent use, or the chats: cheap, and not worth a
         // cache key (chat titles and recency change under it).
-        if self.conv.editor.file_picker_cache.submode != PickerSubmode::None
+        if self.picker_submode() != PickerSubmode::None
             || query.starts_with('>')
             || query.starts_with('#')
             || query.starts_with('%')
@@ -521,9 +566,10 @@ impl OxiApp {
                 .to_string_lossy()
                 .replace('\\', "/")
         };
-        match self.conv.editor.file_picker_cache.submode {
+        match self.picker_submode() {
             PickerSubmode::ProviderModel => return self.provider_model_entries(query.trim()),
             PickerSubmode::GitBranch => return self.branch_entries(query.trim()),
+            PickerSubmode::AddToChat => return self.chat_choice_entries(query.trim()),
             PickerSubmode::None => {}
         }
         if let Some(command_query) = query.strip_prefix('>') {
@@ -878,6 +924,28 @@ impl OxiApp {
             .collect()
     }
 
+    /// The chats Add to Chat can go to, the current and the archived ones marked.
+    fn chat_choice_entries(&self, query: &str) -> Vec<PickerEntry> {
+        self.chat_choices(query)
+            .into_iter()
+            .map(|choice| PickerEntry {
+                primary: choice.title.clone(),
+                primary_matches: fuzzy_match_positions(&choice.title, query),
+                trailing: choice
+                    .modified
+                    .map(format_relative_time)
+                    .unwrap_or_default(),
+                target: Some(PickerTarget::AddToChat(choice.target.clone())),
+                badge: match choice.standing {
+                    Standing::Current => Some(("Current", c_accent())),
+                    Standing::Archived => Some(("Archived", c_text_muted())),
+                    Standing::New | Standing::Open => None,
+                },
+                ..Default::default()
+            })
+            .collect()
+    }
+
     /// "Switch Provider / Model…": each configured provider (in Settings' group order, the
     /// open one first) followed by its models. ACP agents and the Router/Orchestrator pick
     /// their models in the composer, so they list as providers only.
@@ -1055,7 +1123,7 @@ impl OxiApp {
                 self.start_git_worker();
                 self.request(GitOp::Refresh);
             }
-            PickerSubmode::None => {}
+            PickerSubmode::AddToChat | PickerSubmode::None => {}
         }
     }
 
@@ -1187,7 +1255,8 @@ impl OxiApp {
             | PickerTarget::Submode(_)
             | PickerTarget::Provider(_)
             | PickerTarget::Model { .. }
-            | PickerTarget::Branch(_) => {
+            | PickerTarget::Branch(_)
+            | PickerTarget::AddToChat(_) => {
                 if self.conv.editor.file_picker_preview.is_some() {
                     self.clear_file_picker_preview();
                 }
@@ -1286,6 +1355,10 @@ impl OxiApp {
                 }
                 return;
             }
+            PickerTarget::AddToChat(target) => {
+                self.finish_adding_to_chat(ctx, Some(target));
+                return;
+            }
             _ => {}
         }
         let origin = self.conv.editor.file_picker_origin.take();
@@ -1317,6 +1390,7 @@ impl OxiApp {
 
     pub(crate) fn render_file_picker(&mut self, ctx: &egui::Context) {
         if !self.conv.editor.file_picker_open {
+            self.follow_press_that_closed_picker(ctx);
             return;
         }
         self.poll_code_navigation();
@@ -1324,15 +1398,15 @@ impl OxiApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         let root = PathBuf::from(&self.active_workspace().root_path);
-        let submode = self.conv.editor.file_picker_cache.submode;
+        let submode = self.picker_submode();
         // Backspace on an empty sub-picker query goes back to the command palette.
-        if submode != PickerSubmode::None
+        if !matches!(submode, PickerSubmode::None | PickerSubmode::AddToChat)
             && self.conv.editor.file_picker_query.is_empty()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace))
         {
             self.leave_picker_submode();
         }
-        let submode = self.conv.editor.file_picker_cache.submode;
+        let submode = self.picker_submode();
         match submode {
             PickerSubmode::ProviderModel => {
                 let configured = self.cached_configured_providers(ctx);
@@ -1357,6 +1431,8 @@ impl OxiApp {
             5
         } else if submode == PickerSubmode::GitBranch {
             6
+        } else if submode == PickerSubmode::AddToChat {
+            3
         } else if query.starts_with('>') {
             2
         } else if query.starts_with('#') {
@@ -1454,6 +1530,9 @@ impl OxiApp {
                         "Switch provider / model…  (⌫ back to commands)"
                     }
                     PickerSubmode::GitBranch => "Switch git branch…  (⌫ back to commands)",
+                    PickerSubmode::AddToChat => {
+                        "Add to which chat?  (type to search archived ones too)"
+                    }
                     PickerSubmode::None if self.conv.editor.file_picker_project_symbols => {
                         "Go to symbol in project…"
                     }
@@ -1560,7 +1639,7 @@ impl OxiApp {
             // Enter/click promotes the temporary preview to a regular editor tab.
             self.accept_picker_target(ctx, target);
         } else if !open {
-            self.cancel_file_picker();
+            self.dismiss_file_picker(ctx);
         } else {
             self.conv.editor.file_picker_open = true;
             if !query.is_empty() || self.conv.editor.file_picker_project_symbols {
@@ -1593,6 +1672,13 @@ fn file_picker_row(ui: &mut egui::Ui, entry: &PickerEntry, selected: bool) -> eg
         egui::Sense::click(),
     );
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        let label = match entry.badge {
+            Some((badge, _)) => format!("{}, {badge}", entry.primary),
+            None => entry.primary.clone(),
+        };
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
+    });
     if !ui.is_rect_visible(rect) {
         return response;
     }

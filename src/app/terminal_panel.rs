@@ -383,6 +383,9 @@ impl OxiApp {
             None => Err(NO_OUTPUT.to_owned()),
         };
         self.add_to_chat(ctx, content);
+        if let Some(adding) = &mut self.adding_to_chat {
+            adding.from_terminal_panel = true;
+        }
     }
 
     /// Open the inline Find-in-terminal bar and focus its query input.

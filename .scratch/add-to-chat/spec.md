@@ -55,10 +55,14 @@ One action, **Add to Chat**, on every surface. It captures what the user is look
   2. "New Chat"
   3. The worktree's other open chats, most recent first
 - Typing filters by title. Only then do archived chats appear, marked as archived. "New Chat" stays available while filtering *(default)*.
+  - *(default)* The best match leads, archived or not. "New Chat" comes last, unless what is typed matches it too.
 - Choosing an archived chat reopens its tab, which unarchives it.
 - Orchestrator workers' chats and other view-only chats are never listed.
+  - *(default)* If the current chat is one of them, "New Chat" leads and is preselected.
 - With no chat open in the worktree, the picker is skipped and a new chat is created.
 - Esc attaches nothing and returns focus to where it was.
+  - *(default)* A click outside does the same, except that something it clicked keeps the focus it took.
+- *(default)* The list doesn't change while the picker is open. If the chosen chat is gone by then, a notice says so and nothing is added.
 
 ### After choosing
 

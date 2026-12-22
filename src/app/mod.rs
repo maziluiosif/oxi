@@ -167,6 +167,10 @@ pub struct OxiApp {
     pub(crate) layouts: layouts::Layouts,
     /// Finished notifications waiting to be sent (see [`notify`]).
     finished_notices: notify::FinishedNotices,
+    /// What an Add to Chat adds while its picker is open (see [`selection_to_chat`]).
+    adding_to_chat: Option<selection_to_chat::AddingToChat>,
+    /// Where focus goes once the press that closed that picker is over.
+    focus_after_press: Option<selection_to_chat::FocusBack>,
 }
 
 impl OxiApp {
@@ -427,6 +431,8 @@ impl OxiApp {
             remote: Default::default(),
             layouts,
             finished_notices: Default::default(),
+            adding_to_chat: None,
+            focus_after_press: None,
         };
         app.connect_remote_workspaces();
         // The constructor doesn't have an egui::Context yet; it's bound on the first

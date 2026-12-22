@@ -800,7 +800,7 @@ impl OxiApp {
         // Escape = Deny) acts on it a second time.
         let take_escape = || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         if escape && self.conv.editor.file_picker_open {
-            self.cancel_file_picker();
+            self.dismiss_file_picker(ctx);
             take_escape();
         } else if escape && self.conv.editor.find_open {
             self.conv.editor.close_find();
