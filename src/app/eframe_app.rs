@@ -17,7 +17,7 @@ impl eframe::App for OxiApp {
         if let Some(mut host) = self.native_webview.take() {
             host.shutdown();
         }
-        self.browser_tabs.engine().shutdown();
+        self.browser_tabs.engine().quit();
         crate::browser::ipc::cleanup_endpoint_file();
     }
 

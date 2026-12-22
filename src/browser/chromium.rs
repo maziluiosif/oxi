@@ -18,6 +18,8 @@ use super::{BrowserManager, cdp, discovery, wait_for_ready_state};
 
 /// How long a page keeps streaming frames after the last call on it.
 const DRIVEN_FOR: Duration = Duration::from_secs(8);
+/// How long after a page's connection ends the browser's own may still end with it.
+const BROWSER_END_WAIT: Duration = Duration::from_secs(1);
 /// How long the browser gets to save cookies and quit before it is killed.
 const QUIT_WAIT: Duration = Duration::from_secs(3);
 
@@ -198,6 +200,11 @@ impl Drop for Chromium {
 }
 
 impl Chromium {
+    #[cfg(all(test, unix))]
+    pub(super) fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
     fn is_running(&mut self) -> bool {
         let exited = self
             .child
@@ -306,6 +313,9 @@ impl BrowserManager {
             self.end_chromium_pages();
         }
         if engine.is_none() {
+            if self.quitting.load(Ordering::Acquire) {
+                return Err("oxi is quitting".to_string());
+            }
             {
                 let mut status = self.status();
                 status.starting = true;
@@ -370,6 +380,9 @@ impl BrowserManager {
         let Some(cdp) = page.chromium() else { return };
         self.mark_driven(page);
         let loaded = navigate_session(&cdp.session, url).await;
+        if loaded.is_err() {
+            self.note_error_page(page).await;
+        }
         page.state().first_load_pending = false;
         // Otherwise Back would lead to the blank page the tab was created with.
         let _ = cdp
@@ -456,7 +469,13 @@ impl BrowserManager {
                 self.publish_frame(&page, frame);
             }
         }
-        self.chromium_page_ended(&page).await;
+        // A page that closed is reported by the browser (`Target.targetDestroyed`). When the
+        // browser crashes or quits, its pages' connections end a moment before its own, and
+        // `follow_targets` or `ensure_chromium` ends them all together.
+        tokio::time::sleep(BROWSER_END_WAIT).await;
+        if page.chromium().is_some_and(|cdp| cdp.browser.is_alive()) {
+            self.chromium_page_ended(&page).await;
+        }
     }
 
     fn publish_frame(&self, page: &Page, frame: FrameImage) {
@@ -564,10 +583,11 @@ impl BrowserManager {
         self.stop_chromium_if_idle().await;
     }
 
+    /// The browser stopped, and its pages with it.
     fn end_chromium_pages(&self) {
         for page in self.registered_pages() {
             if page.chromium().is_some() {
-                self.remove_page(&page.id);
+                self.stop_page(&page.id);
             }
         }
     }
@@ -677,21 +697,50 @@ impl BrowserManager {
         });
     }
 
+    /// A load failed: note whether the browser shows its error page for it.
+    pub(super) async fn note_error_page(&self, page: &Page) {
+        let Some(cdp) = page.chromium() else { return };
+        let shown = shows_error_page(&cdp.session).await == Some(true);
+        page.state().failed_to_load = shown;
+    }
+
     /// Bring the page's address, title and history up to date, and its picture too when it is
     /// being watched but no stream is delivering frames.
     pub(super) async fn refresh_chromium_page(&self, page: &Page, capture: bool) {
         let Some(cdp) = page.chromium() else { return };
         let history = cdp.history().await;
+        // An error page has a title of its own. The browser also replaces one by itself, when the
+        // network comes back.
+        let may_have_failed = {
+            let state = page.state();
+            state.first_load_pending || state.failed_to_load
+        };
+        let error_page = if may_have_failed {
+            shows_error_page(&cdp.session).await
+        } else {
+            Some(false)
+        };
         {
             let mut state = page.state();
+            match error_page {
+                Some(true) => state.failed_to_load = true,
+                Some(false) if state.failed_to_load => {
+                    state.failed_to_load = false;
+                    state.last_error = None;
+                }
+                _ => {}
+            }
             let entries = history.as_ref().and_then(|h| h["entries"].as_array());
             if let (Some(history), Some(entries)) = (&history, entries) {
                 let index = history["currentIndex"].as_u64().unwrap_or(0) as usize;
                 state.can_go_back = index > 0;
                 state.can_go_forward = index + 1 < entries.len();
                 let current = &entries.get(index).unwrap_or(&Value::Null);
-                state.title = current["title"].as_str().unwrap_or("").to_string();
                 let url = current["url"].as_str().unwrap_or("");
+                let blank = url == "about:blank" && state.first_load_pending;
+                if error_page == Some(false) && !blank {
+                    state.title = current["title"].as_str().unwrap_or("").to_string();
+                }
                 let url = Some(url.to_string())
                     .filter(|u| !u.is_empty())
                     .or_else(|| cdp.session.last_url());
@@ -724,6 +773,12 @@ impl BrowserManager {
         tokio::time::sleep(settle).await;
         self.refresh_chromium_page(page, true).await;
     }
+}
+
+/// Whether the document is the browser's own error page. `None` while it can't say.
+pub(super) async fn shows_error_page(sess: &cdp::CdpSession) -> Option<bool> {
+    let url = super::eval_raw(sess, "location.href").await.ok()?;
+    Some(url.as_str()?.starts_with("chrome-error:"))
 }
 
 /// Load `url` and wait until its document can be used.

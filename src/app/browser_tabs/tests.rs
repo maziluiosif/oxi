@@ -8,6 +8,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
+mod restore;
+
 use super::*;
 use crate::app::state::Workspace;
 use crate::browser::fake_chromium::FakeChromium;
@@ -134,6 +136,9 @@ fn render(app: OxiApp) -> Harness<'static, OxiApp> {
                     app.sync_browser_tabs(ui.ctx());
                     app.handle_global_shortcuts(ui.ctx());
                     app.browser_tabs.begin_frame();
+                    if app.conv.settings_page.open {
+                        return;
+                    }
                     assert!(app.render_groups(ui), "the worktree's tabs have loaded");
                 }
             },

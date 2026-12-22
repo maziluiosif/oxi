@@ -19,6 +19,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+use std::time::Instant;
 
 use serde_json::Value;
 use tokio::sync::{Notify, oneshot};
@@ -354,6 +356,61 @@ impl NativePage {
     }
 }
 
+/// Notices a load that failed. WKWebView shows nothing then, and wry doesn't report it: the
+/// view just stops loading without having finished.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+struct LoadWatch {
+    /// How many loads the page had finished before this one.
+    seen: u64,
+    idle_since: Option<Instant>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum Load {
+    Running,
+    Finished,
+    Failed,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+impl LoadWatch {
+    /// How long a view that stopped loading gets to report that it finished.
+    const GRACE: Duration = Duration::from_millis(250);
+
+    fn new(seen: u64) -> Self {
+        Self {
+            seen,
+            idle_since: None,
+        }
+    }
+
+    fn look(&mut self, loads: u64, loading: bool, now: Instant) -> Load {
+        if loads > self.seen {
+            return Load::Finished;
+        }
+        if loading {
+            self.idle_since = None;
+            return Load::Running;
+        }
+        let since = *self.idle_since.get_or_insert(now);
+        if now.duration_since(since) < Self::GRACE {
+            Load::Running
+        } else {
+            Load::Failed
+        }
+    }
+}
+
+/// The error of a load that failed while it was waited for.
+fn load_result(page: &Page) -> Result<(), String> {
+    let state = page.state();
+    match &state.last_error {
+        Some(error) if state.failed_to_load => Err(error.clone()),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -383,6 +440,12 @@ impl WebViewBridge {
 
     pub(crate) fn is_attached(&self) -> bool {
         self.attached.load(Ordering::Acquire)
+    }
+
+    /// As if there were a window to put native pages in.
+    #[cfg(all(test, any(target_os = "macos", target_os = "windows")))]
+    pub(super) fn attach_for_test(&self) {
+        self.attached.store(true, Ordering::Release);
     }
 
     pub(crate) fn engine_display_name() -> &'static str {
@@ -503,7 +566,7 @@ impl WebViewBridge {
         if url != "about:blank" {
             native.wait_for_load(seen, Duration::from_secs(10)).await;
         }
-        Ok(())
+        load_result(page)
     }
 
     pub(super) async fn history_step(&self, page: &Page, delta: i64) -> Result<(), String> {
@@ -535,7 +598,7 @@ impl WebViewBridge {
         })
         .await?;
         native.wait_for_load(seen, Duration::from_secs(8)).await;
-        Ok(())
+        load_result(page)
     }
 
     pub(super) async fn screenshot_png(&self, page: &Page) -> Result<Vec<u8>, String> {
@@ -861,9 +924,43 @@ mod host {
         webview: WebView,
         bounds: Bounds,
         visible: bool,
+        /// The load oxi asked for, until it has ended.
+        loading: Option<LoadWatch>,
     }
 
     impl NativeView {
+        fn load_starts(&mut self) {
+            let Ok(native) = self.page.native() else {
+                return;
+            };
+            self.page.state().failed_to_load = false;
+            self.loading = Some(LoadWatch::new(native.loads()));
+        }
+
+        /// Reports a load that failed. Returns whether one is still running.
+        fn watch_load(&mut self) -> bool {
+            let (Some(watch), Ok(native)) = (&mut self.loading, self.page.native()) else {
+                return false;
+            };
+            let loading = is_loading(&self.webview);
+            match watch.look(native.loads(), loading, Instant::now()) {
+                Load::Running => return true,
+                Load::Finished => {}
+                Load::Failed => {
+                    {
+                        let mut state = self.page.state();
+                        state.last_error = Some(format!("could not load `{}`", state.url));
+                        state.failed_to_load = true;
+                    }
+                    // Whoever waits for the load can go on.
+                    native.finish_load();
+                    BrowserManager::shared().request_repaint();
+                }
+            }
+            self.loading = None;
+            false
+        }
+
         /// Show the view at `bounds`, or hide it. Returns true when it was showing and no
         /// longer is.
         fn place(&mut self, shown_at: Option<Bounds>) -> bool {
@@ -892,6 +989,19 @@ mod host {
                 .can_go_forward()
                 .unwrap_or(state.can_go_forward);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn is_loading(webview: &WebView) -> bool {
+        use wry::WebViewExtMacOS as _;
+        // SAFETY: a plain property, read on the main thread, which owns every view.
+        unsafe { webview.webview().isLoading() }
+    }
+
+    /// WebView2 reports every load as finished, and shows an error page for one that failed.
+    #[cfg(target_os = "windows")]
+    fn is_loading(_webview: &WebView) -> bool {
+        true
     }
 
     fn to_wry_rect(b: Bounds) -> Rect {
@@ -952,6 +1062,13 @@ mod host {
             self.drain_events(window);
             self.drain_commands(window);
             self.drain_events(window);
+            let mut loading = false;
+            for view in &mut self.views {
+                loading |= view.watch_load();
+            }
+            if loading {
+                BrowserManager::shared().request_repaint_after(LoadWatch::GRACE);
+            }
 
             let mut any_hidden = false;
             for view in &mut self.views {
@@ -995,6 +1112,13 @@ mod host {
         fn view(&self, id: &PageId) -> Result<&NativeView, String> {
             self.views
                 .iter()
+                .find(|v| v.page.id == *id)
+                .ok_or_else(|| super::super::no_such_page(id))
+        }
+
+        fn view_mut(&mut self, id: &PageId) -> Result<&mut NativeView, String> {
+            self.views
+                .iter_mut()
                 .find(|v| v.page.id == *id)
                 .ok_or_else(|| super::super::no_such_page(id))
         }
@@ -1074,12 +1198,15 @@ mod host {
                 let mut state = page.state();
                 (state.viewport_w, state.viewport_h) = (bounds.2, bounds.3);
             }
-            self.views.push(NativeView {
+            let mut view = NativeView {
                 page,
                 webview,
                 bounds,
                 visible: false,
-            });
+                loading: None,
+            };
+            view.load_starts();
+            self.views.push(view);
             Ok(())
         }
 
@@ -1114,8 +1241,14 @@ mod host {
                             } else {
                                 url
                             };
-                            if !url.is_empty() {
-                                view.page.state().url = url;
+                            {
+                                let mut state = view.page.state();
+                                if !url.is_empty() {
+                                    state.url = url;
+                                }
+                                if std::mem::take(&mut state.failed_to_load) {
+                                    state.last_error = None;
+                                }
                             }
                             view.update_history();
                         }
@@ -1175,7 +1308,8 @@ mod host {
                     }
                     WebViewCommand::Close { id } => self.close_view(&id),
                     WebViewCommand::Navigate { id, url, reply } => {
-                        let res = self.view(&id).and_then(|view| {
+                        let res = self.view_mut(&id).and_then(|view| {
+                            view.load_starts();
                             view.page.state().url = url.clone();
                             view.webview
                                 .load_url(&url)
@@ -1205,10 +1339,19 @@ mod host {
                         let _ = reply.send(res);
                     }
                     WebViewCommand::Reload { id, reply } => {
-                        let res = self.view(&id).and_then(|view| {
-                            view.webview
-                                .reload()
-                                .map_err(|e| format!("failed reloading page: {e}"))
+                        let res = self.view_mut(&id).and_then(|view| {
+                            // A view that couldn't load an address still has the one before, or
+                            // none, and would reload that.
+                            let again = {
+                                let state = view.page.state();
+                                state.failed_to_load.then(|| state.url.clone())
+                            };
+                            view.load_starts();
+                            match again {
+                                Some(url) => view.webview.load_url(&url),
+                                None => view.webview.reload(),
+                            }
+                            .map_err(|e| format!("failed reloading page: {e}"))
                         });
                         let _ = reply.send(res);
                     }
@@ -1436,6 +1579,21 @@ mod tests {
         let by_xy = build_click_js(None, Some((10.0, 20.0)), "right", false).unwrap();
         assert!(by_xy.contains("elementFromPoint"));
         assert!(by_xy.contains("const btn = 2;"));
+    }
+
+    #[test]
+    fn a_load_that_stops_without_finishing_has_failed() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut watch = LoadWatch::new(3);
+        assert_eq!(watch.look(3, true, at(0)), Load::Running);
+        assert_eq!(watch.look(3, true, at(30_000)), Load::Running, "slow");
+        assert_eq!(watch.look(3, false, at(30_010)), Load::Running);
+        // A redirect starts the wait again.
+        assert_eq!(watch.look(3, true, at(30_020)), Load::Running);
+        assert_eq!(watch.look(3, false, at(30_300)), Load::Running);
+        assert_eq!(watch.look(3, false, at(30_600)), Load::Failed);
+        assert_eq!(watch.look(4, false, at(30_600)), Load::Finished);
     }
 
     #[tokio::test]

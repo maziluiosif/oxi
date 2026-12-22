@@ -52,6 +52,8 @@ pub struct PageInfo {
     pub error_count: usize,
     /// An agent is working in it, or just was.
     pub agent_active: bool,
+    /// Its address couldn't be loaded, so the title is not that of the page there.
+    pub failed_to_load: bool,
 }
 
 /// Everything needed to draw one page, without waiting on the browser.
@@ -94,6 +96,8 @@ pub(super) struct PageState {
     pub last_error: Option<String>,
     /// Still on its way to the address it was opened with.
     pub first_load_pending: bool,
+    /// The engine shows an error page, or nothing, in place of the address.
+    pub failed_to_load: bool,
     pub opener: Option<PageId>,
 }
 
@@ -206,6 +210,7 @@ impl Page {
             opener: state.opener.clone(),
             error_count,
             agent_active: state.shown_activity().is_some(),
+            failed_to_load: state.failed_to_load,
         }
     }
 

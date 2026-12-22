@@ -21,6 +21,8 @@ type Events = mpsc::UnboundedSender<Value>;
 struct Target {
     history: Vec<String>,
     typed: String,
+    /// Shows the browser's own error page in place of its address.
+    failed: bool,
     commands: Vec<String>,
     streaming: bool,
     events: Option<Events>,
@@ -32,6 +34,11 @@ struct State {
     next: usize,
     browser: Option<Events>,
     closed: bool,
+    /// Has crashed: nothing answers any more.
+    dead: bool,
+    launches: usize,
+    /// Addresses with `refused` in them load after all.
+    accepting: bool,
 }
 
 #[derive(Clone)]
@@ -155,11 +162,25 @@ impl FakeChromium {
         self.tell_browser("Target.targetDestroyed", json!({"targetId": target}));
     }
 
-    /// The whole browser disappears.
+    /// The whole browser disappears. As with a real one, its pages' connections end first.
     pub(crate) fn crash(&self) {
-        let mut state = self.state();
-        state.browser = None;
-        state.targets.clear();
+        {
+            let mut state = self.state();
+            state.dead = true;
+            state.targets.clear();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        self.state().browser = None;
+    }
+
+    /// How many times the browser was started.
+    pub(crate) fn launches(&self) -> usize {
+        self.state().launches
+    }
+
+    /// The server behind `refused` addresses starts.
+    pub(crate) fn accept_refused(&self) {
+        self.state().accepting = true;
     }
 
     async fn serve(self, stream: TcpStream) {
@@ -179,7 +200,12 @@ impl FakeChromium {
         let replies = tx.downgrade();
         match &target {
             Some(id) => self.state().targets.get_mut(id).unwrap().events = Some(tx),
-            None => self.state().browser = Some(tx),
+            None => {
+                let mut state = self.state();
+                state.browser = Some(tx);
+                state.launches += 1;
+                (state.dead, state.closed) = (false, false);
+            }
         }
         let writer = async {
             while let Some(message) = rx.recv().await {
@@ -200,7 +226,9 @@ impl FakeChromium {
                         Some(id) => fake.on_page(id, method, &command["params"]).await,
                         None => fake.on_browser(method, &command["params"]),
                     };
-                    if let Some(replies) = replies.upgrade() {
+                    if let Some(replies) = replies.upgrade()
+                        && !fake.state().dead
+                    {
                         let _ = replies.send(json!({"id": command["id"], "result": result}));
                     }
                 });
@@ -251,6 +279,7 @@ impl FakeChromium {
                 .await;
         }
         let mut state = self.state();
+        let accepting = state.accepting;
         let Some(target) = state.targets.get_mut(id) else {
             return json!({});
         };
@@ -258,8 +287,12 @@ impl FakeChromium {
         match method {
             "Page.navigate" => {
                 let url = params["url"].as_str().unwrap();
-                target.history.push(url.to_string());
-                if url.contains("refused") {
+                // Loading the same address again replaces its entry.
+                if target.history.last().is_none_or(|last| last != url) {
+                    target.history.push(url.to_string());
+                }
+                target.failed = url.contains("refused") && !accepting;
+                if url.contains("refused") && !accepting {
                     return json!({"errorText": "net::ERR_CONNECTION_REFUSED"});
                 }
             }
@@ -271,7 +304,14 @@ impl FakeChromium {
                     .history
                     .iter()
                     .enumerate()
-                    .map(|(id, url)| json!({"id": id, "url": url, "title": format!("Title of {url}")}))
+                    .map(|(id, url)| {
+                        let title = if target.failed && id + 1 == target.history.len() {
+                            "localhost".to_string()
+                        } else {
+                            format!("Title of {url}")
+                        };
+                        json!({"id": id, "url": url, "title": title})
+                    })
                     .collect();
                 return json!({"currentIndex": entries.len() - 1, "entries": entries});
             }
@@ -288,11 +328,12 @@ impl FakeChromium {
         if script == "slow" {
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
-        let url = self
-            .state()
-            .targets
-            .get(id)
-            .and_then(|t| t.history.last().cloned());
+        let url = self.state().targets.get(id).and_then(|t| {
+            if t.failed {
+                return Some("chrome-error://chromewebdata/".to_string());
+            }
+            t.history.last().cloned()
+        });
         let value = match script {
             "document.readyState" => json!("complete"),
             "location.href" => json!(url),

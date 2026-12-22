@@ -9,7 +9,7 @@ use eframe::egui;
 
 use super::super::OxiApp;
 use super::super::layout::{Command, TabId};
-use super::{BrowserTabs, TabAt};
+use super::{BrowserTab, BrowserTabs, TabAt};
 use crate::browser::{BrowserManager, PageId, PageInfo, discovery};
 
 /// A browser tab's page in the engine.
@@ -53,6 +53,18 @@ where
 {
     let id = page.clone();
     engine.spawn_ui_action(Some(page), move |engine| work(engine, id));
+}
+
+impl BrowserTab {
+    /// The engine stopped, and this tab's page with it. It isn't started again until the tab
+    /// next comes into view, or a page that crashes the browser would do so for ever.
+    fn engine_stopped(&mut self) {
+        self.link = PageLink::None;
+        self.info = None;
+        self.view.drop_picture();
+        self.error =
+            Some("The browser stopped, and this page with it. Reload to open it again.".to_owned());
+    }
 }
 
 impl BrowserTabs {
@@ -105,10 +117,20 @@ impl OxiApp {
     /// it has an address. A tab made for a page that exists already is opened without one, and
     /// linked by [`OxiApp::link_page`].
     pub(crate) fn browser_tab_opened(&mut self, wi: usize, tab: TabId) {
-        let root = self.layout_root(wi);
-        match self.browser_tab_url(&root, tab) {
-            Some(url) => self.browser_tabs.start_page(&root, tab, url),
-            None => drop(self.browser_tabs.entry(&root, tab)),
+        self.wake_page(&self.layout_root(wi), tab);
+    }
+
+    /// Starts browser tab `tab`'s page at its last address, without showing the tab. Does nothing
+    /// for a tab that has a page or is getting one, or has no address.
+    ///
+    /// A tab that came back after a restart, or whose engine stopped, has no page until this:
+    /// it runs when the tab comes into view, and when an agent switches to it.
+    pub(crate) fn wake_page(&mut self, root: &Path, tab: TabId) {
+        let url = self.browser_tab_url(root, tab);
+        if self.browser_tabs.entry(root, tab).link.is_none()
+            && let Some(url) = url
+        {
+            self.browser_tabs.start_page(root, tab, url);
         }
     }
 
@@ -121,6 +143,7 @@ impl OxiApp {
     pub(super) fn load_in_tab(&mut self, root: &Path, tab: TabId, address: &str) {
         let engine = Arc::clone(&self.browser_tabs.engine);
         let address = address.to_owned();
+        let last_url = self.browser_tab_url(root, tab);
         match &mut self.browser_tabs.entry(root, tab).link {
             PageLink::Open(page) => page_action(&engine, page, |engine, id| async move {
                 engine.navigate(&id, &address).await.map(|_| ())
@@ -129,6 +152,7 @@ impl OxiApp {
             PageLink::None => {
                 // Kept already, so a page that can't start can be tried again.
                 if let Ok(url) = discovery::sanitize_url(&address)
+                    && last_url.as_ref() != Some(&url)
                     && self
                         .layouts
                         .store
@@ -179,7 +203,8 @@ impl OxiApp {
         }
     }
 
-    /// Takes over each page's address and title, and closes the tabs of pages that ended.
+    /// Takes over each page's address and title, and closes the tabs of pages that ended. A page
+    /// that ended with the engine leaves its tab, to load again when it next comes into view.
     pub(super) fn follow_pages(&mut self, ctx: &egui::Context) {
         let pages: HashMap<PageId, PageInfo> = self
             .browser_tabs
@@ -191,18 +216,36 @@ impl OxiApp {
         let mut ended = Vec::new();
         let mut changed = false;
         let mut agent_active = false;
-        let BrowserTabs { tabs, drawn, .. } = &mut self.browser_tabs;
+        let BrowserTabs {
+            engine,
+            tabs,
+            drawn,
+            ..
+        } = &mut self.browser_tabs;
         for (at, tab) in tabs {
             let Some(id) = tab.link.page() else { continue };
             if !drawn.iter().any(|(page, _)| page == id) {
                 tab.view.drop_picture();
             }
             let Some(info) = pages.get(id) else {
+                if engine.stopped_with_engine(id) {
+                    tab.engine_stopped();
+                    continue;
+                }
                 ended.push(at.clone());
                 continue;
             };
             let url = Some(info.url.clone()).filter(|url| url != "about:blank");
-            let title = url.is_some().then(|| info.title.clone());
+            let saved = self.layouts.store.layout(&at.0).and_then(|l| l.tab(at.1));
+            let title = match &url {
+                None => None,
+                // Its own title comes once it has loaded.
+                Some(url) if info.title.is_empty() || info.failed_to_load => saved
+                    .filter(|tab| tab.url() == Some(url))
+                    .and_then(|tab| tab.title())
+                    .map(str::to_owned),
+                Some(_) => Some(info.title.clone()),
+            };
             changed |= self.layouts.store.set_browser_page(&at.0, at.1, url, title);
             agent_active |= info.agent_active;
             tab.info = Some(info.clone());

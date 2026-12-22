@@ -28,6 +28,8 @@ pub(super) struct PageView {
     synced_address: String,
     console_open: bool,
     notice: Option<(String, Instant)>,
+    /// The last frame the tab was drawn in.
+    seen_in: Option<u64>,
     /// Where keyboard focus goes when next drawn.
     focus: Option<Focus>,
     viewport: Viewport,
@@ -55,6 +57,12 @@ impl PageView {
         self.notice = Some((text, Instant::now()));
     }
 
+    /// Notes that the tab is drawn in `frame`. `true` when it wasn't in the one before.
+    fn comes_into_view(&mut self, frame: u64) -> bool {
+        let before = self.seen_in.replace(frame);
+        before.is_none_or(|before| before + 1 < frame)
+    }
+
     pub(super) fn drop_picture(&mut self) {
         self.viewport.drop_picture();
     }
@@ -76,6 +84,11 @@ impl OxiApp {
     pub(crate) fn render_browser_tab(&mut self, ui: &mut Ui, tab: TabId) {
         let root = self.layout_root(self.conv.active_workspace);
         let at = (root.clone(), tab);
+        let frame = ui.ctx().cumulative_frame_nr();
+        let entry = self.browser_tabs.entry(&root, tab);
+        if entry.view.comes_into_view(frame) {
+            self.wake_page(&root, tab);
+        }
         let engine = Arc::clone(&self.browser_tabs.engine);
         let last_url = self.browser_tab_url(&root, tab).unwrap_or_default();
         let events = self.browser_tabs.events.0.clone();

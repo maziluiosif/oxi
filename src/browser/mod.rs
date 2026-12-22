@@ -25,8 +25,9 @@ pub(crate) mod tools;
 pub(crate) mod webview;
 pub(crate) mod ws;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -65,6 +66,10 @@ pub struct BrowserManager {
     /// Every open page, oldest first.
     pages: Mutex<Vec<Arc<Page>>>,
     next_page: AtomicU64,
+    /// Pages that ended because the engine stopped, not by closing.
+    stopped_pages: Mutex<HashSet<PageId>>,
+    /// oxi is quitting: no browser may start any more.
+    quitting: AtomicBool,
     popups: Mutex<Vec<Popup>>,
     /// Size for new pages: the last one any page was given.
     viewport: Mutex<(u32, u32)>,
@@ -95,6 +100,8 @@ impl BrowserManager {
             status: Mutex::new(EngineStatus::default()),
             pages: Mutex::new(Vec::new()),
             next_page: AtomicU64::new(0),
+            stopped_pages: Mutex::default(),
+            quitting: AtomicBool::new(false),
             popups: Mutex::new(Vec::new()),
             viewport: Mutex::new((DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H)),
             backend: Mutex::new(BrowserBackend::default()),
@@ -163,6 +170,25 @@ impl BrowserManager {
         Some(page)
     }
 
+    /// End a page because its engine stops.
+    fn stop_page(&self, id: &PageId) {
+        // Noted first, so a page is never seen gone without its reason.
+        self.stopped_pages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone());
+        self.remove_page(id);
+    }
+
+    /// Whether a page that is gone ended with its engine (a crash, another backend, a profile
+    /// reset) rather than by closing. Its tab stays then.
+    pub(crate) fn stopped_with_engine(&self, id: &PageId) -> bool {
+        self.stopped_pages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(id)
+    }
+
     fn add_popup(&self, popup: Popup) {
         if let Ok(page) = self.page(&popup.page) {
             page.state().opener.clone_from(&popup.opener);
@@ -200,6 +226,18 @@ impl BrowserManager {
             .as_ref()
         {
             ctx.request_repaint();
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn request_repaint_after(&self, delay: Duration) {
+        if let Some(ctx) = self
+            .repaint_ctx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            ctx.request_repaint_after(delay);
         }
     }
 
@@ -293,10 +331,17 @@ impl BrowserManager {
         crate::app_dirs::data_dir().join("browser-screenshots")
     }
 
-    /// End every page and stop the managed browser process (called on exit or reset).
+    /// Stop the engine for good. A page still waiting to open gets an error, so no browser
+    /// process is started that nothing would stop.
+    pub fn quit(&self) {
+        self.quitting.store(true, Ordering::Release);
+        self.shutdown();
+    }
+
+    /// End every page and stop the managed browser process.
     pub fn shutdown(&self) {
         for page in self.registered_pages() {
-            self.remove_page(&page.id);
+            self.stop_page(&page.id);
         }
         self.webview.send_shutdown();
         if let Ok(rt) = crate::runtime::runtime() {
@@ -446,6 +491,7 @@ impl BrowserManager {
             let sess = &*cdp.session;
 
             if let Err(e) = chromium::navigate_session(sess, &url).await {
+                self.note_error_page(&page).await;
                 self.refresh_chromium_page(&page, true).await;
                 return Err(e);
             }
@@ -506,6 +552,15 @@ impl BrowserManager {
             let sess = &*cdp.session;
             sess.send("Page.reload", json!({})).await?;
             wait_for_ready_state(sess, Duration::from_secs(8)).await;
+            if chromium::shows_error_page(sess).await == Some(true) {
+                // A reload doesn't say what went wrong. Loading the address does.
+                let url = page.info().url;
+                if let Err(e) = chromium::navigate_session(sess, &url).await {
+                    self.note_error_page(&page).await;
+                    self.refresh_chromium_page(&page, true).await;
+                    return Err(e);
+                }
+            }
             let snap = build_page_snapshot(sess).await?;
             self.refresh_chromium_page(&page, true).await;
             Ok(snap)
@@ -1705,7 +1760,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_page_that_cannot_load_stays_open_with_its_error() {
-        let (_fake, mgr) = FakeChromium::start().await;
+        let (fake, mgr) = FakeChromium::start().await;
         let refused = "http://localhost:3000/refused";
         let page = mgr.open_page(Some(refused)).await.unwrap();
         assert_eq!(url_of(&mgr, &page), refused, "named while it loads");
@@ -1716,8 +1771,182 @@ mod tests {
             Some(&err)
         );
 
+        assert!(mgr.pages()[0].failed_to_load);
+        assert_eq!(mgr.reload(&page).await.unwrap_err(), err, "still refused");
+
+        fake.accept_refused();
         mgr.reload(&page).await.unwrap();
         assert_eq!(mgr.page_snapshot(&page).unwrap().last_error, None);
+        assert!(!mgr.pages()[0].failed_to_load);
+        assert_eq!(mgr.pages()[0].title, format!("Title of {refused}"));
+    }
+
+    #[tokio::test]
+    async fn only_pages_that_end_with_the_engine_are_said_to() {
+        let (fake, mgr) = FakeChromium::start().await;
+        let (a, b, c) = (
+            open(&mgr, A).await,
+            open(&mgr, B).await,
+            open(&mgr, B).await,
+        );
+        mgr.close_page(&a).await.unwrap();
+        fake.destroy(&fake.showing(B));
+        eventually("the closed page to go", || mgr.pages().len() == 1).await;
+        fake.crash();
+        eventually("the crash", || mgr.pages().is_empty()).await;
+        let stopped = [&a, &b, &c].map(|page| mgr.stopped_with_engine(page));
+        assert_eq!(stopped, [false, false, true]);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn changing_the_backend_ends_every_page_with_its_engine() {
+        let rt = crate::runtime::runtime().unwrap();
+        let (fake, mgr) = rt.block_on(FakeChromium::start());
+        mgr.webview.attach_for_test();
+        mgr.set_backend(BrowserBackend::ChromiumCdp);
+        let page = rt.block_on(open(&mgr, A));
+
+        mgr.set_backend(BrowserBackend::NativeWebView);
+
+        assert!(mgr.pages().is_empty());
+        assert!(mgr.stopped_with_engine(&page));
+        assert!(fake.has_quit());
+    }
+
+    #[test]
+    fn no_browser_starts_once_oxi_quits() {
+        let rt = crate::runtime::runtime().unwrap();
+        let (fake, mgr) = rt.block_on(FakeChromium::start());
+        rt.block_on(open(&mgr, A));
+        mgr.quit();
+        assert!(fake.has_quit());
+        assert!(!mgr.engine_status().running);
+        rt.block_on(mgr.open_page(Some(B))).unwrap_err();
+        assert_eq!(fake.launches(), 1);
+    }
+
+    /// The processes running on this test's browser profile.
+    #[cfg(unix)]
+    fn profile_processes() -> Vec<String> {
+        let out = std::process::Command::new("ps")
+            .args(["-axo", "pid=,args="])
+            .output()
+            .unwrap();
+        let profile = BrowserManager::profile_dir().display().to_string();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|line| line.contains(&profile))
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "launches a real local Chromium/Brave browser, kills it once, and quits it"]
+    fn live_browser_leaves_no_process_behind() {
+        let rt = crate::runtime::runtime().unwrap();
+        let server = rt.block_on(async {
+            use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
+            let server = MockServer::start().await;
+            let page = "<title>Live</title>".to_string();
+            Mock::given(any())
+                .respond_with(ResponseTemplate::new(200).set_body_raw(page, "text/html"))
+                .mount(&server)
+                .await;
+            server
+        });
+        let url = server.uri();
+        // A server that isn't running yet: its port is free again once this is dropped.
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = gone.local_addr().unwrap().port();
+        drop(gone);
+        let refused = format!("http://127.0.0.1:{port}/");
+
+        let mgr = Arc::new(BrowserManager::new());
+        let info = |page: &PageId| mgr.pages().into_iter().find(|p| p.id == *page).unwrap();
+        let (a, b) = rt.block_on(async {
+            let a = open(&mgr, &url).await;
+            let b = mgr.open_page(Some(&refused)).await.unwrap();
+            let error = mgr.wait_loaded(&b).await.unwrap_err();
+            assert!(error.contains("ERR_CONNECTION_REFUSED"), "{error}");
+            assert_eq!(mgr.reload(&b).await.unwrap_err(), error);
+            assert!(info(&b).failed_to_load);
+            let server = tokio::net::TcpListener::bind(("127.0.0.1", port)).await;
+            let server = server.unwrap();
+            tokio::spawn(async move {
+                loop {
+                    let (mut sock, _) = server.accept().await.unwrap();
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK
+Content-Type: text/html
+Content-Length: 17
+Connection: close
+
+<title>Up</title>",
+                        )
+                        .await;
+                }
+            });
+            mgr.reload(&b).await.unwrap();
+            assert!(!info(&b).failed_to_load);
+            eventually("its title", || info(&b).title == "Up").await;
+            (a, b)
+        });
+        assert!(!profile_processes().is_empty());
+
+        // SIGTERM is what a logout sends it, SIGKILL is as sudden as a crash.
+        for signal in [libc::SIGTERM, libc::SIGKILL] {
+            let pages = if signal == libc::SIGTERM {
+                vec![a.clone(), b.clone()]
+            } else {
+                rt.block_on(async { vec![open(&mgr, &url).await, open(&mgr, &url).await] })
+            };
+            let pid = rt.block_on(async {
+                let engine = mgr.engine.lock().await;
+                engine.as_ref().unwrap().pid().unwrap()
+            });
+            // SAFETY: plain signal delivery to the browser started above, which is not reaped yet.
+            unsafe { libc::kill(pid.cast_signed(), signal) };
+            rt.block_on(eventually("the engine to notice", || {
+                !mgr.engine_status().running
+            }));
+            for page in pages {
+                assert!(mgr.stopped_with_engine(&page), "{page} after {signal}");
+            }
+            rt.block_on(eventually("its processes to go", || {
+                profile_processes().is_empty()
+            }));
+        }
+
+        rt.block_on(async { (open(&mgr, &url).await, open(&mgr, &url).await) });
+        // One still opening as oxi quits must not outlive it.
+        let opening = rt.spawn({
+            let (mgr, url) = (Arc::clone(&mgr), url.clone());
+            async move { mgr.open_page(Some(&url)).await }
+        });
+        mgr.quit();
+        let _ = rt.block_on(opening).unwrap();
+        // Its helper processes end just after it.
+        rt.block_on(eventually("its processes to go", || {
+            profile_processes().is_empty()
+        }));
+
+        // Quitting while the browser is still starting.
+        let mgr = Arc::new(BrowserManager::new());
+        let opening = rt.spawn({
+            let (mgr, url) = (Arc::clone(&mgr), url.clone());
+            async move { mgr.open_page(Some(&url)).await }
+        });
+        rt.block_on(eventually("it to start", || mgr.engine_status().starting));
+        mgr.quit();
+        let _ = rt.block_on(opening).unwrap();
+        rt.block_on(eventually("its processes to go", || {
+            profile_processes().is_empty()
+        }));
     }
 
     #[tokio::test]

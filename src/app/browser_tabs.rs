@@ -6,6 +6,10 @@
 //! a page that ends by itself closes its tab. A tab with no address has no page yet: it shows the
 //! empty page, and gets one when it is given an address.
 //!
+//! After a restart, and when the engine stops (a crash, another backend, a profile reset), a tab
+//! has an address but no page. The page starts when the tab next comes into view
+//! ([`OxiApp::wake_page`]).
+//!
 //! - [`pages`] starts, follows and ends the pages.
 //! - [`placing`] gives a tab to pages oxi didn't open from one: an agent's, and popups.
 //! - [`view`] draws a tab: its toolbar, console and empty page.
