@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. Sections "Choosing the chat", "Capture". Decisions Q3, Q8, Q9, Q10.
 
