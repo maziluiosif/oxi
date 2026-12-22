@@ -7,8 +7,8 @@ use eframe::egui::{self, Align, FontId, Frame, Layout, Margin, Ui};
 use crate::theme::*;
 use crate::ui::chrome::icon_glyph_rich;
 
+use super::super::OxiApp;
 use super::super::layout::TabKey;
-use super::super::{OxiApp, state::FileOperation};
 
 pub(super) fn disambiguated_tab_labels(paths: &[&Path]) -> Vec<String> {
     paths
@@ -55,15 +55,15 @@ pub(super) fn copy_path_label(root: &Path, path: &Path) -> String {
 }
 
 impl OxiApp {
-    /// The editor's header row: the Markdown preview toggle, the side-by-side chat and New
-    /// File. The open files, diffs and commits are tabs of the strip above (see `file_tabs`),
-    /// with back / forward at its left. A worktree without a strip gets a Chat pill, back /
-    /// forward through the editor's locations and a list of its open documents here instead.
+    /// The editor's header row: the Markdown preview toggle, and no row at all for any other
+    /// document. The open files, diffs and commits are tabs of the strip above (see
+    /// `file_tabs`), with back / forward at its left. A worktree without a strip always gets
+    /// the row, with a Chat pill, back / forward through the editor's locations and a list of
+    /// its open documents.
     pub(super) fn render_editor_tabs(&mut self, ui: &mut Ui) {
         let mut toggle_preview = None;
         let mut select_document = None;
         let mut close_all = false;
-        let mut new_file = false;
         let mut navigate_back = false;
         let mut navigate_forward = false;
         let can_go_back = !self.conv.editor.navigation_back.is_empty();
@@ -82,6 +82,9 @@ impl OxiApp {
         // A diff shows the file's changes, not its preview.
         let markdown = active_document
             .filter(|document| document.diff.is_none() && document.supports_markdown_preview());
+        if strip && markdown.is_none() {
+            return;
+        }
         let preview_on = markdown.is_some_and(|document| document.markdown_preview_open);
         // Without a strip, the open documents are listed under "⌄" here.
         let document_names: Vec<String> = if strip {
@@ -185,22 +188,12 @@ impl OxiApp {
                             .0
                             .on_hover_text("Open files");
                         }
-                        if crate::ui::chrome::icon_button_plain(ui, ICON_PLUS, 26.0, false)
-                            .on_hover_text("New file")
-                            .clicked()
-                        {
-                            new_file = true;
-                        }
                     });
                 });
             });
         if return_to_chat {
             self.reveal_chat_view();
             self.conv.composer.focus_next_frame = true;
-        }
-        if new_file {
-            let root = PathBuf::from(&self.active_workspace().root_path);
-            self.start_file_operation(FileOperation::NewFile(root));
         }
         if navigate_back {
             self.navigate_editor_history(false);
