@@ -83,12 +83,17 @@ fn wait(app: &mut OxiApp, what: &str, done: impl Fn(&OxiApp) -> bool) {
     }
 }
 
-/// Opens `url` as `/browser <url>` does and waits until its page is there.
+/// Opens `url` as `/browser <url>` does and waits until its page is there and has loaded.
 #[track_caller]
 fn open(app: &mut OxiApp, url: &str) -> TabId {
     app.open_browser_url(url);
     let tab = app.browser_tab_in_front().expect("in front");
     wait(app, "the page", |app| page_of(app, tab).is_some());
+    let (engine, page) = (app.browser_tabs.engine(), page_of(app, tab).unwrap());
+    // Whether it could load is for the test to look at.
+    let _ = crate::runtime::runtime()
+        .unwrap()
+        .block_on(engine.wait_loaded(&page));
     tab
 }
 
@@ -308,7 +313,7 @@ fn a_popup_opens_after_its_page_and_in_front_only_if_that_was() {
     app.new_browser_tab();
     let empty = app.browser_tab_in_front().unwrap();
 
-    fake.open_popup(&fake.showing(PAGE));
+    let first = fake.open_popup(&fake.showing(PAGE));
     wait(&mut app, "the popup", |app| groups(app, 0)[0].len() == 5);
     let order: Vec<TabId> = app.strip_tabs(0).unwrap().iter().map(|t| t.tab()).collect();
     let popup = order[3];
@@ -316,7 +321,7 @@ fn a_popup_opens_after_its_page_and_in_front_only_if_that_was() {
     assert_eq!(app.browser_tab_in_front(), Some(empty));
 
     // It closes itself, and with it its tab. Then the page is in front as it opens another.
-    fake.destroy("popup");
+    fake.destroy(&first);
     wait(&mut app, "its end", |app| groups(app, 0)[0].len() == 4);
     assert_eq!(app.browser_tab_in_front(), Some(empty));
     app.show_tab(page);

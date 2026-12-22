@@ -162,12 +162,20 @@ impl FakeChromium {
     }
 
     /// `opener` opens a page by itself, as `window.open` does.
-    pub(crate) fn open_popup(&self, opener: &str) {
-        self.add_target("popup");
+    /// Returns its target, which is a new one each time: a late request to close the last popup
+    /// must not close this one.
+    pub(crate) fn open_popup(&self, opener: &str) -> String {
+        let popup = {
+            let mut state = self.state();
+            state.next += 1;
+            format!("popup-{}", state.next)
+        };
+        self.add_target(&popup);
         self.tell_browser(
             "Target.targetCreated",
-            json!({"targetInfo": {"targetId": "popup", "type": "page", "url": "", "openerId": opener}}),
+            json!({"targetInfo": {"targetId": popup, "type": "page", "url": "", "openerId": opener}}),
         );
+        popup
     }
 
     /// A page closes without being asked to, as `window.close` does.

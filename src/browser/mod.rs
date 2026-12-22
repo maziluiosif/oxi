@@ -1901,7 +1901,7 @@ Connection: close
         let target = fake.showing("about:blank");
         assert!(!fake.kept_visible(&target));
         // Its popup is a tab over it, in the same window. Both are shown, side by side.
-        fake.open_popup(&target);
+        let popup_target = fake.open_popup(&target);
         let mut popups = Vec::new();
         eventually("the popup", || {
             popups.extend(mgr.take_popups());
@@ -1910,11 +1910,14 @@ Connection: close
         .await;
         mgr.set_shown(&[a.clone(), popups[0].page.clone()]);
         eventually("both to render", || {
-            fake.kept_visible(&target) && fake.kept_visible("popup")
+            fake.kept_visible(&target) && fake.kept_visible(&popup_target)
         })
         .await;
         mgr.set_shown(&[a]);
-        eventually("the hidden one to rest", || !fake.kept_visible("popup")).await;
+        eventually("the hidden one to rest", || {
+            !fake.kept_visible(&popup_target)
+        })
+        .await;
         assert!(fake.kept_visible(&target));
     }
 

@@ -30,7 +30,7 @@
 - **Open, needs a person:** the native-page box. The rule for when a page hides is tested, a real WKWebView or WebView2 is not. The checks, on macOS and Windows, are in [`browser-checks.md`](../browser-checks.md) (they include what ticket 31 left open).
 - **Not compiled:** the Windows and Linux code was read, not built.
 - **After the review:**
-  - Hidden native pages are no longer slowed down on macOS (`with_background_throttling`). In a small program with two hidden WKWebViews, one with the setting and one without, over 7 minutes, a 10 ms timer ran 20 times in 20 s against 4–7, and a loop of requests about 90 times against 17–27. WebView2 suspends a page only when the app calls `TrySuspend`, so Windows needs nothing.
+  - Hidden native pages are no longer slowed down on macOS (`with_background_throttling`). In a small program with two hidden WKWebViews, one with the setting and one without, over 13 minutes, a 10 ms timer ran 20 times in 20 s against 4–7, and a loop of requests 81–93 times against 16–32. WebKit's default policy allows suspending a page too, but that didn't happen in this time. WebView2 suspends a page only when the app calls `TrySuspend`, so Windows needs nothing.
   - `window.close()` in a native page closes its tab, by the browsers' own rule: a page another page opened, or one with no history behind it. Checked in WKWebView, and against real Chrome for the rule. A page oxi opens for a popup has no opener as far as the engine knows, so a script (`close_script` in `webview.rs`) decides.
   - Screenshots work on WebView2, through `CapturePreview`. Type-checked for the MSVC target, never run.
 - **An empty tab has no page** *(chosen)*. The engine starts when the tab gets an address, so "+" › Browser never starts a browser by itself.

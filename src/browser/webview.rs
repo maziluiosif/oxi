@@ -1297,8 +1297,9 @@ mod host {
                 .with_hotkeys_zoom(true)
                 .with_back_forward_navigation_gestures(true)
                 .with_accept_first_mouse(true)
-                // Else macOS slows a hidden page down more and more, and then suspends it. It has
-                // no effect on Windows, and needs none: WebView2 suspends only when asked to.
+                // By default macOS (14 and later) slows a hidden page down to a fraction, and may
+                // suspend it. This has no effect on Windows, and needs none there: WebView2
+                // suspends a page only when asked to.
                 .with_background_throttling(BackgroundThrottlingPolicy::Disabled)
                 .with_initialization_script_for_main_only(INIT_SCRIPT, true)
                 .with_initialization_script_for_main_only(close_script(opened_by_page), true)
