@@ -628,9 +628,21 @@ fn a_page_is_covered_by_menus_settings_and_floating_windows() {
         pages.into_iter().map(|(page, _)| page).collect()
     };
     assert_eq!(shown(&app), std::slice::from_ref(&page));
+    // Where menus show through a page it stays, without the mouse.
+    let see_through = |app: &OxiApp| -> Vec<bool> {
+        let pages = app.native_pages(&ctx, true);
+        pages.into_iter().map(|(_, _, covered)| covered).collect()
+    };
+    assert_eq!(see_through(&app), [false]);
+    egui::Popup::open_id(&ctx, egui::Id::new("menu"));
+    assert_eq!(see_through(&app), [true]);
+    assert!(app.native_pages(&ctx, false).is_empty());
+    assert!(shown(&app).is_empty());
+    egui::Popup::close_all(&ctx);
 
     app.conv.settings_page.open = true;
     assert!(shown(&app).is_empty());
+    assert!(see_through(&app).is_empty());
     app.conv.settings_page.open = false;
 
     egui::DragAndDrop::set_payload(&ctx, crate::app::tab_strip::TabDrag(tab));
@@ -649,12 +661,13 @@ fn a_page_is_covered_by_menus_settings_and_floating_windows() {
     };
     float(rect.center());
     assert!(shown(&app).is_empty());
+    assert_eq!(see_through(&app), [true]);
     float(rect.left_top() - egui::vec2(0.0, 30.0));
     assert_eq!(shown(&app), [page]);
 }
 
 #[test]
-fn a_tooltip_shows_through_the_page_only_while_it_is_drawn() {
+fn tooltips_and_menus_show_through_a_page_only_while_drawn() {
     let ctx = egui::Context::default();
     let frame = |order: egui::Order, drawn: bool| {
         let mut over = Vec::new();
@@ -665,17 +678,17 @@ fn a_tooltip_shows_through_the_page_only_while_it_is_drawn() {
                     .fixed_pos(egui::pos2(30.0, 40.0))
                     .show(ui.ctx(), |ui| ui.label("Save screenshot"));
             }
-            over = super::native::passing_rects(ui.ctx());
+            over = super::native::rects_over_pages(ui.ctx());
         });
         over
     };
-    frame(egui::Order::Tooltip, true);
-    let over = frame(egui::Order::Tooltip, true);
-    assert_eq!(over.len(), 1);
-    assert_eq!(over[0].min, egui::pos2(30.0, 40.0));
-    assert!(frame(egui::Order::Tooltip, false).is_empty());
-    frame(egui::Order::Foreground, true);
-    assert!(frame(egui::Order::Foreground, true).is_empty(), "a menu");
+    for order in [egui::Order::Tooltip, egui::Order::Foreground] {
+        frame(order, true);
+        let over = frame(order, true);
+        assert_eq!(over.len(), 1);
+        assert_eq!(over[0].min, egui::pos2(30.0, 40.0));
+        assert!(frame(order, false).is_empty());
+    }
 }
 
 #[test]

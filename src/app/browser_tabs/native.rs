@@ -1,5 +1,6 @@
 //! Native WebViews (`WKWebView` / `WebView2`) in the window: where each page goes, and when it
-//! hides, and when it has the keyboard. They sit above everything oxi draws.
+//! hides, and when it has the keyboard. They sit above everything oxi draws. On macOS they have
+//! holes where a menu or a tooltip is.
 
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use super::super::OxiApp;
 use super::super::tab_strip::TabDrag;
 use super::keys::{oxi_keeps, page_widget};
 use crate::browser::PageId;
-use crate::browser::webview::{NativeWebViewHost, Overlays};
+use crate::browser::webview::{NativeWebViewHost, Overlays, Shown};
 
 impl OxiApp {
     /// Attach the main-thread native WebView host once the real desktop GUI window exists.
@@ -25,17 +26,20 @@ impl OxiApp {
         }
     }
 
-    /// The pages drawn this frame that nothing covers, and where. The rest must be hidden, or
-    /// they would cover what is over them.
-    pub(super) fn uncovered_pages(&self, ctx: &egui::Context) -> Vec<(PageId, egui::Rect)> {
-        let all_hidden = self.conv.settings_page.open
+    /// Whether something is open that no page may show behind.
+    fn hides_pages(&self, ctx: &egui::Context) -> bool {
+        self.conv.settings_page.open
             || self.conv.shortcuts_query.is_some()
             || self.conv.editor.file_picker_open
             || self.any_modal_open(ctx)
             || super::super::activity_window::activity_window_open(ctx)
-            || egui::Popup::is_any_open(ctx)
-            || egui::DragAndDrop::has_payload_of_type::<TabDrag>(ctx);
-        if all_hidden {
+            || egui::DragAndDrop::has_payload_of_type::<TabDrag>(ctx)
+    }
+
+    /// The pages drawn this frame that nothing covers, and where. The rest have neither the
+    /// keyboard nor the mouse.
+    pub(super) fn uncovered_pages(&self, ctx: &egui::Context) -> Vec<(PageId, egui::Rect)> {
+        if self.hides_pages(ctx) || egui::Popup::is_any_open(ctx) {
             return Vec::new();
         }
         let floating = floating_rects(ctx);
@@ -44,6 +48,27 @@ impl OxiApp {
             .iter()
             .filter(|(_, rect)| !floating.iter().any(|over| over.intersects(*rect)))
             .cloned()
+            .collect()
+    }
+
+    /// The native pages to show, where, and whether each is covered. The rest hide. With
+    /// `see_through`, a page stays under menus and floating windows, which show through it. Else
+    /// it hides, or it would be over them.
+    pub(super) fn native_pages(
+        &self,
+        ctx: &egui::Context,
+        see_through: bool,
+    ) -> Vec<(PageId, egui::Rect, bool)> {
+        let uncovered = self.uncovered_pages(ctx);
+        if self.hides_pages(ctx) {
+            return Vec::new();
+        }
+        let drawn = self.browser_tabs.drawn.iter().map(|(page, rect)| {
+            let covered = !uncovered.iter().any(|(shown, _)| shown == page);
+            (page.clone(), *rect, covered)
+        });
+        drawn
+            .filter(|(_, _, covered)| see_through || !covered)
             .collect()
     }
 
@@ -61,19 +86,24 @@ impl OxiApp {
         let native = engine.use_native_webview();
         let mut shown = Vec::new();
         if native {
-            shown = self.uncovered_pages(ctx);
-            if shown.len() < on_screen.len() {
+            shown = self.native_pages(ctx, cfg!(target_os = "macos"));
+            let covered = shown.iter().filter(|(_, _, covered)| *covered).count();
+            if shown.len() - covered < on_screen.len() {
                 // What covers a page counts as visible for one frame after it goes.
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
         let ppp = ctx.pixels_per_point();
-        let bounds: Vec<_> = shown
+        let shown: Vec<_> = shown
             .into_iter()
-            .map(|(page, rect)| (page, to_px(rect, ppp)))
+            .map(|(page, rect, covered)| Shown {
+                page,
+                bounds: to_px(rect, ppp),
+                covered,
+            })
             .collect();
         let over = Overlays {
-            rects: passing_rects(ctx)
+            rects: rects_over_pages(ctx)
                 .into_iter()
                 .map(|rect| to_px(rect, ppp))
                 .collect(),
@@ -83,7 +113,7 @@ impl OxiApp {
         let Some(host) = self.native_webview.as_mut() else {
             return;
         };
-        host.sync(frame, &bounds, &over);
+        host.sync(frame, &shown, &over);
         host.set_drawn_page_has_keys(!native && keys_in.is_some());
         let wanted = keys_in.filter(|_| native);
         let window_focused = ctx.input(|i| i.focused);
@@ -125,11 +155,15 @@ fn is_toast(layer: egui::LayerId) -> bool {
     layer.id == egui::Id::new("oxi_global_toast_area")
 }
 
-/// Where tooltips and the toast are in this frame. They come and go by themselves and take no
-/// clicks, so the page stays, and they show through it.
-pub(super) fn passing_rects(ctx: &egui::Context) -> Vec<egui::Rect> {
+fn floats(layer: egui::LayerId) -> bool {
+    matches!(layer.order, egui::Order::Middle | egui::Order::Foreground)
+}
+
+/// Where oxi has drawn something over its panels in this frame: menus, floating windows, tooltips
+/// and the toast.
+pub(super) fn rects_over_pages(ctx: &egui::Context) -> Vec<egui::Rect> {
     let mut layers = ctx.memory(|memory| memory.areas().visible_layer_ids());
-    layers.retain(|layer| layer.order == egui::Order::Tooltip || is_toast(*layer));
+    layers.retain(|layer| layer.order == egui::Order::Tooltip || floats(*layer));
     // Those of the last frame are among them, and would leave a hole with nothing in it.
     ctx.graphics(|graphics| {
         layers.retain(|layer| {
@@ -151,17 +185,15 @@ pub(super) fn passing_rects(ctx: &egui::Context) -> Vec<egui::Rect> {
     rects
 }
 
-/// Where menus, dialogs and floating windows are: what a page hides under.
+/// Where menus, dialogs and floating windows are: what covers a page. Tooltips and the toast come
+/// and go by themselves and take no clicks.
 fn floating_rects(ctx: &egui::Context) -> Vec<egui::Rect> {
     ctx.memory(|memory| {
         memory
             .areas()
             .visible_layer_ids()
             .into_iter()
-            .filter(|layer| {
-                matches!(layer.order, egui::Order::Middle | egui::Order::Foreground)
-                    && !is_toast(*layer)
-            })
+            .filter(|layer| floats(*layer) && !is_toast(*layer))
             .filter_map(|layer| memory.area_rect(layer.id))
             .collect()
     })

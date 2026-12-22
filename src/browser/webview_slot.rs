@@ -4,31 +4,58 @@
 //! side, and gives the page what is left. In oxi's own view that is the whole window. So each page
 //! is in a view of its own, at its tab's place, and the inspector stays inside the tab.
 
-use objc2::MainThreadMarker;
+use std::cell::Cell;
+
 use objc2::rc::Retained;
+use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 use objc2_core_graphics::CGMutablePath;
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSObjectProtocol as _, NSPoint, NSRect, NSSize};
 use objc2_quartz_core::{CAShapeLayer, kCAFillRuleEvenOdd};
 use wry::{WebView, WebViewExtMacOS as _};
 
 /// Physical pixels from the top left of oxi's view: x, y, width, height.
 type Bounds = (i32, i32, u32, u32);
 
+define_class!(
+    // SAFETY: NSView has no subclassing requirements, and this has no Drop of its own.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OxiPageSlot"]
+    #[ivars = Cell<bool>]
+    struct SlotView;
+
+    impl SlotView {
+        /// The view that gets a click at `point`. Oxi's own is under this one.
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            if self.ivars().get() {
+                None
+            } else {
+                // SAFETY: NSView's own method, given what this one was.
+                unsafe { msg_send![super(self), hitTest: point] }
+            }
+        }
+    }
+);
+
 /// A view with one page in it, and the page's inspector while that is docked.
 pub(crate) struct Slot {
-    view: Retained<NSView>,
+    view: Retained<SlotView>,
 }
 
 impl Slot {
-    /// Moves `webview` from the view it was made in to a hidden slot there, at `bounds`. From then on the slot is placed, shown and hidden instead.
+    /// Moves `webview` from the view it was made in to a hidden slot there, at `bounds`.
+    /// From then on the slot is placed, shown and hidden instead.
     pub(crate) fn around(webview: &WebView, bounds: Bounds) -> Option<Self> {
         let main = MainThreadMarker::new()?;
         let page = webview.webview();
         // SAFETY: on the main thread, where views are.
         let parent = unsafe { page.superview() }?;
+        let view = SlotView::alloc(main).set_ivars(Cell::new(false));
         let slot = Self {
-            view: NSView::new(main),
+            // SAFETY: NSView's plain initializer.
+            view: unsafe { msg_send![super(view), init] },
         };
         slot.view.setHidden(true);
         slot.view.setWantsLayer(true);
@@ -61,8 +88,8 @@ impl Slot {
             .setFrame(NSRect::new(NSPoint::new(f64::from(x) / scale, y), size));
     }
 
-    /// Leaves `holes` out of a slot at `place`, so what oxi draws there shows through. Only for
-    /// what takes no clicks: they still go to the page.
+    /// Leaves `holes` out of a slot at `place`, so what oxi draws there shows through. Clicks
+    /// still go to the page, unless they pass ([`Self::pass_mouse`]).
     pub(crate) fn cut(&self, place: Bounds, holes: &[Bounds], corner: f64) {
         let (Some(window), Some(layer)) = (self.view.window(), self.view.layer()) else {
             return;
@@ -103,6 +130,19 @@ impl Slot {
         unsafe {
             mask.setFillRule(kCAFillRuleEvenOdd);
             layer.setMask(Some(&mask));
+        }
+    }
+
+    /// Whether the mouse goes to oxi, as if the page weren't there.
+    pub(crate) fn pass_mouse(&self, pass: bool) {
+        self.view.ivars().set(pass);
+        // A page follows the pointer even where it gets no clicks, and would set the cursor.
+        let ignore = sel!(_setIgnoresMouseMoveEvents:);
+        for view in self.view.subviews() {
+            if view.respondsToSelector(ignore) {
+                // SAFETY: WebKit's own setter, which takes a BOOL, and the view has it.
+                let () = unsafe { msg_send![&view, _setIgnoresMouseMoveEvents: pass] };
+            }
         }
     }
 

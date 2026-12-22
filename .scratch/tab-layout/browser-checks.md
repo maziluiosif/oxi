@@ -10,7 +10,8 @@ The backend is **Settings › Built-in browser**. "Native" is WKWebView on macOS
 
 - [ ] **M1.** Open pages with "+" › Browser, `/browser` and `/browser <url>`, in two worktrees. Switch between them, then close them. → Each tab shows its own page. A closed tab's page is gone, and the others stay. (31, 33)
 - [ ] **M2.** Open a new browser tab and type; then click in the page and type. → The first text goes to the address bar, the second to the page. (33)
-- [ ] **M3.** With a page in front, open in turn: "+", "⌄", a tab's context menu, Settings, a dialog, the shortcuts sheet, the activity log window. Then drag a tab. → The page hides under each, and comes back after it. (31, 33)
+- [ ] **M3.** With a page in front, open in turn: Settings, a dialog, the shortcuts sheet, the activity log window. Then drag a tab. → The page hides under each, and comes back after it. (31, 33)
+- [ ] **M3b.** With a page in front, open "+", "⌄", a tab's context menu, a menu with a submenu, and the sidebar's sort menu. Pick an item over the page; open one again and click the page beside it. → The page stays, with the menu whole over it. The item works, the click beside it only closes the menu, and the cursor doesn't follow the page's links meanwhile. (33)
 - [ ] **M3a.** With a page in front, rest the pointer on the page's toolbar buttons, on a tab, and on things beside and below the page; then save a screenshot or copy something for a toast. → Tooltips and toasts show whole over the page, which stays and doesn't flicker. (33)
 - [ ] **M4.** Click a `target=_blank` link. → The new page's tab opens right after the first one, in front. (31, 33)
 - [ ] **M5.** Use reload, screenshot and DevTools, and drop a file on a page that takes files. → Each works, and the saved screenshot shows the page. (33)
