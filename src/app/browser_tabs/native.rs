@@ -9,7 +9,7 @@ use super::super::OxiApp;
 use super::super::tab_strip::TabDrag;
 use super::keys::{oxi_keeps, page_widget};
 use crate::browser::PageId;
-use crate::browser::webview::NativeWebViewHost;
+use crate::browser::webview::{NativeWebViewHost, Overlays};
 
 impl OxiApp {
     /// Attach the main-thread native WebView host once the real desktop GUI window exists.
@@ -72,11 +72,18 @@ impl OxiApp {
             .into_iter()
             .map(|(page, rect)| (page, to_px(rect, ppp)))
             .collect();
+        let over = Overlays {
+            rects: passing_rects(ctx)
+                .into_iter()
+                .map(|rect| to_px(rect, ppp))
+                .collect(),
+            corner: f64::from(crate::theme::RADIUS_CHIP) * f64::from(ctx.zoom_factor()),
+        };
         let keys_in = self.page_with_keys(ctx);
         let Some(host) = self.native_webview.as_mut() else {
             return;
         };
-        host.sync(frame, &bounds);
+        host.sync(frame, &bounds, &over);
         host.set_drawn_page_has_keys(!native && keys_in.is_some());
         let wanted = keys_in.filter(|_| native);
         let window_focused = ctx.input(|i| i.focused);
@@ -114,10 +121,38 @@ impl OxiApp {
     }
 }
 
-/// Where menus, dialogs and floating windows are. Tooltips and the toast, which come and go by
-/// themselves, are left under the page.
+fn is_toast(layer: egui::LayerId) -> bool {
+    layer.id == egui::Id::new("oxi_global_toast_area")
+}
+
+/// Where tooltips and the toast are in this frame. They come and go by themselves and take no
+/// clicks, so the page stays, and they show through it.
+pub(super) fn passing_rects(ctx: &egui::Context) -> Vec<egui::Rect> {
+    let mut layers = ctx.memory(|memory| memory.areas().visible_layer_ids());
+    layers.retain(|layer| layer.order == egui::Order::Tooltip || is_toast(*layer));
+    // Those of the last frame are among them, and would leave a hole with nothing in it.
+    ctx.graphics(|graphics| {
+        layers.retain(|layer| {
+            graphics
+                .get(*layer)
+                .is_some_and(|shapes| !shapes.is_empty())
+        });
+    });
+    let mut rects: Vec<_> = ctx.memory(|memory| {
+        let rect = |layer: egui::LayerId| memory.area_rect(layer.id);
+        layers.into_iter().filter_map(rect).collect()
+    });
+    rects.sort_by(|a, b| {
+        a.min
+            .y
+            .total_cmp(&b.min.y)
+            .then(a.min.x.total_cmp(&b.min.x))
+    });
+    rects
+}
+
+/// Where menus, dialogs and floating windows are: what a page hides under.
 fn floating_rects(ctx: &egui::Context) -> Vec<egui::Rect> {
-    let toast = egui::Id::new("oxi_global_toast_area");
     ctx.memory(|memory| {
         memory
             .areas()
@@ -125,7 +160,7 @@ fn floating_rects(ctx: &egui::Context) -> Vec<egui::Rect> {
             .into_iter()
             .filter(|layer| {
                 matches!(layer.order, egui::Order::Middle | egui::Order::Foreground)
-                    && layer.id != toast
+                    && !is_toast(*layer)
             })
             .filter_map(|layer| memory.area_rect(layer.id))
             .collect()

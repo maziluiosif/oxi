@@ -912,6 +912,14 @@ pub(crate) fn build_scroll_js(direction: &str, amount: f64) -> String {
 /// A physical pixel rectangle: x, y, width, height.
 pub(crate) type Bounds = (i32, i32, u32, u32);
 
+/// What oxi draws over pages without hiding them: tooltips and the toast.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct Overlays {
+    pub(crate) rects: Vec<Bounds>,
+    /// The radius of their corners, in points.
+    pub(crate) corner: f64,
+}
+
 /// Whether a press is oxi's: its modifiers, its key, and the key at that place on a US keyboard.
 pub(crate) type Keeps = fn(egui::Modifiers, egui::Key, Option<egui::Key>) -> bool;
 
@@ -962,6 +970,9 @@ mod host {
         webview: WebView,
         #[cfg(target_os = "macos")]
         slot: Slot,
+        /// Where oxi shows through it.
+        #[cfg(target_os = "macos")]
+        holes: Vec<Bounds>,
         bounds: Bounds,
         visible: bool,
         /// The load oxi asked for, until it has ended.
@@ -1001,9 +1012,11 @@ mod host {
             false
         }
 
-        /// Show the view at `bounds`, or hide it. Returns true when it was showing and no
+        /// Show the view at `shown_at` with `over` left visible on it, or hide it. Returns true when it was showing and no
         /// longer is.
-        fn place(&mut self, shown_at: Option<Bounds>) -> bool {
+        fn place(&mut self, shown_at: Option<Bounds>, _over: &Overlays) -> bool {
+            #[cfg(target_os = "macos")]
+            let moved = shown_at.is_some_and(|bounds| bounds != self.bounds);
             if let Some(bounds) = shown_at
                 && bounds != self.bounds
             {
@@ -1011,6 +1024,15 @@ mod host {
                 self.bounds = bounds;
                 let mut state = self.page.state();
                 (state.viewport_w, state.viewport_h) = (bounds.2, bounds.3);
+            }
+            #[cfg(target_os = "macos")]
+            if shown_at.is_some() {
+                let mut holes = _over.rects.clone();
+                holes.retain(|hole| overlap(*hole, self.bounds));
+                if holes != self.holes || (moved && !holes.is_empty()) {
+                    self.slot.cut(self.bounds, &holes, _over.corner);
+                    self.holes = holes;
+                }
             }
             let visible = shown_at.is_some();
             let hidden = self.visible && !visible;
@@ -1062,6 +1084,14 @@ mod host {
     #[cfg(target_os = "windows")]
     fn is_loading(_webview: &WebView) -> bool {
         true
+    }
+
+    #[cfg(target_os = "macos")]
+    fn overlap(a: Bounds, b: Bounds) -> bool {
+        let meet = |a: i32, a_len: u32, b: i32, b_len: u32| {
+            a < b.saturating_add_unsigned(b_len) && b < a.saturating_add_unsigned(a_len)
+        };
+        meet(a.0, a.2, b.0, b.2) && meet(a.1, a.3, b.1, b.3)
     }
 
     fn to_wry_rect(b: Bounds) -> Rect {
@@ -1145,8 +1175,13 @@ mod host {
         }
 
         /// Drain all pending agent/UI commands, then show exactly the pages in `shown`, each at
-        /// its physical rectangle, and hide every other one.
-        pub(crate) fn sync<W: HasWindowHandle>(&mut self, window: &W, shown: &[(PageId, Bounds)]) {
+        /// its physical rectangle, and hide every other one. `over` stays visible on them, on macOS.
+        pub(crate) fn sync<W: HasWindowHandle>(
+            &mut self,
+            window: &W,
+            shown: &[(PageId, Bounds)],
+            over: &Overlays,
+        ) {
             self.drain_events(window);
             self.drain_commands(window);
             self.drain_events(window);
@@ -1172,7 +1207,7 @@ mod host {
                             view.bounds
                         }
                     });
-                let hidden = view.place(shown_at);
+                let hidden = view.place(shown_at, over);
                 focused_hidden |= hidden && focused.as_ref() == Some(&view.page.id);
                 if let Some(bounds) = shown_at {
                     self.last_bounds = bounds;
@@ -1405,6 +1440,8 @@ mod host {
                 webview,
                 #[cfg(target_os = "macos")]
                 slot,
+                #[cfg(target_os = "macos")]
+                holes: Vec::new(),
                 bounds,
                 visible: false,
                 loading: None,
@@ -1843,7 +1880,7 @@ impl NativeWebViewHost {
 
     pub(crate) fn set_drawn_page_has_keys(&self, _has: bool) {}
 
-    pub(crate) fn sync<W>(&mut self, _window: &W, _shown: &[(PageId, Bounds)]) {}
+    pub(crate) fn sync<W>(&mut self, _window: &W, _shown: &[(PageId, Bounds)], _over: &Overlays) {}
 
     pub(crate) fn sync_focus(
         &mut self,

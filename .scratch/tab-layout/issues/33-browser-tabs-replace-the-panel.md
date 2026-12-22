@@ -38,6 +38,6 @@
 - **Agents never get a page the user opened** *(chosen)*, unless they switch to it with `browser_tabs`. With the panel, a call could navigate whatever page was selected. When the agents' page closes, the one before it is current again.
 - **"In front" for a popup** means in front of its own group. Its tab takes focus only if its page had it.
 - **`browser_auto_open` has no effect until ticket 35.** Agents' pages always get a background tab. Its text says that much.
-- **A toast stays over a native page's area without hiding it,** so the page may cover part of a toast.
+- **A toast stays over a native page's area without hiding it,** so the page may cover part of a toast. (Since fixed on macOS: tooltips and toasts show through the page. Still so on Windows.)
 - **Older chats** are still recognised by the start of the browser rule, which their first message has with the old wording.
 - **README** had no text about the panel. The changelog's released entries keep theirs.

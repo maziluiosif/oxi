@@ -298,7 +298,7 @@ impl Page<'_> {
                 "Console and errors",
             )
         });
-        if button.on_hover_text("Console and errors").clicked() {
+        if hint_above(button, "Console and errors").clicked() {
             view.console_open = !view.console_open;
         }
     }
@@ -445,7 +445,24 @@ impl Page<'_> {
 fn tool(ui: &mut Ui, icon: &str, label: &str, enabled: bool) -> egui::Response {
     let button = crate::ui::chrome::icon_button_plain_enabled(ui, icon, TOOL_H, false, enabled);
     button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
-    button.on_hover_text(label)
+    hint_above(button, label)
+}
+
+/// Names a toolbar button on hover, away from the page under it: on Windows a native page would
+/// cover the name.
+fn hint_above(button: egui::Response, label: &str) -> egui::Response {
+    for mut hint in [
+        egui::Tooltip::for_enabled(&button),
+        egui::Tooltip::for_disabled(&button),
+    ] {
+        hint.popup = hint
+            .popup
+            .align(egui::RectAlign::TOP)
+            // At the window's edges.
+            .align_alternatives(&[egui::RectAlign::TOP_START, egui::RectAlign::TOP_END]);
+        hint.show(|ui| ui.label(label));
+    }
+    button
 }
 
 fn opening(ui: &mut Ui, engine: &EngineStatus) {

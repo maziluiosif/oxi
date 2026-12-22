@@ -654,6 +654,51 @@ fn a_page_is_covered_by_menus_settings_and_floating_windows() {
 }
 
 #[test]
+fn a_tooltip_shows_through_the_page_only_while_it_is_drawn() {
+    let ctx = egui::Context::default();
+    let frame = |order: egui::Order, drawn: bool| {
+        let mut over = Vec::new();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            if drawn {
+                egui::Area::new(egui::Id::new("over"))
+                    .order(order)
+                    .fixed_pos(egui::pos2(30.0, 40.0))
+                    .show(ui.ctx(), |ui| ui.label("Save screenshot"));
+            }
+            over = super::native::passing_rects(ui.ctx());
+        });
+        over
+    };
+    frame(egui::Order::Tooltip, true);
+    let over = frame(egui::Order::Tooltip, true);
+    assert_eq!(over.len(), 1);
+    assert_eq!(over[0].min, egui::pos2(30.0, 40.0));
+    assert!(frame(egui::Order::Tooltip, false).is_empty());
+    frame(egui::Order::Foreground, true);
+    assert!(frame(egui::Order::Foreground, true).is_empty(), "a menu");
+}
+
+#[test]
+fn toolbar_tooltips_open_away_from_the_page() {
+    let (mut app, _fake) = app();
+    open(&mut app, PAGE);
+    let mut harness = render(app);
+    let button = harness.get_by_label("Save screenshot").rect();
+    harness.hover_at(button.center());
+    let mut tooltip = None;
+    for _ in 0..60 {
+        harness.step();
+        let layers = harness
+            .ctx
+            .memory(|memory| memory.areas().visible_layer_ids());
+        let shown = layers.into_iter().find(|l| l.order == egui::Order::Tooltip);
+        tooltip = shown.and_then(|l| harness.ctx.memory(|memory| memory.area_rect(l.id)));
+    }
+    let tooltip = tooltip.expect("no tooltip");
+    assert!(tooltip.bottom() <= button.top(), "{tooltip} {button}");
+}
+
+#[test]
 fn each_tab_keeps_its_own_console_and_address_draft() {
     let (mut app, fake) = app();
     let first = open(&mut app, PAGE);
