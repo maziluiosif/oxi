@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. Sections "Browser", "Capture", "Limits". Decisions Q7, Q12.
 
