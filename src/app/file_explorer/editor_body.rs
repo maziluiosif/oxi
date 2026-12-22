@@ -1947,15 +1947,13 @@ impl OxiApp {
 
             // The ScrollArea can own the blank viewport below a short document instead of the
             // TextEdit response. Handle that outer area too, so clicking anywhere in the source
-            // column below the final row reliably places the caret at EOF.
+            // column below the final row reliably places the caret at EOF. A click on a menu or
+            // the picker over that area is theirs.
+            let mut blank_tail = scroll_output.inner_rect;
+            blank_tail.min.y = blank_tail.min.y.max(scroll_output.inner.8);
             let clicked_blank_tail = ui.input(|input| input.pointer.primary_clicked())
                 && ui.input(|input| input.modifiers.is_none())
-                && ui
-                    .input(|input| input.pointer.interact_pos())
-                    .is_some_and(|pointer| {
-                        scroll_output.inner_rect.contains(pointer)
-                            && pointer.y > scroll_output.inner.8
-                    });
+                && ui.rect_contains_pointer(blank_tail);
             if clicked_blank_tail {
                 let id = scroll_output.inner.9;
                 let end = egui::text::CCursor::new(
@@ -2351,5 +2349,47 @@ mod tests {
             !egui::Popup::is_any_open(&harness.ctx),
             "right-clicking with no available actions should not open an empty context menu"
         );
+    }
+    /// Below a short file, its menu and the picker lie over the empty area, where a click on the
+    /// editor itself moves the caret to the end.
+    #[test]
+    fn a_click_on_what_lies_over_the_empty_area_keeps_the_selection() {
+        use crate::app::selection_to_chat::tests as add_to_chat;
+
+        let folder = add_to_chat::Folder::new();
+        let mut app = add_to_chat::app(&folder);
+        app.open_editor_file(folder.0.join("a.rs"));
+        app.open_chat_beside(app.session_key(0, 1));
+        let mut window = add_to_chat::window(app);
+        add_to_chat::add_editor_selection(&mut window, &folder);
+        // Kept while another field has the keys, unlike `editor_selection_chars`.
+        let ids = &window.state().conv.editor.text_edit_ids;
+        let text = ids[&folder.0.join("a.rs")];
+        let selected = |window: &egui_kittest::Harness<'_, OxiApp>| {
+            let state = egui::TextEdit::load_state(&window.ctx, text).unwrap();
+            let selection = state.cursor.char_range().unwrap();
+            let selection = selection.as_sorted_char_range();
+            selection.start.0..selection.end.0
+        };
+        assert_eq!(selected(&window), 0..20);
+
+        // The picker's row, with the editor still beside the chat.
+        add_to_chat::choose_chat(&mut window, "Two, Current");
+        assert_eq!(add_to_chat::attached(window.state()), ["a.rs:1-2"]);
+        assert_eq!(selected(&window), 0..20);
+
+        // The menu's item.
+        let text = window.ctx.read_response(text).unwrap().rect;
+        let on_selection = text.left_top() + egui::vec2(20.0, 10.0);
+        add_to_chat::pick_from_menu(&mut window, on_selection, "Add Selection to Chat");
+        assert!(add_to_chat::selected_row(&window).is_some());
+        window.key_press(egui::Key::Escape);
+        window.run_steps(3);
+        assert_eq!(selected(&window), 0..20);
+
+        // The empty area itself still takes the caret to the end.
+        let below = egui::pos2(text.left() + 20.0, 500.0);
+        add_to_chat::click_at(&mut window, below, egui::PointerButton::Primary);
+        assert_eq!(selected(&window), 20..20);
     }
 }
