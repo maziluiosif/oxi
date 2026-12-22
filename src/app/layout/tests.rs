@@ -196,6 +196,7 @@ pub(super) fn assert_invariants(layout: &Layout) {
             if tab.preview() {
                 previews += 1;
                 assert!(tab.key().chat().is_none(), "chats are never previews");
+                assert_ne!(tab.key(), &TabKey::Browser, "pages are never previews");
             }
             if tab.pinned() {
                 assert!(!unpinned_seen, "pinned tabs sit first");
@@ -2213,6 +2214,324 @@ fn an_unsaved_untitled_buffer_asks_first_and_does_not_come_back() {
     assert_eq!(f.strips(), vec![Vec::<TabKey>::new()]);
 }
 
+// Browser tabs
+
+const APP: &str = "http://localhost:3000/";
+const DOCS: &str = "https://docs.rs/";
+
+/// Opens a page on `url` and returns its tab, as the app learns it.
+fn browse(f: &mut Fixture, url: &str, place: Place, reveal: Reveal) -> TabId {
+    let effects = f.apply(Command::OpenBrowser {
+        url: Some(url.into()),
+        place,
+        reveal,
+    });
+    let [Effect::BrowserOpened(tab)] = effects[..] else {
+        panic!("expected the new tab, got {effects:?}")
+    };
+    assert_eq!(url_of(f, tab), Some(url));
+    tab
+}
+
+fn url_of(f: &Fixture, tab: TabId) -> Option<&str> {
+    f.layout().tab(tab)?.url()
+}
+
+fn title_of(f: &Fixture, tab: TabId) -> Option<&str> {
+    f.layout().tab(tab)?.title()
+}
+
+/// The tab ids of each group, left to right.
+fn tab_ids(f: &Fixture) -> Vec<Vec<TabId>> {
+    let layout = f.layout();
+    let groups = layout.groups().into_iter();
+    groups
+        .map(|g| layout.group(g).unwrap().tabs().to_vec())
+        .collect()
+}
+
+#[test]
+fn a_new_browser_tab_opens_in_front_at_the_end_of_the_active_group() {
+    let (mut f, [a, b, c]) = split_fixture();
+    f.apply(Command::Focus(a));
+
+    let effects = f.apply(Command::OpenBrowser {
+        url: None,
+        place: Place::Active,
+        reveal: Reveal::Focus,
+    });
+
+    let tab = f.layout().active_tab().unwrap();
+    assert_eq!(effects, vec![Effect::BrowserOpened(tab)]);
+    assert_eq!(tab_ids(&f), vec![vec![a, b, tab], vec![c]]);
+    assert_eq!(f.active_key(), Some(TabKey::Browser));
+    assert_eq!((url_of(&f, tab), title_of(&f, tab)), (None, None));
+}
+
+#[test]
+fn two_browser_tabs_can_show_the_same_url() {
+    let mut f = Fixture::new();
+
+    let first = browse(&mut f, APP, Place::Active, Reveal::Focus);
+    let second = browse(&mut f, APP, Place::Active, Reveal::Focus);
+
+    assert_ne!(first, second);
+    assert_eq!(tab_ids(&f), vec![vec![first, second]]);
+}
+
+#[test]
+fn a_popup_opens_right_after_the_page_that_opened_it() {
+    let (mut f, [a, b, c]) = split_fixture();
+    f.apply(Command::Focus(a));
+    let source = browse(&mut f, APP, Place::After(a), Reveal::Focus);
+    f.apply(Command::Focus(c));
+
+    let popup = browse(&mut f, DOCS, Place::After(source), Reveal::Focus);
+
+    assert_eq!(tab_ids(&f), vec![vec![a, source, popup, b], vec![c]]);
+    assert_eq!(f.layout().active_tab(), Some(popup));
+}
+
+#[test]
+fn a_browser_tab_never_lands_among_pinned_tabs() {
+    let mut f = Fixture::new();
+    let first = browse(&mut f, APP, Place::Active, Reveal::Focus);
+    let second = browse(&mut f, APP, Place::Active, Reveal::Focus);
+    let other = f.open(file("a.rs"));
+    f.apply(Command::Pin(first));
+    f.apply(Command::Pin(second));
+
+    let popup = browse(&mut f, DOCS, Place::After(first), Reveal::Background);
+
+    assert_eq!(tab_ids(&f), vec![vec![first, second, popup, other]]);
+}
+
+#[test]
+fn a_page_opened_beside_goes_to_the_other_group_only_while_split() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+
+    let alone = browse(&mut f, APP, Place::Beside, Reveal::Focus);
+    assert_eq!(tab_ids(&f), vec![vec![a, alone]], "it splits nothing");
+
+    f.apply(Command::Split(alone));
+    f.apply(Command::Focus(a));
+    let beside = browse(&mut f, APP, Place::Beside, Reveal::Focus);
+    assert_eq!(tab_ids(&f), vec![vec![a], vec![alone, beside]]);
+    assert_eq!(f.layout().active_tab(), Some(beside));
+}
+
+#[test]
+fn a_background_page_changes_neither_groups_active_tab_nor_the_focused_group() {
+    let (mut f, [a, b, c]) = split_fixture();
+    let [left, right] = f.layout().groups()[..] else {
+        panic!("two groups")
+    };
+
+    let in_left = browse(&mut f, APP, Place::In(left), Reveal::Background);
+    let in_right = browse(&mut f, APP, Place::In(right), Reveal::Background);
+    let popup = browse(&mut f, APP, Place::After(a), Reveal::Background);
+
+    assert_eq!(
+        tab_ids(&f),
+        vec![vec![a, popup, b, in_left], vec![c, in_right]]
+    );
+    assert_eq!(f.layout().active_group(), right);
+    assert_eq!(f.layout().group(left).unwrap().active(), Some(b));
+    assert_eq!(f.layout().group(right).unwrap().active(), Some(c));
+}
+
+#[test]
+fn a_page_shown_in_front_of_a_given_group_leaves_the_focused_group() {
+    let (mut f, [a, b, c]) = split_fixture();
+    let [left, right] = f.layout().groups()[..] else {
+        panic!("two groups")
+    };
+
+    let page = browse(&mut f, APP, Place::In(left), Reveal::Front);
+
+    assert_eq!(tab_ids(&f), vec![vec![a, b, page], vec![c]]);
+    assert_eq!(f.layout().group(left).unwrap().active(), Some(page));
+    assert_eq!(f.layout().active_group(), right);
+    assert_eq!(f.layout().active_tab(), Some(c));
+}
+
+#[test]
+fn a_page_for_a_group_that_is_gone_opens_in_the_active_group() {
+    let (mut f, [a, b, c]) = split_fixture();
+    let right = f.layout().active_group();
+    f.apply(Command::close(c));
+
+    let page = browse(&mut f, APP, Place::In(right), Reveal::Background);
+
+    assert_eq!(tab_ids(&f), vec![vec![a, b, page]]);
+}
+
+#[test]
+fn only_a_focused_page_brings_its_worktree_to_the_front() {
+    let mut f = Fixture::new();
+    f.add_worktree(&other());
+    let open = |reveal| Command::OpenBrowser {
+        url: Some(APP.into()),
+        place: Place::Active,
+        reveal,
+    };
+
+    for reveal in [Reveal::Background, Reveal::Front] {
+        f.store.apply(&other(), open(reveal), &f.world);
+        assert_eq!(f.store.active_worktree(), Some(root().as_path()));
+    }
+
+    let effects = f.store.apply(&other(), open(Reveal::Focus), &f.world);
+    assert_eq!(effects[0], Effect::SwitchWorktree(other()));
+    assert_eq!(f.store.active_worktree(), Some(other().as_path()));
+}
+
+#[test]
+fn a_browser_tab_keeps_its_pages_last_url_and_title() {
+    let mut f = Fixture::new();
+    let page = browse(&mut f, APP, Place::Active, Reveal::Focus);
+    let twin = browse(&mut f, APP, Place::Active, Reveal::Focus);
+    let doc = f.open(file("a.rs"));
+    let set = |f: &mut Fixture, tab, url: &str, title: &str| {
+        f.store
+            .set_browser_page(&root(), tab, Some(url.into()), Some(title.into()))
+    };
+
+    assert!(set(&mut f, page, DOCS, "Docs"));
+    assert!(!set(&mut f, page, DOCS, "Docs"), "nothing new to save");
+    assert!(!set(&mut f, doc, DOCS, "Docs"), "not a browser tab");
+
+    assert_eq!(url_of(&f, page), Some(DOCS));
+    assert_eq!(title_of(&f, page), Some("Docs"));
+    assert_eq!((url_of(&f, twin), title_of(&f, twin)), (Some(APP), None));
+    assert_eq!((url_of(&f, doc), title_of(&f, doc)), (None, None));
+
+    // The next page has no title: the last one's goes.
+    assert!(set(&mut f, page, APP, ""));
+    assert_eq!((url_of(&f, page), title_of(&f, page)), (Some(APP), None));
+}
+
+#[test]
+fn a_browser_tab_is_never_a_preview() {
+    let mut f = Fixture::new();
+    let preview = f.preview(file("a.rs"));
+
+    let page = f.preview(TabKey::Browser);
+
+    assert!(!f.layout().tab(page).unwrap().preview());
+    assert_eq!(tab_ids(&f), vec![vec![preview, page]]);
+}
+
+#[test]
+fn browser_tabs_pin_split_move_and_reorder_like_other_tabs() {
+    let mut f = Fixture::new();
+    let a = f.open(file("a.rs"));
+    let one = browse(&mut f, APP, Place::Active, Reveal::Focus);
+    let two = browse(&mut f, DOCS, Place::Active, Reveal::Focus);
+
+    f.apply(Command::Reorder { tab: two, index: 0 });
+    assert_eq!(tab_ids(&f), vec![vec![two, a, one]]);
+    f.apply(Command::Pin(one));
+    assert_eq!(tab_ids(&f), vec![vec![one, two, a]]);
+    assert_eq!(f.apply(Command::close(one)), vec![], "a pinned page stays");
+    f.apply(Command::Split(two));
+    assert_eq!(tab_ids(&f), vec![vec![one, a], vec![two]]);
+    let left = f.layout().groups()[0];
+    f.apply(Command::Move {
+        tab: two,
+        group: left,
+        index: 1,
+    });
+    assert_eq!(tab_ids(&f), vec![vec![one, two, a]]);
+    assert_eq!(url_of(&f, two), Some(DOCS));
+}
+
+#[test]
+fn closing_a_browser_tab_ends_its_page_without_asking() {
+    let mut f = Fixture::new();
+    let page = browse(&mut f, APP, Place::Active, Reveal::Focus);
+
+    let effects = f.apply(Command::close(page));
+
+    assert_eq!(effects, vec![Effect::EndPage(page)]);
+    assert_eq!(f.strips(), vec![Vec::<TabKey>::new()]);
+}
+
+#[test]
+fn bulk_closes_end_the_pages_they_cover_but_close_all_editor_tabs_leaves_them() {
+    let mut f = Fixture::new();
+    let pinned = browse(&mut f, APP, Place::Active, Reveal::Focus);
+    f.apply(Command::Pin(pinned));
+    let one = browse(&mut f, APP, Place::Active, Reveal::Focus);
+    let a = f.open(file("a.rs"));
+    let two = browse(&mut f, APP, Place::Active, Reveal::Focus);
+
+    assert_eq!(
+        f.apply(Command::close_to_right(a)),
+        vec![Effect::EndPage(two)]
+    );
+    assert_eq!(
+        f.apply(Command::close_others(a)),
+        vec![Effect::EndPage(one)]
+    );
+    assert_eq!(f.apply(Command::close_editor_tabs()), vec![]);
+    assert_eq!(tab_ids(&f), vec![vec![pinned]]);
+}
+
+#[test]
+fn reopen_brings_a_page_back_at_its_place_with_its_last_url_and_title() {
+    let (mut f, [a, b, c]) = split_fixture();
+    let page = browse(&mut f, APP, Place::After(a), Reveal::Focus);
+    f.store
+        .set_browser_page(&root(), page, Some(DOCS.into()), Some("Docs".into()));
+    f.apply(Command::close(page));
+    f.apply(Command::Focus(c));
+
+    let effects = f.apply(Command::Reopen);
+
+    let again = f.layout().active_tab().unwrap();
+    assert_ne!(again, page, "it is a new page");
+    assert_eq!(effects, vec![Effect::BrowserOpened(again)]);
+    assert_eq!(tab_ids(&f), vec![vec![a, again, b], vec![c]]);
+    assert_eq!(f.active_key(), Some(TabKey::Browser));
+    assert_eq!(url_of(&f, again), Some(DOCS));
+    assert_eq!(title_of(&f, again), Some("Docs"));
+}
+
+#[test]
+fn reopen_brings_back_each_of_two_pages_on_the_same_url() {
+    let mut f = Fixture::new();
+    for _ in 0..2 {
+        browse(&mut f, APP, Place::Active, Reveal::Focus);
+    }
+    let first = tab_ids(&f)[0][0];
+    f.apply(Command::close(first));
+
+    f.apply(Command::Reopen);
+
+    assert_eq!(f.strips(), vec![vec![TabKey::Browser, TabKey::Browser]]);
+}
+
+#[test]
+fn back_and_forward_visit_open_pages_and_skip_closed_ones() {
+    let mut f = Fixture::new();
+    f.open(file("a.rs"));
+    let kept = browse(&mut f, APP, Place::Active, Reveal::Focus);
+    let closed = browse(&mut f, APP, Place::Active, Reveal::Focus);
+    f.open(file("b.rs"));
+    f.apply(Command::close(closed));
+
+    f.go(true);
+    assert_eq!(f.layout().active_tab(), Some(kept), "past the closed page");
+    f.go(true);
+    assert_eq!(f.active_key(), Some(file("a.rs")));
+    f.go(false);
+    assert_eq!(f.layout().active_tab(), Some(kept));
+    f.go(false);
+    assert_eq!(f.active_key(), Some(file("b.rs")));
+}
+
 // Invariants
 
 /// A small deterministic generator, so a failure replays.
@@ -2243,6 +2562,7 @@ fn invariants_hold_after_any_sequence_of_commands() {
         TabKey::Commit("c0ffee".into()),
         TabKey::Untitled(1),
         TabKey::Terminal,
+        TabKey::Browser,
         TabKey::Scratchpad,
     ];
     for seed in 0..200 {
@@ -2259,8 +2579,15 @@ fn invariants_hold_after_any_sequence_of_commands() {
             let groups = layout.groups();
             let group = groups[rng.below(groups.len())];
             let key = keys[rng.below(keys.len())].clone();
-            let place = [Place::Active, Place::Other, Place::After(tab)][rng.below(3)].clone();
-            let command = match rng.below(22) {
+            let place = [
+                Place::Active,
+                Place::Other,
+                Place::Beside,
+                Place::After(tab),
+                Place::In(group),
+            ][rng.below(5)]
+            .clone();
+            let command = match rng.below(23) {
                 n @ (19 | 20) => {
                     f.go(n == 19);
                     continue;
@@ -2294,6 +2621,11 @@ fn invariants_hold_after_any_sequence_of_commands() {
                     path: Path::new(ROOT).join(["a.rs", "b.rs", "c.rs"][rng.below(3)]),
                 },
                 18 => Command::close_editor_tabs(),
+                21 => Command::OpenBrowser {
+                    url: None,
+                    place,
+                    reveal: [Reveal::Focus, Reveal::Front, Reveal::Background][rng.below(3)],
+                },
                 _ => Command::Open {
                     key,
                     place: Place::Active,

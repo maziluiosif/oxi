@@ -233,7 +233,7 @@ fn reset_gone_cwds(layout: &mut Layout, root: &Path, probe: &dyn Probe) {
 }
 
 /// Step 5: a key on several tabs keeps its first tab in strip order, left group first.
-/// Terminals are never duplicates.
+/// Terminals and web pages are never duplicates.
 fn drop_duplicate_keys(layout: &mut Layout) {
     let mut visited = HashSet::new();
     let mut keys = HashSet::new();
@@ -367,7 +367,8 @@ fn fix_active(layout: &mut Layout) {
 }
 
 /// Restores the strip rules a hand-edited file may break, which the commands rely on: pinned
-/// tabs first, at most one preview per group (the leftmost), and no chat previews.
+/// tabs first, at most one preview per group (the leftmost), and no previews of chats or
+/// web pages.
 fn fix_strips(layout: &mut Layout) {
     for g in layout.groups.values_mut() {
         let pinned = |id: &TabId| layout.tabs.get(id).is_some_and(|t| t.pinned);
@@ -380,7 +381,7 @@ fn fix_strips(layout: &mut Layout) {
             if let Some(tab) = layout.tabs.get_mut(id)
                 && tab.preview
             {
-                tab.preview = !has_preview && tab.key.chat().is_none();
+                tab.preview = !has_preview && tab.key.can_preview();
                 has_preview |= tab.preview;
             }
         }
@@ -440,17 +441,7 @@ pub(super) fn chat_key(session: &SessionInfo) -> TabKey {
 
 /// A permanent, unpinned tab for a listed chat.
 pub(super) fn chat_tab(session: &SessionInfo) -> Tab {
-    Tab {
-        key: chat_key(session),
-        pinned: false,
-        preview: false,
-        view_only: false,
-        draft: None,
-        cwd: None,
-        title: None,
-        last_outcome: None,
-        unseen: false,
-    }
+    Tab::new(chat_key(session))
 }
 
 /// The live part of reconcile, for a session-list refresh (steps 2 and 9): drops the tabs of

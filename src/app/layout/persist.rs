@@ -407,6 +407,14 @@ enum KindDto {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
     },
+    /// A web page, as it was last shown.
+    Browser {
+        /// Left out for an empty page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
     Scratchpad,
     /// A kind from a newer oxi: the tab is skipped.
     #[serde(other, skip_serializing)]
@@ -638,6 +646,10 @@ fn encode_tab(tab: &Tab) -> Option<TabDto> {
             cwd: tab.cwd.clone().filter(|cwd| is_text(cwd)),
             title: tab.title.clone(),
         },
+        TabKey::Browser => KindDto::Browser {
+            url: tab.url.clone(),
+            title: tab.title.clone(),
+        },
         TabKey::Scratchpad => KindDto::Scratchpad,
         TabKey::Chat(_) | TabKey::File(_) | TabKey::Diff { .. } | TabKey::Commit(_) => {
             return None;
@@ -719,7 +731,7 @@ fn decode_node(dto: NodeDto, seen: &mut impl FnMut(u32)) -> SplitNode {
 }
 
 fn decode_tab(dto: TabDto) -> Option<Tab> {
-    let (mut cwd, mut title, mut draft) = (None, None, None);
+    let (mut cwd, mut title, mut url, mut draft) = (None, None, None, None);
     let (mut last_outcome, mut unseen) = (None, false);
     let key = match dto.kind {
         KindDto::Chat {
@@ -747,6 +759,14 @@ fn decode_tab(dto: TabDto) -> Option<Tab> {
             title = name;
             TabKey::Terminal
         }
+        KindDto::Browser {
+            url: address,
+            title: name,
+        } => {
+            url = address;
+            title = name;
+            TabKey::Browser
+        }
         KindDto::Scratchpad => TabKey::Scratchpad,
         KindDto::Unknown => return None,
     };
@@ -758,6 +778,7 @@ fn decode_tab(dto: TabDto) -> Option<Tab> {
         draft,
         cwd,
         title,
+        url,
         last_outcome,
         unseen,
     })

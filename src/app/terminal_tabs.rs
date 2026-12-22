@@ -398,6 +398,11 @@ impl OxiApp {
             TabCommandKey::Close | TabCommandKey::CloseTerminal => {
                 if let Some(tab) = self.terminal_tab_in_front() {
                     self.request_close_tab(tab);
+                } else if command == TabCommandKey::Close
+                    && let Some((tab, TabKey::Browser)) = self.front_tab()
+                {
+                    // Not the chat behind the page.
+                    self.request_close_tab(tab);
                 } else if command == TabCommandKey::Close {
                     // Else the chat in front.
                     self.close_current_chat_tab();
@@ -434,7 +439,7 @@ pub(crate) enum TabCommandKey {
     NewTerminal,
     /// An untitled buffer (New File).
     NewFile,
-    /// Closes what shows: the editor's tab, the terminal tab in front, or the chat in front.
+    /// Closes what shows: the editor's tab, or the terminal, page or chat in front.
     Close,
     /// Closes the focused terminal tab.
     CloseTerminal,

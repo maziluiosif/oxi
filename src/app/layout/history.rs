@@ -75,7 +75,8 @@ impl LayoutStore {
 
     /// Back (`true`) or forward: takes the step in the history and returns the worktree to bring
     /// to the front and the command that shows the tab there. A closed file, diff or commit
-    /// comes back as a preview; closed chats, terminals and untitled buffers are skipped.
+    /// comes back as a preview; closed chats, terminals, web pages and untitled
+    /// buffers are skipped.
     pub(crate) fn go(&mut self, back: bool) -> Option<(PathBuf, Command)> {
         let (at, found) = self.destination(back)?;
         let stack = self.history.stack(back);

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::model::{ChatRef, DocRef, GroupId, Layout, Tab, TabId, TabKey};
 use super::status::Watched;
-use super::{Busy, ChatFacts, Command, Confirm, ConfirmItem, Effect, Facts, Place};
+use super::{Busy, ChatFacts, Command, Confirm, ConfirmItem, Effect, Facts, Place, Reveal};
 
 /// How many closed tabs ⌘⇧T can bring back, per worktree.
 const REOPEN_DEPTH: usize = 10;
@@ -27,6 +27,9 @@ pub(super) struct Worktree {
 #[derive(Debug)]
 struct Closed {
     key: TabKey,
+    /// A browser tab's last URL and title.
+    url: Option<String>,
+    title: Option<String>,
     group: GroupId,
     index: usize,
 }
@@ -86,6 +89,7 @@ impl Worktree {
                 }
                 outcome
             }
+            Command::OpenBrowser { url, place, reveal } => self.open_browser(url, place, reveal),
             Command::NewUntitled => {
                 let n = (1..)
                     .find(|n| self.layout.find(&TabKey::Untitled(*n)).is_none())
@@ -160,9 +164,9 @@ impl Worktree {
                     .filter_map(|group| self.layout.group(group))
                     .flat_map(|group| group.tabs().iter().copied())
                     .filter(|id| {
-                        self.layout.tab(*id).is_some_and(|t| {
-                            !t.pinned && !matches!(t.key, TabKey::Chat(_) | TabKey::Terminal)
-                        })
+                        self.layout
+                            .tab(*id)
+                            .is_some_and(|t| !t.pinned && t.key.in_editor())
                     })
                     .collect();
                 self.close(covered, confirmed, facts, |confirmed| {
@@ -205,8 +209,14 @@ impl Worktree {
             }
             return self.show_existing(existing, preview);
         }
+        let (group, index) = self.slot(place);
+        self.add(key, group, index, preview, facts)
+    }
+
+    /// The group and index a new tab at `place` gets, splitting the view if `place` asks for it.
+    fn slot(&mut self, place: Place) -> (GroupId, usize) {
         let active = self.layout.active_group();
-        let (group, index) = match place {
+        match place {
             Place::Active => (active, usize::MAX),
             Place::Other => match self.layout.other_group(active) {
                 Some(other) => (other, usize::MAX),
@@ -219,6 +229,12 @@ impl Worktree {
                 }
                 None => (active, usize::MAX),
             },
+            Place::Beside => (
+                self.layout.other_group(active).unwrap_or(active),
+                usize::MAX,
+            ),
+            Place::In(group) if self.layout.group(group).is_some() => (group, usize::MAX),
+            Place::In(_) => (active, usize::MAX),
             Place::After(source) => match self.layout.group_of(source) {
                 Some(group) => {
                     let tabs = self.layout.group(group).map_or(&[][..], |g| g.tabs());
@@ -227,8 +243,30 @@ impl Worktree {
                 }
                 None => (active, usize::MAX),
             },
+        }
+    }
+
+    /// Opens a new browser tab on `url`.
+    fn open_browser(&mut self, url: Option<String>, place: Place, reveal: Reveal) -> Outcome {
+        let (group, index) = self.slot(place);
+        let tab = Tab {
+            url: url.filter(|url| !url.is_empty()),
+            ..Tab::new(TabKey::Browser)
         };
-        self.add(key, group, index, preview, facts)
+        let id = self.layout.insert(group, index, tab);
+        match reveal {
+            Reveal::Focus => {
+                self.layout.focus(id);
+            }
+            Reveal::Front => {
+                self.layout.show_in_group(id);
+            }
+            Reveal::Background => {}
+        }
+        Outcome {
+            effects: vec![Effect::BrowserOpened(id)],
+            shown: reveal == Reveal::Focus,
+        }
     }
 
     /// Opens a link clicked in the chat tab `from`: while split, in the other group, moving the
@@ -335,8 +373,8 @@ impl Worktree {
     }
 
     /// Adds a tab for `key` to `group` at `index`, or in place of the group's preview tab, and
-    /// focuses it. Chats never open as previews; owned chats open view-only; archived chats are
-    /// unarchived.
+    /// focuses it. Chats and web pages never open as previews; owned chats open view-only;
+    /// archived chats are unarchived.
     fn add(
         &mut self,
         key: TabKey,
@@ -354,17 +392,12 @@ impl Worktree {
                 effects.push(Effect::UnarchiveChat(chat.clone()));
             }
         }
-        let preview = preview && key.chat().is_none();
+        let preview = preview && key.can_preview();
+        let browser = key == TabKey::Browser;
         let tab = Tab {
-            key,
-            pinned: false,
             preview,
             view_only,
-            draft: None,
-            cwd: None,
-            title: None,
-            last_outcome: None,
-            unseen: false,
+            ..Tab::new(key)
         };
         let replaced = if preview {
             self.preview_giving_way(group, facts)
@@ -377,13 +410,16 @@ impl Worktree {
         };
         if let Some(id) = id {
             self.layout.focus(id);
+            if browser {
+                effects.push(Effect::BrowserOpened(id));
+            }
         }
         Outcome::shown(effects)
     }
 
     /// Brings back the most recently closed tab that can come back: at its old index in its old
     /// group, or at the end of the active group if that group is gone. Deleted chats are
-    /// skipped; a chat is unarchived.
+    /// skipped; a chat is unarchived; a web page comes back at its last URL, as a new page.
     fn reopen(&mut self, facts: &dyn Facts) -> Outcome {
         while let Some(closed) = self.reopen.pop_back() {
             if let Some(chat) = closed.key.chat()
@@ -403,22 +439,17 @@ impl Worktree {
             if let Some(chat) = closed.key.chat() {
                 effects.push(Effect::UnarchiveChat(chat.clone()));
             }
-            let id = self.layout.insert(
-                group,
-                index,
-                Tab {
-                    key: closed.key,
-                    pinned: false,
-                    preview: false,
-                    view_only: false,
-                    draft: None,
-                    cwd: None,
-                    title: None,
-                    last_outcome: None,
-                    unseen: false,
-                },
-            );
+            let browser = closed.key == TabKey::Browser;
+            let tab = Tab {
+                url: closed.url,
+                title: closed.title,
+                ..Tab::new(closed.key)
+            };
+            let id = self.layout.insert(group, index, tab);
             self.layout.focus(id);
+            if browser {
+                effects.push(Effect::BrowserOpened(id));
+            }
             return Outcome::shown(effects);
         }
         Outcome::default()
@@ -573,6 +604,7 @@ impl Worktree {
                 effects.push(Effect::DeleteScrollback(id));
                 return;
             }
+            TabKey::Browser => effects.push(Effect::EndPage(id)),
             key => {
                 // Its kept buffer goes with it: the user discarded it, or it was saved.
                 if tab.draft.is_some() || key.document().is_some_and(|doc| discarded.contains(&doc))
@@ -587,6 +619,8 @@ impl Worktree {
         }
         self.reopen.push_back(Closed {
             key: tab.key,
+            url: tab.url,
+            title: tab.title,
             group,
             index,
         });
@@ -635,8 +669,8 @@ impl Worktree {
 
     /// Where back / forward find a tab they remember as `tab`, showing `key`: `Some(Some(tab))`
     /// while it (or another with its key) is open, `Some(None)` for a closed file, diff or
-    /// commit that a preview can bring back, `None` for a closed chat, terminal or untitled
-    /// buffer.
+    /// commit that a preview can bring back, `None` for a closed chat, terminal, web page or
+    /// untitled buffer.
     pub(super) fn revisit(&self, tab: TabId, key: &TabKey) -> Option<Option<TabId>> {
         if self.layout.tab(tab).is_some() {
             return Some(Some(tab));

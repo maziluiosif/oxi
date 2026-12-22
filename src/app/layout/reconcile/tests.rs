@@ -59,16 +59,14 @@ fn owned(n: u32) -> SessionInfo {
 }
 
 fn tab(key: TabKey) -> Tab {
+    Tab::new(key)
+}
+
+/// A browser tab, on the same URL as every other.
+fn page() -> Tab {
     Tab {
-        key,
-        pinned: false,
-        preview: false,
-        view_only: false,
-        draft: None,
-        cwd: None,
-        title: None,
-        last_outcome: None,
-        unseen: false,
+        url: Some("http://localhost:3000/".into()),
+        ..tab(TabKey::Browser)
     }
 }
 
@@ -338,7 +336,7 @@ fn a_terminal_whose_cwd_is_present_or_unknown_keeps_it() {
 // Step 5: duplicate keys
 
 #[test]
-fn a_key_on_several_tabs_keeps_only_its_first_tab_but_terminals_are_never_duplicates() {
+fn a_key_on_several_tabs_keeps_only_its_first_tab_but_terminals_and_pages_are_never_duplicates() {
     let mut layout = loaded(vec![
         vec![
             (1, tab(file("a.rs"))),
@@ -349,6 +347,8 @@ fn a_key_on_several_tabs_keeps_only_its_first_tab_but_terminals_are_never_duplic
             (4, tab(chat_key(1))),
             (5, tab(TabKey::Terminal)),
             (6, tab(TabKey::Terminal)),
+            (7, page()),
+            (8, page()),
         ],
     ]);
 
@@ -358,7 +358,12 @@ fn a_key_on_several_tabs_keeps_only_its_first_tab_but_terminals_are_never_duplic
         strips(&layout),
         vec![
             vec![file("a.rs"), chat_key(1)],
-            vec![TabKey::Terminal, TabKey::Terminal],
+            vec![
+                TabKey::Terminal,
+                TabKey::Terminal,
+                TabKey::Browser,
+                TabKey::Browser
+            ],
         ]
     );
     assert_eq!(layout.find(&file("a.rs")), Some(TabId(1)));
@@ -537,13 +542,20 @@ fn a_hand_edited_group_gets_its_pinned_tabs_first_and_one_preview() {
         ),
         (3, preview(file("b.rs"))),
         (4, preview(chat_key(2))),
+        (5, preview(TabKey::Browser)),
     ]]);
 
     run(&mut layout, &[session(1), session(2)], &probe(&[]));
 
     assert_eq!(
         strips(&layout),
-        vec![vec![chat_key(1), file("a.rs"), file("b.rs"), chat_key(2)]]
+        vec![vec![
+            chat_key(1),
+            file("a.rs"),
+            file("b.rs"),
+            chat_key(2),
+            TabKey::Browser
+        ]]
     );
     let previews: Vec<TabId> = layout
         .tabs
@@ -552,6 +564,23 @@ fn a_hand_edited_group_gets_its_pinned_tabs_first_and_one_preview() {
         .map(|(id, _)| *id)
         .collect();
     assert_eq!(previews, vec![TabId(1)]);
+}
+
+#[test]
+fn a_hand_edited_browser_tab_is_no_preview() {
+    let mut layout = loaded(vec![vec![(
+        1,
+        Tab {
+            preview: true,
+            ..page()
+        },
+    )]]);
+
+    run(&mut layout, &[], &probe(&[]));
+
+    let tab = layout.tab(TabId(1)).expect("kept");
+    assert!(!tab.preview());
+    assert_eq!(tab.url(), Some("http://localhost:3000/"));
 }
 
 // Step 10: the split ratio
@@ -834,6 +863,7 @@ fn the_invariants_hold_after_reconciling_any_loaded_layout() {
         file("b.rs"),
         TabKey::Untitled(1),
         TabKey::Terminal,
+        TabKey::Browser,
         TabKey::Scratchpad,
     ];
     let sessions = [session(1), archived(2), owned(3), session(5)];

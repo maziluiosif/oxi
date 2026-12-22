@@ -88,6 +88,8 @@ enum Body {
     /// Another chat: its transcript, and a click focuses it.
     OtherChat(SessionKey),
     Terminal(TabId),
+    /// A web page.
+    Browser,
     /// The tab the editor shows.
     Editor,
     /// A file, diff or commit while the editor shows the other group's: a click shows it.
@@ -447,6 +449,8 @@ impl OxiApp {
             Body::Editor => self.render_text_editor(ui),
             Body::OtherEditor(tab) => self.render_other_editor(ui, tab),
             Body::OtherChat(key) => self.render_other_chat(ui, key),
+            // The page draws here with ticket 33; nothing opens one yet.
+            Body::Browser => {}
             body => {
                 egui::Frame::new()
                     .fill(c_bg_main())
@@ -471,6 +475,7 @@ impl OxiApp {
         };
         match key {
             TabKey::Terminal => Body::Terminal(tab),
+            TabKey::Browser => Body::Browser,
             TabKey::Chat(_) => match self.group_chat(group) {
                 Some(chat) if Some(chat) != self.current_chat_key() => Body::OtherChat(chat),
                 _ => Body::Chat,

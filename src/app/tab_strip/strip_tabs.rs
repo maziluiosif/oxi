@@ -95,6 +95,8 @@ impl OxiApp {
                         tabs.push(StripTab::Terminal(tab, terminals));
                         terminals += 1;
                     }
+                    // Web pages join the strip with their UI (ticket 33); nothing opens one yet.
+                    TabKey::Browser => {}
                 }
             }
         }
