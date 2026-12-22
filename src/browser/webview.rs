@@ -618,6 +618,26 @@ impl WebViewBridge {
     }
 }
 
+/// Has `window.close()` close the tab where a browser would: in a page that another page opened,
+/// or that has been nowhere else. The engine can't decide it alone, because oxi opens popups
+/// itself, and to the engine nobody opened them.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn close_script(opened_by_page: bool) -> String {
+    format!(
+        r#"(function () {{
+  if (window !== window.top) return;
+  const refuse = window.close;
+  window.close = function () {{
+    if ({opened_by_page} || history.length <= 1) {{
+      window.ipc.postMessage(JSON.stringify({{ type: 'close' }}));
+    }} else {{
+      refuse.call(window);
+    }}
+  }};
+}})();"#
+    )
+}
+
 fn wrap_eval_script(id: u64, expression: &str) -> String {
     format!(
         r#"(async () => {{
@@ -902,7 +922,10 @@ mod host {
     use egui::Event;
     use raw_window_handle::HasWindowHandle;
     use wry::dpi::{PhysicalPosition, PhysicalSize};
-    use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
+    use wry::{
+        BackgroundThrottlingPolicy, NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView,
+        WebViewBuilder,
+    };
 
     enum WebViewEvent {
         PageLoadStarted {
@@ -925,6 +948,10 @@ mod host {
         NewWindow {
             opener: PageId,
             url: String,
+        },
+        /// `window.close()`.
+        Closed {
+            id: PageId,
         },
     }
 
@@ -1247,6 +1274,7 @@ mod host {
             window: &W,
             page: Arc<Page>,
             url: &str,
+            opened_by_page: bool,
         ) -> Result<(), String> {
             let event_tx_load = self.event_tx.clone();
             let page_load = Arc::clone(&page);
@@ -1269,7 +1297,11 @@ mod host {
                 .with_hotkeys_zoom(true)
                 .with_back_forward_navigation_gestures(true)
                 .with_accept_first_mouse(true)
+                // Else macOS slows a hidden page down more and more, and then suspends it. It has
+                // no effect on Windows, and needs none: WebView2 suspends only when asked to.
+                .with_background_throttling(BackgroundThrottlingPolicy::Disabled)
                 .with_initialization_script_for_main_only(INIT_SCRIPT, true)
+                .with_initialization_script_for_main_only(close_script(opened_by_page), true)
                 .with_ipc_handler(move |req| {
                     handle_ipc_message(&page_ipc, req.body(), &event_tx_ipc);
                 })
@@ -1315,6 +1347,8 @@ mod host {
                 .build_as_child(window)
                 .map_err(|e| format!("failed to create native WebView: {e}"))?;
 
+            #[cfg(target_os = "windows")]
+            watch_close(&webview, &page.id, self.event_tx.clone());
             #[cfg(target_os = "windows")]
             if let Err(e) = webview_keys::watch(
                 &webview,
@@ -1405,13 +1439,17 @@ mod host {
                         }
                     }
                     WebViewEvent::NewWindow { opener, url } => popups.push((opener, url)),
+                    WebViewEvent::Closed { id } => {
+                        self.close_view(&id);
+                        BrowserManager::shared().remove_page(&id);
+                    }
                 }
             }
             let mgr = BrowserManager::shared();
             for (opener, url) in popups {
                 let page = mgr.register_native_page(&url);
                 let id = page.id.clone();
-                if let Err(e) = self.create_view(window, page, &url) {
+                if let Err(e) = self.create_view(window, page, &url, true) {
                     log::warn!("webview: failed opening popup for {url}: {e}");
                     mgr.remove_page(&id);
                     continue;
@@ -1434,7 +1472,7 @@ mod host {
                         let res = if page.is_closed() {
                             Err(super::super::no_such_page(&page.id))
                         } else {
-                            self.create_view(window, page, &url)
+                            self.create_view(window, page, &url, false)
                         };
                         let _ = reply.send(res);
                     }
@@ -1589,7 +1627,38 @@ mod host {
                 });
                 BrowserManager::shared().request_repaint();
             }
+            "close" => {
+                let id = page.id.clone();
+                let _ = event_tx.send(WebViewEvent::Closed { id });
+                BrowserManager::shared().request_repaint();
+            }
             _ => {}
+        }
+    }
+
+    /// Hears of a close that didn't go through [`close_script`], such as a frame closing the page
+    /// it is in. wry has destroyed the page's window by then.
+    #[cfg(target_os = "windows")]
+    fn watch_close(webview: &WebView, page: &PageId, event_tx: mpsc::Sender<WebViewEvent>) {
+        use webview2_com::WindowCloseRequestedEventHandler;
+        use wry::WebViewExtWindows as _;
+
+        let id = page.clone();
+        let handler = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+            let _ = event_tx.send(WebViewEvent::Closed { id: id.clone() });
+            BrowserManager::shared().request_repaint();
+            Ok(())
+        }));
+        // The handler lives as long as the page, so the token to remove it goes unused.
+        let mut token = 0;
+        // SAFETY: called on the GUI thread, which made the page.
+        let watching = unsafe {
+            webview
+                .webview()
+                .add_WindowCloseRequested(&handler, &mut token)
+        };
+        if let Err(e) = watching {
+            log::warn!("webview: cannot watch for the page closing: {e}");
         }
     }
 
@@ -1646,10 +1715,74 @@ mod host {
     }
 
     #[cfg(target_os = "windows")]
-    fn capture_webview_png(_webview: &WebView, reply: oneshot::Sender<Result<Vec<u8>, String>>) {
-        let _ = reply.send(Err(
-            "Native WebView screenshots on Windows are not yet implemented; switch Browser engine to Chromium (CDP) in Settings if you need screenshots.".to_string(),
-        ));
+    fn capture_webview_png(webview: &WebView, reply: oneshot::Sender<Result<Vec<u8>, String>>) {
+        use ::windows::Win32::UI::Shell::SHCreateMemStream;
+        use webview2_com::CapturePreviewCompletedHandler;
+        use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG;
+        use wry::WebViewExtWindows as _;
+
+        // SAFETY: without initial data it takes no pointer.
+        let Some(png) = (unsafe { SHCreateMemStream(None) }) else {
+            let _ = reply.send(Err("no memory for the WebView2 snapshot".to_string()));
+            return;
+        };
+        let reply = Arc::new(Mutex::new(Some(reply)));
+        let answer = move |result: Result<Vec<u8>, String>| {
+            if let Some(reply) = reply.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = reply.send(result);
+            }
+        };
+        let done = CapturePreviewCompletedHandler::create(Box::new({
+            let (png, answer) = (png.clone(), answer.clone());
+            move |captured| {
+                answer(
+                    captured
+                        .and_then(|()| read_from_start(&png))
+                        .map_err(|e| format!("WebView2 snapshot failed: {e}")),
+                );
+                Ok(())
+            }
+        }));
+        // SAFETY: called on the GUI thread, which made the page. WebView2 keeps the stream and the
+        // handler for as long as it needs them.
+        let started = unsafe {
+            webview.webview().CapturePreview(
+                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+                &png,
+                &done,
+            )
+        };
+        if let Err(e) = started {
+            answer(Err(format!("WebView2 snapshot failed: {e}")));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn read_from_start(
+        stream: &::windows::Win32::System::Com::IStream,
+    ) -> ::windows::core::Result<Vec<u8>> {
+        use ::windows::Win32::System::Com::STREAM_SEEK_SET;
+
+        // SAFETY: seeking without asking for the new position takes no pointer.
+        unsafe { stream.Seek(0, STREAM_SEEK_SET, None)? };
+        let mut bytes = Vec::new();
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            let mut read = 0;
+            // SAFETY: the pointer and the length are the chunk's, and `read` outlives the call.
+            unsafe {
+                stream.Read(
+                    chunk.as_mut_ptr().cast(),
+                    chunk.len() as u32,
+                    Some(&mut read),
+                )
+            }
+            .ok()?;
+            if read == 0 {
+                return Ok(bytes);
+            }
+            bytes.extend_from_slice(&chunk[..read as usize]);
+        }
     }
 }
 
