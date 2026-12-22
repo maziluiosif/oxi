@@ -16,14 +16,15 @@ impl OxiApp {
     pub(crate) fn render_status_bar(&mut self, ui: &mut egui::Ui) {
         use crate::app::git_panel::GitTab;
 
-        egui::Panel::bottom("status_bar")
+        let bar = egui::Panel::bottom("status_bar")
             .resizable(false)
+            // Its own top line is drawn below, in the sidebars' border color.
+            .show_separator_line(false)
             .exact_size(STATUS_BAR_H)
             .frame(
                 egui::Frame::new()
                     .fill(c_bg_sidebar())
-                    .stroke(Stroke::new(1.0, c_border_subtle()))
-                    .inner_margin(egui::Margin::symmetric(6, 0)),
+                    .inner_margin(egui::Margin::symmetric(7, 1)),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -209,6 +210,12 @@ impl OxiApp {
                     });
                 });
             });
+        let rect = bar.response.rect;
+        ui.painter().hline(
+            rect.x_range(),
+            rect.top() + 0.5,
+            Stroke::new(1.0, c_border()),
+        );
     }
 }
 
