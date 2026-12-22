@@ -807,7 +807,7 @@ impl TerminalSession {
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
-        self.handle_mouse(ui, rect, cell_w, cell_h, resp.hovered());
+        self.handle_mouse(ui, rect, cell_w, cell_h, &resp);
         // Apply scrollback view (no-op when an app has grabbed the mouse / offset is 0).
         // `set_scrollback` clamps to the buffer length; read the offset back so further
         // wheel deltas accumulate from the effective position.
@@ -923,7 +923,15 @@ impl TerminalSession {
 
     /// Forward mouse interactions: wheel + (when an app enables mouse mode) press/release/motion.
     /// When no app has grabbed the mouse, the wheel scrolls the local scrollback buffer.
-    fn handle_mouse(&mut self, ui: &Ui, rect: Rect, cell_w: f32, cell_h: f32, hovered: bool) {
+    fn handle_mouse(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        cell_w: f32,
+        cell_h: f32,
+        resp: &egui::Response,
+    ) {
+        let hovered = resp.hovered();
         let (mode, encoding) = {
             match self.parser.lock() {
                 Ok(p) => (
@@ -951,6 +959,9 @@ impl TerminalSession {
             // Update the drag first. Wheel input can arrive while `Response::hovered()` is false
             // because egui gives the active drag exclusive pointer ownership.
             let events = ui.input(|i| i.events.clone());
+            // A press on something over the terminal, like its context menu, leaves the
+            // selection alone: the menu's items act on it.
+            let uncovered = resp.contains_pointer();
             for event in events {
                 match event {
                     Event::PointerButton {
@@ -958,7 +969,9 @@ impl TerminalSession {
                         button: PointerButton::Primary,
                         pressed,
                         ..
-                    } if rect.contains(pos) || self.selection.is_some_and(|s| s.dragging) => {
+                    } if (rect.contains(pos) && uncovered)
+                        || self.selection.is_some_and(|s| s.dragging) =>
+                    {
                         let (col, row) = cell_at(pos);
                         let point = (i64::from(row) - self.scroll_offset as i64, col);
                         if pressed {
@@ -969,7 +982,9 @@ impl TerminalSession {
                                 drag_origin: pos,
                                 pointer: pos,
                             });
-                        } else if let Some(selection) = self.selection.as_mut() {
+                        } else if let Some(selection) = self.selection.as_mut()
+                            && selection.dragging
+                        {
                             selection.focus = point;
                             selection.dragging = false;
                             selection.pointer = pos;
