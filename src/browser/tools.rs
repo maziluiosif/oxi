@@ -1,6 +1,11 @@
 //! Agent browser tool definitions and execution shared by Oxi's built-in agent and `oxi_mcp`.
 
+use std::sync::Arc;
+
 use serde_json::{Value, json};
+
+use super::selected::SelectedPage;
+use super::{BrowserManager, PageId};
 
 pub const NAVIGATE: &str = "browser_navigate";
 pub const SNAPSHOT: &str = "browser_snapshot";
@@ -211,94 +216,182 @@ pub fn call(name: &str, args: &Value) -> Result<String, String> {
     call_local(name, args)
 }
 
-/// Execute a browser tool directly against this process's [`super::BrowserManager`].
+/// Execute a browser tool directly against this process's [`BrowserManager`].
 pub(crate) fn call_local(name: &str, args: &Value) -> Result<String, String> {
-    let mgr = super::BrowserManager::shared();
-    let rt = crate::runtime::runtime()?;
+    let mgr = BrowserManager::shared();
+    mgr.request_auto_open();
+    crate::runtime::runtime()?.block_on(run(&mgr, SelectedPage::shared(), name, args))
+}
 
-    let activity_label = describe_activity(name, args);
-    mgr.note_agent_activity(activity_label);
+/// Run a tool on the selected page.
+async fn run(
+    mgr: &Arc<BrowserManager>,
+    selected: &SelectedPage,
+    name: &str,
+    args: &Value,
+) -> Result<String, String> {
+    if name == TABS {
+        return tabs(mgr, selected, args).await;
+    }
+    let activity = describe_activity(name, args);
+    if name == NAVIGATE && !matches!(args["action"].as_str(), Some("back" | "forward" | "reload")) {
+        let url = args["url"]
+            .as_str()
+            .ok_or_else(|| "missing required `url` argument".to_string())?;
+        return selected
+            .navigate(mgr, url, |page| mgr.note_agent_activity(page, activity))
+            .await;
+    }
+    if !NAMES.contains(&name) {
+        return Err(format!("unknown browser tool `{name}`"));
+    }
 
-    rt.block_on(async move {
-        match name {
-            NAVIGATE => {
-                let action = args["action"].as_str().unwrap_or("goto");
-                match action {
-                    "back" => mgr.history_step(-1).await,
-                    "forward" => mgr.history_step(1).await,
-                    "reload" => mgr.reload().await,
-                    _ => {
-                        let url = args["url"]
-                            .as_str()
-                            .ok_or_else(|| "missing required `url` argument".to_string())?;
-                        mgr.navigate(url).await
-                    }
+    let page = &selected.current_or_open(mgr).await?;
+    mgr.note_agent_activity(page, activity);
+    match name {
+        NAVIGATE => match args["action"].as_str() {
+            Some("back") => mgr.history_step(page, -1).await,
+            Some("forward") => mgr.history_step(page, 1).await,
+            _ => mgr.reload(page).await,
+        },
+        SNAPSHOT => mgr.snapshot(page).await,
+        CLICK => {
+            let element_ref = args["ref"].as_str();
+            let selector = args["selector"].as_str();
+            let coords = match (args["x"].as_f64(), args["y"].as_f64()) {
+                (Some(x), Some(y)) => Some((x, y)),
+                _ => None,
+            };
+            let button = args["button"].as_str().unwrap_or("left");
+            let double_click = args["double_click"].as_bool().unwrap_or(false);
+            let clicked = mgr
+                .click(page, element_ref, selector, coords, button, double_click)
+                .await?;
+            // The click opened a page that later calls will act on, so show that one too.
+            match selected.current(mgr) {
+                Some(popup) if popup != *page => {
+                    let _ = mgr.wait_loaded(&popup).await;
+                    let snap = mgr.snapshot(&popup).await?;
+                    Ok(format!("{clicked}\n\nNow on tab {popup}\n\n{snap}"))
                 }
+                _ => Ok(clicked),
             }
-            SNAPSHOT => mgr.snapshot().await,
-            CLICK => {
-                let element_ref = args["ref"].as_str();
-                let selector = args["selector"].as_str();
-                let coords = match (args["x"].as_f64(), args["y"].as_f64()) {
-                    (Some(x), Some(y)) => Some((x, y)),
-                    _ => None,
-                };
-                let button = args["button"].as_str().unwrap_or("left");
-                let double_click = args["double_click"].as_bool().unwrap_or(false);
-                mgr.click(element_ref, selector, coords, button, double_click)
-                    .await
-            }
-            TYPE => {
-                let text = args["text"]
-                    .as_str()
-                    .ok_or_else(|| "missing required `text` argument".to_string())?;
-                let element_ref = args["ref"].as_str();
-                let selector = args["selector"].as_str();
-                let clear = args["clear"].as_bool().unwrap_or(false);
-                let submit = args["submit"].as_bool().unwrap_or(false);
-                mgr.type_text(element_ref, selector, text, clear, submit)
-                    .await
-            }
-            PRESS => {
-                let key = args["key"]
-                    .as_str()
-                    .ok_or_else(|| "missing required `key` argument".to_string())?;
-                mgr.press_key(key).await
-            }
-            SCROLL => {
-                let direction = args["direction"].as_str().unwrap_or("down");
-                let amount = args["amount"].as_f64().unwrap_or(500.0);
-                mgr.scroll(direction, amount).await
-            }
-            EVAL => {
-                let expr = args["expression"]
-                    .as_str()
-                    .ok_or_else(|| "missing required `expression` argument".to_string())?;
-                mgr.eval_js(expr).await
-            }
-            SCREENSHOT => {
-                let full_page = args["full_page"].as_bool().unwrap_or(false);
-                mgr.screenshot(full_page).await
-            }
-            TABS => {
-                let action = args["action"].as_str().unwrap_or("list");
-                let url = args["url"].as_str();
-                let tab_id = args["tab_id"].as_str();
-                mgr.tabs_action(action, url, tab_id).await
-            }
-            CONSOLE => {
-                let clear = args["clear"].as_bool().unwrap_or(false);
-                mgr.console_logs(clear).await
-            }
-            WAIT => {
-                let selector = args["selector"].as_str();
-                let text = args["text"].as_str();
-                let timeout_ms = args["timeout_ms"].as_u64().unwrap_or(5_000);
-                mgr.wait_for(selector, text, timeout_ms).await
-            }
-            other => Err(format!("unknown browser tool `{other}`")),
         }
-    })
+        TYPE => {
+            let text = args["text"]
+                .as_str()
+                .ok_or_else(|| "missing required `text` argument".to_string())?;
+            let element_ref = args["ref"].as_str();
+            let selector = args["selector"].as_str();
+            let clear = args["clear"].as_bool().unwrap_or(false);
+            let submit = args["submit"].as_bool().unwrap_or(false);
+            mgr.type_text(page, element_ref, selector, text, clear, submit)
+                .await
+        }
+        PRESS => {
+            let key = args["key"]
+                .as_str()
+                .ok_or_else(|| "missing required `key` argument".to_string())?;
+            mgr.press_key(page, key).await
+        }
+        SCROLL => {
+            let direction = args["direction"].as_str().unwrap_or("down");
+            let amount = args["amount"].as_f64().unwrap_or(500.0);
+            mgr.scroll(page, direction, amount).await
+        }
+        EVAL => {
+            let expr = args["expression"]
+                .as_str()
+                .ok_or_else(|| "missing required `expression` argument".to_string())?;
+            mgr.eval_js(page, expr).await
+        }
+        SCREENSHOT => {
+            let full_page = args["full_page"].as_bool().unwrap_or(false);
+            mgr.screenshot(page, full_page).await
+        }
+        CONSOLE => {
+            let clear = args["clear"].as_bool().unwrap_or(false);
+            mgr.console_logs(page, clear).await
+        }
+        WAIT => {
+            let selector = args["selector"].as_str();
+            let text = args["text"].as_str();
+            let timeout_ms = args["timeout_ms"].as_u64().unwrap_or(5_000);
+            mgr.wait_for(page, selector, text, timeout_ms).await
+        }
+        other => Err(format!("unknown browser tool `{other}`")),
+    }
+}
+
+async fn tabs(
+    mgr: &Arc<BrowserManager>,
+    selected: &SelectedPage,
+    args: &Value,
+) -> Result<String, String> {
+    let named = args["tab_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(PageId::new);
+    match args["action"].as_str().unwrap_or("list") {
+        "open" | "new" => {
+            let page = selected.open(mgr, args["url"].as_str()).await?;
+            mgr.note_agent_activity(&page, describe_activity(TABS, args));
+            // A page that fails to load is still open, and its snapshot says what happened.
+            let _ = mgr.wait_loaded(&page).await;
+            let url = mgr.page_snapshot(&page).map(|p| p.url).unwrap_or_default();
+            Ok(format!("Opened tab {page} ({url})"))
+        }
+        "switch" | "activate" => {
+            let page = named.ok_or_else(|| "missing `tab_id` for switch action".to_string())?;
+            if mgr.page_snapshot(&page).is_none() {
+                return Err(format!("tab `{page}` not found"));
+            }
+            selected.select(mgr, page.clone());
+            mgr.note_agent_activity(&page, describe_activity(TABS, args));
+            let snap = mgr.snapshot(&page).await.unwrap_or_default();
+            Ok(format!("Switched to tab {page}\n\n{snap}")
+                .trim_end()
+                .to_string())
+        }
+        "close" => {
+            let page = named
+                .or_else(|| selected.current(mgr))
+                .ok_or_else(|| "no tab to close".to_string())?;
+            mgr.close_page(&page).await?;
+            Ok(format!("Closed tab {page}"))
+        }
+        _ => {
+            let current = selected.current(mgr);
+            let lines: Vec<String> = mgr
+                .pages()
+                .iter()
+                .enumerate()
+                .map(|(i, page)| {
+                    let marker = if current.as_ref() == Some(&page.id) {
+                        "*"
+                    } else {
+                        " "
+                    };
+                    let title = if page.title.is_empty() {
+                        "(untitled)"
+                    } else {
+                        &page.title
+                    };
+                    format!(
+                        "{marker} [{}] {title} — {} (id: {})",
+                        i + 1,
+                        page.url,
+                        page.id
+                    )
+                })
+                .collect();
+            if lines.is_empty() {
+                return Ok("No open tabs.".to_string());
+            }
+            Ok(lines.join("\n"))
+        }
+    }
 }
 
 fn describe_activity(name: &str, args: &Value) -> String {
@@ -347,5 +440,59 @@ mod tests {
             assert_eq!(openai[i]["function"]["name"].as_str(), Some(*name));
             assert_eq!(mcp[i]["inputSchema"]["type"].as_str(), Some("object"));
         }
+    }
+
+    use crate::browser::fake_chromium::FakeChromium;
+
+    #[tokio::test]
+    async fn tools_act_on_the_selected_page() {
+        let (_fake, mgr) = FakeChromium::start().await;
+        let selected = SelectedPage::default();
+        let call = async |name: &str, args: Value| run(&mgr, &selected, name, &args).await;
+
+        assert_eq!(call(TABS, json!({})).await.unwrap(), "No open tabs.");
+        let first = "http://localhost:3000/first";
+        let snap = call(NAVIGATE, json!({"url": first})).await.unwrap();
+        assert!(snap.contains(first), "{snap}");
+        let a = selected.current(&mgr).unwrap();
+
+        let second = "http://localhost:3000/second";
+        let opened = call(TABS, json!({"action": "open", "url": second})).await;
+        let b = selected.current(&mgr).unwrap();
+        assert_eq!(opened.unwrap(), format!("Opened tab {b} ({second})"));
+        assert!(call(SNAPSHOT, json!({})).await.unwrap().contains(second));
+
+        let switch = json!({"action": "switch", "tab_id": a.to_string()});
+        assert!(call(TABS, switch).await.unwrap().contains(first));
+        assert!(call(SNAPSHOT, json!({})).await.unwrap().contains(first));
+        let listed = call(TABS, json!({"action": "list"})).await.unwrap();
+        assert_eq!(
+            listed,
+            format!(
+                "* [1] Title of {first} — {first} (id: {a})\n  [2] Title of {second} — {second} (id: {b})"
+            )
+        );
+
+        // Closing the selected page falls back to its neighbour.
+        call(TABS, json!({"action": "close"})).await.unwrap();
+        assert_eq!(selected.current(&mgr), Some(b));
+        assert!(
+            call(TABS, json!({"action": "switch", "tab_id": a.to_string()}))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn calls_that_find_no_page_share_the_one_they_open() {
+        let (_fake, mgr) = FakeChromium::start().await;
+        let selected = SelectedPage::default();
+        let args = json!({});
+        let (one, two) = tokio::join!(
+            run(&mgr, &selected, SNAPSHOT, &args),
+            run(&mgr, &selected, SNAPSHOT, &args),
+        );
+        assert!(one.is_ok() && two.is_ok());
+        assert_eq!(mgr.pages().len(), 1);
     }
 }

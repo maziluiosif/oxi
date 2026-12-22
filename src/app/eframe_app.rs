@@ -177,7 +177,7 @@ impl eframe::App for OxiApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.conv.browser_ui.native_viewport_rect = None;
+        self.conv.browser_ui.drawn = None;
         self.conv.composer.last_card_rect = None;
         // Panel/child sizing caches may still describe the previous viewport on the
         // first resize pass. Resolve them before presenting the newly sized window.

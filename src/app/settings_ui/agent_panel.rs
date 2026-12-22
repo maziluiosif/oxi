@@ -429,7 +429,7 @@ impl OxiApp {
                 let mgr = crate::browser::BrowserManager::shared();
                 mgr.set_backend(self.conv.settings.browser_backend);
                 mgr.set_custom_binary_path(&self.conv.settings.browser_binary_path);
-                let snap = mgr.ui_snapshot();
+                let snap = mgr.engine_status();
 
                 if crate::settings::BrowserBackend::native_supported() {
                     let current = self.conv.settings.browser_backend;

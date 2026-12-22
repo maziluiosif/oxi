@@ -139,14 +139,18 @@ impl OxiApp {
                                 .plus(egui::Modifiers::SHIFT),
                             egui::Key::B,
                         );
-                        let browser_snap = crate::browser::BrowserManager::shared().ui_snapshot();
+                        let browser = crate::browser::BrowserManager::shared();
+                        let page = crate::browser::selected::SelectedPage::shared()
+                            .current(&browser)
+                            .and_then(|id| browser.page_snapshot(&id));
+                        let error_count = page.as_ref().map_or(0, |p| p.error_count);
                         let browser_on = !settings_on && self.conv.browser_ui.open;
-                        let browser_hover = if browser_snap.error_count > 0 {
+                        let browser_hover = if error_count > 0 {
                             format!(
                                 "Toggle built-in browser ({key_browser}) · {} error(s)",
-                                browser_snap.error_count
+                                error_count
                             )
-                        } else if browser_snap.running {
+                        } else if browser.engine_status().running {
                             format!("Toggle built-in browser ({key_browser}) · running")
                         } else {
                             format!("Toggle built-in browser ({key_browser})")
@@ -155,7 +159,7 @@ impl OxiApp {
                             ui,
                             ICON_GLOBE,
                             20.0,
-                            browser_on || browser_snap.agent_activity.is_some(),
+                            browser_on || page.is_some_and(|p| p.agent_activity.is_some()),
                         )
                         .on_hover_text(browser_hover)
                         .clicked()

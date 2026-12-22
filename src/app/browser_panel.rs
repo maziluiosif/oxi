@@ -4,6 +4,7 @@
 //! events straight into the managed Chromium page, and shows live agent browsing activity plus a
 //! collapsible console & network error drawer.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -11,7 +12,8 @@ use eframe::egui::{
     Sense, Stroke, TextureHandle, TextureOptions, Ui, Vec2,
 };
 
-use crate::browser::BrowserManager;
+use crate::browser::selected::SelectedPage;
+use crate::browser::{BrowserManager, EngineStatus, PageId, PageSnapshot};
 use crate::theme::*;
 
 use super::OxiApp;
@@ -32,8 +34,8 @@ pub struct BrowserPanelState {
     pub last_refresh: Option<Instant>,
     pub last_resize: Option<(u32, u32, Instant)>,
     pub status_toast: Option<(String, Instant)>,
-    /// Logical `egui` rect claimed by the embedded native WebView viewport this frame.
-    pub native_viewport_rect: Option<egui::Rect>,
+    /// The page whose viewport was drawn this frame, and its logical `egui` rect.
+    pub drawn: Option<(PageId, egui::Rect)>,
 }
 
 impl Default for BrowserPanelState {
@@ -50,7 +52,7 @@ impl Default for BrowserPanelState {
             last_refresh: None,
             last_resize: None,
             status_toast: None,
-            native_viewport_rect: None,
+            drawn: None,
         }
     }
 }
@@ -68,10 +70,13 @@ impl OxiApp {
     /// Synchronize the embedded native OS WebView (`WKWebView` / `WebView2`) with this frame's
     /// `egui` viewport rectangle, z-order visibility, and parent focus hand-off.
     pub(crate) fn sync_native_webview(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let mgr = BrowserManager::shared();
+        let drawn = self.conv.browser_ui.drawn.clone();
+        let shown: Vec<PageId> = drawn.iter().map(|(page, _)| page.clone()).collect();
+        mgr.set_shown(&shown);
         if self.native_webview.is_none() {
             return;
         }
-        let mgr = BrowserManager::shared();
         mgr.set_repaint_ctx(ctx.clone());
         mgr.set_backend(self.conv.settings.browser_backend);
 
@@ -83,15 +88,15 @@ impl OxiApp {
             || super::activity_window::activity_window_open(ctx)
             || egui::Popup::is_any_open(ctx);
 
-        let viewport_rect = self.conv.browser_ui.native_viewport_rect;
+        let viewport_rect = drawn.as_ref().map(|(_, rect)| *rect);
         let ppp = ctx.pixels_per_point();
-        let bounds_px = viewport_rect.map(|r| {
+        let to_px = |r: egui::Rect| {
             let x = (r.min.x * ppp).round() as i32;
             let y = (r.min.y * ppp).round() as i32;
             let w = (r.width() * ppp).round().max(0.0) as u32;
             let h = (r.height() * ppp).round().max(0.0) as u32;
             (x, y, w, h)
-        });
+        };
 
         let clicked_outside_webview = ctx.input(|i| {
             i.pointer.any_pressed()
@@ -107,9 +112,14 @@ impl OxiApp {
         let reclaim_focus =
             host.is_running() && (clicked_outside_webview || ctx.egui_wants_keyboard_input());
 
-        let visible = !obstructed && mgr.use_native_webview() && bounds_px.is_some();
-        host.sync(frame, bounds_px, visible, reclaim_focus);
+        let shown: Vec<_> = drawn
+            .into_iter()
+            .filter(|_| !obstructed && mgr.use_native_webview())
+            .map(|(page, rect)| (page, to_px(rect)))
+            .collect();
+        host.sync(frame, &shown, reclaim_focus);
     }
+
     pub(crate) fn toggle_browser_panel(&mut self) {
         self.conv.browser_ui.open = !self.conv.browser_ui.open;
         self.conv.settings.browser_panel_open = self.conv.browser_ui.open;
@@ -126,7 +136,7 @@ impl OxiApp {
             let mgr = BrowserManager::shared();
             mgr.set_backend(self.conv.settings.browser_backend);
             mgr.set_custom_binary_path(&self.conv.settings.browser_binary_path);
-            mgr.spawn_ui_action(move |m| async move { m.navigate(&trimmed).await.map(|_| ()) });
+            navigate_selected(&mgr, trimmed);
         }
     }
 
@@ -152,37 +162,51 @@ impl OxiApp {
         mgr.set_repaint_ctx(ui.ctx().clone());
         mgr.set_backend(self.conv.settings.browser_backend);
         mgr.set_custom_binary_path(&self.conv.settings.browser_binary_path);
-        let snap = mgr.ui_snapshot();
+        let engine = mgr.engine_status();
+        let selected = SelectedPage::shared().current(&mgr);
+        let page = selected.and_then(|id| Some((mgr.page_snapshot(&id)?, id)));
+        let (snap, page_id) = page.unzip();
 
         // Keep URL bar in sync with real page navigation unless the user is typing in it.
         let url_bar_id = ui.make_persistent_id("oxi_browser_url_bar");
         let url_bar_focused = ui.ctx().memory(|m| m.has_focus(url_bar_id));
-        if !url_bar_focused && snap.url != self.conv.browser_ui.last_synced_url {
-            self.conv.browser_ui.url_draft = snap.url.clone();
-            self.conv.browser_ui.last_synced_url = snap.url.clone();
+        let url = snap.as_ref().map(|s| s.url.as_str()).unwrap_or_default();
+        if !url_bar_focused && url != self.conv.browser_ui.last_synced_url {
+            self.conv.browser_ui.url_draft = url.to_string();
+            self.conv.browser_ui.last_synced_url = url.to_string();
         }
 
         // Upload new live frame into egui texture only when frame_seq changes.
-        if let Some(frame) = &snap.frame
-            && snap.frame_seq != self.conv.browser_ui.uploaded_frame_seq
+        match snap
+            .as_ref()
+            .and_then(|s| Some((s.frame.as_ref()?, s.frame_seq)))
         {
-            let img = ColorImage::from_rgba_unmultiplied([frame.width, frame.height], &frame.rgba);
-            match &mut self.conv.browser_ui.texture {
-                Some(tex) => tex.set(img, TextureOptions::LINEAR),
-                None => {
-                    self.conv.browser_ui.texture = Some(ui.ctx().load_texture(
-                        "oxi_browser_live_frame",
-                        img,
-                        TextureOptions::LINEAR,
-                    ));
-                }
+            // Never the picture of the page selected before.
+            None => {
+                self.conv.browser_ui.texture = None;
+                self.conv.browser_ui.uploaded_frame_seq = 0;
             }
-            self.conv.browser_ui.uploaded_frame_seq = snap.frame_seq;
+            Some((frame, seq)) if seq != self.conv.browser_ui.uploaded_frame_seq => {
+                let img =
+                    ColorImage::from_rgba_unmultiplied([frame.width, frame.height], &frame.rgba);
+                match &mut self.conv.browser_ui.texture {
+                    Some(tex) => tex.set(img, TextureOptions::LINEAR),
+                    None => {
+                        self.conv.browser_ui.texture = Some(ui.ctx().load_texture(
+                            "oxi_browser_live_frame",
+                            img,
+                            TextureOptions::LINEAR,
+                        ));
+                    }
+                }
+                self.conv.browser_ui.uploaded_frame_seq = seq;
+            }
+            Some(_) => {}
         }
 
         // Periodic gentle frame refresh while the panel is open and the CDP browser is running.
         // Native WebViews render directly through the OS compositor and need no frame polling.
-        if snap.running && !snap.using_native_webview {
+        if let Some(page_id) = page_id.as_ref().filter(|_| !engine.using_native_webview) {
             let interval = if ui.ctx().input(|i| i.focused) {
                 Duration::from_millis(750)
             } else {
@@ -195,7 +219,7 @@ impl OxiApp {
                 .is_none_or(|t| t.elapsed() >= interval);
             if should_refresh {
                 self.conv.browser_ui.last_refresh = Some(Instant::now());
-                mgr.request_frame_refresh();
+                mgr.request_frame_refresh(page_id);
             }
             ui.ctx().request_repaint_after(interval);
         }
@@ -240,7 +264,7 @@ impl OxiApp {
                         ui.label(
                             RichText::new(ICON_GLOBE)
                                 .font(FontId::new(FS_SMALL, icon_font()))
-                                .color(if snap.running {
+                                .color(if engine.running {
                                     c_accent()
                                 } else {
                                     c_text_muted()
@@ -252,14 +276,15 @@ impl OxiApp {
                                 .strong()
                                 .color(c_text()),
                         );
-                        let engine_badge = if snap.using_native_webview {
-                            snap.binary_name.as_deref().or(Some(
+                        let engine_badge = if engine.using_native_webview {
+                            engine.binary_name.as_deref().or(Some(
                                 crate::browser::webview::WebViewBridge::engine_display_name(),
                             ))
                         } else {
-                            snap.binary_name
+                            engine
+                                .binary_name
                                 .as_deref()
-                                .or(snap.detected_binary.as_deref())
+                                .or(engine.detected_binary.as_deref())
                         };
                         if let Some(bin) = engine_badge {
                             ui.label(RichText::new(bin).size(FS_TINY).color(c_text_muted()));
@@ -273,9 +298,8 @@ impl OxiApp {
                             {
                                 close_panel = true;
                             }
-                            if snap.running
-                                && !snap.url.is_empty()
-                                && snap.url != "about:blank"
+                            if !url.is_empty()
+                                && url != "about:blank"
                                 && crate::ui::chrome::icon_button_plain(
                                     ui,
                                     ICON_EXTERNAL,
@@ -285,9 +309,9 @@ impl OxiApp {
                                 .on_hover_text("Open current URL in system browser")
                                 .clicked()
                             {
-                                let _ = webbrowser::open(&snap.url);
+                                let _ = webbrowser::open(url);
                             }
-                            if snap.running
+                            if engine.running
                                 && crate::ui::chrome::icon_button_plain(ui, ICON_STOP, 22.0, false)
                                     .on_hover_text("Stop browser process")
                                     .clicked()
@@ -299,7 +323,7 @@ impl OxiApp {
                                 self.conv.browser_ui.status_toast =
                                     Some(("Browser stopped".to_string(), Instant::now()));
                             }
-                            if snap.running
+                            if let Some(id) = &page_id
                                 && crate::ui::chrome::icon_button_plain(
                                     ui,
                                     ICON_CAMERA,
@@ -309,25 +333,24 @@ impl OxiApp {
                                 .on_hover_text("Save viewport screenshot")
                                 .clicked()
                             {
-                                let mgr_c = BrowserManager::shared();
-                                mgr_c.spawn_ui_action(|m| async move {
-                                    let _ = m.screenshot(false).await?;
-                                    Ok(())
+                                page_action(&mgr, id, |m, id| async move {
+                                    m.screenshot(&id, false).await.map(|_| ())
                                 });
                                 self.conv.browser_ui.status_toast =
                                     Some(("Screenshot saved".to_string(), Instant::now()));
                             }
-                            let console_color = if snap.error_count > 0 {
+                            let error_count = snap.as_ref().map_or(0, |s| s.error_count);
+                            let console_color = if error_count > 0 {
                                 c_error_fg()
                             } else if self.conv.browser_ui.console_open {
                                 c_accent()
                             } else {
                                 c_text_muted()
                             };
-                            let console_label = if snap.error_count > 0 {
+                            let console_label = if error_count > 0 {
                                 crate::ui::chrome::icon_label_job(
                                     ICON_WARNING,
-                                    &snap.error_count.to_string(),
+                                    &error_count.to_string(),
                                     FS_TINY,
                                     console_color,
                                 )
@@ -349,7 +372,8 @@ impl OxiApp {
                 );
 
                 // 2. Tab strip (when running and tabs exist).
-                if snap.running && !snap.tabs.is_empty() {
+                let tabs = mgr.pages();
+                if !tabs.is_empty() {
                     Frame::new()
                         .fill(c_bg_sidebar())
                         .inner_margin(Margin::symmetric(8, 3))
@@ -357,21 +381,24 @@ impl OxiApp {
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
-                                for tab in &snap.tabs {
+                                for tab in &tabs {
+                                    let active = page_id.as_ref() == Some(&tab.id);
                                     let short_title = truncate_chars(
-                                        if tab.title.is_empty() {
-                                            "New Tab"
-                                        } else {
+                                        if !tab.title.is_empty() {
                                             &tab.title
+                                        } else if !tab.url.is_empty() {
+                                            &tab.url
+                                        } else {
+                                            "New Tab"
                                         },
                                         22,
                                     );
-                                    let fill = if tab.active {
+                                    let fill = if active {
                                         c_bg_main()
                                     } else {
                                         Color32::TRANSPARENT
                                     };
-                                    let stroke = if tab.active {
+                                    let stroke = if active {
                                         Stroke::new(1.0, c_border_subtle())
                                     } else {
                                         Stroke::NONE
@@ -388,7 +415,7 @@ impl OxiApp {
                                                     egui::Label::new(
                                                         RichText::new(&short_title)
                                                             .size(FS_TINY)
-                                                            .color(if tab.active {
+                                                            .color(if active {
                                                                 c_text()
                                                             } else {
                                                                 c_text_muted()
@@ -396,15 +423,11 @@ impl OxiApp {
                                                     )
                                                     .sense(Sense::click()),
                                                 );
-                                                if tab_resp.clicked() && !tab.active {
-                                                    let id = tab.id.clone();
-                                                    mgr.spawn_ui_action(move |m| async move {
-                                                        m.tabs_action("switch", None, Some(&id))
-                                                            .await
-                                                            .map(|_| ())
-                                                    });
+                                                if tab_resp.clicked() && !active {
+                                                    SelectedPage::shared()
+                                                        .select(&mgr, tab.id.clone());
                                                 }
-                                                if snap.tabs.len() > 1 {
+                                                if tabs.len() > 1 {
                                                     let x_resp = ui.add(
                                                         egui::Label::new(
                                                             RichText::new(ICON_CLOSE)
@@ -414,12 +437,13 @@ impl OxiApp {
                                                         .sense(Sense::click()),
                                                     );
                                                     if x_resp.clicked() {
-                                                        let id = tab.id.clone();
-                                                        mgr.spawn_ui_action(move |m| async move {
-                                                            m.tabs_action("close", None, Some(&id))
-                                                                .await
-                                                                .map(|_| ())
-                                                        });
+                                                        page_action(
+                                                            &mgr,
+                                                            &tab.id,
+                                                            |m, id| async move {
+                                                                m.close_page(&id).await
+                                                            },
+                                                        );
                                                     }
                                                 }
                                             });
@@ -429,11 +453,7 @@ impl OxiApp {
                                     .on_hover_text("Open new tab")
                                     .clicked()
                                 {
-                                    mgr.spawn_ui_action(|m| async move {
-                                        m.tabs_action("open", Some("about:blank"), None)
-                                            .await
-                                            .map(|_| ())
-                                    });
+                                    open_blank_page(&mgr);
                                 }
                             });
                         });
@@ -447,7 +467,7 @@ impl OxiApp {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            ui.add_enabled_ui(snap.running && snap.can_go_back, |ui| {
+                            ui.add_enabled_ui(snap.as_ref().is_some_and(|s| s.can_go_back), |ui| {
                                 if crate::ui::chrome::icon_button_plain(
                                     ui,
                                     ICON_CHEVRON_LEFT,
@@ -456,28 +476,33 @@ impl OxiApp {
                                 )
                                 .on_hover_text("Back")
                                 .clicked()
+                                    && let Some(id) = &page_id
                                 {
-                                    mgr.spawn_ui_action(|m| async move {
-                                        m.history_step(-1).await.map(|_| ())
+                                    page_action(&mgr, id, |m, id| async move {
+                                        m.history_step(&id, -1).await.map(|_| ())
                                     });
                                 }
                             });
-                            ui.add_enabled_ui(snap.running && snap.can_go_forward, |ui| {
-                                if crate::ui::chrome::icon_button_plain(
-                                    ui,
-                                    ICON_CHEVRON_RIGHT,
-                                    22.0,
-                                    false,
-                                )
-                                .on_hover_text("Forward")
-                                .clicked()
-                                {
-                                    mgr.spawn_ui_action(|m| async move {
-                                        m.history_step(1).await.map(|_| ())
-                                    });
-                                }
-                            });
-                            ui.add_enabled_ui(snap.running, |ui| {
+                            ui.add_enabled_ui(
+                                snap.as_ref().is_some_and(|s| s.can_go_forward),
+                                |ui| {
+                                    if crate::ui::chrome::icon_button_plain(
+                                        ui,
+                                        ICON_CHEVRON_RIGHT,
+                                        22.0,
+                                        false,
+                                    )
+                                    .on_hover_text("Forward")
+                                    .clicked()
+                                        && let Some(id) = &page_id
+                                    {
+                                        page_action(&mgr, id, |m, id| async move {
+                                            m.history_step(&id, 1).await.map(|_| ())
+                                        });
+                                    }
+                                },
+                            );
+                            ui.add_enabled_ui(page_id.is_some(), |ui| {
                                 if crate::ui::chrome::icon_button_plain(
                                     ui,
                                     ICON_REFRESH,
@@ -486,10 +511,11 @@ impl OxiApp {
                                 )
                                 .on_hover_text("Reload")
                                 .clicked()
+                                    && let Some(id) = &page_id
                                 {
-                                    mgr.spawn_ui_action(
-                                        |m| async move { m.reload().await.map(|_| ()) },
-                                    );
+                                    page_action(&mgr, id, |m, id| async move {
+                                        m.reload(&id).await.map(|_| ())
+                                    });
                                 }
                             });
 
@@ -511,15 +537,13 @@ impl OxiApp {
                                 && !self.conv.browser_ui.url_draft.trim().is_empty()
                             {
                                 let target = self.conv.browser_ui.url_draft.trim().to_string();
-                                mgr.spawn_ui_action(move |m| async move {
-                                    m.navigate(&target).await.map(|_| ())
-                                });
+                                navigate_selected(&mgr, target);
                             }
                         });
                     });
 
                 // 4. Live agent activity strip or transient toast / error banner.
-                if let Some(act) = &snap.agent_activity {
+                if let Some(act) = snap.as_ref().and_then(|s| s.agent_activity.as_ref()) {
                     Frame::new()
                         .fill(c_accent().linear_multiply(0.14))
                         .inner_margin(Margin::symmetric(10, 4))
@@ -542,7 +566,8 @@ impl OxiApp {
                         self.conv.browser_ui.status_toast = None;
                     }
                 }
-                if let Some(err) = &snap.last_error {
+                let page_error = snap.as_ref().and_then(|s| s.last_error.as_ref());
+                if let Some(err) = page_error.or(engine.last_error.as_ref()) {
                     Frame::new()
                         .fill(c_error_bg())
                         .inner_margin(Margin::symmetric(10, 5))
@@ -561,7 +586,9 @@ impl OxiApp {
                 let vp_w = ui.available_width().max(120.0);
 
                 // Keep Chromium CDP viewport synced with the panel dimensions (debounced).
-                if snap.running && !snap.using_native_webview {
+                if let (Some(snap), Some(id)) = (&snap, &page_id)
+                    && !engine.using_native_webview
+                {
                     let target_w = (vp_w.round() as u32).clamp(400, 2000);
                     let target_h = (vp_h.round() as u32).clamp(300, 1400);
                     let diff_w = target_w.abs_diff(snap.viewport_w);
@@ -574,15 +601,15 @@ impl OxiApp {
                         if ready {
                             self.conv.browser_ui.last_resize =
                                 Some((target_w, target_h, Instant::now()));
-                            mgr.spawn_ui_action(move |m| async move {
-                                m.resize_viewport(target_w, target_h).await
+                            page_action(&mgr, id, move |m, id| async move {
+                                m.resize_page(&id, target_w, target_h).await
                             });
                         }
                     }
                 }
 
                 ui.allocate_ui(Vec2::new(vp_w, vp_h), |ui| {
-                    if snap.starting {
+                    if engine.starting {
                         ui.centered_and_justified(|ui| {
                             ui.vertical_centered(|ui| {
                                 ui.spinner();
@@ -594,20 +621,25 @@ impl OxiApp {
                                 );
                             });
                         });
-                    } else if snap.running && snap.using_native_webview {
+                    } else if let (Some(id), true) = (&page_id, engine.using_native_webview) {
                         let (area_rect, _) =
                             ui.allocate_exact_size(Vec2::new(vp_w, vp_h), Sense::hover());
                         ui.painter().rect_filled(area_rect, 0.0, c_bg_main());
-                        self.conv.browser_ui.native_viewport_rect = Some(area_rect);
-                    } else if snap.running {
-                        self.render_live_viewport(ui, &snap, vp_w, vp_h);
+                        self.conv.browser_ui.drawn = Some((id.clone(), area_rect));
+                    } else if let (Some(id), Some(snap)) = (&page_id, &snap) {
+                        self.render_live_viewport(ui, id, snap, vp_w, vp_h);
                     } else {
-                        self.render_browser_empty_state(ui, &snap);
+                        self.render_browser_empty_state(ui, &engine);
                     }
                 });
 
                 if self.conv.browser_ui.console_open {
-                    self.render_browser_console_drawer(ui, &snap, console_h);
+                    self.render_browser_console_drawer(
+                        ui,
+                        page_id.as_ref(),
+                        snap.as_ref(),
+                        console_h,
+                    );
                 }
             });
 
@@ -621,10 +653,16 @@ impl OxiApp {
     fn render_live_viewport(
         &mut self,
         ui: &mut Ui,
-        snap: &crate::browser::BrowserUiSnapshot,
+        page: &PageId,
+        snap: &PageSnapshot,
         vp_w: f32,
         vp_h: f32,
     ) {
+        // Drawn even while there is no picture yet: only a shown page streams one.
+        self.conv.browser_ui.drawn = Some((
+            page.clone(),
+            egui::Rect::from_min_size(ui.cursor().min, Vec2::new(vp_w, vp_h)),
+        ));
         let Some(tex) = self.conv.browser_ui.texture.as_ref() else {
             ui.centered_and_justified(|ui| {
                 ui.label(
@@ -679,19 +717,25 @@ impl OxiApp {
             && let Some((x, y)) = map_pos(pos)
         {
             self.conv.browser_ui.viewport_focused = true;
-            mgr.spawn_ui_action(move |m| async move { m.user_click(x, y, "left", 2).await });
+            page_action(&mgr, page, move |m, id| async move {
+                m.user_click(&id, x, y, "left", 2).await
+            });
         } else if response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
             && let Some((x, y)) = map_pos(pos)
         {
             self.conv.browser_ui.viewport_focused = true;
-            mgr.spawn_ui_action(move |m| async move { m.user_click(x, y, "left", 1).await });
+            page_action(&mgr, page, move |m, id| async move {
+                m.user_click(&id, x, y, "left", 1).await
+            });
         } else if response.secondary_clicked()
             && let Some(pos) = response.interact_pointer_pos()
             && let Some((x, y)) = map_pos(pos)
         {
             self.conv.browser_ui.viewport_focused = true;
-            mgr.spawn_ui_action(move |m| async move { m.user_click(x, y, "right", 1).await });
+            page_action(&mgr, page, move |m, id| async move {
+                m.user_click(&id, x, y, "right", 1).await
+            });
         } else if ui.input(|i| i.pointer.any_pressed())
             && !response.hovered()
             && self.conv.browser_ui.viewport_focused
@@ -712,7 +756,9 @@ impl OxiApp {
             {
                 let dx = -(scroll_delta.x as f64);
                 let dy = -(scroll_delta.y as f64);
-                mgr.spawn_ui_action(move |m| async move { m.user_wheel(x, y, dx, dy).await });
+                page_action(&mgr, page, move |m, id| async move {
+                    m.user_wheel(&id, x, y, dx, dy).await
+                });
             }
         }
 
@@ -757,21 +803,19 @@ impl OxiApp {
                 }
             });
             if !text_to_send.is_empty() {
-                mgr.spawn_ui_action(
-                    move |m| async move { m.user_insert_text(&text_to_send).await },
-                );
+                page_action(&mgr, page, move |m, id| async move {
+                    m.user_insert_text(&id, &text_to_send).await
+                });
             }
             for k in keys_to_send {
-                mgr.spawn_ui_action(move |m| async move { m.user_press_key(k).await });
+                page_action(&mgr, page, move |m, id| async move {
+                    m.user_press_key(&id, k).await
+                });
             }
         }
     }
 
-    fn render_browser_empty_state(
-        &mut self,
-        ui: &mut Ui,
-        snap: &crate::browser::BrowserUiSnapshot,
-    ) {
+    fn render_browser_empty_state(&mut self, ui: &mut Ui, engine: &EngineStatus) {
         let mgr = BrowserManager::shared();
         ui.vertical_centered(|ui| {
             ui.add_space(48.0);
@@ -797,10 +841,10 @@ impl OxiApp {
             );
             ui.add_space(14.0);
 
-            let ready_engine = if snap.using_native_webview {
+            let ready_engine = if engine.using_native_webview {
                 Some(crate::browser::webview::WebViewBridge::engine_display_name())
             } else {
-                snap.detected_binary.as_deref()
+                engine.detected_binary.as_deref()
             };
 
             if let Some(bin) = ready_engine {
@@ -812,7 +856,7 @@ impl OxiApp {
                 ));
                 ui.add_space(12.0);
                 if ui.button("Start Browser").clicked() {
-                    mgr.spawn_ui_action(|m| async move { m.start().await.map(|_| ()) });
+                    open_blank_page(&mgr);
                 }
                 ui.add_space(14.0);
                 ui.label(
@@ -827,9 +871,7 @@ impl OxiApp {
                         if ui.small_button(preset).clicked() {
                             let u = format!("http://{preset}");
                             self.conv.browser_ui.url_draft = u.clone();
-                            mgr.spawn_ui_action(move |m| async move {
-                                m.navigate(&u).await.map(|_| ())
-                            });
+                            navigate_selected(&mgr, u);
                         }
                     }
                 });
@@ -860,9 +902,12 @@ impl OxiApp {
     fn render_browser_console_drawer(
         &mut self,
         ui: &mut Ui,
-        snap: &crate::browser::BrowserUiSnapshot,
+        page: Option<&PageId>,
+        snap: Option<&PageSnapshot>,
         height: f32,
     ) {
+        let logs = snap.map_or(&[][..], |s| &s.console_logs);
+        let network_errors = snap.map_or(&[][..], |s| &s.network_errors);
         let mgr = BrowserManager::shared();
         Frame::new()
             .fill(c_bg_sidebar())
@@ -874,24 +919,23 @@ impl OxiApp {
                     ui.label(
                         RichText::new(format!(
                             "Console ({}) · Network errors ({})",
-                            snap.console_logs.len(),
-                            snap.network_errors.len()
+                            logs.len(),
+                            network_errors.len()
                         ))
                         .size(FS_TINY)
                         .strong()
                         .color(c_text()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Clear").clicked() {
-                            mgr.spawn_ui_action(|m| async move {
-                                m.console_logs(true).await.map(|_| ())
+                        let clear = ui.small_button("Clear").clicked();
+                        let Some(page) = page else { return };
+                        if clear {
+                            page_action(&mgr, page, |m, id| async move {
+                                m.console_logs(&id, true).await.map(|_| ())
                             });
                         }
-                        if snap.using_native_webview
-                            && snap.running
-                            && ui.small_button("DevTools").clicked()
-                        {
-                            mgr.open_devtools();
+                        if mgr.use_native_webview() && ui.small_button("DevTools").clicked() {
+                            mgr.open_devtools(page);
                         }
                     });
                 });
@@ -899,7 +943,7 @@ impl OxiApp {
                 egui::ScrollArea::vertical()
                     .max_height((height - 42.0).max(40.0))
                     .show(ui, |ui| {
-                        if snap.console_logs.is_empty() && snap.network_errors.is_empty() {
+                        if logs.is_empty() && network_errors.is_empty() {
                             ui.label(
                                 RichText::new("No console messages or network errors yet.")
                                     .size(FS_TINY)
@@ -907,7 +951,7 @@ impl OxiApp {
                             );
                             return;
                         }
-                        for err in &snap.network_errors {
+                        for err in network_errors {
                             let status = err.status.map(|s| format!("{s} ")).unwrap_or_default();
                             ui.label(
                                 RichText::new(format!(
@@ -919,7 +963,7 @@ impl OxiApp {
                                 .color(c_error_fg()),
                             );
                         }
-                        for entry in &snap.console_logs {
+                        for entry in logs {
                             let color = match entry.level.as_str() {
                                 "error" | "exception" => c_error_fg(),
                                 "warning" | "warn" => c_warning_fg(),
@@ -935,6 +979,32 @@ impl OxiApp {
                     });
             });
     }
+}
+
+/// Run `work` on one page in the background. It stays on that page if another is selected
+/// meanwhile, and a failure shows there.
+fn page_action<F, Fut>(mgr: &Arc<BrowserManager>, page: &PageId, work: F)
+where
+    F: FnOnce(Arc<BrowserManager>, PageId) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+{
+    let id = page.clone();
+    mgr.spawn_ui_action(Some(page), move |m| work(m, id));
+}
+
+/// Load `url` in the selected page, or a new one.
+fn navigate_selected(mgr: &Arc<BrowserManager>, url: String) {
+    // Failures to load show on the page and failures to open on the engine, wherever they happen.
+    mgr.spawn_ui_action(None, move |m| async move {
+        let _ = SelectedPage::shared().navigate(&m, &url, |_| {}).await;
+        Ok(())
+    });
+}
+
+fn open_blank_page(mgr: &Arc<BrowserManager>) {
+    mgr.spawn_ui_action(None, |m| async move {
+        SelectedPage::shared().open(&m, None).await.map(|_| ())
+    });
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {

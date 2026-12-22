@@ -1,117 +1,81 @@
 //! Built-in controllable browser for Oxi agents and interactive live Browser panel.
 //!
-//! Runs a managed Chromium-based browser (Chrome, Brave, Edge, Chromium, Arc, or a user-configured
-//! binary) via Chrome DevTools Protocol (CDP) on an ephemeral localhost port with an isolated
-//! persistent profile under Oxi's data directory.
+//! The engine runs any number of pages, each with its own [`PageId`], state and connection. It has
+//! no notion of a current page: every call names the page it acts on, and which one a panel or an
+//! agent works with is up to them (see [`selected`]).
+//!
+//! A page runs in a native WebView ([`webview`]) or in a managed Chromium-based browser (Chrome,
+//! Brave, Edge, Chromium, Arc, or a user-configured binary) driven over the Chrome DevTools
+//! Protocol ([`chromium`]) on an ephemeral localhost port, with an isolated persistent profile
+//! under Oxi's data directory.
 //!
 //! Both Oxi's built-in agent tools and external ACP/CLI agents (Claude Code, Codex, OpenCode,
 //! Gemini CLI via `oxi_mcp` + [`ipc`]) share the same live `BrowserManager` instance that drives
 //! the interactive Browser panel in the UI.
 
 pub(crate) mod cdp;
+mod chromium;
 pub(crate) mod discovery;
+#[cfg(test)]
+mod fake_chromium;
 pub(crate) mod ipc;
+mod page;
+pub(crate) mod selected;
 pub(crate) mod tools;
 pub(crate) mod webview;
 pub(crate) mod ws;
 
 use std::path::PathBuf;
-use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::settings::BrowserBackend;
 pub use cdp::{ConsoleEntry, NetworkError};
+pub(crate) use page::Page;
+pub use page::{AgentBrowserActivity, PageId, PageInfo, PageSnapshot, Popup};
+use page::{PageBackend, PageState};
 
 const DEFAULT_VIEWPORT_W: u32 = 1280;
 const DEFAULT_VIEWPORT_H: u32 = 800;
 const SNAPSHOT_MAX_ELEMENTS: usize = 120;
 const SNAPSHOT_MAX_TEXT_CHARS: usize = 6_000;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TabInfo {
-    pub id: String,
-    pub title: String,
-    pub url: String,
-    pub active: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct FrameImage {
-    pub width: usize,
-    pub height: usize,
-    pub rgba: Vec<u8>,
-}
-
-#[derive(Debug, Clone)]
-pub struct AgentBrowserActivity {
-    pub label: String,
-    pub updated_at: Instant,
-}
-
-/// Non-blocking snapshot of the browser state read by `egui` every frame.
+/// The engine as a whole. What a page shows is in its [`PageSnapshot`].
 #[derive(Debug, Clone, Default)]
-pub struct BrowserUiSnapshot {
+pub struct EngineStatus {
     pub running: bool,
     pub starting: bool,
     pub using_native_webview: bool,
     pub binary_name: Option<String>,
     pub detected_binary: Option<String>,
-    pub url: String,
-    pub title: String,
-    pub can_go_back: bool,
-    pub can_go_forward: bool,
-    pub viewport_w: u32,
-    pub viewport_h: u32,
-    pub tabs: Vec<TabInfo>,
-    pub active_tab_id: Option<String>,
-    pub frame_seq: u64,
-    pub frame: Option<Arc<FrameImage>>,
-    pub console_logs: Vec<ConsoleEntry>,
-    pub network_errors: Vec<NetworkError>,
-    pub error_count: usize,
-    pub agent_activity: Option<AgentBrowserActivity>,
+    /// Why the engine could not start or open a page.
     pub last_error: Option<String>,
 }
 
-struct ManagedEngine {
-    child: Option<Child>,
-    port: u16,
-    binary_name: String,
-    active_tab_id: Option<String>,
-    session: Option<cdp::CdpSession>,
-    viewport_w: u32,
-    viewport_h: u32,
-}
-
-impl Drop for ManagedEngine {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
 pub struct BrowserManager {
-    engine: AsyncMutex<Option<ManagedEngine>>,
-    pub(crate) ui: Mutex<BrowserUiSnapshot>,
+    /// The Chromium process. Held only while it starts, stops or gains a page, never during a
+    /// call on one.
+    engine: AsyncMutex<Option<chromium::Chromium>>,
+    status: Mutex<EngineStatus>,
+    /// Every open page, oldest first.
+    pages: Mutex<Vec<Arc<Page>>>,
+    next_page: AtomicU64,
+    popups: Mutex<Vec<Popup>>,
+    /// Size for new pages: the last one any page was given.
+    viewport: Mutex<(u32, u32)>,
     backend: Mutex<BrowserBackend>,
     custom_binary_path: Mutex<String>,
     pub(crate) webview: webview::WebViewBridge,
     frame_seq: AtomicU64,
-    /// Bumped whenever the tab session changes, so a frame pump left over from an older
-    /// session can never paint over the current tab.
-    stream_gen: AtomicU64,
-    refresh_in_flight: AtomicBool,
     auto_open_pending: AtomicBool,
     repaint_ctx: Mutex<Option<eframe::egui::Context>>,
+    #[cfg(test)]
+    fake_chromium: Option<(u16, String)>,
 }
 
 static SHARED: OnceLock<Arc<BrowserManager>> = OnceLock::new();
@@ -119,25 +83,90 @@ static SHARED: OnceLock<Arc<BrowserManager>> = OnceLock::new();
 impl BrowserManager {
     pub fn shared() -> Arc<Self> {
         Arc::clone(SHARED.get_or_init(|| {
-            let detected = discovery::discover_browser("").map(|b| b.name);
-            Arc::new(Self {
-                engine: AsyncMutex::new(None),
-                ui: Mutex::new(BrowserUiSnapshot {
-                    detected_binary: detected,
-                    viewport_w: DEFAULT_VIEWPORT_W,
-                    viewport_h: DEFAULT_VIEWPORT_H,
-                    ..Default::default()
-                }),
-                backend: Mutex::new(BrowserBackend::default()),
-                custom_binary_path: Mutex::new(String::new()),
-                webview: webview::WebViewBridge::new(),
-                frame_seq: AtomicU64::new(0),
-                stream_gen: AtomicU64::new(0),
-                refresh_in_flight: AtomicBool::new(false),
-                auto_open_pending: AtomicBool::new(false),
-                repaint_ctx: Mutex::new(None),
-            })
+            let mgr = Self::new();
+            mgr.status().detected_binary = discovery::discover_browser("").map(|b| b.name);
+            Arc::new(mgr)
         }))
+    }
+
+    fn new() -> Self {
+        Self {
+            engine: AsyncMutex::new(None),
+            status: Mutex::new(EngineStatus::default()),
+            pages: Mutex::new(Vec::new()),
+            next_page: AtomicU64::new(0),
+            popups: Mutex::new(Vec::new()),
+            viewport: Mutex::new((DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H)),
+            backend: Mutex::new(BrowserBackend::default()),
+            custom_binary_path: Mutex::new(String::new()),
+            webview: webview::WebViewBridge::new(),
+            frame_seq: AtomicU64::new(0),
+            auto_open_pending: AtomicBool::new(false),
+            repaint_ctx: Mutex::new(None),
+            #[cfg(test)]
+            fake_chromium: None,
+        }
+    }
+
+    fn status(&self) -> MutexGuard<'_, EngineStatus> {
+        self.status.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn page_list(&self) -> MutexGuard<'_, Vec<Arc<Page>>> {
+        self.pages.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn registered_pages(&self) -> Vec<Arc<Page>> {
+        self.page_list().clone()
+    }
+
+    fn page(&self, id: &PageId) -> Result<Arc<Page>, String> {
+        self.page_list()
+            .iter()
+            .find(|p| p.id == *id)
+            .cloned()
+            .ok_or_else(|| no_such_page(id))
+    }
+
+    fn register_page(&self, backend: PageBackend, state: PageState) -> Arc<Page> {
+        let id = self.next_page.fetch_add(1, Ordering::Relaxed) + 1;
+        let page = Arc::new(Page::new(PageId::new(format!("page-{id}")), backend, state));
+        self.page_list().push(Arc::clone(&page));
+        self.request_repaint();
+        page
+    }
+
+    /// Forget a page and fail whatever still waits on it. `None` if it is already gone.
+    fn remove_page(&self, id: &PageId) -> Option<Arc<Page>> {
+        let page = {
+            let mut pages = self.page_list();
+            let index = pages.iter().position(|p| p.id == *id)?;
+            pages.remove(index)
+        };
+        page.end();
+        self.request_repaint();
+        Some(page)
+    }
+
+    fn add_popup(&self, popup: Popup) {
+        self.popups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(popup);
+        self.request_repaint();
+    }
+
+    /// Pages that other pages opened since the last call.
+    pub fn take_popups(&self) -> Vec<Popup> {
+        std::mem::take(&mut *self.popups.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn default_viewport(&self) -> (u32, u32) {
+        *self.viewport.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_default_viewport(&self, size: (u32, u32)) {
+        *self.viewport.lock().unwrap_or_else(|e| e.into_inner()) = size;
     }
 
     pub fn set_repaint_ctx(&self, ctx: eframe::egui::Context) {
@@ -165,7 +194,7 @@ impl BrowserManager {
     }
 
     /// Switch the preferred browser backend. Tears down the previously active backend when the
-    /// effective mode changes so only one engine owns the Browser panel at a time.
+    /// effective mode changes, with every page in it, so only one engine runs at a time.
     pub fn set_backend(&self, backend: BrowserBackend) {
         let was_native = self.use_native_webview();
         let changed = {
@@ -181,13 +210,11 @@ impl BrowserManager {
         if changed && was_native != now_native {
             self.shutdown();
         }
-        let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
-        ui.using_native_webview = now_native;
     }
 
-    pub fn open_devtools(&self) {
-        if self.use_native_webview() {
-            self.webview.open_devtools();
+    pub fn open_devtools(&self, id: &PageId) {
+        if self.page(id).is_ok_and(|p| p.native().is_ok()) {
+            self.webview.open_devtools(id);
         }
     }
 
@@ -199,20 +226,30 @@ impl BrowserManager {
         if *guard != path {
             *guard = path.to_string();
             let detected = discovery::discover_browser(path).map(|b| b.name);
-            let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
-            ui.detected_binary = detected;
+            self.status().detected_binary = detected;
         }
     }
 
-    pub fn ui_snapshot(&self) -> BrowserUiSnapshot {
-        let mut snap = self.ui.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        snap.using_native_webview = self.use_native_webview();
-        if let Some(act) = &snap.agent_activity
-            && act.updated_at.elapsed() > Duration::from_secs(8)
-        {
-            snap.agent_activity = None;
+    pub fn engine_status(&self) -> EngineStatus {
+        let mut status = self.status().clone();
+        status.using_native_webview = self.use_native_webview();
+        if status.using_native_webview {
+            status.running = !self.page_list().is_empty();
+            status.binary_name = status
+                .running
+                .then(|| webview::WebViewBridge::engine_display_name().to_string());
         }
-        snap
+        status
+    }
+
+    /// Every open page, oldest first.
+    pub fn pages(&self) -> Vec<PageInfo> {
+        self.page_list().iter().map(|p| p.info()).collect()
+    }
+
+    /// What a page shows right now, read by `egui` every frame. `None` once it has closed.
+    pub fn page_snapshot(&self, id: &PageId) -> Option<PageSnapshot> {
+        self.page(id).ok().map(|p| p.snapshot())
     }
 
     /// Returns true once when an agent invoked a browser tool and wants the UI panel revealed.
@@ -220,16 +257,19 @@ impl BrowserManager {
         self.auto_open_pending.swap(false, Ordering::AcqRel)
     }
 
-    pub fn note_agent_activity(&self, label: impl Into<String>) {
+    pub fn request_auto_open(&self) {
         self.auto_open_pending.store(true, Ordering::Release);
-        {
-            let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
-            ui.agent_activity = Some(AgentBrowserActivity {
+        self.request_repaint();
+    }
+
+    pub fn note_agent_activity(&self, id: &PageId, label: impl Into<String>) {
+        if let Ok(page) = self.page(id) {
+            page.state().agent_activity = Some(AgentBrowserActivity {
                 label: label.into(),
                 updated_at: Instant::now(),
             });
+            self.request_repaint();
         }
-        self.request_repaint();
     }
 
     pub fn profile_dir() -> PathBuf {
@@ -244,38 +284,15 @@ impl BrowserManager {
         crate::app_dirs::data_dir().join("browser-screenshots")
     }
 
-    /// Cleanly stop the managed browser process and/or native WebViews (called on exit or reset).
+    /// End every page and stop the managed browser process (called on exit or reset).
     pub fn shutdown(&self) {
+        for page in self.registered_pages() {
+            self.remove_page(&page.id);
+        }
         self.webview.send_shutdown();
         if let Ok(rt) = crate::runtime::runtime() {
-            rt.block_on(async {
-                let mut guard = self.engine.lock().await;
-                if let Some(mut eng) = guard.take() {
-                    if let Some(sess) = eng.session.take() {
-                        sess.close().await;
-                    }
-                    if let Some(mut child) = eng.child.take() {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                    }
-                }
-            });
+            rt.block_on(self.stop_chromium());
         }
-        let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
-        ui.running = false;
-        ui.starting = false;
-        ui.binary_name = None;
-        ui.tabs.clear();
-        ui.active_tab_id = None;
-        ui.frame = None;
-        ui.url.clear();
-        ui.title.clear();
-        ui.can_go_back = false;
-        ui.can_go_forward = false;
-        ui.console_logs.clear();
-        ui.network_errors.clear();
-        ui.error_count = 0;
-        self.request_repaint();
     }
 
     /// Stop the browser and wipe its isolated profile directory (cookies, storage, cache).
@@ -296,605 +313,383 @@ impl BrowserManager {
         Ok(())
     }
 
-    /// Spawn a background task from the UI thread without blocking `egui`.
-    pub fn spawn_ui_action<F, Fut>(&self, work: F)
+    /// Spawn a background task from the UI thread without blocking `egui`. A failure shows on
+    /// `page`, or on the engine for work that isn't about one.
+    pub fn spawn_ui_action<F, Fut>(self: &Arc<Self>, page: Option<&PageId>, work: F)
     where
         F: FnOnce(Arc<Self>) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
     {
-        let mgr = Self::shared();
+        let mgr = Arc::clone(self);
+        let page = page.cloned();
         if let Ok(rt) = crate::runtime::runtime() {
             rt.spawn(async move {
-                if let Err(e) = work(Arc::clone(&mgr)).await {
-                    let mut ui = mgr.ui.lock().unwrap_or_else(|e| e.into_inner());
-                    ui.last_error = Some(e);
-                    mgr.request_repaint();
-                }
-            });
-        }
-    }
-
-    /// Request an asynchronous live-frame refresh (coalesced so at most one is in flight).
-    pub fn request_frame_refresh(&self) {
-        if self.use_native_webview() {
-            return;
-        }
-        if self
-            .refresh_in_flight
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return;
-        }
-        let mgr = Self::shared();
-        if let Ok(rt) = crate::runtime::runtime() {
-            rt.spawn(async move {
-                let mut guard = mgr.engine.lock().await;
-                if let Some(eng) = guard.as_mut() {
-                    let _ = mgr.sync_ui_from_engine(eng, true).await;
-                }
-                mgr.refresh_in_flight.store(false, Ordering::Release);
-            });
-        } else {
-            self.refresh_in_flight.store(false, Ordering::Release);
-        }
-    }
-
-    async fn ensure_engine<'a>(
-        &self,
-        guard: &'a mut Option<ManagedEngine>,
-    ) -> Result<&'a mut ManagedEngine, String> {
-        let needs_restart = match guard.as_mut() {
-            None => true,
-            Some(eng) => {
-                let exited = eng
-                    .child
-                    .as_mut()
-                    .and_then(|c| c.try_wait().ok())
-                    .flatten()
-                    .is_some();
-                let dead = eng.session.as_ref().is_none_or(|s| !s.is_alive());
-                exited || dead
-            }
-        };
-
-        if needs_restart {
-            if let Some(mut old) = guard.take() {
-                if let Some(s) = old.session.take() {
-                    s.close().await;
-                }
-                if let Some(mut c) = old.child.take() {
-                    let _ = c.kill();
-                    let _ = c.wait();
-                }
-            }
-
-            {
-                let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
-                ui.starting = true;
-                ui.last_error = None;
-            }
-            self.request_repaint();
-
-            let custom = self
-                .custom_binary_path
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            let binary = discovery::discover_browser(&custom).ok_or_else(|| {
-                let msg = "No Chromium-based browser found (Chrome, Brave, Edge, Chromium, or Arc). Install one or set a custom browser path in Settings → Tools & MCP.".to_string();
-                let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
-                ui.starting = false;
-                ui.last_error = Some(msg.clone());
-                self.request_repaint();
-                msg
-            })?;
-
-            let (vp_w, vp_h) = {
-                let ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
-                (
-                    ui.viewport_w.clamp(320, 2560),
-                    ui.viewport_h.clamp(240, 1600),
-                )
-            };
-            let profile = Self::profile_dir();
-            let launched = tokio::task::spawn_blocking(move || {
-                discovery::launch_headless(&binary, &profile, vp_w, vp_h)
-            })
-            .await
-            .map_err(|e| format!("browser launch task panicked: {e}"))?
-            .inspect_err(|e| {
-                let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
-                ui.starting = false;
-                ui.last_error = Some(e.clone());
-                self.request_repaint();
-            })?;
-
-            let mut eng = ManagedEngine {
-                child: Some(launched.child),
-                port: launched.port,
-                binary_name: launched.binary_name.clone(),
-                active_tab_id: None,
-                session: None,
-                viewport_w: vp_w,
-                viewport_h: vp_h,
-            };
-
-            self.attach_initial_tab(&mut eng).await.inspect_err(|e| {
-                let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
-                ui.starting = false;
-                ui.last_error = Some(e.clone());
-                self.request_repaint();
-            })?;
-
-            {
-                let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
-                ui.running = true;
-                ui.starting = false;
-                ui.binary_name = Some(eng.binary_name.clone());
-                ui.last_error = None;
-            }
-            self.request_repaint();
-
-            *guard = Some(eng);
-        }
-
-        Ok(guard.as_mut().expect("engine initialized"))
-    }
-
-    async fn attach_initial_tab(&self, eng: &mut ManagedEngine) -> Result<(), String> {
-        let mut tabs = fetch_cdp_tabs(eng.port).await?;
-        if tabs.is_empty() {
-            let created = open_cdp_tab(eng.port, "about:blank").await?;
-            tabs.push(created);
-        }
-        let first = tabs.remove(0);
-        self.connect_to_tab(eng, &first.id, &first.ws_url).await
-    }
-
-    async fn connect_to_tab(
-        &self,
-        eng: &mut ManagedEngine,
-        tab_id: &str,
-        ws_url: &str,
-    ) -> Result<(), String> {
-        if let Some(old) = eng.session.take() {
-            old.close().await;
-        }
-        let session = cdp::CdpSession::connect(ws_url).await?;
-        let _ = session
-            .send(
-                "Emulation.setDeviceMetricsOverride",
-                json!({
-                    "width": eng.viewport_w,
-                    "height": eng.viewport_h,
-                    "deviceScaleFactor": 1,
-                    "mobile": false,
-                }),
-            )
-            .await;
-        let gen_id = self.stream_gen.fetch_add(1, Ordering::AcqRel) + 1;
-        Self::spawn_frame_pump(session.frames(), gen_id);
-        if let Err(e) = session
-            .start_screencast(eng.viewport_w, eng.viewport_h)
-            .await
-        {
-            // Not fatal: the periodic refresh falls back to screenshots.
-            log::warn!("browser: screencast unavailable, using screenshots: {e}");
-        }
-        eng.active_tab_id = Some(tab_id.to_string());
-        eng.session = Some(session);
-        Ok(())
-    }
-
-    /// Decode screencast frames off the async workers and publish the newest one to the panel.
-    fn spawn_frame_pump(mut rx: cdp::FrameRx, gen_id: u64) {
-        let mgr = Self::shared();
-        tokio::spawn(async move {
-            while rx.changed().await.is_ok() {
-                if mgr.stream_gen.load(Ordering::Acquire) != gen_id {
-                    break;
-                }
-                let Some(bytes) = rx.borrow_and_update().clone() else {
-                    continue;
+                let Err(e) = work(Arc::clone(&mgr)).await else {
+                    return;
                 };
-                let decoded = tokio::task::spawn_blocking(move || decode_frame(&bytes))
-                    .await
-                    .ok()
-                    .flatten();
-                if let Some(frame) = decoded
-                    && mgr.stream_gen.load(Ordering::Acquire) == gen_id
-                {
-                    let mut ui = mgr.ui.lock().unwrap_or_else(|e| e.into_inner());
-                    ui.frame = Some(Arc::new(frame));
-                    ui.frame_seq = mgr.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
-                    drop(ui);
-                    mgr.request_repaint();
-                }
-            }
-        });
-    }
-
-    /// After forwarding user input: with a live screencast the picture updates by itself, so
-    /// only refresh the URL/title/tabs in the background and return at once. Without one, wait
-    /// briefly and capture a frame as before.
-    async fn after_user_input(
-        &self,
-        mut guard: tokio::sync::MutexGuard<'_, Option<ManagedEngine>>,
-        settle: Duration,
-    ) -> Result<(), String> {
-        let Some(eng) = guard.as_mut() else {
-            return Ok(());
-        };
-        if eng.session.as_ref().is_some_and(|s| s.streaming()) {
-            drop(guard);
-            self.request_frame_refresh();
-            return Ok(());
-        }
-        tokio::time::sleep(settle).await;
-        self.sync_ui_from_engine(eng, true).await
-    }
-
-    async fn sync_ui_from_engine(
-        &self,
-        eng: &mut ManagedEngine,
-        capture_frame: bool,
-    ) -> Result<(), String> {
-        let tabs_raw = fetch_cdp_tabs(eng.port).await.unwrap_or_default();
-        let active_id = eng.active_tab_id.clone();
-        let tabs: Vec<TabInfo> = tabs_raw
-            .iter()
-            .map(|t| TabInfo {
-                id: t.id.clone(),
-                title: if t.title.is_empty() {
-                    t.url.clone()
-                } else {
-                    t.title.clone()
-                },
-                url: t.url.clone(),
-                active: active_id.as_deref() == Some(t.id.as_str()),
-            })
-            .collect();
-
-        let (mut url, mut title, mut can_back, mut can_fwd) =
-            (String::new(), String::new(), false, false);
-        let mut decoded_frame: Option<Arc<FrameImage>> = None;
-
-        if let Some(sess) = eng.session.as_ref() {
-            if let Ok(hist) = sess.send("Page.getNavigationHistory", json!({})).await {
-                let idx = hist["currentIndex"].as_i64().unwrap_or(0);
-                if let Some(entries) = hist["entries"].as_array() {
-                    can_back = idx > 0;
-                    can_fwd = (idx + 1) < (entries.len() as i64);
-                    if let Some(cur) = entries.get(idx.max(0) as usize) {
-                        url = cur["url"].as_str().unwrap_or("").to_string();
-                        title = cur["title"].as_str().unwrap_or("").to_string();
+                match page {
+                    None => mgr.status().last_error = Some(e),
+                    Some(id) => {
+                        if let Ok(page) = mgr.page(&id) {
+                            page.state().last_error = Some(e);
+                        }
                     }
                 }
-            }
-            if url.is_empty()
-                && let Some(last) = sess.last_url()
-            {
-                url = last;
-            }
-            let (c, n) = sess.console_and_network(false);
-            let ec = sess.error_count();
-            if capture_frame
-                && !sess.streaming()
-                && let Ok(shot) = sess
-                    .send_with_timeout(
-                        "Page.captureScreenshot",
-                        json!({"format": "jpeg", "quality": 80}),
-                        Duration::from_secs(8),
-                    )
-                    .await
-                && let Some(b64) = shot["data"].as_str()
-                && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64)
-                && let Ok(img) = image::load_from_memory(&bytes)
-            {
-                let rgba = img.to_rgba8();
-                let (w, h) = rgba.dimensions();
-                decoded_frame = Some(Arc::new(FrameImage {
-                    width: w as usize,
-                    height: h as usize,
-                    rgba: rgba.into_raw(),
-                }));
-            }
-            let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
-            ui.running = true;
-            ui.starting = false;
-            ui.binary_name = Some(eng.binary_name.clone());
-            ui.tabs = tabs;
-            ui.active_tab_id = active_id;
-            if !url.is_empty() {
-                ui.url = url;
-            }
-            ui.title = title;
-            ui.can_go_back = can_back;
-            ui.can_go_forward = can_fwd;
-            ui.console_logs = c;
-            ui.network_errors = n;
-            ui.error_count = ec;
-            ui.viewport_w = eng.viewport_w;
-            ui.viewport_h = eng.viewport_h;
-            if let Some(frame) = decoded_frame {
-                ui.frame = Some(frame);
-                ui.frame_seq = self.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
-            }
-            self.request_repaint();
-            return Ok(());
+                mgr.request_repaint();
+            });
         }
+    }
 
+    /// Request an asynchronous refresh of one page (coalesced so at most one is in flight).
+    /// Native WebViews keep themselves up to date.
+    pub fn request_frame_refresh(self: &Arc<Self>, id: &PageId) {
+        if let Ok(page) = self.page(id) {
+            self.spawn_refresh(page);
+        }
+    }
+
+    /// Open a page, starting the engine if needed. Returns as soon as the page exists; `url`
+    /// (blank without one) keeps loading, see [`Self::wait_loaded`].
+    pub async fn open_page(self: &Arc<Self>, url: Option<&str>) -> Result<PageId, String> {
+        let url = url
+            .filter(|u| !u.trim().is_empty())
+            .map(discovery::sanitize_url)
+            .transpose();
+        let opened = match url {
+            Err(e) => Err(e),
+            Ok(url) if self.use_native_webview() => {
+                self.open_native_page(url.as_deref().unwrap_or("about:blank"))
+                    .await
+            }
+            Ok(url) => {
+                self.open_chromium_page(url.filter(|u| u != "about:blank"))
+                    .await
+            }
+        };
+        self.status().last_error = opened.as_ref().err().cloned();
+        self.request_repaint();
+        opened
+    }
+
+    async fn open_native_page(&self, url: &str) -> Result<PageId, String> {
+        let page = self.register_native_page(url);
+        if let Err(e) = self.webview.open(&page, url).await {
+            self.webview.send_close(&page.id);
+            self.remove_page(&page.id);
+            return Err(e);
+        }
+        Ok(page.id.clone())
+    }
+
+    fn register_native_page(&self, url: &str) -> Arc<Page> {
+        let (viewport_w, viewport_h) = self.default_viewport();
+        self.register_page(
+            PageBackend::Native(webview::NativePage::default()),
+            PageState {
+                url: url.to_string(),
+                viewport_w,
+                viewport_h,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Wait for a page that was just opened to load its first address.
+    pub async fn wait_loaded(&self, id: &PageId) -> Result<(), String> {
+        let page = self.page(id)?;
+        match page.chromium() {
+            Some(cdp) => drop(cdp.calls.lock().await),
+            None if page.info().url == "about:blank" => {}
+            None => {
+                page.native()?
+                    .wait_for_load(0, Duration::from_secs(8))
+                    .await
+            }
+        }
+        if page.is_closed() {
+            return page.outcome(Err(String::new()));
+        }
+        let failed = page.state().last_error.clone();
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// End a page. The engine stops with its last one.
+    pub async fn close_page(self: &Arc<Self>, id: &PageId) -> Result<(), String> {
+        let page = self.remove_page(id).ok_or_else(|| no_such_page(id))?;
+        if page.chromium().is_some() {
+            self.finish_chromium_close(&page).await;
+        } else {
+            self.webview.send_close(id);
+        }
         Ok(())
     }
 
-    pub async fn start(&self) -> Result<String, String> {
-        if self.use_native_webview() {
-            let name = self.webview.ensure_started().await?;
-            return Ok(format!("Browser ready ({name})"));
+    pub async fn navigate(self: &Arc<Self>, id: &PageId, raw_url: &str) -> Result<String, String> {
+        let page = self.page(id)?;
+        page.state().last_error = None;
+        let result = async {
+            let url = discovery::sanitize_url(raw_url)?;
+            let Some(cdp) = page.chromium() else {
+                self.webview.navigate(&page, &url).await?;
+                return self.native_snapshot(&page).await;
+            };
+            let _call = self.drive(&page, cdp).await;
+            let sess = &*cdp.session;
+
+            if let Err(e) = chromium::navigate_session(sess, &url).await {
+                self.refresh_chromium_page(&page, true).await;
+                return Err(e);
+            }
+            let snap = build_page_snapshot(sess).await?;
+            self.refresh_chromium_page(&page, true).await;
+            Ok(snap)
         }
-        let mut guard = self.engine.lock().await;
-        let eng = self.ensure_engine(&mut guard).await?;
-        let name = eng.binary_name.clone();
-        self.sync_ui_from_engine(eng, true).await?;
-        Ok(format!("Browser ready ({name})"))
+        .await;
+        page.loaded(result)
     }
 
-    pub async fn navigate(&self, raw_url: &str) -> Result<String, String> {
-        let url = discovery::sanitize_url(raw_url)?;
-        if self.use_native_webview() {
-            self.webview.navigate(&url).await?;
-            return self.native_snapshot().await;
+    pub async fn history_step(self: &Arc<Self>, id: &PageId, delta: i64) -> Result<String, String> {
+        let page = self.page(id)?;
+        page.state().last_error = None;
+        let result = async {
+            let Some(cdp) = page.chromium() else {
+                self.webview.history_step(&page, delta).await?;
+                return self.native_snapshot(&page).await;
+            };
+            let _call = self.drive(&page, cdp).await;
+            let sess = &*cdp.session;
+            let hist = sess.send("Page.getNavigationHistory", json!({})).await?;
+            let cur = hist["currentIndex"].as_i64().unwrap_or(0);
+            let entries = hist["entries"]
+                .as_array()
+                .ok_or_else(|| "missing navigation history".to_string())?;
+            let target_idx = cur + delta;
+            if target_idx < 0 || (target_idx as usize) >= entries.len() {
+                return Err(if delta < 0 {
+                    "already at the beginning of tab history".to_string()
+                } else {
+                    "already at the end of tab history".to_string()
+                });
+            }
+            let entry_id = entries[target_idx as usize]["id"]
+                .as_i64()
+                .ok_or_else(|| "invalid history entry".to_string())?;
+            sess.send("Page.navigateToHistoryEntry", json!({"entryId": entry_id}))
+                .await?;
+            wait_for_ready_state(sess, Duration::from_secs(6)).await;
+            let snap = build_page_snapshot(sess).await?;
+            self.refresh_chromium_page(&page, true).await;
+            Ok(snap)
         }
-        let mut guard = self.engine.lock().await;
-        let eng = self.ensure_engine(&mut guard).await?;
-        let sess = eng
-            .session
-            .as_ref()
-            .ok_or_else(|| "no active browser tab".to_string())?;
-
-        // Errors belong to the page that raised them; without this the new page's snapshot
-        // reports every error from earlier pages too.
-        let _ = sess.console_and_network(true);
-        let nav = sess
-            .send_with_timeout(
-                "Page.navigate",
-                json!({"url": url}),
-                Duration::from_secs(25),
-            )
-            .await?;
-        if let Some(err_text) = nav.get("errorText").and_then(Value::as_str)
-            && !err_text.is_empty()
-        {
-            self.sync_ui_from_engine(eng, true).await?;
-            return Err(format!("navigation failed for `{url}`: {err_text}"));
-        }
-        wait_for_ready_state(sess, Duration::from_secs(10)).await;
-        let snap = build_page_snapshot(sess).await?;
-        self.sync_ui_from_engine(eng, true).await?;
-        Ok(snap)
+        .await;
+        page.loaded(result)
     }
 
-    pub async fn history_step(&self, delta: i64) -> Result<String, String> {
-        if self.use_native_webview() {
-            self.webview.history_step(delta).await?;
-            return self.native_snapshot().await;
+    pub async fn reload(self: &Arc<Self>, id: &PageId) -> Result<String, String> {
+        let page = self.page(id)?;
+        page.state().last_error = None;
+        let result = async {
+            let Some(cdp) = page.chromium() else {
+                self.webview.reload(&page).await?;
+                return self.native_snapshot(&page).await;
+            };
+            let _call = self.drive(&page, cdp).await;
+            let sess = &*cdp.session;
+            sess.send("Page.reload", json!({})).await?;
+            wait_for_ready_state(sess, Duration::from_secs(8)).await;
+            let snap = build_page_snapshot(sess).await?;
+            self.refresh_chromium_page(&page, true).await;
+            Ok(snap)
         }
-        let mut guard = self.engine.lock().await;
-        let eng = self.ensure_engine(&mut guard).await?;
-        let sess = eng
-            .session
-            .as_ref()
-            .ok_or_else(|| "no active browser tab".to_string())?;
-        let hist = sess.send("Page.getNavigationHistory", json!({})).await?;
-        let cur = hist["currentIndex"].as_i64().unwrap_or(0);
-        let entries = hist["entries"]
-            .as_array()
-            .ok_or_else(|| "missing navigation history".to_string())?;
-        let target_idx = cur + delta;
-        if target_idx < 0 || (target_idx as usize) >= entries.len() {
-            return Err(if delta < 0 {
-                "already at the beginning of tab history".to_string()
-            } else {
-                "already at the end of tab history".to_string()
-            });
-        }
-        let entry_id = entries[target_idx as usize]["id"]
-            .as_i64()
-            .ok_or_else(|| "invalid history entry".to_string())?;
-        sess.send("Page.navigateToHistoryEntry", json!({"entryId": entry_id}))
-            .await?;
-        wait_for_ready_state(sess, Duration::from_secs(6)).await;
-        let snap = build_page_snapshot(sess).await?;
-        self.sync_ui_from_engine(eng, true).await?;
-        Ok(snap)
+        .await;
+        page.loaded(result)
     }
 
-    pub async fn reload(&self) -> Result<String, String> {
-        if self.use_native_webview() {
-            self.webview.reload().await?;
-            return self.native_snapshot().await;
+    pub async fn snapshot(self: &Arc<Self>, id: &PageId) -> Result<String, String> {
+        let page = self.page(id)?;
+        let result = async {
+            let Some(cdp) = page.chromium() else {
+                return self.native_snapshot(&page).await;
+            };
+            let _call = self.drive(&page, cdp).await;
+            let sess = &*cdp.session;
+            let snap = build_page_snapshot(sess).await?;
+            self.refresh_chromium_page(&page, true).await;
+            Ok(snap)
         }
-        let mut guard = self.engine.lock().await;
-        let eng = self.ensure_engine(&mut guard).await?;
-        let sess = eng
-            .session
-            .as_ref()
-            .ok_or_else(|| "no active browser tab".to_string())?;
-        sess.send("Page.reload", json!({})).await?;
-        wait_for_ready_state(sess, Duration::from_secs(8)).await;
-        let snap = build_page_snapshot(sess).await?;
-        self.sync_ui_from_engine(eng, true).await?;
-        Ok(snap)
-    }
-
-    pub async fn snapshot(&self) -> Result<String, String> {
-        if self.use_native_webview() {
-            return self.native_snapshot().await;
-        }
-        let mut guard = self.engine.lock().await;
-        let eng = self.ensure_engine(&mut guard).await?;
-        let sess = eng
-            .session
-            .as_ref()
-            .ok_or_else(|| "no active browser tab".to_string())?;
-        let snap = build_page_snapshot(sess).await?;
-        self.sync_ui_from_engine(eng, true).await?;
-        Ok(snap)
+        .await;
+        page.outcome(result)
     }
 
     pub async fn click(
-        &self,
+        self: &Arc<Self>,
+        id: &PageId,
         element_ref: Option<&str>,
         selector: Option<&str>,
         coords: Option<(f64, f64)>,
         button: &str,
         double_click: bool,
     ) -> Result<String, String> {
-        if self.use_native_webview() {
-            let css = if coords.is_some() && element_ref.is_none() && selector.is_none() {
-                None
-            } else {
-                Some(resolve_target_selector(element_ref, selector)?)
+        let page = self.page(id)?;
+        let result = async {
+            let Some(cdp) = page.chromium() else {
+                let css = if coords.is_some() && element_ref.is_none() && selector.is_none() {
+                    None
+                } else {
+                    Some(resolve_target_selector(element_ref, selector)?)
+                };
+                let js = webview::build_click_js(css.as_deref(), coords, button, double_click)?;
+                let val = self
+                    .webview
+                    .eval_raw(&page, &js, Duration::from_secs(12))
+                    .await?;
+                if let Some(err) = val.get("error").and_then(Value::as_str) {
+                    return Err(err.to_string());
+                }
+                let x = val["x"].as_f64().unwrap_or(0.0);
+                let y = val["y"].as_f64().unwrap_or(0.0);
+                let label = val["label"].as_str().unwrap_or("element").to_string();
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let snap = self.native_snapshot(&page).await?;
+                return Ok(format!("Clicked {label} at ({x:.0}, {y:.0})\n\n{snap}"));
             };
-            let js = webview::build_click_js(css.as_deref(), coords, button, double_click)?;
-            let val = self.webview.eval_raw(&js, Duration::from_secs(12)).await?;
-            if let Some(err) = val.get("error").and_then(Value::as_str) {
-                return Err(err.to_string());
-            }
-            let x = val["x"].as_f64().unwrap_or(0.0);
-            let y = val["y"].as_f64().unwrap_or(0.0);
-            let label = val["label"].as_str().unwrap_or("element").to_string();
+            let _call = self.drive(&page, cdp).await;
+            let sess = &*cdp.session;
+
+            let (x, y, label) = if let Some((cx, cy)) = coords {
+                (cx, cy, format!("({cx:.0}, {cy:.0})"))
+            } else {
+                let css = resolve_target_selector(element_ref, selector)?;
+                resolve_element_center(sess, &css).await?
+            };
+
+            let cdp_btn = match button {
+                "right" => "right",
+                "middle" => "middle",
+                _ => "left",
+            };
+            let clicks = if double_click { 2 } else { 1 };
+            dispatch_mouse_click(sess, x, y, cdp_btn, clicks).await?;
             tokio::time::sleep(Duration::from_millis(250)).await;
-            let snap = self.native_snapshot().await?;
-            return Ok(format!("Clicked {label} at ({x:.0}, {y:.0})\n\n{snap}"));
+            wait_for_ready_state(sess, Duration::from_secs(4)).await;
+            let snap = build_page_snapshot(sess).await?;
+            self.refresh_chromium_page(&page, true).await;
+            Ok(format!("Clicked {label} at ({x:.0}, {y:.0})\n\n{snap}"))
         }
-        let mut guard = self.engine.lock().await;
-        let eng = self.ensure_engine(&mut guard).await?;
-        let sess = eng
-            .session
-            .as_ref()
-            .ok_or_else(|| "no active browser tab".to_string())?;
-
-        let (x, y, label) = if let Some((cx, cy)) = coords {
-            (cx, cy, format!("({cx:.0}, {cy:.0})"))
-        } else {
-            let css = resolve_target_selector(element_ref, selector)?;
-            resolve_element_center(sess, &css).await?
-        };
-
-        let cdp_btn = match button {
-            "right" => "right",
-            "middle" => "middle",
-            _ => "left",
-        };
-        let clicks = if double_click { 2 } else { 1 };
-        dispatch_mouse_click(sess, x, y, cdp_btn, clicks).await?;
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        wait_for_ready_state(sess, Duration::from_secs(4)).await;
-        let snap = build_page_snapshot(sess).await?;
-        self.sync_ui_from_engine(eng, true).await?;
-        Ok(format!("Clicked {label} at ({x:.0}, {y:.0})\n\n{snap}"))
+        .await;
+        page.outcome(result)
     }
 
     pub async fn type_text(
-        &self,
+        self: &Arc<Self>,
+        id: &PageId,
         element_ref: Option<&str>,
         selector: Option<&str>,
         text: &str,
         clear: bool,
         submit: bool,
     ) -> Result<String, String> {
-        if self.use_native_webview() {
-            let css = if element_ref.is_some() || selector.is_some() {
-                Some(resolve_target_selector(element_ref, selector)?)
-            } else {
-                None
+        let page = self.page(id)?;
+        let result = async {
+            let Some(cdp) = page.chromium() else {
+                let css = if element_ref.is_some() || selector.is_some() {
+                    Some(resolve_target_selector(element_ref, selector)?)
+                } else {
+                    None
+                };
+                let js = webview::build_type_js(css.as_deref(), text, clear, submit)?;
+                let val = self
+                    .webview
+                    .eval_raw(&page, &js, Duration::from_secs(12))
+                    .await?;
+                if let Some(err) = val.get("error").and_then(Value::as_str) {
+                    return Err(err.to_string());
+                }
+                tokio::time::sleep(Duration::from_millis(if submit { 350 } else { 140 })).await;
+                let snap = self.native_snapshot(&page).await?;
+                return Ok(format!(
+                    "Typed {} chars{}\n\n{snap}",
+                    text.chars().count(),
+                    if submit { " and pressed Enter" } else { "" }
+                ));
             };
-            let js = webview::build_type_js(css.as_deref(), text, clear, submit)?;
-            let val = self.webview.eval_raw(&js, Duration::from_secs(12)).await?;
-            if let Some(err) = val.get("error").and_then(Value::as_str) {
-                return Err(err.to_string());
+            let _call = self.drive(&page, cdp).await;
+            let sess = &*cdp.session;
+
+            if element_ref.is_some() || selector.is_some() {
+                let css = resolve_target_selector(element_ref, selector)?;
+                let (x, y, _) = resolve_element_center(sess, &css).await?;
+                dispatch_mouse_click(sess, x, y, "left", 1).await?;
+                focus_selector(sess, &css).await?;
             }
-            tokio::time::sleep(Duration::from_millis(if submit { 350 } else { 140 })).await;
-            let snap = self.native_snapshot().await?;
-            return Ok(format!(
+
+            if clear {
+                clear_focused_input(sess).await?;
+            }
+
+            if !text.is_empty() {
+                sess.send("Input.insertText", json!({"text": text})).await?;
+            }
+            if submit {
+                dispatch_named_key(sess, "Enter").await?;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                wait_for_ready_state(sess, Duration::from_secs(5)).await;
+            } else {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
+            let snap = build_page_snapshot(sess).await?;
+            self.refresh_chromium_page(&page, true).await;
+            Ok(format!(
                 "Typed {} chars{}\n\n{snap}",
                 text.chars().count(),
                 if submit { " and pressed Enter" } else { "" }
-            ));
+            ))
         }
-        let mut guard = self.engine.lock().await;
-        let eng = self.ensure_engine(&mut guard).await?;
-        let sess = eng
-            .session
-            .as_ref()
-            .ok_or_else(|| "no active browser tab".to_string())?;
-
-        if element_ref.is_some() || selector.is_some() {
-            let css = resolve_target_selector(element_ref, selector)?;
-            let (x, y, _) = resolve_element_center(sess, &css).await?;
-            dispatch_mouse_click(sess, x, y, "left", 1).await?;
-            focus_selector(sess, &css).await?;
-        }
-
-        if clear {
-            clear_focused_input(sess).await?;
-        }
-
-        if !text.is_empty() {
-            sess.send("Input.insertText", json!({"text": text})).await?;
-        }
-        if submit {
-            dispatch_named_key(sess, "Enter").await?;
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            wait_for_ready_state(sess, Duration::from_secs(5)).await;
-        } else {
-            tokio::time::sleep(Duration::from_millis(120)).await;
-        }
-        let snap = build_page_snapshot(sess).await?;
-        self.sync_ui_from_engine(eng, true).await?;
-        Ok(format!(
-            "Typed {} chars{}\n\n{snap}",
-            text.chars().count(),
-            if submit { " and pressed Enter" } else { "" }
-        ))
+        .await;
+        page.outcome(result)
     }
 
-    pub async fn press_key(&self, key: &str) -> Result<String, String> {
-        if self.use_native_webview() {
-            let js = webview::build_press_key_js(key)?;
-            let _ = self.webview.eval_raw(&js, Duration::from_secs(10)).await?;
+    pub async fn press_key(self: &Arc<Self>, id: &PageId, key: &str) -> Result<String, String> {
+        let page = self.page(id)?;
+        let result = async {
+            let Some(cdp) = page.chromium() else {
+                let js = webview::build_press_key_js(key)?;
+                let _ = self
+                    .webview
+                    .eval_raw(&page, &js, Duration::from_secs(10))
+                    .await?;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let snap = self.native_snapshot(&page).await?;
+                return Ok(format!("Pressed `{key}`\n\n{snap}"));
+            };
+            let _call = self.drive(&page, cdp).await;
+            let sess = &*cdp.session;
+            dispatch_named_key(sess, key).await?;
             tokio::time::sleep(Duration::from_millis(200)).await;
-            let snap = self.native_snapshot().await?;
-            return Ok(format!("Pressed `{key}`\n\n{snap}"));
+            let snap = build_page_snapshot(sess).await?;
+            self.refresh_chromium_page(&page, true).await;
+            Ok(format!("Pressed `{key}`\n\n{snap}"))
         }
-        let mut guard = self.engine.lock().await;
-        let eng = self.ensure_engine(&mut guard).await?;
-        let sess = eng
-            .session
-            .as_ref()
-            .ok_or_else(|| "no active browser tab".to_string())?;
-        dispatch_named_key(sess, key).await?;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let snap = build_page_snapshot(sess).await?;
-        self.sync_ui_from_engine(eng, true).await?;
-        Ok(format!("Pressed `{key}`\n\n{snap}"))
+        .await;
+        page.outcome(result)
     }
 
-    pub async fn scroll(&self, direction: &str, amount: f64) -> Result<String, String> {
-        if self.use_native_webview() {
+    pub async fn scroll(
+        self: &Arc<Self>,
+        id: &PageId,
+        direction: &str,
+        amount: f64,
+    ) -> Result<String, String> {
+        let page = self.page(id)?;
+        let result = async {
+        let Some(cdp) = page.chromium() else {
             let js = webview::build_scroll_js(direction, amount);
-            let _ = self.webview.eval_raw(&js, Duration::from_secs(10)).await?;
+            let _ = self.webview.eval_raw(&page, &js, Duration::from_secs(10)).await?;
             tokio::time::sleep(Duration::from_millis(180)).await;
-            return self.native_snapshot().await;
-        }
-        let mut guard = self.engine.lock().await;
-        let eng = self.ensure_engine(&mut guard).await?;
-        let sess = eng
-            .session
-            .as_ref()
-            .ok_or_else(|| "no active browser tab".to_string())?;
+            return self.native_snapshot(&page).await;
+        };
+        let _call = self.drive(&page, cdp).await;
+        let sess = &*cdp.session;
 
         match direction {
             "top" => {
@@ -914,8 +709,9 @@ impl BrowserManager {
                     "right" => (amount.abs(), 0.0),
                     _ => (0.0, amount.abs()),
                 };
-                let cx = (eng.viewport_w as f64) / 2.0;
-                let cy = (eng.viewport_h as f64) / 2.0;
+                let (vp_w, vp_h) = page.viewport();
+                let cx = f64::from(vp_w) / 2.0;
+                let cy = f64::from(vp_h) / 2.0;
                 sess.send(
                     "Input.dispatchMouseEvent",
                     json!({
@@ -931,400 +727,258 @@ impl BrowserManager {
         }
         tokio::time::sleep(Duration::from_millis(180)).await;
         let snap = build_page_snapshot(sess).await?;
-        self.sync_ui_from_engine(eng, true).await?;
+        self.refresh_chromium_page(&page, true).await;
         Ok(snap)
+        }
+        .await;
+        page.outcome(result)
     }
 
-    pub async fn eval_js(&self, expression: &str) -> Result<String, String> {
-        if self.use_native_webview() {
-            let val = self
-                .webview
-                .eval_raw(expression, Duration::from_secs(15))
-                .await?;
-            return match val {
+    pub async fn eval_js(
+        self: &Arc<Self>,
+        id: &PageId,
+        expression: &str,
+    ) -> Result<String, String> {
+        let page = self.page(id)?;
+        let result = async {
+            let Some(cdp) = page.chromium() else {
+                let val = self
+                    .webview
+                    .eval_raw(&page, expression, Duration::from_secs(15))
+                    .await?;
+                return match val {
+                    Value::String(s) => Ok(s),
+                    other => serde_json::to_string_pretty(&other).map_err(|e| e.to_string()),
+                };
+            };
+            let _call = self.drive(&page, cdp).await;
+            let sess = &*cdp.session;
+            let val = eval_raw(sess, expression).await?;
+            self.refresh_chromium_page(&page, true).await;
+            match val {
                 Value::String(s) => Ok(s),
                 other => serde_json::to_string_pretty(&other).map_err(|e| e.to_string()),
-            };
+            }
         }
-        let mut guard = self.engine.lock().await;
-        let eng = self.ensure_engine(&mut guard).await?;
-        let sess = eng
-            .session
-            .as_ref()
-            .ok_or_else(|| "no active browser tab".to_string())?;
-        let val = eval_raw(sess, expression).await?;
-        self.sync_ui_from_engine(eng, true).await?;
-        match val {
-            Value::String(s) => Ok(s),
-            other => serde_json::to_string_pretty(&other).map_err(|e| e.to_string()),
-        }
+        .await;
+        page.outcome(result)
     }
 
-    pub async fn screenshot(&self, full_page: bool) -> Result<String, String> {
-        if self.use_native_webview() {
-            let bytes = self.webview.screenshot_png().await?;
-            let (vp_w, vp_h) = {
-                let ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
-                (ui.viewport_w, ui.viewport_h)
-            };
-            return save_screenshot_png(&bytes, false, vp_w, vp_h);
-        }
-        let mut guard = self.engine.lock().await;
-        let eng = self.ensure_engine(&mut guard).await?;
-        let sess = eng
-            .session
-            .as_ref()
-            .ok_or_else(|| "no active browser tab".to_string())?;
-
-        let shot = sess
-            .send_with_timeout(
-                "Page.captureScreenshot",
-                json!({
-                    "format": "png",
-                    "captureBeyondViewport": full_page,
-                }),
-                Duration::from_secs(20),
-            )
-            .await?;
-        let b64 = shot["data"]
-            .as_str()
-            .ok_or_else(|| "browser returned empty screenshot".to_string())?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(b64)
-            .map_err(|e| format!("invalid base64 screenshot: {e}"))?;
-
-        let out = save_screenshot_png(&bytes, full_page, eng.viewport_w, eng.viewport_h)?;
-        self.sync_ui_from_engine(eng, true).await?;
-        Ok(out)
-    }
-
-    pub async fn tabs_action(
-        &self,
-        action: &str,
-        url: Option<&str>,
-        tab_id: Option<&str>,
+    pub async fn screenshot(
+        self: &Arc<Self>,
+        id: &PageId,
+        full_page: bool,
     ) -> Result<String, String> {
-        if self.use_native_webview() {
-            return match self.webview.tabs_action(action, url, tab_id).await? {
-                webview::TabsCommandResult::Opened { id, url } => {
-                    Ok(format!("Opened tab {id} ({url})"))
-                }
-                webview::TabsCommandResult::Switched { id } => {
-                    let snap = self.native_snapshot().await.unwrap_or_default();
-                    if snap.is_empty() {
-                        Ok(format!("Switched to tab {id}"))
-                    } else {
-                        Ok(format!("Switched to tab {id}\n\n{snap}"))
-                    }
-                }
-                webview::TabsCommandResult::Closed { id, .. } => Ok(format!("Closed tab {id}")),
-                webview::TabsCommandResult::Listed(tabs) => {
-                    if tabs.is_empty() {
-                        return Ok("No open tabs.".to_string());
-                    }
-                    let mut out = String::new();
-                    for (i, t) in tabs.iter().enumerate() {
-                        let marker = if t.active { "*" } else { " " };
-                        out.push_str(&format!(
-                            "{marker} [{}] {} — {} (id: {})\n",
-                            i + 1,
-                            if t.title.is_empty() {
-                                "(untitled)"
-                            } else {
-                                &t.title
-                            },
-                            t.url,
-                            t.id
-                        ));
-                    }
-                    Ok(out.trim_end().to_string())
-                }
+        let page = self.page(id)?;
+        let result = async {
+            let Some(cdp) = page.chromium() else {
+                let bytes = self.webview.screenshot_png(&page).await?;
+                let (vp_w, vp_h) = page.viewport();
+                return save_screenshot_png(&bytes, false, vp_w, vp_h);
             };
-        }
-        let mut guard = self.engine.lock().await;
-        let eng = self.ensure_engine(&mut guard).await?;
+            let _call = self.drive(&page, cdp).await;
+            let sess = &*cdp.session;
 
-        match action {
-            "open" | "new" => {
-                let target_url = match url {
-                    Some(u) if !u.trim().is_empty() => discovery::sanitize_url(u)?,
-                    _ => "about:blank".to_string(),
-                };
-                let created = open_cdp_tab(eng.port, &target_url).await?;
-                self.connect_to_tab(eng, &created.id, &created.ws_url)
-                    .await?;
-                if target_url != "about:blank"
-                    && let Some(sess) = eng.session.as_ref()
-                {
-                    wait_for_ready_state(sess, Duration::from_secs(8)).await;
-                }
-                self.sync_ui_from_engine(eng, true).await?;
-                Ok(format!("Opened tab {} ({target_url})", created.id))
-            }
-            "switch" | "activate" => {
-                let wanted = tab_id
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| "missing `tab_id` for switch action".to_string())?;
-                let tabs = fetch_cdp_tabs(eng.port).await?;
-                let found = tabs
-                    .into_iter()
-                    .find(|t| t.id == wanted)
-                    .ok_or_else(|| format!("tab `{wanted}` not found"))?;
-                let _ = activate_cdp_tab(eng.port, &found.id).await;
-                self.connect_to_tab(eng, &found.id, &found.ws_url).await?;
-                self.sync_ui_from_engine(eng, true).await?;
-                Ok(format!("Switched to tab {} ({})", found.id, found.url))
-            }
-            "close" => {
-                let target = tab_id
-                    .filter(|s| !s.trim().is_empty())
-                    .map(ToString::to_string)
-                    .or_else(|| eng.active_tab_id.clone())
-                    .ok_or_else(|| "no tab to close".to_string())?;
-                let closing_active = eng.active_tab_id.as_deref() == Some(target.as_str());
-                if closing_active && let Some(sess) = eng.session.take() {
-                    sess.close().await;
-                    eng.active_tab_id = None;
-                }
-                let _ = close_cdp_tab(eng.port, &target).await;
-                let remaining = fetch_cdp_tabs(eng.port).await.unwrap_or_default();
-                if eng.session.is_none() {
-                    if let Some(next) = remaining.first() {
-                        self.connect_to_tab(eng, &next.id, &next.ws_url).await?;
-                    } else {
-                        let created = open_cdp_tab(eng.port, "about:blank").await?;
-                        self.connect_to_tab(eng, &created.id, &created.ws_url)
-                            .await?;
-                    }
-                }
-                self.sync_ui_from_engine(eng, true).await?;
-                Ok(format!("Closed tab {target}"))
-            }
-            _ => {
-                self.sync_ui_from_engine(eng, false).await?;
-                let tabs = fetch_cdp_tabs(eng.port).await?;
-                if tabs.is_empty() {
-                    return Ok("No open tabs.".to_string());
-                }
-                let active_id = eng.active_tab_id.as_deref();
-                let mut out = String::new();
-                for (i, t) in tabs.iter().enumerate() {
-                    let marker = if active_id == Some(t.id.as_str()) {
-                        "*"
-                    } else {
-                        " "
-                    };
-                    out.push_str(&format!(
-                        "{marker} [{}] {} — {} (id: {})\n",
-                        i + 1,
-                        if t.title.is_empty() {
-                            "(untitled)"
-                        } else {
-                            &t.title
-                        },
-                        t.url,
-                        t.id
-                    ));
-                }
-                Ok(out.trim_end().to_string())
-            }
+            let shot = sess
+                .send_with_timeout(
+                    "Page.captureScreenshot",
+                    json!({
+                        "format": "png",
+                        "captureBeyondViewport": full_page,
+                    }),
+                    Duration::from_secs(20),
+                )
+                .await?;
+            let b64 = shot["data"]
+                .as_str()
+                .ok_or_else(|| "browser returned empty screenshot".to_string())?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .map_err(|e| format!("invalid base64 screenshot: {e}"))?;
+
+            let (vp_w, vp_h) = page.viewport();
+            let out = save_screenshot_png(&bytes, full_page, vp_w, vp_h)?;
+            self.refresh_chromium_page(&page, true).await;
+            Ok(out)
         }
+        .await;
+        page.outcome(result)
     }
 
-    pub async fn console_logs(&self, clear: bool) -> Result<String, String> {
-        if self.use_native_webview() {
-            let (logs, net_errs) = self.webview.console_and_network(clear);
-            if clear {
-                let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
-                ui.console_logs.clear();
-                ui.network_errors.clear();
-                ui.error_count = 0;
-                drop(ui);
-                self.request_repaint();
-            }
-            return Ok(format_console_logs(&logs, &net_errs));
-        }
-        let mut guard = self.engine.lock().await;
-        let eng = self.ensure_engine(&mut guard).await?;
-        let sess = eng
-            .session
-            .as_ref()
-            .ok_or_else(|| "no active browser tab".to_string())?;
-        let (logs, net_errs) = sess.console_and_network(clear);
-        self.sync_ui_from_engine(eng, false).await?;
+    pub async fn console_logs(&self, id: &PageId, clear: bool) -> Result<String, String> {
+        let (logs, net_errs) = self.page(id)?.console_and_network(clear);
+        self.request_repaint();
         Ok(format_console_logs(&logs, &net_errs))
     }
 
-    async fn native_snapshot(&self) -> Result<String, String> {
+    async fn native_snapshot(&self, page: &Arc<Page>) -> Result<String, String> {
         let js = build_snapshot_js();
-        let val = self.webview.eval_raw(&js, Duration::from_secs(12)).await?;
-        let err_count = self.webview.error_count();
-        Ok(format_page_snapshot(&val, err_count))
+        let val = self
+            .webview
+            .eval_raw(page, &js, Duration::from_secs(12))
+            .await?;
+        Ok(format_page_snapshot(&val, page.error_count()))
     }
 
     pub async fn wait_for(
-        &self,
+        self: &Arc<Self>,
+        id: &PageId,
         selector: Option<&str>,
         text: Option<&str>,
         timeout_ms: u64,
     ) -> Result<String, String> {
-        let timeout = Duration::from_millis(timeout_ms.clamp(100, 30_000));
-        if self.use_native_webview() {
+        let page = self.page(id)?;
+        let result = async {
+            let timeout = Duration::from_millis(timeout_ms.clamp(100, 30_000));
+            let Some(cdp) = page.chromium() else {
+                if selector.is_none() && text.is_none() {
+                    tokio::time::sleep(timeout.min(Duration::from_secs(10))).await;
+                    return self.native_snapshot(&page).await;
+                }
+                let deadline = Instant::now() + timeout;
+                while Instant::now() < deadline && !page.is_closed() {
+                    let matched = if let Some(sel) = selector {
+                        let js = format!(
+                            "Boolean(document.querySelector({}))",
+                            serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string())
+                        );
+                        self.webview
+                            .eval_raw(&page, &js, Duration::from_secs(3))
+                            .await
+                            .ok()
+                            .and_then(|v| v.as_bool())
+                            == Some(true)
+                    } else if let Some(needle) = text {
+                        let js = format!(
+                            "(document.body && document.body.innerText || '').includes({})",
+                            serde_json::to_string(needle).unwrap_or_else(|_| "\"\"".to_string())
+                        );
+                        self.webview
+                            .eval_raw(&page, &js, Duration::from_secs(3))
+                            .await
+                            .ok()
+                            .and_then(|v| v.as_bool())
+                            == Some(true)
+                    } else {
+                        true
+                    };
+                    if matched {
+                        return self.native_snapshot(&page).await;
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                return Err(format!(
+                    "timed out after {}ms waiting for {}",
+                    timeout.as_millis(),
+                    selector
+                        .map(|s| format!("selector `{s}`"))
+                        .or_else(|| text.map(|t| format!("text `{t}`")))
+                        .unwrap_or_else(|| "condition".to_string())
+                ));
+            };
+            let _call = self.drive(&page, cdp).await;
+            let sess = &*cdp.session;
+
             if selector.is_none() && text.is_none() {
                 tokio::time::sleep(timeout.min(Duration::from_secs(10))).await;
-                return self.native_snapshot().await;
+                let snap = build_page_snapshot(sess).await?;
+                self.refresh_chromium_page(&page, true).await;
+                return Ok(snap);
             }
+
             let deadline = Instant::now() + timeout;
-            while Instant::now() < deadline {
+            while Instant::now() < deadline && !page.is_closed() {
                 let matched = if let Some(sel) = selector {
                     let js = format!(
                         "Boolean(document.querySelector({}))",
                         serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string())
                     );
-                    self.webview
-                        .eval_raw(&js, Duration::from_secs(3))
-                        .await
-                        .ok()
-                        .and_then(|v| v.as_bool())
-                        == Some(true)
+                    eval_raw(sess, &js).await.ok().and_then(|v| v.as_bool()) == Some(true)
                 } else if let Some(needle) = text {
                     let js = format!(
                         "(document.body && document.body.innerText || '').includes({})",
                         serde_json::to_string(needle).unwrap_or_else(|_| "\"\"".to_string())
                     );
-                    self.webview
-                        .eval_raw(&js, Duration::from_secs(3))
-                        .await
-                        .ok()
-                        .and_then(|v| v.as_bool())
-                        == Some(true)
+                    eval_raw(sess, &js).await.ok().and_then(|v| v.as_bool()) == Some(true)
                 } else {
                     true
                 };
                 if matched {
-                    return self.native_snapshot().await;
+                    let snap = build_page_snapshot(sess).await?;
+                    self.refresh_chromium_page(&page, true).await;
+                    return Ok(snap);
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
-            return Err(format!(
+
+            self.refresh_chromium_page(&page, true).await;
+            Err(format!(
                 "timed out after {}ms waiting for {}",
                 timeout.as_millis(),
                 selector
                     .map(|s| format!("selector `{s}`"))
                     .or_else(|| text.map(|t| format!("text `{t}`")))
                     .unwrap_or_else(|| "condition".to_string())
-            ));
+            ))
         }
-        let mut guard = self.engine.lock().await;
-        let eng = self.ensure_engine(&mut guard).await?;
-        let sess = eng
-            .session
-            .as_ref()
-            .ok_or_else(|| "no active browser tab".to_string())?;
-
-        if selector.is_none() && text.is_none() {
-            tokio::time::sleep(timeout.min(Duration::from_secs(10))).await;
-            let snap = build_page_snapshot(sess).await?;
-            self.sync_ui_from_engine(eng, true).await?;
-            return Ok(snap);
-        }
-
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
-            let matched = if let Some(sel) = selector {
-                let js = format!(
-                    "Boolean(document.querySelector({}))",
-                    serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string())
-                );
-                eval_raw(sess, &js).await.ok().and_then(|v| v.as_bool()) == Some(true)
-            } else if let Some(needle) = text {
-                let js = format!(
-                    "(document.body && document.body.innerText || '').includes({})",
-                    serde_json::to_string(needle).unwrap_or_else(|_| "\"\"".to_string())
-                );
-                eval_raw(sess, &js).await.ok().and_then(|v| v.as_bool()) == Some(true)
-            } else {
-                true
-            };
-            if matched {
-                let snap = build_page_snapshot(sess).await?;
-                self.sync_ui_from_engine(eng, true).await?;
-                return Ok(snap);
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-
-        self.sync_ui_from_engine(eng, true).await?;
-        Err(format!(
-            "timed out after {}ms waiting for {}",
-            timeout.as_millis(),
-            selector
-                .map(|s| format!("selector `{s}`"))
-                .or_else(|| text.map(|t| format!("text `{t}`")))
-                .unwrap_or_else(|| "condition".to_string())
-        ))
+        .await;
+        page.outcome(result)
     }
 
-    pub async fn resize_viewport(&self, width: u32, height: u32) -> Result<(), String> {
-        let w = width.clamp(360, 2560);
-        let h = height.clamp(240, 1600);
-        {
-            let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
-            ui.viewport_w = w;
-            ui.viewport_h = h;
-        }
-        let mut guard = self.engine.lock().await;
-        if let Some(eng) = guard.as_mut()
-            && (eng.viewport_w != w || eng.viewport_h != h)
-        {
-            eng.viewport_w = w;
-            eng.viewport_h = h;
-            if let Some(sess) = eng.session.as_ref() {
-                let _ = sess
-                    .send(
-                        "Emulation.setDeviceMetricsOverride",
-                        json!({
-                            "width": w,
-                            "height": h,
-                            "deviceScaleFactor": 1,
-                            "mobile": false,
-                        }),
-                    )
-                    .await;
-                let _ = sess.start_screencast(w, h).await;
+    /// Give a page the size it is shown at. Native WebViews take theirs from the bounds the app
+    /// passes each frame.
+    pub async fn resize_page(&self, id: &PageId, width: u32, height: u32) -> Result<(), String> {
+        let size = (width.clamp(360, 2560), height.clamp(240, 1600));
+        let page = self.page(id)?;
+        self.set_default_viewport(size);
+        let Some(cdp) = page.chromium() else {
+            return Ok(());
+        };
+        if page.viewport() != size {
+            {
+                let mut state = page.state();
+                (state.viewport_w, state.viewport_h) = size;
             }
-            let _ = self.sync_ui_from_engine(eng, true).await;
+            cdp.resize(size).await;
+            self.refresh_chromium_page(&page, true).await;
         }
         Ok(())
     }
 
-    /// Forward a direct user click from Oxi's Browser panel viewport.
+    /// Forward a direct user click from Oxi's Browser panel viewport. Like the other `user_`
+    /// calls, only for Chromium pages: native WebViews take input from the OS.
     pub async fn user_click(
-        &self,
+        self: &Arc<Self>,
+        id: &PageId,
         x: f64,
         y: f64,
         button: &str,
         clicks: u32,
     ) -> Result<(), String> {
-        let guard = self.engine.lock().await;
-        let Some(eng) = guard.as_ref() else {
-            return Ok(());
-        };
-        if let Some(sess) = eng.session.as_ref() {
-            dispatch_mouse_click(sess, x, y, button, clicks).await?;
+        let page = self.page(id)?;
+        if let Some(cdp) = page.chromium() {
+            let _input = cdp.input.lock().await;
+            page.outcome(dispatch_mouse_click(&cdp.session, x, y, button, clicks).await)?;
         }
-        self.after_user_input(guard, Duration::from_millis(120))
-            .await
+        self.after_user_input(&page, Duration::from_millis(120))
+            .await;
+        Ok(())
     }
 
     /// Forward a direct user mouse wheel event from Oxi's Browser panel viewport.
-    pub async fn user_wheel(&self, x: f64, y: f64, dx: f64, dy: f64) -> Result<(), String> {
-        let guard = self.engine.lock().await;
-        let Some(eng) = guard.as_ref() else {
-            return Ok(());
-        };
-        if let Some(sess) = eng.session.as_ref() {
-            let _ = sess
+    pub async fn user_wheel(
+        self: &Arc<Self>,
+        id: &PageId,
+        x: f64,
+        y: f64,
+        dx: f64,
+        dy: f64,
+    ) -> Result<(), String> {
+        let page = self.page(id)?;
+        if let Some(cdp) = page.chromium() {
+            let _input = cdp.input.lock().await;
+            let _ = cdp
+                .session
                 .send(
                     "Input.dispatchMouseEvent",
                     json!({
@@ -1337,148 +991,41 @@ impl BrowserManager {
                 )
                 .await;
         }
-        self.after_user_input(guard, Duration::from_millis(80))
-            .await
+        self.after_user_input(&page, Duration::from_millis(80))
+            .await;
+        Ok(())
     }
 
     /// Forward direct text typing from Oxi's Browser panel viewport.
-    pub async fn user_insert_text(&self, text: &str) -> Result<(), String> {
-        let guard = self.engine.lock().await;
-        let Some(eng) = guard.as_ref() else {
-            return Ok(());
-        };
-        if let Some(sess) = eng.session.as_ref() {
-            let _ = sess.send("Input.insertText", json!({"text": text})).await;
+    pub async fn user_insert_text(self: &Arc<Self>, id: &PageId, text: &str) -> Result<(), String> {
+        let page = self.page(id)?;
+        if let Some(cdp) = page.chromium() {
+            let _input = cdp.input.lock().await;
+            let _ = cdp
+                .session
+                .send("Input.insertText", json!({"text": text}))
+                .await;
         }
-        self.after_user_input(guard, Duration::from_millis(60))
-            .await
+        self.after_user_input(&page, Duration::from_millis(60))
+            .await;
+        Ok(())
     }
 
     /// Forward a direct special key from Oxi's Browser panel viewport.
-    pub async fn user_press_key(&self, key: &str) -> Result<(), String> {
-        let guard = self.engine.lock().await;
-        let Some(eng) = guard.as_ref() else {
-            return Ok(());
-        };
-        if let Some(sess) = eng.session.as_ref() {
-            let _ = dispatch_named_key(sess, key).await;
+    pub async fn user_press_key(self: &Arc<Self>, id: &PageId, key: &str) -> Result<(), String> {
+        let page = self.page(id)?;
+        if let Some(cdp) = page.chromium() {
+            let _input = cdp.input.lock().await;
+            let _ = dispatch_named_key(&cdp.session, key).await;
         }
-        self.after_user_input(guard, Duration::from_millis(80))
-            .await
+        self.after_user_input(&page, Duration::from_millis(80))
+            .await;
+        Ok(())
     }
 }
 
-fn decode_frame(bytes: &[u8]) -> Option<FrameImage> {
-    let rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    Some(FrameImage {
-        width: w as usize,
-        height: h as usize,
-        rgba: rgba.into_raw(),
-    })
-}
-
-#[derive(Debug, Clone)]
-struct CdpTabTarget {
-    id: String,
-    title: String,
-    url: String,
-    ws_url: String,
-}
-
-async fn fetch_cdp_tabs(port: u16) -> Result<Vec<CdpTabTarget>, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client
-        .get(format!("http://127.0.0.1:{port}/json/list"))
-        .send()
-        .await
-        .map_err(|e| format!("failed listing CDP tabs: {e}"))?;
-    let list: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("invalid CDP tab list JSON: {e}"))?;
-    let mut tabs = Vec::new();
-    if let Some(arr) = list.as_array() {
-        for item in arr {
-            if item["type"].as_str() != Some("page") {
-                continue;
-            }
-            let Some(id) = item["id"].as_str() else {
-                continue;
-            };
-            let Some(ws_url) = item["webSocketDebuggerUrl"].as_str() else {
-                continue;
-            };
-            tabs.push(CdpTabTarget {
-                id: id.to_string(),
-                title: item["title"].as_str().unwrap_or("").to_string(),
-                url: item["url"].as_str().unwrap_or("").to_string(),
-                ws_url: ws_url.to_string(),
-            });
-        }
-    }
-    Ok(tabs)
-}
-
-async fn open_cdp_tab(port: u16, url: &str) -> Result<CdpTabTarget, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let encoded: String = url::form_urlencoded::byte_serialize(url.as_bytes()).collect();
-    let endpoint = format!("http://127.0.0.1:{port}/json/new?{encoded}");
-    // Newer Chromium requires PUT for /json/new; fall back to GET for older builds.
-    let resp = match client.put(&endpoint).send().await {
-        Ok(r) if r.status().is_success() => r,
-        _ => client
-            .get(&endpoint)
-            .send()
-            .await
-            .map_err(|e| format!("failed opening CDP tab: {e}"))?,
-    };
-    let item: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("invalid CDP new-tab JSON: {e}"))?;
-    let id = item["id"]
-        .as_str()
-        .ok_or_else(|| "new tab missing id".to_string())?;
-    let ws_url = item["webSocketDebuggerUrl"]
-        .as_str()
-        .ok_or_else(|| "new tab missing webSocketDebuggerUrl".to_string())?;
-    Ok(CdpTabTarget {
-        id: id.to_string(),
-        title: item["title"].as_str().unwrap_or("").to_string(),
-        url: item["url"].as_str().unwrap_or(url).to_string(),
-        ws_url: ws_url.to_string(),
-    })
-}
-
-async fn activate_cdp_tab(port: u16, tab_id: &str) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let _ = client
-        .get(format!("http://127.0.0.1:{port}/json/activate/{tab_id}"))
-        .send()
-        .await;
-    Ok(())
-}
-
-async fn close_cdp_tab(port: u16, tab_id: &str) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let _ = client
-        .get(format!("http://127.0.0.1:{port}/json/close/{tab_id}"))
-        .send()
-        .await;
-    Ok(())
+fn no_such_page(id: &PageId) -> String {
+    format!("page `{id}` not found; it may have been closed")
 }
 
 async fn eval_raw(sess: &cdp::CdpSession, expression: &str) -> Result<Value, String> {
@@ -1506,7 +1053,7 @@ async fn eval_raw(sess: &cdp::CdpSession, expression: &str) -> Result<Value, Str
 
 async fn wait_for_ready_state(sess: &cdp::CdpSession, max_wait: Duration) {
     let deadline = Instant::now() + max_wait;
-    while Instant::now() < deadline {
+    while Instant::now() < deadline && sess.is_alive() {
         if let Ok(Value::String(state)) = eval_raw(sess, "document.readyState").await
             && (state == "complete" || state == "interactive")
         {
@@ -1866,6 +1413,7 @@ async fn build_page_snapshot(sess: &cdp::CdpSession) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::fake_chromium::FakeChromium;
     use super::*;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
@@ -1902,6 +1450,285 @@ mod tests {
         assert_eq!(resp.status(), 401);
     }
 
+    /// Wait for something the engine does in the background.
+    async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..200 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("timed out waiting: {what}");
+    }
+
+    const A: &str = "http://localhost:3000/a";
+    const B: &str = "http://localhost:3000/b";
+
+    async fn open(mgr: &Arc<BrowserManager>, url: &str) -> PageId {
+        let page = mgr.open_page(Some(url)).await.unwrap();
+        mgr.wait_loaded(&page).await.unwrap();
+        page
+    }
+
+    fn url_of(mgr: &BrowserManager, page: &PageId) -> String {
+        mgr.page_snapshot(page).unwrap().url
+    }
+
+    #[tokio::test]
+    async fn two_pages_navigate_apart() {
+        let (_fake, mgr) = FakeChromium::start().await;
+        let (a, b) = (open(&mgr, A).await, open(&mgr, B).await);
+        assert_ne!(a, b);
+
+        let snap = mgr.navigate(&a, "http://localhost:3000/a2").await.unwrap();
+
+        assert!(snap.contains("URL: http://localhost:3000/a2"), "{snap}");
+        assert_eq!(url_of(&mgr, &a), "http://localhost:3000/a2");
+        assert_eq!(url_of(&mgr, &b), B);
+        assert_eq!(mgr.eval_js(&b, "location.href").await.unwrap(), B);
+        let back = |page| mgr.page_snapshot(page).unwrap().can_go_back;
+        assert!(back(&a));
+        assert!(
+            !back(&b),
+            "a page's own first address has nothing before it"
+        );
+    }
+
+    #[tokio::test]
+    async fn console_and_errors_stay_with_their_page() {
+        let (fake, mgr) = FakeChromium::start().await;
+        let (a, b) = (open(&mgr, A).await, open(&mgr, B).await);
+
+        fake.log_error(&fake.showing(A), "from a");
+        eventually("the error to arrive", || {
+            mgr.page_snapshot(&a).unwrap().error_count == 1
+        })
+        .await;
+
+        assert_eq!(mgr.page_snapshot(&b).unwrap().error_count, 0);
+        assert!(
+            mgr.console_logs(&b, true)
+                .await
+                .unwrap()
+                .starts_with("No console")
+        );
+        assert!(
+            mgr.console_logs(&a, false)
+                .await
+                .unwrap()
+                .contains("from a")
+        );
+    }
+
+    #[tokio::test]
+    async fn input_and_size_reach_only_the_page_named() {
+        let (fake, mgr) = FakeChromium::start().await;
+        let (a, b) = (open(&mgr, A).await, open(&mgr, B).await);
+
+        mgr.user_insert_text(&a, "for a").await.unwrap();
+        mgr.type_text(&b, None, None, "for b", false, false)
+            .await
+            .unwrap();
+        mgr.resize_page(&b, 700, 500).await.unwrap();
+        mgr.note_agent_activity(&b, "Agent typing");
+
+        assert_eq!(fake.typed(&fake.showing(A)), "for a");
+        assert_eq!(fake.typed(&fake.showing(B)), "for b");
+        let (a, b) = (
+            mgr.page_snapshot(&a).unwrap(),
+            mgr.page_snapshot(&b).unwrap(),
+        );
+        assert_eq!(
+            (a.viewport_w, a.viewport_h),
+            (DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H)
+        );
+        assert_eq!((b.viewport_w, b.viewport_h), (700, 500));
+        assert!(a.agent_activity.is_none());
+        assert_eq!(b.agent_activity.unwrap().label, "Agent typing");
+    }
+
+    #[tokio::test]
+    async fn a_slow_call_holds_up_only_its_own_page() {
+        let (_fake, mgr) = FakeChromium::start().await;
+        let (a, b) = (open(&mgr, A).await, open(&mgr, B).await);
+        let slow = tokio::spawn({
+            let (mgr, a) = (Arc::clone(&mgr), a.clone());
+            async move { mgr.eval_js(&a, "slow").await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let quick = tokio::time::timeout(Duration::from_secs(5), async {
+            mgr.snapshot(&b).await.unwrap();
+            let c = open(&mgr, "http://localhost:3000/c").await;
+            mgr.close_page(&c).await.unwrap();
+        });
+        quick.await.expect("other pages should not wait");
+        assert!(!slow.is_finished());
+
+        // Closing the page answers the call still running on it.
+        mgr.close_page(&a).await.unwrap();
+        let err = slow.await.unwrap().unwrap_err();
+        assert_eq!(err, format!("page `{a}` was closed"));
+    }
+
+    #[tokio::test]
+    async fn a_closed_or_unknown_page_is_an_error() {
+        let (_fake, mgr) = FakeChromium::start().await;
+        let (a, b) = (open(&mgr, A).await, open(&mgr, B).await);
+        mgr.close_page(&a).await.unwrap();
+
+        for id in [a, PageId::new("nope")] {
+            let calls = [
+                mgr.navigate(&id, B).await,
+                mgr.history_step(&id, -1).await,
+                mgr.reload(&id).await,
+                mgr.snapshot(&id).await,
+                mgr.click(&id, None, None, Some((1.0, 1.0)), "left", false)
+                    .await,
+                mgr.type_text(&id, None, None, "x", false, false).await,
+                mgr.press_key(&id, "Enter").await,
+                mgr.scroll(&id, "down", 10.0).await,
+                mgr.eval_js(&id, "1").await,
+                mgr.screenshot(&id, false).await,
+                mgr.console_logs(&id, false).await,
+                mgr.wait_for(&id, None, None, 100).await,
+                mgr.resize_page(&id, 800, 600).await.map(|()| String::new()),
+                mgr.user_click(&id, 1.0, 1.0, "left", 1)
+                    .await
+                    .map(|()| String::new()),
+                mgr.user_wheel(&id, 1.0, 1.0, 0.0, 1.0)
+                    .await
+                    .map(|()| String::new()),
+                mgr.user_insert_text(&id, "x").await.map(|()| String::new()),
+                mgr.user_press_key(&id, "Enter")
+                    .await
+                    .map(|()| String::new()),
+                mgr.close_page(&id).await.map(|()| String::new()),
+            ];
+            for call in calls {
+                assert_eq!(call.unwrap_err(), no_such_page(&id));
+            }
+            assert!(mgr.page_snapshot(&id).is_none());
+        }
+        assert_eq!(url_of(&mgr, &b), B);
+    }
+
+    #[tokio::test]
+    async fn only_shown_or_driven_pages_stream() {
+        let (fake, mgr) = FakeChromium::start().await;
+        let (a, b) = (mgr.open_page(None).await.unwrap(), open(&mgr, B).await);
+        let blank = fake.showing("about:blank");
+        let streaming = || (fake.streaming(&blank), fake.streaming(&fake.showing(B)));
+        eventually("the page being driven to stream", || {
+            streaming() == (false, true)
+        })
+        .await;
+
+        mgr.set_shown(&[a.clone(), b.clone()]);
+        eventually("both shown pages to stream", || streaming() == (true, true)).await;
+        fake.paint(&blank);
+        eventually("the frame to reach its page", || {
+            mgr.page_snapshot(&a).unwrap().frame.is_some()
+        })
+        .await;
+        assert!(mgr.page_snapshot(&b).unwrap().frame.is_none());
+
+        mgr.set_shown(std::slice::from_ref(&b));
+        eventually("the hidden page to stop", || streaming() == (false, true)).await;
+    }
+
+    #[tokio::test]
+    async fn the_engine_starts_without_a_page_and_stops_with_its_last() {
+        let (fake, mgr) = FakeChromium::start().await;
+        mgr.ensure_chromium(&mut *mgr.engine.lock().await)
+            .await
+            .map(|_| ())
+            .unwrap();
+        assert!(mgr.engine_status().running);
+        assert!(mgr.pages().is_empty());
+
+        let (a, b) = (open(&mgr, A).await, open(&mgr, B).await);
+        assert_eq!(fake.target_ids().len(), 2, "the startup page is not a page");
+        mgr.close_page(&a).await.unwrap();
+        assert!(mgr.engine_status().running);
+        assert!(!fake.has_quit());
+
+        mgr.close_page(&b).await.unwrap();
+        assert!(mgr.pages().is_empty());
+        assert!(!mgr.engine_status().running);
+        assert!(fake.has_quit());
+    }
+
+    #[tokio::test]
+    async fn a_popup_names_the_page_that_opened_it() {
+        let (fake, mgr) = FakeChromium::start().await;
+        let (_a, b) = (open(&mgr, A).await, open(&mgr, B).await);
+
+        fake.open_popup(&fake.showing(B));
+        let mut popups = Vec::new();
+        eventually("the popup", || {
+            popups.extend(mgr.take_popups());
+            !popups.is_empty()
+        })
+        .await;
+
+        assert_eq!(popups.len(), 1);
+        assert_eq!(popups[0].opener, Some(b));
+        assert!(mgr.snapshot(&popups[0].page).await.is_ok());
+        assert_eq!(mgr.pages().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn pages_that_end_by_themselves_are_gone() {
+        let (fake, mgr) = FakeChromium::start().await;
+        let (a, b) = (open(&mgr, A).await, open(&mgr, B).await);
+        fake.destroy(&fake.showing(A));
+        eventually("the closed page to go", || mgr.page_snapshot(&a).is_none()).await;
+        assert!(mgr.page_snapshot(&b).is_some());
+
+        fake.crash();
+        eventually("the engine to notice the crash", || {
+            !mgr.engine_status().running
+        })
+        .await;
+        assert!(mgr.pages().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_page_that_cannot_load_stays_open_with_its_error() {
+        let (_fake, mgr) = FakeChromium::start().await;
+        let refused = "http://localhost:3000/refused";
+        let page = mgr.open_page(Some(refused)).await.unwrap();
+        assert_eq!(url_of(&mgr, &page), refused, "named while it loads");
+        let err = mgr.wait_loaded(&page).await.unwrap_err();
+        assert!(err.contains("ERR_CONNECTION_REFUSED"), "{err}");
+        assert_eq!(
+            mgr.page_snapshot(&page).unwrap().last_error.as_ref(),
+            Some(&err)
+        );
+
+        mgr.reload(&page).await.unwrap();
+        assert_eq!(mgr.page_snapshot(&page).unwrap().last_error, None);
+    }
+
+    #[tokio::test]
+    async fn a_shown_page_comes_to_the_front_of_its_window() {
+        let (fake, mgr) = FakeChromium::start().await;
+        let a = open(&mgr, A).await;
+        mgr.set_shown(std::slice::from_ref(&a));
+        let target = fake.showing(A);
+        let raised = || {
+            fake.commands(&target)
+                .iter()
+                .filter(|c| *c == "Page.bringToFront")
+                .count()
+        };
+        eventually("the page to be raised", || raised() == 1).await;
+        // Its popup opens as a tab over it, and would freeze its picture.
+        fake.open_popup(&target);
+        eventually("the page to be raised again", || raised() == 2).await;
+    }
+
     #[tokio::test]
     #[ignore = "launches a real local Chromium/Brave browser to verify full CDP end-to-end flow"]
     async fn live_browser_end_to_end_smoke_test() {
@@ -1920,7 +1747,7 @@ mod tests {
 </html>"#;
 
         let server = tokio::spawn(async move {
-            for _ in 0..10 {
+            loop {
                 let Ok((mut sock, _)) = listener.accept().await else {
                     break;
                 };
@@ -1941,7 +1768,11 @@ mod tests {
         let mgr = BrowserManager::shared();
         let url = format!("http://{addr}/");
 
-        let nav_snap = mgr.navigate(&url).await.expect("navigate should succeed");
+        let page = mgr.open_page(None).await.expect("a page should open");
+        let nav_snap = mgr
+            .navigate(&page, &url)
+            .await
+            .expect("navigate should succeed");
         assert!(
             nav_snap.contains("Title: Oxi Browser Smoke Test"),
             "{nav_snap}"
@@ -1950,31 +1781,31 @@ mod tests {
         assert!(nav_snap.contains("Submit"), "{nav_snap}");
 
         let typed = mgr
-            .type_text(None, Some("#name-input"), "Manu", true, false)
+            .type_text(&page, None, Some("#name-input"), "Manu", true, false)
             .await
             .expect("type should succeed");
         assert!(typed.contains("Typed 4 chars"), "{typed}");
 
         let clicked = mgr
-            .click(None, Some("#go-btn"), None, "left", false)
+            .click(&page, None, Some("#go-btn"), None, "left", false)
             .await
             .expect("click should succeed");
         assert!(clicked.contains("Hi Manu"), "{clicked}");
 
         let eval_res = mgr
-            .eval_js("document.getElementById('out').textContent")
+            .eval_js(&page, "document.getElementById('out').textContent")
             .await
             .expect("eval should succeed");
         assert_eq!(eval_res, "Hi Manu");
 
         let console = mgr
-            .console_logs(false)
+            .console_logs(&page, false)
             .await
             .expect("console should succeed");
         assert!(console.contains("intentional-test-error"), "{console}");
 
         let shot = mgr
-            .screenshot(false)
+            .screenshot(&page, false)
             .await
             .expect("screenshot should succeed");
         assert!(shot.contains("Saved viewport screenshot"), "{shot}");
@@ -1983,27 +1814,64 @@ mod tests {
         assert!(shot_bytes.starts_with(b"\x89PNG"));
         let _ = std::fs::remove_file(shot_path);
 
-        let opened = mgr
-            .tabs_action("open", Some("about:blank"), None)
+        // A second page, side by side with the first.
+        let other = open(&mgr, &format!("{url}other")).await;
+        mgr.type_text(&other, None, Some("#name-input"), "Ana", true, false)
+            .await
+            .expect("type should succeed");
+        let input = "document.getElementById('name-input').value";
+        assert_eq!(mgr.eval_js(&page, input).await.unwrap(), "Manu");
+        assert_eq!(mgr.eval_js(&other, input).await.unwrap(), "Ana");
+        assert_eq!(mgr.page_snapshot(&other).unwrap().error_count, 0);
+        assert!(!mgr.page_snapshot(&other).unwrap().can_go_back);
+        assert_eq!(url_of(&mgr, &page), url);
+
+        mgr.set_shown(&[page.clone(), other.clone()]);
+        // Moving to another site swaps the renderer, which must not end the stream.
+        let elsewhere = url.replace("127.0.0.1", "localhost");
+        mgr.navigate(&page, &elsewhere).await.unwrap();
+        let frames = || [&page, &other].map(|p| mgr.page_snapshot(p).unwrap().frame_seq);
+        for id in [&page, &other] {
+            mgr.eval_js(
+                id,
+                "void setInterval(() => document.getElementById('out').textContent = Date.now(), 50)",
+            )
             .await
             .unwrap();
-        assert!(opened.contains("Opened tab"), "{opened}");
-        let listed = mgr.tabs_action("list", None, None).await.unwrap();
-        assert!(listed.contains("Oxi Browser Smoke Test"), "{listed}");
-
-        // Clean shutdown (avoid calling block_on inside async test)
-        {
-            let mut guard = mgr.engine.lock().await;
-            if let Some(mut eng) = guard.take() {
-                if let Some(sess) = eng.session.take() {
-                    sess.close().await;
-                }
-                if let Some(mut child) = eng.child.take() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            }
         }
+        let before = frames();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let after = frames();
+        assert!(
+            before[0] < after[0] && before[1] < after[1],
+            "both pages should be live: {before:?} {after:?}"
+        );
+
+        // Even a popup that hides its opener from scripts names it.
+        mgr.eval_js(
+            &other,
+            "void Object.assign(document.createElement('a'), {href: '/popup', target: '_blank', rel: 'noopener'}).click()",
+        )
+        .await
+        .unwrap();
+        let mut popups = Vec::new();
+        eventually("the popup", || {
+            popups.extend(mgr.take_popups());
+            !popups.is_empty()
+        })
+        .await;
+        assert_eq!(popups[0].opener.as_ref(), Some(&other));
+        let popup = &popups[0].page;
+        eventually("the popup's address", || {
+            url_of(&mgr, popup).ends_with("/popup")
+        })
+        .await;
+
+        for id in [&page, &other, popup] {
+            assert!(mgr.engine_status().running);
+            mgr.close_page(id).await.unwrap();
+        }
+        assert!(!mgr.engine_status().running, "stops with its last page");
         server.abort();
     }
 }

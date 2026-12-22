@@ -1,0 +1,302 @@
+//! A stand-in for Chromium that speaks just enough of the DevTools protocol for the engine's
+//! tests: a browser connection, any number of pages, and a record of what each was told.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use base64::Engine as _;
+use futures_util::{SinkExt as _, StreamExt as _};
+use serde_json::{Value, json};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+use super::BrowserManager;
+
+type Events = mpsc::UnboundedSender<Value>;
+
+#[derive(Default)]
+struct Target {
+    history: Vec<String>,
+    typed: String,
+    commands: Vec<String>,
+    streaming: bool,
+    events: Option<Events>,
+}
+
+#[derive(Default)]
+struct State {
+    targets: BTreeMap<String, Target>,
+    next: usize,
+    browser: Option<Events>,
+    closed: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct FakeChromium {
+    state: Arc<Mutex<State>>,
+}
+
+impl FakeChromium {
+    /// Start the fake and a manager that launches it instead of a real browser.
+    pub(super) async fn start() -> (Self, Arc<BrowserManager>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let fake = Self {
+            state: Arc::default(),
+        };
+        // Chromium always starts with a blank page of its own.
+        fake.add_target("startup");
+        let served = fake.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(served.clone().serve(stream));
+            }
+        });
+        let mut mgr = BrowserManager::new();
+        mgr.fake_chromium = Some((port, "/devtools/browser/fake".to_string()));
+        (fake, Arc::new(mgr))
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
+    fn add_target(&self, id: &str) {
+        let target = Target {
+            history: vec!["about:blank".to_string()],
+            ..Default::default()
+        };
+        self.state().targets.insert(id.to_string(), target);
+    }
+
+    fn tell_browser(&self, method: &str, params: Value) {
+        if let Some(browser) = &self.state().browser {
+            let _ = browser.send(json!({"method": method, "params": params}));
+        }
+    }
+
+    pub(super) fn target_ids(&self) -> Vec<String> {
+        self.state().targets.keys().cloned().collect()
+    }
+
+    /// The target currently showing `url`.
+    pub(super) fn showing(&self, url: &str) -> String {
+        self.state()
+            .targets
+            .iter()
+            .find(|(_, t)| t.history.last().is_some_and(|u| u == url))
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| panic!("no page shows {url}"))
+    }
+
+    pub(super) fn typed(&self, target: &str) -> String {
+        self.state().targets[target].typed.clone()
+    }
+
+    pub(super) fn streaming(&self, target: &str) -> bool {
+        self.state().targets[target].streaming
+    }
+
+    pub(super) fn commands(&self, target: &str) -> Vec<String> {
+        self.state().targets[target].commands.clone()
+    }
+
+    pub(super) fn has_quit(&self) -> bool {
+        self.state().closed
+    }
+
+    /// Send an event from one page.
+    pub(super) fn emit(&self, target: &str, method: &str, params: Value) {
+        let state = self.state();
+        let events = state.targets[target].events.as_ref().unwrap();
+        events
+            .send(json!({"method": method, "params": params}))
+            .unwrap();
+    }
+
+    pub(super) fn log_error(&self, target: &str, text: &str) {
+        self.emit(
+            target,
+            "Runtime.consoleAPICalled",
+            json!({"type": "error", "args": [{"value": text}]}),
+        );
+    }
+
+    /// Send one 1x1 frame, as a page does when it repaints while streaming.
+    pub(super) fn paint(&self, target: &str) {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(1, 1)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+        self.emit(
+            target,
+            "Page.screencastFrame",
+            json!({"sessionId": 1, "data": data}),
+        );
+    }
+
+    /// `opener` opens a page by itself, as `window.open` does.
+    pub(super) fn open_popup(&self, opener: &str) {
+        self.add_target("popup");
+        self.tell_browser(
+            "Target.targetCreated",
+            json!({"targetInfo": {"targetId": "popup", "type": "page", "url": "", "openerId": opener}}),
+        );
+    }
+
+    /// A page closes without being asked to, as `window.close` does.
+    pub(super) fn destroy(&self, target: &str) {
+        self.state().targets.remove(target);
+        self.tell_browser("Target.targetDestroyed", json!({"targetId": target}));
+    }
+
+    /// The whole browser disappears.
+    pub(super) fn crash(&self) {
+        let mut state = self.state();
+        state.browser = None;
+        state.targets.clear();
+    }
+
+    async fn serve(self, stream: TcpStream) {
+        let mut path = String::new();
+        #[allow(clippy::result_large_err)] // The signature tungstenite asks for.
+        let on_request = |request: &Request, response: Response| {
+            path = request.uri().path().to_string();
+            Ok(response)
+        };
+        let Ok(socket) = tokio_tungstenite::accept_hdr_async(stream, on_request).await else {
+            return;
+        };
+        let target = path.strip_prefix("/devtools/page/").map(str::to_string);
+        let (mut sink, mut source) = socket.split();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+        // Held weakly here, so a page or browser that goes away drops its connection.
+        let replies = tx.downgrade();
+        match &target {
+            Some(id) => self.state().targets.get_mut(id).unwrap().events = Some(tx),
+            None => self.state().browser = Some(tx),
+        }
+        let writer = async {
+            while let Some(message) = rx.recv().await {
+                if sink.send(Message::text(message.to_string())).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let reader = async {
+            while let Some(Ok(message)) = source.next().await {
+                let Ok(command) = serde_json::from_str::<Value>(message.to_text().unwrap()) else {
+                    continue;
+                };
+                let (fake, target, replies) = (self.clone(), target.clone(), replies.clone());
+                tokio::spawn(async move {
+                    let method = command["method"].as_str().unwrap();
+                    let result = match &target {
+                        Some(id) => fake.on_page(id, method, &command["params"]).await,
+                        None => fake.on_browser(method, &command["params"]),
+                    };
+                    if let Some(replies) = replies.upgrade() {
+                        let _ = replies.send(json!({"id": command["id"], "result": result}));
+                    }
+                });
+            }
+        };
+        tokio::select! { () = writer => {}, () = reader => {} }
+    }
+
+    fn on_browser(&self, method: &str, params: &Value) -> Value {
+        match method {
+            "Target.getTargets" => {
+                let infos: Vec<Value> = self
+                    .target_ids()
+                    .iter()
+                    .map(|id| json!({"targetId": id, "type": "page"}))
+                    .collect();
+                json!({"targetInfos": infos})
+            }
+            "Target.createTarget" => {
+                let id = {
+                    let mut state = self.state();
+                    state.next += 1;
+                    format!("target-{}", state.next)
+                };
+                self.add_target(&id);
+                self.tell_browser(
+                    "Target.targetCreated",
+                    json!({"targetInfo": {"targetId": id, "type": "page", "url": "about:blank"}}),
+                );
+                json!({"targetId": id})
+            }
+            "Target.closeTarget" => {
+                self.destroy(params["targetId"].as_str().unwrap());
+                json!({"success": true})
+            }
+            "Browser.close" => {
+                self.state().closed = true;
+                json!({})
+            }
+            _ => json!({}),
+        }
+    }
+
+    async fn on_page(&self, id: &str, method: &str, params: &Value) -> Value {
+        if method == "Runtime.evaluate" {
+            return self
+                .evaluate(id, params["expression"].as_str().unwrap())
+                .await;
+        }
+        let mut state = self.state();
+        let Some(target) = state.targets.get_mut(id) else {
+            return json!({});
+        };
+        target.commands.push(method.to_string());
+        match method {
+            "Page.navigate" => {
+                let url = params["url"].as_str().unwrap();
+                target.history.push(url.to_string());
+                if url.contains("refused") {
+                    return json!({"errorText": "net::ERR_CONNECTION_REFUSED"});
+                }
+            }
+            "Page.resetNavigationHistory" => {
+                target.history.drain(..target.history.len() - 1);
+            }
+            "Page.getNavigationHistory" => {
+                let entries: Vec<Value> = target
+                    .history
+                    .iter()
+                    .enumerate()
+                    .map(|(id, url)| json!({"id": id, "url": url, "title": format!("Title of {url}")}))
+                    .collect();
+                return json!({"currentIndex": entries.len() - 1, "entries": entries});
+            }
+            "Page.startScreencast" => target.streaming = true,
+            "Page.stopScreencast" => target.streaming = false,
+            "Input.insertText" => target.typed.push_str(params["text"].as_str().unwrap()),
+            _ => {}
+        }
+        json!({})
+    }
+
+    /// Scripts are not run: these are the answers the tests need. `slow` never finishes in time.
+    async fn evaluate(&self, id: &str, script: &str) -> Value {
+        if script == "slow" {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+        }
+        let url = self
+            .state()
+            .targets
+            .get(id)
+            .and_then(|t| t.history.last().cloned());
+        let value = match script {
+            "document.readyState" => json!("complete"),
+            "location.href" => json!(url),
+            _ => json!({"url": url, "title": "", "elements": [], "text": ""}),
+        };
+        json!({"result": {"value": value}})
+    }
+}

@@ -1305,14 +1305,18 @@ mod browser_tests {
         let mgr = BrowserManager::shared();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let snap = loop {
-            let snap = mgr.ui_snapshot();
-            if snap.title == "Oxi direct open" || std::time::Instant::now() > deadline {
+            let snap = mgr.pages().pop();
+            if snap.as_ref().is_some_and(|s| s.title == "Oxi direct open")
+                || std::time::Instant::now() > deadline
+            {
                 break snap;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         };
+        let engine = mgr.engine_status();
         mgr.shutdown();
-        assert_eq!(snap.title, "Oxi direct open", "{:?}", snap.last_error);
+        let snap = snap.unwrap_or_else(|| panic!("no page: {:?}", engine.last_error));
+        assert_eq!(snap.title, "Oxi direct open");
         assert_eq!(snap.url, url);
     }
 }
