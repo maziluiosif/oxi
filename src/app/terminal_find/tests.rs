@@ -264,7 +264,7 @@ fn enter_and_escape_in_the_find_bar_do_not_answer_the_approval_of_the_chat_besid
         } else {
             app.chat_tabs(0).unwrap()[0].tab
         };
-        app.apply_layout(0, Command::Split(on_the_right));
+        app.apply_layout(0, Command::MoveToOther(on_the_right));
         app.select_session_in_workspace(0, 0);
         app.show_terminal_tab(tab);
         let answers = ask_approval(&mut app, chat);
@@ -526,7 +526,7 @@ fn of_two_terminals_side_by_side_find_works_in_the_one_with_the_keys() {
     let mut app = chat::app(&folder);
     let left = open_terminal_tab(&mut app, "error one\\r\\nerror two");
     let right = open_terminal_tab(&mut app, "error on the right");
-    app.apply_layout(0, Command::Split(right));
+    app.apply_layout(0, Command::MoveToOther(right));
     let mut window = chat::shortcut::whole_window(app);
 
     let both = [

@@ -410,7 +410,7 @@ fn split_fixture() -> (Fixture, [TabId; 3]) {
     let a = f.open(file("a.rs"));
     let b = f.open(file("b.rs"));
     let c = f.open(file("c.rs"));
-    f.apply(Command::Split(c));
+    f.apply(Command::MoveToOther(c));
     (f, [a, b, c])
 }
 
@@ -437,7 +437,7 @@ fn splitting_the_only_tab_of_the_only_group_changes_nothing() {
     let a = f.open(file("a.rs"));
     let before = f.layout().clone();
 
-    let effects = f.apply(Command::Split(a));
+    let effects = f.apply(Command::MoveToOther(a));
 
     assert_eq!(effects, vec![]);
     assert_eq!(f.layout(), &before);
@@ -447,7 +447,7 @@ fn splitting_the_only_tab_of_the_only_group_changes_nothing() {
 fn split_right_while_split_moves_the_tab_to_the_other_group() {
     let (mut f, [a, ..]) = split_fixture();
 
-    f.apply(Command::Split(a));
+    f.apply(Command::MoveToOther(a));
 
     assert_eq!(
         f.strips(),
@@ -976,10 +976,10 @@ fn opening_in_the_other_group_uses_the_most_recently_focused_one() {
 
     // `a` had the focus last now, so Move to Other Group on a tab of `b`'s group, not the
     // focused one, goes to `d`, and on `d`'s to `a`.
-    f.apply(Command::Split(e));
+    f.apply(Command::MoveToOther(e));
     assert_eq!(shape(f.layout()), "a | (b x y / (c | d e))");
     f.apply(Command::Focus(f.tab_of("a")));
-    f.apply(Command::Split(e));
+    f.apply(Command::MoveToOther(e));
     assert_eq!(shape(f.layout()), "a e | (b x y / (c | d))");
 }
 
@@ -1564,7 +1564,7 @@ fn chat_split_fixture() -> (Fixture, TabId) {
     let chat_tab = f.open(chat_key(1));
     f.open(file("a.rs"));
     let c = f.open(file("c.rs"));
-    f.apply(Command::Split(c));
+    f.apply(Command::MoveToOther(c));
     f.apply(Command::Focus(chat_tab));
     (f, chat_tab)
 }
@@ -2481,7 +2481,7 @@ fn saving_an_untitled_buffer_as_an_open_file_merges_it_into_that_files_tab() {
     let a = f.open(file("a.rs"));
     f.open(chat_key(1));
     let untitled = f.open(TabKey::Untitled(1));
-    f.apply(Command::Split(untitled));
+    f.apply(Command::MoveToOther(untitled));
 
     f.apply(Command::SaveUntitled {
         n: 1,
@@ -2743,7 +2743,7 @@ fn back_and_forward_retrace_the_tabs_shown_across_kinds_and_groups() {
     f.open(chat_key(1));
     f.open(file("b.rs"));
     let c = f.open(commit.clone());
-    f.apply(Command::Split(c));
+    f.apply(Command::MoveToOther(c));
     f.apply(Command::Focus(f.layout().find(&chat_key(1)).unwrap()));
     assert!(!f.store.can_go(false));
 
@@ -3079,7 +3079,7 @@ fn a_page_opened_beside_goes_to_the_other_group_only_while_split() {
     let alone = browse(&mut f, APP, Place::Beside, Reveal::Focus);
     assert_eq!(tab_ids(&f), vec![vec![a, alone]], "it splits nothing");
 
-    f.apply(Command::Split(alone));
+    f.apply(Command::MoveToOther(alone));
     f.apply(Command::Focus(a));
     let beside = browse(&mut f, APP, Place::Beside, Reveal::Focus);
     assert_eq!(tab_ids(&f), vec![vec![a], vec![alone, beside]]);
@@ -3200,7 +3200,7 @@ fn browser_tabs_pin_split_move_and_reorder_like_other_tabs() {
     f.apply(Command::Pin(one));
     assert_eq!(tab_ids(&f), vec![vec![one, two, a]]);
     assert_eq!(f.apply(Command::close(one)), vec![], "a pinned page stays");
-    f.apply(Command::Split(two));
+    f.apply(Command::MoveToOther(two));
     assert_eq!(tab_ids(&f), vec![vec![one, a], vec![two]]);
     let left = f.layout().groups()[0];
     f.apply(Command::Move {
@@ -3381,7 +3381,7 @@ fn invariants_hold_after_any_sequence_of_commands() {
                     group,
                     index: rng.below(6),
                 },
-                11 => Command::Split(tab),
+                11 => Command::MoveToOther(tab),
                 12 => Command::MergeAll,
                 13 => Command::Reorder {
                     tab,
@@ -3424,7 +3424,7 @@ fn invariants_hold_after_any_sequence_of_commands() {
             let only_moves = matches!(
                 command,
                 Command::Move { .. }
-                    | Command::Split(_)
+                    | Command::MoveToOther(_)
                     | Command::SplitGroup { .. }
                     | Command::MergeIntoOther(_)
                     | Command::MergeAll

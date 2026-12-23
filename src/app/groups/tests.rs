@@ -223,7 +223,7 @@ fn the_editor_shows_the_file_beside_a_focused_chat_without_taking_its_keys() {
     let mut app = app(&folder);
     app.open_editor_file(folder.join("a.rs"));
     let a = app.front_tab().unwrap().0;
-    app.apply_layout(0, Command::Split(a));
+    app.apply_layout(0, Command::MoveToOther(a));
     frame(&mut app);
     assert_eq!(groups(&app), [vec!["Left", "Right"], vec!["a.rs"]]);
     assert!(app.editor_in_front(), "the file's group is focused");
@@ -453,7 +453,7 @@ fn the_sidebar_order_lists_the_left_groups_chats_first() {
     let left = app.chat_tab_of(0, key(&app, "Left").session_idx).unwrap();
     app.new_chat_at(Place::Active);
     app.active_session_mut().title = "Fresh".into();
-    app.apply_layout(0, Command::Split(left));
+    app.apply_layout(0, Command::MoveToOther(left));
     frame(&mut app);
     assert_eq!(groups(&app), [vec!["Right", "Fresh"], vec!["Left"]]);
 

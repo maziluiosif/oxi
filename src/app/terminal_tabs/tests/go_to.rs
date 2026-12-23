@@ -163,7 +163,7 @@ fn back_goes_to_the_most_recent_other_tab_once_the_one_before_has_closed() {
 fn split_window(folder: &chat::Folder) -> (Harness<'static, OxiApp>, TabId) {
     let mut app = chat::app(folder);
     let terminal = open_running(&mut app);
-    app.apply_layout(0, Command::Split(terminal));
+    app.apply_layout(0, Command::MoveToOther(terminal));
     app.select_session_in_workspace(0, 0);
     app.show_terminal_tab(terminal);
     let window = whole_window(app);

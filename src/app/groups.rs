@@ -179,7 +179,7 @@ impl OxiApp {
         let active = layout.active_group();
         let front = layout.active_tab();
         let command = match self.chat_tab_of(wi, key.session_idx) {
-            Some(tab) if layout.group_of(tab) == Some(active) => Command::Split(tab),
+            Some(tab) if layout.group_of(tab) == Some(active) => Command::MoveToOther(tab),
             Some(_) => return,
             None => Command::Open {
                 key: TabKey::Chat(self.tab_chat_ref(wi, key.session_idx)),

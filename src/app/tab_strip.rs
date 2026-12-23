@@ -132,10 +132,10 @@ enum StripAction {
     Pin(TabId, bool),
     /// A tab dropped at `index` of its group.
     Reorder(TabId, usize),
-    /// A tab of the other group dropped at `index` of this one.
+    /// A tab of another group dropped at `index` of this one.
     Move(TabId, GroupId, usize),
     /// Split Right / Split Down.
-    Split(TabId, Side),
+    SplitGroup(TabId, Side),
     /// Move to Other Group.
     MoveToOther(TabId),
     /// Merge into Other Group.
@@ -308,9 +308,9 @@ impl OxiApp {
                 self.apply_layout(wi, Command::Move { tab, group, index });
                 self.show_tab(tab);
             }
-            Some(StripAction::Split(tab, side)) => self.split_tab(tab, side),
+            Some(StripAction::SplitGroup(tab, side)) => self.split_tab(tab, side),
             Some(StripAction::MoveToOther(tab)) => {
-                self.apply_layout(wi, Command::Split(tab));
+                self.apply_layout(wi, Command::MoveToOther(tab));
                 self.show_tab(tab);
             }
             Some(StripAction::MergeIntoOther(group)) => self.merge_into_other_group(group),
@@ -954,7 +954,7 @@ impl OxiApp {
             let refusal = self.split_refusal(tab, side);
             let split = ui.add_enabled(refusal.is_none(), egui::Button::new(label));
             if split.clicked() {
-                picked = Some(StripAction::Split(tab, side));
+                picked = Some(StripAction::SplitGroup(tab, side));
             }
             if let Some(why) = refusal {
                 split.on_disabled_hover_text(why);

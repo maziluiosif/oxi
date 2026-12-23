@@ -339,7 +339,7 @@ fn move_to_other_group_goes_to_the_other_group() {
         let mut app = with_groups(&folder, groups);
         let a = TabKey::File(folder.0.join("a.rs"));
         let a = app.active_layout().unwrap().find(&a).unwrap();
-        app.apply_layout(0, Command::Split(a));
+        app.apply_layout(0, Command::MoveToOther(a));
         assert_eq!(shape(&app), expected);
     }
 }

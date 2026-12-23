@@ -143,7 +143,7 @@ pub(crate) enum Command {
     },
     /// Move to Other Group: moves `tab` to the end of the other group as its own group sees it.
     /// With one group, splits that on the right.
-    Split(TabId),
+    MoveToOther(TabId),
     /// Splits `group` on `side`: `tab`, from that group or another, moves to a new group there,
     /// which takes half of `group`'s space. Nothing where [`Layout::can_split`] says no.
     SplitGroup {

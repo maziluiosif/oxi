@@ -160,7 +160,7 @@ fn layouts_and_global_state_survive_a_save_and_load() {
     fx.open(TabKey::Terminal);
     fx.open(TabKey::Scratchpad);
     let moved = fx.open(file("b.rs"));
-    fx.apply(Command::Split(moved));
+    fx.apply(Command::MoveToOther(moved));
     fx.preview(file("c.rs"));
     let mut file = fx.file();
     file.migrated_v1 = true;
@@ -186,7 +186,7 @@ fn a_dragged_split_ratio_survives_a_restart_unchanged() {
         let mut fx = Fixture::new();
         fx.open(file("a.rs"));
         let moved = fx.open(file("b.rs"));
-        fx.apply(Command::Split(moved));
+        fx.apply(Command::MoveToOther(moved));
         let split = fx.layout().tree().split_id().unwrap();
         fx.apply(Command::Resize { split, ratio: drag });
         let dragged = fx.layout().split_ratio();
@@ -668,7 +668,7 @@ fn the_file_has_the_spec_schema() {
     fx.open(TabKey::Untitled(1));
     let terminal = fx.open(TabKey::Terminal);
     fx.open(TabKey::Scratchpad);
-    fx.apply(Command::Split(moved));
+    fx.apply(Command::MoveToOther(moved));
     fx.apply(Command::Focus(terminal));
     fx.apply(Command::Focus(moved));
     let mut file = fx.file();
@@ -954,7 +954,7 @@ fn a_group_left_with_no_saved_tabs_collapses_the_split() {
     let mut fx = Fixture::new();
     fx.open(file("a.rs"));
     let commit = fx.open(TabKey::Commit("abc123".into()));
-    fx.apply(Command::Split(commit));
+    fx.apply(Command::MoveToOther(commit));
     let diff = fx.open(diff("a.rs"));
     assert!(fx.layout().is_split());
     assert_eq!(fx.layout().group_of(diff), fx.layout().group_of(commit));
@@ -1216,7 +1216,7 @@ fn tabs_and_groups_made_after_loading_get_ids_past_every_saved_id() {
             .unwrap()
             .find(&TabKey::Scratchpad)
             .unwrap();
-        store.apply(root, Command::Split(new_tab), &world);
+        store.apply(root, Command::MoveToOther(new_tab), &world);
         let layout = store.layout(root).unwrap();
         let new_group = layout.group_of(new_tab).unwrap();
 

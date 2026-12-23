@@ -570,7 +570,7 @@ fn a_restart_loads_the_file_of_every_group_and_leaves_the_focus_where_it_was() {
     first.open_editor_file(folder.join("a.rs"));
     first.new_untitled_file();
     let (untitled, _) = first.front_tab().unwrap();
-    first.apply_layout(0, Command::Split(untitled));
+    first.apply_layout(0, Command::MoveToOther(untitled));
     first.focus_next_group();
     frame(&mut first);
     quit(&mut first);

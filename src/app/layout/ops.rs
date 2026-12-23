@@ -142,8 +142,8 @@ impl Worktree {
                 }
                 Outcome::default()
             }
-            Command::Split(tab) => {
-                self.split(tab);
+            Command::MoveToOther(tab) => {
+                self.move_to_other(tab);
                 Outcome::default()
             }
             Command::SplitGroup { tab, group, side } => {
@@ -384,10 +384,10 @@ impl Worktree {
     /// other group's preview; otherwise it is made permanent, as Move to Other Group makes it.
     fn move_to_other_group(&mut self, tab: TabId, preview: bool, facts: &dyn Facts) {
         if !(preview && self.layout.tab(tab).is_some_and(|t| t.preview)) {
-            self.split(tab);
+            self.move_to_other(tab);
             return;
         }
-        let Some(target) = self.split_target(tab) else {
+        let Some(target) = self.other_or_new_group(tab) else {
             return;
         };
         let replaced = self.preview_giving_way(target, facts);
@@ -741,17 +741,17 @@ impl Worktree {
         self.layout.focus(tab);
     }
 
-    /// Split Right / Move to Other Group. The only tab of the only group stays where it is: a
-    /// split would leave an empty group behind, which collapses at once.
-    fn split(&mut self, tab: TabId) {
-        if let Some(target) = self.split_target(tab) {
+    /// Move to Other Group. The only tab of the only group stays where it is: a split would leave
+    /// an empty group behind, which collapses at once.
+    fn move_to_other(&mut self, tab: TabId) {
+        if let Some(target) = self.other_or_new_group(tab) {
             self.move_tab(tab, target, usize::MAX);
         }
     }
 
     /// The group `tab` moves to when it goes to the other group: that group, else a new one.
     /// None for the only tab of the only group.
-    fn split_target(&mut self, tab: TabId) -> Option<GroupId> {
+    fn other_or_new_group(&mut self, tab: TabId) -> Option<GroupId> {
         let group = self.layout.group_of(tab)?;
         match self.layout.other_group(group) {
             Some(other) => Some(other),

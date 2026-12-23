@@ -850,7 +850,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             let app = rec.app();
             let wi = app.conv.active_workspace;
             if let Some(tab) = app.front_tab().map(|(tab, _)| tab) {
-                app.apply_layout(wi, super::layout::Command::Split(tab));
+                app.apply_layout(wi, super::layout::Command::MoveToOther(tab));
                 app.focus_next_group();
             }
         }

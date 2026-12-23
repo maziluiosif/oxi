@@ -75,7 +75,7 @@ fn open_terminal_tab(app: &mut OxiApp, line: &str) -> TabId {
 fn open_terminals_side_by_side(app: &mut OxiApp) -> [TabId; 2] {
     let left = open_terminal_tab(app, "on the left");
     let right = open_terminal_tab(app, "on the right");
-    app.apply_layout(0, Command::Split(right));
+    app.apply_layout(0, Command::MoveToOther(right));
     [left, right]
 }
 
@@ -249,7 +249,7 @@ fn assert_notice(window: &Harness<'_, OxiApp>, why: &str) {
 /// Puts the tab in front into a group of its own on the right, and chat One in front.
 fn put_beside_chat(app: &mut OxiApp) {
     let (tab, _) = app.front_tab().unwrap();
-    app.apply_layout(0, Command::Split(tab));
+    app.apply_layout(0, Command::MoveToOther(tab));
     app.select_session_in_workspace(0, 0);
     app.reveal_chat_view();
     app.focus_active_view_next_frame();

@@ -266,7 +266,7 @@ fn a_side_keeps_its_caret_and_undo_while_another_file_closes_and_when_it_moves()
     app.open_editor_file(folder.0.join("a.rs"));
     app.open_editor_file(folder.0.join("b.rs"));
     let (b, _) = app.front_tab().unwrap();
-    app.apply_layout(0, Command::Split(b));
+    app.apply_layout(0, Command::MoveToOther(b));
     let mut window = whole_window(app);
     assert_eq!(texts(&window), [A, B]);
     click_text(&mut window, 1, 4);
@@ -482,7 +482,7 @@ fn two_patches_on_screen_each_keep_their_own_and_git_is_not_asked_forever() {
     app.open_commit_tab("aaaaaaaa", false);
     app.open_commit_tab("bbbbbbbb", false);
     let (b, _) = app.front_tab().unwrap();
-    app.apply_layout(0, Command::Split(b));
+    app.apply_layout(0, Command::MoveToOther(b));
     app.refollow_file_tabs();
 
     // Git answers the newest request only.
