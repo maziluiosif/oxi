@@ -128,6 +128,31 @@ fn focus_next_group_is_the_only_one_of_the_focus_commands_with_keys() {
     );
 }
 
+#[test]
+fn the_palette_lists_the_focus_commands_only_while_split() {
+    let folder = Folder::new();
+    let mut window = whole_window(chat_beside_two_files(&folder));
+    let listed = |window: &mut Window| {
+        window.state_mut().open_file_picker_with(">");
+        window.run_steps(3);
+        search_chats(window, "focus group");
+        let mut rows = picker_rows(window);
+        rows.retain(|row| row.starts_with("Chat: Focus"));
+        rows.sort();
+        window.key_press(Key::Escape);
+        window.run_steps(3);
+        rows
+    };
+    let all = ["Above", "Below", "Left", "Right"].map(|side| format!("Chat: Focus Group {side}"));
+    let next = "Chat: Focus Next Group".to_owned();
+    // At the edge too: what a side has goes by the dividers.
+    assert_eq!(listed(&mut window), [&all[..], &[next]].concat());
+
+    window.state_mut().merge_groups();
+    window.run_steps(3);
+    assert_eq!(listed(&mut window), Vec::<String>::new());
+}
+
 #[cfg(unix)]
 #[test]
 fn on_a_mac_the_next_group_key_leaves_a_terminal_too() {

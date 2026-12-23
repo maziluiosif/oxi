@@ -554,8 +554,8 @@ impl OxiApp {
             self.request_user_prompt_step(ctx, back);
         }
         // Cmd/Ctrl+\ moves focus to the next group. The press is taken out of the input so it never
-        // reaches a text field (or a PTY, as 0x1c) later this frame. On macOS no shell knows ⌘\,
-        // so it leaves a terminal as well.
+        // reaches a text field (or a PTY, as 0x1c) later this frame. On macOS it leaves a focused
+        // terminal too: no shell knows ⌘\, and the menu bar takes it before the terminal does.
         if (!terminal_focused || cfg!(target_os = "macos"))
             && !self.conv.settings_page.open
             && !self.conv.editor.file_picker_open

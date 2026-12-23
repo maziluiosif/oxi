@@ -52,6 +52,7 @@ impl OxiApp {
         };
         match action {
             AppAction::SplitRight | AppAction::SplitDown => self.front_tab().is_some(),
+            AppAction::FocusNextGroup | AppAction::FocusGroup(_) => self.shown_groups().len() > 1,
             AppAction::MergeGroups => self.shown_groups().len() == 2,
             AppAction::MergeIntoOtherGroup | AppAction::MergeAllGroups => {
                 self.shown_groups().len() > 2
