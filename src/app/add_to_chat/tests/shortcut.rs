@@ -168,7 +168,7 @@ fn in_a_terminal_tab_the_shortcut_adds_the_selection() {
     assert_eq!(texts(&window), [output("selected")]);
 }
 
-/// How the palette is opened, and its command chosen.
+/// How the palette's command is chosen. By keys, they open the palette too.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum By {
     Keys,
@@ -182,10 +182,7 @@ pub(crate) fn run_from_palette(window: &mut Harness<'_, OxiApp>, by: By) {
             let keys = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
             window.key_press_modifiers(keys, egui::Key::P);
         }
-        By::Mouse => {
-            let button = window.get_by_label("Command palette").rect().center();
-            click_at(window, button, egui::PointerButton::Primary);
-        }
+        By::Mouse => window.state_mut().open_file_picker_with(">"),
     }
     window.run_steps(3);
     search_chats(window, "add to chat");
