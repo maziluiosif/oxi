@@ -406,12 +406,15 @@ fn until_the_tabs_have_loaded_an_agents_command_runs_without_a_tab() {
 }
 
 #[test]
-fn with_no_folder_open_an_agents_command_runs_without_a_tab_even_once_a_folder_is() {
+fn with_no_folder_open_an_agents_command_runs_without_a_tab_until_a_folder_is() {
     let mut app = unloaded_app(1);
     app.conv.no_workspace = true;
     let ctx = egui::Context::default();
     let command = agent_runs(&mut app, (0, 0), RUNS);
-    frame(&mut app, &ctx);
+    let printed = command.clone();
+    wait(&mut app, "the output", |_| read(&printed).0 == "listening");
+    assert_eq!(app.active_layout(), None);
+    assert_eq!(command.exit_status(), None);
 
     // Opening a folder drops the hidden workspace, and with it the chat.
     let (dir, folder) = scratch("agents-no-folder");
@@ -420,12 +423,32 @@ fn with_no_folder_open_an_agents_command_runs_without_a_tab_even_once_a_folder_i
     frame(&mut app, &ctx);
 
     assert_eq!(app.active_layout().unwrap().find(&TabKey::Terminal), None);
-    assert_eq!(command.exit_status(), None, "still running");
-    command.kill().unwrap();
-    assert!(ended(&command));
-    frame(&mut app, &ctx);
-    assert!(app.terminal_tabs.waiting.is_empty());
+    assert!(ended(&command), "nothing else could stop it");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_command_without_a_tab_ends_with_its_worktree_and_with_no_other() {
+    let mut app = unloaded_app(3);
+    // The hidden workspace of an app without a folder can share its root with a folder.
+    app.conv.workspaces[2].root_path = root(1);
+    let ctx = egui::Context::default();
+    let first = agent_runs(&mut app, (1, 0), RUNS);
+    frame(&mut app, &ctx);
+    let second = agent_runs(&mut app, (2, 0), RUNS);
+    frame(&mut app, &ctx);
+
+    app.remove_workspace(0);
+    frame(&mut app, &ctx);
+    assert_eq!(first.exit_status(), None);
+
+    app.remove_workspace(0);
+    assert!(ended(&first));
+    frame(&mut app, &ctx);
+    assert_eq!(second.exit_status(), None);
+
+    app.remove_workspace(0);
+    assert!(ended(&second));
 }
 
 #[test]

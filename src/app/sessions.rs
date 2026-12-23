@@ -684,6 +684,7 @@ impl OxiApp {
                 .dismissed_roots
                 .insert(removed.root_path.clone());
         }
+        self.end_waiting_terminals(Path::new(&removed.root_path));
         // Its open files go with it, unsaved ones included (the removal prompt lists those).
         self.conv.editor.parked_documents.remove(&removed.root_path);
 

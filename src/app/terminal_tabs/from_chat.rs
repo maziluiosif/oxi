@@ -10,8 +10,8 @@
 //! without a tab.
 //!
 //! Dropping the terminal would kill the command. So one that can't have a tab yet, because its
-//! worktree's tabs haven't loaded or no folder is open, is kept until it can, or until its
-//! command ends.
+//! worktree's tabs haven't loaded or no folder is open, is kept until it can, until its command
+//! ends, or until its workspace leaves oxi, which ends the command.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -161,6 +161,18 @@ impl OxiApp {
                 _ => self.terminal_tabs.waiting.push(waiting),
             }
         }
+    }
+
+    /// A workspace at `root` has left oxi: ends its agents' commands that have no tab, since nothing
+    /// else could stop them. Another workspace can have the same root; its chats' commands go on.
+    pub(crate) fn end_waiting_terminals(&mut self, root: &Path) {
+        let workspaces = &self.conv.workspaces;
+        let listed = |chat| {
+            let mut sessions = workspaces.iter().flat_map(|w| &w.sessions);
+            sessions.any(|session| session.chat_id == chat)
+        };
+        let waiting = &mut self.terminal_tabs.waiting;
+        waiting.retain(|waiting| waiting.root != root || listed(waiting.chat));
     }
 
     /// The group that has the tab of chat `chat` of workspace `wi`.
