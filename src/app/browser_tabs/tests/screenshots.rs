@@ -14,12 +14,12 @@ fn page_in_front() -> (Harness<'static, OxiApp>, FakeChromium, TabId) {
     (render(app), fake, tab)
 }
 
-fn picker_open(app: &OxiApp) -> bool {
+pub(super) fn picker_open(app: &OxiApp) -> bool {
     app.conv.editor.file_picker_open
 }
 
 /// Whether the fake's screenshot is in the folder they are saved in.
-fn saved(fake: &FakeChromium) -> bool {
+pub(super) fn saved(fake: &FakeChromium) -> bool {
     let files = std::fs::read_dir(BrowserManager::screenshots_dir());
     files.into_iter().flatten().any(|file| {
         std::fs::read(file.unwrap().path()).is_ok_and(|bytes| bytes == *fake.screenshot)

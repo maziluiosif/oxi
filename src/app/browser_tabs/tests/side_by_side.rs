@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::*;
 
-const CMD: Modifiers = if cfg!(target_os = "macos") {
+pub(super) const CMD: Modifiers = if cfg!(target_os = "macos") {
     Modifiers {
         mac_cmd: true,
         ..Modifiers::COMMAND

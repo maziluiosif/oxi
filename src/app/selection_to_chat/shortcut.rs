@@ -13,13 +13,14 @@ enum Surface {
     Terminal(TabId),
     /// The focused pane of the terminal panel.
     TerminalPanel,
-    /// A web page.
-    Page,
+    /// A browser tab's page.
+    Page(TabId),
 }
 
 impl OxiApp {
     /// Carries out the shortcut. It takes the key out of the input whether or not it does
-    /// anything, and before the views are drawn, so no shell gets it.
+    /// anything, and before the views are drawn, so no shell gets it. A page gets its keys before
+    /// this, but not this one (`oxi_keeps`).
     pub(crate) fn handle_add_to_chat_key(&mut self, ctx: &egui::Context) {
         if ctx.input_mut(take_key)
             && !self.any_modal_open(ctx)
@@ -38,10 +39,7 @@ impl OxiApp {
             Some(Surface::TerminalPanel) => {
                 self.add_terminal_to_chat(ctx, self.focused_terminal_index());
             }
-            Some(Surface::Page) => {
-                let why = "Use the page's camera button to add it to a chat.";
-                self.add_to_chat(ctx, Err(why.to_owned()));
-            }
+            Some(Surface::Page(tab)) => self.add_page_to_chat(ctx, tab),
             None => self.add_to_chat(ctx, Err("There is nothing here to add to a chat.".into())),
         }
     }
@@ -52,7 +50,7 @@ impl OxiApp {
         match self.key_focus(ctx) {
             KeyFocus::Editor => return Some(Surface::Editor),
             KeyFocus::TerminalPanel => return Some(Surface::TerminalPanel),
-            // A terminal tab only has it in front.
+            // A terminal tab only has it in front. So does a page, or its address bar.
             KeyFocus::TerminalTab | KeyFocus::Other => {}
         }
         let focused = self.active_layout()?.active_group();
@@ -60,7 +58,7 @@ impl OxiApp {
         groups.sort_by_key(|group| *group != focused);
         let shown = |group| match self.group_front(group)? {
             (tab, TabKey::Terminal) => Some(Surface::Terminal(tab)),
-            (_, TabKey::Browser) => Some(Surface::Page),
+            (tab, TabKey::Browser) => Some(Surface::Page(tab)),
             (_, key) => key.in_editor().then_some(Surface::Editor),
         };
         groups.into_iter().find_map(shown)

@@ -12,17 +12,17 @@
 //!
 //! - [`pages`] starts, follows and ends the pages.
 //! - [`placing`] gives a tab to pages oxi didn't open from one: an agent's, and popups.
-//! - [`screenshot`] takes a page's picture for a chat.
+//! - [`capture`] takes a page's selected text or picture for a chat.
 //! - [`view`] draws a tab: its toolbar, console and empty page.
 //! - [`keys`] decides which keys a page gets while it has keyboard focus.
 //! - [`viewport`] draws a Chromium page and forwards input to it.
 //! - [`native`] places native WebViews over the window, and hides them.
 
+mod capture;
 mod keys;
 mod native;
 mod pages;
 mod placing;
-mod screenshot;
 mod view;
 mod viewport;
 
@@ -37,8 +37,8 @@ use super::OxiApp;
 use super::layout::{Command, Place, Reveal, TabId, TabKey};
 use crate::browser::agent_pages::OpenedPage;
 use crate::browser::{BrowserManager, PageId, PageInfo, Popup};
+use capture::Capture;
 use pages::{PageEvent, PageLink};
-use screenshot::Capture;
 use view::PageView;
 
 /// A browser tab: its worktree's root and its id there.
@@ -50,7 +50,7 @@ pub(crate) struct BrowserTabs {
     tabs: HashMap<TabAt, BrowserTab>,
     /// What background work on pages reports back.
     events: (mpsc::Sender<PageEvent>, mpsc::Receiver<PageEvent>),
-    /// The screenshot on its way to a chat. One at a time, as there is one picker.
+    /// What is on its way from a page to a chat. One at a time, as there is one picker.
     capture: Option<Capture>,
     /// Agents' pages and popups still waiting for a tab.
     waiting_agent_pages: Vec<OpenedPage>,

@@ -17,6 +17,7 @@ use crate::browser::chat_identity::ChatIdentity;
 use crate::browser::fake_chromium::FakeChromium;
 use crate::browser::tools;
 
+mod page_shortcut;
 mod screenshots;
 mod side_by_side;
 

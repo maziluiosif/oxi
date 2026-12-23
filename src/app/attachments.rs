@@ -69,12 +69,16 @@ fn file_name(path: &Path) -> String {
 /// Whether text of `len` bytes can be attached; `Err` says why not, calling it `name`.
 pub(super) fn check_text_size(name: &str, len: u64) -> Result<(), String> {
     if len > MAX_TEXT_BYTES {
-        return Err(format!(
-            "{name} is too large to attach as text (up to {} KB).",
-            MAX_TEXT_BYTES / 1024
-        ));
+        return Err(too_large_as_text(name));
     }
     Ok(())
+}
+
+pub(super) fn too_large_as_text(name: &str) -> String {
+    format!(
+        "{name} is too large to attach as text (up to {} KB).",
+        MAX_TEXT_BYTES / 1024
+    )
 }
 
 /// What became of one file.

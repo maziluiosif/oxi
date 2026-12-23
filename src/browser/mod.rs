@@ -22,6 +22,7 @@ pub(crate) mod discovery;
 pub(crate) mod fake_chromium;
 pub(crate) mod ipc;
 mod page;
+mod selection;
 pub(crate) mod tools;
 mod user_input;
 pub(crate) mod webview;
@@ -46,6 +47,7 @@ pub use cdp::{ConsoleEntry, NetworkError};
 pub(crate) use page::Page;
 pub use page::{AgentBrowserActivity, PageId, PageInfo, PageSnapshot, Popup};
 use page::{PageBackend, PageState};
+pub(crate) use selection::Selection;
 pub use user_input::{KeyStroke, UserInput};
 
 const DEFAULT_VIEWPORT_W: u32 = 1280;
@@ -2128,6 +2130,7 @@ Connection: close
         );
 
         live_user_input(&mgr, &other, popup).await;
+        live_selection(&mgr, &other).await;
 
         for id in [&page, &other, popup] {
             assert!(mgr.engine_status().running);
@@ -2257,5 +2260,127 @@ Connection: close
             .unwrap();
             is(page, "scrollY > 0", "true").await;
         }
+    }
+
+    /// Reads what is selected in a page, in every place a selection can be.
+    async fn live_selection(mgr: &Arc<BrowserManager>, page: &PageId) {
+        use eframe::egui::{Context, Key, Modifiers};
+        let clipboard = Context::default();
+        mgr.set_repaint_ctx(clipboard.clone());
+        mgr.eval_js(
+            page,
+            r#"void (() => {
+                document.body.innerHTML = `
+                    <p id=p>Some <b>bold</b> text</p><button id=b>B</button>
+                    <textarea id=area>first\nsecond</textarea>
+                    <input id=mail type=email value="a@b.c">
+                    <input id=secret type=password value="hunter2">
+                    <div id=editable contenteditable>edited</div>
+                    <div id=open></div><div id=closed></div>
+                    <iframe id=frame srcdoc="<p>framed</p>"></iframe>`;
+                const inside = '<p>shaded</p><input value="field"><input type=password value="hunter3">';
+                window.roots = ['open', 'closed'].map(mode => {
+                    const root = document.getElementById(mode).attachShadow({ mode });
+                    root.innerHTML = inside;
+                    return root;
+                });
+                window.pick = (node) => {
+                    document.activeElement.blur();
+                    getSelection().removeAllRanges();
+                    if (node.select) { node.focus(); node.select(); }
+                    else getSelection().selectAllChildren(node);
+                };
+                window.copies = 0;
+                for (const kind of ['copy', 'cut']) addEventListener(kind, () => copies++, true);
+            })()"#,
+        )
+        .await
+        .unwrap();
+        let text = |text: &str| Selection::Text(text.to_owned());
+        for (select, expected) in [
+            ("getSelection().removeAllRanges()", Selection::None),
+            ("pick(p)", text("Some bold text")),
+            ("pick(p), b.focus()", text("Some bold text")),
+            ("pick(area)", text("first\nsecond")),
+            ("pick(area), area.setSelectionRange(3, 8)", text("st\nse")),
+            ("area.setSelectionRange(3, 3)", Selection::None),
+            ("pick(mail)", text("a@b.c")),
+            ("pick(editable)", text("edited")),
+            ("pick(roots[0].querySelector('p'))", text("shaded")),
+            ("pick(roots[1].querySelector('p'))", text("shaded")),
+            ("pick(roots[0].querySelector('input'))", text("field")),
+            ("pick(roots[1].querySelector('input'))", text("field")),
+            ("pick(secret)", Selection::None),
+            ("pick(secret), secret.blur()", Selection::None),
+            (
+                "pick(roots[0].querySelector('[type=password]'))",
+                Selection::None,
+            ),
+            (
+                "pick(roots[1].querySelector('[type=password]'))",
+                Selection::None,
+            ),
+            (
+                "pick(p), frame.focus(), frame.contentWindow.getSelection().selectAllChildren(frame.contentDocument.body)",
+                Selection::None,
+            ),
+            (
+                "pick(area), area.value = 'x'.repeat(512 * 1024), area.select()",
+                Selection::Text("x".repeat(512 * 1024)),
+            ),
+            ("area.value += 'x', area.select()", Selection::TooLong),
+            // Fewer characters, but too many bytes.
+            (
+                "area.value = 'é'.repeat(300_000), area.select()",
+                Selection::TooLong,
+            ),
+            ("p.id = 'q', pick(q), getSelection = null", Selection::None),
+        ] {
+            mgr.eval_js(page, &format!("void ({select})"))
+                .await
+                .unwrap();
+            let selection = mgr.selection(page).await.unwrap();
+            let same = selection == expected;
+            assert!(same, "after {select}: {:.99}", format!("{selection:?}"));
+        }
+
+        // The keys before it have had their effect.
+        mgr.eval_js(page, "void (area.value = '', area.focus())")
+            .await
+            .unwrap();
+        let press = |key: Key, modifiers, text: Option<&str>| {
+            let stroke = KeyStroke {
+                key,
+                physical_key: Some(key),
+                modifiers,
+                pressed: true,
+                repeat: false,
+                text: text.map(str::to_string),
+            };
+            mgr.user_input(page, UserInput::Key(stroke)).unwrap();
+        };
+        for _ in 0..50 {
+            press(Key::A, Modifiers::NONE, Some("a"));
+        }
+        let all = if cfg!(target_os = "macos") {
+            Modifiers::MAC_CMD | Modifiers::COMMAND
+        } else {
+            Modifiers::CTRL | Modifiers::COMMAND
+        };
+        press(Key::A, all, None);
+        let selection = mgr.selection(page).await.unwrap();
+        assert_eq!(selection, text(&"a".repeat(50)));
+
+        assert_eq!(mgr.eval_js(page, "copies").await.unwrap(), "0");
+        assert!(clipboard.output_mut(|o| o.commands.is_empty()));
+
+        // A page that is stuck doesn't hold anything up.
+        let stuck =
+            "void setTimeout(() => { for (const end = Date.now() + 6000; Date.now() < end;); })";
+        mgr.eval_js(page, stuck).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let asked = Instant::now();
+        assert!(mgr.selection(page).await.is_err());
+        assert!(asked.elapsed() < Duration::from_secs(4));
     }
 }

@@ -31,7 +31,7 @@ fn errors(window: &mut Harness<'_, OxiApp>, count: usize) {
 }
 
 /// The text attachments of the chat in front, by name.
-fn texts(window: &Harness<'_, OxiApp>) -> Vec<(String, String)> {
+pub(super) fn texts(window: &Harness<'_, OxiApp>) -> Vec<(String, String)> {
     let texts = window.state().conv.composer.pending_texts.iter();
     texts
         .map(|attachment| match attachment {

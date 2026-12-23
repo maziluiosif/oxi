@@ -11,9 +11,11 @@ use std::time::Duration;
 
 use eframe::egui::{Key, Modifiers};
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 
 use super::chromium::CdpPage;
 use super::page::Page;
+use super::selection::{self, SELECTED};
 use super::{BrowserManager, PageId, cdp, dispatch_mouse_click};
 
 /// How long a page that isn't streaming gets to react before its picture is taken.
@@ -250,35 +252,43 @@ fn mac_commands(key: Key, modifiers: Modifiers) -> Vec<String> {
     }
 }
 
+/// Something waiting for its turn with a page.
+#[derive(Debug)]
+enum Turn {
+    Input(UserInput),
+    /// Tells what is selected after the input before it.
+    AskSelection(oneshot::Sender<Result<Value, String>>),
+}
+
 /// Input still to be given to a page.
 #[derive(Default)]
 pub(super) struct InputQueue {
-    waiting: VecDeque<UserInput>,
+    waiting: VecDeque<Turn>,
     /// Something is working through it.
     running: bool,
 }
 
 impl InputQueue {
-    /// Adds `input`. True when nothing is working through the queue yet.
-    fn push(&mut self, input: UserInput) -> bool {
+    /// Adds `turn`. True when nothing is working through the queue yet.
+    fn push(&mut self, turn: Turn) -> bool {
         // A page that can't keep up gets one long scroll, not a backlog of short ones.
         if let (
-            UserInput::Wheel { at, delta },
-            Some(UserInput::Wheel {
+            Turn::Input(UserInput::Wheel { at, delta }),
+            Some(Turn::Input(UserInput::Wheel {
                 at: last_at,
                 delta: last,
-            }),
-        ) = (&input, self.waiting.back_mut())
+            })),
+        ) = (&turn, self.waiting.back_mut())
         {
             *last_at = *at;
             *last = (last.0 + delta.0, last.1 + delta.1);
         } else {
-            self.waiting.push_back(input);
+            self.waiting.push_back(turn);
         }
         !std::mem::replace(&mut self.running, true)
     }
 
-    fn next(&mut self) -> Option<UserInput> {
+    fn next(&mut self) -> Option<Turn> {
         let next = self.waiting.pop_front();
         self.running = next.is_some();
         next
@@ -289,11 +299,23 @@ impl BrowserManager {
     /// Gives a Chromium page what the user did in it. Returns at once: a page gets its input in
     /// order, in the background. A failure shows on the page.
     pub fn user_input(self: &Arc<Self>, id: &PageId, input: UserInput) -> Result<(), String> {
-        let page = self.page(id)?;
+        self.take_turn(self.page(id)?, Turn::Input(input))
+    }
+
+    /// Asks a Chromium page what is selected, after the input it still has to get.
+    pub(super) fn ask_selection(
+        self: &Arc<Self>,
+        page: Arc<Page>,
+        answer: oneshot::Sender<Result<Value, String>>,
+    ) -> Result<(), String> {
+        self.take_turn(page, Turn::AskSelection(answer))
+    }
+
+    fn take_turn(self: &Arc<Self>, page: Arc<Page>, turn: Turn) -> Result<(), String> {
         let Some(cdp) = page.chromium() else {
             return Ok(());
         };
-        if !cdp.queued_input().push(input) {
+        if !cdp.queued_input().push(turn) {
             return Ok(());
         }
         let rt = crate::runtime::runtime()?;
@@ -301,8 +323,18 @@ impl BrowserManager {
         rt.spawn(async move {
             let Some(cdp) = page.chromium() else { return };
             loop {
-                let Some(input) = cdp.queued_input().next() else {
+                let Some(turn) = cdp.queued_input().next() else {
                     break;
+                };
+                let input = match turn {
+                    Turn::Input(input) => input,
+                    Turn::AskSelection(answer) => {
+                        // Nobody waits for a page that took too long to get here.
+                        if !answer.is_closed() {
+                            let _ = answer.send(selection::ask(&cdp.session).await);
+                        }
+                        continue;
+                    }
                 };
                 let given = {
                     let _input = cdp.input.lock().await;
@@ -342,7 +374,7 @@ impl BrowserManager {
                 Ok(())
             }
             UserInput::Copy(stroke) => {
-                run(session, WATCH_COPY).await?;
+                run(session, &format!("({WATCH_COPY})({SELECTED})")).await?;
                 press(session, &stroke).await?;
                 if let Some(text) = run(session, TAKE_COPIED).await?.as_str()
                     && !text.is_empty()
@@ -389,19 +421,11 @@ async fn run(session: &cdp::CdpSession, script: &str) -> Result<Value, String> {
 
 /// Notes what the next copy or cut puts on the browser's clipboard: what the page's own handler
 /// put there, else the selection.
-const WATCH_COPY: &str = r#"(() => {
+const WATCH_COPY: &str = r#"(selected) => {
   const note = (event) => {
-    if (event.defaultPrevented) {
-      window.__oxiCopied = event.clipboardData.getData('text/plain');
-      return;
-    }
-    let el = document.activeElement;
-    while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
-    const field = el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT');
-    if (field && el.type === 'password') return;
-    window.__oxiCopied = field && el.selectionStart !== null
-      ? el.value.slice(el.selectionStart, el.selectionEnd)
-      : String(getSelection());
+    window.__oxiCopied = event.defaultPrevented
+      ? event.clipboardData.getData('text/plain')
+      : selected();
   };
   delete window.__oxiCopied;
   window.__oxiStopCopy = () => {
@@ -410,7 +434,7 @@ const WATCH_COPY: &str = r#"(() => {
   };
   addEventListener('copy', note);
   addEventListener('cut', note);
-})()"#;
+}"#;
 
 const TAKE_COPIED: &str = r#"(() => {
   const text = window.__oxiCopied;
@@ -477,15 +501,21 @@ mod tests {
             at: (1.0, 1.0),
             delta: (0.0, y),
         };
+        let next = |queue: &mut InputQueue| {
+            queue.next().map(|turn| match turn {
+                Turn::Input(input) => input,
+                Turn::AskSelection(_) => panic!("nobody asked"),
+            })
+        };
         let mut queue = InputQueue::default();
-        assert!(queue.push(wheel(1.0)));
-        assert!(!queue.push(wheel(2.0)));
-        queue.push(UserInput::Text("x".into()));
-        queue.push(wheel(4.0));
-        assert_eq!(queue.next(), Some(wheel(3.0)));
-        assert_eq!(queue.next(), Some(UserInput::Text("x".into())));
-        assert_eq!(queue.next(), Some(wheel(4.0)));
-        assert_eq!(queue.next(), None);
-        assert!(queue.push(wheel(1.0)), "it starts again");
+        assert!(queue.push(Turn::Input(wheel(1.0))));
+        assert!(!queue.push(Turn::Input(wheel(2.0))));
+        queue.push(Turn::Input(UserInput::Text("x".into())));
+        queue.push(Turn::Input(wheel(4.0)));
+        assert_eq!(next(&mut queue), Some(wheel(3.0)));
+        assert_eq!(next(&mut queue), Some(UserInput::Text("x".into())));
+        assert_eq!(next(&mut queue), Some(wheel(4.0)));
+        assert_eq!(next(&mut queue), None);
+        assert!(queue.push(Turn::Input(wheel(1.0))), "it starts again");
     }
 }

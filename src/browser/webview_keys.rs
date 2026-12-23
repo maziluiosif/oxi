@@ -42,9 +42,11 @@ mod mac {
     use objc2::runtime::{AnyObject, Sel};
     use objc2::{ClassType as _, MainThreadMarker, Message as _, msg_send, sel};
     use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView};
+    use objc2_foundation::NSString;
     use objc2_web_kit::WKWebView;
     use wry::WryWebView;
 
+    use super::super::selection::REMEMBER;
     use super::*;
 
     /// Sees every key press and click in the app before AppKit hands it out.
@@ -110,18 +112,27 @@ mod mac {
     impl Watch {
         /// Whether `event` ends here.
         fn takes(&self, event: &NSEvent) -> bool {
+            let responder = MainThreadMarker::new()
+                .and_then(|main| event.window(main))
+                .and_then(|window| window.firstResponder());
+            let page = responder
+                .as_ref()
+                .and_then(|responder| responder.downcast_ref::<NSView>())
+                .and_then(page_view);
             if event.r#type() != NSEventType::KeyDown {
                 // A click in a WebView moves the focus without oxi's window hearing of it.
                 super::super::BrowserManager::shared().request_repaint();
+                if let Some(page) = page {
+                    // And one outside takes it from the page at once.
+                    let script = NSString::from_str(REMEMBER);
+                    // SAFETY: called on the main thread, where views are.
+                    unsafe { page.evaluateJavaScript_completionHandler(&script, None) };
+                }
                 return false;
             }
-            let Some(responder) = MainThreadMarker::new()
-                .and_then(|main| event.window(main))
-                .and_then(|window| window.firstResponder())
-            else {
+            let Some(responder) = responder else {
                 return false;
             };
-            let page = responder.downcast_ref::<NSView>().and_then(page_view);
             if page.is_none() && !self.drawn_page_has_keys.get() {
                 return false;
             }
@@ -350,7 +361,7 @@ mod windows {
     };
     use webview2_com::{AcceleratorKeyPressedEventHandler, FocusChangedEventHandler};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, VK_CONTROL, VK_MENU, VK_OEM_5, VK_SHIFT, VK_TAB,
+        GetKeyState, VK_CONTROL, VK_MENU, VK_OEM_5, VK_RMENU, VK_SHIFT, VK_TAB,
     };
     use wry::{WebView, WebViewExtWindows as _};
 
@@ -422,9 +433,11 @@ mod windows {
     fn modifiers() -> Modifiers {
         // SAFETY: takes no pointers. The state is that of the key being handled.
         let down = |key: u16| unsafe { GetKeyState(i32::from(key)) } < 0;
-        let ctrl = down(VK_CONTROL);
+        // AltGr is Ctrl and the right Alt to Windows, but it types: AltGr+L is a Polish `ł`.
+        let types = down(VK_CONTROL) && down(VK_RMENU);
+        let ctrl = down(VK_CONTROL) && !types;
         Modifiers {
-            alt: down(VK_MENU),
+            alt: down(VK_MENU) && !types,
             ctrl,
             shift: down(VK_SHIFT),
             mac_cmd: false,

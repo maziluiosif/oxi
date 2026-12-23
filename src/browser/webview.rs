@@ -935,6 +935,8 @@ pub(crate) type Keeps = fn(egui::Modifiers, egui::Key, Option<egui::Key>) -> boo
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod host {
+    #[cfg(target_os = "macos")]
+    use super::super::selection::{REMEMBER, RESTORE};
     use super::super::webview_keys;
     #[cfg(target_os = "macos")]
     use super::super::webview_slot::Slot;
@@ -1212,6 +1214,12 @@ mod host {
             }
 
             let focused = self.page_or_inspector_with_keys();
+            #[cfg(target_os = "macos")]
+            if let Some(focused) = &focused
+                && !shown.iter().any(|shown| shown.page == *focused)
+            {
+                self.run_script(focused, REMEMBER);
+            }
             let mut focused_hidden = false;
             for view in &mut self.views {
                 let shown = shown.iter().find(|shown| shown.page == view.page.id);
@@ -1263,9 +1271,17 @@ mod host {
                         && view.webview.focus().is_ok()
                     {
                         self.had_focus = Some(page.clone());
+                        #[cfg(target_os = "macos")]
+                        self.run_script(page, RESTORE);
                     }
                 }
-                None if has.is_some() => self.focus_parent(),
+                None if has.is_some() => {
+                    #[cfg(target_os = "macos")]
+                    if let Some(page) = &has {
+                        self.run_script(page, REMEMBER);
+                    }
+                    self.focus_parent();
+                }
                 _ => {}
             }
             None
@@ -1325,6 +1341,14 @@ mod host {
         #[cfg(target_os = "windows")]
         fn page_or_inspector_with_keys(&self) -> Option<PageId> {
             self.focused_page()
+        }
+
+        /// Runs a script whose result nobody needs.
+        #[cfg(target_os = "macos")]
+        fn run_script(&self, page: &PageId, script: &str) {
+            if let Ok(view) = self.view(page) {
+                let _ = view.webview.evaluate_script(script);
+            }
         }
 
         /// Return OS keyboard focus from the child WebViews back to Oxi's parent window (`egui`).

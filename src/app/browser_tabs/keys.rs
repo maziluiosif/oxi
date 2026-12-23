@@ -1,4 +1,5 @@
-//! Keyboard focus in a page: oxi keeps its tab shortcuts, and the page gets every other key.
+//! Keyboard focus in a page: oxi keeps its tab shortcuts and Add to Chat, and the page gets every
+//! other key.
 
 use eframe::egui::{self, Event, Key, Modifiers};
 
@@ -120,8 +121,8 @@ fn take_page_keys(events: &mut Vec<Event>, mac: bool) -> Vec<UserInput> {
 }
 
 /// Whether oxi keeps this key press while a page has keyboard focus: the shortcuts that open,
-/// close, reopen, step through and select tabs, and the one that goes to the other group. Every
-/// other key is the page's. The same on both backends.
+/// close, reopen, step through and select tabs, the one that goes to the other group, and Add to
+/// Chat. Every other key is the page's. The same on both backends.
 pub(crate) fn oxi_keeps(
     modifiers: Modifiers,
     key: Key,
@@ -152,7 +153,10 @@ pub(crate) fn oxi_keeps(
     };
     cmd && matches!(
         (key, modifiers.alt, modifiers.shift),
-        (Key::N | Key::Backslash, false, false) | (Key::T, false, true) | (Key::B, true, true)
+        (Key::N | Key::Backslash, false, false)
+            | (Key::T, false, true)
+            | (Key::B, true, true)
+            | (Key::L, true, false)
     )
 }
 
@@ -184,12 +188,13 @@ mod tests {
     }
 
     #[test]
-    fn tab_shortcuts_stay_with_oxi_on_a_mac() {
+    fn tab_shortcuts_and_add_to_chat_stay_with_oxi_on_a_mac() {
         let (shift, alt) = (Modifiers::SHIFT, Modifiers::ALT);
         let keys = [
             (MAC, Key::N),
             (MAC, Key::T),
             (MAC | alt | shift, Key::B),
+            (MAC | alt, Key::L),
             (MAC | alt, Key::N),
             (MAC, Key::W),
             (MAC | shift, Key::T),
@@ -201,19 +206,20 @@ mod tests {
             (MAC, Key::Num9),
             (MAC, Key::Backslash),
         ];
-        assert_eq!(kept(true, &keys), [true; 13]);
+        assert_eq!(kept(true, &keys), [true; 14]);
         // Shift+] arrives as `}`: the physical key says which it is.
         let brace = Key::CloseCurlyBracket;
         assert!(oxi_keeps(MAC | shift, brace, Some(Key::CloseBracket), true));
     }
 
     #[test]
-    fn tab_shortcuts_stay_with_oxi_off_a_mac() {
+    fn tab_shortcuts_and_add_to_chat_stay_with_oxi_off_a_mac() {
         let (shift, alt) = (Modifiers::SHIFT, Modifiers::ALT);
         let keys = [
             (CTRL, Key::N),
             (CTRL, Key::T),
             (CTRL | alt | shift, Key::B),
+            (CTRL | alt, Key::L),
             (CTRL, Key::W),
             (CTRL | shift, Key::T),
             (CTRL, Key::Tab),
@@ -222,7 +228,7 @@ mod tests {
             (alt, Key::Num9),
             (CTRL, Key::Backslash),
         ];
-        assert_eq!(kept(false, &keys), [true; 10]);
+        assert_eq!(kept(false, &keys), [true; 11]);
     }
 
     #[test]
@@ -240,6 +246,8 @@ mod tests {
                 (cmd, Key::R),
                 (cmd, Key::S),
                 (cmd, Key::B),
+                (cmd, Key::L),
+                (cmd | shift, Key::L),
                 (cmd | shift, Key::B),
                 (cmd | shift, Key::P),
                 (cmd | shift, Key::N),
@@ -254,7 +262,7 @@ mod tests {
                 (alt, Key::ArrowLeft),
                 (alt, Key::T),
             ];
-            assert_eq!(kept(mac, &keys), [false; 23], "mac: {mac}");
+            assert_eq!(kept(mac, &keys), [false; 25], "mac: {mac}");
         }
         // Each platform's tab keys mean nothing special on the other.
         let mac_only = [
@@ -262,8 +270,9 @@ mod tests {
             (MAC_CTRL, Key::T),
             (MAC_CTRL, Key::W),
             (MAC_CTRL, Key::Num1),
+            (MAC_CTRL | alt, Key::L),
         ];
-        assert_eq!(kept(true, &mac_only), [false; 4]);
+        assert_eq!(kept(true, &mac_only), [false; 5]);
         let elsewhere = [
             (CTRL, Key::Num1),
             (CTRL | alt, Key::N),

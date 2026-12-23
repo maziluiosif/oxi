@@ -15,7 +15,7 @@ const CTRL_ALT: egui::Modifiers = egui::Modifiers {
 
 /// The whole window: every key handler, the status bar, the panel, the centre, the pickers and
 /// the dialogs.
-fn whole_window(app: OxiApp) -> Harness<'static, OxiApp> {
+pub(crate) fn whole_window(app: OxiApp) -> Harness<'static, OxiApp> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1100.0, 700.0))
         .build_ui_state(
@@ -25,8 +25,10 @@ fn whole_window(app: OxiApp) -> Harness<'static, OxiApp> {
                 _ => {
                     app.follow_layout();
                     app.follow_file_tabs(true);
+                    app.sync_browser_tabs(ui.ctx());
                     replay(app, ui.ctx());
                     app.handle_app_keys(ui.ctx());
+                    app.browser_tabs.begin_frame();
                     if app.conv.settings_page.open {
                         return;
                     }
@@ -223,13 +225,13 @@ fn in_a_terminal_tab_the_shortcut_adds_the_selection() {
 
 /// How the palette is opened, and its command chosen.
 #[derive(Clone, Copy, Debug)]
-enum By {
+pub(crate) enum By {
     Keys,
     Mouse,
 }
 
 /// Runs the palette's "Add to Chat".
-fn run_from_palette(window: &mut Harness<'_, OxiApp>, by: By) {
+pub(crate) fn run_from_palette(window: &mut Harness<'_, OxiApp>, by: By) {
     match by {
         By::Keys => {
             let keys = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;

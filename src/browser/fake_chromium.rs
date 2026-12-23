@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
-use super::BrowserManager;
+use super::{BrowserManager, selection};
 
 type Events = mpsc::UnboundedSender<Value>;
 
@@ -44,6 +44,8 @@ struct State {
     accepting: bool,
     screenshots: Screenshots,
     screenshots_asked: usize,
+    /// What a page answers when it is asked what is selected in it.
+    selection: Value,
 }
 
 /// What comes of asking a page for a screenshot.
@@ -240,6 +242,11 @@ impl FakeChromium {
         self.state().screenshots = screenshots;
     }
 
+    /// What is selected in every page, as the page tells it.
+    pub(crate) fn set_selection(&self, selection: Value) {
+        self.state().selection = selection;
+    }
+
     /// How many screenshots were asked for.
     pub(crate) fn screenshots_asked(&self) -> usize {
         self.state().screenshots_asked
@@ -423,6 +430,7 @@ impl FakeChromium {
         let value = match script {
             "document.readyState" => json!("complete"),
             "location.href" => json!(url),
+            _ if script == selection::script() => self.state().selection.clone(),
             _ => json!({"url": url, "title": "", "elements": [], "text": ""}),
         };
         json!({"result": {"value": value}})
