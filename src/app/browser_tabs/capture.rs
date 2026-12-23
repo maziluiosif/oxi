@@ -2,6 +2,7 @@
 //! page takes a moment, so what it is of is noted at once, and the picker opens when it is there.
 
 use std::sync::mpsc;
+use std::time::Duration;
 
 use eframe::egui;
 
@@ -78,8 +79,9 @@ impl OxiApp {
         self.browser_tabs.capture = Some(Capture { of, page, taken });
     }
 
-    /// Every frame: opens the picker once what a chat gets from a page is there. It isn't wanted
-    /// any more when the user has gone elsewhere or closed the tab.
+    /// Every frame: opens the picker once what a chat gets from a page is there, and no dialog or
+    /// other picker is open. It isn't wanted any more when the user has gone elsewhere or closed
+    /// the tab.
     pub(super) fn follow_capture(&mut self, ctx: &egui::Context) {
         let Some(capture) = self.browser_tabs.capture.take() else {
             return;
@@ -87,6 +89,13 @@ impl OxiApp {
         let here = self.layout_root(self.conv.active_workspace) == capture.of.0
             && !self.conv.settings_page.open;
         if !here || !self.browser_tabs.tabs.contains_key(&capture.of) {
+            return;
+        }
+        if self.dialog_or_picker_open(ctx) {
+            // Some dialogs still count as open in the frame after they close, and nothing else
+            // may ask for another one.
+            ctx.request_repaint_after(Duration::from_millis(100));
+            self.browser_tabs.capture = Some(capture);
             return;
         }
         match capture.taken.try_recv() {

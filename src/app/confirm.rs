@@ -86,6 +86,13 @@ impl OxiApp {
             || crate::ui::chrome::modal_shown_recently(ctx)
     }
 
+    /// Whether a dialog, a picker or the shortcuts sheet is open: nothing else may open over it.
+    pub(crate) fn dialog_or_picker_open(&self, ctx: &egui::Context) -> bool {
+        self.any_modal_open(ctx)
+            || self.conv.editor.file_picker_open
+            || self.conv.shortcuts_query.is_some()
+    }
+
     pub(crate) fn render_confirm_prompt(&mut self, ctx: &egui::Context) {
         let Some(action) = self.conv.confirm_prompt.clone() else {
             return;

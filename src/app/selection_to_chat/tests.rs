@@ -862,7 +862,6 @@ fn an_add_to_chat_takes_the_place_of_an_open_picker() {
     let mut window = window(app(&folder));
     add_editor_selection(&mut window, &folder);
     cancel(&mut window, None, KeyFocus::Editor);
-    // A capture that took a moment, like a page's, comes in while a picker is open.
     window.state_mut().open_file_picker_with("#");
     window.run_steps(2);
     add(&mut window, build_output());

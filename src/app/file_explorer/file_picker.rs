@@ -249,9 +249,8 @@ impl OxiApp {
         self.show_empty_picker();
     }
 
-    /// Open the picker on the chats Add to Chat can go to (see [`OxiApp::chat_choices`]). What
-    /// it adds can take a moment to capture, so another picker may have opened meanwhile: it
-    /// closes, and focus goes back to what had it before that one.
+    /// Open the picker on the chats Add to Chat can go to (see [`OxiApp::chat_choices`]). If
+    /// another picker is open, it closes, and focus goes back to what had it before that one.
     pub(crate) fn open_chat_choice_picker(&mut self) {
         let replaced = self.conv.editor.file_picker_open;
         if replaced {

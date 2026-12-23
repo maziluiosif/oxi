@@ -29,9 +29,7 @@ impl OxiApp {
     /// Whether something is open that no page may show behind.
     fn hides_pages(&self, ctx: &egui::Context) -> bool {
         self.conv.settings_page.open
-            || self.conv.shortcuts_query.is_some()
-            || self.conv.editor.file_picker_open
-            || self.any_modal_open(ctx)
+            || self.dialog_or_picker_open(ctx)
             || super::super::activity_window::activity_window_open(ctx)
             || egui::DragAndDrop::has_payload_of_type::<TabDrag>(ctx)
     }

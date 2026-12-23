@@ -1,6 +1,7 @@
 //! The camera button: the page's screenshot goes to a chat, and to disk.
 
 use super::*;
+use crate::app::selection_to_chat::ChatContent;
 use crate::app::selection_to_chat::tests::{attached, choose_chat, confirm_chat, picker_rows};
 use crate::browser::fake_chromium::Screenshots;
 use crate::model::UserAttachment;
@@ -197,6 +198,110 @@ fn no_picker_opens_over_settings() {
     capture_ends(&mut harness, &fake);
     assert!(!picker_open(harness.state()));
     nothing_attached(harness.state());
+}
+
+/// Whether the picker open is the one for a chat to add to.
+fn choosing_a_chat(app: &OxiApp) -> bool {
+    app.adding_to_chat.is_some()
+}
+
+#[test]
+fn a_capture_waits_for_the_dialog_or_picker_that_opened_meanwhile() {
+    use crate::app::state::ConfirmAction;
+    type Do = fn(&mut OxiApp);
+    let covers: [(&str, Do, Do); 3] = [
+        (
+            "a dialog",
+            |app| {
+                app.conv.confirm_prompt = Some(ConfirmAction::DeleteSession {
+                    wi: 0,
+                    si: 1,
+                    remove_worktree: false,
+                });
+            },
+            |app| app.conv.confirm_prompt = None,
+        ),
+        (
+            "the shortcuts",
+            OxiApp::toggle_shortcuts_sheet,
+            OxiApp::toggle_shortcuts_sheet,
+        ),
+        (
+            "a picker",
+            |app| app.open_file_picker_with("#"),
+            OxiApp::cancel_file_picker,
+        ),
+    ];
+    for (what, open, close) in covers {
+        let (mut harness, fake, _) = capturing();
+        open(harness.state_mut());
+        harness.run_steps(2);
+        let listed = picker_rows(&harness);
+        capture_ends(&mut harness, &fake);
+        assert!(!choosing_a_chat(harness.state()), "{what}");
+        assert_eq!(picker_rows(&harness), listed, "{what}");
+
+        close(harness.state_mut());
+        step_until(&mut harness, what, choosing_a_chat);
+        confirm_chat(&mut harness);
+        let images = &harness.state().conv.composer.pending_images;
+        assert_eq!(images.len(), 1, "{what}");
+    }
+}
+
+#[test]
+fn a_capture_that_waits_is_given_up_like_any_other() {
+    let leave: [(&str, fn(&mut OxiApp, TabId)); 3] = [
+        ("another worktree", |app, tab| {
+            app.select_workspace(1);
+            app.sync_browser_tabs(&egui::Context::default());
+            app.select_workspace(0);
+            app.show_tab(tab);
+        }),
+        ("a closed tab", |app, tab| app.request_close_tab(tab)),
+        ("Settings", |app, _| {
+            app.conv.settings_page.open = true;
+            app.sync_browser_tabs(&egui::Context::default());
+            app.conv.settings_page.open = false;
+        }),
+    ];
+    for (what, leave) in leave {
+        let (mut harness, fake, tab) = capturing();
+        harness.state_mut().toggle_shortcuts_sheet();
+        capture_ends(&mut harness, &fake);
+        leave(harness.state_mut(), tab);
+        harness.run_steps(2);
+        harness.state_mut().conv.shortcuts_query = None;
+        harness.run_steps(4);
+        assert!(!choosing_a_chat(harness.state()), "{what}");
+        nothing_attached(harness.state());
+    }
+}
+
+#[test]
+fn a_capture_does_not_wait_for_a_floating_window() {
+    let (mut harness, fake, _) = capturing();
+    crate::app::activity_window::toggle_activity_window(&harness.ctx);
+    capture_ends(&mut harness, &fake);
+    assert!(choosing_a_chat(harness.state()));
+}
+
+#[test]
+fn a_capture_waits_for_the_chat_of_another_add_to_chat() {
+    let (mut harness, fake, _) = capturing();
+    let ctx = harness.ctx.clone();
+    let notes = ChatContent::Path("notes.md".to_owned());
+    harness.state_mut().add_to_chat(&ctx, Ok(notes));
+    harness.run_steps(2);
+    capture_ends(&mut harness, &fake);
+    choose_chat(&mut harness, "Two");
+    assert_eq!(harness.state().conv.composer.input, "@notes.md ");
+    assert!(harness.state().conv.composer.pending_images.is_empty());
+
+    step_until(&mut harness, "the picker", choosing_a_chat);
+    confirm_chat(&mut harness);
+    assert_eq!(harness.state().conv.composer.pending_images.len(), 1);
+    assert_eq!(harness.state().conv.composer.input, "@notes.md ");
 }
 
 #[test]
