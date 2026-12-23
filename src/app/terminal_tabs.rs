@@ -26,18 +26,20 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, FontId, Ui};
 
 use super::OxiApp;
-use super::add_to_chat::add_to_chat_label;
+use super::add_to_chat::{ChatContent, ChatText, add_to_chat_label};
 use super::layout::persist;
 use super::layout::{Command, TabId, TabKey};
 use super::layouts::Renaming;
 use super::tab_strip::StripTab;
 use super::terminal_find::{TerminalFindState, take_escape_key, take_find_key, take_step_key};
-use super::terminal_panel::terminal_content;
 use crate::terminal::{TerminalSession, scrollback};
 use crate::theme::*;
 
 mod from_chat;
 mod go_to;
+
+/// Number of recent output lines Add to Chat takes from a terminal without a selection.
+const RECENT_OUTPUT_LINES: usize = 40;
 
 /// Every terminal tab's shell, by worktree root and tab id.
 #[derive(Default)]
@@ -641,6 +643,22 @@ impl OxiApp {
             }
         }
     }
+}
+
+/// What Add to Chat takes from a terminal, in the panel or in a tab: the selected text, else its
+/// last lines, as an attachment named after its `title`. `None` is a terminal that hasn't started.
+pub(super) fn terminal_content(
+    term: Option<&TerminalSession>,
+    title: &str,
+) -> Result<ChatContent, String> {
+    let text = term.and_then(|term| {
+        term.selected_text()
+            .or_else(|| term.recent_output_snippet(RECENT_OUTPUT_LINES))
+    });
+    let Some(text) = text else {
+        return Err("The terminal has no output to add.".to_owned());
+    };
+    ChatText::fenced(format!("terminal: {title}"), "", &text).map(ChatContent::Text)
 }
 
 /// Says at `rect`, where a terminal would be, that it `failed` to start, above a "Restart"

@@ -15,8 +15,9 @@ use crate::theme::*;
 use crate::ui::chrome::InlineRenameOutcome;
 
 use super::OxiApp;
-use super::add_to_chat::{ChatContent, ChatText, FocusBack, add_to_chat_label};
+use super::add_to_chat::{FocusBack, add_to_chat_label};
 use super::terminal_find::{TerminalFindState, take_find_key, take_step_key};
+use super::terminal_tabs::terminal_content;
 
 /// Height of the panel header row (title + tabs + action buttons).
 const HEADER_H: f32 = 32.0;
@@ -24,8 +25,6 @@ const HEADER_H: f32 = 32.0;
 const RESIZE_H: f32 = 6.0;
 /// Width of the draggable vertical splitter between split terminal panes.
 const SPLIT_SEP_W: f32 = 8.0;
-/// Number of recent output lines Add to Chat takes from a terminal without a selection.
-const RECENT_OUTPUT_LINES: usize = 40;
 /// Maximum number of inactive workspaces whose idle terminals are kept parked.
 pub(crate) const MAX_PARKED_WORKSPACES: usize = 6;
 const TERMINAL_FIND_FIELD_ID: &str = "terminal_find_input";
@@ -935,15 +934,6 @@ impl OxiApp {
             || ui_resp.response.clicked()
             || ui_resp.response.drag_started()
     }
-
-    /// Persist settings, surfacing any error on the active session.
-    pub(crate) fn save_settings_quietly(&mut self) {
-        self.remember_acp_workspace_preferences();
-        if let Err(e) = self.conv.settings.save() {
-            self.run_state_mut(self.active_session_key()).stream_error =
-                Some(format!("Save settings: {e}"));
-        }
-    }
 }
 
 /// Park all alive terminals for `root` under an LRU cap. When parking exceeds `max_parked`,
@@ -1035,22 +1025,6 @@ fn adjust_indices_after_close(
         0
     };
     (new_active, new_secondary, new_focused)
-}
-
-/// What Add to Chat takes from a terminal, in the panel or in a tab: the selected text, else its
-/// last lines, as an attachment named after its `title`. `None` is a terminal that hasn't started.
-pub(super) fn terminal_content(
-    term: Option<&TerminalSession>,
-    title: &str,
-) -> Result<ChatContent, String> {
-    let text = term.and_then(|term| {
-        term.selected_text()
-            .or_else(|| term.recent_output_snippet(RECENT_OUTPUT_LINES))
-    });
-    let Some(text) = text else {
-        return Err("The terminal has no output to add.".to_owned());
-    };
-    ChatText::fenced(format!("terminal: {title}"), "", &text).map(ChatContent::Text)
 }
 
 /// Compact header action button that adds the selection or recent output to a chat.

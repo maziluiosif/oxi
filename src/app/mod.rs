@@ -1082,6 +1082,15 @@ impl OxiApp {
             .insert(self.active_workspace().root_path.clone(), preference);
     }
 
+    /// Persist settings, surfacing any error on the active session.
+    pub(crate) fn save_settings_quietly(&mut self) {
+        self.remember_acp_workspace_preferences();
+        if let Err(e) = self.conv.settings.save() {
+            self.run_state_mut(self.active_session_key()).stream_error =
+                Some(format!("Save settings: {e}"));
+        }
+    }
+
     pub(crate) fn sync_active_session_to_settings(&mut self) {
         let key = self.active_session_key();
         let Some(workspace) = self.conv.workspaces.get(key.workspace_idx) else {
