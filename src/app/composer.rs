@@ -25,7 +25,7 @@ use eframe::egui::{
 use crate::theme::*;
 
 use super::composer_helpers::estimate_message_chars;
-use super::groups::send_to_all::{toggle_label, toggle_labels};
+use super::groups::send_to_all::{toggle_hint, toggle_label, toggle_labels};
 use super::{OxiApp, SessionKey};
 
 /// Diameter of the round send button.
@@ -1322,13 +1322,7 @@ impl SendToAllToggle {
             galley,
             egui::Color32::PLACEHOLDER,
         );
-        let reach = match chats {
-            ..=2 => "both chats".to_owned(),
-            _ => format!("all {chats} chats"),
-        };
-        resp.on_hover_text(format!(
-            "Send each prompt to {reach}, each with its own agent and model"
-        ))
+        resp.on_hover_text(toggle_hint(chats))
     }
 }
 

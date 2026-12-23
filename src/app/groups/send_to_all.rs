@@ -14,29 +14,34 @@ pub(crate) struct MirrorPayload {
     prompt: QueuedSend,
 }
 
+/// `both` for two chats, `all` with their number in place of `#` for more.
+fn wording(chats: usize, both: &str, all: &str) -> String {
+    match chats {
+        ..=2 => both.to_owned(),
+        _ => all.replace('#', &chats.to_string()),
+    }
+}
+
 /// What sending each prompt to `chats` chats is called, on the composer's toggle.
 pub(crate) fn toggle_label(chats: usize) -> String {
-    match chats {
-        ..=2 => "Send to both".to_owned(),
-        _ => format!("Send to all ({chats})"),
-    }
+    wording(chats, "Send to both", "Send to all (#)")
 }
 
 /// The same from long to short, for a composer with less room.
 pub(crate) fn toggle_labels(chats: usize) -> [String; 3] {
-    let short = match chats {
-        ..=2 => "both".to_owned(),
-        _ => format!("all ({chats})"),
-    };
+    let short = wording(chats, "both", "all (#)");
     [toggle_label(chats), short, chats.to_string()]
+}
+
+/// What the toggle does, shown over it.
+pub(crate) fn toggle_hint(chats: usize) -> String {
+    let reach = wording(chats, "both chats", "all # chats");
+    format!("Send each prompt to {reach}, each with its own agent and model")
 }
 
 /// [`toggle_label`] for the command in the menu and the palette, which capitalize their names.
 pub(crate) fn command_label(chats: usize) -> String {
-    match chats {
-        ..=2 => "Send to Both".to_owned(),
-        _ => format!("Send to All ({chats})"),
-    }
+    wording(chats, "Send to Both", "Send to All (#)")
 }
 
 impl OxiApp {
