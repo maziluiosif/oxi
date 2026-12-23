@@ -287,6 +287,33 @@ fn a_prompt_another_chat_cannot_take_yet_waits_in_its_queue() {
     assert!(nothing_in_the_composer(&app));
 }
 
+/// The texts waiting for chat `key`, first the next one to go, now and after a restart.
+fn waiting(app: &OxiApp, key: SessionKey) -> [Vec<String>; 2] {
+    let now = queued(app, key).iter().map(|q| q.text.clone()).collect();
+    let file = app.session_by_key(key).session_file.as_deref().unwrap();
+    let saved = crate::session_store::run_journal::recover(file);
+    [now, saved.map_or_else(Vec::new, |saved| saved.queued)]
+}
+
+#[test]
+fn prompts_wait_for_a_compacting_chat_in_the_order_they_were_sent_and_survive_a_restart() {
+    let folder = Folder::new();
+    let (mut app, chats) = four_chats(&folder);
+    for key in [chats[0], chats[1], chats[3]] {
+        app.run_state_mut(key).begin_waiting_response();
+    }
+    let _summarizer = compact(&mut app, chats[2]);
+    app.toggle_send_to_all();
+
+    for prompt in ["first", "second"] {
+        app.conv.composer.input = prompt.to_owned();
+        app.send_message();
+    }
+
+    let in_order = ["first", "second"].map(str::to_owned).to_vec();
+    assert_eq!(waiting(&app, chats[2]), [in_order.clone(), in_order]);
+}
+
 /// `app` in a window with room for the toggle in each of four groups.
 fn window(app: OxiApp) -> Window {
     let mut window = whole_window(app);

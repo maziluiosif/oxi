@@ -49,18 +49,39 @@ impl OxiApp {
             }
             return;
         }
+        if let Some(leftover) = self.send_keeping_draft(key, queued, skip_autocompact) {
+            self.run_state_mut(key).queued.push_front(leftover);
+            self.persist_queue(key);
+        }
+    }
+
+    /// Send a message written just now into `key`'s chat too, without disturbing the active
+    /// composer draft. What the chat can't take waits behind what its queue has already.
+    pub(crate) fn send_or_queue(&mut self, key: SessionKey, message: QueuedSend) {
+        if let Some(leftover) = self.send_keeping_draft(key, message, false) {
+            self.run_state_mut(key).queued.push_back(leftover);
+            self.persist_queue(key);
+        }
+    }
+
+    /// Send `message` into `key`'s chat through the composer, then put the draft back. Returns
+    /// what could not be sent.
+    fn send_keeping_draft(
+        &mut self,
+        key: SessionKey,
+        message: QueuedSend,
+        skip_autocompact: bool,
+    ) -> Option<QueuedSend> {
         let draft = self.take_composer_payload_raw();
-        self.conv.composer.input = queued.text;
-        self.conv.composer.pending_images = queued.images;
-        self.conv.composer.pending_texts = queued.texts;
+        self.conv.composer.input = message.text;
+        self.conv.composer.pending_images = message.images;
+        self.conv.composer.pending_texts = message.texts;
         self.send_message_for(key, skip_autocompact);
         let leftover = self.take_composer_payload();
         self.conv.composer.input = draft.text;
         self.conv.composer.pending_images = draft.images;
         self.conv.composer.pending_texts = draft.texts;
-        if !leftover.is_empty() {
-            self.run_state_mut(key).queued.push_front(leftover);
-        }
+        Some(leftover).filter(|leftover| !leftover.is_empty())
     }
 
     /// Like [`Self::take_composer_payload`] but keeps the draft text byte-for-byte.

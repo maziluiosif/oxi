@@ -99,7 +99,7 @@ impl OxiApp {
     /// Sends `payload` into each of its chats, with that chat's own agent and model.
     pub(crate) fn send_to_other_chats(&mut self, payload: MirrorPayload) {
         for key in payload.chats {
-            self.send_queued(key, payload.prompt.clone(), false);
+            self.send_or_queue(key, payload.prompt.clone());
             self.transcript_mut(key).scroll_to_bottom_once = true;
         }
     }
