@@ -1233,6 +1233,11 @@ impl TerminalSession {
             }
         }
 
+        // A tab dragged over the terminal, and its drop there, aren't the program's either.
+        if egui::DragAndDrop::has_any_payload(ui.ctx()) {
+            return;
+        }
+
         // Buttons + motion.
         let events = ui.input(|i| i.events.clone());
         let mut out: Vec<u8> = Vec::new();

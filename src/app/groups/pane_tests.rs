@@ -34,7 +34,7 @@ fn config(app: &OxiApp, provider: LlmProviderKind, model: &str) -> SessionConfig
 
 /// "Left" (about alpha, on Claude with `opus-left`) is focused, with "left draft" in the
 /// composer; "Right" (about beta, on Codex with `gpt-right`) is in the other group.
-fn app() -> (OxiApp, SessionKey, SessionKey) {
+pub(super) fn app() -> (OxiApp, SessionKey, SessionKey) {
     let (mut app, left, right) = one_group();
     app.open_chat_beside(right);
     app.conv.composer.input = "left draft".into();
@@ -304,7 +304,7 @@ pub(super) fn three_groups() -> OxiApp {
 
 /// A chat in each quarter: Left above "Under Left", beside Right above "Under Right". Left is
 /// focused.
-fn two_by_two() -> OxiApp {
+pub(super) fn two_by_two() -> OxiApp {
     let (mut app, left, right) = app();
     let root = app.conv.workspaces[0].root_path.clone();
     for (over, name, topic) in [
@@ -380,30 +380,6 @@ fn every_group_of_a_nested_layout_shows_its_strip_and_content_and_the_key_reache
     harness.state_mut().merge_groups();
     harness.run_steps(3);
     assert_eq!(groups(harness.state()), [["Left", "Right", "Below"]]);
-}
-
-#[test]
-fn dropping_a_tab_on_the_right_quarter_of_the_centre_splits_the_view() {
-    let (app, _, _) = one_group();
-    let mut harness = render(app);
-    assert_eq!(groups(harness.state()), [vec!["Left", "Right"]]);
-
-    drag_tab(&mut harness, "Right", egui::pos2(1200.0, 400.0));
-
-    assert_eq!(groups(harness.state()), [vec!["Left"], vec!["Right"]]);
-}
-
-#[test]
-fn a_centre_too_narrow_for_two_groups_takes_no_tab_on_its_right_quarter() {
-    let (app, _, _) = one_group();
-    let mut harness = render(app);
-    // The harness leaves 8 points on either side of the centre.
-    for (width, split) in [(616.0, false), (617.0, true)] {
-        harness.set_size(egui::vec2(width, 720.0));
-        harness.run_steps(4);
-        drag_tab(&mut harness, "Right", egui::pos2(560.0, 400.0));
-        assert_eq!(groups(harness.state()).len() == 2, split, "at {width}");
-    }
 }
 
 /// Halfway down the tab strips.
@@ -508,7 +484,8 @@ fn insertion_line_x(harness: &mut Harness<'_, OxiApp>, tab: &str, onto: egui::Po
             _ => None,
         })
         .collect();
-    harness.drop_at(egui::pos2(640.0, 700.0));
+    // The middle of its own group, where a drop does nothing.
+    harness.drop_at(egui::pos2(640.0, 400.0));
     harness.run_steps(2);
     assert_eq!(lines.len(), 1, "one insertion line: {lines:?}");
     lines[0]

@@ -3,7 +3,7 @@
 
 use eframe::egui::{self, Key, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{By, Queryable as _};
 
 use crate::app::add_to_chat::tests::shortcut::whole_window;
 use crate::app::add_to_chat::tests::{Folder, app, click_at, open_terminal};
@@ -13,8 +13,9 @@ use crate::app::layout::{Command, DiffSource, GroupId, Place, Side, TabId, TabKe
 use crate::app::{OxiApp, PendingApproval};
 use crate::browser::fake_chromium::FakeChromium;
 use crate::model::ChatMessage;
-use crate::terminal::test_support::{echoing, wait_for};
+use crate::terminal::test_support::{echoing, shown, wait_for};
 
+use super::drop_tests::{hold_from, let_go};
 use super::editor_tests::CMD;
 
 type Window = Harness<'static, OxiApp>;
@@ -203,6 +204,137 @@ fn two_of_each_kind_are_drawn_and_take_the_keys_at_once() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while typed.each_ref().map(|page| pages.typed(page)) != ["k", "l"] {
         assert!(std::time::Instant::now() < deadline, "the pages' letters");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        window.run_steps(1);
+    }
+}
+
+#[test]
+fn a_tab_can_be_dropped_over_every_kind_and_its_program_or_page_does_not_notice() {
+    let Tabs {
+        mut app,
+        folder: _folder,
+        pages,
+        chats,
+        files,
+        diffs,
+        web,
+        ..
+    } = tabs();
+    // A program that wants to know of every move and click of the mouse.
+    let mouse = echoing("\\033[?1003h\\033[?1006h\\nmouse");
+    let mouse = open_terminal(&mut app, mouse);
+    let mut window = whole_window(app);
+    window.set_size(vec2(2000.0, 1100.0));
+    for over in [mouse, web[0], files[0], diffs[0]] {
+        split(window.state_mut(), over, chats[0], Side::Right);
+        window.state_mut().show_tab(over);
+        window.state_mut().show_tab(chats[0]);
+        window.run_steps(6);
+        let rect_of = |window: &Window, tab: TabId| {
+            let group = window.state().active_layout().unwrap().group_of(tab);
+            let groups = window.state().arrangement().groups.into_iter();
+            let mut found = groups.filter(|(g, _)| Some(*g) == group);
+            found.next().unwrap().1
+        };
+        let before = rect_of(&window, over);
+        let onto = before.center_bottom() - vec2(0.0, 60.0);
+
+        let from = window.get_by_label("Two").rect().center();
+        hold_from(&mut window, from, onto);
+        let_go(&mut window, onto);
+
+        let half = before.with_min_y(rect_of(&window, chats[1]).top());
+        assert_eq!(rect_of(&window, chats[1]), half, "over {over:?}");
+        assert!(half.top() > before.center().y - 1.0, "over {over:?}");
+        assert_eq!(rect_of(&window, over).left_top(), before.left_top());
+        assert_eq!(window.state().front_tab().unwrap().0, chats[1]);
+        // All in one group again, Two at the start of the strip.
+        let app = window.state_mut();
+        app.merge_groups();
+        let (tab, index) = (chats[1], 0);
+        app.apply_layout(0, Command::Reorder { tab, index });
+    }
+    let app = window.state();
+    let mouse = app.terminal_tabs.session(&app.layout_root(0), mouse);
+    // Time for what it would echo.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(shown(mouse.unwrap()).trim(), "mouse");
+    let sent = pages.input(&pages.showing(PAGES[0]));
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+#[test]
+fn a_tab_of_any_kind_dropped_on_an_edge_is_in_front_and_takes_the_keys() {
+    let Tabs {
+        app,
+        folder: _folder,
+        pages,
+        chats,
+        terminals,
+        files,
+        diffs,
+        web,
+    } = tabs();
+    let mut window = whole_window(app);
+    window.set_size(vec2(2000.0, 1100.0));
+    window.run_steps(4);
+    let dragged = [
+        (chats[1], "Two", Key::C),
+        (terminals[1], "build", Key::D),
+        (files[1], "b.rs", Key::E),
+        (diffs[0], "a.rs (unsaved vs disk)", Key::F),
+        (web[1], PAGES[1], Key::G),
+    ];
+    for (tab, label, key) in dragged {
+        // As the strip has it by now: a terminal's program and a page's title come in later.
+        let labels = [
+            label.to_owned(),
+            format!("{label}, program running"),
+            format!("Title of {label}"),
+        ];
+        let named = By::new().predicate(move |node| {
+            let label = node.label();
+            label.is_some_and(|label| labels.contains(&label))
+        });
+        // The first terminal is called the same.
+        let from = window.query_all(named).last().unwrap().rect().center();
+        let whole = window.state().arrangement().groups[0].1;
+        let onto = whole.right_center() - vec2(60.0, 0.0);
+        hold_from(&mut window, from, onto);
+        let_go(&mut window, onto);
+
+        let layout = window.state().active_layout().unwrap();
+        assert_eq!(layout.groups().len(), 2, "{label}");
+        let new = layout.groups()[1];
+        assert_eq!(layout.group(new).unwrap().tabs(), [tab], "{label}");
+        assert_eq!(layout.active_group(), new, "{label}");
+        window.key_down(key);
+        window.event(egui::Event::Text(key.name().to_lowercase()));
+        window.key_up(key);
+        window.run_steps(3);
+        if tab == chats[1] {
+            assert_eq!(window.state().conv.composer.input, "c");
+        }
+        window.state_mut().merge_groups();
+        window.state_mut().show_tab(chats[0]);
+        window.run_steps(4);
+    }
+    let app = window.state();
+    let root = app.layout_root(0);
+    wait_for(
+        app.terminal_tabs.session(&root, terminals[1]).unwrap(),
+        "secondd",
+    );
+    for (name, typed) in [("b.rs", "e"), ("a.rs", "f")] {
+        let mut documents = app.conv.editor.documents.iter();
+        let text = &documents.find(|d| d.path.ends_with(name)).unwrap().content;
+        assert!(text.contains(typed), "{name}: {text}");
+    }
+    let typed = pages.showing(PAGES[1]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while pages.typed(&typed) != "g" {
+        assert!(std::time::Instant::now() < deadline, "the page's letter");
         std::thread::sleep(std::time::Duration::from_millis(5));
         window.run_steps(1);
     }
