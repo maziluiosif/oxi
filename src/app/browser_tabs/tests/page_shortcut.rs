@@ -1,12 +1,15 @@
 //! ⌥⌘L / Ctrl+Alt+L and the palette's "Add to Chat" with a page in use: its selected text goes to
 //! a chat, or a screenshot when there is none.
 
-use super::console_to_chat::texts;
 use super::screenshots::{picker_open, saved};
 use super::side_by_side::CMD;
 use super::*;
-use crate::app::selection_to_chat::tests::shortcut::{By, run_from_palette, whole_window};
-use crate::app::selection_to_chat::tests::{composer_focused, confirm_chat, picker_rows};
+use crate::app::add_to_chat::tests::shortcut::{By, run_from_palette, whole_window};
+use crate::app::add_to_chat::tests::{
+    composer_focused, confirm_chat, picker_rows, press_shortcut, texts,
+};
+
+const KEYS: Modifiers = CMD.plus(Modifiers::ALT);
 
 /// [`PAGE`] in front of chats One and Two, with the keys.
 fn page_with_keys() -> (Harness<'static, OxiApp>, FakeChromium, TabId) {
@@ -18,16 +21,11 @@ fn page_with_keys() -> (Harness<'static, OxiApp>, FakeChromium, TabId) {
     (window, fake, tab)
 }
 
-fn press_shortcut(window: &mut Harness<'_, OxiApp>) {
-    window.key_press_modifiers(CMD | Modifiers::ALT, egui::Key::L);
-    window.run_steps(1);
-}
-
 #[test]
 fn the_shortcut_adds_what_is_selected_in_the_page() {
     let (mut window, fake, _) = page_with_keys();
     fake.set_selection(json!("Two words\nand ``` a fence"));
-    press_shortcut(&mut window);
+    press_shortcut(&mut window, KEYS);
     step_until(&mut window, "the picker", picker_open);
     assert_eq!(picker_rows(&window), ["One, Current", "New Chat", "Two"]);
     confirm_chat(&mut window);
@@ -53,7 +51,7 @@ and ``` a fence
 /// Presses the shortcut and picks the chat, which gets the page's screenshot and nothing else.
 #[track_caller]
 fn adds_a_screenshot(window: &mut Harness<'_, OxiApp>, fake: &FakeChromium) {
-    press_shortcut(window);
+    press_shortcut(window, KEYS);
     step_until(window, "the picker", picker_open);
     confirm_chat(window);
     let picture = ("image/png".to_owned(), fake.screenshot.to_vec());
@@ -89,7 +87,7 @@ fn too_much_selected_text_is_refused_with_the_reason() {
     for answer in [json!(600_000), json!("é".repeat(300_000))] {
         let (mut window, fake, _) = page_with_keys();
         fake.set_selection(answer);
-        press_shortcut(&mut window);
+        press_shortcut(&mut window, KEYS);
         let refused = "The selected text is too large to attach as text (up to 512 KB).";
         let deadline = Instant::now() + Duration::from_secs(10);
         while window.query_by_label(refused).is_none() {
@@ -109,7 +107,7 @@ fn an_empty_tab_has_nothing_to_add() {
     let mut window = render(app);
     let address = window.get_by_role(egui::accesskit::Role::TextInput);
     assert!(address.is_focused());
-    press_shortcut(&mut window);
+    press_shortcut(&mut window, KEYS);
     window.run_steps(3);
     window.get_by_label("This tab has no page yet.");
     assert!(!picker_open(window.state()));

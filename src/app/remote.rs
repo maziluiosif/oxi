@@ -2395,8 +2395,8 @@ pub(crate) fn placeholder_sessions() -> Vec<Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::add_to_chat::{ChatContent, ChatTarget, ChatText};
     use crate::app::chat_tabs::tests::tab_titles;
-    use crate::app::selection_to_chat::{ChatContent, ChatTarget, ChatText};
 
     #[test]
     fn snapshot_registers_options_under_the_restored_provider() {
@@ -2508,7 +2508,7 @@ mod tests {
         assert_eq!(key, app.active_session_key());
         let session = app.session_by_key(key);
         assert_eq!(session.input_text, "", "it is in the composer");
-        let attached = crate::app::selection_to_chat::tests::attached(app);
+        let attached = crate::app::add_to_chat::tests::attached(app);
         (&session.title, &app.conv.composer.input, attached)
     }
 

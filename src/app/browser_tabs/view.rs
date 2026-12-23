@@ -8,8 +8,8 @@ use eframe::egui::{
 };
 
 use super::super::OxiApp;
+use super::super::add_to_chat::{ChatContent, ChatText, add_to_chat_label};
 use super::super::layout::TabId;
-use super::super::selection_to_chat::{ChatContent, ChatText};
 use super::TabAt;
 use super::keys::{hold_focus, page_widget};
 use super::pages::{PageEvent, page_action};
@@ -401,7 +401,7 @@ impl Page<'_> {
                             );
                         }
                         let listed = !logs.is_empty() || !network_errors.is_empty();
-                        let add = egui::Button::new("Add to Chat").small();
+                        let add = egui::Button::new(add_to_chat_label(false)).small();
                         if ui.add_enabled(listed, add).clicked() {
                             ask = snap.map(|snap| Ask::AddToChat(console_content(snap)));
                         }

@@ -19,7 +19,7 @@ use walkdir::WalkDir;
 use crate::theme::*;
 
 use super::super::OxiApp;
-use super::super::selection_to_chat::{ChatTarget, Standing};
+use super::super::add_to_chat::{ChatTarget, Standing};
 use super::support::{GitIgnore, fuzzy_match_positions, fuzzy_path_score, should_ignore};
 
 /// Where a picker row leads.

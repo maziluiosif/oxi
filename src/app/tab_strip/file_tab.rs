@@ -6,6 +6,7 @@
 use eframe::egui::{self, FontId, Ui};
 
 use super::super::OxiApp;
+use super::super::add_to_chat::add_to_chat_label;
 use super::super::file_explorer::{FileTabAction, FileTabLook, file_icon};
 use super::tab_shell::{TabShell, label_job};
 use super::{SplitState, StripAction, StripTab, TabState, corner_action, tab_menu};
@@ -146,7 +147,7 @@ fn file_tab_menu(ui: &mut Ui, look: &FileTabLook) -> Option<FileTabAction> {
         if file {
             item(ui, "Copy Path", FileTabAction::CopyPath);
         }
-        item(ui, "Add to Chat", FileTabAction::AddToChat);
+        item(ui, add_to_chat_label(false), FileTabAction::AddToChat);
     }
     picked
 }

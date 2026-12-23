@@ -103,7 +103,7 @@ One action, **Add to Chat**, on every surface. It captures what the user is look
 
 ## Implementation notes
 
-- One module owns the path from captured content to a chat's draft; `src/app/selection_to_chat.rs` is the natural place to grow it. A surface only builds the content and calls it. The module owns the picker request, the new chat, limits, notices and focus.
+- One module owns the path from captured content to a chat's draft; `src/app/add_to_chat.rs` is the natural place to grow it. A surface only builds the content and calls it. The module owns the picker request, the new chat, limits, notices and focus.
 - Hold the captured content outside the composer while the picker is open. Chat rows shift, so name the target by `ChatRef` rather than by row index across frames.
 - Drafts of chats not in front live on `Session` (`input_text`, `pending_images`, `pending_texts`); the front chat's live in `conv.composer`. Selecting a chat swaps them (`select_session_in_workspace`, `new_chat_at`), so select first, then attach to the composer.
 - The picker is `src/app/file_explorer/file_picker.rs`. `chat_entries` and `rank_chats` serve `#` (⌘⇧O), which lists all projects and hides the current chat; that behaviour must not change.

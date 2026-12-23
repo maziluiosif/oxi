@@ -136,11 +136,26 @@ pub(crate) fn add_editor_selection(harness: &mut Harness<'_, OxiApp>, folder: &F
     );
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     harness.run_steps(2);
-    harness.key_press_modifiers(
-        egui::Modifiers::COMMAND.plus(egui::Modifiers::ALT),
-        egui::Key::L,
-    );
+    press_shortcut(harness, CMD_ALT);
+}
+
+pub(crate) const CMD_ALT: egui::Modifiers = egui::Modifiers::COMMAND.plus(egui::Modifiers::ALT);
+
+/// Presses L with `modifiers`: the Add to Chat key as some platform reports it.
+pub(crate) fn press_shortcut(harness: &mut Harness<'_, OxiApp>, modifiers: egui::Modifiers) {
+    harness.key_press_modifiers(modifiers, egui::Key::L);
     harness.run_steps(4);
+}
+
+/// The front chat's text attachments, each its name and its text.
+pub(crate) fn texts(harness: &Harness<'_, OxiApp>) -> Vec<(String, String)> {
+    let pending = harness.state().conv.composer.pending_texts.iter();
+    pending
+        .map(|attachment| match attachment {
+            UserAttachment::Text { name, text } => (name.clone(), text.clone()),
+            UserAttachment::Image { .. } => panic!("images are kept apart"),
+        })
+        .collect()
 }
 
 /// The names of the text attachments in the front chat's composer.
@@ -154,6 +169,12 @@ pub(crate) fn attached(app: &OxiApp) -> Vec<&str> {
             UserAttachment::Image { .. } => panic!("images are kept apart"),
         })
         .collect()
+}
+
+/// What the chat gets from a terminal called "build" that shows `text`.
+#[cfg(unix)]
+pub(crate) fn output(text: &str) -> (String, String) {
+    ("terminal: build".to_owned(), format!("```\n{text}\n```"))
 }
 
 pub(crate) fn composer_focused(harness: &Harness<'_, OxiApp>) -> bool {
@@ -694,14 +715,6 @@ fn the_panels_button_and_menus_add_its_output_or_selection_to_a_chat() {
     close_chats(&mut app);
     show_printed_terminal(&mut app);
     let mut window = window(app);
-    let texts = |window: &Harness<'_, OxiApp>| -> Vec<(String, String)> {
-        let pending = &window.state().conv.composer.pending_texts;
-        let text = |attachment: &UserAttachment| match attachment {
-            UserAttachment::Text { name, text } => (name.clone(), text.clone()),
-            UserAttachment::Image { .. } => panic!("no image was added"),
-        };
-        pending.iter().map(text).collect()
-    };
     let output = (
         "terminal: build".to_owned(),
         "```\nfirst line\nsecond line\n```".to_owned(),

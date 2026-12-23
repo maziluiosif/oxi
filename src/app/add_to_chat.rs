@@ -57,6 +57,15 @@ pub(crate) enum ChatContent {
     Path(String),
 }
 
+/// What the action is called where something is selected, and where nothing is.
+pub(crate) fn add_to_chat_label(selected: bool) -> &'static str {
+    if selected {
+        "Add Selection to Chat"
+    } else {
+        "Add to Chat"
+    }
+}
+
 /// The chat that gets the content.
 #[derive(Clone, PartialEq)]
 pub(crate) enum ChatTarget {
@@ -73,14 +82,15 @@ pub(crate) struct AddingToChat {
     /// As they were when the picker opened: a list that changed under the user's Enter could
     /// send the content to another chat.
     choices: Vec<ChatChoice>,
-    /// Set by the terminal panel, so focus can go back to it: it is never the view in front.
-    pub(crate) from_terminal_panel: bool,
+    /// Where focus goes back to unless a widget had it when the picker opened.
+    from: FocusBack,
 }
 
 /// Where focus goes back to when no chat is chosen.
 #[derive(Clone, Copy)]
 pub(crate) enum FocusBack {
     Widget(egui::Id),
+    /// Never the view in front.
     TerminalPanel,
     /// The view in front: a click on a menu item or button took focus before it triggered the
     /// action.
@@ -114,6 +124,17 @@ impl OxiApp {
         ctx: &egui::Context,
         content: Result<ChatContent, String>,
     ) {
+        self.add_to_chat_from(ctx, content, FocusBack::View);
+    }
+
+    /// [`Self::add_to_chat`] for a surface that isn't the view in front: `from` gets focus back
+    /// when no chat is chosen.
+    pub(crate) fn add_to_chat_from(
+        &mut self,
+        ctx: &egui::Context,
+        content: Result<ChatContent, String>,
+        from: FocusBack,
+    ) {
         let content = match content {
             Ok(content) => content,
             Err(why) => {
@@ -137,7 +158,7 @@ impl OxiApp {
             content,
             root,
             choices,
-            from_terminal_panel: false,
+            from,
         });
     }
 
@@ -202,11 +223,7 @@ impl OxiApp {
         {
             return;
         }
-        let back = match focus {
-            Some(id) => FocusBack::Widget(id),
-            None if adding.from_terminal_panel => FocusBack::TerminalPanel,
-            None => FocusBack::View,
-        };
+        let back = focus.map_or(adding.from, FocusBack::Widget);
         if ctx.input(|i| i.pointer.any_down()) {
             // egui takes focus from what a click missed, when the button goes up.
             ctx.memory_mut(|memory| memory.stop_text_input());

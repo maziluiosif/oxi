@@ -7,8 +7,8 @@ use std::path::Path;
 use eframe::egui;
 
 use super::super::OxiApp;
+use super::super::add_to_chat::{ChatContent, ChatText, selection_text};
 use super::super::layout::{DiffSource, TabKey};
-use super::super::selection_to_chat::{ChatContent, ChatText, selection_text};
 use super::super::state::EditorDocument;
 use super::file_tabs::document_key;
 use super::untitled::untitled_name;

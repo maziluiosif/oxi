@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 use eframe::egui::{self, Key, Modifiers};
 
 use super::OxiApp;
+use super::add_to_chat::add_to_chat_label;
 use super::state::SettingsTab;
 
 const WEBSITE: &str = "https://maziluiosif.github.io/oxi/";
@@ -570,7 +571,10 @@ fn build_menus() -> Vec<MenuSpec> {
             title: "Chat",
             entries: vec![
                 c(run("Attach Files…", AttachImage)),
-                c(keys("Add to Chat", cmd().plus(Modifiers::ALT), Key::L).palette("Add to Chat")),
+                c(
+                    keys(add_to_chat_label(false), cmd().plus(Modifiers::ALT), Key::L)
+                        .palette(add_to_chat_label(false)),
+                ),
                 Separator,
                 c(keys("Next Tab", Modifiers::CTRL, Key::Tab)),
                 c(keys(

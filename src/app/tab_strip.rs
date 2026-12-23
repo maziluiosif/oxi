@@ -23,12 +23,12 @@ mod tab_shell;
 use eframe::egui::{self, CornerRadius, FontId, Sense, Ui};
 
 use super::OxiApp;
+use super::add_to_chat::add_to_chat_label;
 use super::agent_status::{GLYPH, paint_status_glyph};
 use super::browser_tabs::PageMarks;
 use super::chat_tabs::ChatTab;
 use super::file_explorer::FileTabAction;
 use super::layout::{ChatStatus, Command, GroupId, TabId};
-use super::terminal_panel::add_to_chat_label;
 use crate::theme::*;
 use crate::ui::provider_icon::{IconTone, paint_provider_icon};
 pub(crate) use strip_tabs::StripTab;

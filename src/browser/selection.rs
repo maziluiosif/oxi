@@ -8,9 +8,8 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::{BrowserManager, PageId, cdp};
+use crate::theme::MAX_TEXT_ATTACHMENT_BYTES;
 
-/// Text longer than this many bytes is too much to take from a page.
-const MAX_BYTES: usize = 512 * 1024;
 /// A page that is busy for longer has nothing selected.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(3);
 
@@ -55,7 +54,9 @@ pub(super) const RESTORE: &str = r#"(() => {
 
 /// Asks for the selected text, or for its length when it is too long.
 pub(super) fn script() -> String {
-    format!("((text) => text && text.length > {MAX_BYTES} ? text.length : text)(({SELECTED})())")
+    format!(
+        "((text) => text && text.length > {MAX_TEXT_ATTACHMENT_BYTES} ? text.length : text)(({SELECTED})())"
+    )
 }
 
 pub(super) async fn ask(session: &cdp::CdpSession) -> Result<Value, String> {
@@ -71,7 +72,7 @@ impl Selection {
         // Engines put a bullet for each letter of a password.
         let blank = |c: char| c.is_whitespace() || c == '•';
         match answer {
-            Value::String(text) if text.len() > MAX_BYTES => Self::TooLong,
+            Value::String(text) if text.len() > MAX_TEXT_ATTACHMENT_BYTES => Self::TooLong,
             Value::String(text) if !text.chars().all(blank) => Self::Text(text),
             Value::Number(_) => Self::TooLong,
             _ => Self::None,

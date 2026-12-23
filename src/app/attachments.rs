@@ -1,5 +1,5 @@
 //! Files the user attaches to a prompt, from the composer's attach button or dropped on the
-//! window. Add to Chat (`selection_to_chat`) follows the same rules.
+//! window. Add to Chat (`add_to_chat`) follows the same rules.
 //!
 //! - Images go along as images (the model sees them when it supports vision). Non-web formats
 //!   like BMP, TIFF, ICO, or HEIC/HEIF (on macOS) are converted to PNG automatically.
@@ -20,15 +20,13 @@ use eframe::egui::{self, CornerRadius};
 
 use crate::model::UserAttachment;
 use crate::theme::{
-    FS_SMALL, MAX_IMAGE_ATTACHMENT_BYTES, MAX_PENDING_IMAGES, RADIUS_PANEL, c_accent,
-    c_bg_elevated, c_text_strong,
+    FS_SMALL, MAX_IMAGE_ATTACHMENT_BYTES, MAX_PENDING_IMAGES, MAX_TEXT_ATTACHMENT_BYTES,
+    RADIUS_PANEL, c_accent, c_bg_elevated, c_text_strong,
 };
 
 use super::OxiApp;
-use super::selection_to_chat::{ChatContent, ChatText};
+use super::add_to_chat::{ChatContent, ChatText};
 
-/// Text files attached as text up to this size.
-const MAX_TEXT_BYTES: u64 = 512 * 1024;
 /// Documents read for their text up to this size.
 const MAX_DOCUMENT_BYTES: u64 = 50 * 1024 * 1024;
 /// Extracted document text kept per attachment.
@@ -68,7 +66,7 @@ fn file_name(path: &Path) -> String {
 
 /// Whether text of `len` bytes can be attached; `Err` says why not, calling it `name`.
 pub(super) fn check_text_size(name: &str, len: u64) -> Result<(), String> {
-    if len > MAX_TEXT_BYTES {
+    if len > MAX_TEXT_ATTACHMENT_BYTES as u64 {
         return Err(too_large_as_text(name));
     }
     Ok(())
@@ -77,7 +75,7 @@ pub(super) fn check_text_size(name: &str, len: u64) -> Result<(), String> {
 pub(super) fn too_large_as_text(name: &str) -> String {
     format!(
         "{name} is too large to attach as text (up to {} KB).",
-        MAX_TEXT_BYTES / 1024
+        MAX_TEXT_ATTACHMENT_BYTES / 1024
     )
 }
 
@@ -319,7 +317,7 @@ impl OxiApp {
                 return Outcome::Opened;
             }
             if super::file_explorer::MediaKind::from_path(path).is_some()
-                || (meta.len() <= MAX_TEXT_BYTES * 4 && looks_like_text(path))
+                || (meta.len() <= MAX_TEXT_ATTACHMENT_BYTES as u64 * 4 && looks_like_text(path))
             {
                 self.open_external_preview_file(path.to_path_buf(), None);
                 return Outcome::Opened;
@@ -639,9 +637,10 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
     #[test]
     fn dropped_files_are_mentioned_attached_or_refused() {
-        use crate::app::selection_to_chat::tests::{Folder, app, attached};
+        use crate::app::add_to_chat::tests::{Folder, app, attached};
 
         let folder = Folder::new();
         let elsewhere = Folder::new();

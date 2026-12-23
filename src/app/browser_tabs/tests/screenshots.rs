@@ -1,8 +1,8 @@
 //! The camera button: the page's screenshot goes to a chat, and to disk.
 
 use super::*;
-use crate::app::selection_to_chat::ChatContent;
-use crate::app::selection_to_chat::tests::{attached, choose_chat, confirm_chat, picker_rows};
+use crate::app::add_to_chat::ChatContent;
+use crate::app::add_to_chat::tests::{attached, choose_chat, confirm_chat, picker_rows, texts};
 use crate::browser::fake_chromium::Screenshots;
 use crate::model::UserAttachment;
 
@@ -197,7 +197,7 @@ fn the_newest_page_is_added_and_the_user_told_that_the_one_before_is_not() {
 
     assert!(!picker_open(harness.state()));
     assert_eq!(harness.state().conv.composer.pending_images.len(), 1);
-    let texts = super::console_to_chat::texts(&harness);
+    let texts = texts(&harness);
     let [(_, about)] = &texts[..] else {
         panic!("one page was added: {texts:?}");
     };
@@ -308,7 +308,8 @@ fn a_capture_waits_for_the_dialog_or_picker_that_opened_meanwhile() {
 
 #[test]
 fn a_capture_that_waits_is_given_up_like_any_other() {
-    let leave: [(&str, fn(&mut OxiApp, TabId)); 3] = [
+    type Leave = fn(&mut OxiApp, TabId);
+    let ways: [(&str, Leave); 3] = [
         ("another worktree", |app, tab| {
             app.select_workspace(1);
             app.sync_browser_tabs(&egui::Context::default());
@@ -322,7 +323,7 @@ fn a_capture_that_waits_is_given_up_like_any_other() {
             app.conv.settings_page.open = false;
         }),
     ];
-    for (what, leave) in leave {
+    for (what, leave) in ways {
         let (mut harness, fake, tab) = capturing();
         harness.state_mut().toggle_shortcuts_sheet();
         capture_ends(&mut harness, &fake);

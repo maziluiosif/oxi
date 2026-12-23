@@ -62,22 +62,6 @@ fn replay(app: &mut OxiApp, ctx: &egui::Context) {
     }
 }
 
-fn press_shortcut(window: &mut Harness<'_, OxiApp>) {
-    window.key_press_modifiers(CTRL_ALT, egui::Key::L);
-    window.run_steps(4);
-}
-
-/// The front chat's text attachments, each its name and its text.
-fn texts(window: &Harness<'_, OxiApp>) -> Vec<(String, String)> {
-    let pending = window.state().conv.composer.pending_texts.iter();
-    pending
-        .map(|attachment| match attachment {
-            UserAttachment::Text { name, text } => (name.clone(), text.clone()),
-            UserAttachment::Image { .. } => panic!("no image was added"),
-        })
-        .collect()
-}
-
 /// A terminal that has printed `line` and then shows every byte it gets: Ctrl+L as `^L`.
 #[cfg(unix)]
 fn echoing(line: &str) -> crate::terminal::TerminalSession {
@@ -123,7 +107,7 @@ fn in_a_terminal_tab_the_shortcut_adds_its_output_and_the_shell_never_gets_the_k
     let mut window = whole_window(app);
     assert_eq!(window.state().key_focus(&window.ctx), KeyFocus::TerminalTab);
 
-    press_shortcut(&mut window);
+    press_shortcut(&mut window, CTRL_ALT);
     confirm_chat(&mut window);
 
     let output = "```\nfrom the tab\n```".to_owned();
@@ -160,11 +144,6 @@ fn select_first_line(window: &mut Harness<'_, OxiApp>) {
     window.run_steps(2);
 }
 
-/// What the chat gets from a terminal that shows `line`.
-fn output(line: &str) -> (String, String) {
-    ("terminal: build".to_owned(), format!("```\n{line}\n```"))
-}
-
 #[cfg(unix)]
 #[test]
 fn in_the_terminal_panel_the_shortcut_adds_the_pane_that_has_focus() {
@@ -178,7 +157,7 @@ fn in_the_terminal_panel_the_shortcut_adds_the_pane_that_has_focus() {
     for (pane, line) in [(0, "on the left"), (1, "on the right")] {
         window.state_mut().terminal_ui.focus_pane_next_frame = Some(pane);
         window.run_steps(3);
-        press_shortcut(&mut window);
+        press_shortcut(&mut window, CTRL_ALT);
         confirm_chat(&mut window);
         assert_eq!(texts(&window).pop(), Some(output(line)));
     }
@@ -190,7 +169,7 @@ fn in_the_terminal_panel_the_shortcut_adds_the_pane_that_has_focus() {
     window.state_mut().terminal_ui.focus_pane_next_frame = Some(1);
     window.run_steps(3);
     select_first_line(&mut window);
-    press_shortcut(&mut window);
+    press_shortcut(&mut window, CTRL_ALT);
     confirm_chat(&mut window);
     assert_eq!(texts(&window).pop(), Some(output("on the right")));
 
@@ -217,7 +196,7 @@ fn in_a_terminal_tab_the_shortcut_adds_the_selection() {
     window.run_steps(1);
 
     select_first_line(&mut window);
-    press_shortcut(&mut window);
+    press_shortcut(&mut window, CTRL_ALT);
     confirm_chat(&mut window);
 
     assert_eq!(texts(&window), [output("selected")]);
@@ -329,7 +308,7 @@ fn with_only_chats_in_front_a_notice_says_there_is_nothing_to_add() {
     let mut window = whole_window(app);
     assert!(composer_focused(&window));
 
-    press_shortcut(&mut window);
+    press_shortcut(&mut window, CTRL_ALT);
 
     assert_notice(&window, NOTHING_HERE);
 }
@@ -344,7 +323,7 @@ fn beside_a_chat_that_has_the_keys_the_other_group_is_added() {
     assert!(composer_focused(&window));
     assert!(!window.state().editor_in_front());
 
-    press_shortcut(&mut window);
+    press_shortcut(&mut window, CTRL_ALT);
     confirm_chat(&mut window);
     assert_eq!(window.state().conv.composer.input, "@a.rs ");
 
@@ -352,7 +331,7 @@ fn beside_a_chat_that_has_the_keys_the_other_group_is_added() {
     window.state_mut().conv.composer.input.clear();
     window.set_size(egui::vec2(500.0, 700.0));
     window.run_steps(4);
-    press_shortcut(&mut window);
+    press_shortcut(&mut window, CTRL_ALT);
     assert_notice(&window, NOTHING_HERE);
 }
 
@@ -373,7 +352,7 @@ fn with_no_surface_focused_the_front_tab_of_the_focused_group_comes_first() {
     window.run_steps(3);
     assert_eq!(window.state().key_focus(&window.ctx), KeyFocus::Other);
 
-    press_shortcut(&mut window);
+    press_shortcut(&mut window, CTRL_ALT);
     confirm_chat(&mut window);
 
     assert_eq!(texts(&window), [output("from the tab")]);
@@ -388,7 +367,7 @@ fn on_settings_or_under_a_dialog_or_picker_the_shortcut_does_nothing() {
     let tab = open_terminal_tab(&mut app, "from the tab");
     let mut window = whole_window(app);
     let press = |window: &mut Harness<'_, OxiApp>| {
-        press_shortcut(window);
+        press_shortcut(window, CTRL_ALT);
         assert!(window.state().adding_to_chat.is_none());
         assert!(texts(window).is_empty());
     };
@@ -477,7 +456,7 @@ fn an_image_in_front_is_added_too() {
     app.open_editor_file(folder.0.join("a picture.png"));
     let mut window = whole_window(app);
 
-    press_shortcut(&mut window);
+    press_shortcut(&mut window, CTRL_ALT);
     confirm_chat(&mut window);
 
     assert_eq!(window.state().conv.composer.pending_images.len(), 1);

@@ -33,13 +33,13 @@
 ### What landed
 
 - `add_to_chat(ctx, content)` keeps its signature. It now opens the picker, or creates a new chat when none is open. The surfaces' calls didn't change.
-- `src/app/selection_to_chat.rs` owns the request (`AddingToChat`), the list and its order (`rank_choices`), and what happens after a choice (`finish_adding_to_chat`). The picker (`file_picker.rs`) only draws the rows, as a sub-picker of its own. It walks no files.
+- `src/app/add_to_chat.rs` owns the request (`AddingToChat`), the list and its order (`rank_choices`), and what happens after a choice (`finish_adding_to_chat`). The picker (`file_picker.rs`) only draws the rows, as a sub-picker of its own. It walks no files.
 - The content, the worktree and the list are held as they were when the action was triggered. Each row names its chat by `ChatRef`, so rows that shift don't matter. If another worktree comes forward meanwhile, the content still goes to the chat picked, in its own worktree.
 - Picker rows now tell screen readers (and tests) their name, mark and whether they are selected. This applies to every mode of the picker.
 
 ### For later tickets
 
-- **Tests:** `crate::app::selection_to_chat::tests` has helpers for a `Harness<'_, OxiApp>`:
+- **Tests:** `crate::app::add_to_chat::tests` has helpers for a `Harness<'_, OxiApp>`:
   - `confirm_chat(&mut window)`: Enter on the preselected chat. It fails if no picker is open.
   - `choose_chat(&mut window, "Two")`: a click on a row, by its `picker_rows` label.
   - `search_chats(&mut window, "old")`, `picker_rows(&window)`, `selected_row(&window)`. A row's label includes its mark: `"One, Current"`, `"Old, Archived"`.

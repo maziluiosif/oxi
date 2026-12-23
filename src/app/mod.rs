@@ -9,6 +9,7 @@ use crate::session_store;
 use crate::settings::AppSettings;
 
 mod activity_window;
+mod add_to_chat;
 mod agent_handlers;
 mod agent_status;
 mod attachments;
@@ -69,7 +70,6 @@ mod review;
 mod review_comments;
 mod rewind;
 mod right_sidebar;
-mod selection_to_chat;
 pub(crate) mod server_picker;
 pub(crate) mod servers;
 pub(crate) mod sessions;
@@ -167,10 +167,10 @@ pub struct OxiApp {
     pub(crate) layouts: layouts::Layouts,
     /// Finished notifications waiting to be sent (see [`notify`]).
     finished_notices: notify::FinishedNotices,
-    /// What an Add to Chat adds while its picker is open (see [`selection_to_chat`]).
-    adding_to_chat: Option<selection_to_chat::AddingToChat>,
+    /// What an Add to Chat adds while its picker is open (see [`add_to_chat`]).
+    adding_to_chat: Option<add_to_chat::AddingToChat>,
     /// Where focus goes once the press that closed that picker is over.
-    focus_after_press: Option<selection_to_chat::FocusBack>,
+    focus_after_press: Option<add_to_chat::FocusBack>,
 }
 
 impl OxiApp {

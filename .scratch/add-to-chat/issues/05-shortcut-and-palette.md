@@ -26,7 +26,7 @@
 
 ### What landed
 
-- `src/app/selection_to_chat/shortcut.rs` has the shortcut. `handle_add_to_chat_key` runs first in `handle_global_shortcuts`. It takes the key out of the input in every case, then does nothing on Settings, under a dialog or while a picker is open. Holding the key down counts once.
+- `src/app/add_to_chat/shortcut.rs` has the shortcut. `handle_add_to_chat_key` runs first in `handle_global_shortcuts`. It takes the key out of the input in every case, then does nothing on Settings, under a dialog or while a picker is open. Holding the key down counts once.
 - `surface_in_use` picks the surface: the one with keyboard focus, else the front tab by the spec's fallback. `add_surface_in_use_to_chat` calls that surface's own action, the one its menu or button uses.
 - "Add to Chat" is one command in the shared table, so the menu, the palette and the shortcuts sheet all show it. It moved from the Selection menu to the Chat menu, under "Attach Files…". The menu and the palette replay the keys, so everything goes through the one handler.
 - The shortcut now also works on an image tab, and says why a commit or staged diff can't be added. It ignored those before.
@@ -36,7 +36,7 @@
 - The browser's place is the `Surface::Page` arm in `add_surface_in_use_to_chat`. Today it shows "Use the page's camera button to add it to a chat." Give the variant the `TabId` that `surface_in_use` has at hand, and call `add_page_screenshot_to_chat(ctx, tab)` or add the selected text there.
 - `surface_in_use` needs no case for a focused page. Its tab is the front one, so the fallback finds it, with the address bar focused too.
 - A focused Chromium page still gets the key: `send_keys_to_page` runs before the shortcut's handler. That includes the keys the menu and the palette replay, so the palette command does nothing there yet. `oxi_keeps` in `browser_tabs/keys.rs` has to keep ⌥⌘L / Ctrl+Alt+L.
-- `whole_window` in `selection_to_chat/tests/shortcut.rs` is a window that also replays menu and palette commands, which the other harnesses don't. `run_from_palette` there runs the command by keys or by mouse.
+- `whole_window` in `add_to_chat/tests/shortcut.rs` is a window that also replays menu and palette commands, which the other harnesses don't. `run_from_palette` there runs the command by keys or by mouse.
 
 ### Surprises
 

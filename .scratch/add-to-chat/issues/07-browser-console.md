@@ -33,7 +33,7 @@
 ### For later tickets
 
 - **03:** `attach_path` (`src/app/attachments.rs`) still writes its own three-backtick fence for a dropped file. It could use `ChatText::fenced`.
-- **06, 08:** `render` in `src/app/browser_tabs/tests.rs` now draws the picker, so the helpers in `selection_to_chat::tests` work there. It doesn't draw toasts.
+- **06, 08:** `render` in `src/app/browser_tabs/tests.rs` now draws the picker, so the helpers in `add_to_chat::tests` work there. It doesn't draw toasts.
 
 ### Not covered
 

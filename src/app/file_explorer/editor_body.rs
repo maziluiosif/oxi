@@ -8,6 +8,7 @@ use eframe::egui::{self, Margin, ScrollArea, TextEdit, Ui};
 use crate::theme::*;
 
 use super::super::OxiApp;
+use super::super::add_to_chat::add_to_chat_label;
 use super::editor_logic::{char_index_to_byte, live_git_line_changes};
 use super::editor_paint::{
     byte_range_rects, caret_logical_line, editor_selection_rects, paint_bracket_underlines,
@@ -1021,11 +1022,8 @@ impl OxiApp {
                         let has_selection =
                             output.cursor_range.is_some_and(|range| !range.is_empty());
                         // A diff has nothing to add as a whole.
-                        let add_to_chat = if has_selection {
-                            Some("Add Selection to Chat")
-                        } else {
-                            document.diff.is_none().then_some("Add to Chat")
-                        };
+                        let add_to_chat = (has_selection || document.diff.is_none())
+                            .then(|| add_to_chat_label(has_selection));
                         if navigation_supported || add_to_chat.is_some() {
                             output.response.context_menu(|ui| {
                                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -2363,7 +2361,7 @@ mod tests {
     /// editor itself moves the caret to the end.
     #[test]
     fn a_click_on_what_lies_over_the_empty_area_keeps_the_selection() {
-        use crate::app::selection_to_chat::tests as add_to_chat;
+        use crate::app::add_to_chat::tests as add_to_chat;
 
         let folder = add_to_chat::Folder::new();
         let mut app = add_to_chat::app(&folder);

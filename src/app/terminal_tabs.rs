@@ -19,10 +19,11 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Align2, FontId, Ui};
 
 use super::OxiApp;
+use super::add_to_chat::add_to_chat_label;
 use super::layout::persist;
 use super::layout::{Command, TabId, TabKey};
 use super::tab_strip::StripTab;
-use super::terminal_panel::{add_to_chat_label, terminal_content};
+use super::terminal_panel::terminal_content;
 use crate::terminal::{TerminalSession, scrollback};
 use crate::theme::*;
 

@@ -664,8 +664,7 @@ mod add_to_chat {
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
     use super::*;
-    use crate::app::selection_to_chat::tests as chat;
-    use crate::model::UserAttachment;
+    use crate::app::add_to_chat::tests as chat;
 
     /// A window with terminal tab "build" in front, which has printed `text` (a `printf` format),
     /// beside chats One (current) and Two.
@@ -686,17 +685,6 @@ mod add_to_chat {
         window.ctx.read_response(terminal).unwrap().rect
     }
 
-    /// The front chat's text attachments, each its name and its text.
-    fn attachments(app: &OxiApp) -> Vec<(&str, &str)> {
-        let texts = app.conv.composer.pending_texts.iter();
-        texts
-            .map(|attachment| match attachment {
-                UserAttachment::Text { name, text } => (name.as_str(), text.as_str()),
-                UserAttachment::Image { .. } => panic!("no image was added"),
-            })
-            .collect()
-    }
-
     #[test]
     fn a_terminal_tabs_menu_adds_its_last_40_lines_to_the_chosen_chat() {
         let folder = chat::Folder::new();
@@ -713,8 +701,8 @@ mod add_to_chat {
 
         let app = window.state();
         assert_eq!(app.current_chat_key(), Some(app.session_key(0, 1)));
-        let last_40 = format!("```\n{}\n```", lines(11, 50).join("\n"));
-        assert_eq!(attachments(app), [("terminal: build", &*last_40)]);
+        let last_40 = lines(11, 50).join("\n");
+        assert_eq!(chat::texts(&window), [chat::output(&last_40)]);
         assert!(chat::composer_focused(&window));
     }
 
@@ -747,11 +735,7 @@ mod add_to_chat {
         window.run_steps(4);
         chat::confirm_chat(&mut window);
 
-        let app = window.state();
-        assert_eq!(
-            attachments(app),
-            [("terminal: build", "```\nfirst line\n```")]
-        );
+        assert_eq!(chat::texts(&window), [chat::output("first line")]);
         assert!(chat::composer_focused(&window));
     }
 
@@ -770,7 +754,7 @@ mod add_to_chat {
         let notice = "The terminal has no output to add.";
         assert!(window.query_by_label_contains(notice).is_some());
         assert!(chat::picker_rows(&window).is_empty());
-        assert!(attachments(window.state()).is_empty());
+        assert!(chat::texts(&window).is_empty());
     }
 
     /// A window with a terminal tab in front whose program handles the mouse and shows the
@@ -836,8 +820,8 @@ mod add_to_chat {
         chat::pick_from_menu(&mut window, tab, "Add to Chat");
         chat::confirm_chat(&mut window);
 
-        let output = "```\nfirst line\nsecond line\n```";
-        assert_eq!(attachments(window.state()), [("terminal: build", output)]);
+        let output = chat::output("first line\nsecond line");
+        assert_eq!(chat::texts(&window), [output]);
         assert!(chat::composer_focused(&window));
     }
 
@@ -857,6 +841,6 @@ mod add_to_chat {
         chat::click_at(&mut window, add, egui::PointerButton::Primary);
 
         assert!(chat::picker_rows(&window).is_empty());
-        assert!(attachments(window.state()).is_empty());
+        assert!(chat::texts(&window).is_empty());
     }
 }

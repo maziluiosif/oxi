@@ -7,9 +7,9 @@ use std::time::Duration;
 use eframe::egui;
 
 use super::super::OxiApp;
+use super::super::add_to_chat::ChatContent;
 use super::super::attachments::too_large_as_text;
 use super::super::layout::TabId;
-use super::super::selection_to_chat::ChatContent;
 use super::TabAt;
 use super::pages::page_action;
 use super::view::page_text;

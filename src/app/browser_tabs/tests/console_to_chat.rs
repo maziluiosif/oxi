@@ -3,8 +3,7 @@
 use egui_kittest::kittest::NodeT as _;
 
 use super::*;
-use crate::app::selection_to_chat::tests::{composer_focused, confirm_chat, picker_rows};
-use crate::model::UserAttachment;
+use crate::app::add_to_chat::tests::{composer_focused, confirm_chat, picker_rows, texts};
 
 /// [`PAGE`] in front with its console open, after the page reported `events`: each a CDP
 /// method and its parameters.
@@ -28,17 +27,6 @@ fn errors(window: &mut Harness<'_, OxiApp>, count: usize) {
     step_until(window, "the errors", |app| {
         app.browser_tabs.marks(&root, tab).errors == count
     });
-}
-
-/// The text attachments of the chat in front, by name.
-pub(super) fn texts(window: &Harness<'_, OxiApp>) -> Vec<(String, String)> {
-    let texts = window.state().conv.composer.pending_texts.iter();
-    texts
-        .map(|attachment| match attachment {
-            UserAttachment::Text { name, text } => (name.clone(), text.clone()),
-            UserAttachment::Image { .. } => panic!("images are kept apart"),
-        })
-        .collect()
 }
 
 #[test]

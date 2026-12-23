@@ -30,7 +30,7 @@
 
 With every chat tab closed and a file in front, "Add Selection to Chat" put the attachment in the composer, which was not drawn: nothing seemed to happen. The composer then belonged to the last closed chat, so opening a new chat moved the attachment into that archived chat's draft, and the new chat got nothing. `with_no_chat_open_an_editor_selection_goes_to_a_new_chat_in_front` failed on this and passes now.
 
-### The interface (`src/app/selection_to_chat.rs`)
+### The interface (`src/app/add_to_chat.rs`)
 
 A surface captures its content when the action is triggered, then makes one call:
 

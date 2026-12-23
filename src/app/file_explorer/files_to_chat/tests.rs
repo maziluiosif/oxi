@@ -8,14 +8,13 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 
 use crate::app::OxiApp;
+use crate::app::add_to_chat::ChatContent;
+use crate::app::add_to_chat::tests::{
+    CMD_ALT, Folder, add_editor_selection, app, attached, click_at, composer_focused, confirm_chat,
+    pick_from_menu, picker_rows, press_shortcut, texts, window,
+};
 use crate::app::layout::DiffSource;
 use crate::app::right_sidebar::ExplorerView;
-use crate::app::selection_to_chat::ChatContent;
-use crate::app::selection_to_chat::tests::{
-    Folder, add_editor_selection, app, attached, click_at, composer_focused, confirm_chat,
-    pick_from_menu, picker_rows, window,
-};
-use crate::model::UserAttachment;
 
 /// The window with Explorer's files shown.
 fn explorer(mut app: OxiApp) -> Harness<'static, OxiApp> {
@@ -35,16 +34,6 @@ fn explorer(mut app: OxiApp) -> Harness<'static, OxiApp> {
 fn add_from_menu(window: &mut Harness<'_, OxiApp>, label: &str) {
     let at = row(window, label);
     pick_from_menu(window, at, "Add to Chat");
-}
-
-/// The text attachments of the chat in front, by name.
-fn texts(window: &Harness<'_, OxiApp>) -> Vec<(String, String)> {
-    let texts = window.state().conv.composer.pending_texts.iter();
-    let texts = texts.map(|attachment| match attachment {
-        UserAttachment::Text { name, text } => (name.clone(), text.clone()),
-        UserAttachment::Image { .. } => panic!("images are kept apart"),
-    });
-    texts.collect()
 }
 
 /// Types `text` over the shown document's.
@@ -323,12 +312,6 @@ fn editor_menu_item(window: &Harness<'_, OxiApp>) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn press_add_to_chat(window: &mut Harness<'_, OxiApp>) {
-    let keys = egui::Modifiers::COMMAND.plus(egui::Modifiers::ALT);
-    window.key_press_modifiers(keys, egui::Key::L);
-    window.run_steps(4);
-}
-
 #[test]
 fn the_editor_adds_its_file_when_nothing_is_selected() {
     let folder = Folder::new();
@@ -347,7 +330,7 @@ fn the_editor_adds_its_file_when_nothing_is_selected() {
     window.state_mut().new_untitled_file();
     write(window.state_mut(), "a plan");
     window.run_steps(4);
-    press_add_to_chat(&mut window);
+    press_shortcut(&mut window, CMD_ALT);
     confirm_chat(&mut window);
     assert_eq!(attached(window.state()), ["Untitled-1"]);
 }
@@ -367,7 +350,7 @@ fn a_selection_made_in_another_document_is_not_added() {
     let document = app.conv.editor.active_document_mut().unwrap();
     document.markdown_preview_open = true;
     window.run_steps(2);
-    press_add_to_chat(&mut window);
+    press_shortcut(&mut window, CMD_ALT);
     confirm_chat(&mut window);
 
     assert_eq!(window.state().conv.composer.input, "@notes.md ");
@@ -392,12 +375,12 @@ fn a_diff_adds_a_selection_only() {
     assert_eq!(editor_menu_item(&window), None);
     window.key_press(egui::Key::Escape);
     window.run_steps(3);
-    press_add_to_chat(&mut window);
+    press_shortcut(&mut window, CMD_ALT);
     assert_refused(&window, "Select the lines of the diff to add first.");
 
     window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     window.run_steps(2);
-    press_add_to_chat(&mut window);
+    press_shortcut(&mut window, CMD_ALT);
     confirm_chat(&mut window);
     assert_eq!(attached(window.state()), ["a.rs:1-2"]);
 
@@ -405,7 +388,7 @@ fn a_diff_adds_a_selection_only() {
     let app = window.state_mut();
     app.open_diff_tab("a.rs", DiffSource::Staged, None, false);
     window.run_steps(3);
-    press_add_to_chat(&mut window);
+    press_shortcut(&mut window, CMD_ALT);
     assert_refused(
         &window,
         "Staged changes and commits can't be added to a chat.",

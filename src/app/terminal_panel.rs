@@ -16,7 +16,7 @@ use crate::theme::*;
 use crate::ui::chrome::InlineRenameOutcome;
 
 use super::OxiApp;
-use super::selection_to_chat::{ChatContent, ChatText};
+use super::add_to_chat::{ChatContent, ChatText, FocusBack, add_to_chat_label};
 
 /// Height of the panel header row (title + tabs + action buttons).
 const HEADER_H: f32 = 32.0;
@@ -378,13 +378,8 @@ impl OxiApp {
 
     /// Adds terminal `tab_index`'s selection, or its recent output, to a chat.
     pub(super) fn add_terminal_to_chat(&mut self, ctx: &egui::Context, tab_index: usize) {
-        self.add_to_chat(
-            ctx,
-            terminal_content(self.terminals.get(tab_index), tab_index),
-        );
-        if let Some(adding) = &mut self.adding_to_chat {
-            adding.from_terminal_panel = true;
-        }
+        let content = terminal_content(self.terminals.get(tab_index), tab_index);
+        self.add_to_chat_from(ctx, content, FocusBack::TerminalPanel);
     }
 
     /// Open the inline Find-in-terminal bar and focus its query input.
@@ -843,7 +838,7 @@ impl OxiApp {
                     }
                     if add_to_chat_button(ui, add_to_chat_label(has_selection))
                         .on_hover_text(if has_selection {
-                            "Add Selection to Chat"
+                            add_to_chat_label(true)
                         } else {
                             "Add to Chat (recent output)"
                         })
@@ -1411,15 +1406,6 @@ pub(super) fn terminal_content(
     };
     let name = format!("terminal: {}", term.display_title(n));
     ChatText::fenced(name, "", &text).map(ChatContent::Text)
-}
-
-/// What the action is called on a terminal with (`selected`) or without a selection.
-pub(super) fn add_to_chat_label(selected: bool) -> &'static str {
-    if selected {
-        "Add Selection to Chat"
-    } else {
-        "Add to Chat"
-    }
 }
 
 /// Compact header action button that adds the selection or recent output to a chat.

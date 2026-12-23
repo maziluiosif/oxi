@@ -11,7 +11,7 @@ use eframe::egui::{self, Align, Layout, RichText, ScrollArea, Ui};
 use crate::theme::*;
 use crate::ui::chrome;
 
-use super::super::{OxiApp, state::FileOperation};
+use super::super::{OxiApp, add_to_chat::add_to_chat_label, state::FileOperation};
 use super::support::{GitIgnore, file_icon, is_gitignored};
 
 const ALWAYS_SKIPPED_DIRS: &[&str] = &[".git"];
@@ -1057,7 +1057,7 @@ impl OxiApp {
                 chrome::show_toast(ui.ctx(), "Path copied");
                 ui.close();
             }
-            if ui.button("Add to Chat").clicked() {
+            if ui.button(add_to_chat_label(false)).clicked() {
                 self.add_to_chat(ui.ctx(), self.file_content(path));
                 ui.close();
             }
@@ -1092,7 +1092,7 @@ impl OxiApp {
                 chrome::show_toast(ui.ctx(), "Path copied");
                 ui.close();
             }
-            if ui.button("Add to Chat").clicked() {
+            if ui.button(add_to_chat_label(false)).clicked() {
                 self.add_to_chat(ui.ctx(), self.file_content(path));
                 ui.close();
             }
