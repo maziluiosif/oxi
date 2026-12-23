@@ -285,6 +285,10 @@ fn a_prompt_another_chat_cannot_take_yet_waits_in_its_queue() {
 
     assert_eq!(chats.map(|key| queued(&app, key).len()), [1; 4]);
     assert!(nothing_in_the_composer(&app));
+    assert_eq!(
+        app.current_composer_notice().as_deref(),
+        Some("Queued in \"Three\", which is compacting its context. Send it from the queue there.")
+    );
 }
 
 /// The texts waiting for chat `key`, first the next one to go, now and after a restart.

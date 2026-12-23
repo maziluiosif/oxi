@@ -61,6 +61,14 @@ impl OxiApp {
         if let Some(leftover) = self.send_keeping_draft(key, message, false) {
             self.run_state_mut(key).queued.push_back(leftover);
             self.persist_queue(key);
+            // Not "try again", which the refusal says to who writes in that chat.
+            if self.compaction_active_for(key) {
+                let title = &self.session_by_key(key).title;
+                self.notify_composer(format!(
+                    "Queued in \"{title}\", which is compacting its context. Send it from the \
+                     queue there."
+                ));
+            }
         }
     }
 
