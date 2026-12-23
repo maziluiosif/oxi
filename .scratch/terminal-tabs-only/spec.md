@@ -79,7 +79,7 @@ Terminal tabs get what they lack, everything that opens in the panel opens as a 
 - After a restart of oxi, it goes to the first terminal in the strip.
 - *(default)* An agent's terminal counts only once the user has looked at it.
 - It never closes or hides a terminal.
-- The status bar button, the View menu item and the palette command do the same. They are called "Go to Terminal". The button is lit while a terminal tab has focus.
+- The View menu item and the palette command do the same. They are called "Go to Terminal". The status bar has no button for it (Q18).
 
 ### When there are no tabs yet
 
@@ -139,5 +139,6 @@ Top/bottom splits; more than two groups; terminals in the left sidebar; a termin
 | Q15 | Choosing a Windows shell stops nothing | A setting shouldn't kill programs |
 | Q16 | Nothing opens in the panel's place after the update | The panel never kept its output |
 | Q17 | "Go to Terminal" | Nothing is shown or hidden any more |
+| Q18 | No "Go to Terminal" button in the status bar | The maintainer removed it after the first build |
 
 This replaces Q11 and Q20 and user story 97 of `../tab-layout/spec.md`, which kept the panel. Ticket 07 updates that spec.

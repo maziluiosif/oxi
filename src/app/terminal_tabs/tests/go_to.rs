@@ -314,45 +314,6 @@ fn from_settings_the_key_leaves_them_for_the_terminal_that_was_in_front() {
     assert!(in_terminal(&window, terminal), "not back to the chat");
 }
 
-/// Clicks the status bar's "Go to Terminal".
-fn click_button(window: &mut Harness<'_, OxiApp>) {
-    let button = window.get_by_label("Go to Terminal").rect().center();
-    chat::click_at(window, button, egui::PointerButton::Primary);
-    window.run_steps(2);
-}
-
-#[test]
-fn the_status_bars_button_does_the_same_and_is_lit_in_a_terminal_tab() {
-    use egui_kittest::kittest::NodeT as _;
-    let lit = |window: &Harness<'_, OxiApp>| {
-        let button = window.get_by_label("Go to Terminal");
-        button.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
-    };
-    let folder = chat::Folder::new();
-    let mut window = window_on_chat(&folder, 1);
-    let terminal = terminals(window.state(), 0)[0];
-    assert!(!lit(&window));
-
-    click_button(&mut window);
-    assert!(in_terminal(&window, terminal) && lit(&window));
-    click_button(&mut window);
-    assert!(in_chat(&window, 0) && !lit(&window));
-}
-
-#[test]
-fn the_status_bars_button_with_nowhere_to_go_back_to_leaves_the_keys_in_the_terminal() {
-    let folder = chat::Folder::new();
-    let mut app = chat::app(&folder);
-    chat::close_chats(&mut app);
-    let terminal = open_running(&mut app);
-    let mut window = whole_window(app);
-    assert!(in_terminal(&window, terminal));
-
-    click_button(&mut window);
-
-    assert!(in_terminal(&window, terminal));
-}
-
 #[test]
 fn the_palettes_command_does_the_same() {
     let folder = chat::Folder::new();

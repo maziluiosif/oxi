@@ -27,6 +27,8 @@
 
 ## Comments
 
+The status bar button was built, then removed at the maintainer's request (Q18 in the spec). The key, the View menu item and the palette command stay.
+
 Both keys are in `src/app/terminal_tabs/go_to.rs`. How recently a tab was in front is in the layout (`LayoutStore::latest_tab`).
 
 ### Behaviour the spec doesn't spell out

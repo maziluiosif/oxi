@@ -199,7 +199,7 @@ impl eframe::App for OxiApp {
         );
         crate::ui::window_chrome::title_bar_drag_strip(ui);
 
-        // Persistent status bar (Settings and Go to Terminal buttons, branch) — claims the very
+        // Persistent status bar (Settings button, branch) — claims the very
         // bottom strip of the window. It stays visible on Settings too; its other buttons leave
         // Settings and return to the normal chat layout.
         if !self.distraction_free() {
