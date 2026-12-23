@@ -13,7 +13,15 @@ fn put_shell(app: &mut OxiApp, tab: TabId, then: &str) -> i32 {
     // `-i`: programs run in the foreground of the terminal, as at a prompt.
     sh.args(["-i", "-c", &format!("echo $$; echo error 7; {then}")]);
     sh.env_remove("ENV");
-    let session = TerminalSession::spawn_shell_for_test(&egui::Context::default(), sh).unwrap();
+    // macOS now and then refuses a pty while other tests open theirs ("openpty: … code: -6").
+    let mut attempts = (0..20).map(|_| {
+        let spawned = TerminalSession::spawn_shell_for_test(&egui::Context::default(), sh.clone());
+        if spawned.is_err() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        spawned
+    });
+    let session = attempts.find_map(Result::ok).expect("sh starts");
     app.terminal_tabs
         .insert_for_test(&app.layout_root(0), tab, session);
     wait_for_text(app, 0, tab, "error 7");
@@ -60,6 +68,21 @@ fn restart(window: &mut Harness<'_, OxiApp>, name: &str) {
     window.run_steps(3);
 }
 
+/// Restarts terminal tab `tab` again while macOS refuses the new shell's pty, as in [`put_shell`].
+fn retry_refused(window: &mut Harness<'_, OxiApp>, tab: TabId) {
+    for _ in 0..20 {
+        let root = window.state().layout_root(0);
+        let error = &window.state().terminal_tabs.get(&root, tab).unwrap().error;
+        if !error.as_ref().is_some_and(|e| e.starts_with("openpty")) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let ctx = window.ctx.clone();
+        window.state_mut().restart_terminal_tab(&ctx, 0, tab);
+        window.run_steps(3);
+    }
+}
+
 /// The active group's tabs, in strip order.
 fn tabs(app: &OxiApp) -> Vec<TabId> {
     let layout = app.layouts.store.layout(&app.layout_root(0)).unwrap();
@@ -87,6 +110,7 @@ fn restart_shell_starts_a_fresh_one_in_the_tabs_directory_below_the_earlier_outp
     let mut window = chat::window(app);
 
     restart(&mut window, "api");
+    retry_refused(&mut window, tab);
 
     assert!(gone(old), "the old shell ended");
     let app = window.state();
@@ -99,8 +123,8 @@ fn restart_shell_starts_a_fresh_one_in_the_tabs_directory_below_the_earlier_outp
     assert!(shown.starts_with("error 7\n— restarted —"), "{shown}");
     assert!(app.terminal_tab_focused(&window.ctx));
 
-    let shell = window.state_mut().terminal_tabs.entry(&root, tab);
-    shell.session.as_mut().unwrap().type_text("pwd\n");
+    let shell = window.state_mut().terminal_tabs.session_mut(&root, tab);
+    shell.unwrap().type_text("pwd\n");
     wait_for_text(window.state(), 0, tab, "/server");
 }
 
@@ -130,6 +154,7 @@ fn restarting_a_tab_that_runs_a_program_asks_first_and_cancelling_leaves_it_runn
 
     restart(&mut window, running);
     answer(&mut window, "Restart");
+    retry_refused(&mut window, tab);
 
     assert!(gone(old), "the shell and its program ended");
     let shown = text(window.state(), tab);
@@ -160,6 +185,7 @@ fn a_tab_whose_shell_exited_keeps_its_output_and_shows_a_button_that_restarts_it
 
     assert_eq!(text(window.state(), tab), "error 7");
     press_restart(&mut window);
+    retry_refused(&mut window, tab);
 
     let app = window.state();
     assert!(app.terminal_tab_running(0, tab));
@@ -182,6 +208,7 @@ fn a_tab_whose_shell_could_not_start_says_why_and_shows_a_button_that_tries_agai
     assert!(!window.state().terminal_tab_running(0, tab));
 
     press_restart(&mut window);
+    retry_refused(&mut window, tab);
 
     assert!(window.state().terminal_tab_running(0, tab));
     assert!(window.state().terminal_tab_focused(&window.ctx));
@@ -203,6 +230,7 @@ fn a_restart_that_fails_says_why_and_keeps_what_the_tab_had() {
     let mut window = chat::window(app);
 
     restart(&mut window, "api");
+    retry_refused(&mut window, tab);
 
     let failed = "Failed to start terminal";
     assert!(window.query_by_label_contains(failed).is_some());
@@ -219,12 +247,13 @@ fn restarting_out_of_a_full_screen_program_keeps_the_output_from_before_it() {
     put_shell(&mut app, tab, editor);
     let root = app.layout_root(0);
     app.layouts.store.set_terminal_name(&root, tab, "api");
-    let shell = app.terminal_tabs.entry(&root, tab);
-    shell.session.as_mut().unwrap().type_text("\n");
+    let shell = app.terminal_tabs.session_mut(&root, tab);
+    shell.unwrap().type_text("\n");
     wait_for_text(&app, 0, tab, "in the editor");
     let mut window = chat::window(app);
 
     restart(&mut window, "api");
+    retry_refused(&mut window, tab);
 
     let shown = text(window.state(), tab);
     assert!(shown.starts_with("error 7"), "{shown}");
@@ -243,7 +272,9 @@ fn quitting_keeps_the_output_from_before_every_restart() {
     first.layouts.store.set_terminal_name(&key, tab, "api");
     let mut window = chat::window(first);
     restart(&mut window, "api");
+    retry_refused(&mut window, tab);
     restart(&mut window, "api");
+    retry_refused(&mut window, tab);
     let mut first = window.into_state();
     // What quitting does.
     first.save_terminal_scrollback();

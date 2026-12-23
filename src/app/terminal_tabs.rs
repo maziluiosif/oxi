@@ -234,6 +234,7 @@ impl OxiApp {
             Ok(session) => {
                 shell.session = Some(session);
                 shell.error = None;
+                shell.find.invalidate_cache();
             }
             Err(e) => shell.error = Some(e),
         }
@@ -505,6 +506,8 @@ impl OxiApp {
         }
         // An agent owns its terminal's command, so only an ordinary shell can be restarted.
         let exited = !session.is_alive() && session.process.is_none();
+        // Below the find bar.
+        let rect = drawn.response.rect;
         let restart = match failed {
             Some(failed) => restart_note(ui, rect, &failed, c_danger()),
             None => exited && restart_note(ui, rect, "Shell exited", c_text_muted()),
@@ -619,8 +622,7 @@ fn failed_to_start(ui: &mut Ui, rect: egui::Rect, failed: &str) -> bool {
 }
 
 /// Shows `note` and a "Restart" button at the top right of the terminal drawn at `rect`. Returns
-/// whether the button was pressed. They lie over the terminal, which keeps its size: with fewer
-/// rows the emulator would drop the newest ones.
+/// whether the button was pressed. They lie over the terminal, so its lines stay where they are.
 fn restart_note(ui: &mut Ui, rect: egui::Rect, note: &str, color: egui::Color32) -> bool {
     let mut row = rect.shrink(SPACE_XS);
     row.set_height(COMPACT_HEIGHT + 2.0 * SPACE_XS);

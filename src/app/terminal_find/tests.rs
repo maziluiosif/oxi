@@ -195,6 +195,41 @@ fn cmd_f_in_a_terminal_tab_opens_its_find_bar_and_no_other_find() {
 }
 
 #[test]
+fn an_open_search_starts_over_in_a_restarted_shell() {
+    let folder = chat::Folder::new();
+    let mut app = chat::app(&folder);
+    let mut terminal = echoing("error one\\r\\nerror two\\r\\nerror three");
+    // Not an agent's, which can't be restarted.
+    terminal.process = None;
+    let tab = open_tab_on(&mut app, terminal);
+    let root = app.layout_root(0);
+    app.layouts.store.set_terminal_name(&root, tab, "api");
+    let mut window = chat::shortcut::whole_window(app);
+    press(&mut window, CMD, egui::Key::F);
+    type_text(&mut window, "error");
+    press(&mut window, NONE, egui::Key::Enter);
+    assert_eq!(count(&window).as_deref(), Some("1/3"));
+
+    // macOS may refuse the new shell's pty too.
+    for _ in 0..20 {
+        let at = window.get_by_label("api").rect().center();
+        chat::pick_from_menu(&mut window, at, "Restart Shell");
+        if window.query_by_label_contains("Failed to start").is_none() {
+            break;
+        }
+    }
+    window.run_steps(3);
+
+    let shell = shown(session(&window, tab));
+    assert!(shell.contains("— restarted —"), "{shell}");
+    assert_eq!(query(&window).as_deref(), Some("error"));
+    assert_eq!(count(&window).as_deref(), Some("3/3"), "from the newest");
+    let (lines, current) = highlighted(&window);
+    assert_eq!(lines, ["error one", "error two", "error three"]);
+    assert_eq!(current.as_deref(), Some("error three"));
+}
+
+#[test]
 fn enter_and_cmd_g_step_through_the_matches_and_escape_goes_back_to_the_terminal() {
     let folder = chat::Folder::new();
     let mut app = chat::app(&folder);
