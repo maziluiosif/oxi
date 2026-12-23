@@ -112,6 +112,11 @@ impl OxiApp {
             return;
         };
         host.sync(frame, &shown, &over);
+        if native && cfg!(target_os = "windows") {
+            // Not before they are placed: a capture may start as soon as its page is back.
+            let shown: Vec<PageId> = shown.into_iter().map(|shown| shown.page).collect();
+            engine.hide_except(&shown);
+        }
         host.set_drawn_page_has_keys(!native && keys_in.is_some());
         let wanted = keys_in.filter(|_| native);
         let window_focused = ctx.input(|i| i.focused);

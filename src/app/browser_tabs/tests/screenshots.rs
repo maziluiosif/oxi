@@ -79,6 +79,34 @@ fn a_right_click_on_the_camera_offers_to_save_only() {
     assert!(composer.pending_images.is_empty() && composer.pending_texts.is_empty());
 }
 
+/// WebView2 may have no picture of a page while oxi hides it.
+#[test]
+fn a_screenshot_waits_until_the_menu_it_was_asked_from_no_longer_hides_the_page() {
+    let (mut harness, fake, _) = page_in_front();
+    // One frame, after which the pages are placed as on Windows. A capture that doesn't wait has
+    // begun by the time it returns.
+    let frame = |harness: &mut Harness<'_, OxiApp>| {
+        harness.run_steps(1);
+        let app = harness.state();
+        let pages = app.native_pages(&harness.ctx, false).into_iter();
+        let shown: Vec<PageId> = pages.map(|(page, ..)| page).collect();
+        std::thread::sleep(Duration::from_millis(50));
+        let hidden = shown.is_empty();
+        assert!(!hidden || fake.screenshots_asked() == 0);
+        app.browser_tabs.engine.hide_except(&shown);
+        hidden
+    };
+    harness.get_by_label(ADD).click_secondary();
+    let hidden = [(); 3].map(|()| frame(&mut harness));
+    assert_eq!(hidden.last(), Some(&true), "the menu is open");
+    harness.get_by_label("Save Screenshot").click();
+    assert!(frame(&mut harness), "the menu is closing");
+    while frame(&mut harness) {}
+
+    step_until(&mut harness, "the file", |_| saved(&fake));
+    assert_eq!(fake.screenshots_asked(), 1);
+}
+
 /// Clicks the camera, and the page takes its time.
 fn capturing() -> (Harness<'static, OxiApp>, FakeChromium, TabId) {
     let (mut harness, fake, tab) = page_in_front();

@@ -884,6 +884,21 @@ impl BrowserManager {
         ))
     }
 
+    /// Notes that oxi hides every page but those in `shown`. For WebView2, which may have no
+    /// picture of a hidden page.
+    pub(crate) fn hide_except(&self, shown: &[PageId]) {
+        for page in self.registered_pages() {
+            page.set_hidden(!shown.contains(&page.id));
+        }
+    }
+
+    /// [`Self::capture`] of the visible area, for the user. What they asked from, a menu or the
+    /// palette, can still be over the page and hide it: it waits until the page is back.
+    pub(crate) async fn capture_shown(self: &Arc<Self>, id: &PageId) -> Result<Screenshot, String> {
+        self.page(id)?.until_shown().await;
+        self.capture(id, false).await
+    }
+
     /// Takes a picture of a page and saves it in [`Self::screenshots_dir`]. A native WebView's is
     /// always of the visible area.
     pub(crate) async fn capture(
@@ -1667,6 +1682,28 @@ mod tests {
 
         mgr.set_shown(std::slice::from_ref(&b));
         eventually("the hidden page to stop", || streaming() == (false, true)).await;
+    }
+
+    #[tokio::test]
+    async fn a_hidden_page_is_captured_for_the_user_once_it_is_back() {
+        let (fake, mgr) = FakeChromium::start().await;
+        let (a, b) = (open(&mgr, A).await, open(&mgr, B).await);
+        mgr.hide_except(&[]);
+        let capture = |page: &PageId| {
+            let (mgr, page) = (Arc::clone(&mgr), page.clone());
+            tokio::spawn(async move { mgr.capture_shown(&page).await })
+        };
+        let (of_a, of_b) = (capture(&a), capture(&b));
+        // An agent's doesn't wait.
+        mgr.screenshot(&a, false).await.unwrap();
+        assert_eq!(fake.screenshots_asked(), 1);
+        assert!(!of_a.is_finished() && !of_b.is_finished());
+
+        mgr.hide_except(std::slice::from_ref(&a));
+        assert_eq!(of_a.await.unwrap().unwrap().png, *fake.screenshot);
+        mgr.close_page(&b).await.unwrap();
+        assert_eq!(of_b.await.unwrap().err(), Some(no_such_page(&b)));
+        assert_eq!(fake.screenshots_asked(), 2);
     }
 
     #[tokio::test]

@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use tokio::sync::watch;
+
 use super::cdp::{ConsoleEntry, NetworkError};
 use super::chromium::CdpPage;
 use super::webview::NativePage;
@@ -122,6 +124,8 @@ pub(crate) struct Page {
     pub(super) id: PageId,
     pub(super) backend: PageBackend,
     state: Mutex<PageState>,
+    /// See [`super::BrowserManager::hide_except`].
+    hidden: watch::Sender<bool>,
     closed: AtomicBool,
 }
 
@@ -131,6 +135,7 @@ impl Page {
             id,
             backend,
             state: Mutex::new(state),
+            hidden: watch::Sender::new(false),
             closed: AtomicBool::new(false),
         }
     }
@@ -157,9 +162,21 @@ impl Page {
         self.closed.load(Ordering::Acquire)
     }
 
+    pub(super) fn set_hidden(&self, hidden: bool) {
+        self.hidden.send_replace(hidden);
+    }
+
+    /// Waits while the page is hidden, unless it closes.
+    pub(super) async fn until_shown(&self) {
+        let mut hidden = self.hidden.subscribe();
+        let _ = hidden.wait_for(|hidden| !hidden || self.is_closed()).await;
+    }
+
     /// Fail everything still waiting on this page.
     pub(super) fn end(&self) {
         self.closed.store(true, Ordering::Release);
+        // Has `until_shown` look again.
+        self.hidden.send_modify(|_| {});
         match &self.backend {
             PageBackend::Native(native) => native.end(),
             PageBackend::Chromium(cdp) => cdp.session.close(),

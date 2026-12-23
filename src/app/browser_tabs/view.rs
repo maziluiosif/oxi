@@ -277,7 +277,7 @@ impl Page<'_> {
     fn save_screenshot(&self) {
         let (at, events) = (self.at.clone(), self.events.clone());
         self.act(|m, id| async move {
-            m.screenshot(&id, false).await?;
+            m.capture_shown(&id).await?;
             let _ = events.send(PageEvent::Notice(at, "Screenshot saved".to_owned()));
             m.request_repaint();
             Ok(())

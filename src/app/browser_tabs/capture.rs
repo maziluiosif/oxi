@@ -70,7 +70,7 @@ impl OxiApp {
                 let _ = done.send(match selection {
                     Selection::Text(text) => Taken::Text(text),
                     Selection::TooLong => Taken::TooMuchText,
-                    Selection::None => Taken::Screenshot(engine.capture(&id, false).await?.png),
+                    Selection::None => Taken::Screenshot(engine.capture_shown(&id).await?.png),
                 });
                 engine.request_repaint();
                 Ok(())
