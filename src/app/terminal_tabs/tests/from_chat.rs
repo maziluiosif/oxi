@@ -340,8 +340,7 @@ fn the_window_repaints_when_an_agents_command_ends() {
     window.run_steps(3);
     let tab = terminal_of(window.state(), 0);
     wait_for_text(window.state(), 0, tab, "listening");
-    window.run_steps(5);
-    assert!(!window.ctx.has_requested_repaint(), "nothing changes");
+    settle(&mut window);
 
     command.kill().unwrap();
     assert!(ended(&command));

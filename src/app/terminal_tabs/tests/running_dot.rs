@@ -182,7 +182,7 @@ fn a_shell_that_exits_silently_updates_a_background_tab_though_a_program_it_left
     let [left, shell] = pids()[..] else {
         panic!("{:?}", pids());
     };
-    window.run_steps(5);
+    settle(&mut window);
     assert!(window.query_by_label("build (exited)").is_none());
     assert!(!asked_to_repaint(&window, 3 * JOB_CHECK), "nothing changed");
 

@@ -575,6 +575,22 @@ fn wait_for_text(app: &OxiApp, wi: usize, tab: TabId, text: &str) {
     panic!("{text:?} never showed");
 }
 
+/// Draws `window` until nothing asks for another frame. What a terminal prints asks for one only a
+/// moment after it shows.
+#[cfg(unix)]
+#[track_caller]
+fn settle(window: &mut egui_kittest::Harness<'_, OxiApp>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        window.run_steps(5);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        if !window.ctx.has_requested_repaint() {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "it never settles");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn quitting_keeps_a_terminal_tabs_output_and_the_next_launch_shows_it_above_a_fresh_shell() {
