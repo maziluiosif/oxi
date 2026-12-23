@@ -649,6 +649,19 @@ impl OxiApp {
         self.conv.composer.history_draft.clear();
     }
 
+    /// Makes chat `session_idx` of workspace `workspace_idx` the current one: the composer and the
+    /// provider settings become its own, and the chat before it keeps what they were. Which tab is
+    /// in front, and what has the focus, is up to the caller.
+    fn make_chat_current(&mut self, workspace_idx: usize, session_idx: usize) {
+        self.capture_active_session_config();
+        self.swap_session_input(workspace_idx, session_idx);
+        self.conv.active_workspace = workspace_idx;
+        self.conv.workspaces[workspace_idx].active = session_idx;
+        self.ensure_active_session_loaded();
+        self.restore_active_session_config();
+        self.persist_active_session_selection();
+    }
+
     pub(crate) fn select_workspace(&mut self, workspace_idx: usize) {
         if workspace_idx >= self.conv.workspaces.len() {
             return;
@@ -657,21 +670,15 @@ impl OxiApp {
             self.align_server_to_workspace(workspace_idx);
             return;
         }
-        self.capture_active_session_config();
         self.remember_project_checkout();
         self.conv.sidebar.notice = None;
         let old_root = self.active_workspace().root_path.clone();
         self.conv
             .editor
             .switch_worktree(&old_root, &self.conv.workspaces[workspace_idx].root_path);
-        let target_si = self.conv.workspaces[workspace_idx].active;
         self.align_server_to_workspace(workspace_idx);
-        self.swap_session_input(workspace_idx, target_si);
-        self.conv.active_workspace = workspace_idx;
+        self.make_chat_current(workspace_idx, self.conv.workspaces[workspace_idx].active);
         self.focus_active_view_next_frame();
-        self.ensure_active_session_loaded();
-        self.restore_active_session_config();
-        self.persist_active_session_selection();
         self.refresh_git_cwd();
     }
 
@@ -697,7 +704,6 @@ impl OxiApp {
             return;
         }
         let workspace_changed = workspace_idx != self.conv.active_workspace;
-        self.capture_active_session_config();
         self.conv.sidebar.notice = None;
         if workspace_changed {
             self.remember_project_checkout();
@@ -707,14 +713,9 @@ impl OxiApp {
                 .switch_worktree(&old_root, &self.conv.workspaces[workspace_idx].root_path);
         }
         self.align_server_to_workspace(workspace_idx);
-        self.swap_session_input(workspace_idx, session_idx);
-        self.conv.active_workspace = workspace_idx;
-        self.conv.workspaces[workspace_idx].active = session_idx;
+        self.make_chat_current(workspace_idx, session_idx);
         self.reveal_chat_view();
         self.focus_active_view_next_frame();
-        self.ensure_active_session_loaded();
-        self.restore_active_session_config();
-        self.persist_active_session_selection();
         if workspace_changed {
             self.refresh_git_cwd();
         }

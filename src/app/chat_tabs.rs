@@ -221,12 +221,7 @@ impl OxiApp {
         if si == self.conv.workspaces[wi].active {
             return;
         }
-        self.capture_active_session_config();
-        self.swap_session_input(wi, si);
-        self.conv.workspaces[wi].active = si;
-        self.ensure_active_session_loaded();
-        self.restore_active_session_config();
-        self.persist_active_session_selection();
+        self.make_chat_current(wi, si);
     }
 
     /// Opens chat `si` of workspace `wi` as a tab at `place`, or focuses its tab. An archived
