@@ -273,6 +273,39 @@ fn an_agents_tab_the_user_looked_at_stays_when_its_command_ends() {
 }
 
 #[test]
+fn a_pinned_agents_tab_stays_when_its_command_ends_and_follows_the_rule_once_unpinned() {
+    let mut app = app(1);
+    app.select_session_in_workspace(0, 0);
+    let ctx = egui::Context::default();
+    let command = agent_runs(&mut app, (0, 0), RUNS);
+    frame(&mut app, &ctx);
+    let unseen = terminal_of(&app, 0);
+    app.pin_tab(0, unseen, true);
+
+    command.kill().unwrap();
+    assert!(ended(&command));
+    frame(&mut app, &ctx);
+    assert!(app.active_layout().unwrap().tab(unseen).is_some());
+
+    app.pin_tab(0, unseen, false);
+    frame(&mut app, &ctx);
+    assert_eq!(groups(&app, 0), [["One", "Two"]], "nobody looked at it");
+
+    let command = agent_runs(&mut app, (0, 0), RUNS);
+    frame(&mut app, &ctx);
+    let seen = terminal_of(&app, 0);
+    app.pin_tab(0, seen, true);
+    app.show_terminal_tab(seen);
+    let mut window = window(app);
+    command.kill().unwrap();
+    assert!(ended(&command));
+    window.run_steps(3);
+    window.state_mut().pin_tab(0, seen, false);
+    window.run_steps(3);
+    assert_eq!(terminal_of(window.state(), 0), seen);
+}
+
+#[test]
 fn go_to_terminal_passes_over_an_agents_terminal_until_the_user_has_looked_at_it() {
     let mut app = app(1);
     app.select_session_in_workspace(0, 0);

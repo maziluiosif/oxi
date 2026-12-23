@@ -182,11 +182,12 @@ impl OxiApp {
     }
 
     /// Closes the tabs of agents' terminals whose command has ended, except those the user looked
-    /// at. A pinned one stays too: no close reaches it.
+    /// at. A pinned one stays until it is unpinned.
     fn close_ended_agents_terminals(&mut self) {
         for (root, tab) in self.terminal_tabs.ended_unseen() {
             if self.is_agents_terminal(&root, tab)
                 && let Some(wi) = self.workspace_at(&root)
+                && !self.tab_pinned(wi, tab)
             {
                 self.apply_layout(wi, Command::close(tab));
             }
