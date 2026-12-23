@@ -1,6 +1,7 @@
 //! The centre's tab strip: the active worktree's tabs, chats, files, diffs, commits,
-//! terminals and web pages alike. It fills the window's title-bar band (there is no chat header above it),
-//! clear of the window controls at either edge; its empty space still drags the window.
+//! terminals and web pages alike. At the top of the centre it fills the window's title-bar band
+//! (there is no chat header above it), clear of the window controls at either edge; its empty
+//! space still drags the window. A strip below another group has its full width and does neither.
 //!
 //! A chat tab shows its chat's provider icon, status glyph and title, bold while the chat is
 //! unseen; a file, untitled buffer, diff or commit tab its icon and label (see [`file_tab`]); a
@@ -47,27 +48,35 @@ const ICON: f32 = 14.0;
 const GAP: f32 = 6.0;
 /// The least room a terminal tab's rename field gets: most titles are as short as "zsh".
 const RENAME_W: f32 = 110.0;
-/// Allocates the title-bar band at the top of a group (or of the chat column before its tabs
-/// load), draws its bottom line, and returns the part of it clear of the window controls: the
-/// traffic lights, sidebar toggle and back / forward at the window's left edge, the right
-/// sidebar's toggle at its right edge. Empty band space stays a title bar on macOS.
+/// Allocates the title-bar band at the top of the centre, draws its bottom line, and returns the
+/// part of it clear of the window controls: the traffic lights, sidebar toggle and back / forward
+/// at the window's left edge, the right sidebar's toggle at its right edge. Empty band space
+/// stays a title bar on macOS.
 pub(super) fn title_band(ui: &mut Ui) -> egui::Rect {
     use crate::ui::window_chrome::{RIGHT_CONTROLS_W, WINDOW_CONTROLS_W};
+    let band = strip_band(ui);
+    let window = ui.ctx().content_rect();
+    let left = band
+        .left()
+        .max(window.left() + WINDOW_CONTROLS_W + STRIP_GAP)
+        .min(band.right());
+    let right = band.right().min(window.right() - RIGHT_CONTROLS_W);
+    egui::Rect::from_min_max(
+        egui::pos2(left, band.top()),
+        egui::pos2(right.max(left), band.bottom()),
+    )
+}
+
+/// Allocates a strip's band and draws its bottom line. All of it is the strip's, below another
+/// group: no window control is there, and it drags no window.
+fn strip_band(ui: &mut Ui) -> egui::Rect {
     let (_, band) = ui.allocate_space(egui::vec2(ui.available_width(), STRIP_H));
     ui.painter().hline(
         band.x_range(),
         band.bottom() - 0.5,
         egui::Stroke::new(1.0, c_border_subtle()),
     );
-    let window = ui.ctx().content_rect();
-    let left = band
-        .left()
-        .max(window.left() + WINDOW_CONTROLS_W + STRIP_GAP);
-    let right = band.right().min(window.right() - RIGHT_CONTROLS_W);
-    egui::Rect::from_min_max(
-        egui::pos2(left, band.top()),
-        egui::pos2(right.max(left), band.bottom()),
-    )
+    band
 }
 
 /// The "+" button after the last tab and the all-tabs one at the right of the strip.
@@ -158,9 +167,14 @@ enum StripAction {
 
 impl OxiApp {
     /// Draws the tabs of `group` of the active worktree, before its chat list has loaded
-    /// nothing.
-    pub(super) fn render_tab_strip(&mut self, ui: &mut Ui, group: GroupId) {
-        let strip = title_band(ui);
+    /// nothing. `at_top` says whether the group is at the top of the centre, in the title-bar
+    /// band.
+    pub(super) fn render_tab_strip(&mut self, ui: &mut Ui, group: GroupId, at_top: bool) {
+        let strip = if at_top {
+            title_band(ui)
+        } else {
+            strip_band(ui)
+        };
         let wi = self.conv.active_workspace;
         let Some(layout) = self.active_layout() else {
             return;
@@ -340,7 +354,7 @@ impl OxiApp {
     #[cfg(test)]
     pub(super) fn render_focused_tab_strip(&mut self, ui: &mut Ui) {
         if let Some(group) = self.active_layout().map(|layout| layout.active_group()) {
-            self.render_tab_strip(ui, group);
+            self.render_tab_strip(ui, group, true);
         }
     }
 

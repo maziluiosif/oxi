@@ -283,12 +283,13 @@ fn beside_a_chat_that_has_the_keys_the_other_group_is_added() {
     confirm_chat(&mut window);
     assert_eq!(window.state().conv.composer.input, "@a.rs ");
 
-    // Too narrow for both groups, only the chat shows.
+    // Both groups show in a small window too.
     window.state_mut().conv.composer.input.clear();
     window.set_size(egui::vec2(500.0, 700.0));
     window.run_steps(4);
     press_shortcut(&mut window, CTRL_ALT);
-    assert_notice(&window, NOTHING_HERE);
+    confirm_chat(&mut window);
+    assert_eq!(window.state().conv.composer.input, "@a.rs ");
 }
 
 #[cfg(unix)]

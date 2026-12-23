@@ -147,9 +147,8 @@ impl OxiApp {
     }
 
     /// Every frame, once the agents' events are in: shows each chat tab's status to the
-    /// layout, with whether the user is looking at it (it is a shown group's active tab, in a
-    /// focused window with Settings closed; a group hidden on a narrow window doesn't count).
-    /// That sets and clears the tabs' unseen flags
+    /// layout, with whether the user is looking at it (it is a group's active tab, in a focused
+    /// window with Settings closed). That sets and clears the tabs' unseen flags
     /// ([`super::layout::LayoutStore::watch_chat`]).
     pub(crate) fn watch_unseen(&mut self, ctx: &egui::Context) {
         let app_focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));

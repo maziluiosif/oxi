@@ -1,5 +1,5 @@
 //! Two groups, driven through the app the way the UI drives it: splitting, focusing, routing
-//! links, narrow windows and Send to both. The tab rules themselves are covered in
+//! links and Send to both. The tab rules themselves are covered in
 //! `layout/tests.rs`.
 
 use std::path::{Path, PathBuf};
@@ -151,25 +151,6 @@ fn split_chats(folder: &Folder) -> OxiApp {
 }
 
 #[test]
-fn even_split_by_default_and_both_groups_keep_their_minimum_width() {
-    let total = 1000.0;
-    let left = split_left_width(total, DEFAULT_RATIO);
-    assert!((left - (total - GAP) * 0.5).abs() < 0.01);
-    for ratio in [0.0, 0.05, 0.2, 0.8, 0.95, 1.0, -3.0, 7.0, f32::NAN] {
-        let left = split_left_width(total, ratio);
-        let right = total - GAP - left;
-        assert!(left >= PANE_MIN_W - 0.01, "left {left} for {ratio}");
-        assert!(right >= PANE_MIN_W - 0.01, "right {right} for {ratio}");
-    }
-    // At the narrowest split both groups get their minimum, whatever was stored.
-    assert!(
-        (effective_split_ratio(SPLIT_MIN_W, 0.7) - 0.5).abs() < 0.035,
-        "drawn near even"
-    );
-    assert!((effective_split_ratio(2000.0, 0.7) - 0.7).abs() < 1e-6);
-}
-
-#[test]
 fn open_in_split_view_puts_the_chat_in_the_other_group_and_keeps_the_current_one() {
     let folder = Folder::new();
     let app = split_chats(&folder);
@@ -216,23 +197,6 @@ fn focusing_the_other_group_makes_its_chat_current_and_keeps_both_on_screen() {
     app.focus_other_group();
     frame(&mut app);
     assert_eq!(current_title(&app).as_deref(), Some("Left"));
-}
-
-#[test]
-fn narrow_shows_only_the_focused_group_and_focusing_the_other_swaps_it() {
-    let folder = Folder::new();
-    let mut app = split_chats(&folder);
-    app.layouts.groups.narrow = true;
-
-    assert_eq!(app.shown_chats(), [key(&app, "Left")], "Right is hidden");
-    app.focus_other_group();
-    frame(&mut app);
-    assert_eq!(app.shown_chats(), [key(&app, "Right")]);
-    assert_eq!(
-        groups(&app),
-        [vec!["Left"], vec!["Right"]],
-        "hidden, not removed"
-    );
 }
 
 #[test]

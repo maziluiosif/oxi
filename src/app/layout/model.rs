@@ -25,6 +25,13 @@ impl TabId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct GroupId(pub(super) u32);
 
+#[cfg(test)]
+impl GroupId {
+    pub(crate) fn for_test(id: u32) -> Self {
+        Self(id)
+    }
+}
+
 /// A chat, as a tab refers to it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ChatRef {
@@ -316,7 +323,7 @@ pub(crate) enum Side {
 
 impl Side {
     /// The split that puts something on this side.
-    fn dir(self) -> SplitDir {
+    pub(crate) fn dir(self) -> SplitDir {
         match self {
             Self::Left | Self::Right => SplitDir::SideBySide,
             Self::Top | Self::Bottom => SplitDir::TopBottom,
@@ -324,7 +331,7 @@ impl Side {
     }
 
     /// Whether what is on this side is the first of that split.
-    fn is_first(self) -> bool {
+    pub(crate) fn is_first(self) -> bool {
         matches!(self, Self::Left | Self::Top)
     }
 }
@@ -483,7 +490,7 @@ pub(super) const EVEN_SPLIT: f32 = 0.5;
 /// [`MIN_SPLIT_RATIO`, 1 − `MIN_SPLIT_RATIO`], so a dragged ratio survives a restart unchanged.
 /// It leaves room for twenty equal groups in a row; what limits a drag is how small the UI lets a
 /// group get.
-pub(crate) const MIN_SPLIT_RATIO: f32 = 0.05;
+pub(super) const MIN_SPLIT_RATIO: f32 = 0.05;
 
 /// `ratio` kept within the split ratio bounds.
 pub(super) fn clamp_split_ratio(ratio: f32) -> f32 {

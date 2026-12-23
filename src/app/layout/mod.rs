@@ -27,8 +27,8 @@ use std::path::{Path, PathBuf};
 use history::History;
 pub(crate) use migrate::ChatList;
 pub(crate) use model::{
-    ChatRef, DiffSource, DiskStamp, DocRef, Draft, GroupId, Layout, MIN_SPLIT_RATIO, Side, SplitId,
-    Tab, TabId, TabKey,
+    ChatRef, DiffSource, DiskStamp, DocRef, Draft, GroupId, Layout, Side, SplitDir, SplitId,
+    SplitNode, Tab, TabId, TabKey,
 };
 use ops::Worktree;
 pub(crate) use reconcile::{Presence, SessionInfo, paths_to_probe};
@@ -158,7 +158,7 @@ pub(crate) enum Command {
     /// the first, in reading order.
     MergeAll,
     /// Drags the divider of `split`: its first side's share of the width or height, kept between
-    /// [`MIN_SPLIT_RATIO`] and 1 − [`MIN_SPLIT_RATIO`]. No other split's ratio changes. An
+    /// `MIN_SPLIT_RATIO` and 1 − `MIN_SPLIT_RATIO`. No other split's ratio changes. An
     /// unusable ratio, or a split that is gone, changes nothing.
     Resize {
         split: SplitId,

@@ -1,16 +1,17 @@
-//! The centre's groups: one or two side by side, each with its own tab strip, all within the
-//! active worktree: a tab is open in one group of one worktree. The layout module keeps which
-//! tabs are in which group, which group has focus and the split ratio; this file draws them and
-//! turns clicks, drags and keys into layout commands.
+//! The centre's groups: any number, side by side and above each other, each with its own tab
+//! strip, all within the active worktree: a tab is open in one group of one worktree. The layout
+//! module keeps which tabs are in which group, which group has focus and how the groups share
+//! the centre; [`arrangement`] says where that puts them. This file draws them and turns clicks,
+//! drags and keys into layout commands.
 //!
 //! - **What a group shows.** Its active tab. A chat that is the current chat shows with
 //!   the composer, wherever it is; another chat shows its transcript under a header naming its
 //!   agent and model, and a click focuses it. A file, diff or commit shows in the group's own
 //!   editor. Commands and keys act on the focused group's, or on the one last used while the
 //!   focused group shows none ([`OxiApp::editor_tab`]).
-//! - **Focus.** A press anywhere in a group focuses it; ⌘\ focuses the other group.
-//! - **Narrow.** Below [`SPLIT_MIN_W`] of centre width only the focused group shows. The other
-//!   is kept, ⌘\ switches between them, and routing into it reveals it, since routing focuses.
+//! - **Focus.** A press anywhere in a group focuses it; ⌘\ focuses the next group.
+//! - **Small windows.** Every group shows, however small the centre is. What doesn't fit in a
+//!   group is cut off at its edges and never drawn over its strip or another group.
 //! - **Links from a chat** open in the other group while split, so the chat stays in view: see
 //!   [`OxiApp::routed_from_chat`].
 //! - **⌥-click** on a file in Explorer or a change in Source Control previews it in the other
@@ -19,6 +20,8 @@
 //! - **Send to both** mirrors each prompt into the other group's chat while both groups' active
 //!   tabs are chats you can send to.
 
+mod arrangement;
+
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, PointerButton, Rect, Sense, Stroke, Ui,
 };
@@ -26,20 +29,11 @@ use eframe::egui::{
 use crate::theme::*;
 
 use super::OxiApp;
-use super::layout::{Command, GroupId, Layout, MIN_SPLIT_RATIO, Place, TabId, TabKey};
+use super::layout::{Command, GroupId, Layout, Place, Side, SplitDir, TabId, TabKey};
 use super::state::SessionKey;
+use crate::ui::chrome::SplitterAction;
+use arrangement::{Arrangement, Divider, arrange, half, halves_fit};
 
-/// Below this centre width only the focused group shows; the other is hidden, not removed.
-pub(crate) const SPLIT_MIN_W: f32 = 640.0;
-
-/// The gap between the groups: the divider's line, with no margin beside it.
-const GAP: f32 = 1.0;
-/// How far the divider can be grabbed over the left and the right group. Less on the left, where
-/// the group's scroll bar is.
-const DIVIDER_GRAB: (f32, f32) = (2.0, 6.0);
-/// No group is drawn narrower than this while both show.
-const PANE_MIN_W: f32 = 300.0;
-const DEFAULT_RATIO: f32 = 0.5;
 const HEADER_H: f32 = 26.0;
 const FOOTER_H: f32 = 46.0;
 
@@ -48,40 +42,12 @@ const FOOTER_H: f32 = 46.0;
 pub(crate) struct GroupsView {
     /// Prompts sent in the current chat go to the other group's chat too.
     pub(crate) send_to_both: bool,
-    /// The centre was narrower than [`SPLIT_MIN_W`] when last drawn: only the focused group
-    /// shows.
-    pub(crate) narrow: bool,
+    /// Where the centre was last drawn.
+    centre: Option<Rect>,
     /// While set, an open goes through [`Command::Route`] from this chat tab.
     route_from: Option<TabId>,
     /// The links the current chat's transcript opened this frame.
     pub(crate) chat_links: Vec<String>,
-}
-
-/// The left group's width for `ratio` of `total` (the gap taken out first), kept so both groups
-/// are at least `PANE_MIN_W` wide when there is room for that.
-fn split_left_width(total: f32, ratio: f32) -> f32 {
-    let usable = (total - GAP).max(0.0);
-    usable * effective_split_ratio(total, ratio)
-}
-
-/// The ratio drawn in `total`: the stored one clamped so both groups fit. The stored ratio is
-/// left alone, so a window that narrows for a moment gets the user's split back when it widens.
-fn effective_split_ratio(total: f32, stored: f32) -> f32 {
-    let (lo, hi) = split_ratio_bounds(total);
-    let ratio = if stored.is_finite() {
-        stored
-    } else {
-        DEFAULT_RATIO
-    };
-    ratio.clamp(lo, hi)
-}
-
-/// The ratios that keep both groups at least `PANE_MIN_W` wide in `total`, within the ratios
-/// the layout keeps ([`MIN_SPLIT_RATIO`]), so a drag stores what it draws.
-fn split_ratio_bounds(total: f32) -> (f32, f32) {
-    let usable = (total - GAP).max(1.0);
-    let lo = (PANE_MIN_W / usable).clamp(MIN_SPLIT_RATIO, 0.5);
-    (lo, 1.0 - lo)
 }
 
 /// What a group's body shows.
@@ -109,18 +75,17 @@ impl OxiApp {
         self.layouts.store.layout(&root)
     }
 
-    /// The groups the centre shows, left to right: both while split and wide enough, else the
-    /// focused one. None before the worktree's layout has loaded. Of more than two groups, which
-    /// only a hand-edited `layout.json` has until nested groups are drawn, just the focused one.
+    /// The groups the centre shows: all of the active worktree's, in reading order. None before
+    /// its layout has loaded.
     pub(crate) fn shown_groups(&self) -> Vec<GroupId> {
-        let Some(layout) = self.active_layout() else {
-            return Vec::new();
-        };
-        let groups = layout.groups();
-        if groups.len() == 2 && !self.layouts.groups.narrow {
-            groups
-        } else {
-            vec![layout.active_group()]
+        self.active_layout().map_or_else(Vec::new, Layout::groups)
+    }
+
+    /// Where each group and divider is, in the centre as last drawn. Empty before that.
+    pub(crate) fn arrangement(&self) -> Arrangement {
+        match (self.active_layout(), self.layouts.groups.centre) {
+            (Some(layout), Some(centre)) => arrange(layout.tree(), centre),
+            _ => Arrangement::default(),
         }
     }
 
@@ -156,18 +121,16 @@ impl OxiApp {
     }
 
     /// The tab whose document the editor's commands act on: the focused group's active tab, or,
-    /// when that is no file, diff or commit, that of the group on screen that has one and had
-    /// the focus last. Otherwise the focused group's tab, which leaves them nothing to act on.
+    /// when that is no file, diff or commit, that of the group that has one and had the focus
+    /// last. Otherwise the focused group's tab, which leaves them nothing to act on.
     pub(crate) fn editor_tab(&self) -> Option<(TabId, &TabKey)> {
         let front = self.front_tab()?;
         if front.1.in_editor() {
             return Some(front);
         }
-        let shown = self.shown_groups();
         self.active_layout()?
             .groups_by_recency()
             .into_iter()
-            .filter(|group| shown.contains(group))
             .find_map(|group| self.group_front(group).filter(|(_, key)| key.in_editor()))
             .or(Some(front))
     }
@@ -182,7 +145,7 @@ impl OxiApp {
         self.refollow_file_tabs();
     }
 
-    /// ⌘\: the next group comes to the front. Narrow, that swaps the group shown.
+    /// ⌘\: the next group comes to the front.
     pub(crate) fn focus_other_group(&mut self) {
         let Some(layout) = self.active_layout() else {
             return;
@@ -356,97 +319,71 @@ impl OxiApp {
         }
     }
 
-    /// The centre below the header: each shown group with its strip. False before the
+    /// The centre: each group with its strip, and the dividers between them. False before the
     /// worktree's layout has loaded, when the caller draws the old single view.
     pub(crate) fn render_groups(&mut self, ui: &mut Ui) -> bool {
         if self.active_layout().is_none() {
             return false;
         }
         let area = ui.available_rect_before_wrap();
-        self.layouts.groups.narrow = area.width() < SPLIT_MIN_W;
-        let groups = self.shown_groups();
-        let shown = match groups[..] {
-            [group] => {
-                self.render_group(ui, group, area, false);
-                vec![(group, area)]
-            }
-            [left, right] => {
-                let stored = self
-                    .active_layout()
-                    .and_then(Layout::split_ratio)
-                    .unwrap_or(DEFAULT_RATIO);
-                // Whole points, so the line is sharp and the groups meet it exactly.
-                let left_w = split_left_width(area.width(), stored).round();
-                let left_rect = Rect::from_min_size(area.min, egui::vec2(left_w, area.height()));
-                let right_rect =
-                    Rect::from_min_max(egui::pos2(left_rect.right() + GAP, area.top()), area.max);
-                self.render_group(ui, left, left_rect, true);
-                self.render_group(ui, right, right_rect, true);
-                // Last, to be on top where it can be grabbed over the groups.
-                self.render_divider(ui, area, left_rect, right_rect, stored);
-                vec![(left, left_rect), (right, right_rect)]
-            }
-            _ => Vec::new(),
-        };
-        self.drop_tab_on_a_group(ui, area, &shown);
-        ui.advance_cursor_after_rect(area);
-        true
-    }
-
-    /// The gap between the groups is the divider: drag to resize, double-click for even. A
-    /// narrow frame draws a clamped ratio but stores nothing.
-    fn render_divider(&mut self, ui: &mut Ui, area: Rect, left: Rect, right: Rect, stored: f32) {
-        let gap = Rect::from_min_max(egui::pos2(left.right(), area.top()), right.left_bottom());
-        let mut gap_ui = ui.new_child(egui::UiBuilder::new().id_salt("group_gap").max_rect(gap));
-        let (lo, hi) = split_ratio_bounds(area.width());
-        let mut ratio = effective_split_ratio(area.width(), stored);
-        if crate::ui::chrome::vertical_splitter(
-            &mut gap_ui,
-            egui::Id::new("group_divider"),
-            area.left(),
-            area.width(),
-            area.top(),
-            area.height(),
-            GAP,
-            DIVIDER_GRAB,
-            PANE_MIN_W,
-            PANE_MIN_W,
-            lo,
-            hi,
-            DEFAULT_RATIO,
-            &mut ratio,
-        ) && let Some(split) = self.active_layout().and_then(|l| l.tree().split_id())
-        {
-            let resize = Command::Resize { split, ratio };
-            self.apply_layout(self.conv.active_workspace, resize);
-        }
-    }
-
-    /// One group in `rect`: its strip, then its active tab.
-    fn render_group(&mut self, ui: &mut Ui, group: GroupId, rect: Rect, split: bool) {
-        let focused = self
-            .active_layout()
-            .is_some_and(|layout| layout.active_group() == group);
+        self.layouts.groups.centre = Some(area);
+        let Arrangement { groups, dividers } = self.arrangement();
         // A press anywhere in an unfocused group focuses it, before anything in it reacts; a
-        // right press too, as its menu acts on the focused group. Not where the divider is
+        // right press too, as its menu acts on the focused group. Not where a divider is
         // grabbed, nor on a prompt or menu over it, which can belong to the group in focus.
-        let mut presses = rect;
-        if split {
-            let area = ui.max_rect();
-            if rect.left() > area.left() {
-                presses.min.x += DIVIDER_GRAB.1;
-            } else {
-                presses.max.x -= DIVIDER_GRAB.0;
-            }
-        }
         let pressed = ui.input(|input| {
             input.pointer.primary_pressed()
                 || input.pointer.button_pressed(PointerButton::Secondary)
         });
-        let pressed = pressed && ui.rect_contains_pointer(presses);
-        if split && !focused && pressed {
-            self.focus_group(group);
+        let on_divider = || {
+            let mut grabs = dividers.iter().map(Divider::grab);
+            grabs.any(|grab| ui.rect_contains_pointer(grab))
+        };
+        if pressed && !on_divider() {
+            let under = |(_, rect): &&(GroupId, Rect)| ui.rect_contains_pointer(*rect);
+            let focused = self.active_layout().map(Layout::active_group);
+            if let Some((group, _)) = groups.iter().find(under)
+                && Some(*group) != focused
+            {
+                self.focus_group(*group);
+            }
         }
+        for (group, rect) in &groups {
+            // What was clicked in a group drawn before may have closed this one.
+            if self.shown_groups().contains(group) {
+                self.render_group(ui, *group, *rect, area);
+            }
+        }
+        // Last, to be on top where they can be grabbed over the groups.
+        for divider in &dividers {
+            self.render_divider(ui, divider);
+        }
+        self.drop_tab_on_a_group(ui, area, &groups);
+        ui.advance_cursor_after_rect(area);
+        true
+    }
+
+    /// The gap between two sides of a split is its divider: drag to resize them, double-click to
+    /// even out the row or column.
+    fn render_divider(&mut self, ui: &Ui, divider: &Divider) {
+        let split = divider.split;
+        let id = egui::Id::new(("group_divider", split));
+        let stacked = divider.dir == SplitDir::TopBottom;
+        let used = crate::ui::chrome::splitter(ui, id, divider.line, divider.grab(), stacked);
+        let command = match used {
+            Some(SplitterAction::Drag(pointer)) => divider
+                .ratio_at(pointer)
+                .map(|ratio| Command::Resize { split, ratio }),
+            Some(SplitterAction::DoubleClick) => Some(Command::EvenOut(split)),
+            None => None,
+        };
+        if let Some(command) = command {
+            self.apply_layout(self.conv.active_workspace, command);
+        }
+    }
+
+    /// One group in `rect` of the `centre`: its strip, then its active tab.
+    fn render_group(&mut self, ui: &mut Ui, group: GroupId, rect: Rect, centre: Rect) {
         let mut group_ui = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(("group", group))
@@ -456,11 +393,10 @@ impl OxiApp {
         group_ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         let ui = &mut group_ui;
         let strip_top = ui.cursor().min.y;
-        self.render_tab_strip(ui, group);
-        if split
-            && self
-                .active_layout()
-                .is_some_and(|layout| layout.active_group() == group)
+        self.render_tab_strip(ui, group, rect.top() == centre.top());
+        if self
+            .active_layout()
+            .is_some_and(|layout| layout.is_split() && layout.active_group() == group)
         {
             ui.painter().hline(
                 rect.x_range(),
@@ -468,6 +404,8 @@ impl OxiApp {
                 Stroke::new(2.0, c_accent()),
             );
         }
+        // What doesn't fit in a small group is cut off, and never over its strip.
+        ui.set_clip_rect(ui.available_rect_before_wrap().intersect(ui.clip_rect()));
         match self.group_body(group) {
             Body::Editor => self.render_text_editor(ui, group),
             Body::OtherChat(key) => self.render_other_chat(ui, key),
@@ -551,8 +489,8 @@ impl OxiApp {
     /// While a tab is dragged over the content of a group it can move to, that content lights
     /// up, and a drop moves the tab there, last among its section (pinned or not). In a split
     /// that is the other group's content, never the tab's own; with one group, the right
-    /// quarter of the centre, which splits the view (never for the only tab). `shown` holds
-    /// each shown group and its rect, strip included.
+    /// quarter of the centre, which splits the view (never for the only tab, nor without room
+    /// for two groups). `shown` holds each group and its rect, strip included.
     fn drop_tab_on_a_group(&mut self, ui: &Ui, area: Rect, shown: &[(GroupId, Rect)]) {
         let Some(drag) = egui::DragAndDrop::payload::<super::tab_strip::TabDrag>(ui.ctx()) else {
             return;
@@ -583,12 +521,9 @@ impl OxiApp {
                     egui::pos2(area.right() - area.width() * 0.25, area.top()),
                     area.max,
                 );
-                let movable = layout.group(*only).is_some_and(|g| g.tabs().len() > 1);
-                (movable && content(quarter).contains(pointer)).then(|| {
-                    let right_half =
-                        Rect::from_min_max(egui::pos2(area.center().x, area.top()), area.max);
-                    (None, right_half)
-                })
+                let side = Side::Right;
+                let splits = layout.can_split(tab, *only, side) && halves_fit(area, side);
+                (splits && content(quarter).contains(pointer)).then(|| (None, half(area, side)))
             }
             _ => shown
                 .iter()
@@ -702,6 +637,11 @@ fn paint_pane_footer(ui: &Ui, rect: Rect, status: &str, hovered: bool) {
         c_text_muted(),
     );
 }
+
+// Two of the kinds are terminals.
+#[cfg(all(test, unix))]
+#[path = "groups/content_tests.rs"]
+mod content_tests;
 
 #[cfg(test)]
 #[path = "groups/editor_tests.rs"]

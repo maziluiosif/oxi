@@ -140,7 +140,7 @@ fn x_of(harness: &Harness<'_, OxiApp>, text: &str) -> f32 {
 /// The window's horizontal middle: the left pane is left of it, the right pane right of it.
 const MIDDLE: f32 = 640.0;
 
-/// Right's agent asks to run `cargo test`; its answer arrives on the returned channel.
+/// The agent of chat `right` asks to run `cargo test`; its answer arrives on the returned channel.
 fn right_asks(app: &mut OxiApp, right: SessionKey) -> std::sync::mpsc::Receiver<ApprovalDecision> {
     let (tx, rx) = std::sync::mpsc::channel();
     let run = app.run_state_mut(right);
@@ -285,8 +285,8 @@ fn each_group_has_its_own_strip_and_a_tab_dragged_onto_the_other_strip_moves_the
     );
 }
 
-#[test]
-fn a_layout_with_more_than_two_groups_shows_the_focused_one_and_the_key_reaches_them_all() {
+/// Left beside Right, which is above "Below" (about gamma), a third chat. Left is focused.
+fn three_groups() -> OxiApp {
     let (mut app, left, right) = app();
     let root = app.conv.workspaces[0].root_path.clone();
     app.conv.workspaces[0]
@@ -299,19 +299,80 @@ fn a_layout_with_more_than_two_groups_shows_the_focused_one_and_the_key_reaches_
     app.apply_layout(0, Command::SplitGroup { tab, group, side });
     app.select_session_in_workspace(0, left.session_idx);
     assert_eq!(groups(&app), [["Left"], ["Right"], ["Below"]]);
+    app
+}
 
-    let mut harness = render(app);
+/// A chat in each quarter: Left above "Under Left", beside Right above "Under Right". Left is
+/// focused.
+fn two_by_two() -> OxiApp {
+    let (mut app, left, right) = app();
+    let root = app.conv.workspaces[0].root_path.clone();
+    for (over, name, topic) in [
+        (left, "Under Left", "gamma"),
+        (right, "Under Right", "delta"),
+    ] {
+        let chats = &mut app.conv.workspaces[0].sessions;
+        chats.push(chat(&root, name, topic));
+        let si = chats.len() - 1;
+        app.layout_chats_changed(0);
+        let tab = app.chat_tab_of(0, si).expect("a tab for the chat");
+        let group = app.chat_group(0, over.session_idx).unwrap();
+        let side = Side::Bottom;
+        app.apply_layout(0, Command::SplitGroup { tab, group, side });
+    }
+    app.select_session_in_workspace(0, left.session_idx);
+    assert_eq!(
+        groups(&app),
+        [["Left"], ["Under Left"], ["Right"], ["Under Right"]]
+    );
+    app
+}
 
-    for shown in ["alpha", "beta", "gamma", "alpha"] {
-        for topic in ["alpha", "beta", "gamma"] {
-            let answer = format!("{topic} answer");
-            let on_screen = harness.query_by_label_contains(&answer).is_some();
-            assert_eq!(
-                on_screen,
-                topic == shown,
-                "{topic} while {shown} is focused"
-            );
+/// Where each group is drawn, in reading order.
+fn group_rects(harness: &Harness<'_, OxiApp>) -> Vec<egui::Rect> {
+    let groups = harness.state().arrangement().groups.into_iter();
+    groups.map(|(_, rect)| rect).collect()
+}
+
+/// The accent line over each focused group's strip.
+fn focus_lines(harness: &Harness<'_, OxiApp>) -> Vec<(egui::Pos2, egui::Pos2)> {
+    let accent = crate::theme::c_accent();
+    let shapes = harness.output().shapes.iter();
+    shapes
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::LineSegment { points, stroke }
+                if stroke.color == accent && points[0].y == points[1].y =>
+            {
+                Some((points[0], points[1]))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn every_group_of_a_nested_layout_shows_its_strip_and_content_and_the_key_reaches_them_all() {
+    let mut harness = render(three_groups());
+    let rects = group_rects(&harness);
+    assert_eq!(rects.len(), 3);
+    let in_group = |harness: &Harness<'_, OxiApp>, label: &str, at: usize| {
+        let shown = harness.get_by_label_contains(label).rect();
+        assert!(rects[at].contains_rect(shown), "{label}: {shown:?}");
+    };
+
+    for focused in [0, 1, 2, 0] {
+        for (at, name) in ["Left", "Right", "Below"].iter().enumerate() {
+            in_group(&harness, &format!("Close {name}"), at);
         }
+        for (at, topic) in ["alpha", "beta", "gamma"].iter().enumerate() {
+            in_group(&harness, &format!("{topic} answer"), at);
+        }
+        let lines = focus_lines(&harness);
+        let [(from, to)] = lines[..] else {
+            panic!("one group has the focus: {lines:?}")
+        };
+        assert_eq!(egui::Rangef::new(from.x, to.x), rects[focused].x_range());
+        assert_eq!(from.y, rects[focused].top() + 0.5);
         harness.state_mut().focus_other_group();
         harness.run_steps(3);
     }
@@ -330,6 +391,19 @@ fn dropping_a_tab_on_the_right_quarter_of_the_centre_splits_the_view() {
     drag_tab(&mut harness, "Right", egui::pos2(1200.0, 400.0));
 
     assert_eq!(groups(harness.state()), [vec!["Left"], vec!["Right"]]);
+}
+
+#[test]
+fn a_centre_too_narrow_for_two_groups_takes_no_tab_on_its_right_quarter() {
+    let (app, _, _) = one_group();
+    let mut harness = render(app);
+    // The harness leaves 8 points on either side of the centre.
+    for (width, split) in [(616.0, false), (617.0, true)] {
+        harness.set_size(egui::vec2(width, 720.0));
+        harness.run_steps(4);
+        drag_tab(&mut harness, "Right", egui::pos2(560.0, 400.0));
+        assert_eq!(groups(harness.state()).len() == 2, split, "at {width}");
+    }
 }
 
 /// Halfway down the tab strips.
@@ -486,6 +560,44 @@ fn the_gap_beside_a_tab_takes_a_drop_as_that_tab_would() {
     assert_eq!(groups(harness.state()), [vec!["Right", "Left"]]);
 }
 
+#[test]
+fn only_strips_at_the_top_of_the_centre_keep_clear_of_the_window_controls() {
+    use crate::ui::window_chrome::{RIGHT_CONTROLS_W, WINDOW_CONTROLS_W};
+    // A second group under Left, and one under Right.
+    let mut harness = render(two_by_two());
+    let window = harness.ctx.content_rect();
+    let edges = |harness: &Harness<'_, OxiApp>, name: &str, group: usize| {
+        let group = group_rects(harness)[group];
+        let tab = harness.get_by_label(name).rect();
+        let all_tabs = harness.query_all_by_label("All tabs").map(|n| n.rect());
+        let all_tabs = all_tabs.filter(|rect| group.contains_rect(*rect));
+        let all_tabs: Vec<_> = all_tabs.collect();
+        assert_eq!(all_tabs.len(), 1, "one in {name}'s strip");
+        (
+            tab.left() - window.left(),
+            window.right() - all_tabs[0].right(),
+        )
+    };
+
+    assert!(edges(&harness, "Left", 0).0 > WINDOW_CONTROLS_W);
+    assert!(edges(&harness, "Right", 2).1 >= RIGHT_CONTROLS_W);
+    // The harness leaves 8 points around the centre.
+    assert!(edges(&harness, "Under Left", 1).0 < 20.0);
+    assert!(edges(&harness, "Under Right", 3).1 < 20.0);
+
+    // A tab of a lower strip drags like any other.
+    let onto = harness.get_by_label("Right").rect().right_center() - egui::vec2(4.0, 0.0);
+    drag_tab(&mut harness, "Under Left", onto);
+    assert_eq!(
+        groups(harness.state()),
+        [
+            vec!["Left"],
+            vec!["Right", "Under Left"],
+            vec!["Under Right"]
+        ]
+    );
+}
+
 /// On macOS empty space in the title band moves and zooms the window; a tab there drags itself.
 #[cfg(target_os = "macos")]
 #[test]
@@ -547,8 +659,7 @@ fn the_divider_is_dragged_from_beside_its_line_without_focusing_that_group() {
         (layout.split_ratio().unwrap(), layout.active_group())
     };
     let (before, focused) = ratio(&harness);
-    let width = harness.ctx.content_rect().width();
-    let line = super::split_left_width(width, before).round();
+    let line = harness.state().arrangement().dividers[0].line.left();
     // Beside the line, on the side of the group without focus.
     let layout = harness.state().active_layout().unwrap();
     let left_focused = harness.state().shown_groups()[0] == layout.active_group();
@@ -565,4 +676,228 @@ fn the_divider_is_dragged_from_beside_its_line_without_focusing_that_group() {
     let (after, still_focused) = ratio(&harness);
     assert!(after > before + 0.03, "{before} -> {after}");
     assert_eq!(still_focused, focused);
+}
+
+/// Presses at `from`, moves by `by` and releases.
+fn drag(harness: &mut Harness<'_, OxiApp>, from: egui::Pos2, by: egui::Vec2) {
+    harness.hover_at(from);
+    harness.run_steps(2);
+    harness.drag_at(from);
+    harness.run_steps(2);
+    harness.hover_at(from + by);
+    harness.run_steps(2);
+    harness.drop_at(from + by);
+    harness.run_steps(2);
+}
+
+/// The middle of the divider that is `at` this place in the arrangement.
+fn divider(harness: &Harness<'_, OxiApp>, at: usize) -> egui::Pos2 {
+    harness.state().arrangement().dividers[at].line.center()
+}
+
+#[test]
+fn each_divider_resizes_the_two_sides_it_separates() {
+    let mut harness = render(two_by_two());
+    let sizes = |harness: &Harness<'_, OxiApp>| -> Vec<egui::Vec2> {
+        group_rects(harness)
+            .iter()
+            .map(|rect| rect.size())
+            .collect()
+    };
+    let before = sizes(&harness);
+    let half_a_pixel = egui::Vec2::splat(0.5);
+    let grown = |harness: &Harness<'_, OxiApp>| -> Vec<egui::Vec2> {
+        let now = sizes(harness);
+        let grown = now.iter().zip(&before).map(|(now, before)| *now - *before);
+        grown.map(|by| (by / 10.0).round() * 10.0).collect()
+    };
+    // From inside the gap, a point wide.
+    let left = divider(&harness, 0) - half_a_pixel;
+    drag(&mut harness, left, egui::vec2(0.0, 50.0));
+    let (none, tall) = (egui::Vec2::ZERO, egui::vec2(0.0, 50.0));
+    assert_eq!(grown(&harness), [tall, -tall, none, none]);
+
+    let between = divider(&harness, 2) - half_a_pixel;
+    drag(&mut harness, between, egui::vec2(-100.0, 0.0));
+    let wide = egui::vec2(100.0, 0.0);
+    assert_eq!(grown(&harness), [tall - wide, -tall - wide, wide, wide]);
+
+    // As far as the smallest group beside it lets it.
+    drag(&mut harness, between - wide, egui::vec2(-500.0, 0.0));
+    assert_eq!(sizes(&harness)[0].x, 300.0);
+    let right = divider(&harness, 1);
+    drag(&mut harness, right, egui::vec2(0.0, 500.0));
+    assert_eq!(sizes(&harness)[3].y, 200.0);
+}
+
+#[test]
+fn double_clicking_a_divider_evens_out_its_row() {
+    // Left | (Right | Below): a half and two quarters.
+    let (mut app, left, _) = app();
+    let root = app.conv.workspaces[0].root_path.clone();
+    let chats = &mut app.conv.workspaces[0].sessions;
+    chats.push(chat(&root, "Below", "gamma"));
+    app.layout_chats_changed(0);
+    let tab = app.chat_tab_of(0, 2).unwrap();
+    let group = app.chat_group(0, 1).unwrap();
+    let side = Side::Right;
+    app.apply_layout(0, Command::SplitGroup { tab, group, side });
+    app.select_session_in_workspace(0, left.session_idx);
+    let mut harness = render(app);
+    harness.ctx.options_mut(|options| {
+        options.input_options.max_double_click_delay = 60.0;
+    });
+    let widths = |harness: &Harness<'_, OxiApp>| -> Vec<f32> {
+        group_rects(harness)
+            .iter()
+            .map(|rect| rect.width())
+            .collect()
+    };
+    let before = widths(&harness);
+    assert!(before[0] > 600.0 && before[1] < 320.0, "{before:?}");
+
+    let at = divider(&harness, 0);
+    harness.hover_at(at);
+    harness.run_steps(2);
+    for _ in 0..2 {
+        harness.drag_at(at);
+        harness.run_steps(1);
+        harness.drop_at(at);
+        harness.run_steps(1);
+    }
+    harness.run_steps(2);
+
+    let after = widths(&harness);
+    assert!(
+        after.iter().all(|w| (w - after[0]).abs() <= 1.0),
+        "{after:?}"
+    );
+}
+
+#[test]
+fn pressing_a_divider_focuses_no_group() {
+    let mut harness = render(two_by_two());
+    let focused = harness.state().active_layout().unwrap().active_group();
+    let grabs = harness.state().arrangement().dividers;
+    for grab in grabs.iter().map(|divider| divider.grab()) {
+        let (near, far) = (
+            grab.min + egui::vec2(0.5, 0.5),
+            grab.max - egui::vec2(0.5, 0.5),
+        );
+        for at in [near, grab.center(), far] {
+            harness.hover_at(at);
+            harness.run_steps(1);
+            harness.drag_at(at);
+            harness.run_steps(1);
+            harness.drop_at(at);
+            harness.run_steps(1);
+            let now = harness.state().active_layout().unwrap().active_group();
+            assert_eq!(now, focused, "after a press at {at:?}");
+        }
+    }
+    let other = group_rects(&harness)[3].center();
+    harness.hover_at(other);
+    harness.run_steps(1);
+    harness.drag_at(other);
+    harness.run_steps(1);
+    assert_ne!(
+        harness.state().active_layout().unwrap().active_group(),
+        focused,
+        "beside it, a press focuses the group"
+    );
+}
+
+#[test]
+fn a_small_window_shows_every_group_and_changes_no_stored_ratio() {
+    let mut app = two_by_two();
+    let split = app.active_layout().unwrap().tree().split_id().unwrap();
+    app.apply_layout(0, Command::Resize { split, ratio: 0.7 });
+    let mut harness = render(app);
+    let before = (
+        group_rects(&harness),
+        harness.state().active_layout().unwrap().clone(),
+    );
+    assert_ne!(before.0[0].width(), before.0[2].width());
+
+    harness.set_size(egui::vec2(516.0, 316.0));
+    harness.run_steps(4);
+    let rects = group_rects(&harness);
+    assert_eq!(rects.len(), 4);
+    for rect in &rects {
+        assert!(rect.width() >= 249.0 && rect.height() >= 149.0, "{rect:?}");
+    }
+    for (name, rect) in ["Left", "Under Left", "Right", "Under Right"]
+        .iter()
+        .zip(&rects)
+    {
+        assert!(
+            rect.contains_rect(harness.get_by_label(name).rect()),
+            "{name}"
+        );
+    }
+    // Every group is too small, so no divider moves.
+    for at in 0..3 {
+        let from = divider(&harness, at);
+        drag(&mut harness, from, egui::vec2(60.0, 60.0));
+        drag(&mut harness, from, egui::vec2(-60.0, -60.0));
+    }
+    assert_eq!(group_rects(&harness), rects);
+
+    harness.set_size(egui::vec2(1280.0, 720.0));
+    harness.run_steps(4);
+    assert_eq!(group_rects(&harness), before.0);
+    assert_eq!(*harness.state().active_layout().unwrap(), before.1);
+}
+
+#[test]
+fn a_composer_too_tall_for_its_group_leaves_the_tabs_alone() {
+    let mut app = three_groups();
+    // Left above Right and Below, which share a group. Right has the composer.
+    let [left, right, below] = [0, 1, 2].map(|si| app.chat_tab_of(0, si).unwrap());
+    app.merge_groups();
+    let group = app.active_layout().unwrap().active_group();
+    let side = Side::Top;
+    app.apply_layout(
+        0,
+        Command::SplitGroup {
+            tab: left,
+            group,
+            side,
+        },
+    );
+    app.show_tab(right);
+    assert_eq!(groups(&app), [vec!["Left"], vec!["Right", "Below"]]);
+    let mut harness = render(app);
+    harness.set_size(egui::vec2(500.0, 180.0));
+    harness.run_steps(4);
+
+    let tab = harness.get_by_label("Below").rect().center();
+    crate::app::add_to_chat::tests::click_at(&mut harness, tab, egui::PointerButton::Primary);
+
+    let layout = harness.state().active_layout().unwrap();
+    assert_eq!(layout.active_tab(), Some(below));
+}
+
+#[test]
+fn a_chat_in_any_group_counts_as_looked_at_however_small() {
+    let mut app = two_by_two();
+    // A fifth chat, behind Left.
+    let root = app.conv.workspaces[0].root_path.clone();
+    let chats = &mut app.conv.workspaces[0].sessions;
+    chats.push(chat(&root, "Behind", "epsilon"));
+    app.layout_chats_changed(0);
+    let mut harness = render(app);
+    harness.set_size(egui::vec2(216.0, 216.0));
+    harness.run_steps(3);
+    let ctx = harness.ctx.clone();
+    let app = harness.state_mut();
+    app.watch_unseen(&ctx);
+
+    for si in 0..5 {
+        let _answer = right_asks(app, app.session_key(0, si));
+    }
+    app.watch_unseen(&ctx);
+
+    let unseen: Vec<bool> = (0..5).map(|si| app.chat_unseen(0, si)).collect();
+    assert_eq!(unseen, [false, false, false, false, true]);
 }

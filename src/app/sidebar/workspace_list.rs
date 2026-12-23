@@ -36,7 +36,7 @@ impl OxiApp {
             self.conv.workspaces[wi].active
         };
         let n_sessions = self.conv.workspaces[wi].sessions.len();
-        // The chats on screen: the current one and the other group's.
+        // The chats on screen: the current one and the other groups'.
         let shown_chats = self.shown_chats();
         // The main checkout reads as its branch with a "main" badge, or as its folder when
         // it is not a repository.

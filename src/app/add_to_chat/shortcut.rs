@@ -39,8 +39,8 @@ impl OxiApp {
         }
     }
 
-    /// The surface with keyboard focus; else what the focused group's front tab shows, or the
-    /// other group's when that is a chat and both are on screen.
+    /// The surface with keyboard focus; else what the focused group's front tab shows, or another
+    /// group's when that is a chat.
     fn surface_in_use(&self, ctx: &egui::Context) -> Option<Surface> {
         match self.key_focus(ctx) {
             KeyFocus::Editor => return Some(Surface::Editor),

@@ -88,7 +88,7 @@ fn wait(app: &mut OxiApp, what: &str, done: impl Fn(&OxiApp) -> bool) {
 
 /// Opens `url` as `/browser <url>` does and waits until its page is there and has loaded.
 #[track_caller]
-fn open(app: &mut OxiApp, url: &str) -> TabId {
+pub(crate) fn open(app: &mut OxiApp, url: &str) -> TabId {
     app.open_browser_url(url);
     let tab = app.browser_tab_in_front().expect("in front");
     wait(app, "the page", |app| page_of(app, tab).is_some());

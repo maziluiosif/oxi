@@ -15,7 +15,7 @@ use crate::git::{GitOp, GitSender};
 type Window = Harness<'static, OxiApp>;
 
 /// ⌘ on macOS, Ctrl elsewhere.
-const CMD: Modifiers = if cfg!(target_os = "macos") {
+pub(super) const CMD: Modifiers = if cfg!(target_os = "macos") {
     Modifiers {
         mac_cmd: true,
         command: true,

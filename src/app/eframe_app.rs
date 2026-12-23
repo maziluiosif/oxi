@@ -553,9 +553,8 @@ impl OxiApp {
         if let Some(back) = prompt_step {
             self.request_user_prompt_step(ctx, back);
         }
-        // Cmd/Ctrl+\ moves focus to the other group (narrow, it swaps the group shown). The
-        // press is taken out of the input so it never reaches a text field (or a PTY, as 0x1c)
-        // later this frame.
+        // Cmd/Ctrl+\ moves focus to the next group. The press is taken out of the input so it never
+        // reaches a text field (or a PTY, as 0x1c) later this frame.
         if !terminal_focused
             && !self.conv.settings_page.open
             && !self.conv.editor.file_picker_open
