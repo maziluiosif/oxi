@@ -68,7 +68,7 @@ impl OxiApp {
             self.open_workspace_folder();
             return;
         }
-        // On the landing view the worktree may keep one blank chat: New Chat opens that.
+        // With no chat open the worktree may keep one blank chat: New Chat opens that.
         if self.current_chat_key().is_none() {
             let key = self.active_session_key();
             let session = self.session_by_key(key);
@@ -76,6 +76,7 @@ impl OxiApp {
                 && session.messages.is_empty()
                 && !self.chat_is_busy(key)
             {
+                self.open_chat_tab(key.workspace_idx, key.session_idx, place);
                 self.select_session_in_workspace(key.workspace_idx, key.session_idx);
                 return;
             }

@@ -4,7 +4,8 @@
 use eframe::egui;
 
 use crate::app::OxiApp;
-use crate::app::add_to_chat::tests::{Folder, app};
+use crate::app::add_to_chat::tests::{Folder, app, close_chats};
+use crate::app::commands::AppAction;
 use crate::app::layout::{Command, DiffSource, Layout, Side, SplitDir, SplitNode, TabId, TabKey};
 
 /// This many groups, chat One's focused. `n.rs` is open in none of them.
@@ -269,6 +270,63 @@ fn an_option_click_and_the_split_view_actions_split_one_group_and_use_the_other_
             "One a.rs | (c.rs / b.rs Two)",
         ],
     );
+}
+
+/// Runs "New Chat Side by Side" as the menu and the palette do.
+fn pick_new_chat_beside(app: &mut OxiApp) {
+    app.pending_app_actions.push(AppAction::ChatSplit);
+    app.run_pending_app_actions(&egui::Context::default());
+}
+
+#[test]
+fn a_new_chat_opens_side_by_side_with_no_chat_open() {
+    for (groups, expected) in [
+        (1, "a.rs | New chat"),
+        (2, "a.rs | b.rs New chat"),
+        (3, "a.rs | (c.rs / b.rs New chat)"),
+    ] {
+        let folder = Folder::new();
+        let mut app = with_groups(&folder, groups);
+        close_chats(&mut app);
+        let file = |name| TabKey::File(folder.0.join(name));
+        // The other group is the one that had the focus before.
+        for name in ["c.rs", "b.rs", "a.rs"] {
+            if let Some(tab) = app.active_layout().unwrap().find(&file(name)) {
+                app.show_tab(tab);
+            }
+        }
+
+        pick_new_chat_beside(&mut app);
+        assert_eq!(shape(&app), expected);
+        assert_eq!(fronts(&app).1, "New chat");
+    }
+}
+
+#[test]
+fn the_blank_chat_a_worktree_keeps_opens_side_by_side_too() {
+    let folder = Folder::new();
+    let mut app = app(&folder);
+    close_chats(&mut app);
+    app.conv.workspaces[0].sessions = vec![OxiApp::blank_session("New chat")];
+    app.conv.workspaces[0].active = 0;
+    app.layout_chats_changed(0);
+    open(&mut app, &folder, "a.rs");
+
+    pick_new_chat_beside(&mut app);
+
+    assert_eq!(shape(&app), "a.rs | New chat");
+    assert_eq!(app.conv.workspaces[0].sessions.len(), 1);
+}
+
+#[test]
+fn a_new_chat_side_by_side_fills_the_landing_view() {
+    let folder = Folder::new();
+    let mut app = app(&folder);
+    close_chats(&mut app);
+
+    pick_new_chat_beside(&mut app);
+
+    assert_eq!(shape(&app), "New chat");
 }
 
 #[test]

@@ -840,10 +840,7 @@ impl OxiApp {
     fn run_app_action(&mut self, ctx: &egui::Context, action: AppAction) {
         match action {
             // The landing view shows no chat to act on.
-            AppAction::ExportChat
-            | AppAction::AttachImage
-            | AppAction::ChatSplit
-            | AppAction::ToggleSendToAll
+            AppAction::ExportChat | AppAction::AttachImage | AppAction::ToggleSendToAll
                 if self.current_chat_key().is_none() => {}
             AppAction::CheckForUpdates => {
                 self.conv.settings_page.tab = SettingsTab::About;
