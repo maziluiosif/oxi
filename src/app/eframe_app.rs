@@ -428,9 +428,9 @@ impl OxiApp {
         }
         let cmd = Modifiers::COMMAND;
         let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
-        // A focused terminal (a tab, or a pane of the panel or its find bar) owns Escape, Find
+        // A focused terminal (a tab or a pane of the panel, or its find bar) owns Escape, Find
         // Next/Previous, Cmd/Ctrl+\ and the prompt-stepping arrows: they go to the PTY or the
-        // panel's own find bar. Terminals are not drawn while Settings is open, so their focus
+        // terminal's own find bar. Terminals are not drawn while Settings is open, so their focus
         // flags are stale there.
         let terminal_focused = matches!(
             self.key_focus(ctx),
@@ -439,6 +439,8 @@ impl OxiApp {
         );
         // ⌘T, ⌘W, and off macOS Ctrl+Shift+W in a terminal.
         self.handle_tab_command_keys(ctx);
+        // ⌘F, ⌘G and ⌘⇧G in a terminal tab, and Escape in its find bar.
+        self.handle_terminal_tab_find_keys(ctx);
         let (
             new_chat,
             toggle_term,

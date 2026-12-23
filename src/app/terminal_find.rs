@@ -381,6 +381,9 @@ fn anchor_find_match_index(
     }
 }
 
+#[cfg(all(test, unix))]
+mod tests;
+
 #[cfg(test)]
 mod unit_tests {
     use super::*;
