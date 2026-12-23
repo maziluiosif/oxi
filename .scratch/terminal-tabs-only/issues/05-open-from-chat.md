@@ -4,7 +4,7 @@
 
 **Blocked by:** 03
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. Sections “"Open in terminal"” and "Agents' terminals". Decisions Q7, Q8, Q13.
 

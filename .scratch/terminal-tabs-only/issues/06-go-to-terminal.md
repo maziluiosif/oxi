@@ -4,7 +4,7 @@
 
 **Blocked by:** 01, 02, 03, 04, 05
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. Sections "Ctrl+`" and "When there are no tabs yet". Decisions Q2, Q11, Q12, Q17.
 

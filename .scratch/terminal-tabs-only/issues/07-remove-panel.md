@@ -4,7 +4,7 @@
 
 **Blocked by:** 06
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. Sections "Removing the panel" and "Accepted losses". Decisions Q1, Q10, Q15, Q16.
 
