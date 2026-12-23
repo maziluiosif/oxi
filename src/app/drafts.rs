@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use super::OxiApp;
+use super::{OxiApp, SessionKey};
 
 /// Typing bursts are written once they pause for this long.
 const WRITE_AFTER: Duration = Duration::from_millis(800);
@@ -62,6 +62,20 @@ impl DraftStore {
 }
 
 impl OxiApp {
+    /// Whether something is written in or attached to the chat at `key` and not sent yet. The
+    /// active chat's draft lives in the composer, the others' on their session.
+    pub(super) fn chat_has_draft(&self, key: SessionKey) -> bool {
+        let (session, composer) = (self.session_by_key(key), &self.conv.composer);
+        let (text, images, texts) = if key == self.active_session_key() {
+            let images = &composer.pending_images;
+            (&composer.input, images, &composer.pending_texts)
+        } else {
+            let images = &session.pending_images;
+            (&session.input_text, images, &session.pending_texts)
+        };
+        !(text.trim().is_empty() && images.is_empty() && texts.is_empty())
+    }
+
     /// Every non-blank draft: the active chat's lives in the composer, the others on their session.
     fn collect_drafts(&self) -> Drafts {
         let active = self.active_session_key();

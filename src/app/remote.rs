@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime};
 use eframe::egui;
 use serde_json::{Value, json};
 
+use super::layout::Place;
 use super::{OxiApp, PendingApproval, SessionKey};
 use crate::agent::AgentEvent;
 use crate::agent::acp::config_options::AcpConfigKind;
@@ -1686,13 +1687,16 @@ impl OxiApp {
             session
         };
 
-        // First answer: the workspace shows only the placeholder chat it was opened with.
+        // First answer: the workspace shows only the placeholder chat it was opened with. With a
+        // draft it is a new chat like any other, and stays.
+        let first_answer = !self.layouts.is_loaded(&self.layout_root(wi));
         let only_placeholder = {
             let sessions = &self.conv.workspaces[wi].sessions;
             sessions
                 .iter()
                 .all(|s| s.session_file.is_none() && s.messages.is_empty())
                 && sessions.len() <= 1
+                && self.new_chats_with_draft(wi).is_empty()
         };
         if only_placeholder {
             if listed.is_empty() {
@@ -1765,6 +1769,12 @@ impl OxiApp {
             self.insert_session_row(wi, session_from(file, chat));
         }
         self.layout_chats_changed(wi);
+        if first_answer {
+            // The saved tabs that just loaded can't include them.
+            for si in self.new_chats_with_draft(wi) {
+                self.open_chat_tab(wi, si, Place::Active);
+            }
+        }
         // Titles, ages, and background-tool status of the chats both sides know.
         for (file, chat) in &listed {
             if let Some(key) = self.key_for_file(file) {
@@ -1783,6 +1793,17 @@ impl OxiApp {
             }
         }
         self.follow_listed_turns(&listed);
+    }
+
+    /// The rows of workspace `wi`'s unsent chats that hold a draft, the active one last.
+    fn new_chats_with_draft(&self, wi: usize) -> Vec<usize> {
+        let ws = &self.conv.workspaces[wi];
+        let new = (0..ws.sessions.len()).filter(|&si| ws.sessions[si].session_file.is_none());
+        let mut drafts: Vec<usize> = new
+            .filter(|&si| self.chat_has_draft(self.session_key(wi, si)))
+            .collect();
+        drafts.sort_by_key(|&si| si == ws.active);
+        drafts
     }
 
     // After relaunch the selected chat may be idle while another needs approval.
@@ -2374,6 +2395,8 @@ pub(crate) fn placeholder_sessions() -> Vec<Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::chat_tabs::tests::tab_titles;
+    use crate::app::selection_to_chat::{ChatContent, ChatTarget, ChatText};
 
     #[test]
     fn snapshot_registers_options_under_the_restored_provider() {
@@ -2442,6 +2465,129 @@ mod tests {
                 approval["tool"].as_str().map(str::to_owned)
             );
         }
+    }
+
+    const PROJECT: &str = "ssh://devbox/home/me/proj";
+
+    /// A worktree on a server, whose chats haven't been listed yet, behind a local one.
+    fn app_with_unlisted_worktree() -> OxiApp {
+        use crate::app::chat_tabs::tests::{app, workspace};
+        let mut app = app();
+        app.restore_layouts();
+        let project = workspace(PROJECT, placeholder_sessions());
+        app.conv.workspaces.push(project);
+        app
+    }
+
+    /// The server answers with chats A and B, B the last one used here, and frames pass.
+    fn chats_are_listed(app: &mut OxiApp) {
+        app.conv.settings.last_active_session_file = Some("ssh://devbox/chats/b.jsonl".into());
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let now = now.unwrap().as_secs();
+        let listed = json!([
+            {"id": "/chats/a.jsonl", "title": "A", "modified": now - 60},
+            {"id": "/chats/b.jsonl", "title": "B", "modified": now - 120},
+        ]);
+        app.apply_remote_list(PROJECT, &listed);
+        app.follow_layout();
+        app.follow_layout();
+    }
+
+    /// Triggers an Add to Chat and picks `target` in its picker.
+    fn add_to_chat(app: &mut OxiApp, target: impl Fn(&OxiApp) -> ChatTarget) {
+        let ctx = egui::Context::default();
+        let output = ChatText::fenced("terminal: build".into(), "", "it failed");
+        app.add_to_chat(&ctx, Ok(ChatContent::Text(output)));
+        let target = target(app);
+        app.finish_adding_to_chat(&ctx, Some(target));
+    }
+
+    /// The chat in front, by title, and what is in the composer.
+    fn in_front(app: &OxiApp) -> (&str, &str, Vec<&str>) {
+        let key = app.current_chat_key().expect("a chat is in front");
+        assert_eq!(key, app.active_session_key());
+        let session = app.session_by_key(key);
+        assert_eq!(session.input_text, "", "it is in the composer");
+        let attached = crate::app::selection_to_chat::tests::attached(app);
+        (&session.title, &app.conv.composer.input, attached)
+    }
+
+    #[test]
+    fn a_draft_from_before_the_chat_list_stays_with_its_own_chat() {
+        let mut app = app_with_unlisted_worktree();
+        app.select_workspace(2);
+        app.conv.composer.input = "Why?".into();
+        add_to_chat(&mut app, |app| {
+            let choices = app.chat_choices("");
+            assert_eq!(choices[0].title, "New chat", "the current one");
+            choices[0].target.clone()
+        });
+        chats_are_listed(&mut app);
+
+        assert_eq!(
+            in_front(&app),
+            ("New chat", "Why?", vec!["terminal: build"])
+        );
+        assert_eq!(tab_titles(&app, 2), ["A", "B", "New chat"]);
+        let a = app.conv.workspaces[2]
+            .sessions
+            .iter()
+            .position(|chat| chat.title == "A");
+        app.select_session_in_workspace(2, a.unwrap());
+        assert_eq!(in_front(&app), ("A", "", vec![]));
+    }
+
+    #[test]
+    fn a_new_chat_made_before_the_chat_list_keeps_what_was_added() {
+        let mut app = app_with_unlisted_worktree();
+        app.select_workspace(2);
+        app.conv.composer.input = "for the first".into();
+        add_to_chat(&mut app, |_| ChatTarget::New);
+        app.active_session_mut().title = "Second".into();
+        chats_are_listed(&mut app);
+
+        assert_eq!(in_front(&app), ("Second", "", vec!["terminal: build"]));
+        assert_eq!(tab_titles(&app, 2), ["A", "B", "New chat", "Second"]);
+        let first = app.chat_tabs(2).unwrap()[2].si;
+        app.select_session_in_workspace(2, first);
+        assert_eq!(in_front(&app), ("New chat", "for the first", vec![]));
+    }
+
+    #[test]
+    fn a_draft_waits_in_a_worktree_that_is_not_in_front() {
+        let mut app = app_with_unlisted_worktree();
+        app.select_workspace(2);
+        app.conv.composer.input = "Why?".into();
+        app.select_workspace(0);
+        app.conv.composer.input = "elsewhere".into();
+        chats_are_listed(&mut app);
+
+        assert_eq!(app.conv.active_workspace, 0);
+        assert_eq!(app.conv.composer.input, "elsewhere");
+        app.select_workspace(2);
+        app.follow_layout();
+        assert_eq!(in_front(&app), ("New chat", "Why?", vec![]));
+    }
+
+    #[test]
+    fn a_draft_stays_in_view_when_the_server_has_no_chats() {
+        let mut app = app_with_unlisted_worktree();
+        app.select_workspace(2);
+        app.conv.composer.input = "Why?".into();
+        app.apply_remote_list(PROJECT, &json!([]));
+        app.follow_layout();
+
+        assert_eq!(in_front(&app), ("New chat", "Why?", vec![]));
+    }
+
+    #[test]
+    fn a_placeholder_without_a_draft_makes_way_for_the_listed_chats() {
+        let mut app = app_with_unlisted_worktree();
+        app.select_workspace(2);
+        chats_are_listed(&mut app);
+
+        assert_eq!(in_front(&app), ("B", "", vec![]));
+        assert_eq!(app.conv.workspaces[2].sessions.len(), 2);
     }
 
     #[test]
