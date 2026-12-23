@@ -1261,6 +1261,23 @@ pub(crate) fn take_terminal_command(ctx: &eframe::egui::Context) -> Option<Strin
     ctx.data_mut(|d| d.remove_temp::<String>(terminal_command_id()))
 }
 
+fn command_menu_id() -> eframe::egui::Id {
+    eframe::egui::Id::new("oxi_command_menu_opened")
+}
+
+/// A command's right-click menu opened in this pass.
+pub(crate) fn note_command_menu(ctx: &eframe::egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(command_menu_id(), pass));
+}
+
+/// Whether this pass's right-click opened a command's menu. The menu of the message around it
+/// would cover that one.
+pub(crate) fn command_menu_opened(ctx: &eframe::egui::Context) -> bool {
+    let opened = ctx.data(|d| d.get_temp::<u64>(command_menu_id()));
+    opened == Some(ctx.cumulative_pass_nr())
+}
+
 fn tool_output_path_id() -> eframe::egui::Id {
     eframe::egui::Id::new("oxi_open_tool_output_path")
 }

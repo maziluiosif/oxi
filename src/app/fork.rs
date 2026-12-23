@@ -26,8 +26,8 @@ pub(crate) struct MessageMenu {
 }
 
 impl OxiApp {
-    /// Open the message menu of the chat at `key` when its transcript unit `start..end` (drawn
-    /// in `rect`) is right-clicked.
+    /// Open the message menu of the chat at `key` when its transcript unit `start..end` (just
+    /// drawn in `rect`) is right-clicked, unless that opened the menu of a command in it.
     pub(crate) fn detect_message_menu(
         &mut self,
         ui: &egui::Ui,
@@ -35,6 +35,9 @@ impl OxiApp {
         key: SessionKey,
         (start, end): (usize, usize),
     ) {
+        if crate::ui::messages::command_menu_opened(ui.ctx()) {
+            return;
+        }
         let transcript = self.transcript_mut(key);
         let Some(pos) = transcript.secondary_click.or_else(|| {
             ui.input(|i| {

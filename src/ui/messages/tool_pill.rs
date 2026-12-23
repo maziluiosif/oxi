@@ -1432,6 +1432,9 @@ fn command_context_menu(ui: &mut Ui, rect: eframe::egui::Rect, persist_id: Id, c
         persist_id.with("command_menu"),
         eframe::egui::Sense::click(),
     );
+    if response.secondary_clicked() {
+        crate::ui::messages::note_command_menu(ui.ctx());
+    }
     response.context_menu(|ui| {
         if ui
             .button("Open in terminal")
