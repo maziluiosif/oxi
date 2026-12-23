@@ -121,7 +121,7 @@ fn take_page_keys(events: &mut Vec<Event>, mac: bool) -> Vec<UserInput> {
 }
 
 /// Whether oxi keeps this key press while a page has keyboard focus: the shortcuts that open,
-/// close, reopen, step through and select tabs, the ones that go to the other group and to the
+/// close, reopen, step through and select tabs, the ones that go to the next group and to the
 /// terminal, and Add to Chat. Every other key is the page's. The same on both backends.
 pub(crate) fn oxi_keeps(
     modifiers: Modifiers,

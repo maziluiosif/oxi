@@ -212,6 +212,39 @@ fn the_other_group_key_and_tabs_move_the_keys_between_pages_and_oxi() {
 }
 
 #[test]
+fn the_next_group_key_goes_through_three_groups_and_back_to_the_page() {
+    let mut pages = side_by_side();
+    // `One OTHER | (PAGE / Two)`.
+    let app = pages.harness.state_mut();
+    let two = app.chat_tab_of(0, 1).unwrap();
+    let group = app.active_layout().unwrap().group_of(two).unwrap();
+    let (tab, side) = (two, crate::app::layout::Side::Bottom);
+    app.apply_layout(0, Command::SplitGroup { tab, group, side });
+    app.show_tab(pages.left);
+    pages.harness.run_steps(3);
+
+    pages.press(CMD, Key::Backslash);
+    assert_eq!(pages.front(), Some(pages.right));
+    pages.type_letter(Key::R);
+    pages.given(PAGE, "the letter", |input| input["text"] == "r");
+
+    pages.press(CMD, Key::Backslash);
+    pages.type_letter(Key::C);
+    let app = pages.harness.state();
+    assert_eq!(app.current_chat_key(), Some(app.session_key(0, 1)));
+    assert_eq!(app.conv.composer.input, "c");
+
+    pages.press(CMD, Key::Backslash);
+    assert_eq!(pages.front(), Some(pages.left));
+    pages.type_letter(Key::L);
+    pages.given(OTHER, "the letter", |input| input["text"] == "l");
+    assert_eq!(
+        (pages.typed(PAGE), pages.typed(OTHER)),
+        ("r".into(), "l".into())
+    );
+}
+
+#[test]
 fn go_to_terminal_leaves_a_focused_page_and_comes_back_to_it() {
     let mut pages = side_by_side();
     let (left, page) = (pages.left, pages.right);

@@ -498,7 +498,7 @@ fn quitting_with_a_file_in_each_group_keeps_the_edits_of_both() {
     first.preview_editor_file_beside(folder.join("b.rs"));
     frame(&mut first);
     type_text(&mut first, "right edits");
-    first.focus_other_group();
+    first.focus_next_group();
     frame(&mut first);
     type_text(&mut first, "left edits");
     frame(&mut first);
@@ -528,7 +528,7 @@ fn quitting_with_a_file_in_each_group_keeps_the_edits_of_both() {
         [("left edits".into(), true), ("right edits".into(), true)]
     );
     assert_eq!(shown(&second), ("left edits".into(), true));
-    second.focus_other_group();
+    second.focus_next_group();
     assert_eq!(shown(&second), ("right edits".into(), true));
     let on_disk = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
     assert_eq!(on_disk("a.rs"), "a.rs on disk");
@@ -545,7 +545,7 @@ fn quitting_asks_about_the_edits_of_both_groups_diffs_and_saves_both() {
     app.preview_diff_beside("b.rs", DiffSource::WorkTree);
     frame(&mut app);
     type_text(&mut app, "right edits");
-    app.focus_other_group();
+    app.focus_next_group();
     type_text(&mut app, "left edits");
     frame(&mut app);
 
@@ -571,7 +571,7 @@ fn a_restart_loads_the_file_of_every_group_and_leaves_the_focus_where_it_was() {
     first.new_untitled_file();
     let (untitled, _) = first.front_tab().unwrap();
     first.apply_layout(0, Command::Split(untitled));
-    first.focus_other_group();
+    first.focus_next_group();
     frame(&mut first);
     quit(&mut first);
     drop(first);
@@ -597,7 +597,7 @@ fn a_remote_file_that_arrives_for_its_tab_does_not_take_the_focus() {
     let key = TabKey::File(late.clone());
     app.open_editor_file(folder.join("a.rs"));
     app.apply_layout(0, Command::Open { key, place });
-    app.focus_other_group();
+    app.focus_next_group();
     frame(&mut app);
     assert_eq!(app.editor_panes()[1].document, None);
 

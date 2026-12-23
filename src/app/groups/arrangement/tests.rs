@@ -266,3 +266,68 @@ fn a_group_can_be_split_where_both_halves_have_the_minimum() {
     assert_eq!(fit(2000.0, 199.0), (false, false));
     assert_eq!(fit(299.0, 2000.0), (false, false));
 }
+
+/// The groups that touch group `n` on `side`, by number.
+fn touching(tree: &SplitNode, area: Rect, n: u32, side: Side) -> Vec<u32> {
+    let touching = arrange(tree, area).touching(GroupId::for_test(n), side);
+    let number = |group| (0..9).find(|n| GroupId::for_test(*n) == group).unwrap();
+    touching.into_iter().map(number).collect()
+}
+
+#[test]
+fn a_group_touches_the_groups_across_the_dividers_around_it() {
+    let (left, right, top, bottom) = (Side::Left, Side::Right, Side::Top, Side::Bottom);
+    // Two columns: 0 above 1, and 2 above 3 with the divider lower down.
+    let tree = row(
+        0.5,
+        column(0.3, leaf(0), leaf(1)),
+        column(0.7, leaf(2), leaf(3)),
+    );
+    let area = centre(1200.0, 1001.0);
+    for (group, side, expected) in [
+        (0, right, vec![2]),
+        (1, right, vec![2, 3]),
+        (2, left, vec![0, 1]),
+        (3, left, vec![1]),
+        (0, bottom, vec![1]),
+        (1, top, vec![0]),
+        (2, bottom, vec![3]),
+        (3, top, vec![2]),
+    ] {
+        assert_eq!(
+            touching(&tree, area, group, side),
+            expected,
+            "{group} {side:?}"
+        );
+    }
+    for (group, sides) in [
+        (0, [left, top]),
+        (1, [left, bottom]),
+        (2, [right, top]),
+        (3, [right, bottom]),
+    ] {
+        for side in sides {
+            let at_the_edge = touching(&tree, area, group, side);
+            assert!(at_the_edge.is_empty(), "{group} {side:?}");
+        }
+    }
+}
+
+#[test]
+fn a_group_behind_another_or_across_a_corner_is_not_touched() {
+    let three = row(0.4, leaf(0), row(0.5, leaf(1), leaf(2)));
+    assert_eq!(touching(&three, centre(1200.0, 500.0), 0, Side::Right), [1]);
+    assert_eq!(touching(&three, centre(1200.0, 500.0), 2, Side::Left), [1]);
+
+    // A grid whose four groups meet in one point.
+    let grid = row(
+        0.5,
+        column(0.5, leaf(0), leaf(1)),
+        column(0.5, leaf(2), leaf(3)),
+    );
+    for (width, height) in [(1200.0, 900.0), (200.0, 200.0)] {
+        let area = centre(width, height);
+        assert_eq!(touching(&grid, area, 0, Side::Right), [2]);
+        assert_eq!(touching(&grid, area, 3, Side::Left), [1]);
+    }
+}

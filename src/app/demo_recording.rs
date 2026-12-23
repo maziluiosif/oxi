@@ -851,7 +851,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             let wi = app.conv.active_workspace;
             if let Some(tab) = app.front_tab().map(|(tab, _)| tab) {
                 app.apply_layout(wi, super::layout::Command::Split(tab));
-                app.focus_other_group();
+                app.focus_next_group();
             }
         }
         rec.harness.run_steps(4);

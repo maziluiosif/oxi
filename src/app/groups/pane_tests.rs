@@ -373,7 +373,7 @@ fn every_group_of_a_nested_layout_shows_its_strip_and_content_and_the_key_reache
         };
         assert_eq!(egui::Rangef::new(from.x, to.x), rects[focused].x_range());
         assert_eq!(from.y, rects[focused].top() + 0.5);
-        harness.state_mut().focus_other_group();
+        harness.state_mut().focus_next_group();
         harness.run_steps(3);
     }
 

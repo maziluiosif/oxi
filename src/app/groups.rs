@@ -9,7 +9,8 @@
 //!   agent and model, and a click focuses it. A file, diff or commit shows in the group's own
 //!   editor. Commands and keys act on the focused group's, or on the one last used while the
 //!   focused group shows none ([`OxiApp::editor_tab`]).
-//! - **Focus.** A press anywhere in a group focuses it; ⌘\ focuses the next group.
+//! - **Focus.** A press anywhere in a group focuses it; ⌘\ focuses the next group, and the
+//!   palette the one on a side ([`focus`]).
 //! - **Small windows.** Every group shows, however small the centre is. What doesn't fit in a
 //!   group is cut off at its edges and never drawn over its strip or another group.
 //! - **Links from a chat** open in the other group while split, so the chat stays in view: see
@@ -21,6 +22,7 @@
 //!   tabs are chats you can send to.
 
 mod arrangement;
+mod focus;
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, PointerButton, Rect, Sense, Stroke, Ui,
@@ -145,25 +147,17 @@ impl OxiApp {
         self.refollow_file_tabs();
     }
 
-    /// ⌘\: the next group comes to the front.
-    pub(crate) fn focus_other_group(&mut self) {
-        let Some(layout) = self.active_layout() else {
-            return;
-        };
-        if let Some(next) = layout.next_group(layout.active_group()) {
-            self.focus_group(next);
-        }
-    }
-
-    /// "New chat side by side": a new chat in the other group, splitting the view.
+    /// "New chat side by side": a new chat in the other group, splitting the view if there is
+    /// one group.
     pub(crate) fn new_chat_beside(&mut self) {
         self.new_chat_at(Place::Other);
         self.reveal_chat_view();
     }
 
-    /// "Open in split view": chat `key` of the active worktree in the other group, next to the
-    /// tab in front, which keeps focus. A chat of another worktree is never split in: every tab
-    /// belongs to the worktree of its group.
+    /// "Open in split view": chat `key` of the active worktree in the other group, splitting the
+    /// view if there is one group. The tab in front keeps the focus. A chat open in another group
+    /// stays there. A chat of another worktree is never split in: every tab belongs to the
+    /// worktree of its group.
     pub(crate) fn open_chat_beside(&mut self, key: SessionKey) {
         let wi = self.conv.active_workspace;
         if key.workspace_idx != wi || Some(key) == self.current_chat_key() {
@@ -646,6 +640,10 @@ mod content_tests;
 #[cfg(test)]
 #[path = "groups/editor_tests.rs"]
 mod editor_tests;
+
+#[cfg(test)]
+#[path = "groups/focus_tests.rs"]
+mod focus_tests;
 
 #[cfg(test)]
 #[path = "groups/pane_tests.rs"]

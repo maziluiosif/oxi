@@ -503,7 +503,7 @@ fn two_patches_on_screen_each_keep_their_own_and_git_is_not_asked_forever() {
     assert!(answered <= 3, "asked {answered} times");
     let shown = app.conv.git.diff.as_ref().unwrap();
     assert_eq!(shown.0, "Commit bbbbbbbb", "Git keeps the focused one");
-    app.focus_other_group();
+    app.focus_next_group();
     assert_eq!(app.shown_patch(), Some("patch aaaaaaaa"));
 }
 
@@ -745,7 +745,7 @@ fn a_file_that_does_not_open_says_so_on_its_own_side() {
     let key = TabKey::File(folder.0.join("gone.rs"));
     let place = Place::Other;
     app.apply_layout(0, Command::Open { key, place });
-    app.focus_other_group();
+    app.focus_next_group();
     let window = whole_window(app);
     assert_eq!(focused_file(&window).as_deref(), Some("a.rs"));
     assert!(

@@ -420,9 +420,9 @@ impl OxiApp {
         }
         let cmd = Modifiers::COMMAND;
         let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
-        // A focused terminal tab, or its find bar, owns Escape, Find Next/Previous, Cmd/Ctrl+\ and
-        // the prompt-stepping arrows: they go to the PTY or the terminal's own find bar. Terminals
-        // are not drawn while Settings is open, so their focus flags are stale there.
+        // A focused terminal tab, or its find bar, owns Escape, Find Next/Previous, Ctrl+\ (off
+        // macOS) and the prompt-stepping arrows: they go to the PTY or the terminal's own find bar.
+        // Terminals are not drawn while Settings is open, so their focus flags are stale there.
         let terminal_focused = self.key_focus(ctx) == super::terminal_tabs::KeyFocus::TerminalTab;
         // ⌘T, Ctrl+`, ⌘W, and off macOS Ctrl+Shift+W in a terminal.
         self.handle_tab_command_keys(ctx);
@@ -554,8 +554,9 @@ impl OxiApp {
             self.request_user_prompt_step(ctx, back);
         }
         // Cmd/Ctrl+\ moves focus to the next group. The press is taken out of the input so it never
-        // reaches a text field (or a PTY, as 0x1c) later this frame.
-        if !terminal_focused
+        // reaches a text field (or a PTY, as 0x1c) later this frame. On macOS no shell knows ⌘\,
+        // so it leaves a terminal as well.
+        if (!terminal_focused || cfg!(target_os = "macos"))
             && !self.conv.settings_page.open
             && !self.conv.editor.file_picker_open
             && self
@@ -564,7 +565,7 @@ impl OxiApp {
             && ctx
                 .input_mut(|i| i.modifiers.matches_exact(cmd) && i.consume_key(cmd, Key::Backslash))
         {
-            self.focus_other_group();
+            self.focus_next_group();
         }
         let goto_chat =
             ctx.input(|i| i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::O));

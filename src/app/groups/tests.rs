@@ -189,12 +189,12 @@ fn focusing_the_other_group_makes_its_chat_current_and_keeps_both_on_screen() {
     let folder = Folder::new();
     let mut app = split_chats(&folder);
 
-    app.focus_other_group();
+    app.focus_next_group();
     frame(&mut app);
     assert_eq!(current_title(&app).as_deref(), Some("Right"));
     assert_eq!(groups(&app), [vec!["Left"], vec!["Right"]]);
 
-    app.focus_other_group();
+    app.focus_next_group();
     frame(&mut app);
     assert_eq!(current_title(&app).as_deref(), Some("Left"));
 }

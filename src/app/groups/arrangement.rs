@@ -78,6 +78,31 @@ pub(crate) fn arrange(tree: &SplitNode, area: Rect) -> Arrangement {
 }
 
 impl Arrangement {
+    /// The groups next to `group` on `side`, with only a divider in between, in reading order.
+    pub(crate) fn touching(&self, group: GroupId, side: Side) -> Vec<GroupId> {
+        let mut groups = self.groups.iter();
+        let Some((_, from)) = groups.find(|(g, _)| *g == group) else {
+            return Vec::new();
+        };
+        let along = axis(side.dir());
+        let across = 1 - along;
+        let touches = |rect: &Rect| {
+            let (first, second) = if side.is_first() {
+                (rect, from)
+            } else {
+                (from, rect)
+            };
+            let gap = second.min[along] - first.max[along];
+            (0.0..=GAP).contains(&gap)
+                && first.min[across] < second.max[across]
+                && second.min[across] < first.max[across]
+        };
+        let others = self.groups.iter().filter(|(g, _)| *g != group);
+        others
+            .filter_map(|(g, rect)| touches(rect).then_some(*g))
+            .collect()
+    }
+
     fn place(&mut self, node: &SplitNode, area: Rect) {
         let (dir, ratio, a, b) = match node {
             SplitNode::Leaf(group) => return self.groups.push((*group, area)),

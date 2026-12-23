@@ -11,6 +11,7 @@ use eframe::egui::{self, Key, Modifiers};
 
 use super::OxiApp;
 use super::add_to_chat::add_to_chat_label;
+use super::layout::Side;
 use super::state::SettingsTab;
 
 const WEBSITE: &str = "https://maziluiosif.github.io/oxi/";
@@ -42,7 +43,9 @@ pub(crate) enum AppAction {
     NewFile,
     ChatSplit,
     NewWorktreeChat,
-    FocusOtherGroup,
+    FocusNextGroup,
+    /// The group that touches the focused one on this side.
+    FocusGroup(Side),
     PreviousUserPrompt,
     NextUserPrompt,
     ToggleSendToBoth,
@@ -601,8 +604,12 @@ fn build_menus() -> Vec<MenuSpec> {
                 c(run("New Work Tree Chat", NewWorktreeChat)),
                 c(Command {
                     shortcut: Some((cmd(), Key::Backslash)),
-                    ..run("Focus Other Group", FocusOtherGroup)
+                    ..run("Focus Next Group", FocusNextGroup)
                 }),
+                c(run("Focus Group Left", FocusGroup(Side::Left))),
+                c(run("Focus Group Right", FocusGroup(Side::Right))),
+                c(run("Focus Group Above", FocusGroup(Side::Top))),
+                c(run("Focus Group Below", FocusGroup(Side::Bottom))),
                 c(run("Send to Both Chats", ToggleSendToBoth)),
                 c(run("Merge Groups", MergeGroups)),
                 Separator,
@@ -852,7 +859,8 @@ impl OxiApp {
             AppAction::CloseAllEditorTabs => self.request_close_all_editor_tabs(),
             AppAction::ChatSplit => self.new_chat_beside(),
             AppAction::NewWorktreeChat => self.new_worktree_chat(),
-            AppAction::FocusOtherGroup => self.focus_other_group(),
+            AppAction::FocusNextGroup => self.focus_next_group(),
+            AppAction::FocusGroup(side) => self.focus_group_on(side),
             AppAction::PreviousUserPrompt | AppAction::NextUserPrompt => {
                 // Only where the transcript shows; never touches editor carets.
                 if !self.conv.settings_page.open && !self.editor_in_front() {
