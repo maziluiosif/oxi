@@ -13,17 +13,18 @@
 //!   the views of its tabs take turns on it ([`OxiApp::bring_up_view`]): each while its tab is
 //!   drawn, the followed one's in between.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use eframe::egui::{Id, Rect};
+use eframe::egui::text_edit::TextEditState;
+use eframe::egui::{Context, Id, Rect};
 
 use super::super::OxiApp;
 use super::super::layout::{GroupId, TabId, TabKey};
 use super::super::state::{EditorDocument, EditorState};
 use super::file_tabs::document_key;
-use super::{DocumentDiff, DocumentView, EditorLayoutCache, FindCache, FindOptions};
+use super::{DocumentDiff, DocumentId, DocumentView, EditorLayoutCache, FindCache, FindOptions};
 use super::{MinimapGeometry, editor_body::forget_layout};
 
 /// A group of a worktree, by the worktree's layout root.
@@ -232,7 +233,7 @@ impl OxiApp {
         })
     }
 
-    /// The editors on screen, left to right.
+    /// The editors on screen, in the groups' reading order.
     pub(crate) fn editor_panes(&self) -> Vec<EditorPane> {
         self.shown_groups()
             .into_iter()
@@ -271,6 +272,21 @@ impl OxiApp {
             Some(document) => Id::new(("editor_pane", document.view.id, source)),
             None => Id::new(("editor_pane", &pane.group.0, &pane.key)),
         }
+    }
+
+    /// Drops the carets and undo histories of closed documents, which hold copies of their text.
+    pub(super) fn forget_closed_texts(&mut self, ctx: &Context) {
+        let editor = &mut self.conv.editor;
+        let mut texts = std::mem::take(&mut editor.text_edits);
+        let open: HashSet<DocumentId> = editor.all_documents().map(|d| d.view.id).collect();
+        texts.retain(|id, document| {
+            let keep = open.contains(document);
+            if !keep {
+                ctx.data_mut(|data| data.remove::<TextEditState>(*id));
+            }
+            keep
+        });
+        editor.text_edits = texts;
     }
 
     /// Commands act on the pane the layout says they do ([`OxiApp::editor_tab`]) from now on:

@@ -566,14 +566,16 @@ impl OxiApp {
     /// to the front. A preview tab whose document is edited becomes permanent.
     pub(crate) fn follow_file_tabs(&mut self, window_focused: bool) {
         let root = self.layout_root(self.conv.active_workspace);
-        let Some(layout) = self.active_layout() else {
+        if self.active_layout().is_none() {
             return;
-        };
-        let groups = layout.groups();
+        }
+        let layouts = &self.layouts.store;
         let editor = &mut self.conv.editor;
-        editor
-            .other_sides
-            .retain(|(r, group), _| *r != root || groups.contains(group));
+        editor.other_sides.retain(|(root, group), _| {
+            let layout = layouts.layout(root);
+            layout.is_some_and(|layout| layout.group(*group).is_some())
+        });
+        editor.file_tabs.diffs.retain_worktrees(layouts);
         let gained_focus = window_focused && !editor.file_tabs.window_focused;
         editor.file_tabs.window_focused = window_focused;
         if gained_focus {
@@ -652,16 +654,24 @@ impl OxiApp {
                     // Shown by its tab, as it is (a preview stays one).
                     Ok(loaded) => {
                         self.insert_loaded_document(path.clone(), loaded);
-                        self.conv.editor.error = None;
+                        self.tab_loaded(key, None);
                     }
                     Err(error) => {
                         self.conv.editor.file_tabs.failed.insert(path.clone());
                         self.look_for_file(path);
-                        self.conv.editor.error = Some(error);
+                        self.tab_loaded(key, Some(error));
                     }
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The file of tab `key` loaded, or failed with `error`. The editor says so above the file
+    /// commands act on, so only when that is this one: the tab itself says it did not open.
+    pub(super) fn tab_loaded(&mut self, key: &TabKey, error: Option<String>) {
+        if self.editor_tab().is_some_and(|(_, shown)| shown == key) {
+            self.conv.editor.error = error;
         }
     }
 

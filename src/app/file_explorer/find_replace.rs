@@ -425,7 +425,7 @@ impl OxiApp {
                 if *error { c_error_fg() } else { c_text_faint() },
             );
         }
-        if std::mem::take(&mut side.focus_find_next_frame) {
+        if std::mem::take(&mut side.focus_find_next_frame) && follows {
             find_response.request_focus();
         }
         // Next / previous as arrows (Enter / Shift+Enter), dimmed while nothing matches.

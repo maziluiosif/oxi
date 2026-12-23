@@ -849,7 +849,12 @@ impl OxiApp {
             None => decor,
         };
         if let Some(old_rect) = old_rect {
-            let document = &mut self.conv.editor.documents[index];
+            let base_id = ui.id().with("diff_base_pane");
+            let editor = &mut self.conv.editor;
+            let document = &mut editor.documents[index];
+            editor
+                .text_edits
+                .insert(pane::text_id(base_id), document.view.id);
             let Some(diff) = document.diff.as_mut() else {
                 return;
             };
@@ -863,7 +868,7 @@ impl OxiApp {
                 ui,
                 old_rect,
                 pane::PaneInput {
-                    id: ui.id().with(("diff_base_pane", index)),
+                    id: base_id,
                     text: &base,
                     text_version: version,
                     job: diff.base_job.as_ref().map(|(_, job)| job),
@@ -917,7 +922,13 @@ impl OxiApp {
         inline: bool,
     ) {
         let ctx = ui.ctx().clone();
-        let Some(diff) = self.conv.editor.documents[index].diff.as_mut() else {
+        let staged_id = ui.id().with("diff_staged_pane");
+        let editor = &mut self.conv.editor;
+        let document = &mut editor.documents[index];
+        editor
+            .text_edits
+            .insert(pane::text_id(staged_id), document.view.id);
+        let Some(diff) = document.diff.as_mut() else {
             return;
         };
         let staged = diff.staged.clone().unwrap_or_default();
@@ -931,7 +942,7 @@ impl OxiApp {
             ui,
             pane_rect,
             pane::PaneInput {
-                id: ui.id().with(("diff_staged_pane", index)),
+                id: staged_id,
                 text: &staged,
                 text_version: diff.version,
                 job: diff.staged_job.as_ref().map(|(_, job)| job),
@@ -1280,7 +1291,7 @@ impl OxiApp {
             let response = ui
                 .interact(
                     rect,
-                    ui.id().with(("diff_editor_block", index, change, label)),
+                    ui.id().with(("diff_editor_block", change, label)),
                     Sense::click(),
                 )
                 .on_hover_text(hover);

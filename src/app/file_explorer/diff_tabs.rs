@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Ui};
 
 use super::super::OxiApp;
-use super::super::layout::{Place, TabKey};
+use super::super::layout::{LayoutStore, Place, TabKey};
 use super::super::state::EditorDocument;
 use super::editor_pane::TabView;
 use super::file_tabs::document_key;
@@ -33,6 +33,16 @@ pub(crate) struct DiffTabState {
     views: HashMap<(PathBuf, TabKey), TabView>,
     /// Commits, and diffs shown as Git's patch.
     patches: HashMap<(PathBuf, TabKey), Patch>,
+}
+
+impl DiffTabState {
+    /// Drops the state of worktrees that are gone.
+    pub(super) fn retain_worktrees(&mut self, layouts: &LayoutStore) {
+        self.views
+            .retain(|(root, _), _| layouts.layout(root).is_some());
+        self.patches
+            .retain(|(root, _), _| layouts.layout(root).is_some());
+    }
 }
 
 /// A tab showing Git's patch.

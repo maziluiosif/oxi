@@ -201,6 +201,10 @@ pub struct EditorState {
     pub side: super::file_explorer::EditorSide,
     /// The same of the other groups.
     pub(crate) other_sides: super::file_explorer::OtherSides,
+    /// The `TextEdit`s drawn for each open document, whose carets and undo histories egui keeps
+    /// until the document closes.
+    pub(crate) text_edits:
+        std::collections::HashMap<eframe::egui::Id, super::file_explorer::DocumentId>,
     /// Return keyboard focus to the editor on its next render (definition/history jumps).
     pub focus_editor_next_frame: bool,
     /// Document opened explicitly from GitPanel. Only this document receives full-row Git

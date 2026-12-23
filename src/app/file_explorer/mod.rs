@@ -60,9 +60,9 @@ pub(crate) use find_replace::{FindCache, find_field_id};
 pub(crate) use hot_exit::FileDrafts;
 pub(crate) use line_layout::hanging_paragraph;
 pub(crate) use minimap::MinimapGeometry;
-pub(crate) use multi_cursor::DocumentView;
 #[cfg(test)]
 pub(crate) use multi_cursor::text_point;
+pub(crate) use multi_cursor::{DocumentId, DocumentView};
 pub(crate) use project_search::{FIND_REFERENCES_REQUEST, ProjectSearchState, search_json};
 pub(crate) use remote_io::RemoteIo;
 pub(crate) use support::{FindOptions, FindResults, file_icon, find_matches, fuzzy_path_score};
@@ -78,6 +78,7 @@ impl OxiApp {
     /// The editor of `group`: its file, diff or commit tab in front.
     pub(crate) fn render_text_editor(&mut self, ui: &mut Ui, group: GroupId) {
         self.poll_code_navigation();
+        self.forget_closed_texts(ui.ctx());
         self.follow_pane();
         let Some(pane) = self.editor_pane(group) else {
             return;

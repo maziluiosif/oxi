@@ -667,3 +667,92 @@ fn the_menu_of_a_side_acts_on_that_side() {
     confirm_chat(&mut window);
     assert_eq!(window.state().conv.composer.input, "@a.rs ");
 }
+
+/// `lines` numbered lines.
+fn long_text(lines: usize) -> String {
+    (1..=lines).map(|line| format!("line {line}\n")).collect()
+}
+
+#[test]
+fn each_side_scrolls_on_its_own_and_a_tab_comes_back_where_it_was() {
+    let folder = folder();
+    for name in ["a.rs", "b.rs"] {
+        std::fs::write(folder.0.join(name), long_text(300)).unwrap();
+    }
+    let mut window = side_by_side(&folder);
+    // How far each text is scrolled: its top is above its group's by that much.
+    let scrolled = |window: &Window| {
+        let documents = &window.state().conv.editor.documents;
+        let top = |name: &str| {
+            let document = documents.iter().find(|d| d.path.ends_with(name));
+            document.unwrap().view.galley_pos.y
+        };
+        [top("a.rs"), top("b.rs")]
+    };
+    let start = scrolled(&window);
+    let wheel = |window: &mut Window, side: usize, lines: f32| {
+        let over = text_rects(window)[side].left_top() + egui::vec2(60.0, 200.0);
+        window.event(egui::Event::PointerMoved(egui::pos2(over.x, 300.0)));
+        window.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -lines),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        });
+        window.run_steps(30);
+    };
+    wheel(&mut window, 0, 10.0);
+    let left = scrolled(&window);
+    assert!(left[0] < start[0] - 50.0, "{start:?} {left:?}");
+    assert_eq!(left[1], start[1], "the right side stays");
+    wheel(&mut window, 1, 20.0);
+    let both = scrolled(&window);
+    assert_eq!(both[0], left[0]);
+    assert!(both[1] < left[0], "{both:?}");
+
+    // Another file takes the right side's place for a while.
+    let c = folder.0.join("c.rs");
+    std::fs::write(&c, long_text(300)).unwrap();
+    window.state_mut().open_editor_file(c);
+    window.run_steps(3);
+    let b = tab_of(&window, "b.rs");
+    window.state_mut().show_tab(b);
+    window.run_steps(5);
+    assert_eq!(scrolled(&window), both);
+}
+
+#[test]
+fn a_closed_file_leaves_no_undo_history_behind() {
+    let folder = folder();
+    let mut window = both_edited(&folder);
+    let documents = &window.state().conv.editor.documents;
+    let closed = documents.iter().find(|d| d.path.ends_with("a.rs"));
+    let closed = closed.unwrap().view.text_edit.unwrap();
+    assert!(egui::TextEdit::load_state(&window.ctx, closed).is_some());
+
+    click_text(&mut window, 0, 0);
+    press(&mut window, CMD, Key::W);
+    button(&mut window, "Don't save");
+    assert_eq!(texts(&window)[1], format!("x{B}"));
+    assert!(egui::TextEdit::load_state(&window.ctx, closed).is_none());
+}
+
+#[test]
+fn a_file_that_does_not_open_says_so_on_its_own_side() {
+    let folder = folder();
+    let mut app = app(&folder);
+    app.open_editor_file(folder.0.join("a.rs"));
+    let key = TabKey::File(folder.0.join("gone.rs"));
+    let place = Place::Other;
+    app.apply_layout(0, Command::Open { key, place });
+    app.focus_other_group();
+    let window = whole_window(app);
+    assert_eq!(focused_file(&window).as_deref(), Some("a.rs"));
+    assert!(
+        window
+            .query_by_label_contains("gone.rs is no longer on disk")
+            .is_some()
+    );
+    let error = &window.state().conv.editor.error;
+    assert_eq!(*error, None, "nothing is wrong with a.rs");
+}

@@ -177,6 +177,11 @@ pub(super) fn measure(
     cache.measure_key = key;
 }
 
+/// The `TextEdit` of the pane drawn as `id`.
+pub(super) fn text_id(id: egui::Id) -> egui::Id {
+    id.with("text")
+}
+
 pub(super) fn readonly_pane(
     ui: &mut Ui,
     rect: Rect,
@@ -270,7 +275,7 @@ pub(super) fn readonly_pane(
                     ui.visuals_mut().selection.stroke = egui::Stroke::NONE;
                     let laid_out = Arc::clone(&geometry);
                     let output = TextEdit::multiline(&mut text_ref)
-                        .id(input.id.with("text"))
+                        .id(text_id(input.id))
                         .font(font.clone())
                         .code_editor()
                         .frame(egui::Frame::NONE)

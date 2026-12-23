@@ -325,6 +325,10 @@ impl OxiApp {
                         };
                         let editor_id = ui.make_persistent_id("workspace_text_editor");
                         document.view.text_edit = Some(editor_id);
+                        self.conv
+                            .editor
+                            .text_edits
+                            .insert(editor_id, document.view.id);
                         if !follows {
                             // Typing goes to the group in focus, also when that shows something
                             // without keys of its own (an image, a commit).

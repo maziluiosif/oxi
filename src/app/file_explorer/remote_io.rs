@@ -217,25 +217,22 @@ impl OxiApp {
         path: PathBuf,
         result: Result<super::documents::LoadedDocument, String>,
     ) {
-        let key = TabKey::File(path);
+        let key = TabKey::File(path.clone());
         let wanted = self
             .active_layout()
             .is_some_and(|layout| layout.find(&key).is_some());
-        let TabKey::File(path) = key else {
-            return;
-        };
-        if !wanted || self.conv.editor.documents.iter().any(|d| d.path == path) {
+        if !wanted || self.document_of_tab(&key).is_some() {
             return;
         }
         match result {
             Ok(loaded) => {
                 self.insert_loaded_document(path, loaded);
-                self.conv.editor.error = None;
+                self.tab_loaded(&key, None);
                 self.refollow_file_tabs();
             }
             Err(error) => {
                 self.conv.editor.file_tabs.failed(path);
-                self.conv.editor.error = Some(error);
+                self.tab_loaded(&key, Some(error));
             }
         }
     }
