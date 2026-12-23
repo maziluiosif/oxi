@@ -774,7 +774,11 @@ impl TerminalSession {
             pixel_height: 0,
         });
         if let Ok(mut p) = self.parser.lock() {
-            p.screen_mut().set_size(rows, cols);
+            let scrolled = i64::from(set_screen_size(p.screen_mut(), rows, cols));
+            if let Some(selection) = self.selection.as_mut() {
+                selection.anchor.0 -= scrolled;
+                selection.focus.0 -= scrolled;
+            }
         }
         self.output_generation.fetch_add(1, Ordering::Relaxed);
     }
@@ -1720,6 +1724,29 @@ pub(crate) fn extract_recent_output(
     Some(slice.join("\n"))
 }
 
+/// Resizes `screen`. `Screen::set_size` alone cuts the rows that no longer fit off the bottom, where
+/// the newest output and the prompt are, so first the rows above them move into the scrollback, as
+/// far as the cursor needs. Returns how many did. The alternate screen has no scrollback, and its
+/// program redraws it.
+fn set_screen_size(screen: &mut vt100::Screen, rows: u16, cols: u16) -> u16 {
+    let (cursor_row, _) = screen.cursor_position();
+    let mut excess = (cursor_row + 1).saturating_sub(rows);
+    if screen.alternate_screen() {
+        excess = 0;
+    }
+    if excess > 0 {
+        // Only a parser can scroll a screen. The terminal's own may be halfway through a sequence.
+        let (old_rows, old_cols) = screen.size();
+        let mut scroller = vt100::Parser::new(old_rows, old_cols, 0);
+        std::mem::swap(scroller.screen_mut(), screen);
+        // Scroll up, and the cursor with it.
+        scroller.process(format!("\x1b[{excess}S\x1b[{excess}A").as_bytes());
+        std::mem::swap(scroller.screen_mut(), screen);
+    }
+    screen.set_size(rows, cols);
+    excess
+}
+
 /// Case-insensitively scan all scrollback + live rows for `query`, ordered oldest to newest.
 #[cfg(test)]
 pub(crate) fn scan_screen_matches(
@@ -1884,6 +1911,33 @@ mod unit_tests {
             ]
         );
         assert!(scan_screen_matches(parser.screen_mut(), "").is_empty());
+    }
+
+    #[test]
+    fn a_shorter_screen_scrolls_its_newest_rows_up_instead_of_dropping_them() {
+        let text = |screen: &mut vt100::Screen| extract_recent_output(screen, 10);
+        let mut parser = vt100::Parser::new(5, 20, 100);
+        parser.process(b"one\r\ntwo\r\nthree\r\nfour\r\n$ \x1b[3");
+
+        assert_eq!(set_screen_size(parser.screen_mut(), 3, 20), 2);
+
+        let all = Some("one\ntwo\nthree\nfour\n$");
+        assert_eq!(text(parser.screen_mut()).as_deref(), all);
+        assert_eq!(parser.screen().contents(), "three\nfour\n$ ");
+        assert_eq!(parser.screen().cursor_position(), (2, 2));
+        // The rest of a sequence that was cut in two.
+        parser.process(b"1mred");
+        assert_eq!(parser.screen().contents(), "three\nfour\n$ red");
+
+        // Growing adds rows below, which shrinking again takes away.
+        assert_eq!(set_screen_size(parser.screen_mut(), 5, 20), 0);
+        assert_eq!(set_screen_size(parser.screen_mut(), 3, 20), 0);
+        assert_eq!(parser.screen().contents(), "three\nfour\n$ red");
+
+        // A full-screen program redraws itself.
+        parser.process(b"\x1b[?1049h\x1b[1;1Htop\x1b[3;1Hstatus");
+        assert_eq!(set_screen_size(parser.screen_mut(), 2, 20), 0);
+        assert_eq!(parser.screen().contents(), "top");
     }
 
     #[test]
