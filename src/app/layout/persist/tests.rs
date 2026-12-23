@@ -233,6 +233,28 @@ fn terminal_tabs_keep_their_directory_and_title_across_a_save_and_load() {
 }
 
 #[test]
+fn a_terminal_tabs_name_is_saved_apart_from_its_title() {
+    let dir = TempDir::new("terminal-name");
+    let mut fx = Fixture::new();
+    fx.apply(Command::OpenTerminal { cwd: root() });
+    let tab = fx.layout().active_tab().unwrap();
+    fx.store.set_terminal_title(&root(), tab, "zsh".into());
+    let mut name = |name: &str| fx.store.set_terminal_name(&root(), tab, name);
+    assert!(name(" api server "));
+    assert!(!name("api server"), "the same name is no change");
+
+    save(&dir.json(), &fx.file());
+
+    let loaded = load(&dir.json()).file;
+    let loaded = loaded.worktrees[&root()].tab(tab).unwrap();
+    assert_eq!(loaded.name(), Some("api server"));
+    assert_eq!(loaded.title(), Some("zsh"));
+
+    assert!(fx.store.set_terminal_name(&root(), tab, " "));
+    assert_eq!(fx.layout().tab(tab).unwrap().name(), None);
+}
+
+#[test]
 fn browser_tabs_keep_their_url_and_title_across_a_save_and_load() {
     let dir = TempDir::new("browser");
     let mut fx = Fixture::new();
@@ -512,6 +534,7 @@ fn the_spec_example_loads_and_unknown_fields_are_ignored() {
     );
     assert_eq!(left.active(), Some(left.tabs()[0]));
     assert_eq!(layout.tab(left.tabs()[1]).unwrap().title(), Some("zsh"));
+    assert_eq!(layout.tab(left.tabs()[1]).unwrap().name(), None);
     assert!(layout.tab(left.tabs()[0]).unwrap().pinned());
     assert_eq!(
         layout.tab(left.tabs()[0]).unwrap().draft(),

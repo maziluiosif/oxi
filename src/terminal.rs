@@ -176,7 +176,8 @@ const SCROLLBACK: usize = 5000;
 /// A live PTY session plus its parsed screen state.
 pub struct TerminalSession {
     pub(crate) process: Option<TerminalProcess>,
-    /// User-defined tab title set via double-click / context menu inline rename.
+    /// User-defined tab title set via double-click / context menu inline rename in the bottom
+    /// panel. The name of a tab in the centre's strip is kept in the layout instead.
     pub custom_title: Option<String>,
     /// Short name of the spawned shell/program (e.g. `zsh`, `bash`, `ssh`, `pwsh`) used as a
     /// smart fallback when no custom title, OSC title, or foreground command is active.

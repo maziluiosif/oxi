@@ -191,6 +191,8 @@ pub(crate) struct Tab {
     /// A terminal's last title (what ran in it), kept so a restored tab is named the same until
     /// its shell starts again. A browser tab's page's last title.
     pub(super) title: Option<String>,
+    /// What the user named a terminal tab, shown instead of its title. Never empty.
+    pub(super) name: Option<String>,
     /// A browser tab's page's last URL; `None` for an empty page.
     pub(super) url: Option<String>,
     /// How a chat tab's last turn ended; `None` before its first turn ends.
@@ -211,6 +213,7 @@ impl Tab {
             draft: None,
             cwd: None,
             title: None,
+            name: None,
             url: None,
             last_outcome: None,
             unseen: false,
@@ -246,6 +249,11 @@ impl Tab {
     /// A terminal or browser tab's last title, kept across restarts.
     pub(crate) fn title(&self) -> Option<&str> {
         self.title.as_deref()
+    }
+
+    /// The user's name for a terminal tab, kept across restarts.
+    pub(crate) fn name(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 
     /// A browser tab's page's last URL, kept across restarts.

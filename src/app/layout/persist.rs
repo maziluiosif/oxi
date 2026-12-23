@@ -406,6 +406,9 @@ enum KindDto {
         /// What it is called until its shell starts again.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        /// What the user named it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// A web page, as it was last shown.
     Browser {
@@ -645,6 +648,7 @@ fn encode_tab(tab: &Tab) -> Option<TabDto> {
         TabKey::Terminal => KindDto::Terminal {
             cwd: tab.cwd.clone().filter(|cwd| is_text(cwd)),
             title: tab.title.clone(),
+            name: tab.name.clone(),
         },
         TabKey::Browser => KindDto::Browser {
             url: tab.url.clone(),
@@ -731,7 +735,7 @@ fn decode_node(dto: NodeDto, seen: &mut impl FnMut(u32)) -> SplitNode {
 }
 
 fn decode_tab(dto: TabDto) -> Option<Tab> {
-    let (mut cwd, mut title, mut url, mut draft) = (None, None, None, None);
+    let (mut cwd, mut title, mut name, mut url, mut draft) = (None, None, None, None, None);
     let (mut last_outcome, mut unseen) = (None, false);
     let key = match dto.kind {
         KindDto::Chat {
@@ -753,18 +757,20 @@ fn decode_tab(dto: TabDto) -> Option<Tab> {
         }
         KindDto::Terminal {
             cwd: dir,
-            title: name,
+            title: last_title,
+            name: given,
         } => {
             cwd = dir;
-            title = name;
+            title = last_title;
+            name = given;
             TabKey::Terminal
         }
         KindDto::Browser {
             url: address,
-            title: name,
+            title: last_title,
         } => {
             url = address;
-            title = name;
+            title = last_title;
             TabKey::Browser
         }
         KindDto::Scratchpad => TabKey::Scratchpad,
@@ -778,6 +784,7 @@ fn decode_tab(dto: TabDto) -> Option<Tab> {
         draft,
         cwd,
         title,
+        name,
         url,
         last_outcome,
         unseen,

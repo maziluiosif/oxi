@@ -10,6 +10,7 @@ use crate::app::SessionKey;
 use crate::app::layout::TabKey;
 use crate::app::state::Workspace;
 
+mod rename;
 mod running_dot;
 
 /// Workspace `wi`, with saved chats titled `titles`. Their session files are in a folder no

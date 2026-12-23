@@ -4,8 +4,9 @@
 //!
 //! A chat tab shows its chat's provider icon, status glyph and title, bold while the chat is
 //! unseen; a file, untitled buffer, diff or commit tab its icon and label (see [`file_tab`]); a
-//! terminal tab what runs in it, with a small dot on its icon while a program runs; a browser tab its page's title, how many errors the page has, and
-//! a marker while an agent works in it. The tab in front is highlighted. The strip scrolls sideways
+//! terminal tab what runs in it, with a small dot on its icon while a program runs; a browser
+//! tab its page's title, how many errors the page has, and a marker while an agent works in it.
+//! The tab in front is highlighted. The strip scrolls sideways
 //! when the tabs overflow; "+", right after the last tab, opens a new chat, terminal, browser
 //! tab or untitled file, and "⌄" at the strip's right end lists every tab. A tab's ✕, a middle click or its menu's Close closes it; a closed chat is stopped and
 //! archived. Every tab's menu also has Close Others, Close to the Right and Pin / Unpin. A pinned
@@ -13,8 +14,8 @@
 //! single or bulk. Dragging a tab moves it among its group's pinned or other tabs, or onto a
 //! tab of the other group's strip. Split Right / Move to Other Group and Merge Groups are in
 //! every tab's menu (see `groups.rs`). A chat tab's menu also renames the chat (one name for
-//! both), copies its session file's path, or marks it read or unread; a terminal tab's adds its
-//! output to a chat.
+//! both), copies its session file's path, or marks it read or unread; a terminal tab's renames
+//! the tab, as a double click on it does, or adds its output to a chat.
 
 mod file_tab;
 mod strip_tabs;
@@ -29,6 +30,7 @@ use super::browser_tabs::PageMarks;
 use super::chat_tabs::ChatTab;
 use super::file_explorer::FileTabAction;
 use super::layout::{ChatStatus, Command, GroupId, TabId};
+use super::layouts::Renaming;
 use crate::theme::*;
 use crate::ui::provider_icon::{IconTone, paint_provider_icon};
 pub(crate) use strip_tabs::StripTab;
@@ -42,6 +44,8 @@ const TAB_MAX_W: f32 = 200.0;
 const TAB_PAD_X: f32 = 10.0;
 const ICON: f32 = 14.0;
 const GAP: f32 = 6.0;
+/// The least room a terminal tab's rename field gets: most titles are as short as "zsh".
+const RENAME_W: f32 = 110.0;
 /// Allocates the title-bar band at the top of a group (or of the chat column before its tabs
 /// load), draws its bottom line, and returns the part of it clear of the window controls: the
 /// traffic lights, sidebar toggle and back / forward at the window's left edge, the right
@@ -132,7 +136,10 @@ enum StripAction {
     Split(TabId),
     /// Merge Groups.
     Merge,
+    /// Rename a chat.
     Rename(usize),
+    /// Rename a terminal tab.
+    RenameTerminal(TabId),
     CopyPath(String),
     /// Mark as Read (`false`) or Mark as Unread (`true`).
     MarkUnseen(usize, bool),
@@ -302,8 +309,10 @@ impl OxiApp {
             Some(StripAction::Merge) => self.merge_groups(),
             Some(StripAction::Rename(si)) => {
                 let session = &self.conv.workspaces[wi].sessions[si];
-                self.layouts.renaming = Some((session.chat_id, session.title.clone()));
+                self.layouts.renaming =
+                    Some((Renaming::Chat(session.chat_id), session.title.clone()));
             }
+            Some(StripAction::RenameTerminal(tab)) => self.start_terminal_rename(tab),
             Some(StripAction::CopyPath(path)) => ui.ctx().copy_text(path),
             Some(StripAction::MarkUnseen(si, unseen)) => {
                 self.set_chat_unseen(self.session_key(wi, si), unseen);
@@ -371,9 +380,10 @@ impl OxiApp {
     }
 
     /// One terminal or browser tab: its icon (with the running dot), its page's marks, its title,
-    /// and ✕ (a pin when pinned). A middle click closes it too.
+    /// and ✕ (a pin when pinned), and a terminal's inline rename field. A middle click closes it
+    /// too.
     fn titled_tab(
-        &self,
+        &mut self,
         ui: &mut Ui,
         wi: usize,
         shown: &StripTab,
@@ -410,7 +420,13 @@ impl OxiApp {
             1 => format!("{title}, 1 error"),
             n => format!("{title}, {n} errors"),
         };
-        let shell = TabShell::new(ui, marks_w + galley.size().x, &announced, state);
+        let renaming = self.renaming_terminal(wi, tab);
+        let label_w = if renaming {
+            galley.size().x.max(RENAME_W)
+        } else {
+            galley.size().x
+        };
+        let shell = TabShell::new(ui, marks_w + label_w, &announced, state);
         crate::ui::chrome::paint_icon_glyph(
             ui.painter(),
             shell.icon_center(),
@@ -438,6 +454,10 @@ impl OxiApp {
             shell.paint_label(ui, left, count, c_error_fg());
             left = next;
         }
+        if renaming {
+            self.terminal_rename_field(ui, shell.rename_area(left), tab);
+            return None;
+        }
         shell.paint_label(ui, left, galley, text_color);
         let pinned = self.tab_pinned(wi, tab);
         let mut action = shell
@@ -448,7 +468,12 @@ impl OxiApp {
             response = response.on_hover_text(title);
         }
         if action.is_none() && response.clicked() {
-            action = Some(StripAction::ShowTab(tab));
+            let rename = response.double_clicked() && matches!(shown, StripTab::Terminal(..));
+            action = Some(if rename {
+                StripAction::RenameTerminal(tab)
+            } else {
+                StripAction::ShowTab(tab)
+            });
         }
         if let Some(dropped) = self.tab_drop(ui, &response, tab, title) {
             action = Some(dropped);
@@ -466,9 +491,12 @@ impl OxiApp {
         action
     }
 
-    /// A terminal tab's own menu item, after the ones every tab has.
+    /// A terminal tab's own menu items, after the ones every tab has.
     fn terminal_tab_menu(&self, ui: &mut Ui, wi: usize, tab: TabId) -> Option<StripAction> {
         ui.separator();
+        if ui.button("Rename…").clicked() {
+            return Some(StripAction::RenameTerminal(tab));
+        }
         let session = self.terminal_tabs.session(&self.layout_root(wi), tab);
         let selected = session.is_some_and(|session| session.selected_text().is_some());
         ui.add_enabled(
@@ -539,12 +567,9 @@ impl OxiApp {
         let text_left = shell.after_icon() + glyph_w;
 
         if let Some((renaming, draft)) = self.layouts.renaming.as_mut()
-            && *renaming == chat
+            && *renaming == Renaming::Chat(chat)
         {
-            let field = egui::Rect::from_min_max(
-                egui::pos2(text_left, shell.rect.top() + 3.0),
-                egui::pos2(shell.rect.right() - 4.0, shell.rect.bottom() - 3.0),
-            );
+            let field = shell.rename_area(text_left);
             match super::sidebar::session_rename_field(ui, field, draft) {
                 Some(true) => {
                     let title = draft.clone();
