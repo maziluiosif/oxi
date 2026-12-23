@@ -37,7 +37,8 @@ Both keys are in `src/app/terminal_tabs/go_to.rs`. How recently a tab was in fro
 - **A terminal tab in front without keyboard focus** (the user was in the sidebar, or in Settings) gets the focus. Only the next press goes back.
 - **Ctrl+` while the tabs load** goes to a restored terminal if there is one, instead of opening another. After ⌘T or "Open in terminal" it doesn't change what opens.
 - With the palette or another picker open, Ctrl+` does nothing, as ⌘T.
-- It also works from a focused web page, which used to get the key. On Windows' native WebView that is untested.
+- It also works from a focused web page, which used to get the key. The change for Windows' native WebView (`src/browser/webview_keys.rs`) has never been compiled: there is no Windows target on this machine.
+- Unsaved settings go through `request_settings_exit`, as before. There is no test of Ctrl+` with settings that can't be saved.
 - The View menu's item has no check mark any more. In the palette it is "View: Go to Terminal".
 
 ### Found and fixed
@@ -49,3 +50,7 @@ Both keys are in `src/app/terminal_tabs/go_to.rs`. How recently a tab was in fro
 
 - Nothing in the app opens the panel. It starts closed whatever `terminal_open` says, and `toggle_terminal` became `hide_terminal_panel`, which only the panel's own button calls. The two `#[ignore]`d recordings in `src/app/demo_recording.rs` still set `terminal_panel.open`, and so do the panel's tests.
 - `.scratch/tab-layout/spec.md` also needs Ctrl+` in its key table and in Q76, the keys oxi keeps from a page. Its code map still says that ⌘T opens the panel before the tabs load.
+
+### A test that fails now and then
+
+`restart_shell_starts_a_fresh_one_in_the_tabs_directory_below_the_earlier_output` waits 10 seconds for the user's login shell. When that runs `pyenv init` and a test stops such a shell while it starts, pyenv's lock (`~/.pyenv/shims/.pyenv-shim`) stays behind. For the next two to three minutes every new login shell waits for it, in the user's own terminals too, and the test fails. It happened before this ticket as well. This ticket's tests use a stand-in program where they can; a few tests here and in earlier tickets still start the login shell. Tests that never start it would end this.

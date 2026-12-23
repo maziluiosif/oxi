@@ -219,6 +219,12 @@ fn go_to_terminal_leaves_a_focused_page_and_comes_back_to_it() {
     // The page stays beside the terminal, and is drawn after it.
     app.show_tab(left);
     app.open_terminal_tab();
+    #[cfg(unix)]
+    {
+        let (root, tab) = (app.layout_root(0), app.terminal_tab_in_front().unwrap());
+        let program = crate::app::add_to_chat::tests::shortcut::echoing("ready");
+        app.terminal_tabs.insert_for_test(&root, tab, program);
+    }
     app.show_tab(page);
     pages.harness.run_steps(3);
     let page_has_keys = |pages: &SideBySide| {

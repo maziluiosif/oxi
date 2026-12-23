@@ -55,11 +55,22 @@ fn with_no_folder_open_the_keys_only_ask_for_one() {
     }
 }
 
+/// Opens a terminal tab with a program already in it. The user's own shell would still be reading
+/// its startup files when the test ends, and stopped there it can leave their locks behind.
+fn open_running(app: &mut OxiApp) -> TabId {
+    app.open_terminal_tab();
+    let tab = app.terminal_tab_in_front().unwrap();
+    #[cfg(unix)]
+    app.terminal_tabs
+        .insert_for_test(&app.layout_root(0), tab, chat::shortcut::echoing("ready"));
+    tab
+}
+
 /// Chats One and Two of `folder` as tabs, One in front, in the whole window.
 fn window_on_chat(folder: &chat::Folder, terminals: usize) -> Harness<'static, OxiApp> {
     let mut app = chat::app(folder);
     for _ in 0..terminals {
-        app.open_terminal_tab();
+        open_running(&mut app);
     }
     app.select_session_in_workspace(0, 0);
     whole_window(app)
@@ -152,8 +163,7 @@ fn back_goes_to_the_most_recent_other_tab_once_the_one_before_has_closed() {
 /// the focus.
 fn split_window(folder: &chat::Folder) -> (Harness<'static, OxiApp>, TabId) {
     let mut app = chat::app(folder);
-    app.open_terminal_tab();
-    let terminal = app.terminal_tab_in_front().unwrap();
+    let terminal = open_running(&mut app);
     app.apply_layout(0, Command::Split(terminal));
     app.select_session_in_workspace(0, 0);
     app.show_terminal_tab(terminal);
@@ -336,11 +346,9 @@ fn the_status_bars_button_with_nowhere_to_go_back_to_leaves_the_keys_in_the_term
     let folder = chat::Folder::new();
     let mut app = chat::app(&folder);
     chat::close_chats(&mut app);
+    let terminal = open_running(&mut app);
     let mut window = whole_window(app);
-    press(&mut window, GO);
-    let [terminal] = terminals(window.state(), 0)[..] else {
-        panic!("one terminal")
-    };
+    assert!(in_terminal(&window, terminal));
 
     click_button(&mut window);
 
@@ -372,13 +380,8 @@ fn the_palettes_command_does_the_same() {
 #[cfg(unix)]
 #[test]
 fn the_shell_never_gets_the_key() {
-    use crate::app::add_to_chat::tests::shortcut::echoing;
     let folder = chat::Folder::new();
     let (mut window, terminal) = split_window(&folder);
-    let root = window.state().layout_root(0);
-    let tabs = &mut window.state_mut().terminal_tabs;
-    tabs.insert_for_test(&root, terminal, echoing("ready"));
-    window.run_steps(2);
 
     for _ in 0..4 {
         press(&mut window, GO);

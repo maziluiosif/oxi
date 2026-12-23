@@ -290,7 +290,6 @@ fn go_to_terminal_passes_over_an_agents_terminal_until_the_user_has_looked_at_it
     let agents = terminal_of(window.state(), 0);
 
     window.state_mut().go_to_terminal(false);
-    window.run_steps(3);
     let own = window.state().terminal_tab_in_front();
     assert_eq!(groups(window.state(), 0)[0].len(), 4, "a new one opens");
     assert_ne!(own, Some(agents));
