@@ -110,13 +110,15 @@ impl OxiApp {
     }
 
     /// The groups the centre shows, left to right: both while split and wide enough, else the
-    /// focused one. None before the worktree's layout has loaded.
+    /// focused one. None before the worktree's layout has loaded. Of more than two groups, which
+    /// only a hand-edited `layout.json` has until nested groups are drawn, just the focused one.
     pub(crate) fn shown_groups(&self) -> Vec<GroupId> {
         let Some(layout) = self.active_layout() else {
             return Vec::new();
         };
-        if layout.is_split() && !self.layouts.groups.narrow {
-            layout.groups()
+        let groups = layout.groups();
+        if groups.len() == 2 && !self.layouts.groups.narrow {
+            groups
         } else {
             vec![layout.active_group()]
         }
@@ -179,17 +181,13 @@ impl OxiApp {
         self.refollow_file_tabs();
     }
 
-    /// ⌘\: the other group comes to the front. Narrow, that swaps the group shown.
+    /// ⌘\: the next group comes to the front. Narrow, that swaps the group shown.
     pub(crate) fn focus_other_group(&mut self) {
         let Some(layout) = self.active_layout() else {
             return;
         };
-        let other = layout
-            .groups()
-            .into_iter()
-            .find(|group| *group != layout.active_group());
-        if let Some(other) = other {
-            self.focus_group(other);
+        if let Some(next) = layout.next_group(layout.active_group()) {
+            self.focus_group(next);
         }
     }
 
@@ -231,7 +229,7 @@ impl OxiApp {
 
     /// "Merge groups": the second group's tabs go to the end of the first.
     pub(crate) fn merge_groups(&mut self) {
-        self.apply_layout(self.conv.active_workspace, Command::Merge);
+        self.apply_layout(self.conv.active_workspace, Command::MergeAll);
         self.follow_layout();
         self.refollow_file_tabs();
     }
@@ -416,8 +414,10 @@ impl OxiApp {
             hi,
             DEFAULT_RATIO,
             &mut ratio,
-        ) {
-            self.apply_layout(self.conv.active_workspace, Command::Resize(ratio));
+        ) && let Some(split) = self.active_layout().and_then(|l| l.tree().split_id())
+        {
+            let resize = Command::Resize { split, ratio };
+            self.apply_layout(self.conv.active_workspace, resize);
         }
     }
 

@@ -27,14 +27,14 @@ use std::path::{Path, PathBuf};
 use history::History;
 pub(crate) use migrate::ChatList;
 pub(crate) use model::{
-    ChatRef, DiffSource, DiskStamp, DocRef, Draft, GroupId, Layout, MIN_SPLIT_RATIO, Tab, TabId,
-    TabKey,
+    ChatRef, DiffSource, DiskStamp, DocRef, Draft, GroupId, Layout, MIN_SPLIT_RATIO, Side, SplitId,
+    Tab, TabId, TabKey,
 };
 use ops::Worktree;
 pub(crate) use reconcile::{Presence, SessionInfo, paths_to_probe};
 pub(crate) use status::{ChatSignals, ChatStatus, Outcome, RollUp, roll_up};
 
-/// Where a new tab goes.
+/// Where a new tab goes. The other group is [`Layout::other_group`] of the active one.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Place {
     /// The end of the active group: ⌘N, ⌘T, New File, an owned chat, Go to Definition, ⌘P.
@@ -103,8 +103,9 @@ pub(crate) enum Command {
         n: u32,
         path: PathBuf,
     },
-    /// Opens a link clicked in the chat tab `from`: while split, in the other group, moving the
-    /// tab there if it is open beside the chat; otherwise in the active group.
+    /// Opens a link clicked in the chat tab `from`: while split, in the other group as the chat's
+    /// group sees it, moving the tab there if it is open beside the chat; otherwise in the active
+    /// group. A tab open in any other group is shown where it is.
     Route {
         key: TabKey,
         from: TabId,
@@ -140,16 +141,36 @@ pub(crate) enum Command {
         group: GroupId,
         index: usize,
     },
-    /// Split Right / Move to Other Group: moves `tab` to the other group, creating it if needed.
+    /// Move to Other Group: moves `tab` to the end of the other group as its own group sees it.
+    /// With one group, splits that on the right.
     Split(TabId),
-    /// Moves the second group's tabs to the end of the first.
-    Merge,
-    /// Drags the divider of a split: the left group's share of the width, kept between
-    /// [`MIN_SPLIT_RATIO`] and 1 − [`MIN_SPLIT_RATIO`]. An unusable ratio, or no split, changes
-    /// nothing.
-    Resize(f32),
-    /// ⌘\: the other group's active tab comes to the front. Nothing without a split.
-    FocusOtherGroup,
+    /// Splits `group` on `side`: `tab`, from that group or another, moves to a new group there,
+    /// which takes half of `group`'s space. Nothing where [`Layout::can_split`] says no.
+    SplitGroup {
+        tab: TabId,
+        group: GroupId,
+        side: Side,
+    },
+    /// Merge into Other Group: moves this group's tabs to the end of the other group, which takes
+    /// the focus if this group had it. Nothing without a split.
+    MergeIntoOther(GroupId),
+    /// Merge All Groups (Merge Groups with two): moves the tabs of every other group to the end of
+    /// the first, in reading order.
+    MergeAll,
+    /// Drags the divider of `split`: its first side's share of the width or height, kept between
+    /// [`MIN_SPLIT_RATIO`] and 1 − [`MIN_SPLIT_RATIO`]. No other split's ratio changes. An
+    /// unusable ratio, or a split that is gone, changes nothing.
+    Resize {
+        split: SplitId,
+        ratio: f32,
+    },
+    /// Double-clicks the divider of `split`: every group or nested split in its row or column gets
+    /// an equal share. A row is the longest run of side-by-side splits directly inside each
+    /// other, a column likewise.
+    EvenOut(SplitId),
+    /// ⌘\: the active tab of the next group in reading order comes to the front; after the last
+    /// group, the first's. Nothing without a split.
+    FocusNextGroup,
     /// Drags `tab` to `index` within its group.
     Reorder {
         tab: TabId,

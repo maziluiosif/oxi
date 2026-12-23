@@ -6,8 +6,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+use super::super::tests::split_ids;
 use super::super::{
-    ChatFacts, ChatList, ChatRef, Command, DocRef, Facts, Place, Presence, Reveal, TabId, TabKey,
+    ChatFacts, ChatList, ChatRef, Command, DocRef, Facts, Place, Presence, Reveal, Side, TabId,
+    TabKey,
 };
 use super::*;
 
@@ -185,7 +187,8 @@ fn a_dragged_split_ratio_survives_a_restart_unchanged() {
         fx.open(file("a.rs"));
         let moved = fx.open(file("b.rs"));
         fx.apply(Command::Split(moved));
-        fx.apply(Command::Resize(drag));
+        let split = fx.layout().tree().split_id().unwrap();
+        fx.apply(Command::Resize { split, ratio: drag });
         let dragged = fx.layout().split_ratio();
 
         save(&dir.json(), &fx.file());
@@ -202,6 +205,225 @@ fn a_dragged_split_ratio_survives_a_restart_unchanged() {
             dragged,
             "dragged to {drag}"
         );
+    }
+}
+
+/// Saves `fx`'s layouts, then starts from the file as oxi does: loaded and reconciled.
+fn restart(fx: &Fixture) -> LayoutStore {
+    let dir = TempDir::new("restart");
+    save(&dir.json(), &fx.file());
+    start(&dir.json())
+}
+
+/// The layouts of the file at `path`, loaded and reconciled.
+fn start(path: &Path) -> LayoutStore {
+    let loaded = load(path);
+    assert!(!loaded.rebuild, "the file is readable");
+    let mut store = LayoutStore::from_file(&loaded.file);
+    let chats = ChatList {
+        sessions: &[],
+        last_active: None,
+        now: 0,
+    };
+    store.chats_loaded(&root(), &chats, &HashMap::<PathBuf, Presence>::new());
+    store
+}
+
+/// Opens file `name` beside file `beside`, splitting that one's group on `side`.
+fn split_beside(fx: &mut Fixture, beside: &str, side: Side, name: &str) {
+    let group = fx.layout().group_of(fx.find(&file(beside))).expect("open");
+    let tab = fx.open(file(name));
+    fx.apply(Command::SplitGroup { tab, group, side });
+}
+
+/// `a | ((b / c) / (d | e))`, each group with one file, the splits at 0.3, 0.6, 0.45 and 1/6.
+fn nested_fixture() -> Fixture {
+    let mut fx = Fixture::new();
+    fx.open(file("a"));
+    split_beside(&mut fx, "a", Side::Right, "b");
+    split_beside(&mut fx, "b", Side::Bottom, "d");
+    split_beside(&mut fx, "b", Side::Bottom, "c");
+    split_beside(&mut fx, "d", Side::Right, "e");
+    let mut names = Vec::new();
+    split_ids(fx.layout().tree(), &mut names);
+    assert_eq!(names.len(), 4);
+    for (split, ratio) in names.into_iter().zip([0.3, 0.6, 0.45, 1.0 / 6.0]) {
+        fx.apply(Command::Resize { split, ratio });
+    }
+    fx
+}
+
+#[test]
+fn nested_splits_survive_a_restart_unchanged() {
+    let fx = nested_fixture();
+
+    let store = restart(&fx);
+
+    assert_eq!(store.layout(&root()), Some(fx.layout()));
+}
+
+#[test]
+fn a_split_is_saved_with_its_direction() {
+    let mut fx = Fixture::new();
+    fx.open(file("a"));
+    split_beside(&mut fx, "a", Side::Right, "b");
+    split_beside(&mut fx, "b", Side::Top, "c");
+    let groups = fx.layout().groups();
+    let [a, c, b] = groups[..] else {
+        panic!("three groups")
+    };
+    let leaf = |group: GroupId| serde_json::json!({ "leaf": format!("g{}", group.0) });
+
+    let written = serde_json::to_value(encode_layout(fx.layout())).unwrap();
+
+    assert_eq!(
+        written["root"],
+        serde_json::json!({ "split": {
+            "dir": "h", "ratio": 0.5,
+            "a": leaf(a),
+            "b": { "split": { "dir": "v", "ratio": 0.5, "a": leaf(c), "b": leaf(b) } },
+        } })
+    );
+}
+
+#[test]
+fn after_a_restart_groups_without_the_focus_yet_come_last_in_reading_order() {
+    // Focused last before the restart: `e`, then `c`.
+    let mut fx = nested_fixture();
+    for name in ["c", "e", "b"] {
+        fx.apply(Command::Focus(fx.find(&file(name))));
+    }
+
+    let mut store = restart(&fx);
+
+    let order = |store: &LayoutStore| -> Vec<TabKey> {
+        let layout = store.layout(&root()).unwrap();
+        let groups = layout.groups_by_recency().into_iter();
+        groups
+            .map(|g| {
+                let tab = layout.group(g).unwrap().active().unwrap();
+                layout.tab(tab).unwrap().key().clone()
+            })
+            .collect()
+    };
+    assert_eq!(order(&store), ["b", "a", "c", "d", "e"].map(file));
+
+    let d = fx.find(&file("d"));
+    store.apply(&root(), Command::Focus(d), &World::default());
+    assert_eq!(order(&store), ["d", "b", "a", "c", "e"].map(file));
+}
+
+#[test]
+fn a_nested_group_with_nothing_to_save_is_left_out_and_the_group_focused_before_is_active() {
+    let mut fx = nested_fixture();
+    fx.apply(Command::Focus(fx.find(&file("c"))));
+    let commit = fx.open(TabKey::Commit("abc123".into()));
+    let group = fx.layout().group_of(fx.find(&file("e"))).unwrap();
+    fx.apply(Command::SplitGroup {
+        tab: commit,
+        group,
+        side: Side::Bottom,
+    });
+    assert_eq!(fx.layout().groups().len(), 6);
+
+    let store = restart(&fx);
+
+    let layout = store.layout(&root()).unwrap();
+    assert_eq!(layout.tree(), nested_fixture().layout().tree());
+    assert_eq!(active_key(layout), Some(file("c")));
+}
+
+/// A worktree with files `a` to `d` in groups g1 to g4, and `tree` as its split tree.
+fn with_tree(tree: &str) -> LayoutStore {
+    let dir = TempDir::new("damaged-tree");
+    let json = format!(
+        r#"{{
+            "version": 1,
+            "worktrees": {{ "/w/proj": {{
+                {tree}
+                "active_group": "g2",
+                "groups": {{
+                    "g1": {{ "tabs": ["t1"], "active": "t1" }},
+                    "g2": {{ "tabs": ["t2"], "active": "t2" }},
+                    "g3": {{ "tabs": ["t3"], "active": "t3" }},
+                    "g4": {{ "tabs": ["t4"], "active": "t4" }}
+                }},
+                "tabs": {{
+                    "t1": {{ "kind": "file", "path": "/w/proj/a" }},
+                    "t2": {{ "kind": "file", "path": "/w/proj/b" }},
+                    "t3": {{ "kind": "file", "path": "/w/proj/c" }},
+                    "t4": {{ "kind": "file", "path": "/w/proj/d" }}
+                }}
+            }} }}
+        }}"#
+    );
+    fs::write(dir.json(), json).unwrap();
+    start(&dir.json())
+}
+
+#[test]
+fn a_damaged_split_loads_with_every_tab() {
+    // What the inner split says of itself, and the direction and ratio it gets.
+    for (inner, dir, ratio) in [
+        (r#""dir": "v", "ratio": 0.3,"#, SplitDir::TopBottom, 0.3),
+        (r#""dir": "v", "ratio": 7,"#, SplitDir::TopBottom, 0.95),
+        (r#""dir": "v", "ratio": 1e300,"#, SplitDir::TopBottom, 0.95),
+        (r#""dir": "v", "ratio": null,"#, SplitDir::TopBottom, 0.5),
+        (r#""dir": "v", "ratio": "half","#, SplitDir::TopBottom, 0.5),
+        (r#""dir": "v","#, SplitDir::TopBottom, 0.5),
+        (r#""dir": "z", "ratio": 0.3,"#, SplitDir::SideBySide, 0.3),
+        (r#""dir": 4, "ratio": 0.3,"#, SplitDir::SideBySide, 0.3),
+        (r#""ratio": 0.3,"#, SplitDir::SideBySide, 0.3),
+    ] {
+        let store = with_tree(&format!(
+            r#""root": {{ "split": {{ "dir": "v", "ratio": 0.4,
+                "a": {{ "split": {{ {inner} "a": {{ "leaf": "g1" }}, "b": {{ "leaf": "g2" }} }} }},
+                "b": {{ "split": {{ "dir": "h", "ratio": 0.6,
+                    "a": {{ "leaf": "g3" }}, "b": {{ "leaf": "g4" }} }} }} }} }},"#
+        ));
+
+        let layout = store.layout(&root()).unwrap();
+        assert_eq!(
+            keys(layout),
+            ["a", "b", "c", "d"].map(|name| vec![file(name)]),
+            "{inner}"
+        );
+        assert_eq!(active_key(layout), Some(file("b")));
+        let SplitNode::Split { a, .. } = layout.tree() else {
+            panic!("a split")
+        };
+        let SplitNode::Split {
+            dir: loaded,
+            ratio: share,
+            ..
+        } = **a
+        else {
+            panic!("a nested split")
+        };
+        assert_eq!((loaded, share), (dir, ratio), "{inner}");
+    }
+}
+
+#[test]
+fn a_split_tree_that_cannot_be_read_loads_with_every_group() {
+    for tree in [
+        "",
+        r#""root": null,"#,
+        r#""root": { "grid": [] },"#,
+        r#""root": { "leaf": "g2" },"#,
+        r#""root": { "leaf": "nine" },"#,
+        r#""root": { "split": { "dir": "h", "ratio": 0.5, "a": { "leaf": "g1" } } },"#,
+        r#""root": { "split": { "dir": "h", "ratio": 0.5,
+            "a": { "leaf": "g1" }, "b": { "leaf": "g1" } } },"#,
+    ] {
+        let store = with_tree(tree);
+
+        let layout = store.layout(&root()).unwrap();
+        let mut found = keys(layout).concat();
+        found.sort_by_key(|key| format!("{key:?}"));
+        assert_eq!(found, ["a", "b", "c", "d"].map(file), "{tree}");
+        assert_eq!(layout.groups().len(), 4, "{tree}");
+        assert_eq!(active_key(layout), Some(file("b")), "{tree}");
     }
 }
 

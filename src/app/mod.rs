@@ -48,7 +48,7 @@ mod import_sessions;
 mod input_history;
 mod key_guard;
 mod landing;
-// Tests drive commands the app doesn't issue itself (`FocusOtherGroup`: ⌘\ goes through
+// Tests drive commands the app doesn't issue itself (`FocusNextGroup`: ⌘\ goes through
 // `focus_group`; `close_editor_tabs`: Close All builds its confirmed command).
 #[cfg_attr(not(test), allow(dead_code))]
 mod layout;

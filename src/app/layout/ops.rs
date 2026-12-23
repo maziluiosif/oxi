@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
-use super::model::{ChatRef, DocRef, GroupId, Layout, Tab, TabId, TabKey};
+use super::model::{ChatRef, DocRef, GroupId, Layout, Side, Tab, TabId, TabKey};
 use super::status::Watched;
 use super::{Busy, ChatFacts, Command, Confirm, ConfirmItem, Effect, Facts, Place, Reveal};
 
@@ -146,6 +146,14 @@ impl Worktree {
                 self.split(tab);
                 Outcome::default()
             }
+            Command::SplitGroup { tab, group, side } => {
+                if self.layout.can_split(tab, group, side)
+                    && let Some(new) = self.layout.split_group(group, side)
+                {
+                    self.move_tab(tab, new, usize::MAX);
+                }
+                Outcome::default()
+            }
             Command::Close { tab, confirmed } => {
                 let covered = self.unpinned(tab, |i, at| i == at);
                 self.close(covered, confirmed, facts, |confirmed| Command::Close {
@@ -192,19 +200,33 @@ impl Worktree {
             }
             Command::Reopen => self.reopen(facts),
             Command::DeleteChat(chat) => self.delete_chat(chat, facts),
-            Command::Merge => {
-                if let [first, second] = self.layout.groups()[..] {
-                    self.layout.merge_into(second, first);
+            Command::MergeIntoOther(group) => {
+                if self.layout.group(group).is_some()
+                    && let Some(other) = self.layout.other_group(group)
+                {
+                    self.layout.merge_into(group, other);
                 }
                 Outcome::default()
             }
-            Command::Resize(ratio) => {
-                self.layout.set_ratio(ratio);
+            Command::MergeAll => {
+                if let [first, ref others @ ..] = self.layout.groups()[..] {
+                    for group in others {
+                        self.layout.merge_into(*group, first);
+                    }
+                }
                 Outcome::default()
             }
-            Command::FocusOtherGroup => {
-                let other = self.layout.other_group(self.layout.active_group());
-                match other.and_then(|g| self.layout.group(g)?.active()) {
+            Command::Resize { split, ratio } => {
+                self.layout.set_ratio(split, ratio);
+                Outcome::default()
+            }
+            Command::EvenOut(split) => {
+                self.layout.even_out(split);
+                Outcome::default()
+            }
+            Command::FocusNextGroup => {
+                let next = self.layout.next_group(self.layout.active_group());
+                match next.and_then(|g| self.layout.group(g)?.active()) {
                     Some(tab) => Outcome {
                         effects: Vec::new(),
                         shown: self.layout.focus(tab),
@@ -242,7 +264,8 @@ impl Worktree {
                     .group(active)
                     .is_some_and(|g| !g.tabs().is_empty()) =>
                 {
-                    (self.layout.add_group(), usize::MAX)
+                    let right = self.layout.split_group(active, Side::Right);
+                    (right.unwrap_or(active), usize::MAX)
                 }
                 None => (active, usize::MAX),
             },
@@ -733,7 +756,7 @@ impl Worktree {
         match self.layout.other_group(group) {
             Some(other) => Some(other),
             None if self.layout.group(group).is_some_and(|g| g.tabs().len() > 1) => {
-                Some(self.layout.add_group())
+                self.layout.split_group(group, Side::Right)
             }
             None => None,
         }

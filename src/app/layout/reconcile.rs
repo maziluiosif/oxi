@@ -1,16 +1,14 @@
 //! Reconcile: repairs a worktree's loaded layout against what is really there.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::model::{
-    ChatRef, Group, GroupId, Layout, SplitNode, Tab, TabId, TabKey, clamp_split_ratio,
+    ChatRef, EVEN_SPLIT, Group, GroupId, Layout, SplitDir, SplitNode, Tab, TabId, TabKey,
+    clamp_split_ratio,
 };
 use super::{Effect, LayoutStore};
-
-/// The split ratio of a split whose ratio is unusable.
-const EVEN: f32 = 0.5;
 
 /// What the session list knows about one chat of a worktree: its header and file metadata,
 /// never its messages. Times are Unix seconds.
@@ -134,6 +132,7 @@ pub(crate) fn reconcile(
     let in_root = InRoot::new(root, probe);
     drop_gone_files(layout, &in_root);
     reset_gone_cwds(layout, root, &in_root);
+    fix_tree(layout);
     drop_duplicate_keys(layout);
     drop_dangling_ids(layout);
     trim_groups(layout);
@@ -232,7 +231,7 @@ fn reset_gone_cwds(layout: &mut Layout, root: &Path, probe: &dyn Probe) {
     }
 }
 
-/// Step 5: a key on several tabs keeps its first tab in strip order, left group first.
+/// Step 5: a key on several tabs keeps its first tab in strip order, the groups in reading order.
 /// Terminals and web pages are never duplicates.
 fn drop_duplicate_keys(layout: &mut Layout) {
     let mut visited = HashSet::new();
@@ -258,7 +257,7 @@ fn drop_duplicate_keys(layout: &mut Layout) {
 }
 
 /// Step 6: drops ids that point to no tab, a tab listed twice (keeping the first), and tabs no
-/// shown group lists. Ids given out later stay past every loaded one.
+/// group lists. Ids given out later stay past every loaded one.
 fn drop_dangling_ids(layout: &mut Layout) {
     let mut placed = HashSet::new();
     for group in layout.groups() {
@@ -275,73 +274,54 @@ fn drop_dangling_ids(layout: &mut Layout) {
     }
 }
 
-/// Step 7: removes empty groups and groups the split tree does not show, collapses the splits
-/// they leave, and keeps at least one group.
+/// The part of step 7 the steps before it rely on: the split tree shows every group once. A
+/// further leaf of a group and a leaf of a group there is none of go, and their splits collapse
+/// into the other side. A group the tree does not show gets a place on the right, so its tabs are
+/// not lost.
+fn fix_tree(layout: &mut Layout) {
+    let mut shown = HashSet::new();
+    let mut keep = |group: GroupId| layout.groups.contains_key(&group) && shown.insert(group);
+    let mut root = retain_leaves(layout.root.clone(), &mut keep);
+    for group in layout.groups.keys().filter(|group| !shown.contains(group)) {
+        let leaf = SplitNode::Leaf(*group);
+        root = Some(match root {
+            Some(rest) => SplitNode::Split {
+                dir: SplitDir::SideBySide,
+                ratio: EVEN_SPLIT,
+                a: Box::new(rest),
+                b: Box::new(leaf),
+            },
+            None => leaf,
+        });
+    }
+    layout.root = root.unwrap_or_else(|| {
+        // There is no group at all: start over with one empty group.
+        let group = GroupId(layout.next_id);
+        layout.next_id += 1;
+        layout.groups.insert(group, Group::default());
+        SplitNode::Leaf(group)
+    });
+}
+
+/// Step 7: removes empty groups and collapses the splits they leave, but keeps the last one.
 fn trim_groups(layout: &mut Layout) {
-    let shown = layout.groups();
-    let first = shown
-        .iter()
-        .copied()
-        .find(|group| layout.groups.contains_key(group));
-    layout
-        .groups
-        .retain(|id, g| shown.contains(id) && !g.tabs.is_empty());
-    if layout.groups.is_empty()
-        && let Some(first) = first
-    {
-        layout.groups.insert(first, Group::default());
-    }
-    let root = std::mem::replace(&mut layout.root, SplitNode::Leaf(layout.active_group));
-    let mut seen = HashSet::new();
-    let mut keep = |group: GroupId| layout.groups.contains_key(&group) && seen.insert(group);
-    match retain_leaves(root, &mut keep) {
-        Some(root) => layout.root = root,
-        // The tree names no group that exists: start over with one empty group.
-        None => {
-            let group = GroupId(layout.next_id);
-            layout.next_id += 1;
-            layout.groups = BTreeMap::from([(group, Group::default())]);
-            layout.root = SplitNode::Leaf(group);
+    // From the last on, so the first is what remains of a layout without tabs.
+    for group in layout.groups().into_iter().rev() {
+        if layout.is_split() && layout.group(group).is_some_and(|g| g.tabs.is_empty()) {
+            layout.remove_group(group);
         }
     }
-    fold_extra_groups(layout);
 }
 
-/// v1 shows at most two groups: the tabs of any further group move to the end of the second.
-fn fold_extra_groups(layout: &mut Layout) {
-    let leaves = layout.groups();
-    let [first, second, ref extra @ ..] = leaves[..] else {
-        return;
-    };
-    if extra.is_empty() {
-        return;
-    }
-    for group in extra {
-        if let Some(g) = layout.groups.remove(group)
-            && let Some(into) = layout.groups.get_mut(&second)
-        {
-            into.tabs.extend(g.tabs);
-        }
-    }
-    let ratio = match layout.root {
-        SplitNode::Split { ratio, .. } => ratio,
-        SplitNode::Leaf(_) => EVEN,
-    };
-    layout.root = SplitNode::Split {
-        ratio,
-        a: Box::new(SplitNode::Leaf(first)),
-        b: Box::new(SplitNode::Leaf(second)),
-    };
-}
-
-/// `node` without the leaves `keep` rejects, left to right; a split losing one side collapses
+/// `node` without the leaves `keep` rejects, in reading order; a split losing one side collapses
 /// into the other.
 fn retain_leaves(node: SplitNode, keep: &mut dyn FnMut(GroupId) -> bool) -> Option<SplitNode> {
     match node {
         SplitNode::Leaf(group) => keep(group).then_some(node),
-        SplitNode::Split { ratio, a, b } => {
+        SplitNode::Split { dir, ratio, a, b } => {
             match (retain_leaves(*a, keep), retain_leaves(*b, keep)) {
                 (Some(a), Some(b)) => Some(SplitNode::Split {
+                    dir,
                     ratio,
                     a: Box::new(a),
                     b: Box::new(b),
@@ -353,17 +333,15 @@ fn retain_leaves(node: SplitNode, keep: &mut dyn FnMut(GroupId) -> bool) -> Opti
     }
 }
 
-/// Step 8: a group whose active tab is missing shows its last tab; a missing active group
-/// becomes the first group.
+/// Step 8: a group whose active tab is missing shows its last tab; for a missing active group,
+/// the most recently focused one becomes active (the first one, at launch).
 fn fix_active(layout: &mut Layout) {
     for g in layout.groups.values_mut() {
         if !g.active.is_some_and(|active| g.tabs.contains(&active)) {
             g.active = g.tabs.last().copied();
         }
     }
-    if !layout.groups.contains_key(&layout.active_group) {
-        layout.active_group = layout.groups()[0];
-    }
+    layout.fix_focus();
 }
 
 /// Restores the strip rules a hand-edited file may break, which the commands rely on: pinned
@@ -422,11 +400,11 @@ fn add_missing_chats(layout: &mut Layout, sessions: &[SessionInfo]) {
     }
 }
 
-/// Step 10: keeps every split ratio within [0.2, 0.8], the bounds dragging keeps too.
+/// Step 10: keeps every split ratio within [0.05, 0.95], the bounds dragging keeps too.
 fn clamp_ratios(node: &mut SplitNode) {
-    if let SplitNode::Split { ratio, a, b } = node {
+    if let SplitNode::Split { ratio, a, b, .. } = node {
         *ratio = if ratio.is_nan() {
-            EVEN
+            EVEN_SPLIT
         } else {
             clamp_split_ratio(*ratio)
         };

@@ -1,10 +1,10 @@
 //! Seam 1 for reconcile: build a layout as it may come off disk, reconcile it against a chat
 //! list and a probe, then assert on the layout and the effects.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use super::super::model::{Draft, Group, GroupId, SplitNode, Tab, TabId};
+use super::super::model::{Draft, Group, GroupId, SplitDir, SplitNode, Tab, TabId};
 use super::super::tests::assert_invariants;
 use super::super::{ChatRef, Effect, Layout, LayoutStore, TabKey};
 use super::*;
@@ -78,6 +78,7 @@ fn loaded(groups: Vec<Vec<(u32, Tab)>>) -> Layout {
         root: SplitNode::Leaf(GroupId(100)),
         groups: BTreeMap::new(),
         active_group: GroupId(100),
+        focused_before: Vec::new(),
         tabs: BTreeMap::new(),
         next_id: 200,
     };
@@ -99,6 +100,7 @@ fn loaded(groups: Vec<Vec<(u32, Tab)>>) -> Layout {
     }
     if let [a, b] = leaves[..] {
         layout.root = SplitNode::Split {
+            dir: SplitDir::SideBySide,
             ratio: 0.5,
             a: Box::new(SplitNode::Leaf(a)),
             b: Box::new(SplitNode::Leaf(b)),
@@ -426,22 +428,105 @@ fn a_layout_left_with_no_tabs_keeps_one_empty_group() {
     assert_eq!(layout.active_tab(), None);
 }
 
-#[test]
-fn a_group_the_split_tree_does_not_show_is_dropped_with_its_tabs() {
-    let mut layout = loaded(vec![vec![(1, tab(file("a.rs")))]]);
-    layout.tabs.insert(TabId(2), tab(file("b.rs")));
-    layout.groups.insert(
-        GroupId(150),
-        Group {
-            tabs: vec![TabId(2)],
-            active: Some(TabId(2)),
-        },
+/// The split tree in short: the groups by number, `|` between left and right, `/` between top
+/// and bottom.
+fn shape(node: &SplitNode) -> String {
+    match node {
+        SplitNode::Leaf(group) => group.0.to_string(),
+        SplitNode::Split { dir, a, b, .. } => {
+            let sign = match dir {
+                SplitDir::SideBySide => "|",
+                SplitDir::TopBottom => "/",
+            };
+            format!("({} {sign} {})", shape(a), shape(b))
+        }
+    }
+}
+
+fn leaf(group: u32) -> SplitNode {
+    SplitNode::Leaf(GroupId(group))
+}
+
+fn split(dir: SplitDir, ratio: f32, a: SplitNode, b: SplitNode) -> SplitNode {
+    SplitNode::Split {
+        dir,
+        ratio,
+        a: Box::new(a),
+        b: Box::new(b),
+    }
+}
+
+/// Four groups, 100 to 103, with the files `a.rs` to `d.rs`: `100 | (101 / (102 | 103))`.
+fn nested() -> Layout {
+    let files = ["a.rs", "b.rs", "c.rs", "d.rs"].iter().enumerate();
+    let mut layout = loaded(
+        files
+            .map(|(i, name)| vec![(1 + i as u32, tab(file(name)))])
+            .collect(),
     );
+    let right = split(SplitDir::SideBySide, 0.6, leaf(102), leaf(103));
+    let right = split(SplitDir::TopBottom, 0.3, leaf(101), right);
+    layout.root = split(SplitDir::SideBySide, 0.4, leaf(100), right);
+    layout
+}
+
+#[test]
+fn nested_groups_load_as_they_are() {
+    let mut layout = nested();
+    let before = layout.clone();
 
     run(&mut layout, &[], &probe(&[]));
 
-    assert_eq!(strips(&layout), vec![vec![file("a.rs")]]);
-    assert_eq!(layout.group(GroupId(150)), None);
+    assert_eq!(layout, before);
+}
+
+#[test]
+fn a_nested_group_left_empty_gives_its_space_to_what_it_was_split_from() {
+    let mut layout = nested();
+    layout.tabs.insert(TabId(2), tab(chat_key(1)));
+
+    run(&mut layout, &[archived(1)], &probe(&[]));
+
+    assert_eq!(shape(&layout.root), "(100 | (102 | 103))");
+}
+
+#[test]
+fn a_group_the_split_tree_does_not_show_comes_back_on_the_right_with_its_tabs() {
+    let mut layout = nested();
+    layout.root = split(SplitDir::TopBottom, 0.3, leaf(103), leaf(101));
+
+    run(&mut layout, &[], &probe(&[]));
+
+    assert_eq!(shape(&layout.root), "(((103 / 101) | 100) | 102)");
+    assert_eq!(
+        strips(&layout),
+        ["d.rs", "b.rs", "a.rs", "c.rs"].map(|name| vec![file(name)])
+    );
+}
+
+#[test]
+fn a_split_tree_that_names_no_group_there_is_shows_them_all() {
+    let mut layout = nested();
+    layout.root = split(SplitDir::SideBySide, 0.5, leaf(150), leaf(151));
+
+    run(&mut layout, &[], &probe(&[]));
+
+    assert_eq!(shape(&layout.root), "(((100 | 101) | 102) | 103)");
+}
+
+#[test]
+fn a_group_the_split_tree_shows_twice_keeps_its_first_place_and_its_tabs() {
+    let mut layout = nested();
+    let twice = split(SplitDir::TopBottom, 0.5, leaf(101), leaf(100));
+    layout.root = split(SplitDir::SideBySide, 0.5, layout.root, twice);
+
+    run(&mut layout, &[], &probe(&[]));
+
+    assert_eq!(shape(&layout.root), "(100 | (101 / (102 | 103)))");
+    assert_eq!(
+        strips(&layout),
+        ["a.rs", "b.rs", "c.rs", "d.rs"].map(|name| vec![file(name)])
+    );
 }
 
 #[test]
@@ -449,6 +534,7 @@ fn a_leaf_naming_no_group_is_trimmed_from_the_split_tree() {
     let mut layout = loaded(vec![vec![(1, tab(file("a.rs")))]]);
     let group = layout.groups()[0];
     layout.root = SplitNode::Split {
+        dir: SplitDir::SideBySide,
         ratio: 0.3,
         a: Box::new(SplitNode::Leaf(GroupId(150))),
         b: Box::new(SplitNode::Leaf(group)),
@@ -458,42 +544,6 @@ fn a_leaf_naming_no_group_is_trimmed_from_the_split_tree() {
 
     assert!(!layout.is_split());
     assert_eq!(strips(&layout), vec![vec![file("a.rs")]]);
-}
-
-#[test]
-fn groups_beyond_the_second_move_their_tabs_to_the_end_of_the_second() {
-    let mut layout = loaded(vec![
-        vec![(1, tab(file("a.rs")))],
-        vec![(2, tab(file("b.rs")))],
-    ]);
-    let [g1, g2] = layout.groups()[..] else {
-        panic!("two groups");
-    };
-    layout.tabs.insert(TabId(3), tab(file("c.rs")));
-    layout.groups.insert(
-        GroupId(150),
-        Group {
-            tabs: vec![TabId(3)],
-            active: Some(TabId(3)),
-        },
-    );
-    layout.root = SplitNode::Split {
-        ratio: 0.4,
-        a: Box::new(SplitNode::Leaf(g1)),
-        b: Box::new(SplitNode::Split {
-            ratio: 0.5,
-            a: Box::new(SplitNode::Leaf(g2)),
-            b: Box::new(SplitNode::Leaf(GroupId(150))),
-        }),
-    };
-
-    run(&mut layout, &[], &probe(&[]));
-
-    assert_eq!(
-        strips(&layout),
-        vec![vec![file("a.rs")], vec![file("b.rs"), file("c.rs")]]
-    );
-    assert_eq!(layout.split_ratio(), Some(0.4));
 }
 
 // Step 8: active tabs and group
@@ -523,6 +573,26 @@ fn a_missing_active_group_becomes_the_first_group() {
 
     assert_eq!(layout.active_group(), layout.groups()[0]);
     assert_eq!(active_key(&layout), Some(file("a.rs")));
+}
+
+#[test]
+fn a_focused_group_that_empties_while_oxi_runs_leaves_the_focus_to_the_one_focused_before() {
+    let mut layout = nested();
+    layout.tabs.insert(TabId(4), tab(chat_key(4)));
+    for focused in [3, 2, 4] {
+        layout.focus(TabId(focused));
+    }
+
+    let gone = probe(&[(session_file(4), Presence::Missing)]);
+    run(&mut layout, &[], &gone);
+
+    assert_eq!(shape(&layout.root), "(100 | (101 / 102))");
+    assert_eq!(active_key(&layout), Some(file("b.rs")));
+    assert_eq!(
+        layout.groups_by_recency(),
+        [101, 102, 100].map(GroupId),
+        "the rest keep their order"
+    );
 }
 
 #[test]
@@ -583,22 +653,30 @@ fn a_hand_edited_browser_tab_is_no_preview() {
     assert_eq!(tab.url(), Some("http://localhost:3000/"));
 }
 
-// Step 10: the split ratio
+// Step 10: the split ratios
 
 #[test]
-fn the_split_ratio_is_clamped_to_between_a_fifth_and_four_fifths() {
-    for (saved, kept) in [(0.05, 0.2), (0.95, 0.8), (0.6, 0.6), (f32::NAN, 0.5)] {
-        let mut layout = loaded(vec![
-            vec![(1, tab(file("a.rs")))],
-            vec![(2, tab(file("b.rs")))],
-        ]);
-        if let SplitNode::Split { ratio, .. } = &mut layout.root {
-            *ratio = saved;
-        }
+fn every_split_ratio_is_clamped_to_between_a_twentieth_and_nineteen_twentieths() {
+    for (saved, kept) in [
+        (0.01, 0.05),
+        (0.99, 0.95),
+        (-3.0, 0.05),
+        (f32::INFINITY, 0.95),
+        (0.1, 0.1),
+        (0.6, 0.6),
+        (f32::NAN, 0.5),
+    ] {
+        let mut layout = nested();
+        let inner = split(SplitDir::SideBySide, saved, leaf(102), leaf(103));
+        let right = split(SplitDir::TopBottom, 0.3, leaf(101), inner);
+        layout.root = split(SplitDir::SideBySide, saved, leaf(100), right);
 
         run(&mut layout, &[], &probe(&[]));
 
-        assert_eq!(layout.split_ratio(), Some(kept), "saved {saved}");
+        let inner = split(SplitDir::SideBySide, kept, leaf(102), leaf(103));
+        let right = split(SplitDir::TopBottom, 0.3, leaf(101), inner);
+        let expected = split(SplitDir::SideBySide, kept, leaf(100), right);
+        assert_eq!(layout.root, expected, "saved {saved}");
     }
 }
 
@@ -872,12 +950,13 @@ fn the_invariants_hold_after_reconciling_any_loaded_layout() {
         (session_file(6), Presence::Missing),
         (file_path("a.rs"), Presence::Missing),
     ]);
-    for seed in 0..500 {
+    for seed in 0..1000 {
         let mut rng = Lcg(seed);
         let mut layout = Layout {
-            root: SplitNode::Leaf(GroupId(rng.below(4) as u32)),
+            root: SplitNode::Leaf(GroupId(rng.below(7) as u32)),
             groups: BTreeMap::new(),
-            active_group: GroupId(rng.below(4) as u32),
+            active_group: GroupId(rng.below(7) as u32),
+            focused_before: Vec::new(),
             tabs: BTreeMap::new(),
             next_id: rng.below(12) as u32,
         };
@@ -894,7 +973,7 @@ fn the_invariants_hold_after_reconciling_any_loaded_layout() {
                 },
             );
         }
-        for group in 0..rng.below(4) {
+        for group in 0..rng.below(7) {
             let tabs = (0..rng.below(6))
                 .map(|_| TabId(rng.below(12) as u32))
                 .collect();
@@ -903,31 +982,47 @@ fn the_invariants_hold_after_reconciling_any_loaded_layout() {
                 .groups
                 .insert(GroupId(group as u32), Group { tabs, active });
         }
-        for _ in 0..rng.below(4) {
-            let leaf = SplitNode::Leaf(GroupId(rng.below(4) as u32));
+        for _ in 0..rng.below(7) {
+            let leaf = SplitNode::Leaf(GroupId(rng.below(7) as u32));
             let ratio = [0.0, 0.5, 1.5, f32::NAN][rng.below(4)];
+            let dir = [SplitDir::SideBySide, SplitDir::TopBottom][rng.below(2)];
             let (a, b) = if rng.chance() {
                 (layout.root.clone(), leaf)
             } else {
                 (leaf, layout.root.clone())
             };
             layout.root = SplitNode::Split {
+                dir,
                 ratio,
                 a: Box::new(a),
                 b: Box::new(b),
             };
         }
 
+        let listed: HashSet<TabId> = layout
+            .groups
+            .values()
+            .flat_map(|g| g.tabs.iter().copied())
+            .collect();
+        let listed: Vec<TabKey> = layout
+            .tabs
+            .iter()
+            .filter(|(id, _)| listed.contains(id))
+            .map(|(_, tab)| tab.key.clone())
+            .collect();
+
         // `run` checks the invariants.
         run(&mut layout, &sessions, &answers);
+
+        let gone = [chat_key(2), chat_key(6), file("a.rs")];
+        for key in listed.iter().filter(|key| !gone.contains(key)) {
+            assert!(layout.find(key).is_some(), "seed {seed}: lost {key:?}");
+        }
 
         assert!(layout.find(&chat_key(1)).is_some(), "seed {seed}");
         assert!(layout.find(&chat_key(2)).is_none(), "seed {seed}");
         assert!(layout.find(&chat_key(5)).is_some(), "seed {seed}");
         assert!(layout.find(&chat_key(6)).is_none(), "seed {seed}");
-        if let Some(ratio) = layout.split_ratio() {
-            assert!((0.2..=0.8).contains(&ratio), "seed {seed}: {ratio}");
-        }
         let ids: Vec<u32> = layout.tabs.keys().map(|id| id.0).collect();
         assert!(ids.iter().all(|id| *id < layout.next_id), "seed {seed}");
     }
