@@ -714,7 +714,7 @@ impl OxiApp {
         {
             self.conv.editor.open_find(&pane, find_replace);
             ctx.memory_mut(|memory| {
-                memory.request_focus(egui::Id::new(super::file_explorer::FIND_FIELD_ID));
+                memory.request_focus(super::file_explorer::find_field_id(&pane));
             });
         }
         if (find_next || find_previous)

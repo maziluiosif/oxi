@@ -776,7 +776,9 @@ impl OxiApp {
             }
             None => {}
         }
-        if let Some(forward) = ui.input_mut(super::editor_body::take_modification_key) {
+        if self.conv.editor.follows(pane)
+            && let Some(forward) = ui.input_mut(super::editor_body::take_modification_key)
+        {
             self.jump_to_change(pane, index, forward);
         }
 
@@ -832,10 +834,10 @@ impl OxiApp {
                 diff.align_staged(ui, &decor);
             }
         }
-        self.reveal_pending_change(index, &decor, body.height());
+        let reveal = self.reveal_pending_change(index, &decor, body.height());
         if editable {
             ui.scope_builder(UiBuilder::new().max_rect(new_rect), |ui| {
-                self.render_editor_body(ui, pane);
+                self.render_editor_body(ui, pane, reveal);
             });
         } else {
             self.render_staged_pane(ui, index, new_rect, &decor, &extension, inline);
@@ -987,30 +989,30 @@ impl OxiApp {
         }
     }
 
-    /// Once the changes are known, bring the requested one into view.
-    fn reveal_pending_change(&mut self, index: usize, decor: &DiffDecor, viewport_h: f32) {
+    /// Once the changes are known, bring the requested one into view: returns where the editor
+    /// goes, for the side it draws.
+    fn reveal_pending_change(
+        &mut self,
+        index: usize,
+        decor: &DiffDecor,
+        viewport_h: f32,
+    ) -> Option<std::ops::Range<usize>> {
         let document = &mut self.conv.editor.documents[index];
-        let Some(diff) = document.diff.as_mut() else {
-            return;
-        };
-        let Some(line) = diff.reveal.take() else {
-            return;
-        };
+        let diff = document.diff.as_mut()?;
+        let line = diff.reveal.take()?;
         let target = line
             .and_then(|line| decor.change_at_new_line(line))
-            .or((!decor.changes.is_empty()).then_some(0));
-        let Some(target) = target else {
-            return;
-        };
+            .or((!decor.changes.is_empty()).then_some(0))?;
         if diff.source.editable() {
             let line = decor.changes[target].new_start;
             let byte = line_start_byte(&document.content, line);
-            self.conv.editor.navigation_target = Some((document.path.clone(), byte..byte));
+            Some(byte..byte)
         } else {
             let top = diff
                 .alignment
                 .change_top(target, &decor.changes[target], &diff.right.lines);
             diff.scroll_y = (top - viewport_h / 3.0).max(0.0);
+            None
         }
     }
 

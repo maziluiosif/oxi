@@ -29,6 +29,7 @@ pub(crate) fn whole_window(app: OxiApp) -> Harness<'static, OxiApp> {
                     app.follow_file_tabs(true);
                     app.sync_browser_tabs(ui.ctx());
                     replay(app, ui.ctx());
+                    app.consume_dropped_files(ui.ctx());
                     app.handle_app_keys(ui.ctx());
                     app.sync_terminal_tabs(ui.ctx());
                     app.browser_tabs.begin_frame();
@@ -38,6 +39,7 @@ pub(crate) fn whole_window(app: OxiApp) -> Harness<'static, OxiApp> {
                     app.render_status_bar(ui);
                     app.render_main_area(ui);
                     app.render_file_picker(ui.ctx());
+                    app.render_editor_prompt(ui.ctx());
                     app.render_confirm_prompt(ui.ctx());
                     app.render_shortcuts_sheet(ui.ctx());
                     crate::ui::chrome::render_toast(ui.ctx());

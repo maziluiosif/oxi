@@ -5,9 +5,9 @@
 //!
 //! - **What a group shows.** Its active tab. A chat that is the current chat shows with
 //!   the composer, wherever it is; another chat shows its transcript under a header naming its
-//!   agent and model, and a click focuses it. A file, diff or commit shows in the editor. The
-//!   editor follows the focused group's tab, or the other group's when the focused one shows no
-//!   file ([`OxiApp::editor_tab`]); a second file beside it waits for a click.
+//!   agent and model, and a click focuses it. A file, diff or commit shows in the group's own
+//!   editor. Commands and keys act on the focused group's, or on the one last used while the
+//!   focused group shows none ([`OxiApp::editor_tab`]).
 //! - **Focus.** A press anywhere in a group focuses it; ⌘\ focuses the other group.
 //! - **Narrow.** Below [`SPLIT_MIN_W`] of centre width only the focused group shows. The other
 //!   is kept, ⌘\ switches between them, and routing into it reveals it, since routing focuses.
@@ -93,10 +93,8 @@ enum Body {
     Terminal(TabId),
     /// A web page.
     Browser(TabId),
-    /// The tab the editor shows.
+    /// A file, diff or commit.
     Editor,
-    /// A file, diff or commit while the editor shows the other group's: a click shows it.
-    OtherEditor(TabId),
 }
 
 impl OxiApp {
@@ -153,18 +151,22 @@ impl OxiApp {
             .collect()
     }
 
-    /// The tab whose document the editor shows: the focused group's active tab, or, when that
-    /// is no file, diff or commit, the other shown group's if it is one. Otherwise the focused
-    /// group's tab, which hides the editor.
+    /// The tab whose document the editor's commands act on: the focused group's active tab, or,
+    /// when that is no file, diff or commit, the one of the group they last acted on, else of
+    /// the first group on screen that has one. Otherwise the focused group's tab, which leaves
+    /// them nothing to act on.
     pub(crate) fn editor_tab(&self) -> Option<(TabId, &TabKey)> {
         let front = self.front_tab()?;
         if front.1.in_editor() {
             return Some(front);
         }
-        let active = self.active_layout()?.active_group();
-        self.shown_groups()
+        let root = self.layout_root(self.conv.active_workspace);
+        let shown = self.shown_groups();
+        let last = self.conv.editor.group.as_ref();
+        let last = last.filter(|(r, group)| *r == root && shown.contains(group));
+        last.map(|(_, group)| *group)
             .into_iter()
-            .filter(|group| *group != active)
+            .chain(shown.iter().copied())
             .find_map(|group| self.group_front(group).filter(|(_, key)| key.in_editor()))
             .or(Some(front))
     }
@@ -427,7 +429,8 @@ impl OxiApp {
             .active_layout()
             .is_some_and(|layout| layout.active_group() == group);
         // A press anywhere in an unfocused group focuses it, before anything in it reacts. Not
-        // where the divider is grabbed.
+        // where the divider is grabbed, nor on a prompt or menu over it, which can belong to the
+        // group in focus.
         let mut presses = rect;
         if split {
             let area = ui.max_rect();
@@ -437,13 +440,8 @@ impl OxiApp {
                 presses.max.x -= DIVIDER_GRAB.0;
             }
         }
-        let pressed = ui.input(|input| {
-            input.pointer.primary_pressed()
-                && input
-                    .pointer
-                    .interact_pos()
-                    .is_some_and(|pos| presses.contains(pos))
-        });
+        let pressed =
+            ui.input(|input| input.pointer.primary_pressed()) && ui.rect_contains_pointer(presses);
         if split && !focused && pressed {
             self.focus_group(group);
         }
@@ -470,7 +468,6 @@ impl OxiApp {
         }
         match self.group_body(group) {
             Body::Editor => self.render_text_editor(ui, group),
-            Body::OtherEditor(tab) => self.render_other_editor(ui, tab),
             Body::OtherChat(key) => self.render_other_chat(ui, key),
             Body::Browser(tab) => self.render_browser_tab(ui, tab),
             body => {
@@ -502,41 +499,11 @@ impl OxiApp {
                 Some(chat) if Some(chat) != self.current_chat_key() => Body::OtherChat(chat),
                 _ => Body::Chat,
             },
-            _ if self.editor_tab().is_some_and(|(shown, _)| shown == tab) => Body::Editor,
-            _ => Body::OtherEditor(tab),
-        }
-    }
-
-    /// A file, diff or commit beside the one the editor shows: its name, and a click shows it.
-    fn render_other_editor(&mut self, ui: &mut Ui, tab: TabId) {
-        let wi = self.conv.active_workspace;
-        let label = self
-            .strip_tabs(wi)
-            .and_then(|tabs| tabs.into_iter().find(|t| t.tab() == tab))
-            .and_then(|t| {
-                self.file_tab_labels(std::slice::from_ref(&t))
-                    .pop()
-                    .flatten()
-            })
-            .unwrap_or_default();
-        let rect = ui.available_rect_before_wrap();
-        let response = ui.interact(rect, ui.id().with(("other_editor", tab)), Sense::click());
-        ui.painter().text(
-            rect.center() - egui::vec2(0.0, 10.0),
-            Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(FS_SMALL),
-            c_text(),
-        );
-        ui.painter().text(
-            rect.center() + egui::vec2(0.0, 10.0),
-            Align2::CENTER_CENTER,
-            "Click to show it here",
-            FontId::proportional(FS_TINY),
-            c_text_muted(),
-        );
-        if response.clicked() {
-            self.show_tab(tab);
+            TabKey::File(_)
+            | TabKey::Untitled(_)
+            | TabKey::Scratchpad
+            | TabKey::Diff { .. }
+            | TabKey::Commit(_) => Body::Editor,
         }
     }
 
@@ -733,6 +700,10 @@ fn paint_pane_footer(ui: &Ui, rect: Rect, status: &str, hovered: bool) {
         c_text_muted(),
     );
 }
+
+#[cfg(test)]
+#[path = "groups/editor_tests.rs"]
+mod editor_tests;
 
 #[cfg(test)]
 #[path = "groups/pane_tests.rs"]

@@ -1,19 +1,39 @@
-//! The editor of one group: which tab and document it draws ([`EditorPane`]), and what it keeps
-//! beside them ([`EditorSide`]). Everything that draws the editor is told its pane; commands act
-//! on the followed one ([`OxiApp::followed_pane`]).
+//! The editors of the groups: every group with a file, diff or commit in front draws one, any
+//! number of them at once.
+//!
+//! - [`EditorPane`] is what one of them draws: the group's tab and that tab's document.
+//!   Everything that draws the editor is told its pane.
+//! - Commands and keys act on the *followed* pane ([`OxiApp::followed_pane`]): the focused
+//!   group's, or while a chat has focus the one last used. `EditorState.active` is its document
+//!   and `EditorState.side` its group's state. The other panes only draw, and never take a key.
+//! - [`EditorSide`] is what a group keeps beside its tab's document: Find, and what its editor
+//!   last drew.
+//! - [`TabView`] is what a tab keeps of its document. A file and its diffs are one document, so
+//!   the views of its tabs take turns on it ([`OxiApp::bring_up_view`]): each while its tab is
+//!   drawn, the followed one's in between.
 
-use eframe::egui::Rect;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::LazyLock;
+
+use eframe::egui::{Id, Rect};
 
 use super::super::OxiApp;
-use super::super::layout::{GroupId, TabKey};
+use super::super::layout::{GroupId, TabId, TabKey};
 use super::super::state::{EditorDocument, EditorState};
 use super::file_tabs::document_key;
-use super::{FindCache, FindOptions};
+use super::{DocumentDiff, DocumentView, EditorLayoutCache, FindCache, FindOptions};
+use super::{MinimapGeometry, editor_body::forget_layout};
+
+/// A group of a worktree, by the worktree's layout root.
+pub(crate) type EditorGroup = (PathBuf, GroupId);
 
 /// What a group's editor draws: the file, diff or commit tab in front there. Taken afresh each
 /// frame, since `document` is a place in a list that closing a file shifts.
 #[derive(Clone, Debug)]
 pub(crate) struct EditorPane {
+    pub(crate) group: EditorGroup,
+    pub(crate) tab: TabId,
     pub(crate) key: TabKey,
     /// Its document in `EditorState.documents`. None for Git's patch, and for a file that is not
     /// open (yet).
@@ -60,14 +80,54 @@ pub struct EditorSide {
     pub editor_area: Option<(u64, Rect)>,
 }
 
+impl EditorSide {
+    /// The state of a group whose editor shows for the first time: Find is closed, with the
+    /// query last searched for.
+    fn beside(&self) -> Self {
+        Self {
+            find_query: self.find_query.clone(),
+            find_options: self.find_options,
+            replace_query: self.replace_query.clone(),
+            ..Self::default()
+        }
+    }
+}
+
+/// The groups' sides but the followed one's, which is `EditorState.side`.
+pub(crate) type OtherSides = HashMap<EditorGroup, EditorSide>;
+
 impl EditorState {
-    /// The state of `pane`'s group.
-    pub(crate) fn side_of(&self, _pane: &EditorPane) -> &EditorSide {
-        &self.side
+    /// Whether commands and keys act on `pane`.
+    pub(crate) fn follows(&self, pane: &EditorPane) -> bool {
+        self.group.as_ref() == Some(&pane.group)
     }
 
-    pub(crate) fn side_of_mut(&mut self, _pane: &EditorPane) -> &mut EditorSide {
-        &mut self.side
+    /// The editor follows `group` from now on.
+    pub(super) fn follow_group(&mut self, group: EditorGroup) {
+        if self.group.as_ref() == Some(&group) {
+            return;
+        }
+        // The first group followed takes what was there before it.
+        if let Some(before) = self.group.take() {
+            let side = self.other_sides.remove(&group);
+            let side = side.unwrap_or_else(|| self.side.beside());
+            let side = std::mem::replace(&mut self.side, side);
+            self.other_sides.insert(before, side);
+        }
+        self.group = Some(group);
+    }
+
+    /// The state of `pane`'s group.
+    pub(crate) fn side_of(&self, pane: &EditorPane) -> &EditorSide {
+        static NOT_DRAWN_YET: LazyLock<EditorSide> = LazyLock::new(EditorSide::default);
+        if self.follows(pane) {
+            return &self.side;
+        }
+        self.other_sides.get(&pane.group).unwrap_or(&NOT_DRAWN_YET)
+    }
+
+    pub(crate) fn side_of_mut(&mut self, pane: &EditorPane) -> &mut EditorSide {
+        self.parts_of(pane).0
     }
 
     pub(crate) fn document_of(&self, pane: &EditorPane) -> Option<&EditorDocument> {
@@ -79,21 +139,104 @@ impl EditorState {
         &mut self,
         pane: &EditorPane,
     ) -> (&mut EditorSide, Option<&mut EditorDocument>) {
+        let side = if self.follows(pane) {
+            &mut self.side
+        } else {
+            self.other_sides
+                .entry(pane.group.clone())
+                .or_insert_with(|| self.side.beside())
+        };
         let document = pane
             .document
             .and_then(|index| self.documents.get_mut(index));
-        (&mut self.side, document)
+        (side, document)
+    }
+
+    /// The editors on screen as of frame `frame` or the one before, each with its group and
+    /// where it was drawn: the followed one first.
+    pub(crate) fn drawn_editors(&self, frame: u64) -> impl Iterator<Item = (GroupId, Rect)> {
+        let followed = self.group.iter().map(|group| (group, &self.side));
+        followed
+            .chain(&self.other_sides)
+            .filter_map(move |((_, group), side)| {
+                let (drawn, area) = side.editor_area?;
+                (frame.saturating_sub(drawn) <= 1).then_some((*group, area))
+            })
+    }
+}
+
+/// What a tab keeps of its document while another tab of the same document has it.
+#[derive(Default)]
+pub(crate) struct TabView {
+    /// The diff the tab shows the document in, for a diff tab.
+    pub(super) diff: Option<DocumentDiff>,
+    /// The document's revision when this view gave way. None before it was ever drawn.
+    revision: Option<u64>,
+    layout_cache: EditorLayoutCache,
+    minimap_cache: Option<MinimapGeometry>,
+    viewport_width_bits: Option<u32>,
+    viewport_anchor_line: usize,
+    /// Only what `swap` takes: the rest of a [`DocumentView`] is the document's.
+    view: DocumentView,
+}
+
+impl TabView {
+    pub(super) fn of_diff(diff: DocumentDiff) -> Self {
+        Self {
+            diff: Some(diff),
+            ..Self::default()
+        }
+    }
+
+    /// Trades places with the view `document` has now.
+    pub(super) fn swap(&mut self, document: &mut EditorDocument) {
+        use std::mem::swap;
+        swap(&mut self.diff, &mut document.diff);
+        swap(&mut self.layout_cache, &mut document.layout_cache);
+        swap(&mut self.minimap_cache, &mut document.minimap_cache);
+        swap(
+            &mut self.viewport_width_bits,
+            &mut document.viewport_width_bits,
+        );
+        swap(
+            &mut self.viewport_anchor_line,
+            &mut document.viewport_anchor_line,
+        );
+        self.view.swap_tab_state(&mut document.view);
+        let revision = document.content_revision;
+        if self
+            .revision
+            .replace(revision)
+            .is_some_and(|r| r != revision)
+        {
+            // The text changed under this view: what it last laid out is what it knew.
+            if document.view.unseen.is_none() {
+                let known = document.layout_cache.lines.as_ref();
+                document.view.unseen = known.map(|lines| lines.text().to_owned());
+            }
+            let _ = forget_layout(document);
+        }
     }
 }
 
 impl OxiApp {
     /// What `group`'s editor draws. None when its tab in front is no file, diff or commit.
     pub(crate) fn editor_pane(&self, group: GroupId) -> Option<EditorPane> {
-        let (_, key) = self.group_front(group)?;
+        let (tab, key) = self.group_front(group)?;
         key.in_editor().then(|| EditorPane {
+            group: (self.layout_root(self.conv.active_workspace), group),
+            tab,
             key: key.clone(),
             document: self.document_of_tab(key),
         })
+    }
+
+    /// The editors on screen, left to right.
+    pub(crate) fn editor_panes(&self) -> Vec<EditorPane> {
+        self.shown_groups()
+            .into_iter()
+            .filter_map(|group| self.editor_pane(group))
+            .collect()
     }
 
     /// The pane the editor's commands act on ([`OxiApp::editor_tab`]).
@@ -103,7 +246,7 @@ impl OxiApp {
     }
 
     /// The open document a tab with `key` draws. None when it shows Git's patch.
-    fn document_of_tab(&self, key: &TabKey) -> Option<usize> {
+    pub(super) fn document_of_tab(&self, key: &TabKey) -> Option<usize> {
         if self.shows_patch(key) {
             return None;
         }
@@ -113,5 +256,51 @@ impl OxiApp {
             .documents
             .iter()
             .position(|document| document_key(document) == shown)
+    }
+
+    /// The id `pane` is drawn under. It goes by the document and which of its tabs this is, so
+    /// the caret, the undo history and the scroll position stay with the tab when it moves to
+    /// another group or other files close.
+    pub(super) fn pane_id(&self, pane: &EditorPane) -> Id {
+        let source = match &pane.key {
+            TabKey::Diff { source, .. } => Some(source),
+            _ => None,
+        };
+        match self.conv.editor.document_of(pane) {
+            Some(document) => Id::new(("editor_pane", document.view.id, source)),
+            None => Id::new(("editor_pane", &pane.group.0, &pane.key)),
+        }
+    }
+
+    /// Commands act on the pane the layout says they do ([`OxiApp::editor_tab`]) from now on:
+    /// `EditorState.active` is its document, with this tab's view. A patch, or a chat with no
+    /// editor beside it, hides the document there was.
+    pub(super) fn follow_pane(&mut self) {
+        let Some(pane) = self.followed_pane() else {
+            self.hide_editor();
+            return;
+        };
+        let patch = self.shows_patch(&pane.key);
+        let editor = &mut self.conv.editor;
+        editor.follow_group(pane.group.clone());
+        match pane.document {
+            Some(index) => {
+                if editor.active != Some(index) {
+                    editor.active = Some(index);
+                    editor.hidden_active = None;
+                }
+                self.bring_up_view(&pane.group.0, index, &pane.key);
+            }
+            None if patch => self.hide_editor(),
+            None => editor.active = None,
+        }
+    }
+
+    /// The shown document waits behind what is in front.
+    fn hide_editor(&mut self) {
+        let editor = &mut self.conv.editor;
+        if let Some(index) = editor.active.take() {
+            editor.hidden_active = Some(index);
+        }
     }
 }

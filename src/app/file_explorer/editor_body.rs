@@ -33,7 +33,13 @@ pub(super) type EditorScrollOutput = egui::scroll_area::ScrollAreaOutput<(
 )>;
 
 impl OxiApp {
-    pub(super) fn render_editor_body(&mut self, ui: &mut Ui, pane: &EditorPane) {
+    /// The text of the pane's document, with the bytes `reveal` selected and in view.
+    pub(super) fn render_editor_body(
+        &mut self,
+        ui: &mut Ui,
+        pane: &EditorPane,
+        reveal: Option<std::ops::Range<usize>>,
+    ) {
         let Some(index) = pane.document else {
             return;
         };
@@ -51,18 +57,18 @@ impl OxiApp {
         if navigation_supported {
             self.prewarm_code_navigation(&extension);
         }
-        let navigation_range = self
+        // What commands ask of the editor, and the keys, are for the followed pane: another
+        // one leaves them alone.
+        let follows = self.conv.editor.follows(pane);
+        let path = &self.conv.editor.documents[index].path;
+        let navigation_target = self
             .conv
             .editor
             .navigation_target
-            .as_ref()
-            .filter(|(path, _)| path == &self.conv.editor.documents[index].path)
-            .map(|(_, range)| range.clone());
-        if navigation_range.is_some() {
-            self.conv.editor.navigation_target = None;
-        }
+            .take_if(|(target, _)| follows && target == path);
+        let navigation_range = reveal.or(navigation_target.map(|(_, range)| range));
         let goto_definition_requested =
-            std::mem::take(&mut self.conv.editor.goto_definition_requested);
+            follows && std::mem::take(&mut self.conv.editor.goto_definition_requested);
         // Keep match geometry for one extra frame while Find closes so Escape/X can
         // apply the current match caret before the panel disappears.
         let side = self.conv.editor.side_of(pane);
@@ -82,8 +88,9 @@ impl OxiApp {
         let focus_editor_for_find = std::mem::take(&mut side.find_focus_editor_pending);
         side.find_select_pending = false;
         side.find_reveal_pending = false;
-        let focus_editor_requested =
-            focus_editor_for_find || std::mem::take(&mut self.conv.editor.focus_editor_next_frame);
+        let focus_editor_requested = follows
+            && (std::mem::take(&mut self.conv.editor.focus_editor_next_frame)
+                || focus_editor_for_find);
         let logical_line_count = self.conv.editor.documents[index]
             .minimap_cache
             .as_ref()
@@ -316,17 +323,24 @@ impl OxiApp {
                             }
                             _ => None,
                         };
-                        let editor_id = ui.make_persistent_id(("workspace_text_editor", index));
-                        if self.conv.editor.text_edit_ids.get(&document.path) != Some(&editor_id) {
-                            self.conv
-                                .editor
-                                .text_edit_ids
-                                .insert(document.path.clone(), editor_id);
+                        let editor_id = ui.make_persistent_id("workspace_text_editor");
+                        document.view.text_edit = Some(editor_id);
+                        if !follows {
+                            // Typing goes to the group in focus, also when that shows something
+                            // without keys of its own (an image, a commit).
+                            super::editor_commands::leave(ui, editor_id);
+                        } else if let Some(old) = document.view.unseen.take() {
+                            super::documents::record_replacement(
+                                ui.ctx(),
+                                editor_id,
+                                old,
+                                &document.content,
+                            );
                         }
                         // Sublime's typing model (multiple selections, auto-pairs, auto-indent)
                         // and editing commands (Cmd+/, Cmd+L, ...) run before TextEdit so it
                         // never sees their keys.
-                        let chord_k = super::editor_commands::chord_k(ui, editor_id);
+                        let chord_k = follows && super::editor_commands::chord_k(ui, editor_id);
                         // The completion list takes Up/Down/Enter/Tab while it is open.
                         let focused = ui.memory(|memory| memory.has_focus(editor_id));
                         let mut completed = false;
@@ -2042,6 +2056,7 @@ impl OxiApp {
 
             // Sublime's Next/Previous Modification walks the Git changes in place.
             if diff_decor.is_none()
+                && follows
                 && let Some(forward) = ui.input_mut(take_modification_key)
                 && let Some(line) = super::editor_logic::modification_target(
                     &git_line_changes,
@@ -2089,6 +2104,14 @@ pub(super) fn mark_document_edited(
 ) -> Option<super::MinimapGeometry> {
     document.content_revision = document.content_revision.wrapping_add(1);
     document.dirty = document.content != document.saved_content;
+    forget_layout(document)
+}
+
+/// Drops what was laid out from the text before it changed. Returns the old minimap, as
+/// [`mark_document_edited`] does.
+pub(super) fn forget_layout(
+    document: &mut crate::app::state::EditorDocument,
+) -> Option<super::MinimapGeometry> {
     // On large files (> 1k lines), keep the existing minimap geometry while actively typing so
     // we don't rescan 40k lines of indentation on every keystroke; `minimap::refresh` rebuilds
     // both indentation and syntax colors once typing settles.
@@ -2209,7 +2232,7 @@ mod tests {
                         theme_ready = true;
                         return;
                     }
-                    app.render_editor_body(ui, &app.followed_pane().unwrap());
+                    app.render_editor_body(ui, &app.followed_pane().unwrap(), None);
                 },
                 app,
             );
@@ -2323,7 +2346,7 @@ mod tests {
                         theme_ready = true;
                         return;
                     }
-                    app.render_editor_body(ui, &app.followed_pane().unwrap());
+                    app.render_editor_body(ui, &app.followed_pane().unwrap(), None);
                 },
                 app,
             );
@@ -2366,8 +2389,8 @@ mod tests {
         let mut window = add_to_chat::window(app);
         add_to_chat::add_editor_selection(&mut window, &folder);
         // Kept while another field has the keys, unlike `editor_selection_chars`.
-        let ids = &window.state().conv.editor.text_edit_ids;
-        let text = ids[&folder.0.join("a.rs")];
+        let document = window.state().conv.editor.active_document().unwrap();
+        let text = document.view.text_edit.unwrap();
         let selected = |window: &egui_kittest::Harness<'_, OxiApp>| {
             let state = egui::TextEdit::load_state(&window.ctx, text).unwrap();
             let selection = state.cursor.char_range().unwrap();

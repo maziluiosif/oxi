@@ -361,10 +361,9 @@ impl OxiApp {
                 });
                 if converted != document.content {
                     let old = std::mem::replace(&mut document.content, converted);
-                    let new = document.content.clone();
                     let is_scratchpad = document.is_scratchpad;
                     super::editor_body::mark_document_edited(document);
-                    self.record_replacement_undo(ui.ctx(), index, old, new);
+                    super::documents::record_replacement_undo(ui.ctx(), document, old);
                     if is_scratchpad {
                         self.autosave_scratchpad(index);
                     }

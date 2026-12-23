@@ -107,9 +107,8 @@ impl OxiApp {
         let Some(old) = tidy_document(&self.conv.settings.editor, document) else {
             return;
         };
-        let new = document.content.clone();
         if let Some(ctx) = ctx {
-            self.record_replacement_undo(ctx, index, old, new);
+            super::documents::record_replacement_undo(ctx, document, old);
         }
     }
 }

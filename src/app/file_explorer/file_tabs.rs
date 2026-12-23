@@ -4,12 +4,13 @@
 //! The layout ([`super::super::layout`]) says which files are open as tabs and which tab is in
 //! front. The documents themselves stay in `EditorState.documents` (the shown worktree's) and
 //! `parked_documents` (the others'), one per path, and `EditorState.active` stays a cache of the
-//! document in front, as `Workspace.active` is for the current chat:
+//! document commands act on, as `Workspace.active` is for the current chat:
 //! - Whatever shows a document goes through [`OxiApp::show_document`], which opens or focuses
 //!   its tab.
-//! - [`OxiApp::follow_file_tabs`] runs every frame and brings the cache in line with the
-//!   layout: a file tab in front shows its document, loading it from disk the first time (tabs
-//!   restored after a restart load lazily); a chat in front hides the editor.
+//! - [`OxiApp::follow_file_tabs`] runs every frame and brings the documents and the cache in
+//!   line with the layout: the file tab in front of each group on screen has its document,
+//!   loaded from disk the first time (tabs restored after a restart load lazily); with only
+//!   chats in front the editor is hidden. `editor_pane` tells the groups' editors apart.
 //!
 //! A file is only open where it has a tab. With no project open, or before a remote worktree's
 //! tabs have loaded, nothing opens: every opener asks [`OxiApp::ensure_files_can_open`] first.
@@ -73,8 +74,9 @@ pub(crate) struct FileTabState {
     missing: HashSet<PathBuf>,
     /// Files whose tab could not load them; tried again when the tab is shown again.
     failed: HashSet<PathBuf>,
-    /// The tab in front last frame, to notice a tab coming to the front.
-    front: Option<(PathBuf, TabId)>,
+    /// The tabs in front of the groups on screen last frame, to notice a tab coming to the
+    /// front.
+    front: Vec<(PathBuf, TabId)>,
     /// Whether the window had focus last frame.
     pub(super) window_focused: bool,
     /// The tab in front when the file picker opened, shown again if the picker is cancelled.
@@ -82,9 +84,9 @@ pub(crate) struct FileTabState {
     /// Shows of this file open a preview tab there (a single click in Explorer: the focused
     /// group; an ⌥-click: the other group), also once a remote file has arrived.
     preview: Option<(PathBuf, Place)>,
-    /// The preview tab in front and its document's content revision: an edit makes it
-    /// permanent.
-    preview_revision: Option<(TabId, u64)>,
+    /// The preview tabs in front and their documents' content revisions: an edit makes such a
+    /// tab permanent.
+    preview_revisions: Vec<(TabId, u64)>,
     /// The diff and commit tabs' diffs and patches.
     pub(super) diffs: super::diff_tabs::DiffTabState,
 }
@@ -319,11 +321,7 @@ impl OxiApp {
         } else {
             format!("Opening {}…", path.display())
         };
-        if let Some(error) = self.conv.editor.error.clone()
-            && crate::ui::chrome::dismissible_notice(ui, "editor_error", &error)
-        {
-            self.conv.editor.error = None;
-        }
+        self.render_editor_error(ui, pane);
         ui.add_space(24.0);
         ui.vertical_centered(|ui| {
             ui.label(
@@ -354,6 +352,7 @@ impl OxiApp {
             None => self.open_command(key, false, Place::Active),
         };
         self.apply_layout(self.conv.active_workspace, command);
+        self.follow_pane();
     }
 
     /// A single click on a file in Explorer: its tab opens as a preview, which the next single
@@ -559,130 +558,101 @@ impl OxiApp {
         }
     }
 
-    /// Every frame: brings the shown document in line with the tab the editor shows
-    /// ([`OxiApp::editor_tab`]: the focused group's, or the other group's beside a chat).
-    /// A file tab whose document is not open yet loads it; a diff tab shows its file's document
-    /// in diff mode (see `diff_tabs`). A chat in front hides the editor. Files of the
-    /// worktree's tabs are looked for on disk when the window gains focus, and a file tab's when
-    /// it comes to the front. A preview tab whose document is edited becomes permanent.
+    /// Every frame: brings the documents in line with the tabs the groups on screen have in
+    /// front, then follows the one commands act on ([`OxiApp::editor_tab`]). A file tab whose
+    /// document is not open yet loads it; a diff tab shows its file's document in diff mode
+    /// (see `diff_tabs`). With no such tab in front the editor hides. Files of the worktree's
+    /// tabs are looked for on disk when the window gains focus, and a file tab's when it comes
+    /// to the front. A preview tab whose document is edited becomes permanent.
     pub(crate) fn follow_file_tabs(&mut self, window_focused: bool) {
-        let wi = self.conv.active_workspace;
-        let root = self.layout_root(wi);
-        if !self.layouts.is_loaded(&root) {
-            return;
-        }
-        let gained_focus = window_focused && !self.conv.editor.file_tabs.window_focused;
-        self.conv.editor.file_tabs.window_focused = window_focused;
-        let Some((tab, key)) = self.editor_tab().map(|(tab, key)| (tab, key.clone())) else {
-            self.hide_editor();
+        let root = self.layout_root(self.conv.active_workspace);
+        let Some(layout) = self.active_layout() else {
             return;
         };
-        let front = Some((root.clone(), tab));
-        let newly_shown = self.conv.editor.file_tabs.front != front;
-        self.conv.editor.file_tabs.front = front;
+        let groups = layout.groups();
+        let editor = &mut self.conv.editor;
+        editor
+            .other_sides
+            .retain(|(r, group), _| *r != root || groups.contains(group));
+        let gained_focus = window_focused && !editor.file_tabs.window_focused;
+        editor.file_tabs.window_focused = window_focused;
         if gained_focus {
             self.look_for_tab_files();
-        } else if newly_shown && let TabKey::File(path) = &key {
-            self.look_for_file(path);
         }
-        match &key {
-            TabKey::File(_) | TabKey::Untitled(_) | TabKey::Scratchpad => {}
-            TabKey::Diff { .. } => {
-                self.show_diff_tab(&root, &key, newly_shown);
-                self.promote_edited_preview(tab);
-                return;
-            }
-            TabKey::Commit(_) => {
-                self.show_commit_tab(&root, &key, newly_shown);
-                return;
-            }
-            _ => {
-                self.hide_editor();
-                return;
-            }
-        }
-        if newly_shown && let TabKey::File(path) = &key {
-            self.conv.editor.file_tabs.failed.remove(path);
-        }
-        let editor = &mut self.conv.editor;
-        match editor.documents.iter().position(|d| document_key(d) == key) {
-            Some(index) => {
-                if editor.active != Some(index) {
-                    editor.active = Some(index);
-                    editor.hidden_active = None;
+        let shown = self.editor_panes();
+        let front = shown.iter().map(|pane| (root.clone(), pane.tab)).collect();
+        let before = std::mem::replace(&mut self.conv.editor.file_tabs.front, front);
+        for pane in &shown {
+            let newly_shown = !before.contains(&(root.clone(), pane.tab));
+            match &pane.key {
+                key @ TabKey::Diff { .. } => self.keep_diff_tab(&root, key, newly_shown),
+                key @ TabKey::Commit(_) => self.keep_patch_tab(&root, key, newly_shown),
+                key => {
+                    if newly_shown && let TabKey::File(path) = key {
+                        self.look_for_file(path);
+                        self.conv.editor.file_tabs.failed.remove(path);
+                    }
+                    if self.document_of_tab(key).is_none() {
+                        self.load_tab_document(key);
+                    }
                 }
-                // The file's own tab shows its text; its diff waits for its diff tab.
-                self.park_document_diff(&root, index);
-            }
-            None => {
-                editor.active = None;
-                self.load_tab_document(&key);
             }
         }
-        self.promote_edited_preview(tab);
+        self.promote_edited_previews(&shown);
+        self.follow_pane();
     }
 
-    /// Editing the document of preview tab `tab`, in front, makes the tab permanent. A reload
-    /// from disk is no edit: the document stays clean.
-    fn promote_edited_preview(&mut self, tab: TabId) {
-        let root = self.layout_root(self.conv.active_workspace);
-        let preview = self
-            .layouts
-            .store
-            .layout(&root)
-            .and_then(|layout| layout.tab(tab))
-            .is_some_and(|t| t.preview());
-        let revision = self
-            .conv
-            .editor
-            .active_document()
-            .map(|document| (document.content_revision, document.is_dirty()));
-        let file_tabs = &mut self.conv.editor.file_tabs;
-        let Some((revision, dirty)) = revision.filter(|_| preview) else {
-            file_tabs.preview_revision = None;
-            return;
-        };
-        match file_tabs.preview_revision {
-            Some((shown, before)) if shown == tab && before != revision && dirty => {
-                file_tabs.preview_revision = None;
-                self.apply_layout(self.conv.active_workspace, Command::Promote(tab));
+    /// Editing the document of a preview tab, one of the panes `shown`, makes the tab permanent.
+    /// A reload from disk is no edit: the document stays clean.
+    fn promote_edited_previews(&mut self, shown: &[super::EditorPane]) {
+        let mut edited = Vec::new();
+        let mut revisions = Vec::new();
+        for pane in shown {
+            let preview = self
+                .active_layout()
+                .and_then(|layout| layout.tab(pane.tab))
+                .is_some_and(|tab| tab.preview());
+            let document = self.document_of_tab(&pane.key);
+            let Some(document) = document.filter(|_| preview) else {
+                continue;
+            };
+            let document = &self.conv.editor.documents[document];
+            let revision = document.content_revision;
+            let before = &self.conv.editor.file_tabs.preview_revisions;
+            let known = before.iter().find(|(tab, _)| *tab == pane.tab);
+            if known.is_some_and(|(_, before)| *before != revision) && document.is_dirty() {
+                edited.push(pane.tab);
+            } else {
+                revisions.push((pane.tab, revision));
             }
-            Some((shown, before)) if shown == tab && before == revision => {}
-            _ => file_tabs.preview_revision = Some((tab, revision)),
+        }
+        self.conv.editor.file_tabs.preview_revisions = revisions;
+        for tab in edited {
+            self.apply_layout(self.conv.active_workspace, Command::Promote(tab));
         }
     }
 
-    /// The chat is in front: the shown document waits behind it.
-    fn hide_editor(&mut self) {
-        let editor = &mut self.conv.editor;
-        if let Some(index) = editor.active.take() {
-            editor.hidden_active = Some(index);
-        }
-    }
-
-    /// Opens the document of a file tab that has none yet: a restored tab, or the scratchpad
-    /// after another worktree closed its tab. A tab that kept an unsaved buffer has its
-    /// document already (`hot_exit.rs`); an untitled tab without one comes back empty.
+    /// Opens the document of a file tab that has none yet, without showing the tab: a restored
+    /// tab, or the scratchpad after another worktree closed its tab. A tab that kept an unsaved
+    /// buffer has its document already (`hot_exit.rs`); an untitled tab without one comes back
+    /// empty.
     fn load_tab_document(&mut self, key: &TabKey) {
         match key {
-            TabKey::Scratchpad => self.open_scratchpad(),
+            TabKey::Scratchpad => self.push_scratchpad(),
             TabKey::Untitled(n) => self.push_untitled_document(*n),
             TabKey::File(path) => {
                 if self.conv.editor.file_tabs.failed.contains(path) {
                     return;
                 }
                 if crate::vfs::is_remote(path) {
-                    self.conv.editor.remote_io.open(path.clone(), false);
+                    self.conv.editor.remote_io.load_for_tab(path.clone());
                     return;
                 }
                 match super::documents::load_document(path) {
                     // Shown by its tab, as it is (a preview stays one).
                     Ok(loaded) => {
-                        let index = self.insert_loaded_document(path.clone(), loaded);
-                        let editor = &mut self.conv.editor;
-                        editor.active = Some(index);
-                        editor.hidden_active = None;
-                        editor.error = None;
+                        self.insert_loaded_document(path.clone(), loaded);
+                        self.conv.editor.error = None;
                     }
                     Err(error) => {
                         self.conv.editor.file_tabs.failed.insert(path.clone());

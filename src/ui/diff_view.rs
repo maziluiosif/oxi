@@ -410,6 +410,14 @@ impl DiffView {
         }
     }
 
+    /// F7 / Shift+F7: the next or previous change. For the diff that has the keys.
+    pub fn take_keys(&mut self, ui: &Ui) {
+        let (f7, shift) = ui.input(|i| (i.key_pressed(egui::Key::F7), i.modifiers.shift));
+        if f7 {
+            self.jump(!shift);
+        }
+    }
+
     /// Render toolbar + body into the remaining space. `source` labels where the diff comes
     /// from ("Working Tree", "Staged", …); `can_open` says whether a patch path exists on disk;
     /// `wrap` soft-wraps long lines to the panes' width.
@@ -466,11 +474,6 @@ impl DiffView {
             && first.y + first.h > content.height() * 0.8
         {
             self.pending_scroll = Some((first.y - content.height() / 3.0).max(0.0));
-        }
-
-        let (f7, shift) = ui.input(|i| (i.key_pressed(egui::Key::F7), i.modifiers.shift));
-        if f7 {
-            self.jump(!shift);
         }
 
         // Horizontal scrolling is shared by both panes so aligned rows stay aligned.

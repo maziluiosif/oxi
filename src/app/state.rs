@@ -188,20 +188,24 @@ pub struct EditorState {
     /// The other worktrees' open files, unsaved buffers included, by workspace root (see
     /// `file_explorer::worktree_files`).
     pub parked_documents: std::collections::BTreeMap<String, super::file_explorer::ParkedDocuments>,
+    /// The document of the tab the editor follows, which commands act on. Another group's editor
+    /// can show another document beside it.
     pub active: Option<usize>,
     /// Active tab remembered while the chat/agent view is shown.
     pub hidden_active: Option<usize>,
     pub error: Option<String>,
-    /// Find and the caret of the group whose tab the editor follows.
+    /// The group whose tab `active` is the document of (see `file_explorer::editor_pane`), kept
+    /// while no group shows a file.
+    pub(crate) group: Option<super::file_explorer::EditorGroup>,
+    /// Find and the caret of `group`.
     pub side: super::file_explorer::EditorSide,
+    /// The same of the other groups.
+    pub(crate) other_sides: super::file_explorer::OtherSides,
     /// Return keyboard focus to the editor on its next render (definition/history jumps).
     pub focus_editor_next_frame: bool,
     /// Document opened explicitly from GitPanel. Only this document receives full-row Git
     /// highlighting; normal editor/Explorer/file-picker opens retain gutter-only markers.
     pub git_full_highlight_path: Option<PathBuf>,
-    /// The `TextEdit` id each open document was last drawn with, so edits made from outside
-    /// the editor (diff block reverts) join its undo history.
-    pub text_edit_ids: std::collections::HashMap<PathBuf, eframe::egui::Id>,
     /// Select and reveal this byte range after opening a definition target.
     pub navigation_target: Option<(PathBuf, std::ops::Range<usize>)>,
     /// Navigate from the editor caret on the next render (normally requested by F12).

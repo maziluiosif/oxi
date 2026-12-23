@@ -26,6 +26,7 @@ use crate::theme::{
 
 use super::OxiApp;
 use super::add_to_chat::{ChatContent, ChatText};
+use super::layout::GroupId;
 
 /// Documents read for their text up to this size.
 const MAX_DOCUMENT_BYTES: u64 = 50 * 1024 * 1024;
@@ -111,7 +112,6 @@ impl OxiApp {
                 let zoom = ctx.zoom_factor().max(0.1);
                 for drop in native_drops {
                     let drop_pos = egui::pos2(drop.window_pos.x / zoom, drop.window_pos.y / zoom);
-                    let into_editor = self.drop_targets_editor(ctx, Some(drop_pos));
                     let mut raw_attached = false;
                     let mut refused = Vec::new();
                     for (name, bytes) in drop.raw_images {
@@ -131,7 +131,7 @@ impl OxiApp {
                         self.notify_composer(refused.join(" "));
                     }
                     if !drop.paths.is_empty() {
-                        self.attach_paths(drop.paths, into_editor);
+                        self.drop_paths(ctx, drop.paths, Some(drop_pos));
                     }
                 }
                 true
@@ -164,9 +164,21 @@ impl OxiApp {
         }
         if !paths.is_empty() {
             let pointer_pos = ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos()));
-            let into_editor = self.drop_targets_editor(ctx, pointer_pos);
-            self.attach_paths(paths, into_editor);
+            self.drop_paths(ctx, paths, pointer_pos);
         }
+    }
+
+    /// Files dropped at `pos`: an editor there opens them in its group, else they go to the
+    /// composer.
+    fn drop_paths(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, pos: Option<egui::Pos2>) {
+        let into_editor = self.drop_targets_editor(ctx, pos);
+        if into_editor
+            && let Some((group, _)) = self.editor_at(ctx, pos)
+            && self.shown_groups().contains(&group)
+        {
+            self.focus_group(group);
+        }
+        self.attach_paths(paths, into_editor);
     }
 
     /// Paint a clear drop-target highlight over the composer (or editor pane) while dragging files
@@ -181,7 +193,7 @@ impl OxiApp {
         };
         let into_editor = self.drop_targets_editor(ctx, pos);
         let target_rect = if into_editor {
-            self.current_editor_rect(ctx)
+            self.editor_at(ctx, pos).map(|(_, rect)| rect)
         } else {
             self.conv.composer.last_card_rect
         };
@@ -252,14 +264,17 @@ impl OxiApp {
         None
     }
 
-    fn current_editor_rect(&self, ctx: &egui::Context) -> Option<egui::Rect> {
+    /// The editor on screen at `pos` and its group; without a position, the one commands act on.
+    fn editor_at(
+        &self,
+        ctx: &egui::Context,
+        pos: Option<egui::Pos2>,
+    ) -> Option<(GroupId, egui::Rect)> {
         let frame_nr = ctx.cumulative_frame_nr();
         self.conv
             .editor
-            .side
-            .editor_area
-            .filter(|(nr, _)| frame_nr.saturating_sub(*nr) <= 1)
-            .map(|(_, rect)| rect)
+            .drawn_editors(frame_nr)
+            .find(|(_, rect)| pos.is_none_or(|pos| rect.contains(pos)))
     }
 
     /// True only when the drop explicitly lands on a visible editor pane (and not the composer).
@@ -268,14 +283,13 @@ impl OxiApp {
             return false;
         }
         let composer_rect = self.conv.composer.last_card_rect;
-        let editor_rect = self.current_editor_rect(ctx);
         match drop_pos {
             Some(pos) => {
                 // Dropping over the composer ALWAYS attaches to the prompt, even in split view.
                 if composer_rect.is_some_and(|r| r.expand(12.0).contains(pos)) {
                     return false;
                 }
-                editor_rect.is_some_and(|r| r.contains(pos))
+                self.editor_at(ctx, Some(pos)).is_some()
             }
             // Without coordinates (some Windows/Linux drags), only open in the editor when the
             // composer is not visible on screen (fullscreen editor, not split with chat).

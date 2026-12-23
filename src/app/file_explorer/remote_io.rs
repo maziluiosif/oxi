@@ -8,6 +8,7 @@ use std::time::SystemTime;
 use eframe::egui;
 
 use super::super::OxiApp;
+use super::super::layout::TabKey;
 use super::documents::{LoadedDocument, load_document};
 
 enum Done {
@@ -33,7 +34,8 @@ enum SaveOutcome {
 pub(crate) struct RemoteIo {
     tx: mpsc::Sender<Done>,
     rx: mpsc::Receiver<Done>,
-    opening: Vec<PathBuf>,
+    /// Paths being read, and whether to show the file then: a tab's own file only loads.
+    opening: Vec<(PathBuf, bool)>,
     /// Paths being saved, and whether Save was pressed again meanwhile.
     saving: Vec<(PathBuf, bool)>,
     ctx: Option<egui::Context>,
@@ -57,11 +59,22 @@ impl RemoteIo {
         self.saving.iter().any(|(p, _)| p == path)
     }
 
+    /// Reads `path` and shows it.
     pub(super) fn open(&mut self, path: PathBuf, reveal: bool) {
-        if self.opening.contains(&path) {
+        self.read(path, reveal, true);
+    }
+
+    /// Reads `path` for the tab that has it, which stays where it is.
+    pub(super) fn load_for_tab(&mut self, path: PathBuf) {
+        self.read(path, false, false);
+    }
+
+    fn read(&mut self, path: PathBuf, reveal: bool, show: bool) {
+        if let Some((_, shown)) = self.opening.iter_mut().find(|(p, _)| *p == path) {
+            *shown |= show;
             return;
         }
-        self.opening.push(path.clone());
+        self.opening.push((path.clone(), show));
         let job_path = path.clone();
         if !self.spawn(move || {
             let path = job_path;
@@ -72,7 +85,7 @@ impl RemoteIo {
                 result,
             }
         }) {
-            self.opening.retain(|p| *p != path);
+            self.opening.retain(|(p, _)| *p != path);
         }
     }
 
@@ -138,8 +151,16 @@ impl OxiApp {
                     reveal,
                     result,
                 } => {
-                    self.conv.editor.remote_io.opening.retain(|p| *p != path);
-                    self.finish_remote_open(path, reveal, result);
+                    let opening = &mut self.conv.editor.remote_io.opening;
+                    let show = opening
+                        .iter()
+                        .position(|(p, _)| *p == path)
+                        .is_none_or(|at| opening.remove(at).1);
+                    if show {
+                        self.finish_remote_open(path, reveal, result);
+                    } else {
+                        self.finish_tab_load(path, result);
+                    }
                 }
                 Done::Saved {
                     path,
@@ -184,6 +205,35 @@ impl OxiApp {
             Ok(loaded) => self.push_loaded_document(path, loaded, reveal),
             Err(error) => {
                 // A tab waiting for it shows the error instead of asking again every frame.
+                self.conv.editor.file_tabs.failed(path);
+                self.conv.editor.error = Some(error);
+            }
+        }
+    }
+
+    /// The file of a tab arrived. Another worktree can be shown by now, or the tab closed.
+    pub(super) fn finish_tab_load(
+        &mut self,
+        path: PathBuf,
+        result: Result<super::documents::LoadedDocument, String>,
+    ) {
+        let key = TabKey::File(path);
+        let wanted = self
+            .active_layout()
+            .is_some_and(|layout| layout.find(&key).is_some());
+        let TabKey::File(path) = key else {
+            return;
+        };
+        if !wanted || self.conv.editor.documents.iter().any(|d| d.path == path) {
+            return;
+        }
+        match result {
+            Ok(loaded) => {
+                self.insert_loaded_document(path, loaded);
+                self.conv.editor.error = None;
+                self.refollow_file_tabs();
+            }
+            Err(error) => {
                 self.conv.editor.file_tabs.failed(path);
                 self.conv.editor.error = Some(error);
             }

@@ -14,20 +14,21 @@ impl OxiApp {
         if !self.ensure_files_can_open() {
             return;
         }
+        let documents = &self.conv.editor.documents;
+        let open = documents.iter().position(|d| d.is_scratchpad);
+        let index = open.unwrap_or_else(|| {
+            self.push_scratchpad();
+            self.conv.editor.error = None;
+            self.conv.editor.documents.len() - 1
+        });
+        self.show_document(index);
+        self.conv.editor.focus_editor_next_frame = true;
+    }
+
+    /// Opens the scratchpad's document, for its tab to show.
+    pub(super) fn push_scratchpad(&mut self) {
         let path = crate::scratchpad::path();
         let _guard = crate::scratchpad::lock(&path);
-        if let Some(index) = self
-            .conv
-            .editor
-            .documents
-            .iter()
-            .position(|document| document.is_scratchpad)
-        {
-            self.show_document(index);
-            self.conv.editor.focus_editor_next_frame = true;
-            return;
-        }
-
         let content = std::fs::read_to_string(&path).unwrap_or_default();
         let disk_modified = std::fs::metadata(&path)
             .and_then(|metadata| metadata.modified())
@@ -53,9 +54,6 @@ impl OxiApp {
             media: None,
             diff: None,
         });
-        self.show_document(self.conv.editor.documents.len() - 1);
-        self.conv.editor.error = None;
-        self.conv.editor.focus_editor_next_frame = true;
     }
 
     pub(super) fn autosave_scratchpad(&mut self, index: usize) {
@@ -406,8 +404,7 @@ impl OxiApp {
             // A tab without unsaved changes follows the disk; the old text stays one undo away,
             // so an agent's edit to an open file can be taken back from the editor.
             if let Some(old) = document.sync_from_disk_keeping_old() {
-                let new = document.content.clone();
-                self.record_replacement_undo(ctx, index, old, new);
+                record_replacement_undo(ctx, document, old);
             }
         }
     }
@@ -483,49 +480,12 @@ impl OxiApp {
                 document.dirty = false;
                 continue;
             }
-            let old = std::mem::replace(&mut document.content, content.clone());
+            let old = std::mem::replace(&mut document.content, content);
             document.syntax_state = None;
             let _ = super::editor_body::mark_document_edited(document);
-            self.record_path_replacement_undo(ctx, &path, old, content);
+            record_replacement_undo(ctx, document, old);
             ctx.request_repaint();
         }
-    }
-
-    /// Make a whole-text replacement of tab `index` one undo step in its editor.
-    pub(super) fn record_replacement_undo(
-        &self,
-        ctx: &egui::Context,
-        index: usize,
-        old: String,
-        new: String,
-    ) {
-        self.record_path_replacement_undo(ctx, &self.conv.editor.documents[index].path, old, new);
-    }
-
-    /// Make a whole-text replacement of the tab showing `path` one undo step in its editor,
-    /// also while its worktree is in the background.
-    fn record_path_replacement_undo(
-        &self,
-        ctx: &egui::Context,
-        path: &Path,
-        old: String,
-        new: String,
-    ) {
-        let Some(id) = self.conv.editor.text_edit_ids.get(path).copied() else {
-            return;
-        };
-        let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id) else {
-            return;
-        };
-        let mut undoer = state.undoer();
-        let before = state.cursor.char_range().unwrap_or_default();
-        let caret = caret_after_replacement(&old, &new, before.primary.index.0);
-        undoer.add_undo(&(before, old));
-        let after = egui::text::CCursorRange::one(egui::text::CCursor::new(caret));
-        undoer.add_undo(&(after, new));
-        state.set_undoer(undoer);
-        state.cursor.set_char_range(Some(after));
-        state.store(ctx, id);
     }
 
     pub(super) fn reload_editor_file(&mut self, index: usize) {
@@ -537,6 +497,37 @@ impl OxiApp {
             Err(error) => self.conv.editor.error = Some(format!("Could not reload file: {error}")),
         }
     }
+}
+
+/// Make the replacement of `document`'s whole text `old`, already made, one undo step in the
+/// editor it was last drawn in. Its other tabs find out when they are drawn next.
+pub(super) fn record_replacement_undo(ctx: &egui::Context, document: &EditorDocument, old: String) {
+    // With a change this tab has not seen yet, the replacement joins it.
+    if document.view.unseen.is_none()
+        && let Some(id) = document.view.text_edit
+    {
+        record_replacement(ctx, id, old, &document.content);
+    }
+}
+
+/// Make the change from `old` to `new` one undo step of the `TextEdit` `id`, its caret staying
+/// where it was in the text.
+pub(super) fn record_replacement(ctx: &egui::Context, id: egui::Id, old: String, new: &str) {
+    if old == new {
+        return;
+    }
+    let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id) else {
+        return;
+    };
+    let mut undoer = state.undoer();
+    let before = state.cursor.char_range().unwrap_or_default();
+    let caret = caret_after_replacement(&old, new, before.primary.index.0);
+    undoer.add_undo(&(before, old));
+    let after = egui::text::CCursorRange::one(egui::text::CCursor::new(caret));
+    undoer.add_undo(&(after, new.to_owned()));
+    state.set_undoer(undoer);
+    state.cursor.set_char_range(Some(after));
+    state.store(ctx, id);
 }
 
 /// Where a caret at char `caret` of `old` belongs once the text became `new`: it stays before

@@ -3,12 +3,13 @@
 //!
 //! - A diff of a file that opens as text (or as an image) shows the file's document in diff
 //!   mode. It is the document the file's tab shows, so an edit on the working side is an edit
-//!   of the file. The document carries the diff of the tab in front (`EditorDocument.diff`);
-//!   the diffs of the other tabs wait here, with their scroll and their place, until their tab
-//!   comes back to the front.
+//!   of the file. The document carries the diff of one of its tabs (`EditorDocument.diff`), as
+//!   part of that tab's view of it; the views of its other tabs wait here, with their scroll and
+//!   their place, until their tab is drawn ([`OxiApp::bring_up_view`]).
 //! - A commit, and a diff of a file with no text to edit (deleted, binary, a remote file not
 //!   open yet), shows Git's patch. Git answers one patch request at a time (`GitState.diff`);
-//!   each patch tab asks for its own when it comes to the front and keeps the last answer.
+//!   each patch tab asks for its own when it comes to the front and keeps the last answer. Of
+//!   several on screen, Git keeps the one commands act on current.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -17,6 +18,9 @@ use eframe::egui::{self, Ui};
 
 use super::super::OxiApp;
 use super::super::layout::{Place, TabKey};
+use super::super::state::EditorDocument;
+use super::editor_pane::TabView;
+use super::file_tabs::document_key;
 use super::{DiffSource, DocumentDiff, EditorPane, MediaKind};
 use crate::git::GitOp;
 use crate::ui::diff_view::{BlockAction, DiffView};
@@ -25,8 +29,8 @@ use crate::ui::diff_view::{BlockAction, DiffView};
 /// tabs are cheap to rebuild from Git.
 #[derive(Default)]
 pub(crate) struct DiffTabState {
-    /// Diffs of diff tabs that are not in front.
-    parked: HashMap<(PathBuf, TabKey), DocumentDiff>,
+    /// What tabs keep of their document while another tab of it has it.
+    views: HashMap<(PathBuf, TabKey), TabView>,
     /// Commits, and diffs shown as Git's patch.
     patches: HashMap<(PathBuf, TabKey), Patch>,
 }
@@ -164,25 +168,22 @@ impl OxiApp {
             return;
         }
         let slot = (root.to_path_buf(), key.clone());
-        let parked = &mut self.conv.editor.file_tabs.diffs.parked;
-        match parked.get_mut(&slot) {
+        let views = &mut self.conv.editor.file_tabs.diffs.views;
+        match views.get_mut(&slot).and_then(|view| view.diff.as_mut()) {
             Some(diff) => diff.reveal_change(line),
             None => {
-                parked.insert(
-                    slot,
-                    DocumentDiff::new(source.clone(), relative.to_owned(), line),
-                );
+                let diff = DocumentDiff::new(source.clone(), relative.to_owned(), line);
+                views.insert(slot, TabView::of_diff(diff));
             }
         }
     }
 
-    /// Every frame while diff tab `key` of worktree `root` is in front: its file's document
+    /// Every frame while diff tab `key` of worktree `root` is on screen: its file's document
     /// shows its diff, loaded first if need be; a file with no text to edit shows Git's patch.
-    pub(super) fn show_diff_tab(&mut self, root: &Path, key: &TabKey, newly_shown: bool) {
-        let TabKey::Diff { path, source } = key else {
+    pub(super) fn keep_diff_tab(&mut self, root: &Path, key: &TabKey, newly_shown: bool) {
+        let TabKey::Diff { path, .. } = key else {
             return;
         };
-        let slot = (root.to_path_buf(), key.clone());
         let open = self.conv.editor.documents.iter().position(|d| {
             !d.is_scratchpad && d.path == *path && d.media.is_none_or(|m| m == MediaKind::Image)
         });
@@ -193,44 +194,23 @@ impl OxiApp {
             None => None,
         };
         let Some(index) = index else {
-            self.show_patch_tab(slot, newly_shown);
+            self.keep_patch_tab(root, key, newly_shown);
             return;
         };
+        let slot = (root.to_path_buf(), key.clone());
         self.conv.editor.file_tabs.diffs.patches.remove(&slot);
-        let current = self.conv.editor.documents[index]
-            .diff
-            .as_ref()
-            .map(|diff| diff.source.clone());
-        if current.as_ref() != Some(source) {
-            self.park_document_diff(root, index);
-            let diff = match self.conv.editor.file_tabs.diffs.parked.remove(&slot) {
-                Some(diff) => diff,
-                None => DocumentDiff::new(source.clone(), self.repo_relative(path), None),
-            };
-            self.conv.editor.documents[index].diff = Some(diff);
-        }
-        let editor = &mut self.conv.editor;
-        if editor.active != Some(index) {
-            editor.active = Some(index);
-            editor.hidden_active = None;
-        }
+        self.bring_up_view(root, index, key);
     }
 
-    /// Every frame while commit tab `key` of worktree `root` is in front.
-    pub(super) fn show_commit_tab(&mut self, root: &Path, key: &TabKey, newly_shown: bool) {
-        self.show_patch_tab((root.to_path_buf(), key.clone()), newly_shown);
-    }
-
-    /// A tab showing Git's patch is in front: the editor steps aside, and Git is asked for the
-    /// patch when the tab comes to the front, or again when another view took Git's place
-    /// before this tab got its answer. Git's answer is kept when it is this tab's (and Git's
-    /// refreshes keep it current); a failure is shown, not asked again.
-    fn show_patch_tab(&mut self, slot: (PathBuf, TabKey), newly_shown: bool) {
-        if let Some(index) = self.conv.editor.active.take() {
-            self.conv.editor.hidden_active = Some(index);
-        }
+    /// Every frame while tab `key` of worktree `root`, showing Git's patch, is on screen: Git is
+    /// asked for the patch when the tab comes to the front, or again when another view took
+    /// Git's place before this tab got its answer. Git's answer is kept when it is this tab's;
+    /// a failure is shown, not asked again. Git's refreshes keep one patch current, which is
+    /// the one commands act on: another beside it stays as it last was.
+    pub(super) fn keep_patch_tab(&mut self, root: &Path, key: &TabKey, newly_shown: bool) {
+        let followed = self.editor_tab().is_some_and(|(_, shown)| shown == key);
         let generation = self.conv.git.view_generation;
-        let repo_key = self.repo_key(&slot.1);
+        let repo_key = self.repo_key(key);
         let answer = patch_title(&repo_key).and_then(|title| {
             self.conv
                 .git
@@ -245,14 +225,15 @@ impl OxiApp {
             .file_tabs
             .diffs
             .patches
-            .entry(slot)
+            .entry((root.to_path_buf(), key.clone()))
             .or_default();
         if let Some(text) = answer
             && patch.text.as_ref() != Some(text)
         {
             patch.text = Some(text.clone());
         }
-        let replaced = answer.is_none() && self.conv.git.diff.is_some();
+        let replaced =
+            answer.is_none() && self.conv.git.diff.is_some() && (followed || patch.text.is_none());
         let ask = newly_shown || (replaced && patch.asked_at != Some(generation));
         if !ask {
             return;
@@ -292,28 +273,35 @@ impl OxiApp {
         Some(self.insert_loaded_document(path.to_path_buf(), loaded))
     }
 
-    /// Takes document `index`'s diff off it, keeping it for its tab.
-    pub(super) fn park_document_diff(&mut self, root: &Path, index: usize) {
-        let Some(document) = self.conv.editor.documents.get_mut(index) else {
+    /// Document `index` of worktree `root` has the view of its tab `key` from now on: the diff
+    /// it shows, its selections, what was laid out for it. The view it had waits for its own tab.
+    pub(super) fn bring_up_view(&mut self, root: &Path, index: usize, key: &TabKey) {
+        let Some(document) = self.conv.editor.documents.get(index) else {
             return;
         };
-        let Some(diff) = document.diff.take() else {
+        let before = view_key(document);
+        if before == *key {
             return;
-        };
-        let key = TabKey::Diff {
-            path: document.path.clone(),
-            source: diff.source.clone(),
-        };
-        self.conv
-            .editor
-            .file_tabs
-            .diffs
-            .parked
-            .insert((root.to_path_buf(), key), diff);
+        }
+        let slot = (root.to_path_buf(), key.clone());
+        let views = &mut self.conv.editor.file_tabs.diffs.views;
+        let mut view = views.remove(&slot).unwrap_or_default();
+        if let TabKey::Diff { path, source } = key
+            && view.diff.is_none()
+        {
+            let relative = self.repo_relative(path);
+            view.diff = Some(DocumentDiff::new(source.clone(), relative, None));
+        }
+        view.swap(&mut self.conv.editor.documents[index]);
+        let open = self.layouts.store.layout(root);
+        if open.is_some_and(|layout| layout.find(&before).is_some()) {
+            let views = &mut self.conv.editor.file_tabs.diffs.views;
+            views.insert((slot.0, before), view);
+        }
     }
 
-    /// Drops the diffs and patches of worktree `root`'s closed tabs, including a diff still on
-    /// a shown document.
+    /// Drops the views and patches of worktree `root`'s closed tabs, including a diff still on
+    /// an open document.
     pub(crate) fn forget_closed_diff_tabs(&mut self, root: &Path) {
         let Some(layout) = self.layouts.store.layout(root) else {
             return;
@@ -323,11 +311,10 @@ impl OxiApp {
             .into_iter()
             .flat_map(|g| layout.group(g).map_or(&[][..], |g| g.tabs()).to_vec())
             .filter_map(|tab| layout.tab(tab).map(|t| t.key().clone()))
-            .filter(|key| matches!(key, TabKey::Diff { .. } | TabKey::Commit(_)))
             .collect();
         let diffs = &mut self.conv.editor.file_tabs.diffs;
         diffs
-            .parked
+            .views
             .retain(|(r, key), _| r != root || open.contains(key));
         let patches = diffs.patches.len();
         diffs
@@ -342,14 +329,10 @@ impl OxiApp {
             self.request(GitOp::ClearDiff);
         }
         for document in &mut self.conv.editor.documents {
-            let closed = document.diff.as_ref().is_some_and(|diff| {
-                !open.contains(&TabKey::Diff {
-                    path: document.path.clone(),
-                    source: diff.source.clone(),
-                })
-            });
-            if closed {
-                document.diff = None;
+            if document.diff.is_some() && !open.contains(&view_key(document)) {
+                let slot = (root.to_path_buf(), document_key(document));
+                let views = &mut self.conv.editor.file_tabs.diffs.views;
+                views.remove(&slot).unwrap_or_default().swap(document);
             }
         }
     }
@@ -399,6 +382,7 @@ impl OxiApp {
         let remote = crate::vfs::is_remote(&root);
         let can_open = |path: &str| remote || root.join(path).is_file();
         let wrap = self.conv.settings.editor.word_wrap;
+        let follows = self.conv.editor.follows(pane);
         let error = self.conv.git.error.clone();
         let Some(patch) = self.conv.editor.file_tabs.diffs.patches.get_mut(&slot) else {
             return;
@@ -425,6 +409,9 @@ impl OxiApp {
         let Some(view) = patch.view.as_mut() else {
             return;
         };
+        if follows {
+            view.take_keys(ui);
+        }
         let action = view.show(
             ui,
             &repo_key.view_label(),
@@ -435,6 +422,17 @@ impl OxiApp {
         if let Some(action) = action {
             self.apply_diff_action(action);
         }
+    }
+}
+
+/// The tab whose view `document` has.
+fn view_key(document: &EditorDocument) -> TabKey {
+    match &document.diff {
+        Some(diff) => TabKey::Diff {
+            path: document.path.clone(),
+            source: diff.source.clone(),
+        },
+        None => document_key(document),
     }
 }
 

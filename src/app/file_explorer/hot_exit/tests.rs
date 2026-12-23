@@ -489,3 +489,76 @@ fn a_draft_the_file_on_disk_already_holds_comes_back_saved_and_goes() {
     assert!(!second.changed_on_disk_shown());
     assert!(folder.drafts().is_empty());
 }
+
+#[test]
+fn quitting_with_a_file_in_each_group_keeps_the_edits_of_both() {
+    let folder = Folder::new(&["a.rs", "b.rs"]);
+    let mut first = launch(&folder);
+    first.open_editor_file(folder.join("a.rs"));
+    first.preview_editor_file_beside(folder.join("b.rs"));
+    frame(&mut first);
+    type_text(&mut first, "right edits");
+    first.focus_other_group();
+    frame(&mut first);
+    type_text(&mut first, "left edits");
+    frame(&mut first);
+    assert_eq!(first.unsaved_files_in_workspace(0).len(), 2);
+    quit(&mut first);
+    assert_eq!(folder.drafts().len(), 2);
+    assert!(
+        first
+            .conv
+            .editor
+            .documents
+            .iter()
+            .all(|d| !first.lost_on_quit(0, d)),
+        "nothing to ask about"
+    );
+    drop(first);
+
+    let mut second = launch(&folder);
+    let panes: Vec<_> = second
+        .editor_panes()
+        .iter()
+        .map(|pane| second.conv.editor.document_of(pane).expect("it is open"))
+        .map(|d| (d.content.clone(), d.is_dirty()))
+        .collect();
+    assert_eq!(
+        panes,
+        [("left edits".into(), true), ("right edits".into(), true)]
+    );
+    assert_eq!(shown(&second), ("left edits".into(), true));
+    second.focus_other_group();
+    assert_eq!(shown(&second), ("right edits".into(), true));
+    let on_disk = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
+    assert_eq!(on_disk("a.rs"), "a.rs on disk");
+    assert_eq!(on_disk("b.rs"), "b.rs on disk");
+}
+
+#[test]
+fn quitting_asks_about_the_edits_of_both_groups_diffs_and_saves_both() {
+    use egui_kittest::kittest::Queryable as _;
+
+    let folder = Folder::new(&["a.rs", "b.rs"]);
+    let mut app = launch(&folder);
+    app.open_diff_tab("a.rs", DiffSource::WorkTree, None, false);
+    app.preview_diff_beside("b.rs", DiffSource::WorkTree);
+    frame(&mut app);
+    type_text(&mut app, "right edits");
+    app.focus_other_group();
+    type_text(&mut app, "left edits");
+    frame(&mut app);
+
+    let mut harness = quit_harness(app);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Save before quitting?").is_some());
+    for name in ["a.rs", "b.rs"] {
+        assert!(harness.query_by_label_contains(name).is_some(), "{name}");
+    }
+    harness.get_by_label("Save all & quit").click();
+    harness.run_steps(3);
+    assert!(harness.state().conv.editor.allow_exit);
+    let on_disk = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
+    assert_eq!(on_disk("a.rs"), "left edits");
+    assert_eq!(on_disk("b.rs"), "right edits");
+}

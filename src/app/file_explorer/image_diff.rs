@@ -445,7 +445,7 @@ fn swipe_view(ui: &mut Ui, body: Rect, old: &Shown<'_>, new: &Shown<'_>, path: &
         return;
     };
 
-    let split_id = egui::Id::new(("oxi_image_diff_split", path));
+    let split_id = ui.id().with(("oxi_image_diff_split", path));
     let mut fraction = ui
         .ctx()
         .data(|d| d.get_temp::<f32>(split_id))

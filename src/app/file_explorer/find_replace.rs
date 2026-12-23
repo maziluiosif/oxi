@@ -13,8 +13,10 @@ use super::super::OxiApp;
 use super::editor_logic::char_index_to_byte;
 use super::{EditorLayoutCache, EditorPane, FindOptions, FindResults, find_matches};
 
-pub(crate) const FIND_FIELD_ID: &str = "workspace_editor_find";
-const REPLACE_FIELD_ID: &str = "workspace_editor_replace";
+/// The query field of `pane`'s group.
+pub(crate) fn find_field_id(pane: &EditorPane) -> egui::Id {
+    egui::Id::new(("workspace_editor_find", &pane.group))
+}
 
 const ROW_HEIGHT: f32 = 26.0;
 const ROW_GAP: f32 = 6.0;
@@ -242,6 +244,7 @@ impl OxiApp {
 
     pub(super) fn render_find_replace(&mut self, ui: &mut Ui, pane: &EditorPane) {
         let editor = &mut self.conv.editor;
+        let follows = editor.follows(pane);
         let results = editor.find_results(pane);
         let side = editor.side_of_mut(pane);
         let query_changed =
@@ -286,8 +289,13 @@ impl OxiApp {
         } else {
             egui::Modifiers::CTRL.plus(egui::Modifiers::ALT)
         };
-        let find_id = egui::Id::new(FIND_FIELD_ID);
-        let replace_id = egui::Id::new(REPLACE_FIELD_ID);
+        let find_id = find_field_id(pane);
+        let replace_id = find_id.with("replace");
+        if !follows {
+            for id in [find_id, replace_id] {
+                ui.memory_mut(|memory| memory.surrender_focus(id));
+            }
+        }
         if std::mem::take(&mut side.find_select_query_next_frame) {
             select_all_text(ui.ctx(), find_id, &side.find_query);
         }
@@ -380,7 +388,7 @@ impl OxiApp {
             let clicked = toggle_button(ui, toggle_rect(index + 1), id, *flag, label)
                 .on_hover_text(format!("{tip}  ({modifier_label}{key:?})"))
                 .clicked();
-            let shortcut = ui.input_mut(|input| input.consume_key(toggle_modifier, key));
+            let shortcut = follows && ui.input_mut(|input| input.consume_key(toggle_modifier, key));
             if clicked || shortcut {
                 *flag = !*flag;
             }

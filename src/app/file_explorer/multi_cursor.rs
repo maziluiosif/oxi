@@ -43,9 +43,27 @@ impl Sel {
     }
 }
 
+/// Tells an open document's editors from any other's, for as long as it is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DocumentId(u64);
+
+impl Default for DocumentId {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 /// Per-document editor state that is not text: extra selections, folds, bookmarks.
 #[derive(Default)]
 pub(crate) struct DocumentView {
+    pub id: DocumentId,
+    /// The `TextEdit` the document was last drawn with, so edits made from outside the editor
+    /// (diff block reverts) join its undo history.
+    pub text_edit: Option<egui::Id>,
+    /// The text as this tab last had it, once another tab of the document changed it: the
+    /// change joins this one's undo history when it gets the keys.
+    pub unseen: Option<String>,
     /// Selections besides `TextEdit`'s own (the primary), valid for `extra_revision`.
     pub extra: Vec<Sel>,
     pub extra_revision: u64,
@@ -78,6 +96,24 @@ pub(crate) struct DocumentView {
     pub completion_pick: Option<String>,
     /// Where the text was laid out on screen last frame (for tests that point at text).
     pub galley_pos: egui::Pos2,
+}
+
+impl DocumentView {
+    /// Trades with `other` what each tab of a document keeps for itself, its selections and what
+    /// goes with them. Folds, bookmarks and the rest stay the document's.
+    pub(super) fn swap_tab_state(&mut self, other: &mut Self) {
+        use std::mem::swap;
+        swap(&mut self.text_edit, &mut other.text_edit);
+        swap(&mut self.unseen, &mut other.unseen);
+        swap(&mut self.extra, &mut other.extra);
+        swap(&mut self.extra_revision, &mut other.extra_revision);
+        swap(&mut self.whole_word_from, &mut other.whole_word_from);
+        swap(&mut self.whole_word, &mut other.whole_word);
+        swap(&mut self.column_drag, &mut other.column_drag);
+        swap(&mut self.completion, &mut other.completion);
+        swap(&mut self.completion_pick, &mut other.completion_pick);
+        swap(&mut self.galley_pos, &mut other.galley_pos);
+    }
 }
 
 /// All selections, sorted and merged, with the index of the primary.

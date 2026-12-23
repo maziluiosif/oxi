@@ -31,10 +31,15 @@ impl OxiApp {
         self.apply_layout(self.conv.active_workspace, Command::NewUntitled);
         if let Some((_, &TabKey::Untitled(n))) = self.front_tab() {
             self.push_untitled_document(n);
+            self.follow_pane();
+            let editor = &mut self.conv.editor;
+            editor.focus_editor_next_frame = true;
+            editor.error = None;
         }
     }
 
-    /// Opens an empty document for untitled buffer `n` of the shown worktree and shows it.
+    /// Opens an empty document for untitled buffer `n` of the shown worktree, for its tab to
+    /// show.
     pub(super) fn push_untitled_document(&mut self, n: u32) {
         let editor = &mut self.conv.editor;
         editor.documents.push(EditorDocument {
@@ -58,10 +63,6 @@ impl OxiApp {
             media: None,
             diff: None,
         });
-        self.show_document(self.conv.editor.documents.len() - 1);
-        let editor = &mut self.conv.editor;
-        editor.focus_editor_next_frame = true;
-        editor.error = None;
     }
 
     /// Asks where untitled buffer `n` of workspace `wi` goes: a save dialog that starts in the
@@ -125,7 +126,6 @@ impl OxiApp {
             },
         );
         let editor = &mut self.conv.editor;
-        editor.text_edit_ids.remove(Path::new(&untitled_name(n)));
         if let Some(documents) = worktree_documents(editor, &root_path, shown) {
             let untitled = documents.iter().position(|d| d.untitled == Some(n));
             let open = documents

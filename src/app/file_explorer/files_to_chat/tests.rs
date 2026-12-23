@@ -298,7 +298,7 @@ fn an_ssh_worktrees_files_are_mentioned_without_looking_at_this_disk() {
 /// A right click on the shown document's first line.
 fn open_editor_menu(window: &mut Harness<'_, OxiApp>) {
     let editor = &window.state().conv.editor;
-    let text = editor.text_edit_ids[&editor.active_document().unwrap().path];
+    let text = editor.active_document().unwrap().view.text_edit.unwrap();
     let text = window.ctx.read_response(text).unwrap().rect;
     let at = text.left_top() + egui::vec2(20.0, 10.0);
     click_at(window, at, egui::PointerButton::Secondary);

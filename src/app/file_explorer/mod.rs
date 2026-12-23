@@ -52,11 +52,11 @@ mod tests;
 pub(crate) use code_navigation::CodeNavState;
 pub(crate) use document_view::DocumentPreview;
 pub(crate) use editor_commands::chord_pending;
-pub(crate) use editor_pane::{EditorPane, EditorSide};
+pub(crate) use editor_pane::{EditorGroup, EditorPane, EditorSide, OtherSides};
 pub(crate) use editor_tabs::digit;
 pub(crate) use file_picker::{PickerCache, PickerOutline, workspace_file_list};
 pub(crate) use file_tabs::{FileTabAction, FileTabLook, FileTabState};
-pub(crate) use find_replace::{FIND_FIELD_ID, FindCache};
+pub(crate) use find_replace::{FindCache, find_field_id};
 pub(crate) use hot_exit::FileDrafts;
 pub(crate) use line_layout::hanging_paragraph;
 pub(crate) use minimap::MinimapGeometry;
@@ -78,18 +78,36 @@ impl OxiApp {
     /// The editor of `group`: its file, diff or commit tab in front.
     pub(crate) fn render_text_editor(&mut self, ui: &mut Ui, group: GroupId) {
         self.poll_code_navigation();
+        self.follow_pane();
         let Some(pane) = self.editor_pane(group) else {
             return;
         };
         self.conv.editor.side_of_mut(&pane).editor_area =
             Some((ui.ctx().cumulative_frame_nr(), ui.max_rect()));
-        self.render_editor_tabs(ui, &pane);
+        if let Some(index) = pane.document {
+            self.bring_up_view(&pane.group.0, index, &pane.key);
+        }
+        let revision = |app: &Self| Some(app.conv.editor.document_of(&pane)?.content_revision);
+        let before = revision(self);
+        let id = self.pane_id(&pane);
+        ui.scope_builder(egui::UiBuilder::new().id(id), |ui| {
+            self.render_editor_pane(ui, &pane);
+        });
+        if revision(self) != before {
+            // Another group may have drawn this document already.
+            ui.ctx().request_repaint();
+        }
+        self.follow_pane();
+    }
+
+    fn render_editor_pane(&mut self, ui: &mut Ui, pane: &EditorPane) {
+        self.render_editor_tabs(ui, pane);
         if self.shows_patch(&pane.key) {
-            self.render_patch_tab(ui, &pane);
+            self.render_patch_tab(ui, pane);
             return;
         }
-        let Some((index, document)) = pane.document.zip(self.conv.editor.document_of(&pane)) else {
-            self.render_unopened_file_tab(ui, &pane);
+        let Some((index, document)) = pane.document.zip(self.conv.editor.document_of(pane)) else {
+            self.render_unopened_file_tab(ui, pane);
             return;
         };
         if let Some(kind) = document.media {
@@ -104,7 +122,7 @@ impl OxiApp {
         let external = self
             .conv
             .editor
-            .document_of(&pane)
+            .document_of(pane)
             .filter(|document| document.externally_modified)
             .map(|document| (document.path.clone(), document.is_dirty()));
         if let Some((path, dirty)) = external {
@@ -130,25 +148,21 @@ impl OxiApp {
                 }
             });
         }
-        if let Some(error) = self.conv.editor.error.clone()
-            && crate::ui::chrome::dismissible_notice(ui, "editor_error", &error)
-        {
-            self.conv.editor.error = None;
-        }
+        self.render_editor_error(ui, pane);
 
-        if let Some(document) = self.conv.editor.document_of(&pane)
+        if let Some(document) = self.conv.editor.document_of(pane)
             && document.shows_markdown_preview()
         {
             markdown_preview::render_preview(ui, &document.path, &document.content);
             return;
         }
 
-        if self.conv.editor.side_of(&pane).find_open {
+        if self.conv.editor.side_of(pane).find_open {
             // Find floats over the bottom of the editor instead of participating in layout.
             // Opening/closing it therefore cannot resize the editor viewport or alter its scroll.
             let editor_rect = ui.available_rect_before_wrap();
-            self.render_editor_document(ui, &pane);
-            let panel_height = self.find_panel_height(&pane);
+            self.render_editor_document(ui, pane);
+            let panel_height = self.find_panel_height(pane);
             let panel_rect = egui::Rect::from_min_size(
                 egui::pos2(editor_rect.left(), editor_rect.bottom() - panel_height),
                 egui::vec2(editor_rect.width(), panel_height),
@@ -157,10 +171,10 @@ impl OxiApp {
                 egui::UiBuilder::new()
                     .max_rect(panel_rect)
                     .sense(egui::Sense::hover()),
-                |ui| self.render_find_replace(ui, &pane),
+                |ui| self.render_find_replace(ui, pane),
             );
         } else {
-            self.render_editor_document(ui, &pane);
+            self.render_editor_document(ui, pane);
         }
     }
 
@@ -174,7 +188,17 @@ impl OxiApp {
         {
             self.render_diff_editor(ui, pane);
         } else {
-            self.render_editor_body(ui, pane);
+            self.render_editor_body(ui, pane, None);
+        }
+    }
+
+    /// What went wrong last, above the editor the commands act on.
+    fn render_editor_error(&mut self, ui: &mut Ui, pane: &EditorPane) {
+        if self.conv.editor.follows(pane)
+            && let Some(error) = self.conv.editor.error.clone()
+            && crate::ui::chrome::dismissible_notice(ui, "editor_error", &error)
+        {
+            self.conv.editor.error = None;
         }
     }
 }
