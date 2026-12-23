@@ -293,7 +293,8 @@ fn closing_an_agents_tab_by_hand_asks_first_and_then_stops_its_command() {
         window.state_mut().close_tabs(0, Command::close(tab));
         window.run_steps(3);
         assert!(window.query_by_label("Close terminal?").is_some());
-        window.get_by_label(answer).click();
+        // A banner in the chat may have a "Close" too. The prompt is drawn over everything.
+        window.query_all_by_label(answer).last().unwrap().click();
         window.run_steps(4);
     };
 
