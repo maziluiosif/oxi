@@ -133,7 +133,7 @@ impl TerminalTabs {
         self.entry(root, tab).session = Some(session);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn session_mut(&mut self, root: &Path, tab: TabId) -> Option<&mut TerminalSession> {
         self.entry(root, tab).session.as_mut()
     }
