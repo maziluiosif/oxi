@@ -10,6 +10,8 @@
 //!   editor. Commands and keys act on the focused group's, or on the one last used while the
 //!   focused group shows none ([`OxiApp::editor_tab`]).
 //! - **Focus.** A press anywhere in a group focuses it; ⌘\ focuses the next group.
+//! - **Dragging a tab** over a group's content shows where it goes: an edge splits the group, the
+//!   middle moves the tab into it ([`drop_zones`]).
 //! - **Small windows.** Every group shows, however small the centre is. What doesn't fit in a
 //!   group is cut off at its edges and never drawn over its strip or another group.
 //! - **Links from a chat** open in the other group while split, so the chat stays in view: see
@@ -21,6 +23,7 @@
 //!   tabs are chats you can send to.
 
 mod arrangement;
+mod drop_zones;
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, PointerButton, Rect, Sense, Stroke, Ui,
@@ -29,10 +32,10 @@ use eframe::egui::{
 use crate::theme::*;
 
 use super::OxiApp;
-use super::layout::{Command, GroupId, Layout, Place, Side, SplitDir, TabId, TabKey};
+use super::layout::{Command, GroupId, Layout, Place, SplitDir, TabId, TabKey};
 use super::state::SessionKey;
 use crate::ui::chrome::SplitterAction;
-use arrangement::{Arrangement, Divider, arrange, half, halves_fit};
+use arrangement::{Arrangement, Divider, arrange};
 
 const HEADER_H: f32 = 26.0;
 const FOOTER_H: f32 = 46.0;
@@ -358,7 +361,7 @@ impl OxiApp {
         for divider in &dividers {
             self.render_divider(ui, divider);
         }
-        self.drop_tab_on_a_group(ui, area, &groups);
+        self.drop_tab_on_a_group(ui, &groups);
         ui.advance_cursor_after_rect(area);
         true
     }
@@ -486,74 +489,6 @@ impl OxiApp {
         ui.advance_cursor_after_rect(rect);
     }
 
-    /// While a tab is dragged over the content of a group it can move to, that content lights
-    /// up, and a drop moves the tab there, last among its section (pinned or not). In a split
-    /// that is the other group's content, never the tab's own; with one group, the right
-    /// quarter of the centre, which splits the view (never for the only tab, nor without room
-    /// for two groups). `shown` holds each group and its rect, strip included.
-    fn drop_tab_on_a_group(&mut self, ui: &Ui, area: Rect, shown: &[(GroupId, Rect)]) {
-        let Some(drag) = egui::DragAndDrop::payload::<super::tab_strip::TabDrag>(ui.ctx()) else {
-            return;
-        };
-        let tab = drag.0;
-        let Some(pointer) = ui.input(|input| input.pointer.hover_pos()) else {
-            return;
-        };
-        let wi = self.conv.active_workspace;
-        let Some(layout) = self.active_layout() else {
-            return;
-        };
-        let Some(from) = layout.group_of(tab) else {
-            return;
-        };
-        let content = |rect: Rect| {
-            Rect::from_min_max(
-                egui::pos2(
-                    rect.left(),
-                    rect.top() + crate::ui::window_chrome::TITLEBAR_H,
-                ),
-                rect.max,
-            )
-        };
-        let target = match shown {
-            [(only, _)] => {
-                let quarter = Rect::from_min_max(
-                    egui::pos2(area.right() - area.width() * 0.25, area.top()),
-                    area.max,
-                );
-                let side = Side::Right;
-                let splits = layout.can_split(tab, *only, side) && halves_fit(area, side);
-                (splits && content(quarter).contains(pointer)).then(|| (None, half(area, side)))
-            }
-            _ => shown
-                .iter()
-                .map(|(group, rect)| (*group, content(*rect)))
-                .find(|(group, body)| *group != from && body.contains(pointer))
-                .map(|(group, body)| (Some(group), body)),
-        };
-        let Some((group, lit)) = target else {
-            return;
-        };
-        ui.painter().rect_filled(
-            lit,
-            CornerRadius::same(RADIUS_ROW),
-            c_accent().gamma_multiply(0.12),
-        );
-        if ui.input(|input| input.pointer.any_released()) {
-            egui::DragAndDrop::clear_payload(ui.ctx());
-            let command = match group {
-                Some(group) => Command::Move {
-                    tab,
-                    group,
-                    index: usize::MAX,
-                },
-                None => Command::Split(tab),
-            };
-            self.apply_layout(wi, command);
-            self.show_tab(tab);
-        }
-    }
-
     /// "workspace · Agent · model" for a chat's header.
     pub(crate) fn pane_label(&self, key: SessionKey) -> String {
         let workspace = &self.conv.workspaces[key.workspace_idx];
@@ -642,6 +577,10 @@ fn paint_pane_footer(ui: &Ui, rect: Rect, status: &str, hovered: bool) {
 #[cfg(all(test, unix))]
 #[path = "groups/content_tests.rs"]
 mod content_tests;
+
+#[cfg(test)]
+#[path = "groups/drop_tests.rs"]
+mod drop_tests;
 
 #[cfg(test)]
 #[path = "groups/editor_tests.rs"]
