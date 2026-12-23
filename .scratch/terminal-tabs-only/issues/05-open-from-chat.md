@@ -29,7 +29,7 @@ Both routes are in `src/app/terminal_tabs/from_chat.rs`.
 
 ### Without loaded tabs, or with no folder open
 
-- **An agent's terminal** waits without a tab. Its command keeps running, the agent reads its output and exit status as usual, and nothing opens. It gets its background tab once the worktree's tabs have loaded, unless its command has ended by then. With no folder open it never gets one, so the user can't see that terminal; the agent can still stop it. The panel showed it before.
+- **An agent's terminal** waits without a tab. Its command keeps running, the agent reads its output and exit status as usual, and nothing opens. It gets its background tab once the worktree's tabs have loaded, unless its command has ended by then. With no folder open it never gets one, so the user can't see that terminal; the agent can still stop it. The panel showed it before. Its command ends when its workspace goes: when a folder is opened, or the worktree is removed.
 - **"Open in terminal"** follows "When there are no tabs yet". With no folder open it only shows "Open a project first". While tabs load it shows "This project's tabs are still loading" and opens one terminal later, with the command asked for last. Leaving the worktree gives it up.
 
 ### Behaviour the spec doesn't spell out
