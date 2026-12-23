@@ -76,6 +76,8 @@ One action, **Add to Chat**, on every surface. It captures what the user is look
 
 - Content is captured when the action is triggered, not when a chat is chosen *(default)*. Later terminal output, edits or page changes don't alter it.
 - A browser capture takes a moment, so the picker opens once it is done. Opening it earlier would also cover a native WebView, which oxi hides while something is over it.
+  - *(default)* While a dialog or another picker is open, the finished capture waits for it to close. Leaving the worktree, closing the tab or opening Settings gives the capture up.
+  - *(default)* One capture at a time: a second page's takes over from the first one's, and a notice says that the first page wasn't added.
 - If a capture fails, the tab says so and no picker opens.
 - If there is nothing to add (an empty terminal, an empty buffer), a notice says so and no picker opens.
 

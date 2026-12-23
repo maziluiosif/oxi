@@ -148,6 +148,35 @@ fn a_second_click_during_a_capture_changes_nothing() {
 }
 
 #[test]
+fn the_newest_page_is_added_and_the_user_told_that_the_one_before_is_not() {
+    let (mut app, fake) = app();
+    let first = open(&mut app, PAGE);
+    let second = open(&mut app, OTHER);
+    fake.set_screenshots(Screenshots::Pending);
+    let mut harness = render(app);
+    let told = "The other page wasn't added: only one can be added at a time.";
+    for tab in [first, second] {
+        assert!(harness.query_by_label(told).is_none());
+        harness.state_mut().show_tab(tab);
+        harness.run_steps(2);
+        harness.get_by_label(ADD).click();
+        harness.run_steps(2);
+    }
+    harness.get_by_label(told);
+    capture_ends(&mut harness, &fake);
+    confirm_chat(&mut harness);
+    capture_ends(&mut harness, &fake);
+
+    assert!(!picker_open(harness.state()));
+    assert_eq!(harness.state().conv.composer.pending_images.len(), 1);
+    let texts = super::console_to_chat::texts(&harness);
+    let [(_, about)] = &texts[..] else {
+        panic!("one page was added: {texts:?}");
+    };
+    assert!(about.contains(&format!("URL: {OTHER}\n")), "{about}");
+}
+
+#[test]
 fn leaving_the_worktree_gives_the_capture_up_for_good() {
     let (mut harness, fake, tab) = capturing();
     harness.state_mut().select_workspace(1);

@@ -76,7 +76,11 @@ impl OxiApp {
                 Ok(())
             },
         );
-        self.browser_tabs.capture = Some(Capture { of, page, taken });
+        let capture = Capture { of, page, taken };
+        if self.browser_tabs.capture.replace(capture).is_some() {
+            let why = "The other page wasn't added: only one can be added at a time.";
+            crate::ui::chrome::show_error_toast(ctx, why);
+        }
     }
 
     /// Every frame: opens the picker once what a chat gets from a page is there, and no dialog or
