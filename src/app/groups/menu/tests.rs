@@ -4,10 +4,11 @@ use eframe::egui::{self, Rect};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
+use super::super::focus_tests::run;
 use super::super::pane_tests::{chat, group_rects, groups, one_group, render, three_groups};
 use crate::app::OxiApp;
 use crate::app::add_to_chat::tests::shortcut::whole_window;
-use crate::app::add_to_chat::tests::{Folder, app, choose_chat, picker_rows, search_chats};
+use crate::app::add_to_chat::tests::{Folder, app, picker_rows, search_chats};
 use crate::app::layout::Command;
 
 const ONLY_TAB: &str = "A group's only tab can't split it";
@@ -296,31 +297,24 @@ fn palette(window: &mut Window, query: &str) -> Vec<String> {
     rows
 }
 
-/// Runs `command` from the palette.
-fn run(window: &mut Window, command: &str) {
-    assert!(!palette(window, command).is_empty(), "{command} is listed");
-    choose_chat(window, command);
-    window.run_steps(6);
-}
-
 #[test]
 fn the_palette_splits_the_group_of_the_tab_in_front_or_says_why_not() {
     let (app, _, _) = one_group();
     let mut window = whole_window(app);
     let whole = group_rects(&window)[0];
 
-    run(&mut window, "Chat: Split Down");
+    run(&mut window, "Split Down");
     assert_eq!(groups(window.state()), [["Right"], ["Left"]]);
     assert_eq!(group_rects(&window)[1].width(), whole.width());
     assert_eq!(front(&window), "Left");
 
-    run(&mut window, "Chat: Split Right");
+    run(&mut window, "Split Right");
     assert_eq!(groups(window.state()), [["Right"], ["Left"]]);
     assert!(window.query_by_label_contains(ONLY_TAB).is_some());
 
     window.state_mut().merge_groups();
     window.run_steps(3);
-    run(&mut window, "Chat: Split Right");
+    run(&mut window, "Split Right");
     assert_eq!(groups(window.state()), [["Right"], ["Left"]]);
     assert_eq!(group_rects(&window)[1].height(), whole.height());
 }
@@ -336,7 +330,7 @@ fn the_palette_offers_the_merges_that_make_sense_with_that_many_groups() {
     window.key_press(egui::Key::Escape);
     window.run_steps(3);
 
-    run(&mut window, "Chat: Merge into Other Group");
+    run(&mut window, "Merge into Other Group");
     assert_eq!(
         groups(window.state()),
         [vec!["Left"], vec!["Right", "Below", "More"]]
@@ -346,7 +340,7 @@ fn the_palette_offers_the_merges_that_make_sense_with_that_many_groups() {
     window.key_press(egui::Key::Escape);
     window.run_steps(3);
 
-    run(&mut window, "Chat: Merge Groups");
+    run(&mut window, "Merge Groups");
     assert_eq!(groups(window.state()), [["Left", "Right", "Below", "More"]]);
     assert_eq!(front(&window), "Below");
     assert_eq!(palette(&mut window, "merge"), Vec::<String>::new());

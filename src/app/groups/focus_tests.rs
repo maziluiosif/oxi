@@ -7,10 +7,11 @@ use egui_kittest::Harness;
 use crate::app::OxiApp;
 use crate::app::add_to_chat::tests::shortcut::whole_window;
 use crate::app::add_to_chat::tests::{Folder, app, composer_focused, picker_rows, search_chats};
-use crate::app::layout::{Command, Side, TabId, TabKey};
+use crate::app::layout::{Side, TabKey};
 use crate::app::terminal_tabs::KeyFocus;
 
 use super::editor_tests::CMD;
+use super::pane_tests::split;
 
 type Window = Harness<'static, OxiApp>;
 
@@ -29,13 +30,6 @@ fn chat_beside_two_files(folder: &Folder) -> OxiApp {
     app
 }
 
-/// Gives `tab` a group of its own on `side` of `beside`'s.
-fn split(app: &mut OxiApp, tab: TabId, beside: TabId, side: Side) {
-    let group = app.active_layout().unwrap().group_of(beside).unwrap();
-    app.apply_layout(0, Command::SplitGroup { tab, group, side });
-    app.refollow_file_tabs();
-}
-
 /// The tab in front of the focused group.
 fn front(window: &Window) -> String {
     let app = window.state();
@@ -52,7 +46,7 @@ fn front(window: &Window) -> String {
 
 /// Picks `command` in the palette. Returns what is in front then.
 #[track_caller]
-fn run(window: &mut Window, command: &str) -> String {
+pub(super) fn run(window: &mut Window, command: &str) -> String {
     let keys = Modifiers::COMMAND | Modifiers::SHIFT;
     window.key_press_modifiers(keys, Key::P);
     window.run_steps(3);

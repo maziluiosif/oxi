@@ -6,12 +6,13 @@ use eframe::egui::{self, accesskit};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
+use super::super::pane_tests::split;
 use crate::agent::CompleteEvent;
 use crate::app::OxiApp;
 use crate::app::add_to_chat::tests::shortcut::whole_window;
 use crate::app::add_to_chat::tests::{Folder, app, click_at, picker_rows, search_chats};
 use crate::app::compaction::{ActiveCompaction, QueuedSend};
-use crate::app::layout::{Command, Place, Side, TabId};
+use crate::app::layout::{Place, Side, TabId};
 use crate::app::state::SessionKey;
 use crate::model::{ChatMessage, MsgRole, Session, SessionConfig, UserAttachment};
 use crate::settings::LlmProviderKind;
@@ -28,7 +29,7 @@ fn four_chats(folder: &Folder) -> (OxiApp, [SessionKey; 4]) {
     app.layout_chats_changed(0);
     for si in 1..4 {
         let (left, tab) = (chat_tab(&app, si - 1), chat_tab(&app, si));
-        split(&mut app, tab, left);
+        split(&mut app, tab, left, Side::Right);
     }
     app.select_session_in_workspace(0, 0);
     let keys = [0, 1, 2, 3].map(|si| app.session_key(0, si));
@@ -45,13 +46,6 @@ fn chat(folder: &Folder, title: &str) -> Session {
 
 fn chat_tab(app: &OxiApp, si: usize) -> TabId {
     app.chat_tab_of(0, si).expect("a tab for the chat")
-}
-
-/// Gives `tab` a group of its own, right of `beside`'s.
-fn split(app: &mut OxiApp, tab: TabId, beside: TabId) {
-    let group = app.active_layout().unwrap().group_of(beside).unwrap();
-    let side = Side::Right;
-    app.apply_layout(0, Command::SplitGroup { tab, group, side });
 }
 
 /// Opens a file in front of each of the chats `covered`, in its group, then shows One.
@@ -103,7 +97,7 @@ fn a_view_only_chat_is_left_out() {
     app.conv.workspaces[0].sessions.push(worker);
     app.open_chat_tab(0, 4, Place::Active);
     let (one, worker) = (chat_tab(&app, 0), chat_tab(&app, 4));
-    split(&mut app, worker, one);
+    split(&mut app, worker, one, Side::Right);
     app.show_tab(one);
     assert_eq!(app.shown_chats().len(), 5);
 

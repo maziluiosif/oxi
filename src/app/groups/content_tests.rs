@@ -17,6 +17,7 @@ use crate::terminal::test_support::{echoing, shown, wait_for};
 
 use super::drop_tests::{hold_from, let_go};
 use super::editor_tests::CMD;
+use super::pane_tests::split;
 
 type Window = Harness<'static, OxiApp>;
 
@@ -84,13 +85,6 @@ fn tabs() -> Tabs {
         diffs,
         web,
     }
-}
-
-/// Gives `tab` a group of its own on `side` of `beside`'s.
-fn split(app: &mut OxiApp, tab: TabId, beside: TabId, side: Side) {
-    let group = app.active_layout().unwrap().group_of(beside).unwrap();
-    app.apply_layout(0, Command::SplitGroup { tab, group, side });
-    app.refollow_file_tabs();
 }
 
 /// Brings `tab` to the front. Returns its group, which has the focus then.

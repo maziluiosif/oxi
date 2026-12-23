@@ -7,7 +7,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
 use crate::agent::ApprovalDecision;
-use crate::app::layout::{Command, Side};
+use crate::app::layout::{Command, Side, TabId};
 use crate::app::state::{SessionKey, Workspace};
 use crate::app::{OxiApp, PendingApproval};
 use crate::model::{ChatMessage, Session, SessionConfig};
@@ -99,6 +99,13 @@ pub(super) fn groups(app: &OxiApp) -> Vec<Vec<String>> {
                 .collect()
         })
         .collect()
+}
+
+/// Gives `tab` a group of its own on `side` of `beside`'s.
+pub(super) fn split(app: &mut OxiApp, tab: TabId, beside: TabId, side: Side) {
+    let group = app.active_layout().unwrap().group_of(beside).unwrap();
+    app.apply_layout(0, Command::SplitGroup { tab, group, side });
+    app.refollow_file_tabs();
 }
 
 /// Drags the tab labelled `tab` to `onto` and drops it there.

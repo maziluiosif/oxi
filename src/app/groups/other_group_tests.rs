@@ -3,6 +3,7 @@
 
 use eframe::egui;
 
+use super::pane_tests::split;
 use crate::app::OxiApp;
 use crate::app::add_to_chat::tests::{Folder, app, close_chats};
 use crate::app::commands::AppAction;
@@ -36,11 +37,6 @@ fn with_groups(folder: &Folder, groups: usize) -> OxiApp {
 fn open(app: &mut OxiApp, folder: &Folder, name: &str) -> TabId {
     app.open_editor_file(folder.0.join(name));
     app.front_tab().unwrap().0
-}
-
-fn split(app: &mut OxiApp, tab: TabId, beside: TabId, side: Side) {
-    let group = app.active_layout().unwrap().group_of(beside).unwrap();
-    app.apply_layout(0, Command::SplitGroup { tab, group, side });
 }
 
 /// What the tab shows, by name.
