@@ -4,7 +4,7 @@
 use eframe::egui;
 
 use super::super::OxiApp;
-use super::super::commands::AppAction;
+use super::super::commands::{Action, AppAction};
 use super::super::layout::{Command, GroupId, Layout, Side, TabId};
 use super::arrangement::halves_fit;
 
@@ -46,7 +46,10 @@ impl OxiApp {
 
     /// Whether `action` makes sense with the groups there are. A tab's menu and the palette leave
     /// out one that doesn't, and the macOS menu bar greys it out.
-    pub(crate) fn offers(&self, action: AppAction) -> bool {
+    pub(crate) fn offers(&self, action: Action) -> bool {
+        let Action::Run(action) = action else {
+            return true;
+        };
         match action {
             AppAction::SplitRight | AppAction::SplitDown => self.front_tab().is_some(),
             AppAction::MergeGroups => self.shown_groups().len() == 2,

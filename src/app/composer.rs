@@ -25,6 +25,7 @@ use eframe::egui::{
 use crate::theme::*;
 
 use super::composer_helpers::estimate_message_chars;
+use super::groups::send_to_all::toggle_label;
 use super::{OxiApp, SessionKey};
 
 /// Diameter of the round send button.
@@ -905,7 +906,7 @@ impl OxiApp {
             || self.has_review_comments()
     }
 
-    fn composer_has_message(&self) -> bool {
+    pub(super) fn composer_has_message(&self) -> bool {
         !self.conv.composer.input.trim().is_empty() || self.composer_has_attachments()
     }
 
@@ -1054,12 +1055,12 @@ impl OxiApp {
         if show_mic {
             budget -= mic_width + 6.0;
         }
-        // "Send to both" while two chats sit side by side, right of everything but send / mic.
-        let send_to_both = self
-            .send_to_both_offered()
-            .then(|| self.sending_to_both())
-            .filter(|&on| {
-                let w = send_to_both_galley(ui, on).size().x + SEND_TO_BOTH_PAD.x;
+        // "Send to both" while another chat is on screen, right of everything but send / mic.
+        let send_to_all = self
+            .send_to_all_offered()
+            .map(|chats| (chats, self.sending_to_all()))
+            .filter(|&(chats, on)| {
+                let w = send_to_all_galley(ui, chats, on).size().x + SEND_TO_ALL_PAD.x;
                 let fits = budget >= w + 6.0;
                 if fits {
                     budget -= w + 6.0;
@@ -1121,10 +1122,10 @@ impl OxiApp {
                 }
             }
 
-            if let Some(on) = send_to_both
-                && send_to_both_toggle(ui, on).clicked()
+            if let Some((chats, on)) = send_to_all
+                && send_to_all_toggle(ui, chats, on).clicked()
             {
-                self.toggle_send_to_both();
+                self.toggle_send_to_all();
             }
 
             // ── Mic (dictation) button, only when configured in Settings ──
@@ -1249,33 +1250,33 @@ impl OxiApp {
 }
 
 /// Room around the "Send to both" label.
-const SEND_TO_BOTH_PAD: egui::Vec2 = egui::vec2(10.0, 6.0);
+const SEND_TO_ALL_PAD: egui::Vec2 = egui::vec2(10.0, 6.0);
 
-fn send_to_both_galley(ui: &Ui, on: bool) -> std::sync::Arc<egui::Galley> {
-    let text = if on {
-        "\u{2713} Send to both"
-    } else {
-        "Send to both"
-    };
+fn send_to_all_galley(ui: &Ui, chats: usize, on: bool) -> std::sync::Arc<egui::Galley> {
+    let label = toggle_label(chats);
     ui.painter().layout_no_wrap(
-        text.to_owned(),
+        if on {
+            format!("\u{2713} {label}")
+        } else {
+            label
+        },
         egui::FontId::proportional(FS_TINY),
         if on { c_accent() } else { c_text_muted() },
     )
 }
 
-/// "Send to both" beside send while both groups show a chat you can send to: a checkbox-like
-/// text toggle, accented while on.
-fn send_to_both_toggle(ui: &mut Ui, on: bool) -> egui::Response {
-    let galley = send_to_both_galley(ui, on);
+/// "Send to both", or "Send to all (3)", beside send while other groups show chats you can send
+/// to: a checkbox-like text toggle, accented while on. `chats` counts the current one.
+fn send_to_all_toggle(ui: &mut Ui, chats: usize, on: bool) -> egui::Response {
+    let galley = send_to_all_galley(ui, chats, on);
     let (rect, resp) =
-        ui.allocate_exact_size(galley.size() + SEND_TO_BOTH_PAD, egui::Sense::click());
+        ui.allocate_exact_size(galley.size() + SEND_TO_ALL_PAD, egui::Sense::click());
     resp.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::Checkbox,
             ui.is_enabled(),
             on,
-            "Send to both",
+            toggle_label(chats),
         )
     });
     if resp.hovered() {
@@ -1288,7 +1289,13 @@ fn send_to_both_toggle(ui: &mut Ui, on: bool) -> egui::Response {
         galley,
         egui::Color32::PLACEHOLDER,
     );
-    resp.on_hover_text("Send each prompt to both chats, each with its own agent and model")
+    let reach = match chats {
+        ..=2 => "both chats".to_owned(),
+        _ => format!("all {chats} chats"),
+    };
+    resp.on_hover_text(format!(
+        "Send each prompt to {reach}, each with its own agent and model"
+    ))
 }
 
 #[cfg(test)]

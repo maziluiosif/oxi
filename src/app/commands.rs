@@ -5,6 +5,7 @@
 //! into egui's input on the next frame, so the existing handlers decide what it means where focus
 //! is — the same as pressing the keys. The rest run an [`AppAction`] directly.
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use eframe::egui::{self, Key, Modifiers};
@@ -46,7 +47,7 @@ pub(crate) enum AppAction {
     FocusOtherGroup,
     PreviousUserPrompt,
     NextUserPrompt,
-    ToggleSendToBoth,
+    ToggleSendToAll,
     SplitRight,
     SplitDown,
     MergeGroups,
@@ -608,7 +609,7 @@ fn build_menus() -> Vec<MenuSpec> {
                     shortcut: Some((cmd(), Key::Backslash)),
                     ..run("Focus Other Group", FocusOtherGroup)
                 }),
-                c(run("Send to Both Chats", ToggleSendToBoth)),
+                c(run("Send to Both", ToggleSendToAll)),
                 c(run("Split Right", SplitRight)),
                 c(run("Split Down", SplitDown)),
                 c(run("Merge Groups", MergeGroups)),
@@ -804,6 +805,25 @@ impl OxiApp {
         self.queued_actions = waiting;
     }
 
+    /// What `command` is called now, for one whose name goes by what is on screen.
+    pub(crate) fn current_label(&self, command: &Command) -> Option<String> {
+        match command.action {
+            Action::Run(AppAction::ToggleSendToAll) => {
+                let chats = self.send_to_all_offered().unwrap_or(2);
+                Some(super::groups::send_to_all::command_label(chats))
+            }
+            _ => None,
+        }
+    }
+
+    /// The palette's `title` for `command`, with what it is called now.
+    pub(crate) fn current_title<'a>(&self, title: &'a str, command: &Command) -> Cow<'a, str> {
+        match self.current_label(command) {
+            Some(label) => title.replace(command.label, &label).into(),
+            None => title.into(),
+        }
+    }
+
     /// Run the app actions picked since the last frame. Called from `logic`.
     pub(crate) fn run_pending_app_actions(&mut self, ctx: &egui::Context) {
         for action in std::mem::take(&mut self.pending_app_actions) {
@@ -817,7 +837,7 @@ impl OxiApp {
             AppAction::ExportChat
             | AppAction::AttachImage
             | AppAction::ChatSplit
-            | AppAction::ToggleSendToBoth
+            | AppAction::ToggleSendToAll
                 if self.current_chat_key().is_none() => {}
             AppAction::CheckForUpdates => {
                 self.conv.settings_page.tab = SettingsTab::About;
@@ -868,7 +888,7 @@ impl OxiApp {
                     self.request_user_prompt_step(ctx, action == AppAction::PreviousUserPrompt);
                 }
             }
-            AppAction::ToggleSendToBoth => self.toggle_send_to_both(),
+            AppAction::ToggleSendToAll => self.toggle_send_to_all(),
             AppAction::SplitRight => self.split_front_tab(ctx, Side::Right),
             AppAction::SplitDown => self.split_front_tab(ctx, Side::Bottom),
             AppAction::MergeGroups | AppAction::MergeAllGroups => self.merge_groups(),

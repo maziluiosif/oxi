@@ -24,7 +24,8 @@ pub(crate) struct MenuBar {
     _menu: Menu,
     actions: HashMap<MenuId, Action>,
     panels: Vec<(Panel, CheckMenuItem)>,
-    app_actions: Vec<(AppAction, MenuItem)>,
+    /// The other items, for the commands whose names change or that don't always make sense.
+    items: Vec<(&'static Command, MenuItem)>,
     events: mpsc::Receiver<MenuId>,
 }
 
@@ -118,7 +119,7 @@ fn about_metadata() -> AboutMetadata {
 struct Builder {
     actions: HashMap<MenuId, Action>,
     panels: Vec<(Panel, CheckMenuItem)>,
-    app_actions: Vec<(AppAction, MenuItem)>,
+    items: Vec<(&'static Command, MenuItem)>,
 }
 
 impl Builder {
@@ -128,7 +129,7 @@ impl Builder {
         }
     }
 
-    fn command(&mut self, submenu: &Submenu, command: &Command) {
+    fn command(&mut self, submenu: &Submenu, command: &'static Command) {
         let accelerator = command
             .shortcut
             .and_then(|(modifiers, key)| accelerator(modifiers, key));
@@ -141,9 +142,7 @@ impl Builder {
             let item = MenuItem::new(command.label, true, accelerator);
             self.actions.insert(item.id().clone(), command.action);
             self.add(submenu, &item);
-            if let Action::Run(action) = command.action {
-                self.app_actions.push((action, item));
-            }
+            self.items.push((command, item));
         }
     }
 }
@@ -225,7 +224,7 @@ impl MenuBar {
             _menu: menu,
             actions: b.actions,
             panels: b.panels,
-            app_actions: b.app_actions,
+            items: b.items,
             events,
         })
     }
@@ -247,9 +246,9 @@ impl OxiApp {
         }
     }
 
-    /// Keep the View check marks in step with the panels, however they were toggled, and grey out
-    /// what the groups on screen leave nothing to do for. Called at the end of the frame, after
-    /// every toggle.
+    /// Keep the View check marks in step with the panels, however they were toggled, and the
+    /// names of the commands with what they do now; grey out those that make no sense with the
+    /// groups there are. Called at the end of the frame, after every toggle.
     pub(crate) fn sync_menu_bar(&mut self, ctx: &egui::Context) {
         let Some(menu) = &self.menu_bar else {
             return;
@@ -261,10 +260,15 @@ impl OxiApp {
                 item.set_checked(shown);
             }
         }
-        for (action, item) in &menu.app_actions {
-            let offered = self.offers(*action);
+        for (command, item) in &menu.items {
+            let offered = self.offers(command.action);
             if item.is_enabled() != offered {
                 item.set_enabled(offered);
+            }
+            if let Some(label) = self.current_label(command)
+                && item.text() != label
+            {
+                item.set_text(label);
             }
         }
     }

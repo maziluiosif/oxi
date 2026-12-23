@@ -532,12 +532,12 @@ fn with_send_to_both_on_only_one_chat_gets_the_content() {
     let folder = Folder::new();
     let mut app = app(&folder);
     app.open_chat_beside(app.session_key(0, 1));
-    app.toggle_send_to_both();
-    assert!(app.sending_to_both());
+    app.toggle_send_to_all();
+    assert!(app.sending_to_all());
     let window = added(app, build_output());
 
     let app = window.state();
-    assert!(app.sending_to_both());
+    assert!(app.sending_to_all());
     assert_eq!(app.current_chat_key(), Some(app.session_key(0, 0)));
     assert_eq!(attached(app), ["terminal: build"]);
     let other = app.session_by_key(app.session_key(0, 1));

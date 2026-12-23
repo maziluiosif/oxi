@@ -29,7 +29,7 @@ use super::add_to_chat::add_to_chat_label;
 use super::agent_status::{GLYPH, paint_status_glyph};
 use super::browser_tabs::PageMarks;
 use super::chat_tabs::ChatTab;
-use super::commands::AppAction;
+use super::commands::{Action, AppAction};
 use super::file_explorer::FileTabAction;
 use super::layout::{ChatStatus, Command, GroupId, Layout, Side, TabId};
 use super::layouts::Renaming;
@@ -964,10 +964,10 @@ impl OxiApp {
         if split && ui.button("Move to Other Group").clicked() {
             picked = Some(StripAction::MoveToOther(tab));
         }
-        if self.offers(AppAction::MergeGroups) && ui.button("Merge Groups").clicked() {
+        if self.offers(Action::Run(AppAction::MergeGroups)) && ui.button("Merge Groups").clicked() {
             picked = Some(StripAction::MergeAll);
         }
-        if self.offers(AppAction::MergeAllGroups) {
+        if self.offers(Action::Run(AppAction::MergeAllGroups)) {
             if ui.button("Merge into Other Group").clicked() {
                 let group = self.active_layout().and_then(|l| l.group_of(tab));
                 picked = group.map(StripAction::MergeIntoOther);

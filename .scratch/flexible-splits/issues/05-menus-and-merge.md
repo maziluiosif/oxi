@@ -27,7 +27,7 @@ In `src/app/groups/menu.rs`:
 
 - `split_tab(tab, side)` splits the tab's own group. `split_refusal(tab, side)` is why it can't, or None: the group's only tab, or halves under the minimum. `split_front_tab(ctx, side)` is the palette's, for the tab in front; a refusal shows as a toast there.
 - `merge_groups()` (moved from `groups.rs`; Merge Groups and Merge All Groups), `merge_into_other_group(group)`, and `merge_focused_group()` for the palette.
-- `offers(AppAction)` says whether a command makes sense with the groups there are. A tab's menu and the palette leave out one that doesn't, and the macOS menu bar greys it out. Other group commands can join it.
+- `offers(Action)` says whether a command makes sense with the groups there are. A tab's menu and the palette leave out one that doesn't, and the macOS menu bar greys it out. Other group commands can join it.
 
 For the code map: `tab_menu` in `tab_strip.rs` is a method now and asks the layout itself, so `SplitState` is gone. `StripAction::Split(tab, side)` is Split Right / Split Down and `StripAction::MoveToOther(tab)` is Move to Other Group (still `Command::Split`).
 
