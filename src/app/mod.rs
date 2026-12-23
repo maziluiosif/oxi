@@ -85,7 +85,6 @@ mod tab_pins;
 mod tab_strip;
 mod task_runner;
 mod terminal_find;
-mod terminal_panel;
 mod terminal_tabs;
 pub(crate) mod title_gen;
 mod transcripts;
@@ -104,19 +103,7 @@ pub struct OxiApp {
     pub conn: ConnectionState,
     pub flow: RunState,
     pub conv: ConversationState,
-    /// Live PTY-backed shells for the bottom panel, one per tab; the first is created lazily
-    /// on first open.
-    pub terminals: Vec<crate::terminal::TerminalSession>,
-    /// Index into `terminals` of the tab shown in the panel.
-    pub active_terminal: usize,
-    /// Shells preserved across workspace switches, keyed by workspace root; restored when that
-    /// workspace becomes active again.
-    pub parked_terminals: std::collections::HashMap<String, Vec<crate::terminal::TerminalSession>>,
-    /// Recency order (oldest first, newest last) for `parked_terminals` LRU eviction.
-    pub parked_terminal_lru: Vec<String>,
-    /// Transient UI state for the bottom terminal panel (split pane, inline tab rename, find bar).
-    pub(crate) terminal_ui: terminal_panel::TerminalUiState,
-    /// The shells of the centre's terminal tabs, apart from the bottom panel's.
+    /// The shells of the terminal tabs.
     pub(crate) terminal_tabs: terminal_tabs::TerminalTabs,
     /// Shared async executor for all agent runs.
     pub agent_executor: crate::agent::runner::AgentExecutor,
@@ -160,8 +147,8 @@ pub struct OxiApp {
     drafts: drafts::DraftStore,
     content_search: chat_search::ContentSearch,
     pull_requests: pull_requests::PullRequests,
-    /// Set while Distraction Free mode hides the panels, with the ones it hid.
-    distraction_free: Option<focus_mode::PanelsBefore>,
+    /// Set while Distraction Free mode hides the sidebars, with the ones it hid.
+    distraction_free: Option<focus_mode::SidebarsBefore>,
     /// Connections to the hosts of remote workspaces (see [`remote`]).
     pub(crate) remote: remote::RemoteState,
     /// Each worktree's tabs and `layout.json` (see [`chat_tabs`]).
@@ -188,7 +175,6 @@ impl OxiApp {
     /// document tab is active, the chat composer otherwise. Use this instead of setting
     /// `focus_chat_input_next_frame` directly so focus never lands on a hidden widget.
     pub(crate) fn focus_active_view_next_frame(&mut self) {
-        self.conv.terminal_panel.focus_next_frame = false;
         self.conv.composer.focus_next_frame = false;
         self.conv.editor.focus_editor_next_frame = false;
         self.conv.editor.focus_find_next_frame = false;
@@ -335,12 +321,6 @@ impl OxiApp {
                 history: Default::default(),
                 project_search: Default::default(),
                 editor: state::EditorState::default(),
-                terminal_panel: state::TerminalPanelState {
-                    // Whatever the settings say: nothing in the app opens the panel any more.
-                    open: false,
-                    height: settings.terminal_height,
-                    focus_next_frame: false,
-                },
                 servers,
                 settings: settings.clone(),
                 settings_page: state::SettingsPageState {
@@ -404,11 +384,6 @@ impl OxiApp {
                 },
                 voice_model_rx: None,
             },
-            terminals: Vec::new(),
-            active_terminal: 0,
-            parked_terminals: Default::default(),
-            parked_terminal_lru: Vec::new(),
-            terminal_ui: Default::default(),
             terminal_tabs: Default::default(),
             agent_executor: crate::agent::runner::AgentExecutor::new()
                 .expect("failed to initialize shared agent runtime"),
@@ -698,7 +673,6 @@ impl OxiApp {
         self.restore_active_session_config();
         self.persist_active_session_selection();
         self.refresh_git_cwd();
-        self.swap_workspace_terminal(&old_root);
     }
 
     pub(crate) fn select_session_in_workspace(&mut self, workspace_idx: usize, session_idx: usize) {
@@ -725,9 +699,9 @@ impl OxiApp {
         let workspace_changed = workspace_idx != self.conv.active_workspace;
         self.capture_active_session_config();
         self.conv.sidebar.notice = None;
-        let old_root = self.active_workspace().root_path.clone();
         if workspace_changed {
             self.remember_project_checkout();
+            let old_root = self.active_workspace().root_path.clone();
             self.conv
                 .editor
                 .switch_worktree(&old_root, &self.conv.workspaces[workspace_idx].root_path);
@@ -743,7 +717,6 @@ impl OxiApp {
         self.persist_active_session_selection();
         if workspace_changed {
             self.refresh_git_cwd();
-            self.swap_workspace_terminal(&old_root);
         }
     }
 

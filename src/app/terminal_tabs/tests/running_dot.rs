@@ -29,12 +29,12 @@ fn window_with_background_terminal() -> (Harness<'static, OxiApp>, TabId) {
     (window, tab)
 }
 
-/// Puts `session`, named "build", in terminal tab `tab`.
-fn put(window: &mut Harness<'_, OxiApp>, tab: TabId, mut session: TerminalSession) {
-    session.custom_title = Some("build".into());
+/// Puts `session` in terminal tab `tab` and names the tab "build".
+fn put(window: &mut Harness<'_, OxiApp>, tab: TabId, session: TerminalSession) {
     let app = window.state_mut();
     let root = app.layout_root(0);
     app.terminal_tabs.insert_for_test(&root, tab, session);
+    app.layouts.store.set_terminal_name(&root, tab, "build");
 }
 
 /// A command an agent runs in a terminal, for 30 seconds.
@@ -182,7 +182,7 @@ fn the_dot_says_what_it_means_on_hover() {
 fn an_ordinary_terminal_at_its_prompt_has_no_dot_on_any_platform() {
     let (mut window, tab) = window_with_background_terminal();
     let shell = crate::settings::WindowsTerminal::default();
-    let session = TerminalSession::spawn(&window.ctx, ".", 24, 80, shell).unwrap();
+    let session = TerminalSession::spawn(&window.ctx, ".", 24, 80, shell, &[]).unwrap();
     put(&mut window, tab, session);
     window.run_steps(1);
 

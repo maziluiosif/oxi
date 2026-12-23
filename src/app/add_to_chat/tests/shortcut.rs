@@ -1,6 +1,7 @@
 //! ⌥⌘L / Ctrl+Alt+L and the palette's "Add to Chat": which surface they act on.
 
 use super::*;
+#[cfg(unix)]
 use crate::app::layout::TabId;
 
 /// The keys as Windows and Linux report them. A Mac takes them too, and its shells would get
@@ -13,8 +14,7 @@ const CTRL_ALT: egui::Modifiers = egui::Modifiers {
     command: true,
 };
 
-/// The whole window: every key handler, the status bar, the panel, the centre, the pickers and
-/// the dialogs.
+/// The whole window: every key handler, the status bar, the centre, the pickers and the dialogs.
 pub(crate) fn whole_window(app: OxiApp) -> Harness<'static, OxiApp> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1100.0, 700.0))
@@ -34,9 +34,6 @@ pub(crate) fn whole_window(app: OxiApp) -> Harness<'static, OxiApp> {
                         return;
                     }
                     app.render_status_bar(ui);
-                    if app.conv.terminal_panel.open {
-                        app.render_terminal_panel(ui);
-                    }
                     app.render_main_area(ui);
                     app.render_file_picker(ui.ctx());
                     app.render_confirm_prompt(ui.ctx());
@@ -63,12 +60,14 @@ fn replay(app: &mut OxiApp, ctx: &egui::Context) {
     }
 }
 
-/// A terminal that has printed `line` and then shows every byte it gets: Ctrl+L as `^L`.
+/// A terminal that has printed `line` (a `printf` format) and then shows every byte it gets:
+/// Ctrl+L as `^L`.
 #[cfg(unix)]
 pub(crate) fn echoing(line: &str) -> crate::terminal::TerminalSession {
     let run = format!("stty raw -echo; printf '{line}\\r\\n'; exec cat -uv");
     let terminal = terminal(&run);
-    wait_for(&terminal, line);
+    let last = line.rsplit("\\n").next().unwrap();
+    wait_for(&terminal, last);
     terminal
 }
 
@@ -92,11 +91,16 @@ fn shown(terminal: &crate::terminal::TerminalSession) -> String {
 /// Opens a terminal tab in front that has printed `line`.
 #[cfg(unix)]
 fn open_terminal_tab(app: &mut OxiApp, line: &str) -> TabId {
-    app.open_terminal_tab();
-    let tab = app.terminal_tab_in_front().unwrap();
-    let root = app.layout_root(0);
-    app.terminal_tabs.insert_for_test(&root, tab, echoing(line));
-    tab
+    open_terminal(app, echoing(line))
+}
+
+/// Opens two terminal tabs side by side, which have printed "on the left" and "on the right".
+#[cfg(unix)]
+fn open_terminals_side_by_side(app: &mut OxiApp) -> [TabId; 2] {
+    let left = open_terminal_tab(app, "on the left");
+    let right = open_terminal_tab(app, "on the right");
+    app.apply_layout(0, Command::Split(right));
+    [left, right]
 }
 
 #[cfg(unix)]
@@ -147,35 +151,22 @@ fn select_first_line(window: &mut Harness<'_, OxiApp>) {
 
 #[cfg(unix)]
 #[test]
-fn in_the_terminal_panel_the_shortcut_adds_the_pane_that_has_focus() {
+fn of_two_terminals_side_by_side_the_shortcut_adds_the_one_with_the_keys() {
     let folder = Folder::new();
     let mut app = app(&folder);
-    app.terminals = vec![echoing("on the left"), echoing("on the right")];
-    app.conv.terminal_panel.open = true;
-    app.terminal_ui.secondary_terminal = Some(1);
+    let tabs = open_terminals_side_by_side(&mut app);
     let mut window = whole_window(app);
 
-    for (pane, line) in [(0, "on the left"), (1, "on the right")] {
-        window.state_mut().terminal_ui.focus_pane_next_frame = Some(pane);
-        window.run_steps(3);
+    for (tab, line) in tabs.into_iter().zip(["on the left", "on the right"]) {
+        // The chat it was added to came to the front.
+        for tab in tabs.into_iter().filter(|other| *other != tab).chain([tab]) {
+            window.state_mut().show_terminal_tab(tab);
+            window.run_steps(3);
+        }
+        assert_eq!(window.state().shown_groups().len(), 2);
         press_shortcut(&mut window, CTRL_ALT);
         confirm_chat(&mut window);
         assert_eq!(texts(&window).pop(), Some(output(line)));
-    }
-
-    // With more than the selected line in it.
-    let pane = &mut window.state_mut().terminals[1];
-    pane.type_text("and more");
-    wait_for(&window.state().terminals[1], "and more");
-    window.state_mut().terminal_ui.focus_pane_next_frame = Some(1);
-    window.run_steps(3);
-    select_first_line(&mut window);
-    press_shortcut(&mut window, CTRL_ALT);
-    confirm_chat(&mut window);
-    assert_eq!(texts(&window).pop(), Some(output("on the right")));
-
-    for terminal in &window.state().terminals {
-        assert!(!shown(terminal).contains("^L"), "{}", shown(terminal));
     }
 }
 
@@ -254,29 +245,20 @@ fn the_palettes_command_adds_the_selection_the_editor_had() {
 #[test]
 fn the_palettes_command_acts_on_the_terminal_that_had_focus() {
     for by in [By::Keys, By::Mouse] {
-        let folder = Folder::new();
-        let mut app = app(&folder);
-        // A tab in front, and the panel with the keys.
-        let tab = open_terminal_tab(&mut app, "from the tab");
-        app.terminals = vec![echoing("from the panel")];
-        app.conv.terminal_panel.open = true;
-        let mut window = whole_window(app);
-        window.state_mut().conv.terminal_panel.focus_next_frame = true;
-        window.run_steps(3);
-        let focus = window.state().key_focus(&window.ctx);
-        assert_eq!(focus, KeyFocus::TerminalPanel);
+        for (at, line) in ["on the left", "on the right"].into_iter().enumerate() {
+            let folder = Folder::new();
+            let mut app = app(&folder);
+            let tabs = open_terminals_side_by_side(&mut app);
+            app.show_terminal_tab(tabs[at]);
+            let mut window = whole_window(app);
+            let focus = window.state().key_focus(&window.ctx);
+            assert_eq!(focus, KeyFocus::TerminalTab);
 
-        run_from_palette(&mut window, by);
-        confirm_chat(&mut window);
-        assert_eq!(texts(&window), [output("from the panel")], "{by:?}");
+            run_from_palette(&mut window, by);
+            confirm_chat(&mut window);
 
-        window.state_mut().show_terminal_tab(tab);
-        window.run_steps(3);
-        let focus = window.state().key_focus(&window.ctx);
-        assert_eq!(focus, KeyFocus::TerminalTab);
-        run_from_palette(&mut window, by);
-        confirm_chat(&mut window);
-        assert_eq!(texts(&window)[1..], [output("from the tab")], "{by:?}");
+            assert_eq!(texts(&window), [output(line)], "{by:?}");
+        }
     }
 }
 

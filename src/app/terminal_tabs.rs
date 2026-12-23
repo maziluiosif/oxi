@@ -1,19 +1,18 @@
 //! Terminal tabs: shells in the centre's tab strip, beside chats and files.
 //!
 //! The layout keeps each terminal tab and the directory its shell starts in. The shells
-//! themselves are kept here, by worktree root and tab id, apart from the bottom panel's: a
-//! switch of tab or worktree never stops one, and the panel's parking limit doesn't apply. A
-//! tab's shell starts the first time the tab shows, so a tab restored after a restart gets a
-//! fresh shell in its saved directory. Closing the tab kills its shell. Restarting it starts a
-//! fresh one there, below the earlier output and a dim separator.
+//! themselves are kept here, by worktree root and tab id: a switch of tab or worktree never stops
+//! one, however many there are. A tab's shell starts the first time the tab shows, so a tab
+//! restored after a restart gets a fresh shell in its saved directory. Closing the tab kills its
+//! shell. Restarting it starts a fresh one there, below the earlier output and a dim separator.
 //!
 //! Focus is tracked per terminal: each knows whether it held focus when it was last drawn.
 //!
 //! At quit each started shell's output is saved to its tab's scrollback file
 //! ([`persist::scrollback_file`]). A restored tab shows it above a dim separator when its fresh
-//! shell starts. Closing the tab deletes the file. The bottom panel keeps no scrollback. The
-//! shell's title is kept in the tab too (`layout.json`), and names it until its shell starts.
-//! A name the user gives the tab is kept there as well, and goes before any title.
+//! shell starts. Closing the tab deletes the file. The shell's title is kept in the tab too
+//! (`layout.json`), and names it until its shell starts. A name the user gives the tab is kept
+//! there as well, and goes before any title.
 //!
 //! An agent's terminal gets a tab too, which runs the agent's command and is never saved
 //! ([`from_chat`]).
@@ -175,7 +174,7 @@ impl TerminalTabs {
         self.entry(root, tab).session = Some(session);
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn session_mut(&mut self, root: &Path, tab: TabId) -> Option<&mut TerminalSession> {
         self.entry(root, tab).session.as_mut()
     }
@@ -246,8 +245,7 @@ impl OxiApp {
         let cwd = cwd.to_string_lossy();
         // On Windows, the shell chosen in Settings by now.
         let windows_terminal = self.conv.settings.windows_terminal;
-        let started =
-            TerminalSession::spawn_showing(ctx, &cwd, rows, cols, windows_terminal, earlier);
+        let started = TerminalSession::spawn(ctx, &cwd, rows, cols, windows_terminal, earlier);
         let shell = self.terminal_tabs.entry(&self.layout_root(wi), tab);
         match started {
             Ok(session) => {
@@ -454,9 +452,6 @@ impl OxiApp {
         if self.terminal_tab_focused(ctx) {
             return KeyFocus::TerminalTab;
         }
-        if self.conv.terminal_panel.open && self.terminal_ui.had_focus_last_frame {
-            return KeyFocus::TerminalPanel;
-        }
         let editor = self
             .conv
             .editor
@@ -553,11 +548,8 @@ impl OxiApp {
     /// shell never sees it.
     pub(crate) fn handle_terminal_tab_find_keys(&mut self, ctx: &egui::Context) {
         let focus = self.key_focus(ctx);
-        // Settings and the bottom panel have a find of their own.
-        if self.conv.settings_page.open
-            || self.conv.editor.file_picker_open
-            || focus == KeyFocus::TerminalPanel
-        {
+        // Settings has a find of its own.
+        if self.conv.settings_page.open || self.conv.editor.file_picker_open {
             return;
         }
         let Some(tab) = self.terminal_tab_in_front() else {
@@ -645,12 +637,9 @@ impl OxiApp {
     }
 }
 
-/// What Add to Chat takes from a terminal, in the panel or in a tab: the selected text, else its
-/// last lines, as an attachment named after its `title`. `None` is a terminal that hasn't started.
-pub(super) fn terminal_content(
-    term: Option<&TerminalSession>,
-    title: &str,
-) -> Result<ChatContent, String> {
+/// What Add to Chat takes from a terminal: the selected text, else its last lines, as an
+/// attachment named after its `title`. `None` is a terminal that hasn't started.
+fn terminal_content(term: Option<&TerminalSession>, title: &str) -> Result<ChatContent, String> {
     let text = term.and_then(|term| {
         term.selected_text()
             .or_else(|| term.recent_output_snippet(RECENT_OUTPUT_LINES))
@@ -707,8 +696,6 @@ fn remove_scrollback(file: &Path) -> Result<(), String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KeyFocus {
     TerminalTab,
-    /// The bottom terminal panel.
-    TerminalPanel,
     /// The text editor.
     Editor,
     Other,
@@ -741,7 +728,7 @@ pub(crate) fn tab_command_key(
     focus: KeyFocus,
 ) -> Option<TabCommandKey> {
     use egui::Key;
-    let in_shell = matches!(focus, KeyFocus::TerminalTab | KeyFocus::TerminalPanel);
+    let in_shell = focus == KeyFocus::TerminalTab;
     if mac {
         if key == Key::Backtick {
             let ctrl_or_cmd = modifiers.ctrl != modifiers.mac_cmd;

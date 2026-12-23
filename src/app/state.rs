@@ -809,16 +809,6 @@ pub struct ExplorerState {
     pub cache: crate::app::file_explorer::ExplorerCache,
 }
 
-/// Bottom terminal panel layout (the shells themselves live on `OxiApp::terminals`).
-#[derive(Default)]
-pub struct TerminalPanelState {
-    /// Bottom terminal panel visibility and height (persisted in settings).
-    pub open: bool,
-    pub height: f32,
-    /// Set when opening the terminal from chrome so keyboard focus moves into the PTY.
-    pub focus_next_frame: bool,
-}
-
 /// Settings page: navigation, the dirty-check snapshot and per-provider connection helpers.
 #[derive(Default)]
 pub struct SettingsPageState {
@@ -1049,7 +1039,6 @@ pub struct ConversationState {
     pub history: super::chat_history::HistoryState,
     pub project_search: crate::app::file_explorer::ProjectSearchState,
     pub editor: EditorState,
-    pub terminal_panel: TerminalPanelState,
     /// Saved remote SSH servers, the active server scope, and per-server last workspace.
     pub servers: super::servers::ServersStore,
     pub settings: AppSettings,

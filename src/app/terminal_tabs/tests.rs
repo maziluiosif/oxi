@@ -120,8 +120,8 @@ fn new_terminal_opens_a_tab_in_front_with_a_shell_in_the_worktree_root() {
 }
 
 #[test]
-fn terminal_tabs_keep_running_across_tab_and_worktree_switches_past_the_panels_limit() {
-    let worktrees = crate::app::terminal_panel::MAX_PARKED_WORKSPACES + 2;
+fn terminal_tabs_keep_running_across_tab_and_worktree_switches_however_many_there_are() {
+    let worktrees = 8;
     let mut app = app(worktrees);
     let ctx = egui::Context::default();
     let mut tabs = Vec::new();
@@ -272,11 +272,6 @@ fn off_mac_ctrl_t_and_ctrl_w_go_to_a_focused_shell_and_ctrl_shift_w_closes_its_t
         None,
         "to the shell"
     );
-    assert_eq!(
-        key(ctrl, Key::T, KeyFocus::TerminalPanel),
-        None,
-        "to the shell"
-    );
     assert_eq!(key(ctrl, Key::T, KeyFocus::Editor), None, "Transpose");
     assert_eq!(
         key(ctrl, Key::W, KeyFocus::Other),
@@ -288,11 +283,6 @@ fn off_mac_ctrl_t_and_ctrl_w_go_to_a_focused_shell_and_ctrl_shift_w_closes_its_t
     );
     assert_eq!(
         key(ctrl, Key::W, KeyFocus::TerminalTab),
-        None,
-        "to the shell"
-    );
-    assert_eq!(
-        key(ctrl, Key::W, KeyFocus::TerminalPanel),
         None,
         "to the shell"
     );
@@ -311,20 +301,11 @@ fn on_mac_cmd_t_and_cmd_w_work_wherever_focus_is() {
     let cmd = Modifiers::MAC_CMD.plus(Modifiers::COMMAND);
     let key = |modifiers, key, focus| tab_command_key(modifiers, key, true, focus);
 
-    for focus in [
-        KeyFocus::Other,
-        KeyFocus::Editor,
-        KeyFocus::TerminalTab,
-        KeyFocus::TerminalPanel,
-    ] {
+    for focus in [KeyFocus::Other, KeyFocus::Editor, KeyFocus::TerminalTab] {
         assert_eq!(key(cmd, Key::T, focus), Some(TabCommandKey::NewTerminal));
     }
     assert_eq!(
         key(cmd, Key::W, KeyFocus::Other),
-        Some(TabCommandKey::Close)
-    );
-    assert_eq!(
-        key(cmd, Key::W, KeyFocus::TerminalPanel),
         Some(TabCommandKey::Close)
     );
     assert_eq!(
@@ -362,12 +343,7 @@ fn new_file_is_option_cmd_n_on_mac_and_has_no_keys_elsewhere() {
     let option_cmd = cmd.plus(Modifiers::ALT);
     let mac = |modifiers, key, focus| tab_command_key(modifiers, key, true, focus);
 
-    for focus in [
-        KeyFocus::Other,
-        KeyFocus::Editor,
-        KeyFocus::TerminalTab,
-        KeyFocus::TerminalPanel,
-    ] {
+    for focus in [KeyFocus::Other, KeyFocus::Editor, KeyFocus::TerminalTab] {
         assert_eq!(mac(option_cmd, Key::N, focus), Some(TabCommandKey::NewFile));
     }
     assert_eq!(mac(cmd, Key::N, KeyFocus::Other), None, "⌘N is New Chat");
@@ -466,15 +442,7 @@ fn a_terminal_tabs_title_comes_back_after_a_restart_until_its_shell_starts() {
     let mut first = launch(&dir, &worktree);
     first.open_terminal_tab();
     let tab = first.terminal_tab_in_front().unwrap();
-    let mut shell = portable_pty::CommandBuilder::new("sleep");
-    shell.arg("30");
-    let (mut session, _) =
-        crate::terminal::TerminalSession::spawn_command(&egui::Context::default(), shell, 1024)
-            .expect("sleep starts");
-    session.custom_title = Some("build server".into());
-    first
-        .terminal_tabs
-        .insert_for_test(&first.layout_root(0), tab, session);
+    titled_shell(&mut first, tab, "build server");
     assert_eq!(first.terminal_tab_title(0, tab, 0), "build server");
     // What quitting does.
     first.save_terminal_titles();
@@ -580,6 +548,17 @@ fn printed(app: &mut OxiApp, wi: usize, tab: TabId, text: &str) {
     wait_for_text(app, wi, tab, last_line);
 }
 
+/// Gives terminal tab `tab` of workspace 0 a shell whose program titled it `title`. It shows
+/// "ready", and what is typed into it.
+#[cfg(unix)]
+fn titled_shell(app: &mut OxiApp, tab: TabId, title: &str) {
+    let text = format!("\\033]0;{title}\\007\\nready");
+    printed(app, 0, tab, &text);
+    // An agent's terminal ignores what programs call it.
+    let shell = app.terminal_tabs.entry(&app.layout_root(0), tab);
+    shell.session.as_mut().unwrap().process = None;
+}
+
 /// Waits until terminal tab `tab` of workspace `wi` shows `text`.
 #[cfg(unix)]
 fn wait_for_text(app: &OxiApp, wi: usize, tab: TabId, text: &str) {
@@ -670,37 +649,6 @@ fn closing_a_terminal_tab_deletes_its_saved_scrollback() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(unix)]
-#[test]
-fn the_bottom_panels_terminals_keep_no_scrollback() {
-    let (dir, root) = scratch("scrollback-panel");
-    let mut app = launch(&dir, &root);
-    let mut program = portable_pty::CommandBuilder::new("sh");
-    for arg in ["-c", "echo in the panel; exec sleep 60"] {
-        program.arg(arg);
-    }
-    let (session, _) =
-        crate::terminal::TerminalSession::spawn_command(&egui::Context::default(), program, 1024)
-            .unwrap();
-    app.terminals.push(session);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while std::time::Instant::now() < deadline
-        && app.terminals[0].recent_output_snippet(10).is_none()
-    {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert!(app.terminals[0].recent_output_snippet(10).is_some());
-
-    app.save_terminal_scrollback();
-
-    let state = crate::app::layout::persist::workspace_state_dir(
-        &crate::app_dirs::data_dir(),
-        &app.layout_root(0),
-    );
-    assert!(!state.exists());
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 #[test]
 fn a_terminal_tab_whose_directory_is_gone_starts_its_shell_in_the_worktree_root() {
     let (dir, root) = scratch("gone-cwd");
@@ -728,9 +676,13 @@ mod add_to_chat {
         app.open_terminal_tab();
         let tab = app.terminal_tab_in_front().unwrap();
         printed(&mut app, 0, tab, text);
-        let shell = app.terminal_tabs.entry(&app.layout_root(0), tab);
-        shell.session.as_mut().unwrap().custom_title = Some("build".into());
+        name_build(&mut app, tab);
         chat::window(app)
+    }
+
+    fn name_build(app: &mut OxiApp, tab: TabId) {
+        let root = app.layout_root(0);
+        app.layouts.store.set_terminal_name(&root, tab, "build");
     }
 
     /// Where the focused terminal is drawn.
@@ -822,11 +774,11 @@ mod add_to_chat {
         let run = "stty raw -echo; printf '\\033[?1000h\\033[?1006hready'; exec cat -uv";
         program.args(["-c", run]);
         let ctx = egui::Context::default();
-        let (mut session, _) = crate::terminal::TerminalSession::spawn_command(&ctx, program, 1024)
+        let (session, _) = crate::terminal::TerminalSession::spawn_command(&ctx, program, 1024)
             .expect("sh starts");
-        session.custom_title = Some("build".into());
         app.terminal_tabs
             .insert_for_test(&app.layout_root(0), tab, session);
+        name_build(&mut app, tab);
         wait_for_text(&app, 0, tab, "ready");
         (chat::window(app), tab)
     }

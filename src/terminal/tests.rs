@@ -21,7 +21,8 @@ fn a_terminal_in_a_test_runs_a_plain_shell_and_never_the_users() {
     assert!(!chosen.is_default_prog(), "the user's login shell");
 
     let ctx = egui::Context::default();
-    let mut term = TerminalSession::spawn(&ctx, ".", 24, 80, WindowsTerminal::default()).unwrap();
+    let mut term =
+        TerminalSession::spawn(&ctx, ".", 24, 80, WindowsTerminal::default(), &[]).unwrap();
     // A login shell's name starts with a dash. `ENV` names a startup file.
     term.type_text("echo \"$0 ${ENV-without ENV}\"\n");
     let text = || term.recent_output_snippet(usize::MAX).unwrap_or_default();
@@ -32,7 +33,8 @@ fn a_terminal_in_a_test_runs_a_plain_shell_and_never_the_users() {
 #[test]
 fn foreground_job_tracks_running_commands() {
     let ctx = egui::Context::default();
-    let mut term = TerminalSession::spawn(&ctx, ".", 24, 80, WindowsTerminal::default()).unwrap();
+    let mut term =
+        TerminalSession::spawn(&ctx, ".", 24, 80, WindowsTerminal::default(), &[]).unwrap();
     assert!(
         wait_for(|| !term.has_foreground_job()),
         "idle shell reads as busy"

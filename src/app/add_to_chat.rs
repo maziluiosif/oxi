@@ -82,16 +82,12 @@ pub(crate) struct AddingToChat {
     /// As they were when the picker opened: a list that changed under the user's Enter could
     /// send the content to another chat.
     choices: Vec<ChatChoice>,
-    /// Where focus goes back to unless a widget had it when the picker opened.
-    from: FocusBack,
 }
 
 /// Where focus goes back to when no chat is chosen.
 #[derive(Clone, Copy)]
 pub(crate) enum FocusBack {
     Widget(egui::Id),
-    /// Never the view in front.
-    TerminalPanel,
     /// The view in front: a click on a menu item or button took focus before it triggered the
     /// action.
     View,
@@ -124,17 +120,6 @@ impl OxiApp {
         ctx: &egui::Context,
         content: Result<ChatContent, String>,
     ) {
-        self.add_to_chat_from(ctx, content, FocusBack::View);
-    }
-
-    /// [`Self::add_to_chat`] for a surface that isn't the view in front: `from` gets focus back
-    /// when no chat is chosen.
-    pub(crate) fn add_to_chat_from(
-        &mut self,
-        ctx: &egui::Context,
-        content: Result<ChatContent, String>,
-        from: FocusBack,
-    ) {
         let content = match content {
             Ok(content) => content,
             Err(why) => {
@@ -158,7 +143,6 @@ impl OxiApp {
             content,
             root,
             choices,
-            from,
         });
     }
 
@@ -223,7 +207,7 @@ impl OxiApp {
         {
             return;
         }
-        let back = focus.map_or(adding.from, FocusBack::Widget);
+        let back = focus.map_or(FocusBack::View, FocusBack::Widget);
         if ctx.input(|i| i.pointer.any_down()) {
             // egui takes focus from what a click missed, when the button goes up.
             ctx.memory_mut(|memory| memory.stop_text_input());
@@ -249,7 +233,6 @@ impl OxiApp {
     fn give_focus_back(&mut self, ctx: &egui::Context, back: FocusBack) {
         match back {
             FocusBack::Widget(id) => ctx.memory_mut(|memory| memory.request_focus(id)),
-            FocusBack::TerminalPanel => self.conv.terminal_panel.focus_next_frame = true,
             FocusBack::View => self.focus_active_view_next_frame(),
         }
     }
@@ -275,7 +258,6 @@ impl OxiApp {
         if let Outcome::Refused(why) = self.attach_content(content) {
             self.notify_composer(why);
         }
-        self.terminal_ui.focus_pane_next_frame = None;
         self.focus_active_view_next_frame();
         true
     }

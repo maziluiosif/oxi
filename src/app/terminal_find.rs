@@ -1,6 +1,6 @@
 //! Find in a terminal (Cmd/Ctrl+F): the search over its scrollback and screen, and the bar that
-//! drives it. Each terminal tab has a [`TerminalFindState`] of its own, and the bottom panel has
-//! one for its focused pane; each works on one [`TerminalSession`] at a time.
+//! drives it. Each terminal tab has a [`TerminalFindState`] of its own, which works on the tab's
+//! [`TerminalSession`].
 
 use std::time::{Duration, Instant};
 

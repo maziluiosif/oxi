@@ -216,10 +216,6 @@ impl AppSettings {
         self.right_sidebar_width = self
             .right_sidebar_width
             .clamp(RIGHT_SIDEBAR_W_MIN, RIGHT_SIDEBAR_W_MAX);
-        if !self.terminal_height.is_finite() || self.terminal_height <= 0.0 {
-            self.terminal_height = default_terminal_height();
-        }
-        self.terminal_height = self.terminal_height.clamp(TERMINAL_H_MIN, TERMINAL_H_MAX);
         if !self.chat_column_max_width.is_finite() || self.chat_column_max_width <= 0.0 {
             self.chat_column_max_width = default_chat_column_max_width();
         }

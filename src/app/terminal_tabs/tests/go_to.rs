@@ -51,12 +51,10 @@ fn with_no_folder_open_the_keys_only_ask_for_one() {
 
         let notice = "Open a project first";
         assert!(window.query_by_label_contains(notice).is_some(), "{keys:?}");
-        assert!(!window.state().conv.terminal_panel.open);
     }
 }
 
-/// Opens a terminal tab with a program already in it. The user's own shell would still be reading
-/// its startup files when the test ends, and stopped there it can leave their locks behind.
+/// Opens a terminal tab whose program has printed "ready" and shows every byte it gets.
 fn open_running(app: &mut OxiApp) -> TabId {
     app.open_terminal_tab();
     let tab = app.terminal_tab_in_front().unwrap();
@@ -133,7 +131,6 @@ fn without_a_terminal_go_to_terminal_opens_one() {
     assert!(in_terminal(&window, tab));
     let app = window.state();
     assert_eq!(app.terminal_tab_cwd(0, tab), app.layout_root(0));
-    assert!(!app.conv.terminal_panel.open);
 }
 
 #[test]
@@ -222,7 +219,6 @@ fn the_keys_open_one_terminal_once_the_tabs_have_loaded() {
             press(&mut window, key);
             let notice = "This project's tabs are still loading";
             assert!(window.query_by_label_contains(notice).is_some());
-            assert!(!window.state().conv.terminal_panel.open);
             window.state_mut().conv.composer.notice = None;
         }
         window.state_mut().restore_layouts();

@@ -90,11 +90,6 @@ fn terminal_of(app: &OxiApp, wi: usize) -> TabId {
     layout.find(&TabKey::Terminal).expect("a terminal tab")
 }
 
-/// Whether the bottom panel is closed and empty.
-fn panel_unused(app: &OxiApp) -> bool {
-    !app.conv.terminal_panel.open && app.terminals.is_empty() && app.parked_terminals.is_empty()
-}
-
 /// Chat Two beside chat One, whose group has the focus.
 fn split(app: &mut OxiApp) {
     app.open_chat_beside(app.session_key(0, 1));
@@ -119,7 +114,6 @@ fn an_agents_terminal_opens_behind_at_the_end_of_its_chats_group() {
     assert_eq!(groups(&app, 0), [["One", "terminal"], ["Two", "terminal"]]);
     assert_eq!(fronts(&app, 0), before);
     assert_eq!(app.current_chat_key(), Some(app.session_key(0, 0)));
-    assert!(panel_unused(&app));
 }
 
 #[test]
@@ -137,7 +131,6 @@ fn an_agents_terminal_opens_in_its_own_worktree_while_another_is_in_front() {
     assert_eq!(groups(&app, 0), [["One", "Two"]]);
     let tab = terminal_of(&app, 1);
     wait_for_text(&app, 1, tab, "listening");
-    assert!(panel_unused(&app));
 }
 
 #[test]
@@ -237,7 +230,6 @@ fn a_command_that_ended_before_it_got_a_tab_opens_none() {
     frame(&mut app, &egui::Context::default());
 
     assert_eq!(groups(&app, 0), [["One", "Two"]]);
-    assert!(panel_unused(&app));
 }
 
 #[test]
@@ -402,7 +394,6 @@ fn until_the_tabs_have_loaded_an_agents_command_runs_without_a_tab() {
         move |_: &OxiApp| read(&command).0 == "listening"
     };
     wait(&mut app, "the output", printed(&command));
-    assert!(panel_unused(&app));
     assert_eq!(command.exit_status(), None);
     assert_eq!(read(&ended_early), ("done".to_owned(), Some(4)));
 
@@ -422,7 +413,6 @@ fn with_no_folder_open_an_agents_command_runs_without_a_tab_even_once_a_folder_i
     let ctx = egui::Context::default();
     let command = agent_runs(&mut app, (0, 0), RUNS);
     frame(&mut app, &ctx);
-    assert!(panel_unused(&app));
 
     // Opening a folder drops the hidden workspace, and with it the chat.
     let (dir, folder) = scratch("agents-no-folder");
@@ -506,7 +496,6 @@ fn open_in_terminal_opens_a_focused_terminal_in_front_with_the_command_typed() {
     let tab = app.terminal_tab_in_front().expect("the terminal in front");
     assert!(app.terminal_tab_focused(&window.ctx));
     assert_eq!(app.terminal_tab_cwd(0, tab), app.layout_root(0));
-    assert!(panel_unused(app));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
         window.run_steps(1);
@@ -535,7 +524,6 @@ fn while_split_open_in_terminal_opens_in_the_group_the_chat_is_not_in() {
     assert!(terminal.is_some());
     assert_eq!(fronts(app, 0), (vec![one, terminal], terminal));
     assert!(app.terminal_tab_focused(&window.ctx));
-    assert!(panel_unused(app));
 }
 
 /// Chat `si` of the active worktree asks to open `command` in a terminal.
@@ -639,7 +627,6 @@ fn while_the_tabs_load_the_command_asked_for_last_waits_for_them() {
         frame(&mut app, &ctx);
         let notice = app.current_composer_notice().unwrap();
         assert!(notice.starts_with("This project's tabs are still loading"));
-        assert!(panel_unused(&app));
     }
     // ⌘T and Ctrl+` ask for no other one.
     app.open_terminal_tab();
@@ -685,6 +672,5 @@ fn with_no_folder_open_open_in_terminal_only_says_so() {
 
     let notice = app.current_composer_notice().unwrap();
     assert!(notice.starts_with("Open a project first"), "{notice}");
-    assert!(panel_unused(&app));
     assert!(app.terminal_tabs.wanted.is_none());
 }

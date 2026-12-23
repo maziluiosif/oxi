@@ -133,17 +133,16 @@ pub fn toolbar_search_field(
     dismissed
 }
 
-/// Compact inline rename text input for tree rows, tab headers, or list items.
+/// Compact inline rename text input for tree rows or list items.
 ///
 /// Consumes Enter (commit) and Escape (cancel) so surrounding panels/cards don't receive them.
-/// Blur commits if `commit_on_blur` is true, or cancels otherwise.
+/// Blur cancels.
 pub fn inline_rename_field(
     ui: &mut Ui,
     id: egui::Id,
     draft: &mut String,
     focus_next_frame: &mut bool,
     width: f32,
-    commit_on_blur: bool,
 ) -> InlineRenameOutcome {
     let mut outcome = InlineRenameOutcome::Editing;
     let response = Frame::new()
@@ -181,13 +180,11 @@ pub fn inline_rename_field(
     if response.lost_focus() {
         let enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let esc = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        if esc {
-            outcome = InlineRenameOutcome::Cancel;
-        } else if enter || commit_on_blur {
-            outcome = InlineRenameOutcome::Commit;
+        outcome = if enter && !esc {
+            InlineRenameOutcome::Commit
         } else {
-            outcome = InlineRenameOutcome::Cancel;
-        }
+            InlineRenameOutcome::Cancel
+        };
     } else if response.has_focus() {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
             outcome = InlineRenameOutcome::Commit;

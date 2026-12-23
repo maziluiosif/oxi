@@ -199,17 +199,11 @@ impl eframe::App for OxiApp {
         );
         crate::ui::window_chrome::title_bar_drag_strip(ui);
 
-        // Persistent status bar (settings/terminal toggles + branch) — claims the very
-        // bottom strip of the window, below the terminal panel. It stays visible on Settings too;
-        // clicking any non-settings toggle leaves Settings and returns to the normal chat layout.
+        // Persistent status bar (Settings and Go to Terminal buttons, branch) — claims the very
+        // bottom strip of the window. It stays visible on Settings too; its other buttons leave
+        // Settings and return to the normal chat layout.
         if !self.distraction_free() {
             self.render_status_bar(ui);
-        }
-
-        // Bottom terminal panel (added before the CentralPanel so it claims the bottom strip and
-        // the chat area fills what's left). Hidden while the settings page is open.
-        if self.conv.terminal_panel.open && !self.conv.settings_page.open {
-            self.render_terminal_panel(ui);
         }
 
         // Composer lives in the chat column (see `render_main_area`) so the sidebar can span the
@@ -426,15 +420,10 @@ impl OxiApp {
         }
         let cmd = Modifiers::COMMAND;
         let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
-        // A focused terminal (a tab or a pane of the panel, or its find bar) owns Escape, Find
-        // Next/Previous, Cmd/Ctrl+\ and the prompt-stepping arrows: they go to the PTY or the
-        // terminal's own find bar. Terminals are not drawn while Settings is open, so their focus
-        // flags are stale there.
-        let terminal_focused = matches!(
-            self.key_focus(ctx),
-            super::terminal_tabs::KeyFocus::TerminalTab
-                | super::terminal_tabs::KeyFocus::TerminalPanel
-        );
+        // A focused terminal tab, or its find bar, owns Escape, Find Next/Previous, Cmd/Ctrl+\ and
+        // the prompt-stepping arrows: they go to the PTY or the terminal's own find bar. Terminals
+        // are not drawn while Settings is open, so their focus flags are stale there.
+        let terminal_focused = self.key_focus(ctx) == super::terminal_tabs::KeyFocus::TerminalTab;
         // ⌘T, Ctrl+`, ⌘W, and off macOS Ctrl+Shift+W in a terminal.
         self.handle_tab_command_keys(ctx);
         // ⌘F, ⌘G and ⌘⇧G in a terminal tab, and Escape in its find bar.
@@ -781,9 +770,8 @@ impl OxiApp {
             self.send_abort();
         }
         // Escape: leave settings, close the editor find panel, or hand focus back to the
-        // editor/composer. Skip when the terminal panel is showing so Escape stays available to
-        // the PTY (the terminal is hidden while Settings is open, so Escape works there
-        // regardless). Escape for the shared confirm modal is handled by the modal itself.
+        // editor/composer. A focused terminal's Escape doesn't get here (`terminal_focused`).
+        // Escape for the shared confirm modal is handled by the modal itself.
         // The closes below take the key, so nothing drawn later this frame (the approval card's
         // Escape = Deny) acts on it a second time.
         let take_escape = || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
@@ -812,7 +800,6 @@ impl OxiApp {
             }
             take_escape();
         } else if escape
-            && !self.conv.terminal_panel.open
             && !self.confirm_prompt_open()
             && self.editor_in_front()
             && self.conv.editor.active_document().is_some()
@@ -826,10 +813,7 @@ impl OxiApp {
                 document.view.extra.clear();
             }
             self.conv.editor.focus_editor_next_frame = true;
-        } else if escape
-            && !self.conv.terminal_panel.open
-            && !self.confirm_prompt_open()
-            && self.active_pending_approval().is_none()
+        } else if escape && !self.confirm_prompt_open() && self.active_pending_approval().is_none()
         {
             self.focus_active_view_next_frame();
         }
@@ -994,6 +978,23 @@ mod tests {
             app.conv.right_sidebar, right,
             "the right sidebar is left alone"
         );
+    }
+
+    #[test]
+    fn escape_puts_the_keys_back_in_the_composer_or_the_editor_in_front() {
+        use crate::app::add_to_chat::tests::{Folder, app};
+        let folder = Folder::new();
+        let mut app = app(&folder);
+        let ctx = egui::Context::default();
+
+        app.conv.composer.focus_next_frame = false;
+        press(&ctx, &mut app, Modifiers::NONE, Key::Escape);
+        assert!(app.conv.composer.focus_next_frame);
+
+        app.open_editor_file(folder.0.join("a.rs"));
+        app.conv.editor.focus_editor_next_frame = false;
+        press(&ctx, &mut app, Modifiers::NONE, Key::Escape);
+        assert!(app.conv.editor.focus_editor_next_frame);
     }
 
     #[test]

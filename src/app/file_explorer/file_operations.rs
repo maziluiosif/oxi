@@ -64,7 +64,6 @@ impl OxiApp {
             &mut self.conv.editor.file_operation_name,
             &mut self.conv.editor.focus_file_operation_next_frame,
             width,
-            false,
         );
         match outcome {
             InlineRenameOutcome::Editing => {}

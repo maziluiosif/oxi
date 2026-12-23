@@ -51,7 +51,6 @@ pub struct TerminalFindOverlay<'a> {
 pub struct TerminalUiResponse {
     pub response: egui::Response,
     pub focused: bool,
-    pub interacted: bool,
 }
 
 /// Minimum interval before re-querying the same foreground process group leader.
@@ -180,11 +179,8 @@ const SCROLLBACK: usize = 5000;
 /// A live PTY session plus its parsed screen state.
 pub struct TerminalSession {
     pub(crate) process: Option<TerminalProcess>,
-    /// User-defined tab title set via double-click / context menu inline rename in the bottom
-    /// panel. The name of a tab in the centre's strip is kept in the layout instead.
-    pub custom_title: Option<String>,
     /// Short name of the spawned shell/program (e.g. `zsh`, `bash`, `ssh`, `pwsh`) used as a
-    /// smart fallback when no custom title, OSC title, or foreground command is active.
+    /// smart fallback when no OSC title or foreground command is active.
     shell_name: Option<String>,
     parser: Arc<Mutex<vt100::Parser<TerminalCallbacks>>>,
     /// Monotonic counter bumped on every PTY output chunk or resize so find caches know when to
@@ -193,7 +189,7 @@ pub struct TerminalSession {
     /// Writes here are forwarded to the shell's stdin. Shared with the reader thread so it can
     /// answer terminal status queries emitted by Windows ConPTY.
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    /// Kept so we can resize the kernel pty window when the panel size changes. Only the session
+    /// Kept so we can resize the kernel pty window when the terminal's size changes. Only the session
     /// owns it: [`watch_jobs`] looks at it through a weak reference.
     master: Arc<Mutex<PtyMaster>>,
     /// Held for as long as the reader thread should read an ordinary terminal's pty: dropping it
@@ -233,20 +229,9 @@ pub struct TerminalSession {
 }
 
 impl TerminalSession {
-    /// Spawn the user's default shell in `cwd`, wired to a fresh PTY.
-    pub fn spawn(
-        ctx: &egui::Context,
-        cwd: &str,
-        rows: u16,
-        cols: u16,
-        windows_terminal: WindowsTerminal,
-    ) -> Result<Self, String> {
-        Self::spawn_showing(ctx, cwd, rows, cols, windows_terminal, &[])
-    }
-
-    /// Like [`Self::spawn`], with `earlier` output on screen before the shell writes anything:
-    /// a restored terminal's scrollback.
-    pub(crate) fn spawn_showing(
+    /// Spawn the user's default shell in `cwd`, wired to a fresh PTY, with `earlier` output on
+    /// screen before the shell writes anything: a restored terminal's scrollback.
+    pub(crate) fn spawn(
         ctx: &egui::Context,
         cwd: &str,
         rows: u16,
@@ -535,7 +520,6 @@ impl TerminalSession {
 
         Ok(Self {
             process,
-            custom_title: None,
             shell_name,
             parser,
             output_generation,
@@ -604,16 +588,14 @@ impl TerminalSession {
     }
 
     /// Smart tab display title for this terminal:
-    /// 1. User-defined `custom_title` (if non-empty),
-    /// 2. ACP agent label (`Agent {n}`) for managed agent command terminals,
-    /// 3. Concise vt100 OSC title (`parser.screen().title()`),
-    /// 4. On Unix, throttled foreground process name when a job is running,
-    /// 5. Spawned shell basename (`zsh`, `bash`, `ssh`, …),
-    /// 6. Fallback `Shell {fallback_index + 1}`.
+    /// 1. ACP agent label (`Agent {n}`) for managed agent command terminals,
+    /// 2. Concise vt100 OSC title (`parser.screen().title()`),
+    /// 3. On Unix, throttled foreground process name when a job is running,
+    /// 4. Spawned shell basename (`zsh`, `bash`, `ssh`, …),
+    /// 5. Fallback `Shell {fallback_index + 1}`.
     pub fn display_title(&self, fallback_index: usize) -> String {
         let (osc_title, fg_process) = self.title_sources();
         format_display_title(
-            self.custom_title.as_deref(),
             osc_title.as_deref(),
             fg_process.as_deref(),
             self.shell_name.as_deref(),
@@ -627,7 +609,6 @@ impl TerminalSession {
     pub fn known_title(&self) -> Option<String> {
         let (osc_title, fg_process) = self.title_sources();
         known_display_title(
-            self.custom_title.as_deref(),
             osc_title.as_deref(),
             fg_process.as_deref(),
             self.shell_name.as_deref(),
@@ -642,11 +623,7 @@ impl TerminalSession {
             .lock()
             .ok()
             .and_then(|p| p.callbacks().window_title.clone());
-        let fg_process = if self
-            .custom_title
-            .as_deref()
-            .is_some_and(|t| !t.trim().is_empty())
-            || self.process.is_some()
+        let fg_process = if self.process.is_some()
             || osc_title.as_deref().and_then(concise_osc_title).is_some()
         {
             None
@@ -928,7 +905,6 @@ impl TerminalSession {
             resp.request_focus();
             *focus_next_frame = false;
         }
-        let interacted = resp.clicked() || resp.drag_started() || resp.secondary_clicked();
         if resp.clicked() || resp.drag_started() {
             resp.request_focus();
         }
@@ -966,7 +942,6 @@ impl TerminalSession {
         TerminalUiResponse {
             response: resp,
             focused,
-            interacted,
         }
     }
 
@@ -1863,34 +1838,27 @@ fn truncate_title(text: &str, max_chars: usize) -> String {
 }
 
 /// Resolve the display title with priority:
-/// custom title > agent label > concise OSC title > foreground process > shell name > `Shell {n}`.
+/// agent label > concise OSC title > foreground process > shell name > `Shell {n}`.
 pub(crate) fn format_display_title(
-    custom_title: Option<&str>,
     osc_title: Option<&str>,
     fg_process: Option<&str>,
     shell_name: Option<&str>,
     is_agent: bool,
     fallback_index: usize,
 ) -> String {
-    known_display_title(custom_title, osc_title, fg_process, shell_name, is_agent).unwrap_or_else(
-        || {
-            let kind = if is_agent { "Agent" } else { "Shell" };
-            format!("{kind} {}", fallback_index + 1)
-        },
-    )
+    known_display_title(osc_title, fg_process, shell_name, is_agent).unwrap_or_else(|| {
+        let kind = if is_agent { "Agent" } else { "Shell" };
+        format!("{kind} {}", fallback_index + 1)
+    })
 }
 
 /// [`format_display_title`] without its numbered fallback.
 fn known_display_title(
-    custom_title: Option<&str>,
     osc_title: Option<&str>,
     fg_process: Option<&str>,
     shell_name: Option<&str>,
     is_agent: bool,
 ) -> Option<String> {
-    if let Some(custom) = custom_title.map(str::trim).filter(|t| !t.is_empty()) {
-        return Some(truncate_title(custom, 32));
-    }
     if is_agent {
         return None;
     }
@@ -2287,22 +2255,9 @@ mod unit_tests {
 
     #[test]
     fn display_title_priority_and_osc_condensing() {
-        // 1. Custom title beats everything (including OSC and agent).
+        // The OSC title wins over the foreground process.
         assert_eq!(
             format_display_title(
-                Some("  Backend Server  "),
-                Some("user@host: ~/code/oxi"),
-                Some("cargo"),
-                Some("zsh"),
-                true,
-                0,
-            ),
-            "Backend Server"
-        );
-        // Blank custom title falls through to OSC title.
-        assert_eq!(
-            format_display_title(
-                Some("   "),
                 Some("manu@macbook: /Users/manu/code/oxi"),
                 Some("cargo"),
                 Some("zsh"),
@@ -2313,7 +2268,6 @@ mod unit_tests {
         );
         // Long OSC title is capped cleanly at 24 chars with ellipsis.
         let long = format_display_title(
-            None,
             Some("cargo test --workspace --all-targets --nocapture"),
             None,
             Some("zsh"),
@@ -2325,29 +2279,19 @@ mod unit_tests {
 
         // Without OSC title, foreground process wins over shell name.
         assert_eq!(
-            format_display_title(
-                None,
-                Some(""),
-                Some("/usr/bin/cargo"),
-                Some("zsh"),
-                false,
-                0
-            ),
+            format_display_title(Some(""), Some("/usr/bin/cargo"), Some("zsh"), false, 0),
             "cargo"
         );
         // Without fg process, shell name wins over generic fallback.
         assert_eq!(
-            format_display_title(None, None, None, Some("/bin/zsh"), false, 0),
+            format_display_title(None, None, Some("/bin/zsh"), false, 0),
             "zsh"
         );
         // When nothing is known, fall back to `Shell {n}`.
+        assert_eq!(format_display_title(None, None, None, false, 2), "Shell 3");
+        // An agent's terminal is `Agent {n}`, whatever its title.
         assert_eq!(
-            format_display_title(None, None, None, None, false, 2),
-            "Shell 3"
-        );
-        // Agent terminal without custom title uses `Agent {n}`.
-        assert_eq!(
-            format_display_title(None, Some("ignored"), None, None, true, 1),
+            format_display_title(Some("ignored"), None, None, true, 1),
             "Agent 2"
         );
     }
@@ -2363,7 +2307,6 @@ mod unit_tests {
         );
         assert_eq!(
             format_display_title(
-                None,
                 parser.callbacks().window_title.as_deref(),
                 None,
                 Some("zsh"),

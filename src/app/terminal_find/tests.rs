@@ -560,50 +560,31 @@ fn stepping_with_the_bars_buttons_keeps_the_keys_in_its_field() {
 }
 
 #[test]
-fn in_the_panel_find_works_on_the_focused_pane_and_leaves_the_tabs_alone() {
+fn of_two_terminals_side_by_side_find_works_in_the_one_with_the_keys() {
     let folder = chat::Folder::new();
     let mut app = chat::app(&folder);
-    open_terminal_tab(&mut app, "error in the tab");
-    app.terminals = vec![
-        echoing("error one\\r\\nerror two\\r\\nerror three"),
-        echoing("error on the right"),
-    ];
-    app.conv.terminal_panel.open = true;
-    app.terminal_ui.secondary_terminal = Some(1);
+    let left = open_terminal_tab(&mut app, "error one\\r\\nerror two");
+    let right = open_terminal_tab(&mut app, "error on the right");
+    app.apply_layout(0, Command::Split(right));
     let mut window = chat::shortcut::whole_window(app);
-    window.state_mut().conv.terminal_panel.focus_next_frame = true;
-    window.run_steps(3);
-    let focus = |window: &Harness<'_, OxiApp>| window.state().key_focus(&window.ctx);
-    assert_eq!(focus(&window), KeyFocus::TerminalPanel);
 
-    press(&mut window, CMD, egui::Key::F);
-    type_text(&mut window, "error");
-    assert_eq!(query(&window).as_deref(), Some("error"), "one bar shows");
-    assert_eq!(focus(&window), KeyFocus::TerminalPanel);
-    assert!(!window.state().chat_find_open());
-    assert_eq!(count(&window).as_deref(), Some("3/3"));
-    press(&mut window, NONE, egui::Key::Enter);
-    press(&mut window, CMD, egui::Key::G);
-    assert_eq!(count(&window).as_deref(), Some("2/3"));
-    let (lines, current) = highlighted(&window);
-    assert_eq!(lines, ["error one", "error two", "error three"]);
-    assert_eq!(current.as_deref(), Some("error two"));
+    let both = [
+        (left, "2/2", &["error one", "error two"][..]),
+        (right, "1/1", &["error on the right"][..]),
+    ];
+    for (tab, at, lines) in both {
+        window.state_mut().show_terminal_tab(tab);
+        window.run_steps(3);
+        press(&mut window, CMD, egui::Key::F);
+        type_text(&mut window, "error");
+        assert_eq!(count(&window).as_deref(), Some(at));
+        assert_eq!(highlighted(&window).0, lines, "in this one only");
 
-    let right = painted(&window)
-        .into_iter()
-        .find(|(_, text)| text.contains("on the right"));
-    let right = right.expect("the right pane shows").0 + egui::vec2(40.0, 60.0);
-    chat::click_at(&mut window, right, egui::PointerButton::Primary);
-    assert_eq!(count(&window).as_deref(), Some("1/1"));
-    assert_eq!(highlighted(&window).0, ["error on the right"]);
-
-    press(&mut window, CMD, egui::Key::F);
-    assert!(field_focused(&window));
-    press(&mut window, NONE, egui::Key::Escape);
-    assert_eq!(query(&window), None);
-    assert_eq!(focus(&window), KeyFocus::TerminalPanel);
-    type_text(&mut window, "typed");
-    wait_for(&window.state().terminals[1], "<ready>typed");
+        press(&mut window, NONE, egui::Key::Escape);
+        assert_eq!(query(&window), None);
+        type_text(&mut window, "typed");
+        wait_for(session(&window, tab), "<ready>typed");
+    }
 }
 
 #[test]

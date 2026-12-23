@@ -997,3 +997,20 @@ fn an_old_file_this_version_cannot_fully_read_still_moves_the_git_panel() {
     assert!(settings.right_sidebar_open);
     assert_eq!(settings.right_sidebar_width, 480.0);
 }
+
+#[test]
+fn the_removed_terminal_panels_settings_are_ignored_and_no_longer_saved() {
+    let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+    value["theme_id"] = json!("my-theme");
+    value["terminal_open"] = json!(true);
+    value["terminal_height"] = json!(420.0);
+
+    let (_, error) = AppSettings::from_current_value(value.clone());
+    assert!(error.is_none(), "{error:?}");
+    let settings = load_from_value(value);
+    assert_eq!(settings.theme_id, "my-theme");
+
+    let saved = saved_json(&settings);
+    assert!(saved.get("terminal_open").is_none());
+    assert!(saved.get("terminal_height").is_none());
+}

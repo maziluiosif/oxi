@@ -82,7 +82,7 @@ pub(crate) fn close_chats(app: &mut OxiApp) {
     assert_eq!(app.current_chat_key(), None, "the landing view shows");
 }
 
-/// The window: global keys, the terminal panel, the centre, toasts and confirmations.
+/// The window: global keys, the centre, toasts and confirmations.
 pub(crate) fn window(app: OxiApp) -> Harness<'static, OxiApp> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1100.0, 700.0))
@@ -94,9 +94,6 @@ pub(crate) fn window(app: OxiApp) -> Harness<'static, OxiApp> {
                     app.handle_global_shortcuts(ui.ctx());
                     app.follow_layout();
                     app.follow_file_tabs(true);
-                    if app.conv.terminal_panel.open {
-                        app.render_terminal_panel(ui);
-                    }
                     app.render_main_area(ui);
                     app.render_file_picker(ui.ctx());
                     crate::ui::chrome::render_toast(ui.ctx());
@@ -498,11 +495,10 @@ fn with_nothing_to_add_a_notice_shows_and_no_chat_changes() {
     let folder = Folder::new();
     let mut app = app(&folder);
     close_chats(&mut app);
-    show_terminal(&mut app, "exec sleep 60");
+    open_terminal(&mut app, terminal("exec sleep 60"));
     let mut window = window(app);
 
-    window.get_by_label("Add to Chat").click();
-    window.run_steps(2);
+    pick_from_menu(&mut window, IN_THE_TAB, "Add to Chat");
 
     assert!(
         window
@@ -646,62 +642,36 @@ fn a_file_or_folder_is_mentioned_once_after_the_draft() {
     assert!(composer_focused(&window));
 }
 
-/// Shows the terminal panel with one terminal, "build", running the shell command `run`.
+/// Opens a terminal tab called "build" in front, on `terminal`.
 #[cfg(unix)]
-fn show_terminal(app: &mut OxiApp, run: &str) {
-    app.terminals.push(terminal(run));
-    app.conv.terminal_panel.open = true;
+fn open_terminal(
+    app: &mut OxiApp,
+    terminal: crate::terminal::TerminalSession,
+) -> crate::app::layout::TabId {
+    app.open_terminal_tab();
+    let tab = app.terminal_tab_in_front().unwrap();
+    let root = app.layout_root(0);
+    app.terminal_tabs.insert_for_test(&root, tab, terminal);
+    app.layouts.store.set_terminal_name(&root, tab, "build");
+    tab
 }
 
-/// A terminal, "build", running the shell command `run`.
+/// A terminal running the shell command `run`.
 #[cfg(unix)]
 fn terminal(run: &str) -> crate::terminal::TerminalSession {
     let mut program = portable_pty::CommandBuilder::new("sh");
     program.args(["-c", run]);
-    let (mut terminal, _) =
+    let (terminal, _) =
         crate::terminal::TerminalSession::spawn_command(&egui::Context::default(), program, 1024)
             .expect("sh starts");
-    terminal.custom_title = Some("build".to_owned());
     terminal
-}
-
-/// [`show_terminal`], once it has printed "first line" and "second line".
-#[cfg(unix)]
-fn show_printed_terminal(app: &mut OxiApp) {
-    // A program that ends at once can take its last output with it.
-    show_terminal(app, "printf 'first line\\nsecond line\\n'; exec sleep 60");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while app.terminals[0]
-        .recent_output_snippet(40)
-        .is_none_or(|text| !text.contains("second"))
-    {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the lines never showed"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-}
-
-/// Drags over the start of the panel's first line, which is right under `header_bottom`.
-#[cfg(unix)]
-fn select_first_line_part(harness: &mut Harness<'_, OxiApp>, header_bottom: f32) {
-    let at = |x: f32| egui::pos2(x, header_bottom + 14.0);
-    harness.hover_at(at(20.0));
-    harness.run_steps(1);
-    harness.drag_at(at(20.0));
-    harness.run_steps(1);
-    harness.hover_at(at(70.0));
-    harness.run_steps(1);
-    harness.drop_at(at(70.0));
-    harness.run_steps(2);
 }
 
 /// A right click at `pos`, then a click on the menu's `label`.
 pub(crate) fn pick_from_menu(harness: &mut Harness<'_, OxiApp>, pos: egui::Pos2, label: &str) {
     click_at(harness, pos, egui::PointerButton::Secondary);
-    // The header's button may be called the same; the menu is drawn over everything. An item
-    // can have its keys after its name.
+    // A button may be called the same; the menu is drawn over everything. An item can have its
+    // keys after its name.
     let item = harness.query_all_by_label_contains(label).last();
     let item = item.expect(label);
     item.click();
@@ -710,48 +680,20 @@ pub(crate) fn pick_from_menu(harness: &mut Harness<'_, OxiApp>, pos: egui::Pos2,
 
 #[cfg(unix)]
 #[test]
-fn the_panels_button_and_menus_add_its_output_or_selection_to_a_chat() {
+fn with_no_chat_open_a_terminals_output_goes_to_a_new_one() {
     let folder = Folder::new();
     let mut app = app(&folder);
     close_chats(&mut app);
-    show_printed_terminal(&mut app);
+    let terminal = shortcut::echoing("first line\\r\\nsecond line");
+    open_terminal(&mut app, terminal);
     let mut window = window(app);
-    let output = (
-        "terminal: build".to_owned(),
-        "```\nfirst line\nsecond line\n```".to_owned(),
-    );
 
-    // The header's button, with no chat open.
-    window.get_by_label("Add to Chat").click();
-    window.run_steps(4);
-    assert_eq!(texts(&window), std::slice::from_ref(&output));
+    pick_from_menu(&mut window, IN_THE_TAB, "Add to Chat");
+
+    assert!(picker_rows(&window).is_empty(), "no chat to choose from");
     assert!(window.state().current_chat_key().is_some(), "a new chat");
+    assert_eq!(texts(&window), [output("first line\nsecond line")]);
     assert!(composer_focused(&window));
-
-    // The tab's menu, then the pane's.
-    let header = window.get_by_label("Add to Chat").rect();
-    let tab = window.get_by_label("build").rect().center();
-    pick_from_menu(&mut window, tab, "Add to Chat");
-    confirm_chat(&mut window);
-    assert_eq!(texts(&window).len(), 2);
-    let pane = egui::pos2(200.0, header.bottom() + 60.0);
-    pick_from_menu(&mut window, pane, "Add to Chat");
-    confirm_chat(&mut window);
-    assert_eq!(texts(&window), [output.clone(), output.clone(), output]);
-    assert!(composer_focused(&window));
-
-    // Part of the first line, selected.
-    select_first_line_part(&mut window, header.bottom());
-    window.get_by_label("Add Selection to Chat").click();
-    window.run_steps(4);
-    confirm_chat(&mut window);
-    let (_, selected) = texts(&window).pop().unwrap();
-    assert!(selected.contains("first"), "{selected}");
-    assert!(!selected.contains("second"), "{selected}");
-    pick_from_menu(&mut window, pane, "Add Selection to Chat");
-    confirm_chat(&mut window);
-    assert_eq!(texts(&window).len(), 5);
-    assert_eq!(texts(&window)[4].1, selected);
 }
 
 #[test]
@@ -937,6 +879,10 @@ fn cancel(harness: &mut Harness<'_, OxiApp>, outside: Option<egui::Pos2>, focus:
 /// The tab strip's empty part: a click there does nothing.
 const IN_THE_STRIP: egui::Pos2 = egui::pos2(700.0, 14.0);
 
+/// In the view of the tab in front.
+#[cfg(unix)]
+const IN_THE_TAB: egui::Pos2 = egui::pos2(550.0, 300.0);
+
 #[test]
 fn cancelling_goes_back_to_the_editor_and_its_selection() {
     let folder = Folder::new();
@@ -981,11 +927,7 @@ fn a_click_outside_on_something_that_takes_focus_keeps_it_there() {
 fn cancelling_goes_back_to_the_terminal_tab() {
     let folder = Folder::new();
     let mut app = app(&folder);
-    app.open_terminal_tab();
-    let tab = app.terminal_tab_in_front().unwrap();
-    let root = app.layout_root(0);
-    app.terminal_tabs
-        .insert_for_test(&root, tab, terminal("exec sleep 60"));
+    open_terminal(&mut app, terminal("exec sleep 60"));
     let mut window = window(app);
     for outside in [None, Some(IN_THE_STRIP)] {
         let focus = window.state().key_focus(&window.ctx);
@@ -1001,26 +943,6 @@ fn cancelling_goes_back_to_the_terminal_tab() {
     });
     add(&mut window, build_output());
     cancel(&mut window, None, KeyFocus::TerminalTab);
-}
-
-#[cfg(unix)]
-#[test]
-fn cancelling_goes_back_to_the_terminal_panel() {
-    let folder = Folder::new();
-    let mut app = app(&folder);
-    show_printed_terminal(&mut app);
-    let mut window = window(app);
-    let header = window.get_by_label("Add to Chat").rect();
-    let pane = egui::pos2(200.0, header.bottom() + 60.0);
-    let in_header = egui::pos2(500.0, header.center().y);
-    for outside in [None, Some(in_header)] {
-        window.get_by_label("Add to Chat").click();
-        window.run_steps(4);
-        cancel(&mut window, outside, KeyFocus::TerminalPanel);
-
-        pick_from_menu(&mut window, pane, "Add to Chat");
-        cancel(&mut window, outside, KeyFocus::TerminalPanel);
-    }
 }
 
 #[test]

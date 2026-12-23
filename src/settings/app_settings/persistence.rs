@@ -384,9 +384,16 @@ impl AppSettings {
 const PROVIDERS: &str = "providers";
 const LAYOUT_V1_MIGRATED: &str = "layout_v1_migrated";
 
-/// Fields this version reads but deliberately never writes (legacy or secret): dropping them
-/// on save is intended, so they are not "unknown".
-const NOT_SAVED: [&str; 4] = ["require_approval", "github_token", "git_open", "git_width"];
+/// Fields this version deliberately never writes (legacy or secret): dropping them on save is
+/// intended, so they are not "unknown". The `terminal_` ones were the bottom terminal panel's.
+const NOT_SAVED: [&str; 6] = [
+    "require_approval",
+    "github_token",
+    "git_open",
+    "git_width",
+    "terminal_open",
+    "terminal_height",
+];
 
 /// Parts of `settings.json` that did not parse in this version, with what they fell back to.
 #[derive(Debug, Clone, Default, PartialEq)]

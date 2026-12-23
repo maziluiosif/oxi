@@ -55,17 +55,6 @@ fn rename_in_the_tabs_menu_names_it_in_the_strip_and_in_all_tabs() {
     );
 }
 
-/// Gives terminal tab `tab` of workspace 0 a shell whose program titled it `title`. It shows
-/// "ready", and what is typed into it.
-#[cfg(unix)]
-fn titled_shell(app: &mut OxiApp, tab: TabId, title: &str) {
-    let text = format!("\\033]0;{title}\\007\\nready");
-    printed(app, 0, tab, &text);
-    // An agent's terminal ignores what programs call it.
-    let shell = app.terminal_tabs.entry(&app.layout_root(0), tab);
-    shell.session.as_mut().unwrap().process = None;
-}
-
 /// A window with a terminal tab in front that a program titled "make".
 #[cfg(unix)]
 fn window_on_shell(folder: &chat::Folder) -> (Harness<'static, OxiApp>, TabId) {

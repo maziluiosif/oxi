@@ -168,12 +168,6 @@ pub struct AppSettings {
     /// Persisted width of the main app/sidebar split.
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f32,
-    /// Persisted height of the bottom terminal panel.
-    #[serde(default = "default_terminal_height")]
-    pub terminal_height: f32,
-    /// Whether the bottom terminal panel is shown.
-    #[serde(default)]
-    pub terminal_open: bool,
     /// Shell used by the embedded terminal on Windows.
     #[serde(default)]
     pub windows_terminal: WindowsTerminal,
@@ -397,10 +391,6 @@ fn default_sidebar_width() -> f32 {
     168.0
 }
 
-fn default_terminal_height() -> f32 {
-    260.0
-}
-
 fn default_right_sidebar_width() -> f32 {
     360.0
 }
@@ -428,10 +418,6 @@ fn default_include_agents_md() -> bool {
 fn default_include_oxi_rules() -> bool {
     true
 }
-
-/// Clamp bounds for the bottom terminal panel height.
-pub const TERMINAL_H_MIN: f32 = 96.0;
-pub const TERMINAL_H_MAX: f32 = 900.0;
 
 fn default_theme_id() -> String {
     crate::theme::DEFAULT_THEME_ID.to_string()
@@ -480,8 +466,6 @@ impl Default for AppSettings {
             steer_follow_ups: true,
             require_approval: None,
             sidebar_width: default_sidebar_width(),
-            terminal_height: default_terminal_height(),
-            terminal_open: false,
             windows_terminal: WindowsTerminal::default(),
             right_sidebar_open: false,
             right_sidebar_width: default_right_sidebar_width(),

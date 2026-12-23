@@ -1205,15 +1205,15 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.still("explorer-tree");
     }
     if gallery {
-        rec.app().conv.terminal_panel.open = true;
+        rec.app().open_terminal_tab();
         rec.hold(1.5);
         rec.still("terminal");
+        close_terminal_tab(rec);
         crate::theme::apply_theme(&rec.harness.ctx, "light");
         rec.harness.run_steps(3);
         rec.still("editor-light");
         {
             let app = rec.app();
-            app.conv.terminal_panel.open = false;
             app.conv.right_sidebar.open = false;
             app.conv.editor.documents.clear();
             app.conv.editor.active = None;
@@ -4578,7 +4578,7 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
         "Escape closes chat find"
     );
 
-    // Distraction Free: Sublime's binding hides the panels and brings back the same ones.
+    // Distraction Free: Sublime's binding hides the sidebars and brings back the same ones.
     let (mods, key) = if cfg!(target_os = "macos") {
         (
             Modifiers::COMMAND | Modifiers::SHIFT | Modifiers::CTRL,
@@ -5075,6 +5075,17 @@ fn review_remote_workspace(rec: &mut Recorder<'_>, root: &str) {
     rec.harness.run_steps(5);
 }
 
+/// Closes the terminal tab in front, whatever runs in it.
+fn close_terminal_tab(rec: &mut Recorder<'_>) {
+    let app = rec.app();
+    let wi = app.conv.active_workspace;
+    let root = app.layout_root(wi);
+    let tab = app.terminal_tab_in_front().expect("a terminal is in front");
+    // First its shell, so closing the tab doesn't ask.
+    app.terminal_tabs.kill(&root, tab);
+    app.close_tabs(wi, super::layout::Command::close(tab));
+}
+
 /// The editor side of a remote workspace: explorer, a file opened and saved, Cmd+P, Find in
 /// Files, the Git panel and a terminal, all on the host. `root` holds a git repository with a
 /// committed `README.md` that has one uncommitted line, and `src/main.rs`.
@@ -5163,21 +5174,22 @@ fn review_remote_panels(rec: &mut Recorder<'_>, root: &str) {
 
     rec.app()
         .show_explorer(crate::app::right_sidebar::ExplorerView::Files);
-    rec.app().conv.terminal_panel.open = true;
+    rec.app().open_terminal_tab();
     step_for(rec, 4.0);
-    assert!(
-        rec.app().terminals.first().is_some_and(|t| t.is_alive()),
-        "remote terminal started"
-    );
-    if let Some(terminal) = rec.app().terminals.first_mut() {
-        terminal.type_text("pwd; git status --short\r");
-    }
+    let app = rec.app();
+    let tab = app
+        .terminal_tab_in_front()
+        .expect("the terminal is in front");
+    let root = app.layout_root(app.conv.active_workspace);
+    let terminal = app.terminal_tabs.session_mut(&root, tab);
+    let terminal = terminal.filter(|terminal| terminal.is_alive());
+    terminal
+        .expect("remote terminal started")
+        .type_text("pwd; git status --short\r");
     step_for(rec, 2.0);
     rec.still("remote-terminal");
-    let app = rec.app();
-    app.conv.terminal_panel.open = false;
-    app.conv.right_sidebar.open = false;
-    app.terminals.clear();
+    close_terminal_tab(rec);
+    rec.app().conv.right_sidebar.open = false;
     // Leave the folder as it was.
     let _ = std::process::Command::new("ssh")
         .args([host, &format!("cd '{path}' && git checkout -q README.md && printf '\\nAn uncommitted line.\\n' >> README.md")])

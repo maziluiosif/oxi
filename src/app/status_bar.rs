@@ -11,8 +11,8 @@ use super::OxiApp;
 const STATUS_BAR_H: f32 = 24.0;
 
 impl OxiApp {
-    /// Render the bottom status bar (call before the terminal panel / `CentralPanel`
-    /// so it claims the very bottom strip of the window).
+    /// Render the bottom status bar (call before the `CentralPanel` so it claims the very bottom
+    /// strip of the window).
     pub(crate) fn render_status_bar(&mut self, ui: &mut egui::Ui) {
         use crate::app::git_panel::GitTab;
 

@@ -11,8 +11,6 @@ use super::super::terminal_tabs::KeyFocus;
 enum Surface {
     Editor,
     Terminal(TabId),
-    /// The focused pane of the terminal panel.
-    TerminalPanel,
     /// A browser tab's page.
     Page(TabId),
 }
@@ -36,9 +34,6 @@ impl OxiApp {
         match self.surface_in_use(ctx) {
             Some(Surface::Editor) => self.add_editor_to_chat(ctx),
             Some(Surface::Terminal(tab)) => self.add_terminal_tab_to_chat(ctx, tab),
-            Some(Surface::TerminalPanel) => {
-                self.add_terminal_to_chat(ctx, self.focused_terminal_index());
-            }
             Some(Surface::Page(tab)) => self.add_page_to_chat(ctx, tab),
             None => self.add_to_chat(ctx, Err("There is nothing here to add to a chat.".into())),
         }
@@ -49,7 +44,6 @@ impl OxiApp {
     fn surface_in_use(&self, ctx: &egui::Context) -> Option<Surface> {
         match self.key_focus(ctx) {
             KeyFocus::Editor => return Some(Surface::Editor),
-            KeyFocus::TerminalPanel => return Some(Surface::TerminalPanel),
             // A terminal tab only has it in front. So does a page, or its address bar.
             KeyFocus::TerminalTab | KeyFocus::Other => {}
         }
