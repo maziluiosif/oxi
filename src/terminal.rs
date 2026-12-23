@@ -292,6 +292,10 @@ impl TerminalSession {
                 let mut cmd = CommandBuilder::new("powershell.exe");
                 cmd.arg("-NoLogo");
                 cmd.arg("-NoExit");
+                if cfg!(test) {
+                    // Not the user's startup files, as in `local_shell` elsewhere.
+                    cmd.arg("-NoProfile");
+                }
                 (cmd, Some("powershell".to_string()))
             }
             WindowsTerminal::Wsl => {
@@ -305,14 +309,15 @@ impl TerminalSession {
                     cmd.arg("--cd");
                     cmd.arg(&cwd);
                 }
+                if cfg!(test) {
+                    cmd.arg("--exec");
+                    cmd.arg("/bin/sh");
+                }
                 (cmd, Some("wsl".to_string()))
             }
         };
         #[cfg(not(windows))]
-        let (mut cmd, shell_name) = (
-            CommandBuilder::new_default_prog(),
-            default_unix_shell_name(),
-        );
+        let (mut cmd, shell_name) = local_shell();
         if !cwd.trim().is_empty() {
             #[cfg(windows)]
             if windows_terminal != WindowsTerminal::Wsl {
@@ -1709,6 +1714,26 @@ fn watch_jobs(
             tokio::time::sleep(JOB_CHECK_INTERVAL).await;
         }
     });
+}
+
+/// What an ordinary terminal runs, and its name: the user's login shell.
+///
+/// In test builds a plain `sh` that reads none of the user's startup files. Those can take minutes,
+/// and a test that stops the shell while pyenv holds its lock leaves the lock behind, which then
+/// holds up every shell the user opens.
+#[cfg(not(windows))]
+fn local_shell() -> (CommandBuilder, Option<String>) {
+    if cfg!(test) {
+        let mut sh = CommandBuilder::new("/bin/sh");
+        sh.env_remove("ENV");
+        // Nor does it write to the user's history.
+        sh.env("HISTFILE", "");
+        return (sh, Some("sh".to_string()));
+    }
+    (
+        CommandBuilder::new_default_prog(),
+        default_unix_shell_name(),
+    )
 }
 
 /// Short basename of `$SHELL` on Unix (e.g. `/bin/zsh` -> `zsh`).

@@ -12,6 +12,23 @@ fn wait_for(mut cond: impl FnMut() -> bool) -> bool {
     false
 }
 
+/// The user's own can take minutes to start, or leave a lock behind when a test stops it halfway
+/// (pyenv's), which then holds up every shell the user opens.
+#[test]
+fn a_terminal_in_a_test_runs_a_plain_shell_and_never_the_users() {
+    let (chosen, _) = local_shell();
+    // Before one starts.
+    assert!(!chosen.is_default_prog(), "the user's login shell");
+
+    let ctx = egui::Context::default();
+    let mut term = TerminalSession::spawn(&ctx, ".", 24, 80, WindowsTerminal::default()).unwrap();
+    // A login shell's name starts with a dash. `ENV` names a startup file.
+    term.type_text("echo \"$0 ${ENV-without ENV}\"\n");
+    let text = || term.recent_output_snippet(usize::MAX).unwrap_or_default();
+    let plain = || text().lines().any(|line| line == "/bin/sh without ENV");
+    assert!(wait_for(plain), "{}", text());
+}
+
 #[test]
 fn foreground_job_tracks_running_commands() {
     let ctx = egui::Context::default();
