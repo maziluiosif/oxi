@@ -563,6 +563,7 @@ impl OxiApp {
         let column_w = crate::theme::chat_column_center_width(body.width(), &style);
         self.ensure_session_loaded(key);
         self.render_conversation(&mut body_ui, key, column_w, body.height(), 12.0, true);
+        self.take_terminal_command(ui.ctx(), key);
 
         // The transcript is a preview until focused: this catches clicks (and hover) above it.
         // The scroll bar strip is left out so it can still be dragged through.

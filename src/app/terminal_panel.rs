@@ -167,22 +167,6 @@ impl OxiApp {
         Ok(self.terminals.len() - 1)
     }
 
-    /// Open a new terminal tab in the workspace and type `command` at its prompt (not run).
-    pub(crate) fn open_command_in_terminal(&mut self, ctx: &egui::Context, command: &str) {
-        if !self.conv.terminal_panel.open {
-            self.toggle_terminal();
-        }
-        match self.spawn_terminal(ctx) {
-            Ok(idx) => {
-                if let Some(term) = self.terminals.get_mut(idx) {
-                    term.type_text(&single_line_command(command));
-                }
-                self.conv.terminal_panel.focus_next_frame = true;
-            }
-            Err(e) => self.notify_composer(format!("Could not open a terminal: {e}")),
-        }
-    }
-
     /// Index of the terminal tab belonging to the currently focused pane.
     pub(super) fn focused_terminal_index(&self) -> usize {
         if self.terminals.is_empty() {
@@ -992,7 +976,7 @@ fn park_workspace_terminals<T>(
     parked.insert(root.to_string(), alive);
     lru.push(root.to_string());
 
-    // Include any externally parked entries (e.g. from ACP background terminals) in the LRU order.
+    // Include any externally parked entries in the LRU order.
     let untracked: Vec<String> = parked
         .keys()
         .filter(|key| !lru.iter().any(|existing| existing == *key))
@@ -1279,29 +1263,6 @@ fn terminal_tab(
     (response, clicked, double_clicked, closed)
 }
 
-/// A newline at the prompt would run the command, so a multi-line one becomes one editable line:
-/// `\`-continued lines are joined, separate lines become `;`-separated commands.
-fn single_line_command(command: &str) -> String {
-    let mut out = String::new();
-    let mut continued = true;
-    for line in command.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        if !out.is_empty() {
-            out.push_str(if continued { " " } else { "; " });
-        }
-        match line.strip_suffix('\\') {
-            Some(rest) => {
-                out.push_str(rest.trim_end());
-                continued = true;
-            }
-            None => {
-                out.push_str(line);
-                continued = false;
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1335,16 +1296,6 @@ mod tests {
             alive: false,
             busy: false,
         }
-    }
-
-    #[test]
-    fn multi_line_commands_become_one_line() {
-        assert_eq!(single_line_command("cargo test"), "cargo test");
-        assert_eq!(single_line_command("cd src\nls -la\n"), "cd src; ls -la");
-        assert_eq!(
-            single_line_command("cargo build \\\n  --release\nls"),
-            "cargo build --release; ls"
-        );
     }
 
     #[test]

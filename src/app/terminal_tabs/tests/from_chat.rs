@@ -1,19 +1,23 @@
-//! Terminal tabs opened from a chat: its agent's terminals, driven by the agent's events.
+//! Terminal tabs opened from a chat: its agent's terminals, driven by the agent's events, and
+//! "Open in terminal", driven through the window.
 
 use std::sync::{Arc, Mutex, mpsc};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 
+use super::super::from_chat::single_line_command;
 use super::*;
 use crate::agent::AgentEvent;
+use crate::app::add_to_chat::tests as chat;
+use crate::model::{AssistantBlock, ChatMessage};
 use crate::terminal::{PendingTerminal, TerminalProcess, TerminalSession};
 
 /// One frame's worth of what opens and closes a chat's terminals.
 fn frame(app: &mut OxiApp, ctx: &egui::Context) {
     app.follow_layout();
     app.drain_agent(ctx);
-    app.sync_terminal_tabs();
+    app.sync_terminal_tabs(ctx);
 }
 
 /// The agent of chat `si` of worktree `wi` runs the shell script `script` in a terminal. Returns
@@ -409,4 +413,251 @@ fn with_no_folder_open_an_agents_command_runs_without_a_tab_even_once_a_folder_i
     frame(&mut app, &ctx);
     assert!(app.terminal_tabs.waiting.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn multi_line_commands_become_one_line() {
+    assert_eq!(single_line_command("cargo test"), "cargo test");
+    assert_eq!(single_line_command("cd src\nls -la\n"), "cd src; ls -la");
+    assert_eq!(
+        single_line_command("cargo build \\\n  --release\nls"),
+        "cargo build --release; ls"
+    );
+}
+
+/// Chat One has run `command`, which its transcript shows.
+fn ran(app: &mut OxiApp, command: &str) {
+    let mut reply = ChatMessage::streaming_assistant(None);
+    reply.blocks.push(AssistantBlock::Tool {
+        tool_call_id: "ran".into(),
+        name: "bash".into(),
+        args_summary: Some(serde_json::json!({ "command": command }).to_string()),
+        output: String::new(),
+        diff: None,
+        is_error: Some(false),
+        full_output_path: None,
+        output_truncated: false,
+        metadata: None,
+    });
+    reply.blocks.push(AssistantBlock::Answer("Done.".into()));
+    reply.finish_streaming();
+    let one = &mut app.conv.workspaces[0].sessions[0];
+    one.messages = vec![ChatMessage::user("run it", &[]), reply];
+}
+
+/// Where the window paints `text`.
+#[track_caller]
+fn at(window: &Harness<'_, OxiApp>, text: &str) -> egui::Pos2 {
+    let mut shapes = window.output().shapes.iter();
+    let painted = shapes.find_map(|clipped| match &clipped.shape {
+        egui::Shape::Text(shape) if shape.galley.text().contains(text) => {
+            Some(shape.visual_bounding_rect().center())
+        }
+        _ => None,
+    });
+    painted.expect(text)
+}
+
+/// Unfolds what the agent did in chat One, and picks "Open in terminal" in the menu of the
+/// command it ran.
+fn open_in_terminal(window: &mut Harness<'_, OxiApp>, command: &str) {
+    let worked = at(window, "Worked");
+    chat::click_at(window, worked, egui::PointerButton::Primary);
+    window.run_steps(20);
+    let ran = at(window, command);
+    chat::pick_from_menu(window, ran, "Open in terminal");
+}
+
+#[test]
+fn open_in_terminal_opens_a_focused_terminal_in_front_with_the_command_typed() {
+    let mut app = app(1);
+    app.select_session_in_workspace(0, 0);
+    ran(&mut app, "echo from the chat");
+    let mut window = window(app);
+
+    open_in_terminal(&mut window, "echo from the chat");
+
+    let app = window.state();
+    assert_eq!(groups(app, 0), [["One", "Two", "terminal"]]);
+    let tab = app.terminal_tab_in_front().expect("the terminal in front");
+    assert!(app.terminal_tab_focused(&window.ctx));
+    assert_eq!(app.terminal_tab_cwd(0, tab), app.layout_root(0));
+    assert!(panel_unused(app));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        window.run_steps(1);
+        let shown = window.state().terminal_tab_text(0, tab);
+        if shown.is_some_and(|shown| shown.contains("echo from the chat")) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never typed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn while_split_open_in_terminal_opens_in_the_group_the_chat_is_not_in() {
+    let mut app = app(1);
+    split(&mut app);
+    ran(&mut app, "echo from the chat");
+    let one = app.chat_tab_of(0, 0);
+    let mut window = window(app);
+
+    open_in_terminal(&mut window, "echo from the chat");
+
+    let app = window.state();
+    assert_eq!(groups(app, 0), [vec!["One"], vec!["Two", "terminal"]]);
+    let terminal = app.terminal_tab_in_front();
+    assert!(terminal.is_some());
+    assert_eq!(fronts(app, 0), (vec![one, terminal], terminal));
+    assert!(app.terminal_tab_focused(&window.ctx));
+    assert!(panel_unused(app));
+}
+
+/// Chat `si` of the active worktree asks to open `command` in a terminal.
+fn ask(app: &mut OxiApp, ctx: &egui::Context, si: usize, command: &str) {
+    crate::ui::messages::request_terminal_command(ctx, command);
+    app.take_terminal_command(ctx, app.session_key(app.conv.active_workspace, si));
+}
+
+#[test]
+fn a_chat_in_the_group_without_focus_keeps_its_place_in_front() {
+    let mut app = app(1);
+    split(&mut app);
+    let two = app.chat_tab_of(0, 1);
+    let ctx = egui::Context::default();
+
+    ask(&mut app, &ctx, 1, "ls");
+    frame(&mut app, &ctx);
+
+    assert_eq!(groups(&app, 0), [vec!["One", "terminal"], vec!["Two"]]);
+    let terminal = app.terminal_tab_in_front();
+    assert_eq!(fronts(&app, 0), (vec![terminal, two], terminal));
+}
+
+#[test]
+fn a_command_is_typed_once_at_the_prompt_and_not_run() {
+    let (dir, _) = scratch("typed-command");
+    let gate = dir.join("gate");
+    let mut app = app(1);
+    let ctx = egui::Context::default();
+    ask(&mut app, &ctx, 0, "echo typed \\\n  once\n");
+    frame(&mut app, &ctx);
+    let tab = app.terminal_tab_in_front().unwrap();
+
+    // A shell whose prompt takes a while to come.
+    let mut sh = portable_pty::CommandBuilder::new("/bin/sh");
+    let slow = format!(
+        "until [ -e '{}' ]; do sleep 0.01; done; exec env PS1='ready> ' sh -i",
+        gate.display()
+    );
+    sh.args(["-c", &slow]);
+    sh.env_remove("ENV");
+    let mut attempts = (0..20).map(|_| {
+        let spawned = TerminalSession::spawn_shell_for_test(&ctx, sh.clone());
+        if spawned.is_err() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        spawned
+    });
+    let session = attempts.find_map(Result::ok).expect("sh starts");
+    app.terminal_tabs
+        .insert_for_test(&app.layout_root(0), tab, session);
+    for _ in 0..40 {
+        frame(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(app.terminal_tab_text(0, tab), None, "nothing typed yet");
+    std::fs::write(&gate, "").unwrap();
+
+    wait(&mut app, "the command", |app| {
+        let shown = app.terminal_tab_text(0, tab);
+        shown.is_some_and(|shown| shown.contains("once"))
+    });
+
+    // Long enough for a second one, or for its output.
+    for _ in 0..30 {
+        frame(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let shown = app.terminal_tab_text(0, tab).unwrap();
+    assert_eq!(shown, "ready> echo typed once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_command_waits_for_a_shell_that_starts_on_the_second_try() {
+    let mut app = app(1);
+    let ctx = egui::Context::default();
+    ask(&mut app, &ctx, 0, "echo in the end");
+    frame(&mut app, &ctx);
+    let tab = app.terminal_tab_in_front().unwrap();
+    let root = app.layout_root(0);
+    app.terminal_tabs.entry(&root, tab).error = Some("no more ptys".into());
+    frame(&mut app, &ctx);
+
+    app.restart_terminal_tab(&ctx, 0, tab);
+    app.start_terminal_tab_shell(&ctx, 0, tab, (24, 80));
+
+    wait(&mut app, "the command", |app| {
+        let shown = app.terminal_tab_text(0, tab);
+        shown.is_some_and(|shown| shown.contains("echo in the end"))
+    });
+}
+
+#[test]
+fn while_the_tabs_load_the_command_asked_for_last_waits_for_them() {
+    let mut app = unloaded_app(1);
+    let ctx = egui::Context::default();
+
+    for command in ["echo first", "echo second"] {
+        ask(&mut app, &ctx, 0, command);
+        frame(&mut app, &ctx);
+        let notice = app.current_composer_notice().unwrap();
+        assert!(notice.starts_with("This project's tabs are still loading"));
+        assert!(panel_unused(&app));
+    }
+    app.restore_layouts();
+    frame(&mut app, &ctx);
+    frame(&mut app, &ctx);
+
+    assert_eq!(groups(&app, 0), [["One", "Two", "terminal"]]);
+    let tab = app.terminal_tab_in_front().expect("the terminal in front");
+    app.start_terminal_tab_shell(&ctx, 0, tab, (24, 80));
+    wait(&mut app, "the command", |app| {
+        let shown = app.terminal_tab_text(0, tab);
+        shown.is_some_and(|shown| shown.contains("echo second"))
+    });
+}
+
+#[test]
+fn leaving_the_worktree_while_its_tabs_load_gives_the_terminal_up() {
+    let mut app = unloaded_app(2);
+    let ctx = egui::Context::default();
+    ask(&mut app, &ctx, 0, "ls");
+    frame(&mut app, &ctx);
+
+    app.conv.active_workspace = 1;
+    frame(&mut app, &ctx);
+    app.conv.active_workspace = 0;
+    app.restore_layouts();
+    frame(&mut app, &ctx);
+
+    assert_eq!(groups(&app, 0), [["One", "Two"]]);
+    assert_eq!(groups(&app, 1), [["One", "Two"]]);
+}
+
+#[test]
+fn with_no_folder_open_open_in_terminal_only_says_so() {
+    let mut app = unloaded_app(1);
+    app.conv.no_workspace = true;
+    let ctx = egui::Context::default();
+
+    ask(&mut app, &ctx, 0, "ls");
+    frame(&mut app, &ctx);
+
+    let notice = app.current_composer_notice().unwrap();
+    assert!(notice.starts_with("Open a project first"), "{notice}");
+    assert!(panel_unused(&app));
+    assert!(app.terminal_tabs.wanted.is_none());
 }

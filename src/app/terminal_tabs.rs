@@ -14,6 +14,9 @@
 //! shell starts. Closing the tab deletes the file. The bottom panel keeps no scrollback. The
 //! shell's title is kept in the tab too (`layout.json`), and names it until its shell starts.
 //! A name the user gives the tab is kept there as well, and goes before any title.
+//!
+//! An agent's terminal gets a tab too, which runs the agent's command and is never saved
+//! ([`from_chat`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -39,6 +42,8 @@ pub(crate) struct TerminalTabs {
     shells: HashMap<(PathBuf, TabId), TabShell>,
     /// Agents' terminals that have no tab yet.
     waiting: Vec<from_chat::WaitingTerminal>,
+    /// The terminal "Open in terminal" asked for last, until it opens.
+    wanted: Option<from_chat::WantedTerminal>,
 }
 
 /// One terminal tab's shell, its focus and its search.
@@ -56,6 +61,8 @@ struct TabShell {
     find: TerminalFindState,
     /// The user has looked at it: it was in front of a shown group.
     looked_at: bool,
+    /// What to type into the shell once it is ready.
+    typed: Option<from_chat::TypedCommand>,
 }
 
 impl TerminalTabs {
@@ -290,7 +297,7 @@ impl OxiApp {
             self.spawn_terminal_tab_shell(ctx, wi, tab, size, &earlier);
         } else {
             // It couldn't start. Drawing the tab tries again, at the tab's size.
-            self.terminal_tabs.kill(&root, tab);
+            self.terminal_tabs.entry(&root, tab).error = None;
         }
         if wi == self.conv.active_workspace && self.terminal_tab_in_front() == Some(tab) {
             self.focus_active_view_next_frame();

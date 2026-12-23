@@ -100,10 +100,7 @@ impl eframe::App for OxiApp {
         self.drain_turn_changes();
         self.drain_rewind_jobs();
         self.drain_chores(ctx);
-        if let Some(command) = crate::ui::messages::take_terminal_command(ctx) {
-            self.open_command_in_terminal(ctx, &command);
-        }
-        self.sync_terminal_tabs();
+        self.sync_terminal_tabs(ctx);
         if let Some(path) = crate::ui::messages::take_open_tool_output(ctx) {
             self.open_tool_output_file(ctx, &path);
         }

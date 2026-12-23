@@ -210,6 +210,7 @@ impl OxiApp {
                         .collect()
                 });
                 self.layouts.groups.chat_links.extend(links);
+                self.take_terminal_command(ui.ctx(), key);
             },
         );
 
