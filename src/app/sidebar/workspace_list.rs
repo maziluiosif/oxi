@@ -739,19 +739,21 @@ impl OxiApp {
                             );
                         }
                         if self.conv.sidebar.renaming_session == Some((wi, si)) {
-                            match session_rename_field(
+                            match rename_field(
                                 ui,
                                 rect.shrink2(egui::vec2(4.0, 2.0)),
                                 &mut self.conv.sidebar.rename_draft,
                             ) {
-                                Some(true) => {
+                                RenameEdit::Confirmed => {
                                     let draft = self.conv.sidebar.rename_draft.clone();
                                     self.rename_session(self.session_key(wi, si), draft);
                                     self.conv.sidebar.renaming_session = None;
                                     sidebar_changed = true;
                                 }
-                                Some(false) => self.conv.sidebar.renaming_session = None,
-                                None => {}
+                                RenameEdit::Cancelled | RenameEdit::Left => {
+                                    self.conv.sidebar.renaming_session = None;
+                                }
+                                RenameEdit::Editing => {}
                             }
                         } else {
                             if response.clicked() {
@@ -1190,14 +1192,25 @@ fn sidebar_quiet_link(ui: &mut Ui, label: &str) -> egui::Response {
     response
 }
 
-/// Inline rename field for a sidebar chat row. `Some(true)` commits on Enter,
-/// `Some(false)` cancels on Escape or when focus moves elsewhere.
-pub(in crate::app) fn session_rename_field(
+/// What the user did in a [`rename_field`] this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum RenameEdit {
+    Editing,
+    /// Enter: the draft is the new name.
+    Confirmed,
+    /// Escape: the name stays as it was.
+    Cancelled,
+    /// Focus moved elsewhere: the name stays as it was too.
+    Left,
+}
+
+/// Edits the name of a chat or a terminal tab in place, in a sidebar row or a tab.
+pub(in crate::app) fn rename_field(
     ui: &mut Ui,
     rect: egui::Rect,
     draft: &mut String,
-) -> Option<bool> {
-    let id = ui.id().with("sidebar_session_rename");
+) -> RenameEdit {
+    let id = ui.id().with("rename_field");
     let resp = ui
         .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             egui::Frame::new()
@@ -1224,17 +1237,22 @@ pub(in crate::app) fn session_rename_field(
         resp.request_focus();
     }
     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    if !(enter || escape || resp.lost_focus()) {
-        return None;
-    }
+    let edit = if enter {
+        RenameEdit::Confirmed
+    } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        RenameEdit::Cancelled
+    } else if resp.lost_focus() {
+        RenameEdit::Left
+    } else {
+        return RenameEdit::Editing;
+    };
     // Take the key the field let go on, or the approval card drawn later this frame reads
     // it as Approve / Deny.
     ui.input_mut(|i| {
         i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
         i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
     });
-    Some(enter)
+    edit
 }
 
 /// Keep the origin visible even when the menu covers the clicked row.
@@ -1300,23 +1318,23 @@ pub(super) fn paint_selection_bar(ui: &Ui, rect: egui::Rect) {
 mod tests {
     use super::*;
 
-    fn press(harness: &mut egui_kittest::Harness<'_, (String, Option<bool>)>, key: egui::Key) {
+    fn press(harness: &mut egui_kittest::Harness<'_, (String, RenameEdit)>, key: egui::Key) {
         harness.key_press(key);
         harness.step();
     }
 
-    fn rename_harness() -> egui_kittest::Harness<'static, (String, Option<bool>)> {
+    fn rename_harness() -> egui_kittest::Harness<'static, (String, RenameEdit)> {
         egui_kittest::Harness::builder()
             .with_size(egui::vec2(240.0, 60.0))
             .build_ui_state(
-                |ui, state: &mut (String, Option<bool>)| {
-                    if state.1.is_some() {
+                |ui, state: &mut (String, RenameEdit)| {
+                    if state.1 != RenameEdit::Editing {
                         return;
                     }
                     let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(200.0, 24.0));
-                    state.1 = session_rename_field(ui, rect, &mut state.0);
+                    state.1 = rename_field(ui, rect, &mut state.0);
                 },
-                ("Old title".to_string(), None),
+                ("Old title".to_string(), RenameEdit::Editing),
             )
     }
 
@@ -1327,7 +1345,7 @@ mod tests {
         harness.event(egui::Event::Text(" 2".into()));
         harness.step();
         press(&mut harness, egui::Key::Enter);
-        assert_eq!(harness.state().1, Some(true));
+        assert_eq!(harness.state().1, RenameEdit::Confirmed);
         assert_eq!(harness.state().0, "Old title 2");
     }
 
@@ -1336,7 +1354,7 @@ mod tests {
         let mut harness = rename_harness();
         harness.run_steps(3);
         press(&mut harness, egui::Key::Escape);
-        assert_eq!(harness.state().1, Some(false));
+        assert_eq!(harness.state().1, RenameEdit::Cancelled);
     }
 
     /// What the approval card, drawn after the sidebar, would see of the key that ended the
@@ -1347,11 +1365,11 @@ mod tests {
             let mut harness = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(240.0, 60.0))
                 .build_ui_state(
-                    |ui, state: &mut (String, Option<bool>, bool)| {
-                        if state.1.is_none() {
+                    |ui, state: &mut (String, RenameEdit, bool)| {
+                        if state.1 == RenameEdit::Editing {
                             let rect =
                                 egui::Rect::from_min_size(ui.cursor().min, egui::vec2(200.0, 24.0));
-                            state.1 = session_rename_field(ui, rect, &mut state.0);
+                            state.1 = rename_field(ui, rect, &mut state.0);
                         }
                         let free = !ui.ctx().egui_wants_keyboard_input();
                         let pressed = ui.input(|i| {
@@ -1359,12 +1377,13 @@ mod tests {
                         });
                         state.2 |= free && pressed;
                     },
-                    ("Old title".to_string(), None, false),
+                    ("Old title".to_string(), RenameEdit::Editing, false),
                 );
             harness.run_steps(3);
             harness.key_press(key);
             harness.step();
-            assert!(harness.state().1.is_some(), "{key:?} should end the rename");
+            let edit = harness.state().1;
+            assert_ne!(edit, RenameEdit::Editing, "{key:?} should end the rename");
             assert!(!harness.state().2, "{key:?} leaked past the rename field");
         }
     }

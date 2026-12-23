@@ -31,6 +31,7 @@ use super::chat_tabs::ChatTab;
 use super::file_explorer::FileTabAction;
 use super::layout::{ChatStatus, Command, GroupId, TabId};
 use super::layouts::Renaming;
+use super::sidebar::{RenameEdit, rename_field};
 use crate::theme::*;
 use crate::ui::provider_icon::{IconTone, paint_provider_icon};
 pub(crate) use strip_tabs::StripTab;
@@ -587,16 +588,16 @@ impl OxiApp {
             && *renaming == Renaming::Chat(chat)
         {
             let field = shell.rename_area(text_left);
-            match super::sidebar::session_rename_field(ui, field, draft) {
-                Some(true) => {
+            match rename_field(ui, field, draft) {
+                RenameEdit::Confirmed => {
                     let title = draft.clone();
                     self.layouts.renaming = None;
                     // Renaming the tab renames the chat.
                     let key = self.session_key(wi, tab.si);
                     self.rename_session(key, title);
                 }
-                Some(false) => self.layouts.renaming = None,
-                None => {}
+                RenameEdit::Cancelled | RenameEdit::Left => self.layouts.renaming = None,
+                RenameEdit::Editing => {}
             }
             return None;
         }

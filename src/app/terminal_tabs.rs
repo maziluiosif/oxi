@@ -29,6 +29,7 @@ use super::add_to_chat::{ChatContent, ChatText, add_to_chat_label};
 use super::layout::persist;
 use super::layout::{Command, TabId, TabKey};
 use super::layouts::{Renaming, TabAt};
+use super::sidebar::{RenameEdit, rename_field};
 use super::tab_strip::StripTab;
 use super::terminal_find::{TerminalFindState, take_escape_key, take_find_key, take_step_key};
 use crate::terminal::{TerminalSession, scrollback};
@@ -394,18 +395,19 @@ impl OxiApp {
         let Some((_, draft)) = &mut self.layouts.renaming else {
             return;
         };
-        let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
-        let Some(confirmed) = super::sidebar::session_rename_field(ui, rect, draft) else {
+        let edit = rename_field(ui, rect, draft);
+        if edit == RenameEdit::Editing {
             return;
-        };
+        }
         let name = std::mem::take(draft);
         self.layouts.renaming = None;
         let root = self.layout_root(self.conv.active_workspace);
-        if confirmed && self.layouts.store.set_terminal_name(&root, tab, &name) {
+        if edit == RenameEdit::Confirmed && self.layouts.store.set_terminal_name(&root, tab, &name)
+        {
             self.layouts.changed();
         }
         // Back to the shell, unless a click already put the focus elsewhere.
-        if confirmed || escaped {
+        if edit != RenameEdit::Left {
             self.focus_active_view_next_frame();
         }
     }

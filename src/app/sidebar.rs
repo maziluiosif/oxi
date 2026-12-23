@@ -16,7 +16,7 @@ use crate::theme::*;
 
 use super::OxiApp;
 use projects::{ProjectDrag, ProjectSlot};
-pub(super) use workspace_list::session_rename_field;
+pub(super) use workspace_list::{RenameEdit, rename_field};
 
 impl OxiApp {
     /// Sidebar list and controls.
