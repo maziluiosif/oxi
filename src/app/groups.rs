@@ -212,9 +212,21 @@ impl OxiApp {
         let tab = self
             .current_chat_key()
             .and_then(|key| self.chat_tab_of(key.workspace_idx, key.session_idx));
-        let before = std::mem::replace(&mut self.layouts.groups.route_from, tab);
+        self.routed_from(tab, open);
+    }
+
+    /// The same for a link of chat tab `from`, which can have been clicked a while ago; without
+    /// one, as opened from anywhere else.
+    pub(crate) fn routed_from(&mut self, from: Option<TabId>, open: impl FnOnce(&mut Self)) {
+        let before = std::mem::replace(&mut self.layouts.groups.route_from, from);
         open(self);
         self.layouts.groups.route_from = before;
+    }
+
+    /// The chat tab whose link is being opened, inside [`OxiApp::routed_from_chat`]. For what
+    /// arrives later, to open through [`OxiApp::routed_from`].
+    pub(crate) fn route_source(&self) -> Option<TabId> {
+        self.layouts.groups.route_from
     }
 
     /// How a file, diff or commit tab opens from here: routed from a chat inside

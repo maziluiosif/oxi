@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use eframe::egui;
 
 use super::super::OxiApp;
-use super::super::layout::TabKey;
+use super::super::layout::{TabId, TabKey};
 use super::documents::{LoadedDocument, load_document};
 
 enum Done {
@@ -30,12 +30,20 @@ enum SaveOutcome {
     DiskChanged(std::io::Result<Vec<u8>>),
 }
 
+/// A file being read.
+struct Opening {
+    path: PathBuf,
+    /// Whether to show it then: a tab's own file only loads.
+    show: bool,
+    /// The chat tab whose link asked for it last.
+    from: Option<TabId>,
+}
+
 /// Remote opens and saves in flight.
 pub(crate) struct RemoteIo {
     tx: mpsc::Sender<Done>,
     rx: mpsc::Receiver<Done>,
-    /// Paths being read, and whether to show the file then: a tab's own file only loads.
-    opening: Vec<(PathBuf, bool)>,
+    opening: Vec<Opening>,
     /// Paths being saved, and whether Save was pressed again meanwhile.
     saving: Vec<(PathBuf, bool)>,
     ctx: Option<egui::Context>,
@@ -59,22 +67,27 @@ impl RemoteIo {
         self.saving.iter().any(|(p, _)| p == path)
     }
 
-    /// Reads `path` and shows it.
-    pub(super) fn open(&mut self, path: PathBuf, reveal: bool) {
-        self.read(path, reveal, true);
+    /// Reads `path` and shows it, as a link of the chat tab `from` if there is one.
+    pub(super) fn open(&mut self, path: PathBuf, reveal: bool, from: Option<TabId>) {
+        let show = true;
+        self.read(Opening { path, show, from }, reveal);
     }
 
     /// Reads `path` for the tab that has it, which stays where it is.
     pub(super) fn load_for_tab(&mut self, path: PathBuf) {
-        self.read(path, false, false);
+        let (show, from) = (false, None);
+        self.read(Opening { path, show, from }, false);
     }
 
-    fn read(&mut self, path: PathBuf, reveal: bool, show: bool) {
-        if let Some((_, shown)) = self.opening.iter_mut().find(|(p, _)| *p == path) {
-            *shown |= show;
+    fn read(&mut self, asked: Opening, reveal: bool) {
+        if let Some(opening) = self.opening.iter_mut().find(|o| o.path == asked.path) {
+            if asked.show {
+                *opening = asked;
+            }
             return;
         }
-        self.opening.push((path.clone(), show));
+        let path = asked.path.clone();
+        self.opening.push(asked);
         let job_path = path.clone();
         if !self.spawn(move || {
             let path = job_path;
@@ -85,7 +98,7 @@ impl RemoteIo {
                 result,
             }
         }) {
-            self.opening.retain(|(p, _)| *p != path);
+            self.opening.retain(|o| o.path != path);
         }
     }
 
@@ -152,12 +165,11 @@ impl OxiApp {
                     result,
                 } => {
                     let opening = &mut self.conv.editor.remote_io.opening;
-                    let show = opening
-                        .iter()
-                        .position(|(p, _)| *p == path)
-                        .is_none_or(|at| opening.remove(at).1);
-                    if show {
-                        self.finish_remote_open(path, reveal, result);
+                    let asked = opening.iter().position(|o| o.path == path);
+                    let asked = asked.map(|at| opening.remove(at));
+                    if asked.as_ref().is_none_or(|asked| asked.show) {
+                        let from = asked.and_then(|asked| asked.from);
+                        self.routed_from(from, |app| app.finish_remote_open(path, reveal, result));
                     } else {
                         self.finish_tab_load(path, result);
                     }
@@ -284,5 +296,56 @@ impl OxiApp {
         let expected = Some(document.saved_content.clone());
         let content = document.content.clone();
         self.conv.editor.remote_io.save(path, expected, content);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::app::add_to_chat::tests::{Folder, app};
+    use crate::app::layout::GroupId;
+
+    /// Chat One, which has the focus, beside chat Two. Opens `a.rs` as if it were on a remote
+    /// host, on a click in One (`linked`) or from elsewhere. Returns One's group, Two's and the
+    /// file's.
+    fn open_beside_two(linked: bool) -> [GroupId; 3] {
+        let folder = Folder::new();
+        let mut app = app(&folder);
+        app.open_chat_beside(app.session_key(0, 1));
+        let path = folder.0.join("a.rs");
+        let open = |app: &mut OxiApp| {
+            let from = app.route_source();
+            let io = &mut app.conv.editor.remote_io;
+            io.open(path.clone(), false, from);
+        };
+        if linked {
+            app.routed_from_chat(open);
+        } else {
+            open(&mut app);
+        }
+        let key = TabKey::File(path.clone());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let file = loop {
+            app.poll_remote_io(&egui::Context::default());
+            if let Some(tab) = app.active_layout().unwrap().find(&key) {
+                break tab;
+            }
+            assert!(Instant::now() < deadline, "the file never came");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let [one, two] = [0, 1].map(|si| app.chat_tab_of(0, si).unwrap());
+        let layout = app.active_layout().unwrap();
+        [one, two, file].map(|tab| layout.group_of(tab).unwrap())
+    }
+
+    #[test]
+    fn a_file_a_chat_links_to_opens_beside_the_chat_when_it_arrives() {
+        let [_, two, file] = open_beside_two(true);
+        assert_eq!(file, two);
+
+        let [one, _, file] = open_beside_two(false);
+        assert_eq!(file, one, "any other opens in the focused group");
     }
 }
