@@ -6,7 +6,7 @@ This spec is the single source of truth for the design.
 - The **Decision log** (under Implementation Decisions) records why each decision was made. An implementation must not reopen those decisions silently.
 - Items marked *(default)* were filled in by the spec author and not discussed with the maintainer. They may change during implementation. Record any change here.
 - `code-map.md` in this folder lists where each part touches the code today. The tickets in `issues/` point to its sections by heading instead of copying file paths. Refresh it when the code moves; delete it when the last ticket closes.
-- The work is split into tickets under `issues/`. 01–25 are numbered in dependency order; 26–30 are follow-ups, of which 26 and 27 are still open. 31–36 (browser tabs) were added later.
+- The work is split into tickets under `issues/`. 01–25 are numbered in dependency order; 26–30 are follow-ups, of which 26 is still open. 31–36 (browser tabs) were added later.
 - The bottom terminal panel, which this spec first kept, is gone: terminal tabs replace it. `../terminal-tabs-only/spec.md` replaces Q11, Q20 and user story 97.
 - `../flexible-splits/spec.md` replaces the two-group limit: Q5, Q17, Q23, user stories 61, 62, 66, 69, 70 and 71, and the 640 px rule. It refines Q24/Q45, Q67 and Q73. Until its tickets close, the code still follows this spec there.
 

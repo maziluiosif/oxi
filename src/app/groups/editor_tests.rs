@@ -756,3 +756,19 @@ fn a_file_that_does_not_open_says_so_on_its_own_side() {
     let error = &window.state().conv.editor.error;
     assert_eq!(*error, None, "nothing is wrong with a.rs");
 }
+
+#[test]
+fn a_selection_waits_on_its_side() {
+    let folder = folder();
+    let mut window = side_by_side(&folder);
+    click_text(&mut window, 0, 3);
+    for _ in 0..3 {
+        press(&mut window, Modifiers::SHIFT, Key::ArrowRight);
+    }
+    press(&mut window, CMD, Key::Backslash);
+    press(&mut window, Modifiers::NONE, Key::ArrowLeft);
+    press(&mut window, CMD, Key::Backslash);
+    type_text(&mut window, "x");
+    assert_eq!(text_of(&window, "a.rs"), A.replacen("a()", "x", 1));
+    assert_eq!(text_of(&window, "b.rs"), B);
+}
