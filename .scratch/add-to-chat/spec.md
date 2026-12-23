@@ -6,6 +6,7 @@ This spec is the single source of truth for the design.
 - The **Decision log** records what was agreed with the maintainer on 2026-12-23. An implementation must not reopen those decisions silently.
 - Items marked *(default)* were filled in by the spec author. The maintainer has not decided them one by one. They may change during implementation; record any change here.
 - The work is split into tickets under `issues/`, numbered in dependency order.
+- The terminal panel is gone since (`../terminal-tabs-only/spec.md`). What this spec says about terminals now holds for terminal tabs alone.
 
 ## Problem Statement
 
@@ -35,7 +36,7 @@ One action, **Add to Chat**, on every surface. It captures what the user is look
 | Surface | With a selection | Without one |
 |---|---|---|
 | Editor | The snippet, named `path:start-end`, as today | The file (see "Files"); an untitled buffer's or the scratchpad's full text |
-| Terminal tab, terminal panel | The selected text | The last 40 non-empty lines, as the panel does today |
+| Terminal tab | The selected text | The last 40 non-empty lines |
 | Browser page | The selected text, with the page's title and URL (shortcut and palette only) | A screenshot of the visible area, with the page's title and URL |
 | Browser camera button | A screenshot | A screenshot |
 | Browser console button | n/a | All listed console messages and network errors, with the page's URL |
@@ -125,7 +126,7 @@ Diff tabs get no new menu item. Whatever ⌥⌘L does with a selection in a diff
 
 | # | Decision | Why |
 |---|---|---|
-| Q1 | Cover terminal tabs, screenshots, the console, and Explorer and tab files; move the editor and the panel onto the shared path | Console errors are the most useful thing a browser tab can send, and mentions exist already |
+| Q1 | Cover terminal tabs, screenshots, the console, and Explorer and tab files; move the editor and the terminal panel (gone since) onto the shared path | Console errors are the most useful thing a browser tab can send, and mentions exist already |
 | Q2 | "Add to Chat" / "Add Selection to Chat" everywhere | "Send" suggests the message goes out |
 | Q3 | A chat picker with a "New Chat" option | The maintainer's choice, over always using the current chat |
 | Q4 | No chat open: create one | Seeing an error and asking about it is a natural way to start a chat |

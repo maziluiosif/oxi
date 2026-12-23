@@ -7,6 +7,7 @@ This spec is the single source of truth for the design.
 - Items marked *(default)* were filled in by the spec author and not discussed with the maintainer. They may change during implementation. Record any change here.
 - `code-map.md` in this folder lists where each part touches the code today. The tickets in `issues/` point to its sections by heading instead of copying file paths. Refresh it when the code moves; delete it when the last ticket closes.
 - The work is split into tickets under `issues/`. 01–25 are numbered in dependency order; 26–30 are follow-ups, of which 26 and 27 are still open. 31–36 (browser tabs) were added later.
+- The bottom terminal panel, which this spec first kept, is gone: terminal tabs replace it. `../terminal-tabs-only/spec.md` replaces Q11, Q20 and user story 97.
 
 ## Problem Statement
 
@@ -152,7 +153,7 @@ oxi adopts a layout modelled on Orca:
 94. As an oxi user, I want terminal tabs, each running its own shell, so that a terminal can sit next to a chat or a file.
 95. As an oxi user, I want ⌘T to open a terminal tab, so that a shell is one key away.
 96. As an oxi user, I want background terminal tabs to keep running when I switch tab or worktree, so that long commands don't stop.
-97. As an oxi user, I want the bottom terminal panel to stay exactly as it is, alongside terminal tabs, so that my current terminal workflow still works.
+97. *Replaced by `../terminal-tabs-only/spec.md`: the bottom terminal panel is gone, and terminals are only tabs.* It was: As an oxi user, I want the bottom terminal panel to stay exactly as it is, alongside terminal tabs, so that my current terminal workflow still works.
 98. As an oxi user, I want terminal tabs kept out of the left sidebar, so that it stays a chat navigator.
 99. As an oxi user, I want Ctrl+T and Ctrl+W to go to the shell off Mac while a terminal has focus, so that shell shortcuts keep working.
 100. As a Windows or Linux user, I want Ctrl+Shift+W to close the tab while a terminal has focus, so that I can still close a terminal tab from the keyboard.
@@ -237,7 +238,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
 | Q8 | Under a worktree, the left sidebar lists exactly that worktree's chat tabs, in tab order. | One list, two views. |
 | Q9 | Right-sidebar History is chat history, archived chats included. The git log stays a Source Control sub-tab. | Closing archives, so archived chats need a home. Matches Orca's agent history panel. |
 | Q10 | The right sidebar tabs are Explorer (Files \| Search, which also shows Find References), Source Control (Changes / Branches / Git History / Compare) and History. Their open state, width and selected tab are global. | Orca has per-worktree right-tab state but barely uses it. |
-| Q11 | Terminal tabs are added, and the bottom terminal panel stays as it is. One shell per terminal tab. Closing the tab kills the shell. Background tabs keep running. Terminals are not listed in the left sidebar. | The maintainer chose to keep the existing panel workflow. |
+| Q11 | Terminal tabs are added. **Replaced by `../terminal-tabs-only/spec.md`:** the bottom terminal panel, which was to stay as it is, is gone. One shell per terminal tab. Closing the tab kills the shell. Background tabs keep running. Terminals are not listed in the left sidebar. | The maintainer first chose to keep the existing panel workflow, and later to have terminals in one place. |
 | Q12 | The "+" menu offers Chat, Terminal, Browser (Q68) and New File. The scratchpad stays as today (⌘⇧N). | — |
 | Q13 | Diffs and commit diffs are their own tab kinds. The working-tree side stays editable. Combined "all changes" diffs are out of scope. Diff tabs are not persisted. | Orca does the same; diffs are cheap to rebuild from git. |
 | Q14 | Switching worktree is always allowed. Unsaved buffers stay with their worktree's tabs. | — |
@@ -245,7 +246,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
 | Q17 | "Send to both" appears when both groups' active tabs are chats. ⌘\ moves focus between groups. | Keeps an existing feature. |
 | Q18 | Not tabs: Settings (a full-window page) and the Activity window (floating). The Markdown preview becomes a toggle in the file tab. | A global page doesn't belong in per-worktree tabs. |
 | Q19 | Egui app only. Other clients keep listing archived chats, and the chats they create show up here as tabs. | — |
-| Q20 | Terminal tabs and the bottom panel are independent shells on the same backend. Moving a terminal between them is not in v1. | — |
+| Q20 | **No longer applies:** the bottom panel is gone (`../terminal-tabs-only/spec.md`). It was: terminal tabs and the bottom panel are independent shells on the same backend, and moving a terminal between them is not in v1. | — |
 | Q22/Q32 | Persistence copies Orca's model: one versioned `layout.json`, debounced writes, repaired on load. Large data goes in side files. JSON, not SQLite. | A proven model. SQLite would be a new dependency with no benefit at this size. |
 | Q23 | Splits are side by side only. Closing a group's last tab collapses the split. Each tab exists at most once per worktree. | — |
 | Q24/Q45 | When the view is split, links in a chat open in the other group. A target already open in the chat's own group is moved there. | Keeps the chat visible next to what it points to. |
@@ -291,7 +292,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
 | Q73 | A page an agent opens never takes focus or covers the chat. While split it comes to the front of the group the chat isn't in; otherwise, or with auto-open off, it is a background tab. It also stays in the background if the user is typing in that other group or has a focused web page there *(added with ticket 35)*. oxi never splits by itself for it. | Keeps the chat visible (Q24/Q45). An automatic split would rearrange the user's layout. |
 | Q74 | Closing a page never asks. ⌘⇧T reopens its last URL. A restart restores URL and title, and loads the page when first shown. The page's own back / forward history and form input are not kept. | Pages are cheap to reload. Loading every restored page would slow startup. |
 | Q75 | A page in each group is live at once, on native WebView and on Chromium. | Half a split must not be blank or frozen, and per-chat pages (Q71) need several live pages anyway. |
-| Q76 | oxi's tab shortcuts (new, close, reopen, step, select) and ⌘\ (Ctrl+\) win while a page has focus. macOS keeps ⌘Q, ⌘H, ⌘M, ⌘`, ⌃⌘F and ⌃⌘Space. Every other key goes to the page. | ⌘W and Ctrl+Tab must not stop working after a click into a page, and ⌘\ is the way out of one by keyboard. No browser gives its pages the system's keys. |
+| Q76 | oxi's tab shortcuts (new, close, reopen, step, select), ⌘\ (Ctrl+\) and Ctrl+` (Go to Terminal) win while a page has focus. macOS keeps ⌘Q, ⌘H, ⌘M, ⌘`, ⌃⌘F and ⌃⌘Space. Every other key goes to the page. | ⌘W and Ctrl+Tab must not stop working after a click into a page, and ⌘\ is the way out of one by keyboard. No browser gives its pages the system's keys. |
 | Q77 | All pages share one profile (cookies and logins), as before. | Not part of this change; signing in once per worktree would be a nuisance. |
 
 ### Scope and rollout
@@ -307,7 +308,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
      - the sidebar lists chat tabs, and its hover button becomes ✕
      - quitting and removing a worktree prompt about unsaved buffers in every worktree
      - the landing view, because closing the last tab becomes possible in this phase
-     - the right git panel and the bottom terminal panel stay as they are
+     - the right git panel and the bottom terminal panel stay as they are (the terminal panel was removed later, see `../terminal-tabs-only/spec.md`)
   2. **Sidebars**
      - the right sidebar with Explorer, Source Control and History
      - the left sidebar loses its modes
@@ -575,7 +576,7 @@ Double-clicking, editing, pinning or dragging a preview tab makes it permanent.
   - Processes do not survive quitting.
   - Tracking the current directory with OSC 7 is optional.
 - **Terminal focus** is tracked per terminal, not with one global flag.
-- **The bottom terminal panel** gets no scrollback restore, and its six-workspace parking limit does not apply to terminal tabs.
+- **The number of running terminals** is not limited. The bottom terminal panel, which parked the terminals of at most six workspaces, is gone (see `../terminal-tabs-only/spec.md`).
 - **Drafts:**
   - A dirty buffer's content is written to its draft file with the layout debounce.
   - The tab records the file's on-disk mtime and length when the draft was taken.
@@ -617,9 +618,9 @@ All key-handling sites are updated together: command definitions and the palette
 | Select tab 1–9 | ⌘1–9 | Alt+1–9 | Mac: editor tabs only |
 | Focus other group | ⌘\ | Ctrl+\ | The split view only |
 | Step sidebar rows | ⌥⌘→ / ⌥⌘← | Ctrl+PageDown / Ctrl+PageUp | Same keys; on Mac they no longer step editor tabs |
-| Toggle bottom terminal panel | Ctrl+` | Ctrl+` | Unchanged |
+| Go to Terminal (the last-used terminal tab, and back) | Ctrl+` | Ctrl+` | Toggle bottom terminal panel (see `../terminal-tabs-only/spec.md`) |
 
-Off Mac, Ctrl+Shift+[ / ] stay Fold/Unfold, Ctrl+1–9 stay nth project and Ctrl+Shift+1–9 stay server shortcuts. While a terminal has focus, Ctrl+T and Ctrl+W go to the shell, and Ctrl+Shift+W closes the tab (Q54). While a page has focus, the tab shortcuts and ⌘\ (Ctrl+\, the way out of the page) still go to oxi. On macOS the system keeps ⌘Q, ⌘H, ⌘M, ⌘` (next window), ⌃⌘F (full screen) and ⌃⌘Space (emoji picker). Every other key goes to the page (Q76).
+Off Mac, Ctrl+Shift+[ / ] stay Fold/Unfold, Ctrl+1–9 stay nth project and Ctrl+Shift+1–9 stay server shortcuts. While a terminal has focus, Ctrl+T and Ctrl+W go to the shell, and Ctrl+Shift+W closes the tab (Q54). While a page has focus, the tab shortcuts, ⌘\ (Ctrl+\, the way out of the page) and Ctrl+` still go to oxi. On macOS the system keeps ⌘Q, ⌘H, ⌘M, ⌘` (next window), ⌃⌘F (full screen) and ⌃⌘Space (emoji picker). Every other key goes to the page (Q76).
 
 ## Testing Decisions
 
@@ -678,7 +679,6 @@ Off Mac, Ctrl+Shift+[ / ] stay Fold/Unfold, Ctrl+1–9 stay nth project and Ctrl
 - Sending ordinary web links to the built-in browser, separate cookies per worktree or chat, bookmarks, downloads and browsing history (Q70, Q77).
 - Forwarding a remote worktree's `localhost` to the built-in browser.
 - Combined "all changes" diff tabs, a git graph tab and a PR tab.
-- Moving terminals between the bottom panel and tabs, and scrollback restore for the bottom panel.
 - Terminal processes that survive quitting (this would need a background process, as Orca has).
 - A dock or taskbar unread-count badge.
 - Moving a chat to another worktree.
