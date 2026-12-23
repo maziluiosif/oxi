@@ -9,10 +9,12 @@
 //! - A commit, and a diff of a file with no text to edit (deleted, binary, a remote file not
 //!   open yet), shows Git's patch. Git answers one patch request at a time (`GitState.diff`);
 //!   each patch tab asks for its own when it comes to the front and keeps the last answer. Of
-//!   several on screen, Git keeps the one commands act on current.
+//!   several on screen, Git keeps the one commands act on current; the others read theirs again
+//!   themselves when Git refreshes.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use eframe::egui::{self, Ui};
 
@@ -54,6 +56,35 @@ struct Patch {
     /// `GitState.view_generation` when the patch was last asked for: a newer answer that is not
     /// this tab's (another tab's patch, an operation that reset Git's view) asks again.
     asked_at: Option<u64>,
+    /// `git_ui.epoch` the text is from: a newer Git snapshot reads it again.
+    read_epoch: u64,
+    /// That reading, while another tab has Git's view.
+    reading: Option<Receiver<Option<String>>>,
+}
+
+impl Patch {
+    /// Reads the patch `op` asks for again if Git has refreshed since. A failure keeps the last.
+    fn read_beside(&mut self, epoch: u64, cwd: &str, op: GitOp, ctx: &egui::Context) {
+        if let Some(reading) = &self.reading {
+            match reading.try_recv() {
+                Ok(Some(text)) => self.text = Some(text),
+                Ok(None) | Err(TryRecvError::Disconnected) => {}
+                Err(TryRecvError::Empty) => return,
+            }
+            self.reading = None;
+        }
+        if self.read_epoch == epoch {
+            return;
+        }
+        self.read_epoch = epoch;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (cwd, ctx) = (cwd.to_owned(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::git::patch(&cwd, op));
+            ctx.request_repaint();
+        });
+        self.reading = Some(rx);
+    }
 }
 
 /// What a diff tab of `source` says after the file name: `x.rs (Working Tree)`.
@@ -216,7 +247,8 @@ impl OxiApp {
     /// asked for the patch when the tab comes to the front, or again when another view took
     /// Git's place before this tab got its answer. Git's answer is kept when it is this tab's;
     /// a failure is shown, not asked again. Git's refreshes keep one patch current, which is
-    /// the one commands act on: another beside it stays as it last was.
+    /// the one commands act on: another beside it is read again without Git's view, unless it is
+    /// a commit's, which never changes.
     pub(super) fn keep_patch_tab(&mut self, root: &Path, key: &TabKey, newly_shown: bool) {
         let followed = self.editor_tab().is_some_and(|(_, shown)| shown == key);
         let generation = self.conv.git.view_generation;
@@ -237,10 +269,19 @@ impl OxiApp {
             .patches
             .entry((root.to_path_buf(), key.clone()))
             .or_default();
-        if let Some(text) = answer
-            && patch.text.as_ref() != Some(text)
+        if let Some(text) = answer {
+            if patch.text.as_ref() != Some(text) {
+                patch.text = Some(text.clone());
+            }
+            patch.read_epoch = self.conv.git_ui.epoch;
+            patch.reading = None;
+        } else if !followed
+            && patch.text.is_some()
+            && !matches!(repo_key, RepoKey::Commit(_))
+            && let Some(op) = patch_request(&repo_key)
         {
-            patch.text = Some(text.clone());
+            let cwd = &self.conv.workspaces[self.conv.active_workspace].root_path;
+            patch.read_beside(self.conv.git_ui.epoch, cwd, op, &self.conv.git_ctx);
         }
         let replaced =
             answer.is_none() && self.conv.git.diff.is_some() && (followed || patch.text.is_none());
@@ -368,8 +409,13 @@ impl OxiApp {
     /// The patch the tab in front shows, once Git has sent it.
     #[cfg(test)]
     pub(crate) fn shown_patch(&self) -> Option<&str> {
-        let key = self.patch_in_front()?;
-        let slot = (self.layout_root(self.conv.active_workspace), key);
+        self.patch_of_tab(&self.patch_in_front()?)
+    }
+
+    /// The patch the tab with `key` shows, once Git has sent it.
+    #[cfg(test)]
+    pub(crate) fn patch_of_tab(&self, key: &TabKey) -> Option<&str> {
+        let slot = (self.layout_root(self.conv.active_workspace), key.clone());
         self.conv
             .editor
             .file_tabs

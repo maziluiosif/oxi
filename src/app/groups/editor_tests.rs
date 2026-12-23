@@ -507,6 +507,53 @@ fn two_patches_on_screen_each_keep_their_own_and_git_is_not_asked_forever() {
     assert_eq!(app.shown_patch(), Some("patch aaaaaaaa"));
 }
 
+/// `text` staged as `name` and gone from the disk, so its diff is Git's patch.
+fn stage_deleted(folder: &Folder, name: &str, text: &str) {
+    let repo = git2::Repository::init(&folder.0).unwrap();
+    std::fs::write(folder.0.join(name), text).unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(std::path::Path::new(name)).unwrap();
+    index.write().unwrap();
+    std::fs::remove_file(folder.0.join(name)).unwrap();
+}
+
+#[test]
+fn a_patch_without_the_focus_follows_git_too_and_leaves_gits_view_to_the_focused_one() {
+    let folder = folder();
+    stage_deleted(&folder, "gone.rs", "before\n");
+    stage_deleted(&folder, "here.rs", "here\n");
+    let mut app = app(&folder);
+    let (sender, asked) = GitSender::for_test();
+    app.conv.git_ui.tx = Some(sender);
+    app.open_diff_tab("gone.rs", DiffSource::WorkTree, None, false);
+    let (_, gone) = app.front_tab().unwrap();
+    let gone = gone.clone();
+    app.follow_file_tabs(true);
+    app.conv.git.diff = Some(("gone.rs".into(), "-before".into()));
+    app.follow_file_tabs(true);
+    app.open_diff_tab("here.rs", DiffSource::WorkTree, None, false);
+    let (here, _) = app.front_tab().unwrap();
+    app.apply_layout(0, Command::MoveToOther(here));
+    app.follow_file_tabs(true);
+    app.conv.git.diff = Some(("here.rs".into(), "-here".into()));
+    app.follow_file_tabs(true);
+    assert_eq!(app.patch_of_tab(&gone), Some("-before"));
+    asked.try_iter().count();
+
+    // The change is noticed by the refresh that keeps the focused patch current.
+    stage_deleted(&folder, "gone.rs", "after\n");
+    app.conv.git_ui.epoch += 1;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.patch_of_tab(&gone) == Some("-before") && std::time::Instant::now() < until {
+        app.follow_file_tabs(true);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let patch = app.patch_of_tab(&gone).unwrap();
+    assert!(patch.contains("-after"), "{patch}");
+    assert_eq!(app.shown_patch(), Some("-here"));
+    assert_eq!(asked.try_iter().count(), 0, "Git's view stays as it is");
+}
+
 #[test]
 fn an_edit_makes_the_preview_on_its_side_permanent() {
     let folder = folder();

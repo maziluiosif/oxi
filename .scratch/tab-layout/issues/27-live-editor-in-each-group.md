@@ -50,6 +50,6 @@ Choices:
 
 Gaps:
 
-- Git keeps one patch current. With two commits, or diffs of files without text, on screen, the one that isn't focused keeps its last patch until it is focused.
+- ~~Git keeps one patch current. With two commits, or diffs of files without text, on screen, the one that isn't focused keeps its last patch until it is focused.~~ Closed by the review of flexible-splits: Git still keeps one patch current, the focused one. The other diffs on screen read theirs again when Git refreshes (`Patch::read_beside`, `git::patch`), as an editor's diff reads its base. A commit's patch can't change, so it isn't read again.
 - A selection is drawn only on the focused side, as egui does. It is kept, and shows again when the side gets the focus through ⌘\.
 - Nobody has looked at this in the running app; it was tested through the harness only.
