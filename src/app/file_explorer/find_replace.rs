@@ -88,12 +88,7 @@ impl EditorState {
     /// selection becomes the query, and the whole query is selected so typing replaces it.
     pub(crate) fn open_find(&mut self, pane: &EditorPane, replace: bool) {
         let selection = self.selection_bytes(pane);
-        let query = selection
-            .filter(|(start, end)| start < end && end - start <= 200)
-            .zip(self.document_of(pane))
-            .map(|((start, end), document)| &document.content[start..end])
-            .filter(|selected| !selected.contains('\n'))
-            .map(str::to_owned);
+        let query = self.single_line_selection(pane);
         let group = self.group_editor_mut(pane);
         if let Some(query) = query {
             group.find_query = query;
