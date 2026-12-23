@@ -28,7 +28,8 @@ for line in sys.stdin:
 "#;
 
 /// A server whose chats run [`FAKE_AGENT`], with settings pinned so it stays, and the
-/// workspace `name` its chats run in.
+/// workspace `name` its chats run in. A test that runs a turn holds `quota::TEST_LOCK`: others
+/// give this provider a process-wide cooldown, and the turn would go to a real one.
 fn fake_agent_server(tx: Sender<Input>, name: &str) -> (Server, String) {
     crate::secrets::use_mock_store();
     let root = crate::app_dirs::test_root().join(name);
@@ -92,6 +93,7 @@ fn a_retransmitted_prompt_is_recognized_and_a_lost_turn_is_reported() {
 /// "Bypass permissions" over an agent that stayed in its default mode and kept asking.
 #[test]
 fn agent_options_picked_in_a_client_reach_the_agent_on_the_server() {
+    let _quota_guard = crate::router::quota::TEST_LOCK.blocking_lock();
     let (tx, rx) = mpsc::channel();
     let (mut server, root) = fake_agent_server(tx.clone(), "headless-agent-options");
     config_options::set_listener(move |chat, options| {
@@ -444,6 +446,7 @@ fn unknown_provider_slug_is_an_error() {
 
 #[test]
 fn last_client_leaving_keeps_the_turn_and_its_saved_answer() {
+    let _quota_guard = crate::router::quota::TEST_LOCK.blocking_lock();
     let (tx, rx) = mpsc::channel();
     let (mut server, root) = fake_agent_server(tx, "headless-detached");
     server.daemon = true;
@@ -502,6 +505,7 @@ fn last_client_leaving_keeps_the_turn_and_its_saved_answer() {
 
 #[test]
 fn two_local_clients_stream_same_turn_live_over_local_daemon() {
+    let _quota_guard = crate::router::quota::TEST_LOCK.blocking_lock();
     let (tx, rx) = mpsc::channel();
     let (mut server, root) = fake_agent_server(tx.clone(), "headless-two-local-windows");
     let gate = PathBuf::from(&root).join("release-turn");
@@ -712,6 +716,7 @@ for line in sys.stdin:
 
 #[test]
 fn steering_rpcs_push_and_unsteer_on_running_turn() {
+    let _quota_guard = crate::router::quota::TEST_LOCK.blocking_lock();
     let (tx, _rx) = mpsc::channel();
     let (mut server, root) = fake_agent_server(tx, "headless-steering");
     let sent = server
@@ -745,6 +750,7 @@ fn steering_rpcs_push_and_unsteer_on_running_turn() {
 
 #[test]
 fn daemon_delegation_runs_task_broadcasts_and_dismisses() {
+    let _quota_guard = crate::router::quota::TEST_LOCK.blocking_lock();
     let (tx, rx) = mpsc::channel();
     let (mut server, root) = fake_agent_server(tx, "headless-delegation");
     server.delegation_enabled = true;
