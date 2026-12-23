@@ -7,6 +7,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
 use crate::agent::ApprovalDecision;
+use crate::app::layout::{Command, Side};
 use crate::app::state::{SessionKey, Workspace};
 use crate::app::{OxiApp, PendingApproval};
 use crate::model::{ChatMessage, Session, SessionConfig};
@@ -282,6 +283,42 @@ fn each_group_has_its_own_strip_and_a_tab_dragged_onto_the_other_strip_moves_the
         [vec!["Right", "Left"]],
         "the left group closed"
     );
+}
+
+#[test]
+fn a_layout_with_more_than_two_groups_shows_the_focused_one_and_the_key_reaches_them_all() {
+    let (mut app, left, right) = app();
+    let root = app.conv.workspaces[0].root_path.clone();
+    app.conv.workspaces[0]
+        .sessions
+        .push(chat(&root, "Below", "gamma"));
+    app.layout_chats_changed(0);
+    let tab = app.chat_tab_of(0, 2).expect("a tab for Below");
+    let group = app.chat_group(0, right.session_idx).unwrap();
+    let side = Side::Bottom;
+    app.apply_layout(0, Command::SplitGroup { tab, group, side });
+    app.select_session_in_workspace(0, left.session_idx);
+    assert_eq!(groups(&app), [["Left"], ["Right"], ["Below"]]);
+
+    let mut harness = render(app);
+
+    for shown in ["alpha", "beta", "gamma", "alpha"] {
+        for topic in ["alpha", "beta", "gamma"] {
+            let answer = format!("{topic} answer");
+            let on_screen = harness.query_by_label_contains(&answer).is_some();
+            assert_eq!(
+                on_screen,
+                topic == shown,
+                "{topic} while {shown} is focused"
+            );
+        }
+        harness.state_mut().focus_other_group();
+        harness.run_steps(3);
+    }
+
+    harness.state_mut().merge_groups();
+    harness.run_steps(3);
+    assert_eq!(groups(harness.state()), [["Left", "Right", "Below"]]);
 }
 
 #[test]

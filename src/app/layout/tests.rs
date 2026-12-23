@@ -1,8 +1,9 @@
 //! Seam 1: build a layout through commands, then assert on the layout and the effects.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use super::model::{SplitDir, SplitNode};
 use super::*;
 
 const ROOT: &str = "/w/proj";
@@ -158,15 +159,24 @@ fn chat_key(n: u32) -> TabKey {
     TabKey::Chat(chat(n))
 }
 
-/// Checks every layout invariant through the public accessors.
+/// Checks every layout invariant.
 pub(super) fn assert_invariants(layout: &Layout) {
     let groups = layout.groups();
     assert!(!groups.is_empty(), "at least one group");
-    assert!(groups.len() <= 2, "at most two groups in v1");
+    let unique: HashSet<GroupId> = groups.iter().copied().collect();
+    assert_eq!(unique.len(), groups.len(), "the tree shows a group once");
+    assert_eq!(groups.len(), layout.groups.len(), "and shows every group");
+    for ratio in ratios(layout) {
+        assert!((0.05..=0.95).contains(&ratio), "ratio {ratio}");
+    }
     assert!(
         groups.contains(&layout.active_group()),
         "the active group exists"
     );
+    let recent = layout.groups_by_recency();
+    assert_eq!(recent[0], layout.active_group(), "the active group leads");
+    assert_eq!(recent.len(), groups.len(), "each group has one place");
+    assert_eq!(recent.into_iter().collect::<HashSet<_>>(), unique);
     let mut seen_tabs = HashSet::new();
     let mut seen_keys = HashSet::new();
     for g in &groups {
@@ -206,6 +216,11 @@ pub(super) fn assert_invariants(layout: &Layout) {
         }
         assert!(previews <= 1, "at most one preview per group");
     }
+    assert_eq!(
+        seen_tabs.len(),
+        layout.tabs.len(),
+        "every tab is in a group"
+    );
 }
 
 // Opening
@@ -515,7 +530,7 @@ fn merge_moves_the_second_groups_tabs_to_the_end_of_the_first() {
     let d = f.open(file("d.rs"));
     f.apply(Command::Pin(d));
 
-    let effects = f.apply(Command::Merge);
+    let effects = f.apply(Command::MergeAll);
 
     assert_eq!(effects, vec![]);
     assert_eq!(
@@ -526,60 +541,68 @@ fn merge_moves_the_second_groups_tabs_to_the_end_of_the_first() {
     assert_eq!(f.layout().active_tab(), Some(d));
 }
 
+/// Drags the divider of the outermost split.
+fn resize(f: &mut Fixture, ratio: f32) -> Vec<Effect> {
+    let split = f.layout().tree().split_id().expect("split");
+    f.apply(Command::Resize { split, ratio })
+}
+
 #[test]
 fn resizing_a_split_sets_the_left_groups_share_within_bounds() {
     let (mut f, _) = split_fixture();
 
-    let effects = f.apply(Command::Resize(0.7));
+    let effects = resize(&mut f, 0.7);
     assert_eq!(effects, vec![]);
     assert_eq!(f.layout().split_ratio(), Some(0.7));
 
-    f.apply(Command::Resize(1.5));
-    assert_eq!(f.layout().split_ratio(), Some(0.8));
-    f.apply(Command::Resize(0.05));
-    assert_eq!(f.layout().split_ratio(), Some(0.2));
-    f.apply(Command::Resize(f32::NAN));
+    resize(&mut f, 1.5);
+    assert_eq!(f.layout().split_ratio(), Some(0.95));
+    resize(&mut f, 0.01);
+    assert_eq!(f.layout().split_ratio(), Some(0.05));
+    resize(&mut f, f32::NAN);
     assert_eq!(
         f.layout().split_ratio(),
-        Some(0.2),
+        Some(0.05),
         "an unusable ratio is ignored"
     );
 }
 
 #[test]
-fn resizing_without_a_split_changes_nothing() {
-    let mut f = Fixture::new();
-    f.open(file("a.rs"));
+fn resizing_a_split_that_is_gone_changes_nothing() {
+    let (mut f, [_, _, c]) = split_fixture();
+    let split = f.layout().tree().split_id().expect("split");
+    f.apply(Command::close(c));
+    assert_eq!(f.layout().tree().split_id(), None);
     let before = f.layout().clone();
 
-    f.apply(Command::Resize(0.3));
+    f.apply(Command::Resize { split, ratio: 0.3 });
 
     assert_eq!(f.layout(), &before);
 }
 
 #[test]
-fn focusing_the_other_group_shows_its_active_tab() {
+fn focusing_the_next_group_shows_its_active_tab_and_wraps_around() {
     let (mut f, [_, b, c]) = split_fixture();
     let [left, right] = f.layout().groups()[..] else {
         panic!("two groups")
     };
 
-    f.apply(Command::FocusOtherGroup);
+    f.apply(Command::FocusNextGroup);
     assert_eq!(f.layout().active_group(), left);
     assert_eq!(f.layout().active_tab(), Some(b));
 
-    f.apply(Command::FocusOtherGroup);
+    f.apply(Command::FocusNextGroup);
     assert_eq!(f.layout().active_group(), right);
     assert_eq!(f.layout().active_tab(), Some(c));
 }
 
 #[test]
-fn focusing_the_other_group_without_a_split_changes_nothing() {
+fn focusing_the_next_group_without_a_split_changes_nothing() {
     let mut f = Fixture::new();
     f.open(file("a.rs"));
     let before = f.layout().clone();
 
-    let effects = f.apply(Command::FocusOtherGroup);
+    let effects = f.apply(Command::FocusNextGroup);
 
     assert_eq!(effects, vec![]);
     assert_eq!(f.layout(), &before);
@@ -593,10 +616,564 @@ fn merging_keeps_one_preview() {
     f.apply(Command::Focus(f.layout().group(left).unwrap().tabs()[0]));
     let left_preview = f.preview(file("l.rs"));
 
-    f.apply(Command::Merge);
+    f.apply(Command::MergeAll);
 
     assert!(f.layout().tab(left_preview).unwrap().preview());
     assert!(!f.layout().tab(right_preview).unwrap().preview());
+}
+
+// Nested splits
+
+/// The split tree with the names of each group's tabs: `|` between a left and a right side, `/`
+/// between a top and a bottom one.
+fn shape(layout: &Layout) -> String {
+    fn show(layout: &Layout, node: &SplitNode, nested: bool) -> String {
+        let (sign, a, b) = match node {
+            SplitNode::Leaf(group) => {
+                let names = layout.group(*group).expect("listed group").tabs().iter();
+                let names: Vec<String> = names
+                    .map(|t| match layout.tab(*t).expect("listed tab").key() {
+                        TabKey::File(path) | TabKey::Chat(ChatRef::SessionFile(path)) => {
+                            path.file_stem().unwrap().display().to_string()
+                        }
+                        key => format!("{key:?}"),
+                    })
+                    .collect();
+                return names.join(" ");
+            }
+            SplitNode::Split {
+                dir: SplitDir::SideBySide,
+                a,
+                b,
+                ..
+            } => ("|", a, b),
+            SplitNode::Split {
+                dir: SplitDir::TopBottom,
+                a,
+                b,
+                ..
+            } => ("/", a, b),
+        };
+        let (a, b) = (show(layout, a, true), show(layout, b, true));
+        if nested {
+            format!("({a} {sign} {b})")
+        } else {
+            format!("{a} {sign} {b}")
+        }
+    }
+    show(layout, layout.tree(), false)
+}
+
+const SIDES: [Side; 4] = [Side::Left, Side::Right, Side::Top, Side::Bottom];
+
+/// Every split's ratio, in reading order.
+fn ratios(layout: &Layout) -> Vec<f32> {
+    fn collect(node: &SplitNode, out: &mut Vec<f32>) {
+        if let SplitNode::Split { ratio, a, b, .. } = node {
+            collect(a, out);
+            out.push(*ratio);
+            collect(b, out);
+        }
+    }
+    let mut out = Vec::new();
+    collect(layout.tree(), &mut out);
+    out
+}
+
+impl Fixture {
+    /// The tab of file `name`.
+    fn tab_of(&self, name: &str) -> TabId {
+        self.layout().find(&file(name)).expect("open")
+    }
+
+    /// The group that has file `name`.
+    fn group_with(&self, name: &str) -> GroupId {
+        self.layout().group_of(self.tab_of(name)).expect("open")
+    }
+
+    /// The split whose second side starts with the group that has file `name`.
+    fn split_before(&self, name: &str) -> SplitId {
+        let mut splits = Vec::new();
+        split_ids(self.layout().tree(), &mut splits);
+        let group = self.group_with(name);
+        let mut splits = splits.into_iter();
+        splits.find(|s| s.1 == group).expect("a split before it")
+    }
+
+    /// Splits the group that has file `beside` on `side` with file `name`, opened first if need
+    /// be.
+    fn split_beside(&mut self, beside: &str, side: Side, name: &str) -> Vec<Effect> {
+        let group = self.group_with(beside);
+        if self.layout().find(&file(name)).is_none() {
+            self.apply(Command::Open {
+                key: file(name),
+                place: Place::In(group),
+            });
+        }
+        let tab = self.tab_of(name);
+        self.apply(Command::SplitGroup { tab, group, side })
+    }
+}
+
+#[test]
+fn a_tab_splits_its_own_group_on_any_side() {
+    for (side, after) in [
+        (Side::Left, "b | a c"),
+        (Side::Right, "a c | b"),
+        (Side::Top, "b / a c"),
+        (Side::Bottom, "a c / b"),
+    ] {
+        let mut f = Fixture::new();
+        for name in ["a", "b", "c"] {
+            f.open(file(name));
+        }
+
+        let effects = f.split_beside("b", side, "b");
+
+        assert_eq!(effects, vec![]);
+        assert_eq!(shape(f.layout()), after);
+        assert_eq!(ratios(f.layout()), [0.5], "the new group gets half");
+        assert_eq!(f.active_key(), Some(file("b")), "in front and focused");
+    }
+}
+
+/// `a | (b / (c | d))`, each group with one file, `d` focused.
+fn nested_fixture() -> Fixture {
+    let mut f = Fixture::new();
+    f.open(file("a"));
+    f.split_beside("a", Side::Right, "b");
+    f.split_beside("b", Side::Bottom, "c");
+    f.split_beside("c", Side::Right, "d");
+    assert_eq!(shape(f.layout()), "a | (b / (c | d))");
+    f
+}
+
+#[test]
+fn splitting_changes_no_other_ratio() {
+    let mut f = nested_fixture();
+    for (group, ratio) in [("b", 0.3), ("c", 0.6), ("d", 0.7)] {
+        let split = f.split_before(group);
+        f.apply(Command::Resize { split, ratio });
+    }
+    assert_eq!(ratios(f.layout()), [0.3, 0.6, 0.7]);
+
+    f.split_beside("c", Side::Top, "e");
+
+    assert_eq!(shape(f.layout()), "a | (b / ((e / c) | d))");
+    assert_eq!(ratios(f.layout()), [0.3, 0.6, 0.5, 0.7]);
+}
+
+#[test]
+fn a_tab_from_another_group_splits_a_group_and_an_emptied_group_goes() {
+    let mut f = nested_fixture();
+    f.apply(Command::Focus(f.tab_of("a")));
+    f.open(file("a2"));
+
+    f.split_beside("c", Side::Left, "a2");
+    assert_eq!(shape(f.layout()), "a | (b / ((a2 | c) | d))");
+
+    // `b` is alone in its group: the group goes and what is below it takes its space.
+    f.split_beside("a", Side::Bottom, "b");
+    assert_eq!(shape(f.layout()), "(a / b) | ((a2 | c) | d)");
+    assert_eq!(f.active_key(), Some(file("b")));
+}
+
+#[test]
+fn a_groups_only_tab_cannot_split_its_own_group() {
+    let mut f = nested_fixture();
+    let before = f.layout().clone();
+    for side in SIDES {
+        let (tab, group) = (f.tab_of("c"), f.group_with("c"));
+        assert!(!f.layout().can_split(tab, group, side));
+
+        let effects = f.split_beside("c", side, "c");
+
+        assert_eq!(effects, vec![]);
+        assert_eq!(f.layout(), &before, "{side:?}");
+    }
+}
+
+#[test]
+fn a_split_that_would_leave_the_layout_as_it_is_changes_nothing() {
+    let mut f = Fixture::new();
+    f.open(file("a"));
+    f.split_beside("a", Side::Right, "b");
+    let split = f.split_before("b");
+    f.apply(Command::Resize { split, ratio: 0.7 });
+    let before = f.layout().clone();
+
+    // `a` is left of `b` already, and `b` right of `a`.
+    for (beside, side, name) in [("b", Side::Left, "a"), ("a", Side::Right, "b")] {
+        assert!(
+            !f.layout()
+                .can_split(f.tab_of(name), f.group_with(beside), side)
+        );
+        f.split_beside(beside, side, name);
+        assert_eq!(f.layout(), &before);
+    }
+
+    // The other sides rearrange them.
+    f.split_beside("b", Side::Right, "a");
+    assert_eq!(shape(f.layout()), "b | a");
+    f.split_beside("b", Side::Top, "a");
+    assert_eq!(shape(f.layout()), "a / b");
+}
+
+#[test]
+fn a_tab_that_leaves_others_behind_can_split_the_group_beside_its_own() {
+    let mut f = Fixture::new();
+    f.open(file("a"));
+    f.open(file("a2"));
+    f.split_beside("a", Side::Right, "b");
+
+    f.split_beside("b", Side::Left, "a2");
+
+    assert_eq!(shape(f.layout()), "a | (a2 | b)");
+}
+
+#[test]
+fn splitting_with_a_tab_or_group_that_is_gone_changes_nothing() {
+    let mut f = nested_fixture();
+    let (gone, group) = (f.tab_of("d"), f.group_with("d"));
+    f.apply(Command::close(gone));
+    let before = f.layout().clone();
+    let (tab, side) = (f.tab_of("a"), Side::Left);
+    let there = f.group_with("a");
+
+    f.apply(Command::SplitGroup { tab, group, side });
+    f.apply(Command::SplitGroup {
+        tab: gone,
+        group: there,
+        side,
+    });
+
+    assert_eq!(f.layout(), &before);
+}
+
+#[test]
+fn a_split_makes_a_preview_permanent_and_keeps_a_pinned_tab_pinned() {
+    let mut f = Fixture::new();
+    f.open(file("a"));
+    let pinned = f.open(file("b"));
+    f.apply(Command::Pin(pinned));
+    let preview = f.preview(file("c"));
+
+    f.split_beside("a", Side::Bottom, "b");
+    f.split_beside("a", Side::Left, "c");
+
+    assert_eq!(shape(f.layout()), "(c | a) / b");
+    assert!(!f.layout().tab(preview).unwrap().preview());
+    assert!(f.layout().tab(pinned).unwrap().pinned());
+}
+
+/// The first tab's file name of each group, the most recently focused group first.
+fn by_recency(layout: &Layout) -> Vec<String> {
+    let groups = layout.groups_by_recency().into_iter();
+    groups
+        .map(|group| {
+            let tab = layout.group(group).unwrap().tabs()[0];
+            let TabKey::File(path) = layout.tab(tab).unwrap().key() else {
+                panic!("only files here")
+            };
+            path.display().to_string().replace("/w/proj/", "")
+        })
+        .collect()
+}
+
+#[test]
+fn the_focus_goes_to_the_group_focused_before_when_the_focused_one_empties() {
+    let mut f = nested_fixture();
+    f.apply(Command::Focus(f.tab_of("b")));
+    f.apply(Command::Focus(f.tab_of("d")));
+
+    f.apply(Command::close(f.tab_of("d")));
+    assert_eq!(shape(f.layout()), "a | (b / c)");
+    assert_eq!(f.active_key(), Some(file("b")));
+
+    f.apply(Command::close(f.tab_of("b")));
+    assert_eq!(shape(f.layout()), "a | c");
+    assert_eq!(f.active_key(), Some(file("c")));
+}
+
+#[test]
+fn a_group_emptied_while_another_has_the_focus_leaves_the_focus_alone() {
+    let mut f = nested_fixture();
+    f.apply(Command::Focus(f.tab_of("a")));
+
+    f.apply(Command::close(f.tab_of("c")));
+
+    assert_eq!(shape(f.layout()), "a | (b / d)");
+    assert_eq!(f.active_key(), Some(file("a")));
+    assert_eq!(by_recency(f.layout()), ["a", "d", "b"]);
+}
+
+#[test]
+fn the_other_group_is_the_most_recently_focused_one_but_the_source() {
+    let mut f = nested_fixture();
+    for name in ["c", "a", "d"] {
+        f.apply(Command::Focus(f.tab_of(name)));
+    }
+
+    assert_eq!(by_recency(f.layout()), ["d", "a", "c", "b"]);
+    for (source, other) in [("d", "a"), ("a", "d"), ("b", "d"), ("c", "d")] {
+        assert_eq!(
+            f.layout().other_group(f.group_with(source)),
+            Some(f.group_with(other)),
+            "from {source}"
+        );
+    }
+}
+
+#[test]
+fn a_group_stays_recent_when_the_tab_it_was_focused_through_leaves() {
+    let mut f = nested_fixture();
+    f.apply(Command::Open {
+        key: file("a2"),
+        place: Place::In(f.group_with("a")),
+    });
+    let (tab, group) = (f.tab_of("a2"), f.group_with("d"));
+
+    // `a` itself was in front before any other tab, its group just now.
+    f.apply(Command::Move {
+        tab,
+        group,
+        index: 0,
+    });
+    f.apply(Command::close(f.tab_of("d")));
+
+    assert_eq!(by_recency(f.layout()), ["a2", "a", "c", "b"]);
+}
+
+#[test]
+fn the_only_group_has_no_other() {
+    let mut f = Fixture::new();
+    f.open(file("a"));
+
+    assert_eq!(f.layout().other_group(f.group_with("a")), None);
+}
+
+#[test]
+fn opening_in_the_other_group_uses_the_most_recently_focused_one() {
+    // Focused: `d`, before it `b`.
+    let mut f = nested_fixture();
+    f.apply(Command::Focus(f.tab_of("b")));
+    f.apply(Command::Focus(f.tab_of("d")));
+    let open = |f: &mut Fixture, name: &str, place| {
+        let key = file(name);
+        f.apply(Command::Open { key, place });
+        f.apply(Command::Focus(f.tab_of("d")));
+    };
+
+    open(&mut f, "x", Place::Other);
+    open(&mut f, "y", Place::Beside);
+    assert_eq!(shape(f.layout()), "a | (b x y / (c | d))");
+
+    // A tab open in the focused group moves there; one in a third group is shown where it is.
+    let e = f.open(file("e"));
+    open(&mut f, "e", Place::Other);
+    open(&mut f, "a", Place::Other);
+    assert_eq!(shape(f.layout()), "a | (b x y e / (c | d))");
+
+    // `a` had the focus last now, so Move to Other Group on a tab of `b`'s group, not the
+    // focused one, goes to `d`, and on `d`'s to `a`.
+    f.apply(Command::Split(e));
+    assert_eq!(shape(f.layout()), "a | (b x y / (c | d e))");
+    f.apply(Command::Focus(f.tab_of("a")));
+    f.apply(Command::Split(e));
+    assert_eq!(shape(f.layout()), "a e | (b x y / (c | d))");
+}
+
+#[test]
+fn focusing_the_next_group_follows_the_reading_order_whatever_was_focused_last() {
+    let mut f = nested_fixture();
+    f.apply(Command::Focus(f.tab_of("b")));
+    f.apply(Command::Focus(f.tab_of("a")));
+
+    let shown: Vec<_> = (0..5)
+        .map(|_| {
+            f.apply(Command::FocusNextGroup);
+            f.active_key().unwrap()
+        })
+        .collect();
+
+    assert_eq!(shown, ["b", "c", "d", "a", "b"].map(file));
+}
+
+#[test]
+fn merging_into_the_other_group_moves_a_groups_tabs_to_the_end_of_it() {
+    let mut f = nested_fixture();
+    f.open(file("d2"));
+    f.apply(Command::Focus(f.tab_of("d")));
+    f.apply(Command::Focus(f.tab_of("b")));
+    f.open(file("b2"));
+
+    // The focused group: its front tab stays in front.
+    f.apply(Command::Focus(f.tab_of("b")));
+    f.apply(Command::MergeIntoOther(f.group_with("b")));
+    assert_eq!(shape(f.layout()), "a | (c | d d2 b b2)");
+    assert_eq!(f.active_key(), Some(file("b")));
+
+    // Another group: the focus and the other group's front tab stay.
+    f.apply(Command::MergeIntoOther(f.group_with("c")));
+    assert_eq!(shape(f.layout()), "a | d d2 b b2 c");
+    assert_eq!(f.active_key(), Some(file("b")));
+
+    f.apply(Command::MergeIntoOther(f.group_with("a")));
+    f.apply(Command::MergeIntoOther(f.group_with("a")));
+    assert_eq!(shape(f.layout()), "d d2 b b2 c a", "the last one stays");
+}
+
+#[test]
+fn merging_all_groups_puts_every_tab_in_the_first_in_reading_order() {
+    for front in ["a", "b", "c", "d"] {
+        let mut f = nested_fixture();
+        let first = f.group_with("a");
+        f.apply(Command::Focus(f.tab_of(front)));
+
+        let effects = f.apply(Command::MergeAll);
+
+        assert_eq!(effects, vec![], "it archives nothing");
+        assert_eq!(shape(f.layout()), "a b c d");
+        assert_eq!(f.layout().active_group(), first);
+        assert_eq!(f.active_key(), Some(file(front)));
+    }
+}
+
+#[test]
+fn merging_all_groups_keeps_pinned_tabs_first_and_the_first_preview() {
+    let mut f = nested_fixture();
+    f.apply(Command::Pin(f.tab_of("d")));
+    f.apply(Command::Pin(f.tab_of("b")));
+    let in_group = |f: &mut Fixture, name: &str, beside: &str| {
+        let place = Place::In(f.group_with(beside));
+        let key = file(name);
+        f.apply(Command::Preview { key, place });
+        f.tab_of(name)
+    };
+    let kept = in_group(&mut f, "p", "b");
+    let promoted = in_group(&mut f, "q", "d");
+
+    f.apply(Command::MergeAll);
+
+    assert_eq!(shape(f.layout()), "b d a p c q");
+    assert!(f.layout().tab(kept).unwrap().preview());
+    assert!(!f.layout().tab(promoted).unwrap().preview());
+    assert_eq!(f.active_key(), Some(file("q")));
+}
+
+/// `count` groups in one row, each split off the last one.
+fn row(count: usize) -> Fixture {
+    let names: Vec<String> = (0..count).map(|i| i.to_string()).collect();
+    let mut f = Fixture::new();
+    f.open(file("0"));
+    for pair in names.windows(2) {
+        f.split_beside(&pair[0], Side::Right, &pair[1]);
+    }
+    f
+}
+
+/// Each group's share of the whole centre, in reading order.
+fn shares(layout: &Layout) -> Vec<f32> {
+    fn collect(node: &SplitNode, share: f32, out: &mut Vec<f32>) {
+        match node {
+            SplitNode::Leaf(_) => out.push(share),
+            SplitNode::Split { ratio, a, b, .. } => {
+                collect(a, share * ratio, out);
+                collect(b, share * (1.0 - ratio), out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    collect(layout.tree(), 1.0, &mut out);
+    out
+}
+
+#[test]
+fn six_groups_in_a_row_even_out_from_any_of_their_dividers() {
+    for divider in 1..6 {
+        let mut f = row(6);
+        let split = f.split_before(&divider.to_string());
+
+        f.apply(Command::EvenOut(split));
+
+        for share in shares(f.layout()) {
+            assert!((share - 1.0 / 6.0).abs() < 1e-6, "{:?}", shares(f.layout()));
+        }
+    }
+}
+
+#[test]
+fn evening_out_a_row_counts_a_nested_column_as_one_and_leaves_its_inside_alone() {
+    // `a | b | (c / d) | e`, the column in the middle of the row.
+    let mut f = Fixture::new();
+    f.open(file("a"));
+    f.split_beside("a", Side::Right, "b");
+    f.split_beside("b", Side::Right, "c");
+    f.split_beside("c", Side::Right, "e");
+    f.split_beside("c", Side::Bottom, "d");
+    assert_eq!(shape(f.layout()), "a | (b | ((c / d) | e))");
+    let column = f.split_before("d");
+    f.apply(Command::Resize {
+        split: column,
+        ratio: 0.8,
+    });
+
+    f.apply(Command::EvenOut(f.split_before("e")));
+
+    let expected = [0.25, 0.25, 0.2, 0.05, 0.25];
+    for (share, expected) in shares(f.layout()).into_iter().zip(expected) {
+        assert!((share - expected).abs() < 1e-6, "{:?}", shares(f.layout()));
+    }
+
+    // The column's own divider evens out the column only.
+    let row = [f.split_before("b"), f.split_before("e")];
+    for split in row {
+        f.apply(Command::Resize { split, ratio: 0.3 });
+    }
+    f.apply(Command::EvenOut(column));
+    assert_eq!(ratios(f.layout())[2], 0.5);
+    assert_eq!(ratios(f.layout())[0], 0.3);
+    assert_eq!(ratios(f.layout())[3], 0.3);
+}
+
+#[test]
+fn a_row_ends_where_a_column_comes_between() {
+    // The row `c | d` is inside a column, so it is another row than `a | …`.
+    let mut f = nested_fixture();
+    for name in ["b", "c", "d"] {
+        let split = f.split_before(name);
+        f.apply(Command::Resize { split, ratio: 0.3 });
+    }
+
+    f.apply(Command::EvenOut(f.split_before("d")));
+    assert_eq!(ratios(f.layout()), [0.3, 0.3, 0.5]);
+
+    f.apply(Command::EvenOut(f.split_before("b")));
+    assert_eq!(ratios(f.layout()), [0.5, 0.3, 0.5]);
+}
+
+#[test]
+fn a_splits_name_holds_while_its_two_groups_exist() {
+    let mut f = nested_fixture();
+    let (top, inner) = (f.split_before("b"), f.split_before("d"));
+    f.split_beside("a", Side::Right, "x");
+    f.split_beside("c", Side::Right, "y");
+    f.apply(Command::close(f.tab_of("x")));
+    assert_eq!(shape(f.layout()), "a | (b / ((c | y) | d))");
+
+    for (split, ratio) in [(top, 0.2), (inner, 0.7)] {
+        f.apply(Command::Resize { split, ratio });
+    }
+    assert_eq!(ratios(f.layout()), [0.2, 0.5, 0.5, 0.7]);
+
+    f.apply(Command::close(f.tab_of("d")));
+    let before = f.layout().clone();
+    f.apply(Command::EvenOut(inner));
+    f.apply(Command::Resize {
+        split: inner,
+        ratio: 0.4,
+    });
+    assert_eq!(f.layout(), &before, "gone with its group");
 }
 
 // Routing
@@ -1055,6 +1632,57 @@ fn a_link_from_a_chat_focuses_a_tab_already_in_the_other_group() {
         ]
     );
     assert_eq!(f.active_key(), Some(file("c.rs")));
+}
+
+/// `s1 | (b / c)`, the chat alone on the left; the focus was in `c`, then `b`, then the chat.
+fn chat_nested_fixture() -> (Fixture, TabId) {
+    let mut f = Fixture::new();
+    let chat_tab = f.open(chat_key(1));
+    f.open(file("b"));
+    f.split_beside("b", Side::Right, "b");
+    f.split_beside("b", Side::Bottom, "c");
+    f.apply(Command::Focus(f.tab_of("b")));
+    f.apply(Command::Focus(chat_tab));
+    assert_eq!(shape(f.layout()), "s1 | (b / c)");
+    (f, chat_tab)
+}
+
+#[test]
+fn a_link_from_a_chat_opens_in_the_group_focused_before_it() {
+    let (mut f, from) = chat_nested_fixture();
+    let route = |f: &mut Fixture, name: &str| {
+        let key = file(name);
+        f.apply(Command::Route { key, from });
+    };
+
+    route(&mut f, "x");
+    assert_eq!(shape(f.layout()), "s1 | (b x / c)");
+    assert_eq!(f.active_key(), Some(file("x")));
+
+    // Wherever the focus is, never in the chat's own group.
+    f.apply(Command::Focus(f.tab_of("c")));
+    route(&mut f, "y");
+    assert_eq!(shape(f.layout()), "s1 | (b x / c y)");
+}
+
+#[test]
+fn a_link_from_a_chat_shows_a_tab_open_in_a_third_group_there_and_moves_one_beside_the_chat() {
+    let (mut f, from) = chat_nested_fixture();
+    f.open(file("a"));
+
+    f.apply(Command::Route {
+        key: file("c"),
+        from,
+    });
+    assert_eq!(shape(f.layout()), "s1 a | (b / c)");
+    assert_eq!(f.active_key(), Some(file("c")));
+
+    f.apply(Command::Route {
+        key: file("a"),
+        from,
+    });
+    assert_eq!(shape(f.layout()), "s1 | (b / c a)");
+    assert_eq!(f.active_key(), Some(file("a")));
 }
 
 // Closing
@@ -2702,10 +3330,13 @@ fn invariants_hold_after_any_sequence_of_commands() {
         TabKey::Browser,
         TabKey::Scratchpad,
     ];
+    let mut most_groups = 0;
+    let mut deepest = 0;
     for seed in 0..200 {
         let mut rng = Lcg(seed);
         let mut f = Fixture::new();
-        for _ in 0..60 {
+        let mut last_split = None;
+        for _ in 0..100 {
             let layout = f.layout();
             let all: Vec<TabId> = layout
                 .groups()
@@ -2715,6 +3346,12 @@ fn invariants_hold_after_any_sequence_of_commands() {
             let tab = all.get(rng.below(all.len())).copied().unwrap_or(TabId(999));
             let groups = layout.groups();
             let group = groups[rng.below(groups.len())];
+            let mut splits = Vec::new();
+            split_ids(layout.tree(), &mut splits);
+            // A split of this layout, or, with none, one that is gone.
+            let split = splits.get(rng.below(splits.len())).copied();
+            let split = split.or(last_split);
+            last_split = split;
             let key = keys[rng.below(keys.len())].clone();
             let place = [
                 Place::Active,
@@ -2724,7 +3361,7 @@ fn invariants_hold_after_any_sequence_of_commands() {
                 Place::In(group),
             ][rng.below(5)]
             .clone();
-            let command = match rng.below(24) {
+            let command = match rng.below(34) {
                 n @ (19 | 20) => {
                     f.go(n == 19);
                     continue;
@@ -2745,7 +3382,7 @@ fn invariants_hold_after_any_sequence_of_commands() {
                     index: rng.below(6),
                 },
                 11 => Command::Split(tab),
-                12 => Command::Merge,
+                12 => Command::MergeAll,
                 13 => Command::Reorder {
                     tab,
                     index: rng.below(6),
@@ -2764,17 +3401,73 @@ fn invariants_hold_after_any_sequence_of_commands() {
                     reveal: [Reveal::Focus, Reveal::Front, Reveal::Background][rng.below(3)],
                 },
                 22 => Command::OpenAgentTerminal { place },
+                23..=26 => Command::SplitGroup {
+                    tab,
+                    group,
+                    side: SIDES[rng.below(4)],
+                },
+                27 => Command::MergeIntoOther(group),
+                28 => Command::FocusNextGroup,
+                n @ (29 | 30) => match split {
+                    Some(split) if n == 29 => Command::EvenOut(split),
+                    Some(split) => Command::Resize {
+                        split,
+                        ratio: rng.below(12) as f32 / 10.0,
+                    },
+                    None => continue,
+                },
                 _ => Command::Open {
                     key,
                     place: Place::Active,
                 },
             };
+            let only_moves = matches!(
+                command,
+                Command::Move { .. }
+                    | Command::Split(_)
+                    | Command::SplitGroup { .. }
+                    | Command::MergeIntoOther(_)
+                    | Command::MergeAll
+                    | Command::EvenOut(_)
+                    | Command::Resize { .. }
+                    | Command::FocusNextGroup
+            );
+            let before: BTreeSet<TabId> = all.into_iter().collect();
             // `Fixture::apply` checks the invariants after every command.
             let effects = f.apply(command);
+            let layout = f.layout();
+            if only_moves {
+                let after: BTreeSet<TabId> = layout.tabs.keys().copied().collect();
+                assert_eq!(after, before, "seed {seed}: no tab is lost or added");
+                assert_eq!(effects, vec![], "seed {seed}");
+            }
+            most_groups = most_groups.max(layout.groups().len());
+            deepest = deepest.max(depth(layout.tree()));
             if let [Effect::Confirm(confirm)] = &effects[..] {
                 f.apply(confirm.then.clone());
             }
         }
+    }
+    assert!(
+        most_groups >= 6 && deepest >= 4,
+        "nested trees were covered"
+    );
+}
+
+/// The names of the splits, in reading order.
+pub(super) fn split_ids(node: &SplitNode, out: &mut Vec<SplitId>) {
+    if let SplitNode::Split { a, b, .. } = node {
+        split_ids(a, out);
+        out.extend(node.split_id());
+        split_ids(b, out);
+    }
+}
+
+/// How many splits are inside each other at most.
+fn depth(node: &SplitNode) -> usize {
+    match node {
+        SplitNode::Leaf(_) => 0,
+        SplitNode::Split { a, b, .. } => 1 + depth(a).max(depth(b)),
     }
 }
 

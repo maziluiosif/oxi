@@ -507,7 +507,8 @@ fn groups_and_the_split_ratio_are_saved_per_worktree() {
     let folder = Folder::new();
     let mut app = split_chats(&folder);
 
-    app.apply_layout(0, Command::Resize(0.7));
+    let split = app.active_layout().unwrap().tree().split_id().unwrap();
+    app.apply_layout(0, Command::Resize { split, ratio: 0.7 });
 
     let file: LayoutFile = app.layouts.snapshot_for_test();
     let restored = LayoutStore::from_file(&file);

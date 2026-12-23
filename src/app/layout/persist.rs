@@ -6,20 +6,21 @@
 //! is no lock: when two oxi processes write it, the last one wins.
 //!
 //! Layouts are read as written, keeping their tab ids (side files are named after them):
-//! reconcile repairs them (dangling ids, empty groups, missing active tabs) against the
-//! worktree's chats and files.
+//! reconcile repairs them (dangling ids, empty groups, missing active tabs, a damaged split
+//! tree) against the worktree's chats and files.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use serde::de::Error as _;
+use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::LayoutStore;
 use super::model::{
-    ChatRef, DiskStamp, Draft, Group, GroupId, Layout, SplitNode, Tab, TabId, TabKey,
+    ChatRef, DiskStamp, Draft, EVEN_SPLIT, Group, GroupId, Layout, SplitDir, SplitNode, Tab, TabId,
+    TabKey,
 };
 use super::status::Outcome;
 
@@ -334,7 +335,9 @@ struct FileDto {
 
 #[derive(Deserialize, Serialize)]
 struct WorktreeDto {
-    root: NodeDto,
+    /// None for a tree that can't be read.
+    #[serde(default, deserialize_with = "or_default")]
+    root: Option<NodeDto>,
     active_group: GroupId,
     #[serde(default)]
     groups: BTreeMap<GroupId, GroupDto>,
@@ -347,17 +350,53 @@ struct WorktreeDto {
 enum NodeDto {
     Leaf(GroupId),
     Split {
-        /// Always "h": v1 splits side by side only.
-        #[serde(default = "horizontal")]
-        dir: String,
-        ratio: f32,
+        #[serde(default, deserialize_with = "or_default")]
+        dir: DirDto,
+        /// None for a ratio that can't be read.
+        #[serde(default, deserialize_with = "or_default")]
+        ratio: Option<f32>,
         a: Box<NodeDto>,
         b: Box<NodeDto>,
     },
 }
 
-fn horizontal() -> String {
-    "h".to_string()
+#[derive(Default, Deserialize, Serialize)]
+enum DirDto {
+    /// Also what a direction this oxi doesn't know becomes.
+    #[default]
+    #[serde(rename = "h")]
+    SideBySide,
+    #[serde(rename = "v")]
+    TopBottom,
+}
+
+impl From<SplitDir> for DirDto {
+    fn from(dir: SplitDir) -> Self {
+        match dir {
+            SplitDir::SideBySide => Self::SideBySide,
+            SplitDir::TopBottom => Self::TopBottom,
+        }
+    }
+}
+
+impl DirDto {
+    fn dir(self) -> SplitDir {
+        match self {
+            Self::SideBySide => SplitDir::SideBySide,
+            Self::TopBottom => SplitDir::TopBottom,
+        }
+    }
+}
+
+/// A part of the split tree, or its default if it can't be read: the tree only places the
+/// groups, so damage to it must not cost the file its tabs.
+fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -552,7 +591,7 @@ fn text_keys<V: Clone>(map: &BTreeMap<PathBuf, V>) -> BTreeMap<PathBuf, V> {
 fn encode_layout(layout: &Layout) -> WorktreeDto {
     let layout = &without_unsaved_tabs(layout);
     WorktreeDto {
-        root: encode_node(&layout.root),
+        root: Some(encode_node(&layout.root)),
         active_group: layout.active_group,
         groups: layout
             .groups
@@ -615,9 +654,9 @@ fn nearest(tabs: &[TabId], from: TabId, keep: impl Fn(&TabId) -> bool) -> Option
 fn encode_node(node: &SplitNode) -> NodeDto {
     match node {
         SplitNode::Leaf(group) => NodeDto::Leaf(*group),
-        SplitNode::Split { ratio, a, b } => NodeDto::Split {
-            dir: horizontal(),
-            ratio: *ratio,
+        SplitNode::Split { dir, ratio, a, b } => NodeDto::Split {
+            dir: DirDto::from(*dir),
+            ratio: Some(*ratio),
             a: Box::new(encode_node(a)),
             b: Box::new(encode_node(b)),
         },
@@ -695,7 +734,10 @@ fn decode_layout(dto: WorktreeDto) -> Layout {
             .for_each(|t| seen(t.0));
     }
     dto.tabs.keys().for_each(|t| seen(t.0));
-    let root = decode_node(dto.root, &mut seen);
+    // Reconcile gives the groups a tree doesn't show a place.
+    let root = dto.root.map_or(SplitNode::Leaf(dto.active_group), |root| {
+        decode_node(root, &mut seen)
+    });
     let groups = dto
         .groups
         .into_iter()
@@ -716,6 +758,7 @@ fn decode_layout(dto: WorktreeDto) -> Layout {
         root,
         groups,
         active_group: dto.active_group,
+        focused_before: Vec::new(),
         tabs,
         next_id,
     }
@@ -727,8 +770,9 @@ fn decode_node(dto: NodeDto, seen: &mut impl FnMut(u32)) -> SplitNode {
             seen(group.0);
             SplitNode::Leaf(group)
         }
-        NodeDto::Split { ratio, a, b, .. } => SplitNode::Split {
-            ratio,
+        NodeDto::Split { dir, ratio, a, b } => SplitNode::Split {
+            dir: dir.dir(),
+            ratio: ratio.unwrap_or(EVEN_SPLIT),
             a: Box::new(decode_node(*a, seen)),
             b: Box::new(decode_node(*b, seen)),
         },

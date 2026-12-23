@@ -1,5 +1,5 @@
 //! One worktree's layout: its tabs, the groups that hold them and the split tree that places
-//! the groups side by side.
+//! the groups side by side and above each other.
 //!
 //! The fields are visible to the rest of the layout module (commands, reconcile, persistence)
 //! and nowhere else: the UI reads a layout through the accessors and changes it only through
@@ -296,12 +296,52 @@ impl Group {
     }
 }
 
-/// How the groups sit side by side. v1 has at most two leaves.
+/// How a split places its two sides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SplitDir {
+    /// The first on the left, the second on the right.
+    SideBySide,
+    /// The first on top, the second below it.
+    TopBottom,
+}
+
+/// A side of a group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Side {
+    /// The split that puts something on this side.
+    fn dir(self) -> SplitDir {
+        match self {
+            Self::Left | Self::Right => SplitDir::SideBySide,
+            Self::Top | Self::Bottom => SplitDir::TopBottom,
+        }
+    }
+
+    /// Whether what is on this side is the first of that split.
+    fn is_first(self) -> bool {
+        matches!(self, Self::Left | Self::Top)
+    }
+}
+
+/// A split, named by two groups it separates: the last of its first side and the first of its
+/// second. The name holds while both groups exist, whatever is split or removed around them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct SplitId(pub(super) GroupId, pub(super) GroupId);
+
+/// The split tree: how the groups share the centre. Its order, left before right and top before
+/// bottom, is the reading order.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum SplitNode {
+pub(crate) enum SplitNode {
     Leaf(GroupId),
-    /// `a` on the left, `b` on the right; `ratio` is `a`'s share of the width.
+    /// `ratio` is `a`'s share of the width (side by side) or the height (top and bottom).
     Split {
+        dir: SplitDir,
         ratio: f32,
         a: Box<SplitNode>,
         b: Box<SplitNode>,
@@ -309,6 +349,17 @@ pub(super) enum SplitNode {
 }
 
 impl SplitNode {
+    /// The name of this split; None for a group.
+    pub(crate) fn split_id(&self) -> Option<SplitId> {
+        let Self::Split { a, b, .. } = self else {
+            return None;
+        };
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        a.leaves(&mut before);
+        b.leaves(&mut after);
+        Some(SplitId(*before.last()?, *after.first()?))
+    }
+
     fn leaves(&self, out: &mut Vec<GroupId>) {
         match self {
             Self::Leaf(group) => out.push(*group),
@@ -325,8 +376,9 @@ impl SplitNode {
         match self {
             Self::Leaf(g) if g == group => None,
             Self::Leaf(_) => Some(self),
-            Self::Split { ratio, a, b } => match (a.without(group), b.without(group)) {
+            Self::Split { dir, ratio, a, b } => match (a.without(group), b.without(group)) {
                 (Some(a), Some(b)) => Some(Self::Split {
+                    dir,
                     ratio,
                     a: Box::new(a),
                     b: Box::new(b),
@@ -336,22 +388,110 @@ impl SplitNode {
             },
         }
     }
+
+    fn leaf_mut(&mut self, group: GroupId) -> Option<&mut SplitNode> {
+        match self {
+            Self::Leaf(g) if *g == group => Some(self),
+            Self::Leaf(_) => None,
+            Self::Split { a, b, .. } => a.leaf_mut(group).or_else(|| b.leaf_mut(group)),
+        }
+    }
+
+    fn contains(&self, group: GroupId) -> bool {
+        match self {
+            Self::Leaf(g) => *g == group,
+            Self::Split { a, b, .. } => a.contains(group) || b.contains(group),
+        }
+    }
+
+    /// Whether this is the split with this name: it has one of the two groups on each side.
+    fn is_named(&self, split: SplitId) -> bool {
+        match self {
+            Self::Leaf(_) => false,
+            Self::Split { a, b, .. } => a.contains(split.0) && b.contains(split.1),
+        }
+    }
+
+    /// The split with this name.
+    fn split_mut(&mut self, split: SplitId) -> Option<&mut SplitNode> {
+        if self.is_named(split) {
+            return Some(self);
+        }
+        match self {
+            Self::Leaf(_) => None,
+            Self::Split { a, b, .. } => a.split_mut(split).or_else(|| b.split_mut(split)),
+        }
+    }
+
+    /// Evens out the row or column that `split` is in, if it ends inside this node. If it may go
+    /// on above, returns its direction and changes nothing.
+    fn even_out(&mut self, split: SplitId) -> Option<SplitDir> {
+        let named = self.is_named(split);
+        let Self::Split { dir, a, b, .. } = self else {
+            return None;
+        };
+        if named {
+            return Some(*dir);
+        }
+        for side in [a, b] {
+            match side.even_out(split) {
+                Some(run) if run == *dir => return Some(run),
+                Some(run) => {
+                    side.share_evenly(run);
+                }
+                None => {}
+            }
+        }
+        None
+    }
+
+    /// Gives every group or nested split of the row or column (`dir`) this node is the top of an
+    /// equal share. Returns how many there are.
+    fn share_evenly(&mut self, dir: SplitDir) -> usize {
+        match self {
+            Self::Split {
+                dir: d,
+                ratio,
+                a,
+                b,
+            } if *d == dir => {
+                let (before, after) = (a.share_evenly(dir), b.share_evenly(dir));
+                *ratio = clamp_split_ratio(before as f32 / (before + after) as f32);
+                before + after
+            }
+            _ => 1,
+        }
+    }
+
+    /// Whether a split in direction `dir` has just the group `first` and just the group `second`
+    /// as its sides.
+    fn pairs(&self, dir: SplitDir, first: GroupId, second: GroupId) -> bool {
+        let Self::Split { dir: d, a, b, .. } = self else {
+            return false;
+        };
+        (*d == dir && **a == Self::Leaf(first) && **b == Self::Leaf(second))
+            || a.pairs(dir, first, second)
+            || b.pairs(dir, first, second)
+    }
 }
 
-/// The share of the width the left group gets in a new split.
-const EVEN_SPLIT: f32 = 0.5;
+/// The share each side gets in a new split.
+pub(super) const EVEN_SPLIT: f32 = 0.5;
 
-/// The narrowest share of the width either group of a split keeps. Dragging the divider and
-/// loading `layout.json` (reconcile step 10) both keep the ratio within
+/// The smallest share either side of a split keeps. Dragging the divider and loading
+/// `layout.json` (reconcile step 10) both keep the ratio within
 /// [`MIN_SPLIT_RATIO`, 1 − `MIN_SPLIT_RATIO`], so a dragged ratio survives a restart unchanged.
-pub(crate) const MIN_SPLIT_RATIO: f32 = 0.2;
+/// It leaves room for twenty equal groups in a row; what limits a drag is how small the UI lets a
+/// group get.
+pub(crate) const MIN_SPLIT_RATIO: f32 = 0.05;
 
 /// `ratio` kept within the split ratio bounds.
 pub(super) fn clamp_split_ratio(ratio: f32) -> f32 {
     ratio.clamp(MIN_SPLIT_RATIO, 1.0 - MIN_SPLIT_RATIO)
 }
 
-/// One worktree's tabs and groups.
+/// One worktree's tabs and groups. Two layouts are equal whatever order their groups had the focus
+/// in: that isn't saved.
 ///
 /// Invariants, kept by every command:
 /// - There is at least one group; the only group may be empty (the landing view). Any other
@@ -360,14 +500,36 @@ pub(super) fn clamp_split_ratio(ratio: f32) -> f32 {
 /// - A group has at most one preview tab; chats and web pages are never previews.
 /// - Pinned tabs sit first in their group.
 /// - A group's active tab is one of its tabs, and the active group is one of the groups.
-#[derive(Clone, Debug, PartialEq)]
+/// - The split tree shows every group once.
+#[derive(Clone, Debug)]
 pub(crate) struct Layout {
     pub(super) root: SplitNode,
     pub(super) groups: BTreeMap<GroupId, Group>,
     pub(super) active_group: GroupId,
+    /// The groups that had the focus before the active one since oxi started, the most recent
+    /// first. Tabs move between groups, so the order they were in front in can't tell.
+    pub(super) focused_before: Vec<GroupId>,
     pub(super) tabs: BTreeMap<TabId, Tab>,
     /// The next tab or group id.
     pub(super) next_id: u32,
+}
+
+impl PartialEq for Layout {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            root,
+            groups,
+            active_group,
+            focused_before: _,
+            tabs,
+            next_id,
+        } = self;
+        *root == other.root
+            && *groups == other.groups
+            && *active_group == other.active_group
+            && *tabs == other.tabs
+            && *next_id == other.next_id
+    }
 }
 
 impl Default for Layout {
@@ -384,16 +546,22 @@ impl Layout {
             root: SplitNode::Leaf(group),
             groups: BTreeMap::from([(group, Group::default())]),
             active_group: group,
+            focused_before: Vec::new(),
             tabs: BTreeMap::new(),
             next_id: 1,
         }
     }
 
-    /// The groups, left to right.
+    /// The groups, in reading order.
     pub(crate) fn groups(&self) -> Vec<GroupId> {
         let mut out = Vec::new();
         self.root.leaves(&mut out);
         out
+    }
+
+    /// How the groups share the centre.
+    pub(crate) fn tree(&self) -> &SplitNode {
+        &self.root
     }
 
     pub(crate) fn group(&self, group: GroupId) -> Option<&Group> {
@@ -430,7 +598,28 @@ impl Layout {
         self.groups.len() > 1
     }
 
-    /// The left group's share of the width, while split.
+    /// Whether `tab` can split `group` on `side`. Not if that would leave the layout as it is:
+    /// a group's only tab can't split its own group, nor the group it shares a split with on the
+    /// side where it already is.
+    pub(crate) fn can_split(&self, tab: TabId, group: GroupId, side: Side) -> bool {
+        let Some(from) = self.group_of(tab) else {
+            return false;
+        };
+        if !self.groups.contains_key(&group) {
+            return false;
+        }
+        if self.groups.get(&from).is_some_and(|g| g.tabs.len() > 1) {
+            return true;
+        }
+        let (first, second) = if side.is_first() {
+            (from, group)
+        } else {
+            (group, from)
+        };
+        from != group && !self.root.pairs(side.dir(), first, second)
+    }
+
+    /// The first side's share of the outermost split, while split.
     pub(crate) fn split_ratio(&self) -> Option<f32> {
         match self.root {
             SplitNode::Split { ratio, .. } => Some(ratio),
@@ -440,13 +629,20 @@ impl Layout {
 
     // Building blocks for the commands. Each keeps the invariants.
 
-    /// Sets the left group's share of a split, kept within the split ratio bounds
-    /// ([`MIN_SPLIT_RATIO`]). An unusable ratio, or no split, changes nothing.
-    pub(super) fn set_ratio(&mut self, share: f32) {
-        if let SplitNode::Split { ratio, .. } = &mut self.root
+    /// Sets the first side's share of `split`, kept within the split ratio bounds
+    /// ([`MIN_SPLIT_RATIO`]). An unusable ratio, or a split that is gone, changes nothing.
+    pub(super) fn set_ratio(&mut self, split: SplitId, share: f32) {
+        if let Some(SplitNode::Split { ratio, .. }) = self.root.split_mut(split)
             && share.is_finite()
         {
             *ratio = clamp_split_ratio(share);
+        }
+    }
+
+    /// Gives every group or nested split in the row or column of `split` an equal share.
+    pub(super) fn even_out(&mut self, split: SplitId) {
+        if let Some(dir) = self.root.even_out(split) {
+            self.root.share_evenly(dir);
         }
     }
 
@@ -456,23 +652,52 @@ impl Layout {
         id
     }
 
-    /// The group beside `group`, while split.
-    pub(super) fn other_group(&self, group: GroupId) -> Option<GroupId> {
-        self.groups().into_iter().find(|g| *g != group)
+    /// The other group, seen from `source`: the most recently focused one but it.
+    pub(crate) fn other_group(&self, source: GroupId) -> Option<GroupId> {
+        self.groups_by_recency().into_iter().find(|g| *g != source)
     }
 
-    /// Adds an empty group to the right of the others and returns it. The caller puts a tab in
-    /// it before the command ends.
-    pub(super) fn add_group(&mut self) -> GroupId {
-        let group = GroupId(self.next_id());
-        let left = std::mem::replace(&mut self.root, SplitNode::Leaf(group));
-        self.root = SplitNode::Split {
-            ratio: EVEN_SPLIT,
-            a: Box::new(left),
-            b: Box::new(SplitNode::Leaf(group)),
+    /// The group after `group` in reading order; after the last, the first. None if it is alone.
+    pub(crate) fn next_group(&self, group: GroupId) -> Option<GroupId> {
+        let groups = self.groups();
+        let at = groups.iter().position(|g| *g == group)?;
+        let next = groups[(at + 1) % groups.len()];
+        (next != group).then_some(next)
+    }
+
+    /// The groups, the most recently focused first: the active one, then those that had the
+    /// focus before it, then those without it since oxi started, in reading order.
+    pub(crate) fn groups_by_recency(&self) -> Vec<GroupId> {
+        let mut out = vec![self.active_group];
+        for group in self.focused_before.iter().copied().chain(self.groups()) {
+            if !out.contains(&group) {
+                out.push(group);
+            }
+        }
+        out
+    }
+
+    /// Adds an empty group on `side` of `group`, which gives it half its space, and returns it.
+    /// The caller puts a tab in it before the command ends. None if there is no such `group`.
+    pub(super) fn split_group(&mut self, group: GroupId, side: Side) -> Option<GroupId> {
+        let new = GroupId(self.next_id);
+        let leaf = self.root.leaf_mut(group)?;
+        let old = Box::new(SplitNode::Leaf(group));
+        let added = Box::new(SplitNode::Leaf(new));
+        let (a, b) = if side.is_first() {
+            (added, old)
+        } else {
+            (old, added)
         };
-        self.groups.insert(group, Group::default());
-        group
+        *leaf = SplitNode::Split {
+            dir: side.dir(),
+            ratio: EVEN_SPLIT,
+            a,
+            b,
+        };
+        self.next_id += 1;
+        self.groups.insert(new, Group::default());
+        Some(new)
     }
 
     /// Adds a tab to `group` at `index`, kept within its pinned or unpinned section, and returns
@@ -537,14 +762,26 @@ impl Layout {
         Some((group, index))
     }
 
-    fn remove_group(&mut self, group: GroupId) {
+    /// Removes `group`: what it was split from takes its space. The only group stays.
+    pub(super) fn remove_group(&mut self, group: GroupId) {
         let root = std::mem::replace(&mut self.root, SplitNode::Leaf(group));
         if let Some(root) = root.without(group) {
             self.root = root;
             self.groups.remove(&group);
-            if self.active_group == group {
-                self.active_group = self.groups()[0];
-            }
+            self.fix_focus();
+        }
+    }
+
+    /// Forgets the focus of groups that are gone. If the active one is, the most recently focused
+    /// one that remains becomes active.
+    pub(super) fn fix_focus(&mut self) {
+        self.focused_before.retain(|g| self.groups.contains_key(g));
+        if !self.groups.contains_key(&self.active_group) {
+            self.active_group = if self.focused_before.is_empty() {
+                self.groups()[0]
+            } else {
+                self.focused_before.remove(0)
+            };
         }
     }
 
@@ -596,7 +833,11 @@ impl Layout {
         let Some(group) = self.show_in_group(tab) else {
             return false;
         };
-        self.active_group = group;
+        if group != self.active_group {
+            self.focused_before.retain(|g| *g != group);
+            self.focused_before.insert(0, self.active_group);
+            self.active_group = group;
+        }
         true
     }
 

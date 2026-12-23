@@ -308,8 +308,9 @@ fn resizing_the_split_resizes_both_pages() {
         let [left, right] = widths(app);
         left.abs_diff(right) < 40 && left < 700
     });
-    let ratio = Command::Resize(0.62);
-    pages.harness.state_mut().apply_layout(0, ratio);
+    let app = pages.harness.state_mut();
+    let split = app.active_layout().unwrap().tree().split_id().unwrap();
+    app.apply_layout(0, Command::Resize { split, ratio: 0.62 });
     step_until(&mut pages.harness, "the new widths", |app| {
         let [left, right] = widths(app);
         left > 720 && right < 520
