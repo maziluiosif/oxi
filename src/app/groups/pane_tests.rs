@@ -66,6 +66,8 @@ pub(super) fn one_group() -> (OxiApp, SessionKey, SessionKey) {
     app.conv.active_workspace = 0;
     app.conv.no_workspace = false;
     app.conv.settings.last_active_session_file = None;
+    // Another test may have saved it open.
+    app.conv.right_sidebar.open = false;
     app.flow.sessions.clear();
     app.layout_chats_changed(0);
     app.select_session_in_workspace(0, 0);
