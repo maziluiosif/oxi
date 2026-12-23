@@ -528,7 +528,7 @@ impl OxiApp {
             });
         }
         // An agent owns its terminal's command, so only an ordinary shell can be restarted.
-        let exited = !session.is_alive() && session.process.is_none();
+        let exited = session.has_ended() && session.process.is_none();
         // Below the find bar.
         let rect = drawn.response.rect;
         let restart = match failed {

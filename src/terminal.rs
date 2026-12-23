@@ -196,8 +196,11 @@ pub struct TerminalSession {
     /// stops the thread, which lets go of the pty. An agent's command is read to its end.
     #[cfg(unix)]
     _reading: Option<UnixStream>,
-    /// Flipped to `false` by the reader thread when the shell exits (EOF).
+    /// Flipped to `false` by the reader thread when the output ends (EOF).
     alive: Arc<AtomicBool>,
+    /// Set once the shell has exited, or its output has ended. The output can go on long after the
+    /// exit: a program the shell left behind keeps the pty open, and Windows always does.
+    exited: Arc<AtomicBool>,
     /// The window to repaint when the terminal changes.
     repaint: Arc<Mutex<egui::Context>>,
     /// The shell's pid, compared against the pty's foreground process group to tell an idle
@@ -419,11 +422,13 @@ impl TerminalSession {
         let parser = Arc::new(Mutex::new(parser));
         let output_generation = Arc::new(AtomicU64::new(0));
         let alive = Arc::new(AtomicBool::new(true));
+        let exited = Arc::new(AtomicBool::new(false));
 
         let parser_rd = parser.clone();
         let output_gen_rd = output_generation.clone();
         let writer_rd = writer.clone();
         let alive_rd = alive.clone();
+        let exited_rd = exited.clone();
         #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
         let repaint_ctx = ctx.clone();
         let repaint = Arc::new(Mutex::new(ctx.clone()));
@@ -479,6 +484,7 @@ impl TerminalSession {
                     }
                 }
                 alive_rd.store(false, Ordering::SeqCst);
+                exited_rd.store(true, Ordering::SeqCst);
                 request_repaint(&reader_repaint);
             })
             .map_err(|e| format!("spawn reader thread: {e}"))?;
@@ -493,6 +499,7 @@ impl TerminalSession {
             *process.killer.lock().unwrap_or_else(|e| e.into_inner()) = Some(child.clone_killer());
         }
         let exit = process.clone();
+        let exited_wait = exited.clone();
         let waiter_repaint = repaint.clone();
         std::thread::Builder::new()
             .name("oxi-pty-waiter".to_string())
@@ -503,8 +510,10 @@ impl TerminalSession {
                         Ok(status) => serde_json::json!({"exitCode": status.exit_code(), "signal": status.signal()}),
                         Err(_) => serde_json::json!({"exitCode": null, "signal": null}),
                     });
-                    request_repaint(&waiter_repaint);
                 }
+                // The reader goes on: the last output may not have been read yet.
+                exited_wait.store(true, Ordering::SeqCst);
+                request_repaint(&waiter_repaint);
             })
             .ok();
 
@@ -515,7 +524,7 @@ impl TerminalSession {
         #[cfg(unix)]
         if process.is_none() {
             let shell = (Arc::downgrade(&master), shell_pid);
-            watch_jobs(ctx.clone(), shell, alive.clone(), job_seen.clone());
+            watch_jobs(ctx.clone(), shell, exited.clone(), job_seen.clone());
         }
 
         Ok(Self {
@@ -528,6 +537,7 @@ impl TerminalSession {
             #[cfg(unix)]
             _reading: reading,
             alive,
+            exited,
             repaint,
             #[cfg(unix)]
             shell_pid,
@@ -550,17 +560,18 @@ impl TerminalSession {
         })
     }
 
+    /// Whether output is still read.
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
     }
 
-    /// Whether the shell has exited, or an agent's command has. That command's output can end
-    /// before it (it closed its end) or long after it (a program it left behind, and always on
-    /// Windows), so it goes by the exit status.
+    /// Whether the shell has exited, or an agent's command has. Output can still come: from a
+    /// program it left behind, and on Windows. An agent's command can close its end before it exits,
+    /// so it goes by the exit status, which the agent reads too.
     pub(crate) fn has_ended(&self) -> bool {
         match &self.process {
             Some(process) => process.exit_status().is_some(),
-            None => !self.is_alive(),
+            None => self.exited.load(Ordering::SeqCst),
         }
     }
 
@@ -1486,6 +1497,8 @@ impl TerminalSession {
 }
 
 #[cfg(all(test, unix))]
+pub(crate) mod test_support;
+#[cfg(all(test, unix))]
 mod tests;
 
 /// An agent's end of its command's terminal: ACP owns the process lifecycle, and the output and
@@ -1670,14 +1683,14 @@ fn runs_job(master: &Mutex<PtyMaster>, shell_pid: Option<u32>) -> bool {
 fn watch_jobs(
     ctx: egui::Context,
     (master, shell_pid): (Weak<Mutex<PtyMaster>>, Option<u32>),
-    alive: Arc<AtomicBool>,
+    exited: Arc<AtomicBool>,
     seen: Arc<AtomicBool>,
 ) {
     let Ok(runtime) = crate::runtime::runtime() else {
         return;
     };
     runtime.spawn(async move {
-        while alive.load(Ordering::SeqCst) {
+        while !exited.load(Ordering::SeqCst) {
             let Some(master) = master.upgrade() else {
                 return;
             };

@@ -162,6 +162,41 @@ fn a_program_that_starts_and_ends_silently_updates_a_background_tab_without_cons
     assert!(window.query_by_label("build").is_some(), "the shell lives");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_shell_that_exits_silently_updates_a_background_tab_though_a_program_it_left_runs_on() {
+    use crate::terminal::test_support::shell_that_leaves;
+    let (mut window, tab) = window_with_background_terminal();
+    let shell = shell_that_leaves("exec sleep 60", "echo $!; echo $$; read go");
+    let session = TerminalSession::spawn_shell_for_test(&window.ctx, shell).expect("sh starts");
+    put(&mut window, tab, session);
+    let pids = || -> Vec<i32> {
+        let shown = window.state().terminal_tab_text(0, tab).unwrap_or_default();
+        shown.lines().filter_map(|pid| pid.parse().ok()).collect()
+    };
+    let deadline = std::time::Instant::now() + LONG;
+    while pids().len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "never started");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let [left, shell] = pids()[..] else {
+        panic!("{:?}", pids());
+    };
+    window.run_steps(5);
+    assert!(window.query_by_label("build (exited)").is_none());
+    assert!(!asked_to_repaint(&window, 3 * JOB_CHECK), "nothing changed");
+
+    // SAFETY: both are processes started above, which still run.
+    assert_eq!(unsafe { libc::kill(shell, libc::SIGKILL) }, 0);
+
+    assert!(asked_to_repaint(&window, LONG), "the shell exited");
+    window.run_steps(5);
+    assert!(window.query_by_label("build (exited)").is_some());
+    assert!(window.query_by_label(DOT).is_none());
+    assert!(!asked_to_repaint(&window, 3 * JOB_CHECK), "that is all");
+    assert_eq!(unsafe { libc::kill(left, libc::SIGKILL) }, 0);
+}
+
 #[test]
 fn the_dot_says_what_it_means_on_hover() {
     let (mut window, tab) = window_with_background_terminal();

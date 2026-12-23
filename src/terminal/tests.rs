@@ -140,3 +140,20 @@ fn a_program_that_ignores_the_hangup_holds_up_neither_the_drop_nor_the_reader() 
     assert!(exists(sleep), "as after closing a terminal window");
     assert!(wait_for(|| !exists(sleep)), "waited for when it ends");
 }
+
+#[test]
+fn a_shell_that_exits_has_ended_though_a_program_it_left_still_prints() {
+    let program = "echo program $$; sleep 1; echo late; exec sleep 60";
+    let shell = test_support::shell_that_leaves(program, "exit");
+    let term = TerminalSession::spawn_shell_for_test(&egui::Context::default(), shell).unwrap();
+    let program = shown_number(&term, "program ");
+
+    assert!(wait_for(|| term.has_ended()), "the shell exited");
+    assert!(!term.has_foreground_job(), "nothing to ask about");
+
+    let text = || term.recent_output_snippet(usize::MAX).unwrap_or_default();
+    assert!(wait_for(|| text().contains("late")), "{}", text());
+    assert!(term.has_ended());
+    // SAFETY: `program` is the one started above, which still runs.
+    assert_eq!(unsafe { libc::kill(program, libc::SIGKILL) }, 0);
+}

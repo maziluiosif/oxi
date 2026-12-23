@@ -13,6 +13,12 @@ fn put_shell(app: &mut OxiApp, tab: TabId, then: &str) -> i32 {
     // `-i`: programs run in the foreground of the terminal, as at a prompt.
     sh.args(["-i", "-c", &format!("echo $$; echo error 7; {then}")]);
     sh.env_remove("ENV");
+    put_running(app, tab, &sh, "error 7")
+}
+
+/// Gives terminal tab `tab` the shell `sh` and waits until it shows `text`. Returns the pid it
+/// printed first.
+fn put_running(app: &mut OxiApp, tab: TabId, sh: &portable_pty::CommandBuilder, text: &str) -> i32 {
     // macOS now and then refuses a pty while other tests open theirs ("openpty: … code: -6").
     let mut attempts = (0..20).map(|_| {
         let spawned = TerminalSession::spawn_shell_for_test(&egui::Context::default(), sh.clone());
@@ -24,7 +30,7 @@ fn put_shell(app: &mut OxiApp, tab: TabId, then: &str) -> i32 {
     let session = attempts.find_map(Result::ok).expect("sh starts");
     app.terminal_tabs
         .insert_for_test(&app.layout_root(0), tab, session);
-    wait_for_text(app, 0, tab, "error 7");
+    wait_for_text(app, 0, tab, text);
     let shown = app.terminal_tab_text(0, tab).unwrap();
     shown.lines().next().unwrap().parse().unwrap()
 }
@@ -194,6 +200,27 @@ fn a_tab_whose_shell_exited_keeps_its_output_and_shows_a_button_that_restarts_it
     assert!(shown.starts_with("error 7\n— restarted —"), "{shown}");
     assert!(app.terminal_tab_focused(&window.ctx));
     assert!(window.query_by_label("Restart").is_none());
+}
+
+#[test]
+fn a_shell_that_exited_can_be_restarted_or_closed_though_a_program_it_left_runs_on() {
+    let folder = chat::Folder::new();
+    let (mut app, tab) = app_in_server(&folder);
+    let left = "echo $$; echo left; exec sleep 60";
+    let shell = crate::terminal::test_support::shell_that_leaves(left, "exit");
+    let left = put_running(&mut app, tab, &shell, "left");
+    let mut window = chat::window(app);
+    wait_until_exited(window.state(), tab);
+    window.run_steps(2);
+
+    assert!(window.query_by_label("Restart").is_some());
+    window.state_mut().close_tabs(0, Command::close(tab));
+
+    let app = window.state();
+    assert!(app.conv.confirm_prompt.is_none(), "nothing to lose");
+    assert!(!tabs(app).contains(&tab));
+    // SAFETY: `left` is the program started above, which still runs.
+    assert_eq!(unsafe { libc::kill(left, libc::SIGKILL) }, 0);
 }
 
 #[test]
