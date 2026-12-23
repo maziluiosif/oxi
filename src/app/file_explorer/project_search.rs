@@ -605,7 +605,7 @@ impl OxiApp {
         };
         let cursor = char_index_to_byte(
             &document.content,
-            self.conv.editor.side.navigation_cursor_char,
+            self.conv.editor.followed.navigation_cursor_char,
         );
         let Some(target) = crate::code_nav::reference_target(language, &document.content, cursor)
         else {
@@ -752,7 +752,7 @@ impl OxiApp {
         if let Some(current) = self.conv.editor.active_document() {
             let byte = char_index_to_byte(
                 &current.content,
-                self.conv.editor.side.navigation_cursor_char,
+                self.conv.editor.followed.navigation_cursor_char,
             );
             self.conv
                 .editor
@@ -1711,7 +1711,7 @@ mod tests {
         let mut app = OxiApp::new();
         app.active_workspace_mut().root_path = root.display().to_string();
         app.open_editor_file(file);
-        app.conv.editor.side.navigation_cursor_char = "fn ne".len();
+        app.conv.editor.followed.navigation_cursor_char = "fn ne".len();
 
         app.find_references_at_caret(&egui::Context::default());
         assert!(app.explorer_shown(ExplorerView::Search));

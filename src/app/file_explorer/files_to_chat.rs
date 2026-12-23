@@ -24,7 +24,7 @@ impl OxiApp {
     /// selection is the one drawn last, which the editor only has while it has the keys.
     pub(crate) fn editor_content(&self) -> Result<ChatContent, String> {
         let editor = &self.conv.editor;
-        let selection = editor.side.editor_selection_chars;
+        let selection = editor.followed.editor_selection_chars;
         if let Some(document) = editor.active_document().filter(|d| takes_selection(d))
             && let Some((start, end)) = selection.filter(|(start, end)| start < end)
         {

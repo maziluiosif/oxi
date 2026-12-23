@@ -142,7 +142,7 @@ fn cmd_f_in_a_terminal_tab_opens_its_find_bar_and_no_other_find() {
     assert_eq!(query(&window).as_deref(), Some(""));
     assert!(field_focused(&window));
     assert!(!window.state().chat_find_open());
-    assert!(!window.state().conv.editor.side.find_open);
+    assert!(!window.state().conv.editor.followed.find_open);
 
     type_text(&mut window, "ERROR");
 

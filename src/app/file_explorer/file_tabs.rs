@@ -573,7 +573,7 @@ impl OxiApp {
         }
         let layouts = &self.layouts.store;
         let editor = &mut self.conv.editor;
-        editor.other_sides.retain(|(root, group), _| {
+        editor.other_groups.retain(|(root, group), _| {
             let layout = layouts.layout(root);
             layout.is_some_and(|layout| layout.group(*group).is_some())
         });

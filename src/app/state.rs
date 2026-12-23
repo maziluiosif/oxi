@@ -198,9 +198,9 @@ pub struct EditorState {
     /// while no group shows a file.
     pub(crate) group: Option<super::file_explorer::EditorGroup>,
     /// Find and the caret of `group`.
-    pub side: super::file_explorer::EditorSide,
+    pub followed: super::file_explorer::GroupEditor,
     /// The same of the other groups.
-    pub(crate) other_sides: super::file_explorer::OtherSides,
+    pub(crate) other_groups: super::file_explorer::OtherGroups,
     /// The `TextEdit`s drawn for each open document, whose carets and undo histories egui keeps
     /// until the document closes.
     pub(crate) text_edits:

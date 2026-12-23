@@ -5,9 +5,9 @@
 //!   Everything that draws the editor is told its pane.
 //! - Commands and keys act on the *followed* pane ([`OxiApp::followed_pane`]): the focused
 //!   group's, or while a chat has focus the one that had it last. `EditorState.active` is its
-//!   document and `EditorState.side` its group's state. The other panes only draw, and never
+//!   document and `EditorState.followed` its group's state. The other panes only draw, and never
 //!   take a key.
-//! - [`EditorSide`] is what a group keeps beside its tab's document: Find, and what its editor
+//! - [`GroupEditor`] is what a group keeps beside its tab's document: Find, and what its editor
 //!   last drew.
 //! - [`TabView`] is what a tab keeps of its document. A file and its diffs are one document, so
 //!   the views of its tabs take turns on it ([`OxiApp::bring_up_view`]): each while its tab is
@@ -44,7 +44,7 @@ pub(crate) struct EditorPane {
 
 /// A group's Find panel, and what its editor last drew.
 #[derive(Default)]
-pub struct EditorSide {
+pub struct GroupEditor {
     pub find_open: bool,
     /// Whether the bottom search panel also shows replacement controls.
     pub find_replace_open: bool,
@@ -82,7 +82,7 @@ pub struct EditorSide {
     pub editor_area: Option<(u64, Rect)>,
 }
 
-impl EditorSide {
+impl GroupEditor {
     /// The state of a group whose editor shows for the first time: Find is closed, with the
     /// query last searched for.
     fn beside(&self) -> Self {
@@ -95,8 +95,8 @@ impl EditorSide {
     }
 }
 
-/// The groups' sides but the followed one's, which is `EditorState.side`.
-pub(crate) type OtherSides = HashMap<EditorGroup, EditorSide>;
+/// Those of the groups but the followed one, whose is `EditorState.followed`.
+pub(crate) type OtherGroups = HashMap<EditorGroup, GroupEditor>;
 
 impl EditorState {
     /// Whether commands and keys act on `pane`.
@@ -111,24 +111,24 @@ impl EditorState {
         }
         // The first group followed takes what was there before it.
         if let Some(before) = self.group.take() {
-            let side = self.other_sides.remove(&group);
-            let side = side.unwrap_or_else(|| self.side.beside());
-            let side = std::mem::replace(&mut self.side, side);
-            self.other_sides.insert(before, side);
+            let editor = self.other_groups.remove(&group);
+            let editor = editor.unwrap_or_else(|| self.followed.beside());
+            let editor = std::mem::replace(&mut self.followed, editor);
+            self.other_groups.insert(before, editor);
         }
         self.group = Some(group);
     }
 
     /// The state of `pane`'s group.
-    pub(crate) fn side_of(&self, pane: &EditorPane) -> &EditorSide {
-        static NOT_DRAWN_YET: LazyLock<EditorSide> = LazyLock::new(EditorSide::default);
+    pub(crate) fn group_editor(&self, pane: &EditorPane) -> &GroupEditor {
+        static NOT_DRAWN_YET: LazyLock<GroupEditor> = LazyLock::new(GroupEditor::default);
         if self.follows(pane) {
-            return &self.side;
+            return &self.followed;
         }
-        self.other_sides.get(&pane.group).unwrap_or(&NOT_DRAWN_YET)
+        self.other_groups.get(&pane.group).unwrap_or(&NOT_DRAWN_YET)
     }
 
-    pub(crate) fn side_of_mut(&mut self, pane: &EditorPane) -> &mut EditorSide {
+    pub(crate) fn group_editor_mut(&mut self, pane: &EditorPane) -> &mut GroupEditor {
         self.parts_of(pane).0
     }
 
@@ -140,28 +140,28 @@ impl EditorState {
     pub(super) fn parts_of(
         &mut self,
         pane: &EditorPane,
-    ) -> (&mut EditorSide, Option<&mut EditorDocument>) {
-        let side = if self.follows(pane) {
-            &mut self.side
+    ) -> (&mut GroupEditor, Option<&mut EditorDocument>) {
+        let editor = if self.follows(pane) {
+            &mut self.followed
         } else {
-            self.other_sides
+            self.other_groups
                 .entry(pane.group.clone())
-                .or_insert_with(|| self.side.beside())
+                .or_insert_with(|| self.followed.beside())
         };
         let document = pane
             .document
             .and_then(|index| self.documents.get_mut(index));
-        (side, document)
+        (editor, document)
     }
 
     /// The editors on screen as of frame `frame` or the one before, each with its group and
     /// where it was drawn: the followed one first.
     pub(crate) fn drawn_editors(&self, frame: u64) -> impl Iterator<Item = (GroupId, Rect)> {
-        let followed = self.group.iter().map(|group| (group, &self.side));
+        let followed = self.group.iter().map(|group| (group, &self.followed));
         followed
-            .chain(&self.other_sides)
-            .filter_map(move |((_, group), side)| {
-                let (drawn, area) = side.editor_area?;
+            .chain(&self.other_groups)
+            .filter_map(move |((_, group), editor)| {
+                let (drawn, area) = editor.editor_area?;
                 (frame.saturating_sub(drawn) <= 1).then_some((*group, area))
             })
     }

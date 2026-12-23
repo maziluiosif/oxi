@@ -637,7 +637,7 @@ mod tests {
         let editor_rect =
             egui::Rect::from_min_max(egui::pos2(440.0, 0.0), egui::pos2(900.0, 600.0));
         app.conv.composer.last_card_rect = Some(composer_rect);
-        app.conv.editor.side.editor_area = Some((ctx.cumulative_frame_nr(), editor_rect));
+        app.conv.editor.followed.editor_area = Some((ctx.cumulative_frame_nr(), editor_rect));
 
         // Dropping onto the Composer attaches rather than opening in the editor.
         assert!(!app.drop_targets_editor(&ctx, Some(composer_rect.center())));

@@ -52,7 +52,7 @@ mod tests;
 pub(crate) use code_navigation::CodeNavState;
 pub(crate) use document_view::DocumentPreview;
 pub(crate) use editor_commands::chord_pending;
-pub(crate) use editor_pane::{EditorGroup, EditorPane, EditorSide, OtherSides};
+pub(crate) use editor_pane::{EditorGroup, EditorPane, GroupEditor, OtherGroups};
 pub(crate) use editor_tabs::digit;
 pub(crate) use file_picker::{PickerCache, PickerOutline, workspace_file_list};
 pub(crate) use file_tabs::{FileTabAction, FileTabLook, FileTabState};
@@ -83,7 +83,7 @@ impl OxiApp {
         let Some(pane) = self.editor_pane(group) else {
             return;
         };
-        self.conv.editor.side_of_mut(&pane).editor_area =
+        self.conv.editor.group_editor_mut(&pane).editor_area =
             Some((ui.ctx().cumulative_frame_nr(), ui.max_rect()));
         if let Some(index) = pane.document {
             self.bring_up_view(&pane.group.0, index, &pane.key);
@@ -158,7 +158,7 @@ impl OxiApp {
             return;
         }
 
-        if self.conv.editor.side_of(pane).find_open {
+        if self.conv.editor.group_editor(pane).find_open {
             // Find floats over the bottom of the editor instead of participating in layout.
             // Opening/closing it therefore cannot resize the editor viewport or alter its scroll.
             let editor_rect = ui.available_rect_before_wrap();

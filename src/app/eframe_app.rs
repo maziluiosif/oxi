@@ -781,7 +781,7 @@ impl OxiApp {
             self.dismiss_file_picker(ctx);
             take_escape();
         } else if escape
-            && self.conv.editor.side.find_open
+            && self.conv.editor.followed.find_open
             && let Some(pane) = self.followed_pane()
         {
             self.conv.editor.close_find(&pane);

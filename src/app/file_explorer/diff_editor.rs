@@ -627,7 +627,7 @@ impl OxiApp {
                 let document = &self.conv.editor.documents[index];
                 let byte = super::editor_logic::char_index_to_byte(
                     &document.content,
-                    self.conv.editor.side.navigation_cursor_char,
+                    self.conv.editor.followed.navigation_cursor_char,
                 );
                 document.content[..byte].matches('\n').count()
             });
@@ -1029,7 +1029,7 @@ impl OxiApp {
 
     /// F7 / Shift+F7: the next or previous change from the caret (or the viewport).
     fn jump_to_change(&mut self, pane: &EditorPane, index: usize, forward: bool) {
-        let caret_char = self.conv.editor.side_of(pane).navigation_cursor_char;
+        let caret_char = self.conv.editor.group_editor(pane).navigation_cursor_char;
         let document = &mut self.conv.editor.documents[index];
         let revision = document.content_revision;
         let Some(diff) = document.diff.as_mut() else {
@@ -1103,7 +1103,7 @@ impl OxiApp {
             let selection = self
                 .conv
                 .editor
-                .side_of(pane)
+                .group_editor(pane)
                 .editor_selection_chars
                 .filter(|(start, end)| start < end);
             if let Some(decor) = decor

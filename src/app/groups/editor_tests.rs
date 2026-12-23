@@ -140,11 +140,11 @@ fn tab_of(window: &Window, name: &str) -> TabId {
 /// What the open Find panels search for and the match each is on, left to right.
 fn finds(window: &Window) -> Vec<(String, usize)> {
     let app = window.state();
-    let sides = app.editor_panes();
-    let sides = sides.iter().map(|pane| app.conv.editor.side_of(pane));
-    sides
-        .filter(|side| side.find_open)
-        .map(|side| (side.find_query.clone(), side.find_active_match))
+    let panes = app.editor_panes();
+    let groups = panes.iter().map(|pane| app.conv.editor.group_editor(pane));
+    groups
+        .filter(|group| group.find_open)
+        .map(|group| (group.find_query.clone(), group.find_active_match))
         .collect()
 }
 

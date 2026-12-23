@@ -23,7 +23,7 @@ impl OxiApp {
             // here, when a jump actually records the current location.
             let byte = char_index_to_byte(
                 &current.content,
-                self.conv.editor.side.navigation_cursor_char,
+                self.conv.editor.followed.navigation_cursor_char,
             );
             let current_location = (current.path.clone(), byte..byte);
             if forward {

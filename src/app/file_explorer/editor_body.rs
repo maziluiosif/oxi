@@ -71,23 +71,23 @@ impl OxiApp {
             follows && std::mem::take(&mut self.conv.editor.goto_definition_requested);
         // Keep match geometry for one extra frame while Find closes so Escape/X can
         // apply the current match caret before the panel disappears.
-        let side = self.conv.editor.side_of(pane);
+        let group = self.conv.editor.group_editor(pane);
         let find_results =
-            if side.find_open || side.find_select_pending || side.find_focus_editor_pending {
+            if group.find_open || group.find_select_pending || group.find_focus_editor_pending {
                 self.conv.editor.find_results(pane)
             } else {
                 Arc::default()
             };
         let find_ranges: &[std::ops::Range<usize>] = &find_results.ranges;
-        let side = self.conv.editor.side_of_mut(pane);
+        let group = self.conv.editor.group_editor_mut(pane);
         let active_find_match =
-            (!find_ranges.is_empty()).then(|| side.find_active_match.min(find_ranges.len() - 1));
-        let select_find_match = side.find_select_pending && active_find_match.is_some();
+            (!find_ranges.is_empty()).then(|| group.find_active_match.min(find_ranges.len() - 1));
+        let select_find_match = group.find_select_pending && active_find_match.is_some();
         let reveal_find_match =
-            (select_find_match || side.find_reveal_pending) && active_find_match.is_some();
-        let focus_editor_for_find = std::mem::take(&mut side.find_focus_editor_pending);
-        side.find_select_pending = false;
-        side.find_reveal_pending = false;
+            (select_find_match || group.find_reveal_pending) && active_find_match.is_some();
+        let focus_editor_for_find = std::mem::take(&mut group.find_focus_editor_pending);
+        group.find_select_pending = false;
+        group.find_reveal_pending = false;
         let focus_editor_requested = follows
             && (std::mem::take(&mut self.conv.editor.focus_editor_next_frame)
                 || focus_editor_for_find);
@@ -1983,7 +1983,10 @@ impl OxiApp {
                     state.store(ui.ctx(), id);
                 }
                 ui.ctx().memory_mut(|memory| memory.request_focus(id));
-                self.conv.editor.side_of_mut(pane).navigation_cursor_char = end.index.0;
+                self.conv
+                    .editor
+                    .group_editor_mut(pane)
+                    .navigation_cursor_char = end.index.0;
                 ui.ctx().request_repaint();
             }
 
@@ -1993,7 +1996,10 @@ impl OxiApp {
 
             goto_definition_byte = scroll_output.inner.3;
             if let Some(caret_char) = scroll_output.inner.5 {
-                self.conv.editor.side_of_mut(pane).navigation_cursor_char = caret_char;
+                self.conv
+                    .editor
+                    .group_editor_mut(pane)
+                    .navigation_cursor_char = caret_char;
             }
 
             // The minimap is outside the editor ScrollArea. Its own narrow scroll strip is painted
@@ -2091,7 +2097,10 @@ impl OxiApp {
                 );
             }
         });
-        self.conv.editor.side_of_mut(pane).editor_selection_chars = editor_selection;
+        self.conv
+            .editor
+            .group_editor_mut(pane)
+            .editor_selection_chars = editor_selection;
         if add_to_chat_picked {
             self.add_editor_to_chat(ui.ctx());
         }
