@@ -22,16 +22,9 @@ use super::super::OxiApp;
 use super::super::layout::{Command, Effect, GroupId, Layout, Place, TabId};
 use super::super::state::SessionKey;
 use super::TerminalTabs;
+use super::go_to::Wanted;
 use crate::model::ChatId;
 use crate::terminal::TerminalSession;
-
-/// A terminal "Open in terminal" asked for, until it opens.
-pub(super) struct WantedTerminal {
-    /// Its chat's worktree.
-    root: PathBuf,
-    chat: ChatId,
-    command: String,
-}
 
 /// An agent's terminal that has no tab yet.
 pub(super) struct WaitingTerminal {
@@ -91,24 +84,13 @@ impl TerminalTabs {
 }
 
 impl OxiApp {
-    /// "Open in terminal" in the transcript of chat `key`, which was just drawn: the terminal
-    /// opens in [`Self::sync_terminal_tabs`].
+    /// "Open in terminal" in the transcript of chat `key` of the active worktree, which was just
+    /// drawn: the terminal opens in [`Self::sync_terminal_tabs`].
     pub(crate) fn take_terminal_command(&mut self, ctx: &egui::Context, key: SessionKey) {
         let Some(command) = crate::ui::messages::take_terminal_command(ctx) else {
             return;
         };
-        if self.no_project_open() {
-            self.notify_composer("Open a project first: a terminal is a tab of a project.");
-            return;
-        }
-        let root = self.layout_root(key.workspace_idx);
-        if !self.layouts.is_loaded(&root) {
-            self.notify_composer(
-                "This project's tabs are still loading. The terminal opens once they are there.",
-            );
-        }
-        self.terminal_tabs.wanted = Some(WantedTerminal {
-            root,
+        self.want_terminal(Wanted::ForCommand {
             chat: self.session_by_key(key).chat_id,
             command: single_line_command(&command),
         });
@@ -131,7 +113,7 @@ impl OxiApp {
         });
     }
 
-    /// Every frame, before anything is drawn: opens the terminals chats asked for, types their
+    /// Every frame, before anything is drawn: opens the terminals that were asked for, types their
     /// commands, and closes the tabs of agents' terminals that ended.
     pub(crate) fn sync_terminal_tabs(&mut self, ctx: &egui::Context) {
         self.place_agents_terminals();
@@ -140,37 +122,23 @@ impl OxiApp {
         self.terminal_tabs.type_commands(ctx);
     }
 
-    /// Opens the terminal "Open in terminal" asked for: while split in the group its chat isn't
-    /// in, else in front. Leaving the worktree before its tabs have loaded gives it up.
-    fn open_wanted_terminal(&mut self) {
-        let Some(wanted) = self.terminal_tabs.wanted.take() else {
-            return;
-        };
+    /// Opens a terminal with `command` typed for chat `chat` of the active worktree: while split
+    /// in the group the chat isn't in, else in front.
+    pub(super) fn open_terminal_for_command(&mut self, chat: ChatId, command: String) {
         let wi = self.conv.active_workspace;
-        if wanted.root != self.layout_root(wi) {
-            return;
-        }
-        if !self.layouts.is_loaded(&wanted.root) {
-            self.terminal_tabs.wanted = Some(wanted);
-            return;
-        }
+        let root = self.layout_root(wi);
         // Not `Place::Beside` while split: the click may have moved the focus off the chat.
-        let chats = self.group_of_chat(wi, wanted.chat);
-        let layout = self.layouts.store.layout(&wanted.root);
+        let chats = self.group_of_chat(wi, chat);
+        let layout = self.layouts.store.layout(&root);
         let mut groups = layout.map(Layout::groups).unwrap_or_default().into_iter();
         let other = chats.and_then(|chats| groups.find(|group| *group != chats));
-        let open = Command::OpenTerminal {
-            cwd: wanted.root.clone(),
-            place: other.map_or(Place::Beside, Place::In),
-        };
-        self.apply_layout(wi, open);
+        self.new_terminal_tab(other.map_or(Place::Beside, Place::In));
         if let Some(tab) = self.terminal_tab_in_front() {
-            self.terminal_tabs.entry(&wanted.root, tab).typed = Some(TypedCommand {
-                command: wanted.command,
+            self.terminal_tabs.entry(&root, tab).typed = Some(TypedCommand {
+                command,
                 seen: None,
             });
         }
-        self.focus_active_view_next_frame();
     }
 
     fn place_agents_terminals(&mut self) {

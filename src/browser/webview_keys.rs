@@ -361,7 +361,7 @@ mod windows {
     };
     use webview2_com::{AcceleratorKeyPressedEventHandler, FocusChangedEventHandler};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, VK_CONTROL, VK_MENU, VK_OEM_5, VK_RMENU, VK_SHIFT, VK_TAB,
+        GetKeyState, VK_CONTROL, VK_MENU, VK_OEM_3, VK_OEM_5, VK_RMENU, VK_SHIFT, VK_TAB,
     };
     use wry::{WebView, WebViewExtWindows as _};
 
@@ -445,10 +445,11 @@ mod windows {
         }
     }
 
-    /// The keys oxi may keep: letters, digits, Tab and the backslash.
+    /// The keys oxi may keep: letters, digits, Tab, the backtick and the backslash.
     fn egui_key(code: u32) -> Option<Key> {
         match u16::try_from(code).ok()? {
             VK_TAB => Some(Key::Tab),
+            VK_OEM_3 => Some(Key::Backtick),
             VK_OEM_5 => Some(Key::Backslash),
             _ => {
                 let character = char::from_u32(code).filter(char::is_ascii_alphanumeric)?;

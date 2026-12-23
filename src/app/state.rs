@@ -76,7 +76,11 @@ pub enum SettingsExitAction {
     ShowExplorer,
     /// Open the right sidebar on Explorer's Search (⌘⇧F).
     ShowSearch,
-    ToggleTerminal,
+    /// Ctrl+`: the last-used terminal tab, or with `back` (a terminal tab had the focus) the tab
+    /// the user came from.
+    GoToTerminal {
+        back: bool,
+    },
     /// Show or hide the right sidebar (⌥⌘B, the top-right corner).
     ToggleRightSidebar,
     /// Open the right sidebar on Source Control (⌘⇧B).

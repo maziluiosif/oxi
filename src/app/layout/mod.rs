@@ -27,7 +27,8 @@ use std::path::{Path, PathBuf};
 use history::History;
 pub(crate) use migrate::ChatList;
 pub(crate) use model::{
-    ChatRef, DiffSource, DiskStamp, DocRef, Draft, GroupId, Layout, MIN_SPLIT_RATIO, TabId, TabKey,
+    ChatRef, DiffSource, DiskStamp, DocRef, Draft, GroupId, Layout, MIN_SPLIT_RATIO, Tab, TabId,
+    TabKey,
 };
 use ops::Worktree;
 pub(crate) use reconcile::{Presence, SessionInfo, paths_to_probe};
@@ -294,7 +295,7 @@ pub(crate) trait Facts {
 }
 
 /// Every worktree's layout, plus the runtime state kept beside it (the reopen stack, the
-/// recently focused chats) and the back / forward history they share. Roots are normalised by
+/// recently focused tabs) and the back / forward history they share. Roots are normalised by
 /// the caller, as settings normalises them.
 #[derive(Debug, Default)]
 pub(crate) struct LayoutStore {
@@ -442,5 +443,15 @@ impl LayoutStore {
     /// tab if it is a chat, else the worktree's most recently focused chat tab, else none.
     pub(crate) fn current_chat(&self, root: &Path) -> Option<&ChatRef> {
         self.worktrees.get(root)?.current_chat()
+    }
+
+    /// The tab of worktree `root` that `wanted` accepts and that was in front of it last. Of tabs
+    /// that never were since oxi started, the first in the strip.
+    pub(crate) fn latest_tab(
+        &self,
+        root: &Path,
+        wanted: impl Fn(TabId, &Tab) -> bool,
+    ) -> Option<TabId> {
+        self.worktrees.get(root)?.latest_tab(wanted)
     }
 }

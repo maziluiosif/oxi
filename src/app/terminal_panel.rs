@@ -100,23 +100,14 @@ struct TabAction {
 }
 
 impl OxiApp {
-    /// Show or hide the terminal panel, persisting the choice.
-    pub(crate) fn toggle_terminal(&mut self) {
-        self.conv.terminal_panel.open = !self.conv.terminal_panel.open;
-        self.conv.settings.terminal_open = self.conv.terminal_panel.open;
-        if self.conv.terminal_panel.open {
-            self.conv.composer.focus_next_frame = false;
-            self.conv.editor.focus_editor_next_frame = false;
-            self.conv.editor.focus_find_next_frame = false;
-            self.conv.editor.find_focus_editor_pending = false;
-            self.conv.terminal_panel.focus_next_frame = true;
-        } else {
-            self.conv.terminal_panel.focus_next_frame = false;
-            self.terminal_ui.focus_pane_next_frame = None;
-            self.terminal_ui.renaming_tab = None;
-            self.terminal_ui.had_focus_last_frame = false;
-            self.focus_active_view_next_frame();
-        }
+    /// Hide the terminal panel, persisting the choice. Nothing in the app shows it any more.
+    fn hide_terminal_panel(&mut self) {
+        self.conv.terminal_panel.open = false;
+        self.conv.settings.terminal_open = false;
+        self.terminal_ui.focus_pane_next_frame = None;
+        self.terminal_ui.renaming_tab = None;
+        self.terminal_ui.had_focus_last_frame = false;
+        self.focus_active_view_next_frame();
         self.save_settings_quietly();
     }
 
@@ -598,7 +589,7 @@ impl OxiApp {
                         CONTROL_HEIGHT,
                         false,
                     )
-                    .on_hover_text("Hide terminal (Cmd/Ctrl+`)")
+                    .on_hover_text("Hide terminal")
                     .clicked()
                     {
                         hide_panel = true;
@@ -721,7 +712,7 @@ impl OxiApp {
             self.restart_terminal(ui.ctx(), idx);
         }
         if hide_panel {
-            self.toggle_terminal();
+            self.hide_terminal_panel();
         }
     }
 

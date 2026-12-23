@@ -378,7 +378,7 @@ impl OxiApp {
                 self.focus_active_view_next_frame();
             }
             SettingsExitAction::ShowSearch => self.show_project_search(),
-            SettingsExitAction::ToggleTerminal => self.toggle_terminal(),
+            SettingsExitAction::GoToTerminal { back } => self.go_to_terminal(back),
             SettingsExitAction::ToggleRightSidebar => self.toggle_right_sidebar(),
             SettingsExitAction::ShowSourceControl => {
                 self.show_right_sidebar_tab(crate::settings::RightSidebarTab::SourceControl);

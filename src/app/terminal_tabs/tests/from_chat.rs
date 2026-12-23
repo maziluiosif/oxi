@@ -281,6 +281,30 @@ fn an_agents_tab_the_user_looked_at_stays_when_its_command_ends() {
 }
 
 #[test]
+fn go_to_terminal_passes_over_an_agents_terminal_until_the_user_has_looked_at_it() {
+    let mut app = app(1);
+    app.select_session_in_workspace(0, 0);
+    let mut window = window(app);
+    let _command = agent_runs(window.state_mut(), (0, 0), RUNS);
+    window.run_steps(3);
+    let agents = terminal_of(window.state(), 0);
+
+    window.state_mut().go_to_terminal(false);
+    window.run_steps(3);
+    let own = window.state().terminal_tab_in_front();
+    assert_eq!(groups(window.state(), 0)[0].len(), 4, "a new one opens");
+    assert_ne!(own, Some(agents));
+
+    let chat = window.state().chat_tab_of(0, 0).unwrap();
+    for tab in [agents, chat] {
+        window.state_mut().show_tab(tab);
+        window.run_steps(3);
+    }
+    window.state_mut().go_to_terminal(false);
+    assert_eq!(window.state().terminal_tab_in_front(), Some(agents));
+}
+
+#[test]
 fn closing_an_agents_tab_by_hand_asks_first_and_then_stops_its_command() {
     let mut app = app(1);
     app.select_session_in_workspace(0, 0);
@@ -618,6 +642,9 @@ fn while_the_tabs_load_the_command_asked_for_last_waits_for_them() {
         assert!(notice.starts_with("This project's tabs are still loading"));
         assert!(panel_unused(&app));
     }
+    // ⌘T and Ctrl+` ask for no other one.
+    app.open_terminal_tab();
+    app.go_to_terminal(false);
     app.restore_layouts();
     frame(&mut app, &ctx);
     frame(&mut app, &ctx);

@@ -410,7 +410,7 @@ impl OxiApp {
     }
 
     /// Global shortcuts that work outside the composer TextEdit.
-    /// Cmd/Ctrl+N new chat, Cmd/Ctrl+` (and Ctrl+` on macOS) terminal, Cmd/Ctrl+B chats sidebar,
+    /// Cmd/Ctrl+N new chat, Ctrl+` goes to the last-used terminal tab, Cmd/Ctrl+B chats sidebar,
     /// Cmd/Ctrl+Alt+B the right sidebar, Cmd/Ctrl+Shift+B shows Source Control in it,
     /// Cmd/Ctrl+Alt+Shift+B a new browser tab, Cmd/Ctrl+E workspace explorer, Cmd/Ctrl+Shift+N opens
     /// the scratchpad, Cmd/Ctrl+P opens any workspace file, Cmd/Ctrl+Shift+P the
@@ -435,13 +435,12 @@ impl OxiApp {
             super::terminal_tabs::KeyFocus::TerminalTab
                 | super::terminal_tabs::KeyFocus::TerminalPanel
         );
-        // ⌘T, ⌘W, and off macOS Ctrl+Shift+W in a terminal.
+        // ⌘T, Ctrl+`, ⌘W, and off macOS Ctrl+Shift+W in a terminal.
         self.handle_tab_command_keys(ctx);
         // ⌘F, ⌘G and ⌘⇧G in a terminal tab, and Escape in its find bar.
         self.handle_terminal_tab_find_keys(ctx);
         let (
             new_chat,
-            toggle_term,
             toggle_sidebar,
             show_explorer,
             show_source_control,
@@ -469,10 +468,6 @@ impl OxiApp {
         ) = ctx.input(|i| {
             (
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::N),
-                // macOS keeps Cmd+` for cycling windows; Ctrl+` (VS Code's binding) works there.
-                (i.modifiers.matches_exact(cmd)
-                    || (cfg!(target_os = "macos") && i.modifiers.matches_exact(Modifiers::CTRL)))
-                    && i.key_pressed(Key::Backtick),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::B),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::E),
                 i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::B),
@@ -655,9 +650,6 @@ impl OxiApp {
 
         if new_chat {
             self.request_settings_exit(super::state::SettingsExitAction::NewChat);
-        }
-        if toggle_term {
-            self.request_settings_exit(super::state::SettingsExitAction::ToggleTerminal);
         }
         if toggle_sidebar {
             self.request_settings_exit(super::state::SettingsExitAction::ToggleSidebar);

@@ -121,8 +121,8 @@ fn take_page_keys(events: &mut Vec<Event>, mac: bool) -> Vec<UserInput> {
 }
 
 /// Whether oxi keeps this key press while a page has keyboard focus: the shortcuts that open,
-/// close, reopen, step through and select tabs, the one that goes to the other group, and Add to
-/// Chat. Every other key is the page's. The same on both backends.
+/// close, reopen, step through and select tabs, the ones that go to the other group and to the
+/// terminal, and Add to Chat. Every other key is the page's. The same on both backends.
 pub(crate) fn oxi_keeps(
     modifiers: Modifiers,
     key: Key,
@@ -205,8 +205,9 @@ mod tests {
             (MAC, Key::Num1),
             (MAC, Key::Num9),
             (MAC, Key::Backslash),
+            (MAC_CTRL, Key::Backtick),
         ];
-        assert_eq!(kept(true, &keys), [true; 14]);
+        assert_eq!(kept(true, &keys), [true; 15]);
         // Shift+] arrives as `}`: the physical key says which it is.
         let brace = Key::CloseCurlyBracket;
         assert!(oxi_keeps(MAC | shift, brace, Some(Key::CloseBracket), true));
@@ -227,8 +228,9 @@ mod tests {
             (alt, Key::Num1),
             (alt, Key::Num9),
             (CTRL, Key::Backslash),
+            (CTRL, Key::Backtick),
         ];
-        assert_eq!(kept(false, &keys), [true; 11]);
+        assert_eq!(kept(false, &keys), [true; 12]);
     }
 
     #[test]

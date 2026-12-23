@@ -336,7 +336,8 @@ impl OxiApp {
                 project_search: Default::default(),
                 editor: state::EditorState::default(),
                 terminal_panel: state::TerminalPanelState {
-                    open: settings.terminal_open,
+                    // Whatever the settings say: nothing in the app opens the panel any more.
+                    open: false,
                     height: settings.terminal_height,
                     focus_next_frame: false,
                 },

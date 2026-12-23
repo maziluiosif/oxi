@@ -7,11 +7,12 @@ use eframe::egui;
 
 use super::*;
 use crate::app::SessionKey;
-use crate::app::layout::TabKey;
+use crate::app::layout::{Place, TabKey};
 use crate::app::state::Workspace;
 
 #[cfg(unix)]
 mod from_chat;
+mod go_to;
 mod rename;
 #[cfg(unix)]
 mod restart;
@@ -336,6 +337,22 @@ fn on_mac_cmd_t_and_cmd_w_work_wherever_focus_is() {
         "⌃T is Transpose"
     );
     assert_eq!(key(Modifiers::CTRL, Key::W, KeyFocus::TerminalTab), None);
+}
+
+#[test]
+fn ctrl_backtick_goes_to_the_terminal_wherever_focus_is() {
+    use egui::{Key, Modifiers};
+    let ctrl = Modifiers::CTRL.plus(Modifiers::COMMAND);
+    let focuses = [KeyFocus::Other, KeyFocus::Editor, KeyFocus::TerminalTab];
+    for (mac, modifiers) in [(true, Modifiers::CTRL), (false, ctrl)] {
+        for focus in focuses {
+            let key = tab_command_key(modifiers, Key::Backtick, mac, focus);
+            assert_eq!(key, Some(TabCommandKey::GoToTerminal));
+        }
+        let shift = modifiers.plus(Modifiers::SHIFT);
+        let key = tab_command_key(shift, Key::Backtick, mac, KeyFocus::Other);
+        assert_eq!(key, None);
+    }
 }
 
 #[test]

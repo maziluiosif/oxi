@@ -16,9 +16,9 @@ pub(super) struct Worktree {
     pub(super) layout: Layout,
     /// Closed tabs, the most recent last.
     reopen: VecDeque<Closed>,
-    /// Chat tabs in the order they were last the focused group's active tab, the most recent
-    /// first. May list closed tabs.
-    recent_chats: Vec<TabId>,
+    /// Tabs in the order they were last the focused group's active tab, the most recent first.
+    /// May list closed tabs.
+    recent: Vec<TabId>,
     /// What each chat tab showed when last watched, for its unseen flag.
     pub(super) watched: HashMap<TabId, Watched>,
 }
@@ -56,21 +56,26 @@ impl Worktree {
         Self {
             layout,
             reopen: VecDeque::new(),
-            recent_chats: Vec::new(),
+            recent: Vec::new(),
             watched: HashMap::new(),
         }
     }
 
     pub(super) fn apply(&mut self, command: Command, facts: &dyn Facts) -> Outcome {
+        // Also before the command: a restored layout has a tab in front that no command put there.
+        self.note_front();
         let outcome = self.run(command, facts);
-        if let Some(tab) = self.layout.active_tab()
-            && self.layout.tab(tab).is_some_and(|t| t.key.chat().is_some())
-        {
-            self.recent_chats.retain(|t| *t != tab);
-            self.recent_chats.insert(0, tab);
-        }
-        self.recent_chats.retain(|t| self.layout.tab(*t).is_some());
+        self.note_front();
+        self.recent.retain(|t| self.layout.tab(*t).is_some());
         outcome
+    }
+
+    /// The tab in front is the most recent one.
+    fn note_front(&mut self) {
+        if let Some(tab) = self.layout.active_tab() {
+            self.recent.retain(|t| *t != tab);
+            self.recent.insert(0, tab);
+        }
     }
 
     fn run(&mut self, command: Command, facts: &dyn Facts) -> Outcome {
@@ -813,8 +818,20 @@ impl Worktree {
     pub(super) fn current_chat(&self) -> Option<&ChatRef> {
         let active = self.layout.active_tab().into_iter();
         active
-            .chain(self.recent_chats.iter().copied())
+            .chain(self.recent.iter().copied())
             .find_map(|tab| self.layout.tab(tab)?.key.chat())
+    }
+
+    /// The tab `wanted` accepts that was in front last: the focused group's active tab, else the
+    /// most recent one, else, of those that never were, the first in the strip.
+    pub(super) fn latest_tab(&self, wanted: impl Fn(TabId, &Tab) -> bool) -> Option<TabId> {
+        let groups = self.layout.groups().into_iter();
+        let strip = groups.filter_map(|group| self.layout.group(group));
+        let active = self.layout.active_tab().into_iter();
+        active
+            .chain(self.recent.iter().copied())
+            .chain(strip.flat_map(|group| group.tabs().iter().copied()))
+            .find(|tab| self.layout.tab(*tab).is_some_and(|t| wanted(*tab, t)))
     }
 }
 

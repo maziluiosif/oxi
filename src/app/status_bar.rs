@@ -1,6 +1,6 @@
-//! Persistent bottom status bar: thin strip below the terminal panel with quick
-//! toggles for Settings, the command palette, and the terminal and git panels, the active chat's
-//! context and usage limits, and the current git branch.
+//! Persistent bottom status bar: thin strip with buttons for Settings, the command palette, the
+//! last-used terminal tab and the Git panel, the active chat's context and usage limits, and the
+//! current git branch.
 
 use eframe::egui::{self, Align, Layout, Stroke};
 
@@ -129,13 +129,13 @@ impl OxiApp {
                         {
                             super::activity_window::toggle_activity_window(ui.ctx());
                         }
-                        let term_on = self.conv.terminal_panel.open;
-                        if crate::ui::chrome::icon_button_plain(ui, ICON_TERMINAL, 20.0, term_on)
-                            .on_hover_text(format!("Toggle terminal panel ({key_term})"))
-                            .clicked()
-                        {
+                        let in_terminal =
+                            self.key_focus(ui.ctx()) == super::terminal_tabs::KeyFocus::TerminalTab;
+                        if terminal_button(ui, in_terminal, &key_term).clicked() {
                             self.request_settings_exit(
-                                crate::app::state::SettingsExitAction::ToggleTerminal,
+                                crate::app::state::SettingsExitAction::GoToTerminal {
+                                    back: in_terminal,
+                                },
                             );
                         }
                         if file_shown || self.conv.git.repo || self.update_available().is_some() {
@@ -285,6 +285,16 @@ fn status_bar_divider(ui: &mut egui::Ui) {
         rect.y_range(),
         Stroke::new(1.0, c_border_subtle()),
     );
+}
+
+/// "Go to Terminal", which `keys` do too. Lit while a terminal tab has keyboard focus.
+fn terminal_button(ui: &mut egui::Ui, lit: bool, keys: &str) -> egui::Response {
+    let response = crate::ui::chrome::icon_button_plain(ui, ICON_TERMINAL, 20.0, lit);
+    response.widget_info(|| {
+        let (role, enabled) = (egui::WidgetType::Button, ui.is_enabled());
+        egui::WidgetInfo::selected(role, enabled, lit, "Go to Terminal")
+    });
+    response.on_hover_text(format!("Go to Terminal ({keys})"))
 }
 
 /// The command palette, beside the settings gear: VS Code's ⌘⇧P, reachable from every view.

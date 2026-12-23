@@ -145,7 +145,7 @@ pub const ICON_MENU: &str = "\u{eac7}";
 pub const ICON_EXPLORER: &str = "\u{f0770}";
 /// Regular file (`nf-fa-file-lines`).
 pub const ICON_FILE: &str = "\u{f15c}";
-/// Terminal — toggle the embedded terminal panel (`nf-fa-terminal`).
+/// Terminal: a terminal tab, and going to one (`nf-fa-terminal`).
 pub const ICON_TERMINAL: &str = "\u{f120}";
 /// Git — source-control panel and header (`nf-cod-source_control`, the VS Code glyph).
 pub const ICON_GIT: &str = "\u{ea68}";

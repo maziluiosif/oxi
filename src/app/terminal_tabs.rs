@@ -17,6 +17,8 @@
 //!
 //! An agent's terminal gets a tab too, which runs the agent's command and is never saved
 //! ([`from_chat`]).
+//!
+//! ⌘T opens a terminal tab, and Ctrl+` goes to the last-used one and back ([`go_to`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -26,7 +28,7 @@ use eframe::egui::{self, FontId, Ui};
 use super::OxiApp;
 use super::add_to_chat::add_to_chat_label;
 use super::layout::persist;
-use super::layout::{Command, Place, TabId, TabKey};
+use super::layout::{Command, TabId, TabKey};
 use super::layouts::Renaming;
 use super::tab_strip::StripTab;
 use super::terminal_find::{TerminalFindState, take_escape_key, take_find_key, take_step_key};
@@ -35,6 +37,7 @@ use crate::terminal::{TerminalSession, scrollback};
 use crate::theme::*;
 
 mod from_chat;
+mod go_to;
 
 /// Every terminal tab's shell, by worktree root and tab id.
 #[derive(Default)]
@@ -42,8 +45,8 @@ pub(crate) struct TerminalTabs {
     shells: HashMap<(PathBuf, TabId), TabShell>,
     /// Agents' terminals that have no tab yet.
     waiting: Vec<from_chat::WaitingTerminal>,
-    /// The terminal "Open in terminal" asked for last, until it opens.
-    wanted: Option<from_chat::WantedTerminal>,
+    /// The terminal the user asked for, until it opens.
+    wanted: Option<go_to::WantedTerminal>,
 }
 
 /// One terminal tab's shell, its focus and its search.
@@ -177,26 +180,6 @@ impl TerminalTabs {
 }
 
 impl OxiApp {
-    /// ⌘T, "+" › Terminal: a terminal tab at the end of the active group, in front, its shell
-    /// in the worktree root. Before the worktree's tabs have loaded, the bottom panel opens
-    /// instead.
-    pub(crate) fn open_terminal_tab(&mut self) {
-        let wi = self.conv.active_workspace;
-        let root = self.layout_root(wi);
-        if self.conv.no_workspace || !self.layouts.is_loaded(&root) {
-            if !self.conv.terminal_panel.open {
-                self.toggle_terminal();
-            }
-            return;
-        }
-        let open = Command::OpenTerminal {
-            cwd: root,
-            place: Place::Active,
-        };
-        self.apply_layout(wi, open);
-        self.focus_active_view_next_frame();
-    }
-
     /// Brings terminal tab `tab` of the active worktree to the front, its shell taking focus.
     pub(crate) fn show_terminal_tab(&mut self, tab: TabId) {
         self.apply_layout(self.conv.active_workspace, Command::Focus(tab));
@@ -493,8 +476,13 @@ impl OxiApp {
         let size = crate::terminal::grid_size(ui, rect.size());
         self.start_terminal_tab_shell(ui.ctx(), wi, tab, size);
         let frame = ui.ctx().cumulative_frame_nr();
+        let in_front = self.terminal_tab_in_front() == Some(tab);
         let shell = self.terminal_tabs.entry(&root, tab);
         shell.looked_at = true;
+        if !in_front {
+            // Asked for before another tab came to the front.
+            shell.focus_next_frame = false;
+        }
         let failed = shell.error.as_ref();
         let failed = failed.map(|error| format!("Failed to start terminal: {error}"));
         let Some(session) = shell.session.as_mut() else {
@@ -594,13 +582,13 @@ impl OxiApp {
         }
     }
 
-    /// Carries out ⌘T / Ctrl+T, ⌘W / Ctrl+W, Ctrl+Shift+W and ⌥⌘N, taking the key out of the
-    /// input so the shell or the editor never sees it too.
+    /// Carries out ⌘T / Ctrl+T, Ctrl+`, ⌘W / Ctrl+W, Ctrl+Shift+W and ⌥⌘N, taking the key out of
+    /// the input so the shell or the editor never sees it too.
     pub(crate) fn handle_tab_command_keys(&mut self, ctx: &egui::Context) {
         let focus = self.key_focus(ctx);
         let mac = cfg!(target_os = "macos");
         let picker = self.conv.editor.file_picker_open;
-        // Settings has no tabs to close; ⌘T leaves it, like ⌘N.
+        // Settings has no tabs to close; ⌘T and Ctrl+` leave it, like ⌘N.
         let can_close = !picker && !self.conv.settings_page.open;
         let pressed = |event: &egui::Event| match event {
             egui::Event::Key {
@@ -609,7 +597,9 @@ impl OxiApp {
                 modifiers,
                 ..
             } => tab_command_key(*modifiers, *key, mac, focus).filter(|command| match command {
-                TabCommandKey::NewTerminal | TabCommandKey::NewFile => !picker,
+                TabCommandKey::NewTerminal
+                | TabCommandKey::GoToTerminal
+                | TabCommandKey::NewFile => !picker,
                 TabCommandKey::Close | TabCommandKey::CloseTerminal => can_close,
             }),
             _ => None,
@@ -623,6 +613,10 @@ impl OxiApp {
         match command {
             TabCommandKey::NewTerminal => {
                 self.request_settings_exit(super::state::SettingsExitAction::NewTerminal)
+            }
+            TabCommandKey::GoToTerminal => {
+                let back = focus == KeyFocus::TerminalTab;
+                self.request_settings_exit(super::state::SettingsExitAction::GoToTerminal { back })
             }
             TabCommandKey::NewFile => {
                 self.request_settings_exit(super::state::SettingsExitAction::NewFile)
@@ -702,10 +696,12 @@ pub(crate) enum KeyFocus {
     Other,
 }
 
-/// A tab key: ⌘T / Ctrl+T, ⌘W / Ctrl+W, off macOS Ctrl+Shift+W, and on macOS ⌥⌘N.
+/// A tab key: ⌘T / Ctrl+T, Ctrl+`, ⌘W / Ctrl+W, off macOS Ctrl+Shift+W, and on macOS ⌥⌘N.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TabCommandKey {
     NewTerminal,
+    /// The last-used terminal tab, or back from it.
+    GoToTerminal,
     /// An untitled buffer (New File).
     NewFile,
     /// Closes what shows: the editor's tab, or the terminal, page or chat in front.
@@ -718,6 +714,8 @@ pub(crate) enum TabCommandKey {
 /// Off macOS, Ctrl+T and Ctrl+W go to a focused shell, Ctrl+T is Transpose in the editor, and
 /// Ctrl+Shift+W closes a focused terminal tab. On macOS ⌘ never reaches a shell. New File is
 /// ⌥⌘N on macOS and has no keys elsewhere (Ctrl+Alt+N is AltGr+N on some layouts).
+/// Ctrl+` is never the shell's: it is the way out of one, too. So is ⌘`, when macOS passes it on
+/// instead of cycling windows.
 pub(crate) fn tab_command_key(
     modifiers: egui::Modifiers,
     key: egui::Key,
@@ -727,6 +725,11 @@ pub(crate) fn tab_command_key(
     use egui::Key;
     let in_shell = matches!(focus, KeyFocus::TerminalTab | KeyFocus::TerminalPanel);
     if mac {
+        if key == Key::Backtick {
+            let ctrl_or_cmd = modifiers.ctrl != modifiers.mac_cmd;
+            return (ctrl_or_cmd && !modifiers.alt && !modifiers.shift)
+                .then_some(TabCommandKey::GoToTerminal);
+        }
         if modifiers.mac_cmd && modifiers.alt && !modifiers.ctrl && !modifiers.shift {
             return (key == Key::N).then_some(TabCommandKey::NewFile);
         }
@@ -744,6 +747,7 @@ pub(crate) fn tab_command_key(
         return None;
     }
     match (key, modifiers.shift) {
+        (Key::Backtick, false) => Some(TabCommandKey::GoToTerminal),
         (Key::T, false) if !in_shell && focus != KeyFocus::Editor => {
             Some(TabCommandKey::NewTerminal)
         }

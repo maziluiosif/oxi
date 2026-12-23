@@ -84,7 +84,6 @@ pub(crate) enum Panel {
     RightSidebar,
     SourceControl,
     History,
-    Terminal,
     ActivityLog,
     WordWrap,
     Minimap,
@@ -196,7 +195,7 @@ impl Command {
         }
     }
 
-    /// The palette label: `View: Terminal`, or the explicit one.
+    /// The palette label: `View: Go to Terminal`, or the explicit one.
     pub fn title(&self, menu: &str) -> String {
         match self.palette {
             Some(title) => title.to_owned(),
@@ -223,7 +222,7 @@ fn build_menus() -> Vec<MenuSpec> {
     } else {
         (cmd(), Key::H)
     };
-    // macOS keeps Cmd+` for cycling windows; Ctrl+` (VS Code's binding) toggles the terminal.
+    // macOS keeps Cmd+` for cycling windows; Ctrl+` (VS Code's binding) goes to the terminal.
     let terminal = if MAC {
         (ctrl, Key::Backtick)
     } else {
@@ -513,9 +512,7 @@ fn build_menus() -> Vec<MenuSpec> {
                 c(keys("History", cmd_shift(), Key::H)
                     .palette("View: Show History")
                     .panel(Panel::History)),
-                c(keys("Terminal", terminal.0, terminal.1)
-                    .palette("View: Toggle Terminal")
-                    .panel(Panel::Terminal)),
+                c(keys("Go to Terminal", terminal.0, terminal.1)),
                 c(run("Activity Log", ActivityLog)
                     .palette("View: Toggle Activity Log")
                     .panel(Panel::ActivityLog)),
@@ -879,7 +876,6 @@ impl OxiApp {
             Panel::RightSidebar => self.conv.right_sidebar.open,
             Panel::SourceControl => self.source_control_shown(),
             Panel::History => self.history_shown(),
-            Panel::Terminal => self.conv.terminal_panel.open,
             Panel::ActivityLog => super::activity_window::activity_window_open(ctx),
             Panel::WordWrap => self.conv.settings.editor.word_wrap,
             Panel::Minimap => self.conv.settings.editor.minimap,
@@ -894,7 +890,7 @@ mod tests {
     #[test]
     fn palette_lists_app_and_editor_commands_with_unique_titles() {
         let titles: Vec<_> = palette_commands().iter().map(|(t, _)| t.as_str()).collect();
-        assert!(titles.contains(&"View: Toggle Terminal"));
+        assert!(titles.contains(&"View: Go to Terminal"));
         assert!(titles.contains(&"Edit: Toggle Line Comment"));
         assert!(!titles.iter().any(|t| t.starts_with("Edit: Copy")));
         let mut unique = titles.clone();

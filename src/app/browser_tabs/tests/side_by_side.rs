@@ -212,6 +212,31 @@ fn the_other_group_key_and_tabs_move_the_keys_between_pages_and_oxi() {
 }
 
 #[test]
+fn go_to_terminal_leaves_a_focused_page_and_comes_back_to_it() {
+    let mut pages = side_by_side();
+    let (left, page) = (pages.left, pages.right);
+    let app = pages.harness.state_mut();
+    // The page stays beside the terminal, and is drawn after it.
+    app.show_tab(left);
+    app.open_terminal_tab();
+    app.show_tab(page);
+    pages.harness.run_steps(3);
+    let page_has_keys = |pages: &SideBySide| {
+        let app = pages.harness.state();
+        app.page_with_keys(&pages.harness.ctx) == page_of(app, page)
+    };
+    assert!(page_has_keys(&pages));
+
+    pages.press(Modifiers::CTRL, Key::Backtick);
+    let app = pages.harness.state();
+    assert!(app.terminal_tab_focused(&pages.harness.ctx));
+
+    pages.press(Modifiers::CTRL, Key::Backtick);
+    assert_eq!(pages.front(), Some(page));
+    assert!(page_has_keys(&pages));
+}
+
+#[test]
 fn a_focused_page_gets_every_key_but_the_tab_shortcuts() {
     let mut pages = side_by_side();
     pages.click(pages.in_page(pages.left), PointerButton::Primary);

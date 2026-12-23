@@ -2023,6 +2023,67 @@ fn there_is_no_current_chat_without_chat_tabs() {
     assert_eq!(f.store.current_chat(&root()), None);
 }
 
+// The latest tab
+
+fn open_terminal() -> Command {
+    Command::OpenTerminal {
+        cwd: root(),
+        place: Place::Active,
+    }
+}
+
+/// The latest of all of the worktree's tabs but `not`.
+fn latest_but(f: &Fixture, not: TabId) -> Option<TabId> {
+    f.store.latest_tab(&root(), |tab, _| tab != not)
+}
+
+#[test]
+fn the_latest_tab_is_the_one_in_front_and_then_the_one_that_was_before() {
+    let mut f = Fixture::new();
+    let [a, b, c] = ["a.rs", "b.rs", "c.rs"].map(|name| f.open(file(name)));
+    f.apply(Command::Focus(a));
+
+    assert_eq!(f.store.latest_tab(&root(), |_, _| true), Some(a));
+    assert_eq!(latest_but(&f, a), Some(c));
+
+    f.apply(Command::close(c));
+    assert_eq!(latest_but(&f, a), Some(b), "the closed one is forgotten");
+    f.apply(Command::close(b));
+    assert_eq!(latest_but(&f, a), None);
+}
+
+#[test]
+fn a_tab_opened_behind_is_not_a_later_one() {
+    let mut f = Fixture::new();
+    let [a, b] = ["a.rs", "b.rs"].map(|name| f.open(file(name)));
+    let behind = agents_terminal(&mut f, Place::Active);
+
+    assert_eq!(latest_but(&f, b), Some(a));
+    let terminal = |_, tab: &Tab| tab.agents_terminal();
+    assert_eq!(f.store.latest_tab(&root(), terminal), Some(behind));
+}
+
+#[test]
+fn of_tabs_never_in_front_the_first_in_the_strip_is_the_latest() {
+    let (mut f, [a, _, c]) = split_fixture();
+    f.apply(Command::Focus(a));
+    f.apply(open_terminal());
+    f.apply(Command::Focus(c));
+    f.apply(open_terminal());
+    f.apply(Command::Focus(c));
+    // What a restart keeps.
+    let layout = f.layout().clone();
+    let mut strips = tab_ids(&f).into_iter();
+    let first = strips.next().unwrap()[2];
+    let mut f = Fixture::new();
+    f.store.insert(root(), layout);
+
+    let terminal = |_, tab: &Tab| *tab.key() == TabKey::Terminal;
+    assert_eq!(f.store.latest_tab(&root(), terminal), Some(first));
+    f.apply(Command::Focus(first));
+    assert_eq!(latest_but(&f, first), Some(c), "in front at the start");
+}
+
 // Other tab kinds
 
 #[test]

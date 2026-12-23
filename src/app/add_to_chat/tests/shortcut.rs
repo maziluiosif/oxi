@@ -28,6 +28,7 @@ pub(crate) fn whole_window(app: OxiApp) -> Harness<'static, OxiApp> {
                     app.sync_browser_tabs(ui.ctx());
                     replay(app, ui.ctx());
                     app.handle_app_keys(ui.ctx());
+                    app.sync_terminal_tabs(ui.ctx());
                     app.browser_tabs.begin_frame();
                     if app.conv.settings_page.open {
                         return;
@@ -64,7 +65,7 @@ fn replay(app: &mut OxiApp, ctx: &egui::Context) {
 
 /// A terminal that has printed `line` and then shows every byte it gets: Ctrl+L as `^L`.
 #[cfg(unix)]
-fn echoing(line: &str) -> crate::terminal::TerminalSession {
+pub(crate) fn echoing(line: &str) -> crate::terminal::TerminalSession {
     let run = format!("stty raw -echo; printf '{line}\\r\\n'; exec cat -uv");
     let terminal = terminal(&run);
     wait_for(&terminal, line);
