@@ -146,10 +146,12 @@ impl OxiApp {
         self.open_browser_tab(None, Place::Active);
     }
 
-    /// `/browser <url>` and PDF links: `url` in a new tab, in the other group while split.
+    /// `/browser <url>` and PDF links: `url` in a new tab, in the other group while split
+    /// ([`OxiApp::page_place`]).
     pub(crate) fn open_browser_url(&mut self, url: &str) {
         let url = url.trim();
-        self.open_browser_tab((!url.is_empty()).then(|| url.to_owned()), Place::Beside);
+        let url = (!url.is_empty()).then(|| url.to_owned());
+        self.open_browser_tab(url, self.page_place());
     }
 
     fn open_browser_tab(&mut self, url: Option<String>, place: Place) {

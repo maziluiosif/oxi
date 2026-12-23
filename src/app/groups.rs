@@ -13,6 +13,8 @@
 //!   palette the one on a side ([`focus`]).
 //! - **Small windows.** Every group shows, however small the centre is. What doesn't fit in a
 //!   group is cut off at its edges and never drawn over its strip or another group.
+//! - **The other group** is the one focused last, apart from the one something is opened from
+//!   ([`Layout::other_group`]). Nothing that opens in it adds a third group.
 //! - **Links from a chat** open in the other group while split, so the chat stays in view: see
 //!   [`OxiApp::routed_from_chat`].
 //! - **⌥-click** on a file in Explorer or a change in Source Control previews it in the other
@@ -311,6 +313,20 @@ impl OxiApp {
             _ if preview => Command::Preview { key, place },
             _ => Command::Open { key, place },
         }
+    }
+
+    /// Beside `source`: the end of the other group as seen from there, whichever has the focus.
+    /// Without a `source`, beside the focused group. Never splits the view.
+    pub(crate) fn place_beside(&self, source: Option<GroupId>) -> Place {
+        let other = source.and_then(|source| self.active_layout()?.other_group(source));
+        other.map_or(Place::Beside, Place::In)
+    }
+
+    /// Where a web page with an address opens from here: beside the chat inside
+    /// [`OxiApp::routed_from_chat`], else beside the focused group.
+    pub(crate) fn page_place(&self) -> Place {
+        let from = self.layouts.groups.route_from;
+        self.place_beside(from.and_then(|chat| self.active_layout()?.group_of(chat)))
     }
 
     /// The centre: each group with its strip, and the dividers between them. False before the
@@ -644,6 +660,10 @@ mod editor_tests;
 #[cfg(test)]
 #[path = "groups/focus_tests.rs"]
 mod focus_tests;
+
+#[cfg(test)]
+#[path = "groups/other_group_tests.rs"]
+mod other_group_tests;
 
 #[cfg(test)]
 #[path = "groups/pane_tests.rs"]

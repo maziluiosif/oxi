@@ -18,6 +18,7 @@ use crate::browser::fake_chromium::FakeChromium;
 use crate::browser::tools;
 
 mod page_shortcut;
+mod placing;
 mod screenshots;
 mod side_by_side;
 

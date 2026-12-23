@@ -47,7 +47,7 @@ pub(crate) enum Place {
     /// Right after this tab: a fork after its source, a popup after the page that opened it.
     After(TabId),
     /// The end of this group, or of the active group if it is gone: a page or a terminal an agent
-    /// opens.
+    /// opens, and what opens beside a chat that may not have the focus.
     In(GroupId),
 }
 

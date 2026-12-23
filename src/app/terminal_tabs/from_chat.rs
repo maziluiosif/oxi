@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use super::super::OxiApp;
-use super::super::layout::{Command, Effect, GroupId, Layout, Place, TabId};
+use super::super::layout::{Command, Effect, GroupId, Place, TabId};
 use super::super::state::SessionKey;
 use super::TerminalTabs;
 use super::go_to::Wanted;
@@ -138,16 +138,12 @@ impl OxiApp {
     }
 
     /// Opens a terminal with `command` typed for chat `chat` of the active worktree: while split
-    /// in the group the chat isn't in, else in front.
+    /// in the other group as seen from the chat, else in front.
     pub(super) fn open_terminal_for_command(&mut self, chat: ChatId, command: String) {
         let wi = self.conv.active_workspace;
         let root = self.layout_root(wi);
-        // Not `Place::Beside` while split: the click may have moved the focus off the chat.
-        let chat_group = self.group_of_chat(wi, chat);
-        let layout = self.layouts.store.layout(&root);
-        let mut groups = layout.map(Layout::groups).unwrap_or_default().into_iter();
-        let other = chat_group.and_then(|chat_group| groups.find(|group| *group != chat_group));
-        self.new_terminal_tab(other.map_or(Place::Beside, Place::In));
+        // The click may have moved the focus off the chat.
+        self.new_terminal_tab(self.place_beside(self.group_of_chat(wi, chat)));
         if let Some(tab) = self.terminal_tab_in_front() {
             self.terminal_tabs.entry(&root, tab).typed = Some(TypedCommand {
                 command,

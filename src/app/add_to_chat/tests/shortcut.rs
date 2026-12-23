@@ -2,7 +2,7 @@
 
 use super::*;
 #[cfg(unix)]
-use crate::app::layout::TabId;
+use crate::app::layout::{Side, TabId};
 #[cfg(unix)]
 use crate::terminal::test_support::{echoing, shown, wait_for};
 
@@ -290,6 +290,43 @@ fn beside_a_chat_that_has_the_keys_the_other_group_is_added() {
     press_shortcut(&mut window, CTRL_ALT);
     confirm_chat(&mut window);
     assert_eq!(window.state().conv.composer.input, "@a.rs ");
+}
+
+#[cfg(unix)]
+#[test]
+fn beside_a_chat_the_group_focused_last_is_added_and_groups_with_chats_are_passed_over() {
+    let folder = Folder::new();
+    let mut app = app(&folder);
+    let [one, two] = [0, 1].map(|si| app.chat_tab_of(0, si).unwrap());
+    app.open_editor_file(folder.0.join("a.rs"));
+    let (file, _) = app.front_tab().unwrap();
+    let terminal = open_terminal_tab(&mut app, "from the tab");
+    // `One | (a.rs / the terminal / Two)`.
+    for (tab, beside, side) in [
+        (file, one, Side::Right),
+        (terminal, file, Side::Bottom),
+        (two, terminal, Side::Bottom),
+    ] {
+        let group = app.active_layout().unwrap().group_of(beside).unwrap();
+        app.apply_layout(0, Command::SplitGroup { tab, group, side });
+    }
+    let mut window = whole_window(app);
+    let mut add_after = |focused: [TabId; 3]| {
+        for tab in focused.into_iter().chain([one]) {
+            window.state_mut().show_tab(tab);
+            window.run_steps(3);
+        }
+        assert!(composer_focused(&window));
+        press_shortcut(&mut window, CTRL_ALT);
+        confirm_chat(&mut window);
+        (texts(&window), window.state().conv.composer.input.clone())
+    };
+
+    let from_terminal = vec![output("from the tab")];
+    let added = add_after([file, terminal, two]);
+    assert_eq!(added, (from_terminal.clone(), String::new()));
+    let added = add_after([terminal, two, file]);
+    assert_eq!(added, (from_terminal, "@a.rs ".into()));
 }
 
 #[cfg(unix)]

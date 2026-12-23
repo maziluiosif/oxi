@@ -39,17 +39,15 @@ impl OxiApp {
         }
     }
 
-    /// The surface with keyboard focus; else what the focused group's front tab shows, or another
-    /// group's when that is a chat.
+    /// The surface with keyboard focus; else what the focused group's front tab shows, or, when
+    /// that is a chat, the other groups', the one focused last first.
     fn surface_in_use(&self, ctx: &egui::Context) -> Option<Surface> {
         match self.key_focus(ctx) {
             KeyFocus::Editor => return Some(Surface::Editor),
             // A terminal tab only has it in front. So does a page, or its address bar.
             KeyFocus::TerminalTab | KeyFocus::Other => {}
         }
-        let focused = self.active_layout()?.active_group();
-        let mut groups = self.shown_groups();
-        groups.sort_by_key(|group| *group != focused);
+        let groups = self.active_layout()?.groups_by_recency();
         let shown = |group| match self.group_front(group)? {
             (tab, TabKey::Terminal) => Some(Surface::Terminal(tab)),
             (tab, TabKey::Browser) => Some(Surface::Page(tab)),

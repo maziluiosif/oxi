@@ -44,30 +44,35 @@ impl OxiApp {
             });
         });
 
+        let from_chat = std::mem::take(&mut self.layouts.groups.chat_links);
         for url in in_app_web_docs {
-            self.open_browser_url(&url);
+            self.open_link(from_chat.contains(&url), |app| app.open_browser_url(&url));
         }
 
         let root = PathBuf::from(&self.active_workspace().root_path);
-        let from_chat = std::mem::take(&mut self.layouts.groups.chat_links);
         for link in files {
+            let in_chat = from_chat.contains(&link);
             if let Some((path, line)) = workspace_file_link(&link, &root) {
-                // A file the chat links to opens beside it while split.
-                if from_chat.contains(&link) {
-                    self.routed_from_chat(|app| {
-                        app.open_file_at_line(path, line);
-                    });
-                } else {
-                    self.open_file_at_line(path, line);
-                }
+                self.open_link(in_chat, |app| {
+                    app.open_file_at_line(path, line);
+                });
             } else if let Some((path, line)) = external_preview_file_link(&link) {
-                self.open_external_preview_file(path, line);
+                self.open_link(in_chat, |app| app.open_external_preview_file(path, line));
             } else {
                 self.notify_composer(format!(
                     "Not opened: {} is not a web link or a viewable file",
                     crate::logging::excerpt(&link)
                 ));
             }
+        }
+    }
+
+    /// Runs `open` for a clicked link. What the chat links to opens beside it while split.
+    fn open_link(&mut self, in_chat: bool, open: impl FnOnce(&mut Self)) {
+        if in_chat {
+            self.routed_from_chat(open);
+        } else {
+            open(self);
         }
     }
 

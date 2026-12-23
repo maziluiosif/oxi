@@ -487,7 +487,7 @@ impl OxiApp {
                     &mut self.conv.settings.browser_auto_open,
                     "Bring agents' pages to the front while split",
                     Some(
-                        "With two groups side by side, a page an agent opens comes to the front of the group its chat isn't in. Otherwise it opens as a background tab. It never takes the keyboard or covers the chat.",
+                        "While the view is split, a page an agent opens comes to the front of the group you used last, other than its chat's, unless you are typing there. Otherwise it opens as a background tab. It never takes the keyboard or covers the chat.",
                     ),
                 );
                 setting_block(

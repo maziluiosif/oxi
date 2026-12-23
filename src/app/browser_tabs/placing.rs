@@ -19,8 +19,9 @@ fn agent_tab_name(tab: TabId) -> String {
 
 impl OxiApp {
     /// A page an agent opened gets a tab in its chat's worktree, which stays behind if it is.
-    /// While split it comes to the front of the group the chat isn't in, if the user wants that;
-    /// otherwise it is a background tab at the end of the chat's group. It never takes focus.
+    /// While split it comes to the front of the other group as seen from the chat, if the user
+    /// wants that and isn't working there; otherwise it is a background tab at the end of the
+    /// chat's group. It never takes focus.
     pub(super) fn place_agent_pages(&mut self, ctx: &egui::Context) {
         let mut pages = std::mem::take(&mut self.browser_tabs.waiting_agent_pages);
         pages.extend(self.browser_tabs.engine.agents.take_opened());
@@ -63,8 +64,7 @@ impl OxiApp {
         let Some(chat_group) = chat_group else {
             return end_of_active;
         };
-        let other = layout.groups().into_iter().find(|g| *g != chat_group);
-        match other {
+        match layout.other_group(chat_group) {
             Some(other)
                 if self.conv.settings.browser_auto_open
                     && !self.user_works_in(ctx, wi, layout, other) =>
