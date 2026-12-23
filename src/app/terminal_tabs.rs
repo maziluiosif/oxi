@@ -67,6 +67,12 @@ impl TerminalTabs {
             .is_some_and(TerminalSession::has_foreground_job)
     }
 
+    /// Whether the tab shows the running dot ([`TerminalSession::shows_running`]).
+    pub(super) fn shows_running(&self, root: &Path, tab: TabId) -> bool {
+        self.session(root, tab)
+            .is_some_and(TerminalSession::shows_running)
+    }
+
     /// Worktree `root`'s terminal tabs whose shell runs a program ([`Self::busy`]).
     pub(crate) fn busy_tabs(&self, root: &Path) -> Vec<TabId> {
         self.shells

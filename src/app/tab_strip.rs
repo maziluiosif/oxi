@@ -4,7 +4,7 @@
 //!
 //! A chat tab shows its chat's provider icon, status glyph and title, bold while the chat is
 //! unseen; a file, untitled buffer, diff or commit tab its icon and label (see [`file_tab`]); a
-//! terminal tab what runs in it; a browser tab its page's title, how many errors the page has, and
+//! terminal tab what runs in it, with a small dot on its icon while a program runs; a browser tab its page's title, how many errors the page has, and
 //! a marker while an agent works in it. The tab in front is highlighted. The strip scrolls sideways
 //! when the tabs overflow; "+", right after the last tab, opens a new chat, terminal, browser
 //! tab or untitled file, and "⌄" at the strip's right end lists every tab. A tab's ✕, a middle click or its menu's Close closes it; a closed chat is stopped and
@@ -86,6 +86,8 @@ struct TitledLabel<'a> {
     icon: &'a str,
     title: &'a str,
     marks: PageMarks,
+    /// A program runs in the terminal.
+    running: bool,
 }
 
 /// What a tab's menu offers about the two groups.
@@ -215,10 +217,12 @@ impl OxiApp {
                                 }
                                 (StripTab::Terminal(id, n), _) => {
                                     let title = self.terminal_tab_title(wi, *id, *n);
+                                    let root = self.layout_root(wi);
                                     let label = TitledLabel {
                                         icon: ICON_TERMINAL,
                                         title: &title,
                                         marks: PageMarks::default(),
+                                        running: self.terminal_tabs.shows_running(&root, *id),
                                     };
                                     self.titled_tab(ui, wi, tab, label, state, splits)
                                 }
@@ -228,6 +232,7 @@ impl OxiApp {
                                         icon: ICON_GLOBE,
                                         title: &title,
                                         marks: self.browser_tabs.marks(&self.layout_root(wi), *id),
+                                        running: false,
                                     };
                                     self.titled_tab(ui, wi, tab, label, state, splits)
                                 }
@@ -365,14 +370,19 @@ impl OxiApp {
         }
     }
 
-    /// One terminal or browser tab: its icon, its page's marks, its title, and ✕ (a pin when
-    /// pinned). A middle click closes it too.
+    /// One terminal or browser tab: its icon (with the running dot), its page's marks, its title,
+    /// and ✕ (a pin when pinned). A middle click closes it too.
     fn titled_tab(
         &self,
         ui: &mut Ui,
         wi: usize,
         shown: &StripTab,
-        TitledLabel { icon, title, marks }: TitledLabel<'_>,
+        TitledLabel {
+            icon,
+            title,
+            marks,
+            running,
+        }: TitledLabel<'_>,
         state: TabState,
         splits: SplitState,
     ) -> Option<StripAction> {
@@ -395,6 +405,7 @@ impl OxiApp {
             .layout_job(label_job(title, font, text_color, marks_w));
         let cut_short = galley.elided;
         let announced = match marks.errors {
+            0 if running => format!("{title}, program running"),
             0 => title.to_owned(),
             1 => format!("{title}, 1 error"),
             n => format!("{title}, {n} errors"),
@@ -407,6 +418,11 @@ impl OxiApp {
             FS_SMALL,
             text_color,
         );
+        if running {
+            let icon = egui::Rect::from_center_size(shell.icon_center(), egui::vec2(ICON, ICON));
+            let response = ui.interact(icon, shell.response.id.with("running"), Sense::hover());
+            paint_running_dot(ui, response);
+        }
         let mut left = shell.after_icon();
         if marks.agent_active {
             let glyph = egui::Rect::from_center_size(
@@ -674,6 +690,18 @@ impl OxiApp {
         );
         None
     }
+}
+
+/// Marks the terminal icon in `response`'s rect as running a program: a small dot at its top
+/// right, named for screen readers and explained on hover. A chat's status glyph is bigger and
+/// sits after the icon.
+fn paint_running_dot(ui: &Ui, response: egui::Response) {
+    let center = response.rect.right_top() + egui::vec2(-0.5, 1.5);
+    ui.painter().circle_filled(center, 2.5, c_accent());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Image, true, "Program running")
+    });
+    response.on_hover_text("A program is running in this terminal");
 }
 
 /// A semi-transparent copy of the tab at `rect`, named `label`, kept under the pointer where it
