@@ -202,6 +202,8 @@ pub struct TerminalSession {
     _reading: Option<UnixStream>,
     /// Flipped to `false` by the reader thread when the shell exits (EOF).
     alive: Arc<AtomicBool>,
+    /// The window to repaint when the terminal changes.
+    repaint: Arc<Mutex<egui::Context>>,
     /// The shell's pid, compared against the pty's foreground process group to tell an idle
     /// prompt from a running command.
     #[cfg(unix)]
@@ -434,7 +436,8 @@ impl TerminalSession {
         let alive_rd = alive.clone();
         #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
         let repaint_ctx = ctx.clone();
-        let reader_ctx = ctx.clone();
+        let repaint = Arc::new(Mutex::new(ctx.clone()));
+        let reader_repaint = repaint.clone();
         let capture = process.clone();
         std::thread::Builder::new()
             .name("oxi-pty-reader".to_string())
@@ -481,12 +484,12 @@ impl TerminalSession {
                                 // across two pipe reads so old output cannot trigger repeat replies.
                                 query_tail.drain(..query_tail.len() - 3);
                             }
-                            reader_ctx.request_repaint();
+                            request_repaint(&reader_repaint);
                         }
                     }
                 }
                 alive_rd.store(false, Ordering::SeqCst);
-                reader_ctx.request_repaint();
+                request_repaint(&reader_repaint);
             })
             .map_err(|e| format!("spawn reader thread: {e}"))?;
 
@@ -500,6 +503,7 @@ impl TerminalSession {
             *process.killer.lock().unwrap_or_else(|e| e.into_inner()) = Some(child.clone_killer());
         }
         let exit = process.clone();
+        let waiter_repaint = repaint.clone();
         std::thread::Builder::new()
             .name("oxi-pty-waiter".to_string())
             .spawn(move || {
@@ -509,6 +513,7 @@ impl TerminalSession {
                         Ok(status) => serde_json::json!({"exitCode": status.exit_code(), "signal": status.signal()}),
                         Err(_) => serde_json::json!({"exitCode": null, "signal": null}),
                     });
+                    request_repaint(&waiter_repaint);
                 }
             })
             .ok();
@@ -534,6 +539,7 @@ impl TerminalSession {
             #[cfg(unix)]
             _reading: reading,
             alive,
+            repaint,
             #[cfg(unix)]
             shell_pid,
             #[cfg(unix)]
@@ -557,6 +563,21 @@ impl TerminalSession {
 
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Whether the shell has exited, or an agent's command has. That command's output can end
+    /// before it (it closed its end) or long after it (a program it left behind, and always on
+    /// Windows), so it goes by the exit status.
+    pub(crate) fn has_ended(&self) -> bool {
+        match &self.process {
+            Some(process) => process.exit_status().is_some(),
+            None => !self.is_alive(),
+        }
+    }
+
+    /// Repaints `ctx`'s window from now on when the terminal changes.
+    pub(crate) fn repaint_with(&self, ctx: &egui::Context) {
+        *self.repaint.lock().unwrap_or_else(|e| e.into_inner()) = ctx.clone();
     }
 
     /// The rows and columns of the grid.
@@ -743,7 +764,7 @@ impl TerminalSession {
     /// prompt. Windows has no foreground process group to inspect, so a live shell always
     /// counts as busy there: callers use this to decide what is safe to kill.
     pub fn has_foreground_job(&self) -> bool {
-        if !self.is_alive() {
+        if self.has_ended() {
             return false;
         }
         if self.process.is_some() {
@@ -1487,7 +1508,8 @@ impl TerminalSession {
 #[cfg(all(test, unix))]
 mod tests;
 
-/// ACP owns the process lifecycle; the terminal panel owns its interactive view.
+/// An agent's end of its command's terminal: ACP owns the process lifecycle, and the output and
+/// exit status outlive the [`TerminalSession`] that shows them.
 #[derive(Clone)]
 pub(crate) struct TerminalProcess {
     output: Arc<Mutex<Vec<u8>>>,
@@ -1637,6 +1659,11 @@ impl Read for PtyReader {
         }
         self.pty.read(buf)
     }
+}
+
+fn request_repaint(ctx: &Mutex<egui::Context>) {
+    let ctx = ctx.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    ctx.request_repaint();
 }
 
 /// The pty's foreground process group.

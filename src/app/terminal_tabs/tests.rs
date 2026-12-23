@@ -10,6 +10,8 @@ use crate::app::SessionKey;
 use crate::app::layout::TabKey;
 use crate::app::state::Workspace;
 
+#[cfg(unix)]
+mod from_chat;
 mod rename;
 #[cfg(unix)]
 mod restart;

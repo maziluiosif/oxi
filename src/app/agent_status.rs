@@ -187,7 +187,7 @@ impl OxiApp {
 
     /// Chat `si`'s tab, also while it still names the chat by its in-memory id: a new chat's
     /// tab takes its session file on the frame after the file appears.
-    fn status_tab(&self, wi: usize, si: usize) -> Option<TabId> {
+    pub(super) fn status_tab(&self, wi: usize, si: usize) -> Option<TabId> {
         let session = self.conv.workspaces.get(wi)?.sessions.get(si)?;
         let layout = self.layouts.store.layout(&self.layout_root(wi))?;
         layout

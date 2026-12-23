@@ -103,6 +103,7 @@ impl eframe::App for OxiApp {
         if let Some(command) = crate::ui::messages::take_terminal_command(ctx) {
             self.open_command_in_terminal(ctx, &command);
         }
+        self.sync_terminal_tabs();
         if let Some(path) = crate::ui::messages::take_open_tool_output(ctx) {
             self.open_tool_output_file(ctx, &path);
         }

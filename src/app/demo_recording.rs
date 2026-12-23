@@ -3568,12 +3568,13 @@ fn review_acp_ui(rec: &mut Recorder<'_>) {
     }
     let mut command =
         portable_pty::CommandBuilder::new(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" });
+    // It keeps running: the tab of a command that ended would close before it is shown.
     if cfg!(windows) {
-        command.args(["/C", "echo ACP terminal ready"]);
+        command.args(["/C", "echo ACP terminal ready& ping -n 60 127.0.0.1 >nul"]);
     } else {
         command.args([
             "-c",
-            "printf 'ACP terminal ready\nLive output is shown here.\n'",
+            "printf 'ACP terminal ready\nLive output is shown here.\n'; exec sleep 60",
         ]);
     }
     let (terminal, _process) =
@@ -3590,8 +3591,10 @@ fn review_acp_ui(rec: &mut Recorder<'_>) {
         app.conv.sidebar.open = false;
     }
     rec.harness.run_steps(5);
-    assert!(rec.app().conv.terminal_panel.open);
-    assert_eq!(rec.app().terminals.len(), 1);
+    let layout = rec.app().active_layout().expect("the tabs have loaded");
+    let tab = layout.find(&super::layout::TabKey::Terminal);
+    let tab = tab.expect("the agent's terminal has a tab");
+    rec.app().show_terminal_tab(tab);
     for scale in [1.0, 1.25, 1.5] {
         rec.harness.set_pixels_per_point(scale);
         for width in [760.0, 420.0] {

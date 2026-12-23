@@ -251,17 +251,7 @@ impl OxiApp {
             AgentEvent::SteerReturned => self.return_steered_message(key),
             AgentEvent::AcpTerminal(pending) => {
                 if let Some(terminal) = pending.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                    if key.workspace_idx == self.conv.active_workspace {
-                        self.terminals.push(terminal);
-                        self.active_terminal = self.terminals.len() - 1;
-                        self.conv.terminal_panel.open = true;
-                    } else {
-                        let root = self.conv.workspaces[key.workspace_idx].root_path.clone();
-                        self.parked_terminals
-                            .entry(root)
-                            .or_default()
-                            .push(terminal);
-                    }
+                    self.agent_started_terminal(ctx, key, terminal);
                 }
             }
             AgentEvent::TextStart => {

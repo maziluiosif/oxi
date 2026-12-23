@@ -138,6 +138,13 @@ impl OxiApp {
         Some(self.session_key(wi, self.session_of_chat(wi, chat)?))
     }
 
+    /// The group that has the tab of chat `si` of workspace `wi`.
+    pub(crate) fn chat_group(&self, wi: usize, si: usize) -> Option<GroupId> {
+        let tab = self.status_tab(wi, si)?;
+        let layout = self.layouts.store.layout(&self.layout_root(wi))?;
+        layout.group_of(tab)
+    }
+
     /// The chats on screen: each shown group's active chat tab. They count as looked at.
     pub(crate) fn shown_chats(&self) -> Vec<SessionKey> {
         self.shown_groups()

@@ -31,10 +31,14 @@ use super::terminal_panel::terminal_content;
 use crate::terminal::{TerminalSession, scrollback};
 use crate::theme::*;
 
+mod from_chat;
+
 /// Every terminal tab's shell, by worktree root and tab id.
 #[derive(Default)]
 pub(crate) struct TerminalTabs {
     shells: HashMap<(PathBuf, TabId), TabShell>,
+    /// Agents' terminals that have no tab yet.
+    waiting: Vec<from_chat::WaitingTerminal>,
 }
 
 /// One terminal tab's shell, its focus and its search.
@@ -50,6 +54,8 @@ struct TabShell {
     focused_in: Option<u64>,
     /// The tab's own search. It stays as it is while other tabs show.
     find: TerminalFindState,
+    /// The user has looked at it: it was in front of a shown group.
+    looked_at: bool,
 }
 
 impl TerminalTabs {
@@ -85,6 +91,19 @@ impl TerminalTabs {
             .is_some_and(TerminalSession::shows_running)
     }
 
+    /// The tabs whose shell or command has ended and that the user hasn't looked at.
+    fn ended_unseen(&self) -> Vec<(PathBuf, TabId)> {
+        let ended = |shell: &TabShell| {
+            let session = shell.session.as_ref();
+            !shell.looked_at && session.is_some_and(TerminalSession::has_ended)
+        };
+        let shells = self.shells.iter();
+        shells
+            .filter(|(_, shell)| ended(shell))
+            .map(|(at, _)| at.clone())
+            .collect()
+    }
+
     /// Worktree `root`'s terminal tabs whose shell runs a program ([`Self::busy`]).
     pub(crate) fn busy_tabs(&self, root: &Path) -> Vec<TabId> {
         self.shells
@@ -100,12 +119,16 @@ impl TerminalTabs {
     }
 
     /// Saves each started shell's output, the newest 512 KB of it, to its tab's scrollback file
-    /// under `data_dir`. A tab whose shell hasn't started keeps the file it has.
-    pub(crate) fn save_scrollback(&self, data_dir: &Path) {
+    /// under `data_dir`. A tab whose shell hasn't started keeps the file it has, and one that
+    /// `comes_back` refuses gets none.
+    fn save_scrollback(&self, data_dir: &Path, comes_back: impl Fn(&Path, TabId) -> bool) {
         for ((root, tab), shell) in &self.shells {
             let Some(session) = &shell.session else {
                 continue;
             };
+            if !comes_back(root, *tab) {
+                continue;
+            }
             let file = persist::scrollback_file(data_dir, root, *tab);
             let bytes = session.capture_scrollback();
             let saved = if bytes.is_empty() {
@@ -274,10 +297,13 @@ impl OxiApp {
         }
     }
 
-    /// At quit: saves each terminal tab's output for the next launch.
+    /// At quit: saves each terminal tab's output for the next launch. An agent's terminal doesn't
+    /// come back then.
     pub(crate) fn save_terminal_scrollback(&self) {
         self.terminal_tabs
-            .save_scrollback(&crate::app_dirs::data_dir());
+            .save_scrollback(&crate::app_dirs::data_dir(), |root, tab| {
+                !self.is_agents_terminal(root, tab)
+            });
     }
 
     /// At quit: keeps each started shell's title in its tab, so the tab is named the same after
@@ -305,7 +331,7 @@ impl OxiApp {
     pub(crate) fn terminal_tab_running(&self, wi: usize, tab: TabId) -> bool {
         self.terminal_tabs
             .session(&self.layout_root(wi), tab)
-            .is_some_and(TerminalSession::is_alive)
+            .is_some_and(|session| !session.has_ended())
     }
 
     /// The text terminal tab `tab` of workspace `wi` shows, scrollback included, blank lines
@@ -321,7 +347,7 @@ impl OxiApp {
     pub(crate) fn terminal_tab_title(&self, wi: usize, tab: TabId, n: usize) -> String {
         let name = self.terminal_tab_name(wi, tab, n);
         match self.terminal_tabs.session(&self.layout_root(wi), tab) {
-            Some(session) if !session.is_alive() => format!("{name} (exited)"),
+            Some(session) if session.has_ended() => format!("{name} (exited)"),
             _ => name,
         }
     }
@@ -461,6 +487,7 @@ impl OxiApp {
         self.start_terminal_tab_shell(ui.ctx(), wi, tab, size);
         let frame = ui.ctx().cumulative_frame_nr();
         let shell = self.terminal_tabs.entry(&root, tab);
+        shell.looked_at = true;
         let failed = shell.error.as_ref();
         let failed = failed.map(|error| format!("Failed to start terminal: {error}"));
         let Some(session) = shell.session.as_mut() else {

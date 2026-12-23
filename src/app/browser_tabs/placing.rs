@@ -5,9 +5,7 @@ use std::path::Path;
 use eframe::egui;
 
 use super::super::OxiApp;
-use super::super::layout::{
-    ChatRef, Command, Effect, GroupId, Layout, Place, Reveal, TabId, TabKey,
-};
+use super::super::layout::{Command, Effect, GroupId, Layout, Place, Reveal, TabId, TabKey};
 use super::TabAt;
 use crate::browser::agent_pages::{AppChat, AppTab, AppView};
 use crate::browser::chat_identity::ChatIdentity;
@@ -61,14 +59,7 @@ impl OxiApp {
         };
         let chat_group = chat
             .and_then(|name| self.chat_named(wi, name))
-            .and_then(|si| {
-                let new = ChatRef::InMemory(self.conv.workspaces[wi].sessions[si].chat_id.raw());
-                layout
-                    .find(&TabKey::Chat(self.tab_chat_ref(wi, si)))
-                    // It was saved just now, and its tab hasn't followed yet.
-                    .or_else(|| layout.find(&TabKey::Chat(new)))
-            })
-            .and_then(|tab| layout.group_of(tab));
+            .and_then(|si| self.chat_group(wi, si));
         let Some(chat_group) = chat_group else {
             return end_of_active;
         };
