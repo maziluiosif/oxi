@@ -334,6 +334,15 @@ impl Side {
     pub(crate) fn is_first(self) -> bool {
         matches!(self, Self::Left | Self::Top)
     }
+
+    /// What is `here`, on this side, and the `other` in the order of that split.
+    pub(crate) fn in_order<T>(self, here: T, other: T) -> (T, T) {
+        if self.is_first() {
+            (here, other)
+        } else {
+            (other, here)
+        }
+    }
 }
 
 /// A split, named by two groups it separates: the last of its first side and the first of its
@@ -618,11 +627,7 @@ impl Layout {
         if self.groups.get(&from).is_some_and(|g| g.tabs.len() > 1) {
             return true;
         }
-        let (first, second) = if side.is_first() {
-            (from, group)
-        } else {
-            (group, from)
-        };
+        let (first, second) = side.in_order(from, group);
         from != group && !self.root.pairs(side.dir(), first, second)
     }
 
@@ -691,11 +696,7 @@ impl Layout {
         let leaf = self.root.leaf_mut(group)?;
         let old = Box::new(SplitNode::Leaf(group));
         let added = Box::new(SplitNode::Leaf(new));
-        let (a, b) = if side.is_first() {
-            (added, old)
-        } else {
-            (old, added)
-        };
+        let (a, b) = side.in_order(added, old);
         *leaf = SplitNode::Split {
             dir: side.dir(),
             ratio: EVEN_SPLIT,

@@ -87,11 +87,7 @@ impl Arrangement {
         let along = axis(side.dir());
         let across = 1 - along;
         let touches = |rect: &Rect| {
-            let (first, second) = if side.is_first() {
-                (rect, from)
-            } else {
-                (from, rect)
-            };
+            let (first, second) = side.in_order(rect, from);
             let gap = second.min[along] - first.max[along];
             (0.0..=GAP).contains(&gap)
                 && first.min[across] < second.max[across]
