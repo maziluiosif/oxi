@@ -26,6 +26,7 @@ use super::layout::persist;
 use super::layout::{Command, TabId, TabKey};
 use super::layouts::Renaming;
 use super::tab_strip::StripTab;
+use super::terminal_find::{TerminalFindState, take_escape_key, take_find_key, take_step_key};
 use super::terminal_panel::terminal_content;
 use crate::terminal::{TerminalSession, scrollback};
 use crate::theme::*;
@@ -36,7 +37,7 @@ pub(crate) struct TerminalTabs {
     shells: HashMap<(PathBuf, TabId), TabShell>,
 }
 
-/// One terminal tab's shell and its focus.
+/// One terminal tab's shell, its focus and its search.
 #[derive(Default)]
 struct TabShell {
     /// `None` until the tab first shows.
@@ -45,8 +46,10 @@ struct TabShell {
     error: Option<String>,
     /// Take keyboard focus when next drawn.
     focus_next_frame: bool,
-    /// The frame it last held keyboard focus in.
+    /// The frame it, or its find bar, last held keyboard focus in.
     focused_in: Option<u64>,
+    /// The tab's own search. It stays as it is while other tabs show.
+    find: TerminalFindState,
 }
 
 impl TerminalTabs {
@@ -135,6 +138,11 @@ impl TerminalTabs {
     #[cfg(test)]
     pub(crate) fn insert_for_test(&mut self, root: &Path, tab: TabId, session: TerminalSession) {
         self.entry(root, tab).session = Some(session);
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn session_mut(&mut self, root: &Path, tab: TabId) -> Option<&mut TerminalSession> {
+        self.entry(root, tab).session.as_mut()
     }
 }
 
@@ -443,7 +451,7 @@ impl OxiApp {
     pub(crate) fn render_terminal_tab(&mut self, ui: &mut Ui, tab: TabId) {
         let wi = self.conv.active_workspace;
         let root = self.layout_root(wi);
-        let (_, rect) = ui.allocate_space(ui.available_size());
+        let rect = ui.available_rect_before_wrap();
         let size = crate::terminal::grid_size(ui, rect.size());
         self.start_terminal_tab_shell(ui.ctx(), wi, tab, size);
         let frame = ui.ctx().cumulative_frame_nr();
@@ -457,14 +465,19 @@ impl OxiApp {
             return;
         };
         let mut focus = shell.focus_next_frame;
-        // Each terminal has its own id, so egui keeps focus per terminal.
+        // Each terminal and its find bar have their own ids, so egui keeps focus per terminal.
         let drawn = ui
             .push_id(("terminal_tab", &root, tab), |ui| {
-                session.ui_with_find(ui, rect, &mut focus, None)
+                if shell.find.is_open() {
+                    let field = ui.id().with("find");
+                    focus |= shell.find.bar(ui, field, session);
+                }
+                let (_, rect) = ui.allocate_space(ui.available_size());
+                session.ui_with_find(ui, rect, &mut focus, shell.find.overlay())
             })
             .inner;
         shell.focus_next_frame = focus;
-        if drawn.focused {
+        if drawn.focused || shell.find.field_focused() {
             shell.focused_in = Some(frame);
         }
         let mut add_to_chat = false;
@@ -483,6 +496,11 @@ impl OxiApp {
                     add_to_chat = true;
                     ui.close();
                 }
+                ui.separator();
+                if ui.button("Find in Terminal").clicked() {
+                    shell.find.open(session);
+                    ui.close();
+                }
             });
         }
         // An agent owns its terminal's command, so only an ordinary shell can be restarted.
@@ -496,6 +514,42 @@ impl OxiApp {
         }
         if restart {
             self.request_terminal_restart(ui.ctx(), wi, tab);
+        }
+    }
+
+    /// Carries out ⌘F / Ctrl+F for the terminal tab in front, and while its find bar is open
+    /// ⌘G / Ctrl+G, with Shift too, and the bar's Escape. Takes the key out of the input so the
+    /// shell never sees it.
+    pub(crate) fn handle_terminal_tab_find_keys(&mut self, ctx: &egui::Context) {
+        let focus = self.key_focus(ctx);
+        // Settings and the bottom panel have a find of their own.
+        if self.conv.settings_page.open
+            || self.conv.editor.file_picker_open
+            || focus == KeyFocus::TerminalPanel
+        {
+            return;
+        }
+        let Some(tab) = self.terminal_tab_in_front() else {
+            return;
+        };
+        let root = self.layout_root(self.conv.active_workspace);
+        let shell = self.terminal_tabs.entry(&root, tab);
+        let Some(session) = shell.session.as_mut() else {
+            return;
+        };
+        if ctx.input_mut(take_find_key) {
+            shell.find.open(session);
+            return;
+        }
+        if focus != KeyFocus::TerminalTab || !shell.find.is_open() {
+            return;
+        }
+        if let Some(forward) = ctx.input_mut(take_step_key) {
+            shell.find.step(ctx, session, forward);
+        } else if shell.find.field_focused() && ctx.input_mut(take_escape_key) {
+            // Here rather than in the bar: an approval drawn before it would be denied.
+            shell.find.close();
+            shell.focus_next_frame = true;
         }
     }
 

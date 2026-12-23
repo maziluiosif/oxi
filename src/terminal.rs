@@ -80,6 +80,8 @@ struct ForegroundProcCache {
 #[derive(Default)]
 struct TerminalCallbacks {
     window_title: Option<String>,
+    /// How many rows have scrolled off the top of the screen ([`process_output`]).
+    scrolled_rows: u64,
 }
 
 impl vt100::Callbacks for TerminalCallbacks {
@@ -447,7 +449,7 @@ impl TerminalSession {
                                 capture.append(&buf[..n]);
                             }
                             let cursor = if let Ok(mut p) = parser_rd.lock() {
-                                p.process(&buf[..n]);
+                                process_output(&mut p, &buf[..n]);
                                 Some(p.screen().cursor_position())
                             } else {
                                 None
@@ -805,17 +807,20 @@ impl TerminalSession {
         output
     }
 
-    /// Case-insensitively scan all scrollback + live rows for `query`, returning
-    /// `(matches, scrollback_len, rows)` so callers can keep an active match anchored as new lines
-    /// scroll into scrollback.
-    pub(crate) fn find_matches_with_scrollback(
-        &self,
-        query: &str,
-    ) -> (Vec<TerminalFindMatch>, usize, u16) {
+    /// How many rows the screen has.
+    pub(crate) fn rows(&self) -> u16 {
+        self.rows
+    }
+
+    /// Case-insensitively scan all scrollback + live rows for `query`, returning the matches and
+    /// how many rows have scrolled off the screen so far, so callers can keep an active match
+    /// anchored as new lines scroll into scrollback.
+    pub(crate) fn find_matches(&self, query: &str) -> (Vec<TerminalFindMatch>, u64) {
         let Ok(mut parser) = self.parser.lock() else {
-            return (Vec::new(), 0, 0);
+            return (Vec::new(), 0);
         };
-        scan_screen_matches_with_scrollback(parser.screen_mut(), query)
+        let matches = scan_screen_matches(parser.screen_mut(), query);
+        (matches, parser.callbacks().scrolled_rows)
     }
 
     /// Scroll the terminal viewport so `logical_row` is visible (centering it when off-screen).
@@ -866,7 +871,13 @@ impl TerminalSession {
             let _ = master.resize(size);
         }
         if let Ok(mut p) = self.parser.lock() {
-            p.screen_mut().set_size(rows, cols);
+            let scrolled = set_screen_size(p.screen_mut(), rows, cols);
+            p.callbacks_mut().scrolled_rows += u64::from(scrolled);
+            let scrolled = i64::from(scrolled);
+            if let Some(selection) = self.selection.as_mut() {
+                selection.anchor.0 -= scrolled;
+                selection.focus.0 -= scrolled;
+            }
         }
         self.output_generation.fetch_add(1, Ordering::Relaxed);
     }
@@ -1920,25 +1931,62 @@ pub(crate) fn extract_recent_output(
     Some(slice.join("\n"))
 }
 
+/// Resizes `screen`. `Screen::set_size` alone cuts the rows that no longer fit off the bottom, where
+/// the newest output and the prompt are, so first the rows above them move into the scrollback, as
+/// far as the cursor needs. Returns how many did. The alternate screen has no scrollback, and its
+/// program redraws it.
+fn set_screen_size(screen: &mut vt100::Screen, rows: u16, cols: u16) -> u16 {
+    let (cursor_row, _) = screen.cursor_position();
+    let mut excess = (cursor_row + 1).saturating_sub(rows);
+    if screen.alternate_screen() {
+        excess = 0;
+    }
+    if excess > 0 {
+        // Only a parser can scroll a screen. The terminal's own may be halfway through a sequence.
+        let (old_rows, old_cols) = screen.size();
+        let mut scroller = vt100::Parser::new(old_rows, old_cols, 0);
+        std::mem::swap(scroller.screen_mut(), screen);
+        // Scroll up, and the cursor with it.
+        scroller.process(format!("\x1b[{excess}S\x1b[{excess}A").as_bytes());
+        std::mem::swap(scroller.screen_mut(), screen);
+    }
+    screen.set_size(rows, cols);
+    excess
+}
+
+/// Feeds a program's output to `parser`, and counts the rows that scroll off the screen. The
+/// length of the scrollback doesn't tell: once it is full, it stays the same.
+fn process_output(parser: &mut vt100::Parser<TerminalCallbacks>, output: &[u8]) {
+    let screen = parser.screen_mut();
+    let was_alternate = screen.alternate_screen();
+    let view = screen.scrollback();
+    // vt100 moves a view that is scrolled back along with its rows. One that is a row back shows
+    // how many scrolled off, unless there was none to go back to.
+    screen.set_scrollback(1);
+    let from = screen.scrollback();
+    parser.process(output);
+    let screen = parser.screen_mut();
+    if was_alternate || screen.alternate_screen() {
+        // It has no scrollback, and each screen has a view of its own.
+        return;
+    }
+    if from == 0 {
+        screen.set_scrollback(usize::MAX);
+    }
+    let scrolled = screen.scrollback().saturating_sub(from);
+    screen.set_scrollback(if view == 0 { 0 } else { view + scrolled });
+    parser.callbacks_mut().scrolled_rows += scrolled as u64;
+}
+
 /// Case-insensitively scan all scrollback + live rows for `query`, ordered oldest to newest.
-#[cfg(test)]
 pub(crate) fn scan_screen_matches(
     screen: &mut vt100::Screen,
     query: &str,
 ) -> Vec<TerminalFindMatch> {
-    scan_screen_matches_with_scrollback(screen, query).0
-}
-
-/// Case-insensitively scan all scrollback + live rows for `query`, ordered oldest to newest,
-/// returning `(matches, max_scrollback, rows)`.
-pub(crate) fn scan_screen_matches_with_scrollback(
-    screen: &mut vt100::Screen,
-    query: &str,
-) -> (Vec<TerminalFindMatch>, usize, u16) {
     let needle = query.to_lowercase();
     let (rows, cols) = screen.size();
     if needle.is_empty() || rows == 0 || cols == 0 {
-        return (Vec::new(), 0, rows);
+        return Vec::new();
     }
     let saved_offset = screen.scrollback();
     screen.set_scrollback(usize::MAX);
@@ -2019,7 +2067,7 @@ pub(crate) fn scan_screen_matches_with_scrollback(
     }
 
     screen.set_scrollback(saved_offset);
-    (matches, max_offset, rows)
+    matches
 }
 
 /// Compute the target `scroll_offset` that keeps `logical_row` visible in a `rows`-tall viewport.
@@ -2084,6 +2132,60 @@ mod unit_tests {
             ]
         );
         assert!(scan_screen_matches(parser.screen_mut(), "").is_empty());
+    }
+
+    #[test]
+    fn a_shorter_screen_scrolls_its_newest_rows_up_instead_of_dropping_them() {
+        let text = |screen: &mut vt100::Screen| extract_recent_output(screen, 10);
+        let mut parser = vt100::Parser::new(5, 20, 100);
+        parser.process(b"one\r\ntwo\r\nthree\r\nfour\r\n$ \x1b[3");
+
+        assert_eq!(set_screen_size(parser.screen_mut(), 3, 20), 2);
+
+        let all = Some("one\ntwo\nthree\nfour\n$");
+        assert_eq!(text(parser.screen_mut()).as_deref(), all);
+        assert_eq!(parser.screen().contents(), "three\nfour\n$ ");
+        assert_eq!(parser.screen().cursor_position(), (2, 2));
+        // The rest of a sequence that was cut in two.
+        parser.process(b"1mred");
+        assert_eq!(parser.screen().contents(), "three\nfour\n$ red");
+
+        // Growing adds rows below, which shrinking again takes away.
+        assert_eq!(set_screen_size(parser.screen_mut(), 5, 20), 0);
+        assert_eq!(set_screen_size(parser.screen_mut(), 3, 20), 0);
+        assert_eq!(parser.screen().contents(), "three\nfour\n$ red");
+
+        // A full-screen program redraws itself.
+        parser.process(b"\x1b[?1049h\x1b[1;1Htop\x1b[3;1Hstatus");
+        assert_eq!(set_screen_size(parser.screen_mut(), 2, 20), 0);
+        assert_eq!(parser.screen().contents(), "top");
+    }
+
+    #[test]
+    fn rows_that_scroll_off_are_counted_before_and_after_the_scrollback_is_full() {
+        let callbacks = TerminalCallbacks::default();
+        let mut parser = vt100::Parser::new_with_callbacks(3, 20, 4, callbacks);
+        let mut scrolled = |output: &[u8]| {
+            let before = parser.callbacks().scrolled_rows;
+            process_output(&mut parser, output);
+            (
+                parser.callbacks().scrolled_rows - before,
+                parser.screen().scrollback(),
+            )
+        };
+
+        assert_eq!(scrolled(b"1\r\n2\r\n3"), (0, 0));
+        assert_eq!(scrolled(b"\r\n4\r\n5"), (2, 0));
+        assert_eq!(scrolled(b"\r\n6\r\n7"), (2, 0), "now 4, full");
+        assert_eq!(scrolled(b"\r\n8\r\n9\r\n10"), (3, 0));
+        assert_eq!(scrolled(b"\x1b[?1049h\r\n\r\n\r\n\r\n"), (0, 0));
+        assert_eq!(scrolled(b"\r\nstatus\x1b[?1049l"), (0, 0));
+        assert_eq!(scrolled(b"\r\n11"), (1, 0));
+
+        // A view that is scrolled back stays on its rows.
+        parser.screen_mut().set_scrollback(2);
+        process_output(&mut parser, b"\r\n12");
+        assert_eq!(parser.screen().scrollback(), 3);
     }
 
     #[test]

@@ -84,6 +84,7 @@ mod subscription_status;
 mod tab_pins;
 mod tab_strip;
 mod task_runner;
+mod terminal_find;
 mod terminal_panel;
 mod terminal_tabs;
 pub(crate) mod title_gen;
