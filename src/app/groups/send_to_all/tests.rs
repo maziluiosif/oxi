@@ -314,6 +314,77 @@ fn prompts_wait_for_a_compacting_chat_in_the_order_they_were_sent_and_survive_a_
     assert_eq!(waiting(&app, chats[2]), [in_order.clone(), in_order]);
 }
 
+/// Gives chat `key` an agent whose context is nearly full, so that it compacts before it takes
+/// a prompt.
+fn fill_context(app: &mut OxiApp, key: SessionKey) {
+    let provider = LlmProviderKind::OpenAi;
+    let config = app.conv.settings.provider_mut(provider);
+    // Nothing listens there.
+    config.base_url = "http://127.0.0.1:9/v1".to_owned();
+    let mut config = SessionConfig::from_provider(config);
+    config.context_window = Some(1_000);
+    let session = app.session_mut_by_key(key);
+    session.config = Some(config);
+    session.messages = (0..6)
+        .map(|_| ChatMessage::user(&"earlier ".repeat(500), &[]))
+        .collect();
+    session.messages_loaded = true;
+}
+
+/// Ends the running compaction with an error.
+fn fail_compaction(app: &mut OxiApp) {
+    let (summarizer, rx) = std::sync::mpsc::channel();
+    app.conv.compaction.as_mut().expect("compacting").rx = rx;
+    let failed = CompleteEvent::Done(Err("no summary".to_owned()));
+    summarizer.send(failed).unwrap();
+    app.drain_compaction(&egui::Context::default());
+    assert!(app.conv.compaction.is_none());
+}
+
+#[test]
+fn a_prompt_waits_in_the_queue_of_another_chat_whose_compaction_failed_not_in_the_draft() {
+    let folder = Folder::new();
+    let (mut app, chats) = four_chats(&folder);
+    for key in [chats[0], chats[1], chats[3]] {
+        app.run_state_mut(key).begin_waiting_response();
+    }
+    fill_context(&mut app, chats[2]);
+    app.toggle_send_to_all();
+    app.conv.composer.input = "first".to_owned();
+    app.send_message();
+    assert!(app.compaction_active_for(chats[2]));
+    app.conv.composer.input = "second".to_owned();
+    app.send_message();
+    // The user writes on while it compacts.
+    app.conv.composer.input = "a new idea".to_owned();
+
+    fail_compaction(&mut app);
+
+    assert_eq!(app.conv.composer.input, "a new idea");
+    let in_order = ["first", "second"].map(str::to_owned).to_vec();
+    assert_eq!(waiting(&app, chats[2]), [in_order.clone(), in_order]);
+}
+
+#[test]
+fn the_others_do_not_get_a_prompt_again_when_the_current_chats_compaction_failed() {
+    let folder = Folder::new();
+    let (mut app, chats) = four_chats(&folder);
+    for key in &chats[1..] {
+        app.run_state_mut(*key).begin_waiting_response();
+    }
+    fill_context(&mut app, chats[0]);
+    app.toggle_send_to_all();
+    app.conv.composer.input = "first".to_owned();
+    app.send_message();
+    assert!(app.compaction_active_for(chats[0]));
+
+    fail_compaction(&mut app);
+
+    // Back in the composer, Enter would send it to all of them once more.
+    assert!(nothing_in_the_composer(&app));
+    assert_eq!(chats.map(|key| queued(&app, key).len()), [1; 4]);
+}
+
 /// `app` in a window with room for the toggle in each of four groups.
 fn window(app: OxiApp) -> Window {
     let mut window = whole_window(app);
