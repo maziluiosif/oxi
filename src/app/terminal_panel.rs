@@ -721,11 +721,7 @@ impl OxiApp {
                         }
                         None => format!("Shell {}", index + 1),
                     };
-                    // Windows has no foreground process group, so every live shell would
-                    // read as busy there; only show the dot where it means something.
-                    let busy = term.is_some_and(|t| {
-                        (cfg!(unix) || t.process.is_some()) && t.has_foreground_job()
-                    });
+                    let busy = term.is_some_and(TerminalSession::shows_running);
                     let has_custom_title = term.is_some_and(|t| t.custom_title.is_some());
                     let primary_active = index == focused_tab;
                     let secondary_visible = is_split
