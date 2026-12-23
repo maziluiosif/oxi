@@ -48,7 +48,7 @@ enum Focus {
 enum Ask {
     Load(String),
     BrowserSettings,
-    AddToChat(ChatContent),
+    AddToChat(Result<ChatContent, String>),
     AddScreenshot,
 }
 
@@ -179,7 +179,7 @@ impl OxiApp {
                 self.conv.settings_page.tab = super::super::state::SettingsTab::Agent;
                 self.open_settings_page();
             }
-            Some(Ask::AddToChat(content)) => self.add_to_chat(ui.ctx(), Ok(content)),
+            Some(Ask::AddToChat(content)) => self.add_to_chat(ui.ctx(), content),
             Some(Ask::AddScreenshot) => self.add_page_screenshot_to_chat(ui.ctx(), tab),
             None => {}
         }
@@ -461,15 +461,15 @@ impl Page<'_> {
 }
 
 /// What the console lists for `page`, as a text attachment.
-fn console_content(page: &PageSnapshot) -> ChatContent {
+fn console_content(page: &PageSnapshot) -> Result<ChatContent, String> {
     let listed = format_console_logs(&page.console_logs, &page.network_errors);
     let text = format!("Page: {}\n\n{listed}", page.url);
-    ChatContent::Text(page_text("console", &page.url, &text))
+    page_text("console", &page.url, &text).map(ChatContent::Text)
 }
 
 /// `text` about the page at `url`, as a text attachment named after the page's host. The address
 /// belongs in `text`, inside the fence: a page can put what it likes in it.
-pub(super) fn page_text(what: &str, url: &str, text: &str) -> ChatText {
+pub(super) fn page_text(what: &str, url: &str, text: &str) -> Result<ChatText, String> {
     let host = url::Url::parse(url).ok().filter(url::Url::has_host);
     let name = host.map_or(what.to_owned(), |url| {
         let host = &url[url::Position::BeforeHost..url::Position::AfterPort];

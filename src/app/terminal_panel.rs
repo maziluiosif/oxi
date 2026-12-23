@@ -1402,14 +1402,15 @@ pub(super) fn terminal_content(
     term: Option<&TerminalSession>,
     n: usize,
 ) -> Result<ChatContent, String> {
-    term.and_then(|term| {
-        let text = term
-            .selected_text()
-            .or_else(|| term.recent_output_snippet(RECENT_OUTPUT_LINES))?;
-        let name = format!("terminal: {}", term.display_title(n));
-        Some(ChatContent::Text(ChatText::fenced(name, "", &text)))
-    })
-    .ok_or_else(|| "The terminal has no output to add.".to_owned())
+    let text = term.and_then(|term| {
+        term.selected_text()
+            .or_else(|| term.recent_output_snippet(RECENT_OUTPUT_LINES))
+    });
+    let (Some(term), Some(text)) = (term, text) else {
+        return Err("The terminal has no output to add.".to_owned());
+    };
+    let name = format!("terminal: {}", term.display_title(n));
+    ChatText::fenced(name, "", &text).map(ChatContent::Text)
 }
 
 /// What the action is called on a terminal with (`selected`) or without a selection.

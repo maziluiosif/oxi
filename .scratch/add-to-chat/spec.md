@@ -85,6 +85,7 @@ One action, **Add to Chat**, on every surface. It captures what the user is look
 
 - The current limits stay: 8 images per message (`MAX_PENDING_IMAGES`) and 6 MB per image (`MAX_IMAGE_ATTACHMENT_BYTES`), checked against the chosen chat. When content can't be attached, a notice in that chat says why. Nothing is dropped silently.
 - If a screenshot is refused, its title-and-URL text is not attached either *(default)*.
+- *(default)* Text has one limit, 512 KB, whichever surface it comes from: a selection, a terminal's output, the console, a buffer or a page. More is refused when the action is triggered: a notice says so and no picker opens. A document's text keeps the limit dropped documents have, where the rest is cut.
 
 ### Browser
 

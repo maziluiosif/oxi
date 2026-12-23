@@ -7,7 +7,6 @@ use std::path::Path;
 use eframe::egui;
 
 use super::super::OxiApp;
-use super::super::attachments::check_text_size;
 use super::super::layout::{DiffSource, TabKey};
 use super::super::selection_to_chat::{ChatContent, ChatText, selection_text};
 use super::super::state::EditorDocument;
@@ -31,7 +30,7 @@ impl OxiApp {
         {
             let name = self.document_name(document);
             let text = selection_text(&document.content, start, end, &name);
-            return Ok(ChatContent::Text(text));
+            return text.map(ChatContent::Text);
         }
         match self.editor_tab() {
             Some((_, key)) => self.tab_content(key),
@@ -127,9 +126,8 @@ fn whole_text(name: String, path: &Path, text: &str) -> Result<ChatContent, Stri
     if text.trim().is_empty() {
         return Err(nothing_in(&name));
     }
-    check_text_size(&name, text.len() as u64)?;
     let lang = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    Ok(ChatContent::Text(ChatText::fenced(name, lang, text)))
+    ChatText::fenced(name, lang, text).map(ChatContent::Text)
 }
 
 #[cfg(test)]

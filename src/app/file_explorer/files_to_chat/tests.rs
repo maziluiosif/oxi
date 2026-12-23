@@ -428,3 +428,21 @@ fn a_buffer_has_the_size_limit_of_a_dropped_text_file() {
         "Untitled-1 is too large to attach as text (up to 512 KB)."
     );
 }
+
+#[test]
+fn a_selection_has_the_size_limit_too() {
+    let folder = Folder::new();
+    let mut app = app(&folder);
+    app.open_editor_file(folder.0.join("a.rs"));
+    write(&mut app, &"a".repeat(512 * 1024 + 1));
+    let mut content = |end| {
+        app.conv.editor.editor_selection_chars = Some((0, end));
+        app.editor_content()
+    };
+
+    assert!(content(512 * 1024).is_ok());
+    let Err(why) = content(512 * 1024 + 1) else {
+        panic!("it is too large");
+    };
+    assert_eq!(why, "a.rs:1 is too large to attach as text (up to 512 KB).");
+}

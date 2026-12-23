@@ -144,3 +144,18 @@ fn a_page_cannot_end_the_code_fence_around_its_messages() {
     let (_, text) = texts(&window).pop().unwrap();
     assert!(text.starts_with("````\n") && text.ends_with("\n````"));
 }
+
+#[test]
+fn a_console_too_large_for_a_chat_is_refused_with_the_reason() {
+    let (mut window, fake) = console(&[]);
+    for _ in 0..3 {
+        fake.log_error(&fake.showing(PAGE), &"é".repeat(100_000));
+    }
+    errors(&mut window, 3);
+    window.get_by_label("Add to Chat").click();
+    window.run_steps(4);
+
+    window.get_by_label("console: localhost:3000 is too large to attach as text (up to 512 KB).");
+    assert!(picker_rows(&window).is_empty());
+    assert!(texts(&window).is_empty());
+}

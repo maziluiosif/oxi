@@ -12,7 +12,7 @@ use std::time::SystemTime;
 use eframe::egui;
 
 use super::OxiApp;
-use super::attachments::Outcome;
+use super::attachments::{Outcome, check_text_size};
 use super::file_explorer::fuzzy_path_score;
 use super::layout::ChatRef;
 
@@ -29,13 +29,16 @@ pub(crate) struct ChatText {
 
 impl ChatText {
     /// `text` in a code fence, longer than any run of backticks in it, so none ends it early.
-    pub(crate) fn fenced(name: String, lang: &str, text: &str) -> Self {
+    /// Every surface's text is made here, so this is where its size is limited: `Err` says that
+    /// it is too large. Only a document's text has a limit of its own (`path_content`).
+    pub(crate) fn fenced(name: String, lang: &str, text: &str) -> Result<Self, String> {
+        check_text_size(&name, text.len() as u64)?;
         let runs = text.split(|c| c != '`').map(str::len);
         let fence = "`".repeat(runs.max().unwrap_or(0).max(2) + 1);
-        Self {
+        Ok(Self {
             name,
             text: format!("{fence}{lang}\n{}\n{fence}", text.trim_end_matches('\n')),
-        }
+        })
     }
 }
 
@@ -309,7 +312,12 @@ fn rank_choices<'a>(choices: &'a [ChatChoice], query: &str) -> Vec<&'a ChatChoic
 }
 
 /// The selected chars `start..end` of `content` as a fenced attachment named after their lines.
-pub(crate) fn selection_text(content: &str, start: usize, end: usize, path: &str) -> ChatText {
+pub(crate) fn selection_text(
+    content: &str,
+    start: usize,
+    end: usize,
+    path: &str,
+) -> Result<ChatText, String> {
     let byte = |chars: usize| {
         content
             .char_indices()

@@ -2497,7 +2497,7 @@ mod tests {
     fn add_to_chat(app: &mut OxiApp, target: impl Fn(&OxiApp) -> ChatTarget) {
         let ctx = egui::Context::default();
         let output = ChatText::fenced("terminal: build".into(), "", "it failed");
-        app.add_to_chat(&ctx, Ok(ChatContent::Text(output)));
+        app.add_to_chat(&ctx, output.map(ChatContent::Text));
         let target = target(app);
         app.finish_adding_to_chat(&ctx, Some(target));
     }

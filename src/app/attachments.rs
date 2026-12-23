@@ -456,7 +456,7 @@ impl OxiApp {
         match std::fs::read(path).map(String::from_utf8) {
             Ok(Ok(text)) => {
                 let lang = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                Ok(ChatContent::Text(ChatText::fenced(name, lang, &text)))
+                ChatText::fenced(name, lang, &text).map(ChatContent::Text)
             }
             Ok(Err(_)) => Err(format!(
                 "{name} isn't text, an image or a document, so it can't be attached."

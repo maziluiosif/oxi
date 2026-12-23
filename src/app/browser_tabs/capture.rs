@@ -116,14 +116,13 @@ fn content(page: &PageInfo, taken: Taken) -> Result<ChatContent, String> {
     match taken {
         Taken::Text(selected) => {
             let text = format!("{about}\n\n{selected}");
-            let text = page_text("selection", &page.url, &text);
-            Ok(ChatContent::Text(text))
+            page_text("selection", &page.url, &text).map(ChatContent::Text)
         }
         Taken::TooMuchText => Err(too_large_as_text("The selected text")),
         Taken::Screenshot(bytes) => Ok(ChatContent::Image {
             name: "The screenshot".to_owned(),
             bytes,
-            about: Some(page_text("screenshot", &page.url, &about)),
+            about: Some(page_text("screenshot", &page.url, &about)?),
         }),
     }
 }

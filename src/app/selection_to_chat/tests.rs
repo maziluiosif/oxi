@@ -542,7 +542,8 @@ fn screenshot(side: u32) -> ChatContent {
 }
 
 fn build_output() -> ChatContent {
-    ChatContent::Text(ChatText::fenced("terminal: build".to_owned(), "", "text"))
+    let output = ChatText::fenced("terminal: build".to_owned(), "", "text");
+    ChatContent::Text(output.unwrap())
 }
 
 /// The window once `content` was added to the current chat.
@@ -1013,7 +1014,7 @@ fn attachment_names_the_selected_lines() {
     let content = "fn a() {}\nfn b() {\n    1\n}\nfn c() {}\n";
     let start = content.find("fn b").unwrap();
     let end = content.find("fn c").unwrap();
-    let ChatText { name, text } = selection_text(content, start, end, "src/x.rs");
+    let ChatText { name, text } = selection_text(content, start, end, "src/x.rs").unwrap();
     assert_eq!(name, "src/x.rs:2-4");
     assert_eq!(text, "```rs\nfn b() {\n    1\n}\n```");
 }
@@ -1022,14 +1023,14 @@ fn attachment_names_the_selected_lines() {
 fn single_line_and_multibyte_selection() {
     let content = "ăâ\nîș ț\n";
     let start = content.chars().position(|c| c == 'î').unwrap();
-    let ChatText { name, text } = selection_text(content, start, start + 2, "notes.md");
+    let ChatText { name, text } = selection_text(content, start, start + 2, "notes.md").unwrap();
     assert_eq!(name, "notes.md:2");
     assert_eq!(text, "```md\nîș\n```");
 }
 
 #[test]
 fn backticks_in_the_text_do_not_end_its_fence() {
-    let fenced = |text| ChatText::fenced(String::new(), "md", text).text;
+    let fenced = |text| ChatText::fenced(String::new(), "md", text).unwrap().text;
     assert_eq!(fenced("a ``b`` c"), "```md\na ``b`` c\n```");
     assert_eq!(fenced("a\n```\nb\n"), "````md\na\n```\nb\n````");
     assert_eq!(fenced("`````\n```"), "``````md\n`````\n```\n``````");
