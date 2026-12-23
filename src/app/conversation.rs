@@ -1355,26 +1355,13 @@ impl OxiApp {
             ui.ctx().request_discard("transcript scroll changed");
         }
 
-        // Find in chat floats at the top right of the column: the bar while open, else (on the
-        // current chat only, once it has something to find) the button that opens it.
+        // The open find bar floats at the top right of the column.
         let col_w = column_center_w.min(crate::theme::chat_column_max_width(ui.ctx()));
         let pad = ((column_center_w - col_w) * 0.5).max(0.0);
         let col_right = scroll_output.inner_rect.left() + pad + col_w;
         let find_anchor = egui::pos2(col_right, scroll_output.inner_rect.top() + SPACE_SM);
         if self.conv.transcripts.chat_mut(chat).find.is_some() {
             self.render_chat_find_bar(ui.ctx(), key, find_anchor, find_count);
-        } else if self.current_chat_key() == Some(key)
-            && !self.session_by_key(key).messages.is_empty()
-        {
-            // In the right gutter, in line with "Jump to latest" below it; inside the column's
-            // top-right corner when there is no gutter.
-            let left = if scroll_output.inner_rect.right() - col_right >= FLOATING_BTN + 20.0 {
-                col_right + 12.0
-            } else {
-                col_right - FLOATING_BTN
-            };
-            let pos = egui::pos2(left, find_anchor.y);
-            self.render_chat_find_button(ui.ctx(), key, pos);
         }
 
         // Floating "scroll to bottom" jump button and left-edge turn rail.
@@ -1536,13 +1523,13 @@ impl OxiApp {
     }
 }
 
-/// Size of the round buttons floating over the transcript.
-pub(super) const FLOATING_BTN: f32 = 32.0;
+/// Size of the round button floating over the transcript.
+const FLOATING_BTN: f32 = 32.0;
 
-/// A round button floating over the transcript ("Jump to latest", "Find in chat"), at the
+/// A round button floating over the transcript ("Jump to latest"), at the
 /// cursor of `ui` (an `Area`'s). An opaque backdrop and soft shadow separate it crisply from
 /// whatever text, tables or code scroll underneath it.
-pub(super) fn floating_round_button(ui: &mut Ui, icon: &str, label: &str) -> egui::Response {
+fn floating_round_button(ui: &mut Ui, icon: &str, label: &str) -> egui::Response {
     let size = egui::vec2(FLOATING_BTN, FLOATING_BTN);
     let rounding = CornerRadius::same((FLOATING_BTN * 0.5) as u8);
     let look = crate::ui::chrome::IconButtonLook {

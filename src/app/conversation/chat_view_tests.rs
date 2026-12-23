@@ -148,27 +148,6 @@ fn the_find_bar_of_a_chat_that_is_not_current_steps_through_and_closes_that_chat
 }
 
 #[test]
-fn the_current_chat_floats_a_find_button_that_opens_its_find_bar() {
-    let (app, current, other) = app();
-    let mut harness = render(app, other);
-    assert!(
-        !shows(&harness, "Find in chat"),
-        "not on a chat that is not current"
-    );
-
-    show(&mut harness, Some(current));
-    harness.run_steps(3);
-    harness.get_by_label("Find in chat").click();
-    harness.run_steps(3);
-
-    assert_eq!(find(&harness, current), Some((String::new(), 0)));
-    assert!(
-        harness.query_by_label("Find in chat").is_none(),
-        "the open bar takes the button's place"
-    );
-}
-
-#[test]
 fn forking_from_the_message_menu_of_a_chat_that_is_not_current_forks_that_chat() {
     let (app, current, other) = app();
     let mut harness = render(app, other);
