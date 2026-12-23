@@ -643,3 +643,25 @@ fn cmd_w_on_a_web_page_closes_it_and_not_the_chat_behind_it() {
     assert_ne!(app.front_tab().unwrap().1, &TabKey::Browser);
     assert_eq!(tab_titles(app, 0), ["A1", "A2"]);
 }
+
+#[test]
+fn closing_the_current_chat_behind_a_terminal_leaves_the_terminal_in_front() {
+    let mut app = app();
+    app.select_session_in_workspace(0, row(&app, 0, "A2"));
+    app.conv.composer.input = "for A2".into();
+    app.select_session_in_workspace(0, row(&app, 0, "A1"));
+    app.conv.composer.input = "for A1".into();
+    app.open_terminal_tab();
+    let terminal = app.terminal_tab_in_front();
+    assert!(terminal.is_some());
+
+    close(&mut app, 0, "A1");
+    app.follow_layout();
+
+    assert_eq!(app.terminal_tab_in_front(), terminal);
+    assert_eq!(current_title(&app).as_deref(), Some("A2"));
+    assert_eq!(app.active_session_key(), key(&app, 0, "A2"));
+    assert_eq!(app.conv.composer.input, "for A2");
+    let a1 = &app.conv.workspaces[0].sessions[row(&app, 0, "A1")];
+    assert_eq!(a1.input_text, "for A1", "kept for when it reopens");
+}

@@ -189,6 +189,7 @@ impl OxiApp {
             return;
         }
         let open_before = self.document_tab_keys(wi);
+        let front = self.front_tab().map(|(tab, _)| tab);
         let mut asked = false;
         for effect in self.apply_layout(wi, command) {
             if let Effect::Confirm(confirm) = effect {
@@ -198,11 +199,34 @@ impl OxiApp {
                 asked = true;
             }
         }
+        if front.is_some() && front == self.front_tab().map(|(tab, _)| tab) {
+            self.follow_chat_behind();
+        }
         self.follow_layout();
         if !asked {
             self.after_tabs_closed(wi, &open_before);
             self.focus_active_view_next_frame();
         }
+    }
+
+    /// The tab in front stayed there while others closed. If the current chat was one of them,
+    /// the chat before it becomes current behind that tab: [`Self::follow_layout`] would bring it
+    /// to the front.
+    fn follow_chat_behind(&mut self) {
+        let wi = self.conv.active_workspace;
+        let current = self.layouts.store.current_chat(&self.layout_root(wi));
+        let Some(si) = current.and_then(|chat| self.session_of_chat(wi, chat)) else {
+            return;
+        };
+        if si == self.conv.workspaces[wi].active {
+            return;
+        }
+        self.capture_active_session_config();
+        self.swap_session_input(wi, si);
+        self.conv.workspaces[wi].active = si;
+        self.ensure_active_session_loaded();
+        self.restore_active_session_config();
+        self.persist_active_session_selection();
     }
 
     /// Opens chat `si` of workspace `wi` as a tab at `place`, or focuses its tab. An archived
