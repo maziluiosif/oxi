@@ -1360,8 +1360,11 @@ impl OxiApp {
         let pad = ((column_center_w - col_w) * 0.5).max(0.0);
         let col_right = scroll_output.inner_rect.left() + pad + col_w;
         let find_anchor = egui::pos2(col_right, scroll_output.inner_rect.top() + SPACE_SM);
+        // What floats over everything shows only where the transcript has room for it: in a small
+        // group it would cover the group's tabs or the group beside it.
+        let room = scroll_output.inner_rect.intersect(ui.clip_rect());
         if self.conv.transcripts.chat_mut(chat).find.is_some() {
-            self.render_chat_find_bar(ui.ctx(), key, find_anchor, find_count);
+            self.render_chat_find_bar(ui.ctx(), key, find_anchor, room, find_count);
         }
 
         // Floating "scroll to bottom" jump button and left-edge turn rail.
@@ -1424,6 +1427,7 @@ impl OxiApp {
             let col_right = scroll_output.inner_rect.left()
                 + ((column_center_w - col_w) * 0.5).max(0.0)
                 + col_w;
+            let fits = |pos, size| room.contains_rect(egui::Rect::from_min_size(pos, size));
             let mut jump = false;
             if let Some(label) = waiting_label {
                 let galley = ui.painter().layout_no_wrap(
@@ -1433,51 +1437,53 @@ impl OxiApp {
                 );
                 let size = egui::vec2(galley.size().x + 14.0 + 12.0 + 6.0 + 12.0, BTN - 4.0);
                 let pos = egui::pos2(center_x - size.x * 0.5, bottom_y - size.y);
-                egui::Area::new(ui.id().with("scroll_to_bottom_btn"))
-                    .order(egui::Order::Foreground)
-                    .fixed_pos(pos)
-                    .show(ui.ctx(), |ui| {
-                        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-                        let rounding = CornerRadius::same((size.y * 0.5) as u8);
-                        ui.painter().add(
-                            egui::epaint::Shadow {
-                                offset: [0, 2],
-                                blur: 12,
-                                spread: 0,
-                                color: egui::Color32::from_black_alpha(110),
-                            }
-                            .as_shape(rect, rounding),
-                        );
-                        let fill = if resp.hovered() {
-                            c_accent().gamma_multiply(0.85)
-                        } else {
-                            c_accent()
-                        };
-                        ui.painter().rect_filled(rect, rounding, fill);
-                        let icon_pos = egui::pos2(rect.left() + 12.0 + 7.0, rect.center().y);
-                        ui.painter().text(
-                            icon_pos,
-                            egui::Align2::CENTER_CENTER,
-                            ICON_ARROW_DOWN,
-                            egui::FontId::new(FS_SMALL, crate::theme::icon_font()),
-                            c_on_accent(),
-                        );
-                        ui.painter().galley(
-                            egui::pos2(
-                                rect.left() + 12.0 + 14.0 + 6.0,
-                                rect.center().y - galley.size().y * 0.5,
-                            ),
-                            galley,
-                            c_on_accent(),
-                        );
-                        let resp = resp
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("The agent is waiting for you. Jump to it");
-                        resp.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                if fits(pos, size) {
+                    egui::Area::new(ui.id().with("scroll_to_bottom_btn"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(pos)
+                        .show(ui.ctx(), |ui| {
+                            let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+                            let rounding = CornerRadius::same((size.y * 0.5) as u8);
+                            ui.painter().add(
+                                egui::epaint::Shadow {
+                                    offset: [0, 2],
+                                    blur: 12,
+                                    spread: 0,
+                                    color: egui::Color32::from_black_alpha(110),
+                                }
+                                .as_shape(rect, rounding),
+                            );
+                            let fill = if resp.hovered() {
+                                c_accent().gamma_multiply(0.85)
+                            } else {
+                                c_accent()
+                            };
+                            ui.painter().rect_filled(rect, rounding, fill);
+                            let icon_pos = egui::pos2(rect.left() + 12.0 + 7.0, rect.center().y);
+                            ui.painter().text(
+                                icon_pos,
+                                egui::Align2::CENTER_CENTER,
+                                ICON_ARROW_DOWN,
+                                egui::FontId::new(FS_SMALL, crate::theme::icon_font()),
+                                c_on_accent(),
+                            );
+                            ui.painter().galley(
+                                egui::pos2(
+                                    rect.left() + 12.0 + 14.0 + 6.0,
+                                    rect.center().y - galley.size().y * 0.5,
+                                ),
+                                galley,
+                                c_on_accent(),
+                            );
+                            let resp = resp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("The agent is waiting for you. Jump to it");
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                            });
+                            jump = resp.clicked();
                         });
-                        jump = resp.clicked();
-                    });
+                }
             } else {
                 // When the chat column has a right margin (normal/wide windows), park the jump
                 // button in that empty gutter beside the composer's top-right corner so it never
@@ -1492,14 +1498,16 @@ impl OxiApp {
                 } else {
                     egui::pos2(center_x - BTN * 0.5, bottom_y - BTN)
                 };
-                egui::Area::new(ui.id().with("scroll_to_bottom_btn"))
-                    .order(egui::Order::Foreground)
-                    .fixed_pos(pos)
-                    .show(ui.ctx(), |ui| {
-                        jump = floating_round_button(ui, ICON_ARROW_DOWN, "Jump to latest")
-                            .on_hover_text("Jump to latest")
-                            .clicked();
-                    });
+                if fits(pos, egui::Vec2::splat(BTN)) {
+                    egui::Area::new(ui.id().with("scroll_to_bottom_btn"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(pos)
+                        .show(ui.ctx(), |ui| {
+                            jump = floating_round_button(ui, ICON_ARROW_DOWN, "Jump to latest")
+                                .on_hover_text("Jump to latest")
+                                .clicked();
+                        });
+                }
             }
             if jump {
                 self.conv.transcripts.chat_mut(chat).scroll_to_bottom_once = true;

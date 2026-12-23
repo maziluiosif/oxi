@@ -1205,8 +1205,16 @@ impl OxiApp {
                     egui::StrokeKind::Inside,
                 );
 
-                // Corner remove (×) overlay positioned over the top-right of the thumbnail.
+                // Corner remove (×) overlay positioned over the top-right of the thumbnail. It
+                // floats over everything, so not where a small group cuts the thumbnail off.
                 let x_pos = egui::pos2(rect.right() - 18.0, rect.top() + 4.0);
+                let x_size = egui::vec2(15.0, 15.0);
+                if !ui
+                    .clip_rect()
+                    .contains_rect(egui::Rect::from_min_size(x_pos, x_size))
+                {
+                    continue;
+                }
                 egui::Area::new(Id::new(("composer_thumb_x", i)))
                     .order(Order::Foreground)
                     .fixed_pos(x_pos)
@@ -1214,7 +1222,7 @@ impl OxiApp {
                         if crate::ui::chrome::icon_button_core(
                             ui,
                             ICON_CLOSE,
-                            egui::vec2(15.0, 15.0),
+                            x_size,
                             12.0,
                             false,
                             &crate::ui::chrome::IconButtonLook {

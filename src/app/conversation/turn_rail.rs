@@ -206,6 +206,13 @@ pub(super) fn render_turn_rail(
     // Sit neatly inside the chat's left margin gutter (~12px from the column edge) so the idle
     // ticks never touch chat prose even in narrow or split panes.
     let rail_left = (viewport_rect.left() - RAIL_LEFT_INSET).max(ui.clip_rect().left() + 6.0);
+    // It floats over everything, so not in a group too small for it: it would cover the one
+    // beside it.
+    let rail_size = egui::vec2(RAIL_HIT_W, rail_h);
+    let rail = Rect::from_min_size(Pos2::new(rail_left, rail_top), rail_size);
+    if !ui.clip_rect().contains_rect(rail) {
+        return None;
+    }
 
     let mut picked = None;
     let mut hovered_local: Option<usize> = None;
@@ -214,10 +221,9 @@ pub(super) fn render_turn_rail(
     let area_id = scroll_id.with("turn_rail");
     egui::Area::new(area_id)
         .order(egui::Order::Foreground)
-        .fixed_pos(Pos2::new(rail_left, rail_top))
+        .fixed_pos(rail.min)
         .show(ui.ctx(), |ui| {
-            let (rect, response) =
-                ui.allocate_exact_size(egui::vec2(RAIL_HIT_W, rail_h), Sense::click());
+            let (rect, response) = ui.allocate_exact_size(rail_size, Sense::click());
 
             let pointer = if response.hovered() {
                 ui.ctx().input(|i| i.pointer.hover_pos())

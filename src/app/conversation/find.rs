@@ -17,6 +17,12 @@ use super::super::state::SessionKey;
 
 const FIELD_ID: &str = "chat_find_field";
 const BAR_W: f32 = 340.0;
+const BAR_H: f32 = 28.0;
+const BAR_MARGIN: egui::Margin = egui::Margin::symmetric(8, 6);
+/// Its four buttons, with the gaps before them.
+const BAR_BUTTONS_W: f32 = 4.0 * 26.0 + 4.0 * SPACE_XS;
+/// The least room its field is of use in.
+const FIELD_MIN_W: f32 = 60.0;
 /// Room kept above a revealed match for the bar floating over the transcript top.
 pub(super) const BAR_CLEARANCE: f32 = 56.0;
 
@@ -185,14 +191,23 @@ impl OxiApp {
         matches
     }
 
-    /// The floating find bar of the chat at `key`, at the top right of its column.
+    /// The floating find bar of the chat at `key`, at the top right of its column. It is narrower
+    /// in a small group, and not shown where `room`, what the transcript has, is too small for it:
+    /// it floats over everything, so it would cover the groups beside it.
     pub(super) fn render_chat_find_bar(
         &mut self,
         ctx: &egui::Context,
         key: SessionKey,
         anchor: egui::Pos2,
+        room: egui::Rect,
         matches: usize,
     ) {
+        let around = BAR_MARGIN.sum() + egui::Vec2::splat(2.0);
+        let bar_w = (anchor.x - room.left() - around.x).floor().min(BAR_W);
+        let field_w = bar_w - BAR_BUTTONS_W;
+        if field_w < FIELD_MIN_W || anchor.y + BAR_H + around.y > room.bottom() {
+            return;
+        }
         let transcript = self.transcript_mut(key);
         // Each chat's bar has ids of its own, so two chats side by side can each show one.
         let ids = transcript.scroll_id;
@@ -213,9 +228,9 @@ impl OxiApp {
                     .stroke(egui::Stroke::new(1.0, c_border()))
                     .corner_radius(RADIUS_CARD)
                     .shadow(ui.visuals().popup_shadow)
-                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .inner_margin(BAR_MARGIN)
                     .show(ui, |ui| {
-                        ui.set_width(BAR_W);
+                        ui.set_width(bar_w);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = SPACE_XS;
                             let status = if find.query.trim().is_empty() {
@@ -225,7 +240,6 @@ impl OxiApp {
                             } else {
                                 format!("{} of {matches}", find.current + 1)
                             };
-                            let field_w = BAR_W - 4.0 * 26.0 - 4.0 * SPACE_XS;
                             let (field_rect, field) = crate::ui::chrome::framed_singleline_input(
                                 ui,
                                 ids.with(FIELD_ID),
