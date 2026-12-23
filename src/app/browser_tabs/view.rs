@@ -124,12 +124,15 @@ impl OxiApp {
             // Asked for before another tab came to the front.
             view.focus = None;
         }
+        // The toolbar doesn't fit in a small group. The page stays in it all the same: a native
+        // one would cover the groups beside it.
+        let tab_rect = ui.available_rect_before_wrap();
         Frame::new().fill(c_bg_main()).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ask = page.toolbar(ui, view);
             page.reports(ui, view, entry.error.as_deref());
 
-            let area = ui.available_rect_before_wrap();
+            let area = tab_rect.with_min_y(ui.cursor().top().min(tab_rect.bottom()));
             let console_h = if view.console_open {
                 (area.height() * 0.35).min(170.0)
             } else {
@@ -141,7 +144,7 @@ impl OxiApp {
             match &page.open {
                 Some((id, snap)) => {
                     // Even before there is a picture: only a page on screen streams one.
-                    drawn = Some((id.clone(), content));
+                    drawn = content.is_positive().then(|| (id.clone(), content));
                     let widget = page.widget(&content_ui, content, in_front);
                     clicked = widget.clicked() || widget.secondary_clicked();
                     if !status.using_native_webview {
