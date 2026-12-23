@@ -176,12 +176,24 @@ pub fn grid_size(ui: &Ui, size: egui::Vec2) -> (u16, u16) {
 /// Lines of scrollback kept by the parser.
 const SCROLLBACK: usize = 5000;
 
+/// What a terminal runs.
+enum Runs {
+    /// An agent's command.
+    Command(TerminalProcess),
+    /// A shell on this machine, and its name.
+    Shell(Option<String>),
+    /// A shell on a host, through `ssh`.
+    RemoteShell,
+}
+
 /// A live PTY session plus its parsed screen state.
 pub struct TerminalSession {
     pub(crate) process: Option<TerminalProcess>,
     /// Short name of the spawned shell/program (e.g. `zsh`, `bash`, `ssh`, `pwsh`) used as a
     /// smart fallback when no OSC title or foreground command is active.
     shell_name: Option<String>,
+    /// The shell is on a host: only its `ssh` runs on this machine.
+    remote: bool,
     parser: Arc<Mutex<vt100::Parser<TerminalCallbacks>>>,
     /// Monotonic counter bumped on every PTY output chunk or resize so find caches know when to
     /// re-scan.
@@ -247,7 +259,7 @@ impl TerminalSession {
         // A remote workspace's terminal is a login shell on its host, in its folder.
         if let Some((host, path)) = crate::remote::split(cwd) {
             let quoted = format!("'{}'", path.replace('\'', "'\\''"));
-            let mut cmd = CommandBuilder::new("ssh");
+            let mut cmd = remote_shell();
             for arg in ["-t", "-o", "ServerAliveInterval=15", "--", host] {
                 cmd.arg(arg);
             }
@@ -263,8 +275,7 @@ impl TerminalSession {
                 }
             }
             cmd.env("TERM", "xterm-256color");
-            let shell = Some("ssh".to_string());
-            return Self::spawn_builder(ctx, cmd, (rows, cols), None, shell, earlier);
+            return Self::spawn_builder(ctx, cmd, (rows, cols), Runs::RemoteShell, earlier);
         }
         let cwd = shell_cwd(cwd);
         #[cfg(windows)]
@@ -321,7 +332,7 @@ impl TerminalSession {
             cmd.env_remove(key);
         }
 
-        Self::spawn_builder(ctx, cmd, (rows, cols), None, shell_name, earlier)
+        Self::spawn_builder(ctx, cmd, (rows, cols), Runs::Shell(shell_name), earlier)
     }
 
     pub(crate) fn spawn_command(
@@ -330,7 +341,8 @@ impl TerminalSession {
         limit: usize,
     ) -> Result<(Self, TerminalProcess), String> {
         let process = TerminalProcess::new(limit);
-        let terminal = Self::spawn_builder(ctx, cmd, (24, 100), Some(process.clone()), None, &[])?;
+        let runs = Runs::Command(process.clone());
+        let terminal = Self::spawn_builder(ctx, cmd, (24, 100), runs, &[])?;
         Ok((terminal, process))
     }
 
@@ -340,7 +352,7 @@ impl TerminalSession {
         ctx: &egui::Context,
         shell: CommandBuilder,
     ) -> Result<Self, String> {
-        Self::spawn_builder(ctx, shell, (24, 80), None, Some("sh".into()), &[])
+        Self::spawn_builder(ctx, shell, (24, 80), Runs::Shell(Some("sh".into())), &[])
     }
 
     /// `ssh <args>` in a terminal, for an interactive job on a remote server (a coding agent's
@@ -370,10 +382,15 @@ impl TerminalSession {
         ctx: &egui::Context,
         cmd: CommandBuilder,
         (rows, cols): (u16, u16),
-        process: Option<TerminalProcess>,
-        shell_name: Option<String>,
+        runs: Runs,
         earlier: &[u8],
     ) -> Result<Self, String> {
+        let remote = matches!(runs, Runs::RemoteShell);
+        let (process, shell_name) = match runs {
+            Runs::Command(process) => (Some(process), None),
+            Runs::Shell(name) => (None, name),
+            Runs::RemoteShell => (None, Some("ssh".to_string())),
+        };
         let rows = rows.max(1);
         let cols = cols.max(1);
         let pair = native_pty_system()
@@ -522,7 +539,7 @@ impl TerminalSession {
         let job_seen = Arc::new(AtomicBool::new(false));
         // A command terminal is busy until its output ends, which repaints by itself.
         #[cfg(unix)]
-        if process.is_none() {
+        if process.is_none() && !remote {
             let shell = (Arc::downgrade(&master), shell_pid);
             watch_jobs(ctx.clone(), shell, exited.clone(), job_seen.clone());
         }
@@ -530,6 +547,7 @@ impl TerminalSession {
         Ok(Self {
             process,
             shell_name,
+            remote,
             parser,
             output_generation,
             writer,
@@ -635,6 +653,7 @@ impl TerminalSession {
             .ok()
             .and_then(|p| p.callbacks().window_title.clone());
         let fg_process = if self.process.is_some()
+            || !self.sees_programs()
             || osc_title.as_deref().and_then(concise_osc_title).is_some()
         {
             None
@@ -753,14 +772,20 @@ impl TerminalSession {
         None
     }
 
+    /// Whether a program can be told from the shell at its prompt. Windows has no foreground
+    /// process group to inspect. The one of a shell on a host isn't on this machine.
+    fn sees_programs(&self) -> bool {
+        cfg!(unix) && !self.remote
+    }
+
     /// Whether a command is running in the foreground rather than the shell sitting at its
-    /// prompt. Windows has no foreground process group to inspect, so a live shell always
-    /// counts as busy there: callers use this to decide what is safe to kill.
+    /// prompt. Where that can't be told ([`Self::sees_programs`]), a live shell always counts as
+    /// busy: callers use this to decide what is safe to kill.
     pub fn has_foreground_job(&self) -> bool {
         if self.has_ended() {
             return false;
         }
-        if self.process.is_some() {
+        if self.process.is_some() || !self.sees_programs() {
             return true;
         }
         #[cfg(unix)]
@@ -773,11 +798,12 @@ impl TerminalSession {
         }
     }
 
-    /// Whether to show the terminal as running a program. Unlike [`Self::has_foreground_job`],
-    /// an ordinary terminal on Windows never does: a program can't be told from an idle shell
-    /// there. An agent's terminal runs its command on every platform.
+    /// Whether to show the terminal as running a program. Unlike [`Self::has_foreground_job`], an
+    /// ordinary terminal never does where a program can't be told from an idle shell: on Windows,
+    /// and in an SSH worktree. An agent's terminal runs its command everywhere.
     pub fn shows_running(&self) -> bool {
-        let running = (cfg!(unix) || self.process.is_some()) && self.has_foreground_job();
+        let sees = self.process.is_some() || self.sees_programs();
+        let running = sees && self.has_foreground_job();
         #[cfg(unix)]
         self.job_seen.store(running, Ordering::SeqCst);
         running
@@ -1722,6 +1748,18 @@ fn local_shell() -> (CommandBuilder, Option<String>) {
         CommandBuilder::new_default_prog(),
         default_unix_shell_name(),
     )
+}
+
+/// What an ordinary terminal in an SSH worktree runs, still without its arguments: `ssh`.
+///
+/// In test builds something that connects nowhere and shows what is typed, until Ctrl+D.
+fn remote_shell() -> CommandBuilder {
+    if cfg!(all(test, unix)) {
+        let mut cat = CommandBuilder::new("/bin/sh");
+        cat.args(["-c", "exec cat", "ssh"]);
+        return cat;
+    }
+    CommandBuilder::new("ssh")
 }
 
 /// Short basename of `$SHELL` on Unix (e.g. `/bin/zsh` -> `zsh`).

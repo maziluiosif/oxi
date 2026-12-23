@@ -89,8 +89,8 @@ impl TerminalTabs {
         self.shells.entry((root.to_path_buf(), tab)).or_default()
     }
 
-    /// Whether the tab's shell runs a program. Windows can't tell a program from the shell at
-    /// its prompt, so a live shell counts as busy there.
+    /// Whether the tab's shell runs a program. On Windows and in an SSH worktree a program can't be
+    /// told from the shell at its prompt, so a live shell counts as busy there.
     pub(crate) fn busy(&self, root: &Path, tab: TabId) -> bool {
         self.session(root, tab)
             .is_some_and(TerminalSession::has_foreground_job)

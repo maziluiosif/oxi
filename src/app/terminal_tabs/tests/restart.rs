@@ -342,6 +342,48 @@ fn an_agents_terminal_cannot_be_restarted() {
     assert!(window.query_by_label("Restart").is_none());
 }
 
+/// Which programs run on the host can't be told from here.
+#[test]
+fn a_shell_on_a_host_has_no_dot_but_restarting_or_closing_it_asks_as_long_as_its_ssh_runs() {
+    let folder = chat::Folder::new();
+    let mut app = chat::app(&folder);
+    app.apply_layout(0, open_in(Path::new("ssh://devbox/srv")));
+    let tab = app.terminal_tab_in_front().unwrap();
+    let root = app.layout_root(0);
+    app.layouts.store.set_terminal_name(&root, tab, "api");
+    let mut window = chat::window(app);
+    retry_refused(&mut window, tab);
+    assert!(window.state().terminal_tab_running(0, tab));
+    // Without ", program running".
+    assert!(window.query_by_label("api").is_some());
+    let ssh = window.state_mut().terminal_tabs.session_mut(&root, tab);
+    ssh.unwrap().type_text("make\n");
+    wait_for_text(window.state(), 0, tab, "make");
+
+    restart(&mut window, "api");
+    assert!(window.query_by_label("Restart terminal?").is_some());
+    answer(&mut window, "Cancel");
+    window.state_mut().close_tabs(0, Command::close(tab));
+    window.run_steps(3);
+    assert!(window.query_by_label("Close terminal?").is_some());
+    window.get_by_label("Cancel").click();
+    window.run_steps(4);
+    assert!(window.state().terminal_tab_running(0, tab));
+    assert_eq!(window.state().removal_stops(0, None).terminals, 1);
+    assert!(window.query_by_label("api").is_some());
+
+    // Ctrl+D ends it.
+    let ssh = window.state_mut().terminal_tabs.session_mut(&root, tab);
+    ssh.unwrap().type_text("\x04");
+    wait_until_exited(window.state(), tab);
+    window.run_steps(2);
+    assert_eq!(window.state().removal_stops(0, None).terminals, 0);
+    window.state_mut().close_tabs(0, Command::close(tab));
+    let app = window.state();
+    assert!(app.conv.confirm_prompt.is_none(), "nothing runs any more");
+    assert!(!tabs(app).contains(&tab));
+}
+
 #[test]
 fn a_shell_that_has_not_started_cannot_be_restarted() {
     use egui_kittest::kittest::NodeT as _;
