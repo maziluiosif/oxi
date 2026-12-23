@@ -29,6 +29,7 @@ Terminal tabs get what they lack, everything that opens in the panel opens as a 
 - The terminal's right-click menu has "Find in Terminal".
 - *(default)* As in the panel, a one-line selection becomes the query, and a new search starts at the newest match.
 - *(default)* A search isn't saved across restarts.
+- *(default)* ⌘F / Ctrl+F works whenever a terminal tab is in front, also when the focus is elsewhere.
 
 ### Rename
 
@@ -40,26 +41,32 @@ Terminal tabs get what they lack, everything that opens in the panel opens as a 
 
 - The tab's menu has "Restart Shell". It starts a fresh shell in the tab's directory and keeps the tab's place and name.
 - It asks first if a program is running, as closing the tab does.
+  - Where a program can't be told from an idle shell, both ask for as long as the shell runs. That is on Windows and in an SSH worktree, where only `ssh` runs on this machine.
 - Earlier output stays, above a dim "— restarted —" line.
 - When its shell has exited, the tab stays open and shows a "Restart" button.
   - *(default)* So does a tab whose shell couldn't start.
+  - *(default)* The shell's own exit counts. A program it left in the background may go on printing, and closing the tab doesn't ask about that one.
 - On Windows, the shell chosen in Settings applies to new and restarted terminals. Choosing one stops nothing.
 
 ### Running dot
 
 - A terminal tab shows a small dot while a program runs in it. It doesn't look like a chat's status glyph.
-- On Windows an ordinary terminal shows none, since a program can't be told from an idle shell there. An agent's terminal shows it on every platform.
+- On Windows and in an SSH worktree an ordinary terminal shows none, since a program can't be told from an idle shell there. An agent's terminal shows it on every platform.
 
 ### "Open in terminal"
 
 - It opens a new terminal tab in the worktree root with the command typed at its prompt, not run. Several lines become one, as today.
 - While split, the tab opens in the group the chat isn't in; otherwise in front in the only group. It never creates a split.
+- *(default)* The command is typed once the shell has printed something and then been quiet for 150 ms, or after 3 s, since no shell says when it is ready.
+  - Known limit: a slow start-up file, or an SSH host that shows a banner before its prompt, can get the text early. It may then show twice or lose its end. It is never run.
 
 ### Agents' terminals
 
 - A terminal that an agent starts opens as a background tab at the end of its chat's group, in the chat's worktree. It never takes focus or changes which tab is in front.
   - *(default)* If the chat has no tab, it opens at the end of the focused group.
 - When its command ends, for whatever reason, the tab closes by itself unless the user has looked at it, which means it was in front of a shown group. Once looked at, it stays until the user closes it.
+  - *(default)* A pinned tab stays. Once unpinned it follows the same rule: if its command has ended and the user hasn't looked at it, it closes then.
+  - *(default)* While it has no tab, because no folder is open or the tabs are loading, its command ends with its workspace: when a folder is opened, or the worktree is removed.
 - Closing it while the command runs asks first, since that stops the agent's command.
 - It is not saved: it doesn't come back after a restart, nor through ⌘⇧T *(default)*.
 - It has no "Restart Shell", because the agent owns the command. *(default)* It can be renamed, searched and added to a chat like any other.
