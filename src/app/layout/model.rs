@@ -632,6 +632,7 @@ impl Layout {
     }
 
     /// The first side's share of the outermost split, while split.
+    #[cfg(test)]
     pub(crate) fn split_ratio(&self) -> Option<f32> {
         match self.root {
             SplitNode::Split { ratio, .. } => Some(ratio),
