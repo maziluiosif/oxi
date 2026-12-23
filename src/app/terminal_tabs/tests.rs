@@ -78,6 +78,14 @@ fn strip(app: &OxiApp, wi: usize) -> Vec<TabKey> {
         .collect()
 }
 
+/// Opens a terminal tab in front, its shell to start in `cwd`.
+fn open_in(cwd: &Path) -> Command {
+    Command::OpenTerminal {
+        cwd: cwd.to_path_buf(),
+        place: Place::Active,
+    }
+}
+
 fn chat_key(app: &OxiApp, wi: usize, si: usize) -> TabKey {
     TabKey::Chat(app.tab_chat_ref(wi, si))
 }
@@ -229,12 +237,7 @@ fn terminal_tabs_come_back_after_a_restart_with_a_fresh_shell_in_their_directory
     };
 
     let mut first = launch();
-    first.apply_layout(
-        0,
-        Command::OpenTerminal {
-            cwd: server.clone(),
-        },
-    );
+    first.apply_layout(0, open_in(&server));
     let tab = first.terminal_tab_in_front().unwrap();
     first.start_terminal_tab_shell(&egui::Context::default(), 0, tab, (24, 80));
     first.flush_layout_json();
@@ -579,7 +582,7 @@ fn wait_for_text(app: &OxiApp, wi: usize, tab: TabId, text: &str) {
 fn quitting_keeps_a_terminal_tabs_output_and_the_next_launch_shows_it_above_a_fresh_shell() {
     let (dir, root) = scratch("scrollback-restart");
     let mut first = launch(&dir, &root);
-    first.apply_layout(0, Command::OpenTerminal { cwd: root.clone() });
+    first.apply_layout(0, open_in(&root));
     let tab = first.terminal_tab_in_front().unwrap();
     printed(&mut first, 0, tab, "cargo build\\nFinished in 3.2s\\n");
 
@@ -604,7 +607,7 @@ fn quitting_keeps_a_terminal_tabs_output_and_the_next_launch_shows_it_above_a_fr
 fn a_terminal_tab_not_shown_since_launch_keeps_its_saved_scrollback_through_the_next_quit() {
     let (dir, root) = scratch("scrollback-unshown");
     let mut first = launch(&dir, &root);
-    first.apply_layout(0, Command::OpenTerminal { cwd: root.clone() });
+    first.apply_layout(0, open_in(&root));
     let tab = first.terminal_tab_in_front().unwrap();
     printed(&mut first, 0, tab, "kept\\n");
     first.save_terminal_scrollback();
@@ -626,7 +629,7 @@ fn a_terminal_tab_not_shown_since_launch_keeps_its_saved_scrollback_through_the_
 fn closing_a_terminal_tab_deletes_its_saved_scrollback() {
     let (dir, root) = scratch("scrollback-close");
     let mut app = launch(&dir, &root);
-    app.apply_layout(0, Command::OpenTerminal { cwd: root.clone() });
+    app.apply_layout(0, open_in(&root));
     let tab = app.terminal_tab_in_front().unwrap();
     printed(&mut app, 0, tab, "soon gone\\n");
     app.save_terminal_scrollback();
@@ -683,12 +686,7 @@ fn the_bottom_panels_terminals_keep_no_scrollback() {
 fn a_terminal_tab_whose_directory_is_gone_starts_its_shell_in_the_worktree_root() {
     let (dir, root) = scratch("gone-cwd");
     let mut app = launch(&dir, &root);
-    app.apply_layout(
-        0,
-        Command::OpenTerminal {
-            cwd: root.join("deleted"),
-        },
-    );
+    app.apply_layout(0, open_in(&root.join("deleted")));
     let tab = app.terminal_tab_in_front().unwrap();
 
     assert_eq!(app.terminal_tab_cwd(0, tab), root);

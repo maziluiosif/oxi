@@ -210,7 +210,10 @@ fn terminal_tabs_keep_their_directory_and_title_across_a_save_and_load() {
     let dir = TempDir::new("terminal-cwd");
     let mut fx = Fixture::new();
     let cwd = root().join("server");
-    fx.apply(Command::OpenTerminal { cwd: cwd.clone() });
+    fx.apply(Command::OpenTerminal {
+        cwd: cwd.clone(),
+        place: Place::Active,
+    });
     let tab = fx.layout().active_tab().unwrap();
     assert!(fx.store.set_terminal_title(&root(), tab, "zsh".into()));
     assert!(
@@ -236,7 +239,10 @@ fn terminal_tabs_keep_their_directory_and_title_across_a_save_and_load() {
 fn a_terminal_tabs_name_is_saved_apart_from_its_title() {
     let dir = TempDir::new("terminal-name");
     let mut fx = Fixture::new();
-    fx.apply(Command::OpenTerminal { cwd: root() });
+    fx.apply(Command::OpenTerminal {
+        cwd: root(),
+        place: Place::Active,
+    });
     let tab = fx.layout().active_tab().unwrap();
     fx.store.set_terminal_title(&root(), tab, "zsh".into());
     let mut name = |name: &str| fx.store.set_terminal_name(&root(), tab, name);
@@ -252,6 +258,33 @@ fn a_terminal_tabs_name_is_saved_apart_from_its_title() {
 
     assert!(fx.store.set_terminal_name(&root(), tab, " "));
     assert_eq!(fx.layout().tab(tab).unwrap().name(), None);
+}
+
+#[test]
+fn an_agents_terminal_is_not_saved_and_its_group_shows_the_tab_before_it() {
+    let dir = TempDir::new("agents-terminal");
+    let mut fx = Fixture::new();
+    let kept = fx.open(file("a.rs"));
+    fx.apply(Command::OpenAgentTerminal {
+        place: Place::Active,
+    });
+    let tabs = fx
+        .layout()
+        .group(fx.layout().active_group())
+        .unwrap()
+        .tabs();
+    let [_, agents] = tabs[..] else {
+        panic!("two tabs")
+    };
+    fx.apply(Command::Focus(agents));
+    fx.store.set_terminal_name(&root(), agents, "server");
+
+    save(&dir.json(), &fx.file());
+
+    let loaded = load(&dir.json()).file;
+    let layout = &loaded.worktrees[&root()];
+    assert_eq!(layout.group(layout.active_group()).unwrap().tabs(), [kept]);
+    assert_eq!(layout.active_tab(), Some(kept));
 }
 
 #[test]

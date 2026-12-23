@@ -625,10 +625,11 @@ fn encode_node(node: &SplitNode) -> NodeDto {
 }
 
 /// The tab as written, or `None` for a tab that is not saved: diffs and commits (cheap to
-/// rebuild from git), owned chats (their lead shows them), chats never sent a message (they
-/// have no session file to come back to) and paths JSON can't hold.
+/// rebuild from git), owned chats (their lead shows them), agents' terminals (their command ends
+/// with oxi), chats never sent a message (they have no session file to come back to) and paths
+/// JSON can't hold.
 fn encode_tab(tab: &Tab) -> Option<TabDto> {
-    if tab.view_only {
+    if tab.view_only || tab.agents_terminal {
         return None;
     }
     let kind = match &tab.key {
@@ -781,6 +782,7 @@ fn decode_tab(dto: TabDto) -> Option<Tab> {
         pinned: dto.pinned,
         preview: dto.preview,
         view_only: false,
+        agents_terminal: false,
         draft,
         cwd,
         title,

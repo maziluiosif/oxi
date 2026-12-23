@@ -23,7 +23,7 @@ use eframe::egui::{self, FontId, Ui};
 use super::OxiApp;
 use super::add_to_chat::add_to_chat_label;
 use super::layout::persist;
-use super::layout::{Command, TabId, TabKey};
+use super::layout::{Command, Place, TabId, TabKey};
 use super::layouts::Renaming;
 use super::tab_strip::StripTab;
 use super::terminal_find::{TerminalFindState, take_escape_key, take_find_key, take_step_key};
@@ -159,7 +159,11 @@ impl OxiApp {
             }
             return;
         }
-        self.apply_layout(wi, Command::OpenTerminal { cwd: root });
+        let open = Command::OpenTerminal {
+            cwd: root,
+            place: Place::Active,
+        };
+        self.apply_layout(wi, open);
         self.focus_active_view_next_frame();
     }
 

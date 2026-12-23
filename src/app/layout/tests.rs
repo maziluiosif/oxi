@@ -693,10 +693,16 @@ fn a_new_terminal_opens_in_front_at_the_end_of_the_active_group_in_its_directory
     let (mut f, [a, ..]) = split_fixture();
     f.apply(Command::Focus(a));
     let first = Path::new(ROOT).join("first");
-    f.apply(Command::OpenTerminal { cwd: first.clone() });
+    f.apply(Command::OpenTerminal {
+        cwd: first.clone(),
+        place: Place::Active,
+    });
     let first_tab = f.layout().active_tab().unwrap();
 
-    let effects = f.apply(Command::OpenTerminal { cwd: root() });
+    let effects = f.apply(Command::OpenTerminal {
+        cwd: root(),
+        place: Place::Active,
+    });
 
     assert_eq!(effects, vec![]);
     assert_eq!(
@@ -716,6 +722,73 @@ fn a_new_terminal_opens_in_front_at_the_end_of_the_active_group_in_its_directory
     let cwd = |tab| f.layout().tab(tab).unwrap().cwd().map(Path::to_path_buf);
     assert_eq!(cwd(first_tab), Some(first));
     assert_eq!(cwd(second_tab), Some(root()));
+}
+
+#[test]
+fn a_terminal_opened_in_the_other_group_comes_to_the_front_there() {
+    let (mut f, [a, b, c]) = split_fixture();
+    f.apply(Command::Focus(a));
+
+    f.apply(Command::OpenTerminal {
+        cwd: root(),
+        place: Place::Beside,
+    });
+
+    let terminal = f.layout().active_tab().unwrap();
+    assert_eq!(f.layout().tab(terminal).unwrap().cwd(), Some(&*root()));
+    assert_eq!(tab_ids(&f), vec![vec![a, b], vec![c, terminal]]);
+}
+
+/// Opens an agent's terminal and returns its tab, as the app learns it.
+fn agents_terminal(f: &mut Fixture, place: Place) -> TabId {
+    let effects = f.apply(Command::OpenAgentTerminal { place });
+    let [Effect::AgentTerminalOpened(tab)] = effects[..] else {
+        panic!("expected the new tab, got {effects:?}")
+    };
+    tab
+}
+
+#[test]
+fn an_agents_terminal_opens_behind_at_the_end_of_the_given_group() {
+    let (mut f, [a, b, c]) = split_fixture();
+    let [left, right] = f.layout().groups()[..] else {
+        panic!("two groups")
+    };
+
+    let beside = agents_terminal(&mut f, Place::In(left));
+    let here = agents_terminal(&mut f, Place::Active);
+
+    assert_eq!(tab_ids(&f), vec![vec![a, b, beside], vec![c, here]]);
+    assert_eq!(f.layout().active_group(), right);
+    assert_eq!(f.layout().group(left).unwrap().active(), Some(b));
+    assert_eq!(f.layout().group(right).unwrap().active(), Some(c));
+    let agents = |tab| f.layout().tab(tab).unwrap().agents_terminal();
+    assert!(agents(beside) && agents(here));
+    assert!(!agents(c));
+}
+
+#[test]
+fn an_agents_terminal_leaves_the_worktree_in_front_and_never_comes_back() {
+    let mut f = Fixture::new();
+    f.add_worktree(&other());
+    let open = Command::OpenAgentTerminal {
+        place: Place::Active,
+    };
+    f.store.apply(&other(), open, &f.world);
+    assert_eq!(f.store.active_worktree(), Some(root().as_path()));
+
+    let kept = f.open(file("a.rs"));
+    let tab = agents_terminal(&mut f, Place::Active);
+    f.world.busy_terminals.insert(tab);
+    let effects = f.apply(Command::close(tab));
+    assert_eq!(
+        confirm_items(&effects),
+        vec![ConfirmItem::RunningTerminal(tab)]
+    );
+    f.apply(agree(effects));
+
+    assert_eq!(f.apply(Command::Reopen), vec![]);
+    assert_eq!(tab_ids(&f), vec![vec![kept]]);
 }
 
 #[test]
@@ -1428,7 +1501,10 @@ fn close_all_editor_tabs_leaves_pinned_tabs_chats_and_terminals_and_asks_once() 
     f.apply(Command::Pin(pinned));
     let a = f.open(file("a.rs"));
     f.open(file("b.rs"));
-    f.apply(Command::OpenTerminal { cwd: root() });
+    f.apply(Command::OpenTerminal {
+        cwd: root(),
+        place: Place::Active,
+    });
     f.open(TabKey::Scratchpad);
     for name in ["a.rs", "p.rs"] {
         f.world
@@ -2587,7 +2663,7 @@ fn invariants_hold_after_any_sequence_of_commands() {
                 Place::In(group),
             ][rng.below(5)]
             .clone();
-            let command = match rng.below(23) {
+            let command = match rng.below(24) {
                 n @ (19 | 20) => {
                     f.go(n == 19);
                     continue;
@@ -2626,6 +2702,7 @@ fn invariants_hold_after_any_sequence_of_commands() {
                     place,
                     reveal: [Reveal::Focus, Reveal::Front, Reveal::Background][rng.below(3)],
                 },
+                22 => Command::OpenAgentTerminal { place },
                 _ => Command::Open {
                     key,
                     place: Place::Active,

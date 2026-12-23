@@ -77,8 +77,8 @@ impl Worktree {
         match command {
             Command::Open { key, place } => self.open(key, place, false, facts),
             Command::Preview { key, place } => self.open(key, place, true, facts),
-            Command::OpenTerminal { cwd } => {
-                let outcome = self.open(TabKey::Terminal, Place::Active, false, facts);
+            Command::OpenTerminal { cwd, place } => {
+                let outcome = self.open(TabKey::Terminal, place, false, facts);
                 // A terminal always opens a tab of its own, in front.
                 if let Some(tab) = self
                     .layout
@@ -88,6 +88,18 @@ impl Worktree {
                     tab.cwd = Some(cwd);
                 }
                 outcome
+            }
+            Command::OpenAgentTerminal { place } => {
+                let (group, index) = self.slot(place);
+                let tab = Tab {
+                    agents_terminal: true,
+                    ..Tab::new(TabKey::Terminal)
+                };
+                let id = self.layout.insert(group, index, tab);
+                Outcome {
+                    effects: vec![Effect::AgentTerminalOpened(id)],
+                    shown: false,
+                }
             }
             Command::OpenBrowser { url, place, reveal } => self.open_browser(url, place, reveal),
             Command::NewUntitled => {

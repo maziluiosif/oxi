@@ -55,7 +55,7 @@ fn app_in_server(folder: &chat::Folder) -> (OxiApp, TabId) {
     let cwd = folder.0.join("server");
     std::fs::create_dir_all(&cwd).unwrap();
     let mut app = chat::app(folder);
-    app.apply_layout(0, Command::OpenTerminal { cwd });
+    app.apply_layout(0, open_in(&cwd));
     app.focus_active_view_next_frame();
     let tab = app.terminal_tab_in_front().unwrap();
     (app, tab)
@@ -222,7 +222,7 @@ fn a_restart_that_fails_says_why_and_keeps_what_the_tab_had() {
     let mut app = chat::app(&folder);
     // No program takes an argument with a NUL in it, so `ssh` can't be started here.
     let cwd = PathBuf::from("ssh://nowhere/\0");
-    app.apply_layout(0, Command::OpenTerminal { cwd });
+    app.apply_layout(0, open_in(&cwd));
     let tab = app.terminal_tab_in_front().unwrap();
     put_shell(&mut app, tab, "exec sleep 60");
     let root = app.layout_root(0);

@@ -41,11 +41,12 @@ pub(crate) enum Place {
     /// The end of the other group, splitting the view if there is only one group (⌥-click).
     Other,
     /// The end of the other group while split, else of the active group: `/browser <url>`, a PDF
-    /// link. Unlike [`Place::Other`], it never splits the view.
+    /// link, a chat's command in a terminal. Unlike [`Place::Other`], it never splits the view.
     Beside,
     /// Right after this tab: a fork after its source, a popup after the page that opened it.
     After(TabId),
-    /// The end of this group, or of the active group if it is gone: a page an agent opens.
+    /// The end of this group, or of the active group if it is gone: a page or a terminal an agent
+    /// opens.
     In(GroupId),
 }
 
@@ -74,9 +75,16 @@ pub(crate) enum Command {
         key: TabKey,
         place: Place,
     },
-    /// Opens a new terminal tab whose shell starts in `cwd`, at the end of the active group (⌘T).
+    /// Opens a new terminal tab whose shell starts in `cwd`, in front (⌘T).
     OpenTerminal {
         cwd: PathBuf,
+        place: Place,
+    },
+    /// Opens a tab for a terminal an agent started, behind its group's active tab (in an empty
+    /// group, it is the active tab). It is never saved. The [`Effect::AgentTerminalOpened`] it
+    /// returns names the tab.
+    OpenAgentTerminal {
+        place: Place,
     },
     /// Opens a new browser tab, always one of its own, on `url` (`None`: an empty page). The
     /// [`Effect::BrowserOpened`] it returns names the tab.
@@ -197,6 +205,8 @@ pub(crate) enum Effect {
     DropNewChat(ChatRef),
     /// Delete a deleted chat's composer draft.
     DeleteChatDraft(ChatRef),
+    /// This tab is new, for a terminal an agent started.
+    AgentTerminalOpened(TabId),
     KillTerminal(TabId),
     DeleteScrollback(TabId),
     /// This browser tab is new, or came back through ⌘⇧T, and no page belongs to it yet.

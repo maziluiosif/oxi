@@ -183,6 +183,8 @@ pub(crate) struct Tab {
     /// An owned chat (orchestrator worker, delegated task) shown from its lead: closing the tab
     /// closes only the view, and the tab is never saved.
     pub(super) view_only: bool,
+    /// A terminal an agent started: it runs the agent's command, and the tab is never saved.
+    pub(super) agents_terminal: bool,
     /// A file or untitled tab whose unsaved buffer is kept in a side file (hot exit): reconcile
     /// keeps it even when its file is gone, and closing it deletes the side file.
     pub(super) draft: Option<Draft>,
@@ -210,6 +212,7 @@ impl Tab {
             pinned: false,
             preview: false,
             view_only: false,
+            agents_terminal: false,
             draft: None,
             cwd: None,
             title: None,
@@ -234,6 +237,11 @@ impl Tab {
 
     pub(crate) fn view_only(&self) -> bool {
         self.view_only
+    }
+
+    /// Whether an agent started this terminal.
+    pub(crate) fn agents_terminal(&self) -> bool {
+        self.agents_terminal
     }
 
     /// The unsaved buffer kept for this tab across restarts, if any.
