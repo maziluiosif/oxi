@@ -4,7 +4,7 @@
 
 **Blocked by:** 03, 04
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`. Section "Keyboard and palette". Decision Q6.
 
