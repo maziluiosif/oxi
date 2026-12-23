@@ -694,7 +694,7 @@ fn the_content_is_what_it_was_when_the_action_was_triggered() {
     add_editor_selection(&mut window, &folder);
 
     let editor = &mut window.state_mut().conv.editor;
-    editor.editor_selection_chars = Some((0, 2));
+    editor.side.editor_selection_chars = Some((0, 2));
     let document = editor.active_document_mut().unwrap();
     document.content = "changed".to_owned();
     document.content_revision += 1;
@@ -884,7 +884,7 @@ fn cancelling_goes_back_to_the_editor_and_its_selection() {
 
         let app = window.state();
         assert!(app.editor_in_front());
-        assert_eq!(app.conv.editor.editor_selection_chars, Some((0, 20)));
+        assert_eq!(app.conv.editor.side.editor_selection_chars, Some((0, 20)));
     }
 
     // From its menu, which takes the focus from the editor first.

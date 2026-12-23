@@ -469,7 +469,7 @@ impl OxiApp {
             );
         }
         match self.group_body(group) {
-            Body::Editor => self.render_text_editor(ui),
+            Body::Editor => self.render_text_editor(ui, group),
             Body::OtherEditor(tab) => self.render_other_editor(ui, tab),
             Body::OtherChat(key) => self.render_other_chat(ui, key),
             Body::Browser(tab) => self.render_browser_tab(ui, tab),

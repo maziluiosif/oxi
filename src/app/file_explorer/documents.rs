@@ -528,8 +528,8 @@ impl OxiApp {
         state.store(ctx, id);
     }
 
-    pub(super) fn reload_active_editor_file(&mut self) {
-        let Some(document) = self.conv.editor.active_document_mut() else {
+    pub(super) fn reload_editor_file(&mut self, index: usize) {
+        let Some(document) = self.conv.editor.documents.get_mut(index) else {
             return;
         };
         match document.reload_from_disk() {

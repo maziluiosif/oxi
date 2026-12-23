@@ -304,8 +304,12 @@ impl OxiApp {
 
     /// The editor for a file tab whose file could not be opened (or is still on its way from a
     /// remote host): why, in place of the text.
-    pub(super) fn render_unopened_file_tab(&mut self, ui: &mut eframe::egui::Ui) {
-        let Some((_, TabKey::File(path))) = self.editor_tab() else {
+    pub(super) fn render_unopened_file_tab(
+        &mut self,
+        ui: &mut eframe::egui::Ui,
+        pane: &super::EditorPane,
+    ) {
+        let TabKey::File(path) = &pane.key else {
             return;
         };
         let note = if self.file_tab_gone(path) {

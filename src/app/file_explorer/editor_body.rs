@@ -17,7 +17,7 @@ use super::editor_paint::{
 };
 use super::editor_text::EditorText;
 use super::support::apply_definition_underline;
-use super::{EditorLayoutCache, line_layout, minimap, syntax_window};
+use super::{EditorLayoutCache, EditorPane, line_layout, minimap, syntax_window};
 
 pub(super) type EditorScrollOutput = egui::scroll_area::ScrollAreaOutput<(
     Vec<(usize, f32)>,
@@ -33,8 +33,8 @@ pub(super) type EditorScrollOutput = egui::scroll_area::ScrollAreaOutput<(
 )>;
 
 impl OxiApp {
-    pub(super) fn render_editor_body(&mut self, ui: &mut Ui) {
-        let Some(index) = self.conv.editor.active else {
+    pub(super) fn render_editor_body(&mut self, ui: &mut Ui, pane: &EditorPane) {
+        let Some(index) = pane.document else {
             return;
         };
         let extension =
@@ -65,29 +65,25 @@ impl OxiApp {
             std::mem::take(&mut self.conv.editor.goto_definition_requested);
         // Keep match geometry for one extra frame while Find closes so Escape/X can
         // apply the current match caret before the panel disappears.
-        let find_results = if self.conv.editor.find_open
-            || self.conv.editor.find_select_pending
-            || self.conv.editor.find_focus_editor_pending
-        {
-            self.conv.editor.find_results()
-        } else {
-            Arc::default()
-        };
+        let side = self.conv.editor.side_of(pane);
+        let find_results =
+            if side.find_open || side.find_select_pending || side.find_focus_editor_pending {
+                self.conv.editor.find_results(pane)
+            } else {
+                Arc::default()
+            };
         let find_ranges: &[std::ops::Range<usize>] = &find_results.ranges;
-        let active_find_match = (!find_ranges.is_empty()).then(|| {
-            self.conv
-                .editor
-                .find_active_match
-                .min(find_ranges.len() - 1)
-        });
-        let select_find_match = self.conv.editor.find_select_pending && active_find_match.is_some();
-        let reveal_find_match = (select_find_match || self.conv.editor.find_reveal_pending)
-            && active_find_match.is_some();
-        let focus_editor_for_find = std::mem::take(&mut self.conv.editor.find_focus_editor_pending);
+        let side = self.conv.editor.side_of_mut(pane);
+        let active_find_match =
+            (!find_ranges.is_empty()).then(|| side.find_active_match.min(find_ranges.len() - 1));
+        let select_find_match = side.find_select_pending && active_find_match.is_some();
+        let reveal_find_match =
+            (select_find_match || side.find_reveal_pending) && active_find_match.is_some();
+        let focus_editor_for_find = std::mem::take(&mut side.find_focus_editor_pending);
+        side.find_select_pending = false;
+        side.find_reveal_pending = false;
         let focus_editor_requested =
             focus_editor_for_find || std::mem::take(&mut self.conv.editor.focus_editor_next_frame);
-        self.conv.editor.find_select_pending = false;
-        self.conv.editor.find_reveal_pending = false;
         let logical_line_count = self.conv.editor.documents[index]
             .minimap_cache
             .as_ref()
@@ -1969,7 +1965,7 @@ impl OxiApp {
                     state.store(ui.ctx(), id);
                 }
                 ui.ctx().memory_mut(|memory| memory.request_focus(id));
-                self.conv.editor.navigation_cursor_char = end.index.0;
+                self.conv.editor.side_of_mut(pane).navigation_cursor_char = end.index.0;
                 ui.ctx().request_repaint();
             }
 
@@ -1979,7 +1975,7 @@ impl OxiApp {
 
             goto_definition_byte = scroll_output.inner.3;
             if let Some(caret_char) = scroll_output.inner.5 {
-                self.conv.editor.navigation_cursor_char = caret_char;
+                self.conv.editor.side_of_mut(pane).navigation_cursor_char = caret_char;
             }
 
             // The minimap is outside the editor ScrollArea. Its own narrow scroll strip is painted
@@ -2076,7 +2072,7 @@ impl OxiApp {
                 );
             }
         });
-        self.conv.editor.editor_selection_chars = editor_selection;
+        self.conv.editor.side_of_mut(pane).editor_selection_chars = editor_selection;
         if add_to_chat_picked {
             self.add_editor_to_chat(ui.ctx());
         }
@@ -2201,7 +2197,7 @@ mod tests {
         };
         app.restore_layouts();
         app.conv.editor.documents.push(doc);
-        app.conv.editor.active = Some(0);
+        app.show_document(0);
 
         let mut theme_ready = false;
         let mut harness = egui_kittest::Harness::builder()
@@ -2213,7 +2209,7 @@ mod tests {
                         theme_ready = true;
                         return;
                     }
-                    app.render_editor_body(ui);
+                    app.render_editor_body(ui, &app.followed_pane().unwrap());
                 },
                 app,
             );
@@ -2315,7 +2311,7 @@ mod tests {
         };
         app.restore_layouts();
         app.conv.editor.documents.push(doc);
-        app.conv.editor.active = Some(0);
+        app.show_document(0);
 
         let mut theme_ready = false;
         let mut harness = egui_kittest::Harness::builder()
@@ -2327,7 +2323,7 @@ mod tests {
                         theme_ready = true;
                         return;
                     }
-                    app.render_editor_body(ui);
+                    app.render_editor_body(ui, &app.followed_pane().unwrap());
                 },
                 app,
             );

@@ -137,12 +137,13 @@ pub(super) fn image_uri(ctx: &egui::Context, path: &Path) -> String {
 }
 
 impl OxiApp {
-    pub(super) fn render_media_view(&mut self, ui: &mut Ui, kind: MediaKind) {
-        let Some(document) = self.conv.editor.active_document_mut() else {
+    /// Document `index`, a file with a preview in place of the editor.
+    pub(super) fn render_media_view(&mut self, ui: &mut Ui, index: usize, kind: MediaKind) {
+        let Some(document) = self.conv.editor.documents.get_mut(index) else {
             return;
         };
         if kind == MediaKind::Image && document.diff.is_some() {
-            self.render_image_diff(ui);
+            self.render_image_diff(ui, index);
             return;
         }
         reload_if_changed(ui.ctx(), document);

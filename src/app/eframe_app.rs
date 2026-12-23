@@ -710,8 +710,9 @@ impl OxiApp {
             && !self.conv.settings_page.open
             && self.editor_in_front()
             && self.conv.editor.active_document().is_some()
+            && let Some(pane) = self.followed_pane()
         {
-            self.conv.editor.open_find(find_replace);
+            self.conv.editor.open_find(&pane, find_replace);
             ctx.memory_mut(|memory| {
                 memory.request_focus(egui::Id::new(super::file_explorer::FIND_FIELD_ID));
             });
@@ -720,8 +721,9 @@ impl OxiApp {
             && !self.conv.settings_page.open
             && self.editor_in_front()
             && self.conv.editor.active_document().is_some()
+            && let Some(pane) = self.followed_pane()
         {
-            self.conv.editor.find_step(find_next);
+            self.conv.editor.find_step(&pane, find_next);
         }
         if goto_definition
             && !self.conv.settings_page.open
@@ -778,8 +780,11 @@ impl OxiApp {
         if escape && self.conv.editor.file_picker_open {
             self.dismiss_file_picker(ctx);
             take_escape();
-        } else if escape && self.conv.editor.find_open {
-            self.conv.editor.close_find();
+        } else if escape
+            && self.conv.editor.side.find_open
+            && let Some(pane) = self.followed_pane()
+        {
+            self.conv.editor.close_find(&pane);
             take_escape();
         } else if escape && self.chat_find_open() && !self.conv.settings_page.open {
             self.close_chat_find(self.active_session_key());

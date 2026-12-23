@@ -261,10 +261,17 @@ impl OxiApp {
 }
 
 impl OxiApp {
-    /// Whether the shown document is a restored buffer whose file changed on disk while oxi was
-    /// closed, and the user has not picked what to do yet.
+    /// Whether the document the editor follows says it changed on disk.
+    #[cfg(test)]
     pub(crate) fn changed_on_disk_shown(&self) -> bool {
-        self.conv.editor.active_document().is_some_and(|d| {
+        let active = self.conv.editor.active;
+        active.is_some_and(|index| self.changed_on_disk(index))
+    }
+
+    /// Whether document `index` is a restored buffer whose file changed on disk while oxi was
+    /// closed, and the user has not picked what to do yet.
+    fn changed_on_disk(&self, index: usize) -> bool {
+        self.conv.editor.documents.get(index).is_some_and(|d| {
             d.is_dirty()
                 && self
                     .conv
@@ -275,16 +282,13 @@ impl OxiApp {
         })
     }
 
-    /// Above the shown document when its file changed on disk while oxi was closed: Compare
+    /// Above document `index` when its file changed on disk while oxi was closed: Compare
     /// (the file on disk against the buffer), Keep mine (the buffer stays, unsaved, now against
     /// the file as it is) or Reload from disk (the buffer is discarded).
-    pub(crate) fn render_changed_on_disk(&mut self, ui: &mut egui::Ui) {
-        if !self.changed_on_disk_shown() {
+    pub(crate) fn render_changed_on_disk(&mut self, ui: &mut egui::Ui, index: usize) {
+        if !self.changed_on_disk(index) {
             return;
         }
-        let Some(index) = self.conv.editor.active else {
-            return;
-        };
         let (mut compare, mut keep, mut reload) = (false, false, false);
         ui.horizontal(|ui| {
             ui.label(
@@ -303,7 +307,7 @@ impl OxiApp {
             self.conv.editor.file_drafts.changed_on_disk.remove(&path);
         } else if reload {
             self.conv.editor.file_drafts.changed_on_disk.remove(&path);
-            self.reload_active_editor_file();
+            self.reload_editor_file(index);
         }
     }
 }

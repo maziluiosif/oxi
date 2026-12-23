@@ -296,7 +296,7 @@ fn banner(app: OxiApp) -> egui_kittest::Harness<'static, OxiApp> {
                 0 => crate::theme::apply_theme(ui.ctx(), "dark"),
                 _ => {
                     frame(app);
-                    app.render_changed_on_disk(ui);
+                    app.render_changed_on_disk(ui, app.conv.editor.active.unwrap());
                 }
             },
             app,

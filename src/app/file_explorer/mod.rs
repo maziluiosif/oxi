@@ -1,6 +1,7 @@
 //! Workspace file explorer and multi-tab text editor.
 
 use super::OxiApp;
+use super::layout::GroupId;
 use crate::theme::c_warning_fg;
 use eframe::egui::{self, RichText, Ui};
 
@@ -14,6 +15,7 @@ mod editor_body;
 mod editor_commands;
 mod editor_logic;
 mod editor_paint;
+mod editor_pane;
 mod editor_prefs;
 mod editor_tabs;
 mod editor_text;
@@ -50,6 +52,7 @@ mod tests;
 pub(crate) use code_navigation::CodeNavState;
 pub(crate) use document_view::DocumentPreview;
 pub(crate) use editor_commands::chord_pending;
+pub(crate) use editor_pane::{EditorPane, EditorSide};
 pub(crate) use editor_tabs::digit;
 pub(crate) use file_picker::{PickerCache, PickerOutline, workspace_file_list};
 pub(crate) use file_tabs::{FileTabAction, FileTabLook, FileTabState};
@@ -72,31 +75,36 @@ pub(crate) use layout_cache::EditorLayoutCache;
 pub(crate) use media_view::MediaKind;
 
 impl OxiApp {
-    pub(crate) fn render_text_editor(&mut self, ui: &mut Ui) {
+    /// The editor of `group`: its file, diff or commit tab in front.
+    pub(crate) fn render_text_editor(&mut self, ui: &mut Ui, group: GroupId) {
         self.poll_code_navigation();
-        self.conv.editor.editor_area = Some((ui.ctx().cumulative_frame_nr(), ui.max_rect()));
-        self.render_editor_tabs(ui);
-        if self.patch_in_front().is_some() {
-            self.render_patch_tab(ui);
+        let Some(pane) = self.editor_pane(group) else {
+            return;
+        };
+        self.conv.editor.side_of_mut(&pane).editor_area =
+            Some((ui.ctx().cumulative_frame_nr(), ui.max_rect()));
+        self.render_editor_tabs(ui, &pane);
+        if self.shows_patch(&pane.key) {
+            self.render_patch_tab(ui, &pane);
             return;
         }
-        let Some(document) = self.conv.editor.active_document() else {
-            self.render_unopened_file_tab(ui);
+        let Some((index, document)) = pane.document.zip(self.conv.editor.document_of(&pane)) else {
+            self.render_unopened_file_tab(ui, &pane);
             return;
         };
         if let Some(kind) = document.media {
-            self.render_media_view(ui, kind);
+            self.render_media_view(ui, index, kind);
             return;
         }
 
         // A restored buffer whose file changed while oxi was closed (hot exit).
-        self.render_changed_on_disk(ui);
+        self.render_changed_on_disk(ui, index);
         // Changes to other lines merge in on their own (see `take_in_disk_text`); this is the
         // rest: a removed or unreadable file, or edits to the same lines on both sides.
         let external = self
             .conv
             .editor
-            .active_document()
+            .document_of(&pane)
             .filter(|document| document.externally_modified)
             .map(|document| (document.path.clone(), document.is_dirty()));
         if let Some((path, dirty)) = external {
@@ -112,7 +120,7 @@ impl OxiApp {
                         .color(c_warning_fg()),
                 );
                 if crate::ui::chrome::mini_button(ui, "Reload from disk").clicked() {
-                    self.request_reload_editor_file();
+                    self.request_reload_editor_file(index);
                 }
                 if dirty && crate::ui::chrome::mini_button(ui, "Keep mine").clicked() {
                     self.conv.editor.prompt = Some(super::state::EditorPrompt::Overwrite {
@@ -128,22 +136,19 @@ impl OxiApp {
             self.conv.editor.error = None;
         }
 
-        if self
-            .conv
-            .editor
-            .active_document()
-            .is_some_and(|document| document.shows_markdown_preview())
+        if let Some(document) = self.conv.editor.document_of(&pane)
+            && document.shows_markdown_preview()
         {
-            self.render_editor_markdown_preview(ui);
+            markdown_preview::render_preview(ui, &document.path, &document.content);
             return;
         }
 
-        if self.conv.editor.find_open {
+        if self.conv.editor.side_of(&pane).find_open {
             // Find floats over the bottom of the editor instead of participating in layout.
             // Opening/closing it therefore cannot resize the editor viewport or alter its scroll.
             let editor_rect = ui.available_rect_before_wrap();
-            self.render_editor_document(ui);
-            let panel_height = self.find_panel_height();
+            self.render_editor_document(ui, &pane);
+            let panel_height = self.find_panel_height(&pane);
             let panel_rect = egui::Rect::from_min_size(
                 egui::pos2(editor_rect.left(), editor_rect.bottom() - panel_height),
                 egui::vec2(editor_rect.width(), panel_height),
@@ -152,24 +157,24 @@ impl OxiApp {
                 egui::UiBuilder::new()
                     .max_rect(panel_rect)
                     .sense(egui::Sense::hover()),
-                |ui| self.render_find_replace(ui),
+                |ui| self.render_find_replace(ui, &pane),
             );
         } else {
-            self.render_editor_document(ui);
+            self.render_editor_document(ui, &pane);
         }
     }
 
-    /// The active document: its diff when diff mode is on, otherwise the plain editor.
-    fn render_editor_document(&mut self, ui: &mut Ui) {
+    /// The pane's document: its diff when diff mode is on, otherwise the plain editor.
+    fn render_editor_document(&mut self, ui: &mut Ui, pane: &EditorPane) {
         if self
             .conv
             .editor
-            .active_document()
+            .document_of(pane)
             .is_some_and(|document| document.diff.is_some())
         {
-            self.render_diff_editor(ui);
+            self.render_diff_editor(ui, pane);
         } else {
-            self.render_editor_body(ui);
+            self.render_editor_body(ui, pane);
         }
     }
 }

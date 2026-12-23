@@ -569,7 +569,9 @@ impl OxiApp {
     /// Show Explorer's Search with the query focused (⌘⇧F); a short single-line editor
     /// selection becomes the query.
     pub(crate) fn show_project_search(&mut self) {
-        if let Some(selected) = self.conv.editor.single_line_selection() {
+        if let Some(pane) = self.followed_pane()
+            && let Some(selected) = self.conv.editor.single_line_selection(&pane)
+        {
             self.conv.project_search.query = selected;
             self.conv.project_search.edited_at = Some(Instant::now() - DEBOUNCE);
         }
@@ -601,7 +603,10 @@ impl OxiApp {
         let Some(language) = crate::code_nav::language_for_path(&document.path) else {
             return;
         };
-        let cursor = char_index_to_byte(&document.content, self.conv.editor.navigation_cursor_char);
+        let cursor = char_index_to_byte(
+            &document.content,
+            self.conv.editor.side.navigation_cursor_char,
+        );
         let Some(target) = crate::code_nav::reference_target(language, &document.content, cursor)
         else {
             self.conv.editor.error = Some("No identifier at the caret.".into());
@@ -745,8 +750,10 @@ impl OxiApp {
             return;
         }
         if let Some(current) = self.conv.editor.active_document() {
-            let byte =
-                char_index_to_byte(&current.content, self.conv.editor.navigation_cursor_char);
+            let byte = char_index_to_byte(
+                &current.content,
+                self.conv.editor.side.navigation_cursor_char,
+            );
             self.conv
                 .editor
                 .navigation_back
@@ -1704,7 +1711,7 @@ mod tests {
         let mut app = OxiApp::new();
         app.active_workspace_mut().root_path = root.display().to_string();
         app.open_editor_file(file);
-        app.conv.editor.navigation_cursor_char = "fn ne".len();
+        app.conv.editor.side.navigation_cursor_char = "fn ne".len();
 
         app.find_references_at_caret(&egui::Context::default());
         assert!(app.explorer_shown(ExplorerView::Search));

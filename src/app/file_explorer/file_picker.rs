@@ -278,7 +278,7 @@ impl OxiApp {
         self.conv.editor.file_picker_origin = self.conv.editor.active_document().map(|document| {
             let caret = super::editor_text::byte_index(
                 &document.content,
-                self.conv.editor.navigation_cursor_char,
+                self.conv.editor.side.navigation_cursor_char,
             );
             (document.path.clone(), caret)
         });
@@ -1507,6 +1507,7 @@ impl OxiApp {
         let area = self
             .conv
             .editor
+            .side
             .editor_area
             .filter(|(drawn, rect)| *drawn == frame_nr && rect.width() >= 320.0)
             .map_or_else(|| ctx.content_rect(), |(_, rect)| rect);

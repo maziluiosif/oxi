@@ -17,7 +17,7 @@ use eframe::egui::{self, Ui};
 
 use super::super::OxiApp;
 use super::super::layout::{Place, TabKey};
-use super::{DiffSource, DocumentDiff, MediaKind};
+use super::{DiffSource, DocumentDiff, EditorPane, MediaKind};
 use crate::git::GitOp;
 use crate::ui::diff_view::{BlockAction, DiffView};
 
@@ -354,17 +354,22 @@ impl OxiApp {
         }
     }
 
-    /// The tab in front when it shows Git's patch: a commit, or a diff of a file with no text.
+    /// Whether a tab with `key` shows Git's patch: a commit, or a diff of a file with no text.
+    pub(super) fn shows_patch(&self, key: &TabKey) -> bool {
+        match key {
+            TabKey::Commit(_) => true,
+            TabKey::Diff { .. } => {
+                let slot = (self.layout_root(self.conv.active_workspace), key.clone());
+                self.conv.editor.file_tabs.diffs.patches.contains_key(&slot)
+            }
+            _ => false,
+        }
+    }
+
+    /// The tab the editor follows when it shows Git's patch.
     pub(crate) fn patch_in_front(&self) -> Option<TabKey> {
         let (_, key) = self.editor_tab()?;
-        let slot = (self.layout_root(self.conv.active_workspace), key.clone());
-        match key {
-            TabKey::Commit(_) => Some(key.clone()),
-            TabKey::Diff { .. } if self.conv.editor.file_tabs.diffs.patches.contains_key(&slot) => {
-                Some(key.clone())
-            }
-            _ => None,
-        }
+        self.shows_patch(key).then(|| key.clone())
     }
 
     /// The patch the tab in front shows, once Git has sent it.
@@ -382,13 +387,13 @@ impl OxiApp {
             .as_deref()
     }
 
-    /// Draws the patch of the tab in front, taking Git's answer when it is this tab's.
-    pub(super) fn render_patch_tab(&mut self, ui: &mut Ui) {
-        let Some(key) = self.patch_in_front() else {
-            return;
-        };
-        let repo_key = self.repo_key(&key);
-        let slot = (self.layout_root(self.conv.active_workspace), key);
+    /// Draws the patch of the pane's tab.
+    pub(super) fn render_patch_tab(&mut self, ui: &mut Ui, pane: &EditorPane) {
+        let repo_key = self.repo_key(&pane.key);
+        let slot = (
+            self.layout_root(self.conv.active_workspace),
+            pane.key.clone(),
+        );
         let root = PathBuf::from(&self.active_workspace().root_path);
         // Asked per row and frame: a remote file is assumed to be there.
         let remote = crate::vfs::is_remote(&root);

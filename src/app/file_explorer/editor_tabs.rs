@@ -7,6 +7,7 @@ use eframe::egui::{self, Align, FontId, Frame, Layout, Margin, Ui};
 use crate::theme::*;
 
 use super::super::OxiApp;
+use super::EditorPane;
 
 pub(super) fn disambiguated_tab_labels(paths: &[&Path]) -> Vec<String> {
     paths
@@ -56,11 +57,8 @@ impl OxiApp {
     /// The editor's header row: the Markdown preview toggle, and no row at all for any other
     /// document. The open files, diffs and commits are tabs of the strip above (see
     /// `file_tabs`), with back / forward at its left.
-    pub(super) fn render_editor_tabs(&mut self, ui: &mut Ui) {
-        let Some(index) = self.conv.editor.active else {
-            return;
-        };
-        let Some(document) = self.conv.editor.documents.get_mut(index) else {
+    pub(super) fn render_editor_tabs(&mut self, ui: &mut Ui, pane: &EditorPane) {
+        let (_, Some(document)) = self.conv.editor.parts_of(pane) else {
             return;
         };
         // A diff shows the file's changes, not its preview.

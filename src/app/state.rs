@@ -192,35 +192,8 @@ pub struct EditorState {
     /// Active tab remembered while the chat/agent view is shown.
     pub hidden_active: Option<usize>,
     pub error: Option<String>,
-    pub find_open: bool,
-    /// Whether the bottom search panel also shows replacement controls.
-    pub find_replace_open: bool,
-    pub find_query: String,
-    /// Regex / case-sensitive / whole-word toggles.
-    pub find_options: super::file_explorer::FindOptions,
-    pub replace_query: String,
-    /// Selected occurrence in the active document's current search results.
-    pub find_active_match: usize,
-    pub find_last_query: String,
-    pub find_last_options: super::file_explorer::FindOptions,
-    /// Byte offset the incremental search starts from: the editor selection when Find opened.
-    pub find_origin_byte: usize,
-    /// Matches for the active document, reused until its text, the query or the options change.
-    pub find_cache: Option<super::file_explorer::FindCache>,
-    /// Select the whole Find query on its next render, so typing replaces it.
-    pub find_select_query_next_frame: bool,
-    /// Primary editor selection (sorted char indices) as of the last editor frame.
-    pub editor_selection_chars: Option<(usize, usize)>,
-    /// Whether the current query has already navigated to its first match.
-    pub find_has_navigated: bool,
-    /// Move the editor caret to `find_active_match` on the next render.
-    pub find_select_pending: bool,
-    /// Reveal `find_active_match` without moving the editor caret or taking focus from Find.
-    pub find_reveal_pending: bool,
-    /// Return keyboard focus to the editor after Find is closed, preserving its current match.
-    pub find_focus_editor_pending: bool,
-    /// Move keyboard focus into the Find input on its next render.
-    pub focus_find_next_frame: bool,
+    /// Find and the caret of the group whose tab the editor follows.
+    pub side: super::file_explorer::EditorSide,
     /// Return keyboard focus to the editor on its next render (definition/history jumps).
     pub focus_editor_next_frame: bool,
     /// Document opened explicitly from GitPanel. Only this document receives full-row Git
@@ -236,9 +209,6 @@ pub struct EditorState {
     /// Definition-navigation history, independent from the order of open tabs.
     pub navigation_back: Vec<(PathBuf, std::ops::Range<usize>)>,
     pub navigation_forward: Vec<(PathBuf, std::ops::Range<usize>)>,
-    /// Last caret char index observed in the active editor document, resolved to a byte offset
-    /// only when a navigation jump records it (avoids a per-frame walk of the whole file).
-    pub navigation_cursor_char: usize,
     /// Diff mode shows changes in one column instead of side by side.
     pub diff_inline: bool,
     pub file_operation: Option<FileOperation>,
@@ -247,9 +217,6 @@ pub struct EditorState {
     pub focus_file_operation_next_frame: bool,
     /// Cmd/Ctrl+P workspace file picker state.
     pub file_picker_open: bool,
-    /// Editor column rect and the frame it was drawn in; the picker centers over it instead
-    /// of over the whole window (where it spilled into the git panel).
-    pub editor_area: Option<(u64, eframe::egui::Rect)>,
     pub file_picker_query: String,
     pub file_picker_last_query: String,
     pub file_picker_selected: usize,

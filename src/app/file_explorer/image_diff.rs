@@ -164,11 +164,8 @@ impl OxiApp {
         state.loading = Some(rx);
     }
 
-    /// The active image document in diff mode: toolbar, then both versions.
-    pub(super) fn render_image_diff(&mut self, ui: &mut Ui) {
-        let Some(index) = self.conv.editor.active else {
-            return;
-        };
+    /// Image document `index` in diff mode: toolbar, then both versions.
+    pub(super) fn render_image_diff(&mut self, ui: &mut Ui, index: usize) {
         let ctx = ui.ctx().clone();
         self.poll_image_diff(index, &ctx);
         let document = &mut self.conv.editor.documents[index];

@@ -235,12 +235,12 @@ impl OxiApp {
         }
     }
 
-    pub(super) fn request_reload_editor_file(&mut self) {
-        if let Some(document) = self.conv.editor.active_document() {
+    pub(super) fn request_reload_editor_file(&mut self, index: usize) {
+        if let Some(document) = self.conv.editor.documents.get(index) {
             if document.is_dirty() {
                 self.conv.editor.prompt = Some(EditorPrompt::Reload(document.path.clone()));
             } else {
-                self.reload_active_editor_file();
+                self.reload_editor_file(index);
             }
         }
     }
@@ -470,7 +470,7 @@ impl OxiApp {
             }
             EditorPrompt::Reload(_) => {
                 self.show_document(index);
-                self.reload_active_editor_file();
+                self.reload_editor_file(index);
                 if self.conv.editor.error.is_some() {
                     return;
                 }

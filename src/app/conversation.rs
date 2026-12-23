@@ -528,7 +528,7 @@ impl OxiApp {
             && ctx.memory(|m| m.top_modal_layer()).is_none()
             && !crate::ui::chrome::modal_shown_recently(ctx)
             && !self.conv.editor.file_picker_open
-            && !self.conv.editor.find_open
+            && !self.conv.editor.side.find_open
             && self
                 .transcript(key)
                 .is_none_or(|t| t.find.is_none() && t.message_menu.is_none())

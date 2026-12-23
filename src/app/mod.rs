@@ -177,8 +177,8 @@ impl OxiApp {
     pub(crate) fn focus_active_view_next_frame(&mut self) {
         self.conv.composer.focus_next_frame = false;
         self.conv.editor.focus_editor_next_frame = false;
-        self.conv.editor.focus_find_next_frame = false;
-        self.conv.editor.find_focus_editor_pending = false;
+        self.conv.editor.side.focus_find_next_frame = false;
+        self.conv.editor.side.find_focus_editor_pending = false;
         // The focused group's view: a file beside a focused chat leaves the keys to the chat.
         if self.editor_in_front() {
             self.conv.editor.focus_editor_next_frame = true;

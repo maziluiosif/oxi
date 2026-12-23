@@ -11,7 +11,7 @@ use crate::theme::*;
 
 use super::super::OxiApp;
 use super::editor_logic::char_index_to_byte;
-use super::{EditorLayoutCache, FindOptions, FindResults, find_matches};
+use super::{EditorLayoutCache, EditorPane, FindOptions, FindResults, find_matches};
 
 pub(crate) const FIND_FIELD_ID: &str = "workspace_editor_find";
 const REPLACE_FIELD_ID: &str = "workspace_editor_replace";
@@ -34,41 +34,41 @@ pub(crate) struct FindCache {
 }
 
 impl EditorState {
-    /// Matches of the Find query in the active document. Cached per document revision, so the
+    /// Matches of the pane's Find query in its document. Cached per document revision, so the
     /// panel and the editor share one search per edit instead of rescanning every frame.
-    pub(crate) fn find_results(&mut self) -> Arc<FindResults> {
-        let Some(document) = self.active.and_then(|index| self.documents.get(index)) else {
+    pub(crate) fn find_results(&mut self, pane: &EditorPane) -> Arc<FindResults> {
+        let (side, Some(document)) = self.parts_of(pane) else {
             return Arc::default();
         };
-        if let Some(cache) = &self.find_cache
+        if let Some(cache) = &side.find_cache
             && cache.revision == document.content_revision
             && cache.content_len == document.content.len()
             && cache.path == document.path
-            && cache.options == self.find_options
-            && cache.query == self.find_query
+            && cache.options == side.find_options
+            && cache.query == side.find_query
         {
             return Arc::clone(&cache.results);
         }
         let results = Arc::new(find_matches(
             &document.content,
-            &self.find_query,
-            self.find_options,
+            &side.find_query,
+            side.find_options,
         ));
-        self.find_cache = Some(FindCache {
+        side.find_cache = Some(FindCache {
             path: document.path.clone(),
             revision: document.content_revision,
             content_len: document.content.len(),
-            query: self.find_query.clone(),
-            options: self.find_options,
+            query: side.find_query.clone(),
+            options: side.find_options,
             results: Arc::clone(&results),
         });
         results
     }
 
-    /// Byte range of the editor selection as of the last editor frame.
-    fn selection_bytes(&self) -> Option<(usize, usize)> {
-        let document = self.active_document()?;
-        let (start, end) = self.editor_selection_chars?;
+    /// Byte range of the pane's selection as of its last frame.
+    fn selection_bytes(&self, pane: &EditorPane) -> Option<(usize, usize)> {
+        let document = self.document_of(pane)?;
+        let (start, end) = self.side_of(pane).editor_selection_chars?;
         let start_byte = char_index_to_byte(&document.content, start);
         let end_byte =
             start_byte + char_index_to_byte(&document.content[start_byte..], end - start);
@@ -76,57 +76,60 @@ impl EditorState {
     }
 
     /// The editor selection when it is short and on one line, to seed a search query.
-    pub(crate) fn single_line_selection(&self) -> Option<String> {
-        let (start, end) = self.selection_bytes()?;
-        let selected = self.active_document()?.content.get(start..end)?;
+    pub(crate) fn single_line_selection(&self, pane: &EditorPane) -> Option<String> {
+        let (start, end) = self.selection_bytes(pane)?;
+        let selected = self.document_of(pane)?.content.get(start..end)?;
         (start < end && end - start <= 200 && !selected.contains('\n')).then(|| selected.to_owned())
     }
 
-    /// Open the panel (`replace` also shows the Replace row). A short single-line selection
-    /// becomes the query, and the whole query is selected so typing replaces it.
-    pub(crate) fn open_find(&mut self, replace: bool) {
-        let selection = self.selection_bytes();
-        if let (Some((start, end)), Some(document)) = (selection, self.active_document())
-            && start < end
-            && end - start <= 200
-        {
-            let selected = &document.content[start..end];
-            if !selected.contains('\n') {
-                self.find_query = selected.to_owned();
-            }
+    /// Open the pane's panel (`replace` also shows the Replace row). A short single-line
+    /// selection becomes the query, and the whole query is selected so typing replaces it.
+    pub(crate) fn open_find(&mut self, pane: &EditorPane, replace: bool) {
+        let selection = self.selection_bytes(pane);
+        let query = selection
+            .filter(|(start, end)| start < end && end - start <= 200)
+            .zip(self.document_of(pane))
+            .map(|((start, end), document)| &document.content[start..end])
+            .filter(|selected| !selected.contains('\n'))
+            .map(str::to_owned);
+        let side = self.side_of_mut(pane);
+        if let Some(query) = query {
+            side.find_query = query;
         }
-        self.find_origin_byte = selection.map_or(0, |(start, _)| start);
-        self.find_open = true;
-        self.find_replace_open = replace;
+        side.find_origin_byte = selection.map_or(0, |(start, _)| start);
+        side.find_open = true;
+        side.find_replace_open = replace;
         // Re-run the incremental search from the new origin even when the query is unchanged.
-        self.find_last_query.clear();
-        self.find_select_query_next_frame = true;
-        self.focus_find_next_frame = true;
-        self.find_select_pending = false;
-        self.find_focus_editor_pending = false;
+        side.find_last_query.clear();
+        side.find_select_query_next_frame = true;
+        side.focus_find_next_frame = true;
+        side.find_select_pending = false;
+        side.find_focus_editor_pending = false;
     }
 
     /// Move to the next/previous match, wrapping around the document. While the panel is open
     /// this steps through the results; otherwise (F3 / Cmd+G) it continues from the editor
     /// selection and selects the match in the editor. Returns whether anything matched.
-    pub(crate) fn find_step(&mut self, forward: bool) -> bool {
-        let results = self.find_results();
+    pub(crate) fn find_step(&mut self, pane: &EditorPane, forward: bool) -> bool {
+        let results = self.find_results(pane);
         let count = results.ranges.len();
         if count == 0 {
             return false;
         }
-        let active = self.find_active_match.min(count - 1);
-        self.find_active_match = if self.find_open && self.find_has_navigated {
+        let selection = self.selection_bytes(pane);
+        let side = self.side_of_mut(pane);
+        let active = side.find_active_match.min(count - 1);
+        side.find_active_match = if side.find_open && side.find_has_navigated {
             if forward {
                 (active + 1) % count
             } else {
                 active.checked_sub(1).unwrap_or(count - 1)
             }
         } else {
-            let (start, end) = if self.find_open {
-                (self.find_origin_byte, self.find_origin_byte)
+            let (start, end) = if side.find_open {
+                (side.find_origin_byte, side.find_origin_byte)
             } else {
-                self.selection_bytes().unwrap_or((0, 0))
+                selection.unwrap_or((0, 0))
             };
             if forward {
                 results
@@ -142,76 +145,80 @@ impl EditorState {
                     .unwrap_or(count - 1)
             }
         };
-        self.find_has_navigated = true;
-        self.find_reveal_pending = true;
-        if !self.find_open {
-            self.find_select_pending = true;
-            self.find_focus_editor_pending = true;
+        side.find_has_navigated = true;
+        side.find_reveal_pending = true;
+        if !side.find_open {
+            side.find_select_pending = true;
+            side.find_focus_editor_pending = true;
         }
         true
     }
 
     /// Close the panel, selecting the current match in the editor and returning focus to it.
-    pub(crate) fn close_find(&mut self) {
-        self.find_open = false;
-        self.find_select_pending = self.find_has_navigated;
-        self.find_focus_editor_pending = true;
+    pub(crate) fn close_find(&mut self, pane: &EditorPane) {
+        let side = self.side_of_mut(pane);
+        side.find_open = false;
+        side.find_select_pending = side.find_has_navigated;
+        side.find_focus_editor_pending = true;
     }
 
     /// Replace the current match and move to the following one. Before any navigation this only
     /// finds the first match, so the user sees what will be replaced (Sublime behaviour).
-    fn replace_current(&mut self) {
-        let results = self.find_results();
+    fn replace_current(&mut self, pane: &EditorPane) {
+        let results = self.find_results(pane);
         if results.ranges.is_empty() {
             return;
         }
-        if !self.find_has_navigated {
-            self.find_step(true);
+        if !self.side_of(pane).find_has_navigated {
+            self.find_step(pane, true);
             return;
         }
-        let range = results.ranges[self.find_active_match.min(results.ranges.len() - 1)].clone();
-        let replacement = self.replace_query.clone();
-        let Some(document) = self.active_document_mut() else {
+        let (side, Some(document)) = self.parts_of(pane) else {
             return;
         };
-        let text = results.replacement_for(&document.content, &range, &replacement);
+        let range = results.ranges[side.find_active_match.min(results.ranges.len() - 1)].clone();
+        let text = results.replacement_for(&document.content, &range, &side.replace_query);
         document.content.replace_range(range.clone(), &text);
         mark_edited(document);
         // Continue after the inserted text, so a replacement containing the query is not
         // matched again.
         let resume = range.start + text.len();
-        let results = self.find_results();
-        self.find_active_match = results
+        let results = self.find_results(pane);
+        let side = self.side_of_mut(pane);
+        side.find_active_match = results
             .ranges
             .iter()
             .position(|next| next.start >= resume)
             .unwrap_or(0);
-        self.find_has_navigated = !results.ranges.is_empty();
-        self.find_reveal_pending = self.find_has_navigated;
+        side.find_has_navigated = !results.ranges.is_empty();
+        side.find_reveal_pending = side.find_has_navigated;
     }
 
     /// Replace every match in one pass.
-    fn replace_all(&mut self) {
-        let results = self.find_results();
+    fn replace_all(&mut self, pane: &EditorPane) {
+        let results = self.find_results(pane);
         if results.ranges.is_empty() {
             return;
         }
-        let replacement = self.replace_query.clone();
-        let Some(document) = self.active_document_mut() else {
+        let (side, Some(document)) = self.parts_of(pane) else {
             return;
         };
         let mut replaced = String::with_capacity(document.content.len());
         let mut copied = 0;
         for range in &results.ranges {
             replaced.push_str(&document.content[copied..range.start]);
-            replaced.push_str(&results.replacement_for(&document.content, range, &replacement));
+            replaced.push_str(&results.replacement_for(
+                &document.content,
+                range,
+                &side.replace_query,
+            ));
             copied = range.end;
         }
         replaced.push_str(&document.content[copied..]);
         document.content = replaced;
         mark_edited(document);
-        self.find_active_match = 0;
-        self.find_has_navigated = false;
+        side.find_active_match = 0;
+        side.find_has_navigated = false;
     }
 }
 
@@ -223,9 +230,9 @@ fn mark_edited(document: &mut crate::app::state::EditorDocument) {
 }
 
 impl OxiApp {
-    /// Height of the floating panel for its current mode.
-    pub(super) fn find_panel_height(&self) -> f32 {
-        let rows = if self.conv.editor.find_replace_open {
+    /// Height of the pane's floating panel for its current mode.
+    pub(super) fn find_panel_height(&self, pane: &EditorPane) -> f32 {
+        let rows = if self.conv.editor.side_of(pane).find_replace_open {
             2.0
         } else {
             1.0
@@ -233,44 +240,41 @@ impl OxiApp {
         PANEL_MARGIN * 2.0 + rows * ROW_HEIGHT + (rows - 1.0) * ROW_GAP + 1.0
     }
 
-    pub(super) fn render_find_replace(&mut self, ui: &mut Ui) {
+    pub(super) fn render_find_replace(&mut self, ui: &mut Ui, pane: &EditorPane) {
         let editor = &mut self.conv.editor;
-        let query_changed = editor.find_query != editor.find_last_query
-            || editor.find_options != editor.find_last_options;
+        let results = editor.find_results(pane);
+        let side = editor.side_of_mut(pane);
+        let query_changed =
+            side.find_query != side.find_last_query || side.find_options != side.find_last_options;
         if query_changed {
-            editor.find_last_query.clone_from(&editor.find_query);
-            editor.find_last_options = editor.find_options;
+            side.find_last_query.clone_from(&side.find_query);
+            side.find_last_options = side.find_options;
             // Incremental search: preview the first match after the origin while typing. The
             // editor caret is left alone so the Find field keeps keyboard focus.
-            let results = editor.find_results();
-            let origin = editor.find_origin_byte;
-            editor.find_active_match = results
+            let origin = side.find_origin_byte;
+            side.find_active_match = results
                 .ranges
                 .iter()
                 .position(|range| range.start >= origin)
                 .unwrap_or(0);
-            editor.find_has_navigated = !results.ranges.is_empty();
-            editor.find_reveal_pending = editor.find_has_navigated;
-            editor.find_select_pending = false;
-            editor.find_focus_editor_pending = false;
+            side.find_has_navigated = !results.ranges.is_empty();
+            side.find_reveal_pending = side.find_has_navigated;
+            side.find_select_pending = false;
+            side.find_focus_editor_pending = false;
         }
-        let results = editor.find_results();
         let count = results.ranges.len();
         if count > 0 {
-            editor.find_active_match = editor.find_active_match.min(count - 1);
+            side.find_active_match = side.find_active_match.min(count - 1);
         }
-        let status = if editor.find_query.is_empty() {
+        let status = if side.find_query.is_empty() {
             None
         } else if let Some(error) = &results.error {
             Some((error.clone(), true))
         } else if count == 0 {
             // Not an error: red stays for a query that cannot be searched at all.
             Some(("No results".to_owned(), false))
-        } else if editor.find_has_navigated {
-            Some((
-                format!("{} of {count}", editor.find_active_match + 1),
-                false,
-            ))
+        } else if side.find_has_navigated {
+            Some((format!("{} of {count}", side.find_active_match + 1), false))
         } else {
             Some((format!("{count} found"), false))
         };
@@ -284,8 +288,8 @@ impl OxiApp {
         };
         let find_id = egui::Id::new(FIND_FIELD_ID);
         let replace_id = egui::Id::new(REPLACE_FIELD_ID);
-        if std::mem::take(&mut editor.find_select_query_next_frame) {
-            select_all_text(ui.ctx(), find_id, &editor.find_query);
+        if std::mem::take(&mut side.find_select_query_next_frame) {
+            select_all_text(ui.ctx(), find_id, &side.find_query);
         }
 
         let panel_rect = ui.max_rect();
@@ -324,7 +328,7 @@ impl OxiApp {
         } else {
             (egui::Modifiers::ALT, "Alt+")
         };
-        let replace_icon = if editor.find_replace_open {
+        let replace_icon = if side.find_replace_open {
             ICON_ANGLE_DOWN
         } else {
             ICON_CHEVRON_RIGHT
@@ -336,14 +340,14 @@ impl OxiApp {
             false,
             ToggleLabel::Icon(replace_icon),
         )
-        .on_hover_text(if editor.find_replace_open {
+        .on_hover_text(if side.find_replace_open {
             "Hide Replace"
         } else {
             "Show Replace"
         });
         if replace_toggle.clicked() {
-            editor.find_replace_open = !editor.find_replace_open;
-            if editor.find_replace_open {
+            side.find_replace_open = !side.find_replace_open;
+            if side.find_replace_open {
                 ui.memory_mut(|memory| memory.request_focus(replace_id));
             }
         }
@@ -369,9 +373,9 @@ impl OxiApp {
         ];
         for (index, (id, label, tip, key)) in toggles.into_iter().enumerate() {
             let flag = match index {
-                0 => &mut editor.find_options.regex,
-                1 => &mut editor.find_options.case_sensitive,
-                _ => &mut editor.find_options.whole_word,
+                0 => &mut side.find_options.regex,
+                1 => &mut side.find_options.case_sensitive,
+                _ => &mut side.find_options.whole_word,
             };
             let clicked = toggle_button(ui, toggle_rect(index + 1), id, *flag, label)
                 .on_hover_text(format!("{tip}  ({modifier_label}{key:?})"))
@@ -399,7 +403,7 @@ impl OxiApp {
             ui,
             field_rect,
             find_id,
-            &mut editor.find_query,
+            &mut side.find_query,
             "Find",
             status_width,
             status.as_ref().is_some_and(|(_, error)| *error),
@@ -413,7 +417,7 @@ impl OxiApp {
                 if *error { c_error_fg() } else { c_text_faint() },
             );
         }
-        if std::mem::take(&mut editor.focus_find_next_frame) {
+        if std::mem::take(&mut side.focus_find_next_frame) {
             find_response.request_focus();
         }
         // Next / previous as arrows (Enter / Shift+Enter), dimmed while nothing matches.
@@ -468,11 +472,11 @@ impl OxiApp {
             } else {
                 next = true;
             }
-            editor.focus_find_next_frame = true;
+            side.focus_find_next_frame = true;
         }
         let tab_pressed = ui.input(|input| input.key_pressed(egui::Key::Tab));
 
-        if editor.find_replace_open {
+        if side.find_replace_open {
             let replace_row = row_rect(1.0);
             let field_rect = Rect::from_min_size(
                 egui::pos2(field_left, replace_row.top()),
@@ -482,7 +486,7 @@ impl OxiApp {
                 ui,
                 field_rect,
                 replace_id,
-                &mut editor.replace_query,
+                &mut side.replace_query,
                 "Replace",
                 0.0,
                 false,
@@ -533,18 +537,18 @@ impl OxiApp {
         }
 
         if next || previous {
-            editor.find_step(next);
+            editor.find_step(pane, next);
         }
         if replace_all {
-            editor.replace_all();
+            editor.replace_all(pane);
         } else if replace_one {
-            editor.replace_current();
+            editor.replace_current(pane);
         }
         if close {
-            editor.close_find();
+            editor.close_find(pane);
         }
         if (replace_all || replace_one)
-            && let Some(index) = self.conv.editor.active
+            && let Some(index) = pane.document
             && self
                 .conv
                 .editor

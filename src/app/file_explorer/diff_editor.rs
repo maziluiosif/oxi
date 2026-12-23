@@ -27,6 +27,7 @@ use crate::theme::*;
 use crate::ui::diff_view::{path_title_job, segment, toolbar_icon, toolbar_title};
 
 use super::super::OxiApp;
+use super::EditorPane;
 pub(crate) use decor::{
     Alignment, Change, DiffDecor, LineGeometry, PaneRows, Side, Underlay, ZoneText, apply_gaps,
     ruler,
@@ -626,7 +627,7 @@ impl OxiApp {
                 let document = &self.conv.editor.documents[index];
                 let byte = super::editor_logic::char_index_to_byte(
                     &document.content,
-                    self.conv.editor.navigation_cursor_char,
+                    self.conv.editor.side.navigation_cursor_char,
                 );
                 document.content[..byte].matches('\n').count()
             });
@@ -713,9 +714,9 @@ impl OxiApp {
         diff.loading = Some(rx);
     }
 
-    /// The active document in diff mode: toolbar, then the panes.
-    pub(super) fn render_diff_editor(&mut self, ui: &mut Ui) {
-        let Some(index) = self.conv.editor.active else {
+    /// The pane's document in diff mode: toolbar, then both sides.
+    pub(super) fn render_diff_editor(&mut self, ui: &mut Ui, pane: &EditorPane) {
+        let Some(index) = pane.document else {
             return;
         };
         self.poll_document_diff(index);
@@ -757,7 +758,7 @@ impl OxiApp {
         );
         toolbar.set_clip_rect(toolbar_rect.intersect(ui.clip_rect()));
         let toolbar_action =
-            self.diff_toolbar(&mut toolbar, index, decor.as_deref(), split_possible);
+            self.diff_toolbar(&mut toolbar, pane, index, decor.as_deref(), split_possible);
         ui.painter().hline(
             full.x_range(),
             toolbar_rect.bottom() - 0.5,
@@ -769,14 +770,14 @@ impl OxiApp {
                 self.close_document_diff(index);
                 return;
             }
-            Some(ToolbarAction::Jump(forward)) => self.jump_to_change(index, forward),
+            Some(ToolbarAction::Jump(forward)) => self.jump_to_change(pane, index, forward),
             Some(ToolbarAction::CommentSelection((start, end), changes)) => {
                 self.comment_on_selection(&ctx, index, start, end, &changes);
             }
             None => {}
         }
         if let Some(forward) = ui.input_mut(super::editor_body::take_modification_key) {
-            self.jump_to_change(index, forward);
+            self.jump_to_change(pane, index, forward);
         }
 
         let Some(decor) = decor else {
@@ -834,7 +835,7 @@ impl OxiApp {
         self.reveal_pending_change(index, &decor, body.height());
         if editable {
             ui.scope_builder(UiBuilder::new().max_rect(new_rect), |ui| {
-                self.render_editor_body(ui);
+                self.render_editor_body(ui, pane);
             });
         } else {
             self.render_staged_pane(ui, index, new_rect, &decor, &extension, inline);
@@ -1014,8 +1015,8 @@ impl OxiApp {
     }
 
     /// F7 / Shift+F7: the next or previous change from the caret (or the viewport).
-    fn jump_to_change(&mut self, index: usize, forward: bool) {
-        let caret_char = self.conv.editor.navigation_cursor_char;
+    fn jump_to_change(&mut self, pane: &EditorPane, index: usize, forward: bool) {
+        let caret_char = self.conv.editor.side_of(pane).navigation_cursor_char;
         let document = &mut self.conv.editor.documents[index];
         let revision = document.content_revision;
         let Some(diff) = document.diff.as_mut() else {
@@ -1070,6 +1071,7 @@ impl OxiApp {
     fn diff_toolbar(
         &mut self,
         ui: &mut Ui,
+        pane: &EditorPane,
         index: usize,
         decor: Option<&DiffDecor>,
         split_possible: bool,
@@ -1088,6 +1090,7 @@ impl OxiApp {
             let selection = self
                 .conv
                 .editor
+                .side_of(pane)
                 .editor_selection_chars
                 .filter(|(start, end)| start < end);
             if let Some(decor) = decor

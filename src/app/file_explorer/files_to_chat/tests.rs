@@ -419,7 +419,7 @@ fn a_selection_has_the_size_limit_too() {
     app.open_editor_file(folder.0.join("a.rs"));
     write(&mut app, &"a".repeat(512 * 1024 + 1));
     let mut content = |end| {
-        app.conv.editor.editor_selection_chars = Some((0, end));
+        app.conv.editor.side.editor_selection_chars = Some((0, end));
         app.editor_content()
     };
 

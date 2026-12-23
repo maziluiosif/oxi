@@ -496,7 +496,7 @@ fn each_file_tab_keeps_its_own_document_preview() {
                 0 => crate::theme::apply_theme(ui.ctx(), "dark"),
                 _ => {
                     app.follow_file_tabs(true);
-                    app.render_text_editor(ui);
+                    app.render_text_editor(ui, app.shown_groups()[0]);
                 }
             },
             app,
@@ -1004,7 +1004,7 @@ fn the_markdown_preview_is_a_toggle_in_the_file_tabs_header() {
                 0 => crate::theme::apply_theme(ui.ctx(), "dark"),
                 _ => {
                     frame(app);
-                    app.render_text_editor(ui);
+                    app.render_text_editor(ui, app.shown_groups()[0]);
                 }
             },
             app,

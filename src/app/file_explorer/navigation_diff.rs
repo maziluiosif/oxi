@@ -21,8 +21,10 @@ impl OxiApp {
         if let Some(current) = self.conv.editor.active_document() {
             // The caret is tracked as a char index each frame; resolve it to a byte offset only
             // here, when a jump actually records the current location.
-            let byte =
-                char_index_to_byte(&current.content, self.conv.editor.navigation_cursor_char);
+            let byte = char_index_to_byte(
+                &current.content,
+                self.conv.editor.side.navigation_cursor_char,
+            );
             let current_location = (current.path.clone(), byte..byte);
             if forward {
                 self.conv.editor.navigation_back.push(current_location);

@@ -817,20 +817,20 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.harness.run_steps(4);
         rec.still("git-branches");
         rec.app().conv.git_ui.tab = GitTab::Changes;
-        rec.app().conv.editor.find_open = true;
-        rec.app().conv.editor.find_query = "ordered".into();
+        rec.app().conv.editor.side.find_open = true;
+        rec.app().conv.editor.side.find_query = "ordered".into();
         rec.harness.run_steps(4);
         rec.still("editor-find");
-        rec.app().conv.editor.find_replace_open = true;
-        rec.app().conv.editor.find_options.whole_word = true;
-        rec.app().conv.editor.replace_query = "sorted".into();
+        rec.app().conv.editor.side.find_replace_open = true;
+        rec.app().conv.editor.side.find_options.whole_word = true;
+        rec.app().conv.editor.side.replace_query = "sorted".into();
         rec.harness.run_steps(4);
         rec.still("editor-find-replace");
-        rec.app().conv.editor.find_query = "no such text".into();
+        rec.app().conv.editor.side.find_query = "no such text".into();
         rec.harness.run_steps(4);
         rec.still("editor-find-none");
-        rec.app().conv.editor.find_open = false;
-        rec.app().conv.editor.find_replace_open = false;
+        rec.app().conv.editor.side.find_open = false;
+        rec.app().conv.editor.side.find_replace_open = false;
         // Sublime-style editor preferences: bigger font, caret line, white space, no minimap.
         {
             let prefs = &mut rec.app().conv.settings.editor;
@@ -881,7 +881,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             let app = rec.app();
             let content = app.conv.editor.active_document().unwrap().content.clone();
             let byte = content.find("def median").unwrap() + 5;
-            app.conv.editor.navigation_cursor_char = content[..byte].chars().count();
+            app.conv.editor.side.navigation_cursor_char = content[..byte].chars().count();
         }
         let ctx = rec.harness.ctx.clone();
         rec.app().find_references_at_caret(&ctx);
@@ -2476,7 +2476,7 @@ impl Recorder<'_> {
         self.harness.run_steps(4);
         let caret_line = {
             let app = self.app();
-            let caret = app.conv.editor.navigation_cursor_char;
+            let caret = app.conv.editor.side.navigation_cursor_char;
             let content = &app.conv.editor.active_document().unwrap().content;
             content.chars().take(caret).filter(|c| *c == '\n').count()
         };

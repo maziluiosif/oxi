@@ -109,8 +109,8 @@ impl OxiApp {
         }
         let label = caret_status(
             &document.content,
-            self.conv.editor.navigation_cursor_char,
-            self.conv.editor.editor_selection_chars,
+            self.conv.editor.side.navigation_cursor_char,
+            self.conv.editor.side.editor_selection_chars,
             1 + document.view.extra.len(),
         );
         let dirty = if !document.is_scratchpad && document.is_dirty() {
