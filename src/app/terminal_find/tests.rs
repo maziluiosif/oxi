@@ -28,8 +28,16 @@ fn echoing(text: &str) -> TerminalSession {
 fn running(run: &str) -> TerminalSession {
     let mut program = portable_pty::CommandBuilder::new("sh");
     program.args(["-c", run]);
-    let (terminal, _) =
-        TerminalSession::spawn_command(&egui::Context::default(), program, 1024).unwrap();
+    let ctx = egui::Context::default();
+    // macOS now and then refuses a pty while other tests open theirs ("openpty: … code: -6").
+    let mut attempts = (0..20).map(|_| {
+        let spawned = TerminalSession::spawn_command(&ctx, program.clone(), 1024);
+        if spawned.is_err() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        spawned
+    });
+    let (terminal, _) = attempts.find_map(Result::ok).expect("sh starts");
     wait_for(&terminal, "<ready>");
     terminal
 }
