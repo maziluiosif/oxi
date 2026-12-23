@@ -765,7 +765,7 @@ impl OxiApp {
     /// Palette rows for `query`: every command that applies here, best match first. With no
     /// query, recently run commands come first, then menu order.
     fn palette_entries(&self, query: &str) -> Vec<PickerEntry> {
-        use crate::app::commands::{Scope, palette_commands, shortcut_label};
+        use crate::app::commands::{Action, Scope, palette_commands, shortcut_label};
         let editing = self.conv.editor.file_picker_origin.is_some();
         let recent = &self.conv.editor.palette_recent;
         let recency = |index: usize| {
@@ -778,6 +778,10 @@ impl OxiApp {
             .iter()
             .enumerate()
             .filter(|(_, (_, command))| editing || command.scope != Scope::Editor)
+            .filter(|(_, (_, command))| match command.action {
+                Action::Run(action) => self.offers(action),
+                _ => true,
+            })
             .filter_map(|(index, (title, command))| {
                 let score = if query.is_empty() {
                     0

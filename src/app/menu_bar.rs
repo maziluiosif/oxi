@@ -24,6 +24,7 @@ pub(crate) struct MenuBar {
     _menu: Menu,
     actions: HashMap<MenuId, Action>,
     panels: Vec<(Panel, CheckMenuItem)>,
+    app_actions: Vec<(AppAction, MenuItem)>,
     events: mpsc::Receiver<MenuId>,
 }
 
@@ -117,6 +118,7 @@ fn about_metadata() -> AboutMetadata {
 struct Builder {
     actions: HashMap<MenuId, Action>,
     panels: Vec<(Panel, CheckMenuItem)>,
+    app_actions: Vec<(AppAction, MenuItem)>,
 }
 
 impl Builder {
@@ -139,6 +141,9 @@ impl Builder {
             let item = MenuItem::new(command.label, true, accelerator);
             self.actions.insert(item.id().clone(), command.action);
             self.add(submenu, &item);
+            if let Action::Run(action) = command.action {
+                self.app_actions.push((action, item));
+            }
         }
     }
 }
@@ -220,6 +225,7 @@ impl MenuBar {
             _menu: menu,
             actions: b.actions,
             panels: b.panels,
+            app_actions: b.app_actions,
             events,
         })
     }
@@ -241,8 +247,9 @@ impl OxiApp {
         }
     }
 
-    /// Keep the View check marks in step with the panels, however they were toggled. Called at
-    /// the end of the frame, after every toggle.
+    /// Keep the View check marks in step with the panels, however they were toggled, and grey out
+    /// what the groups on screen leave nothing to do for. Called at the end of the frame, after
+    /// every toggle.
     pub(crate) fn sync_menu_bar(&mut self, ctx: &egui::Context) {
         let Some(menu) = &self.menu_bar else {
             return;
@@ -252,6 +259,12 @@ impl OxiApp {
             let shown = self.panel_shown(ctx, *panel);
             if item.is_checked() != shown {
                 item.set_checked(shown);
+            }
+        }
+        for (action, item) in &menu.app_actions {
+            let offered = self.offers(*action);
+            if item.is_enabled() != offered {
+                item.set_enabled(offered);
             }
         }
     }
