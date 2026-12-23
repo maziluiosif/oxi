@@ -1,5 +1,5 @@
 //! Two groups, driven through the app the way the UI drives it: splitting, focusing, routing
-//! links and Send to both. The tab rules themselves are covered in
+//! links and Send to all. The tab rules themselves are covered in
 //! `layout/tests.rs`.
 
 use std::path::{Path, PathBuf};
@@ -407,12 +407,12 @@ fn option_click_on_a_change_in_source_control_previews_its_diff_in_the_other_gro
 fn send_to_both_is_offered_only_while_both_groups_show_chats_you_can_send_to() {
     let folder = Folder::new();
     let mut app = app(&folder);
-    assert!(!app.send_to_both_offered(), "one group");
+    assert!(!app.send_to_all_offered().is_some(), "one group");
 
     app.open_chat_beside(key(&app, "Right"));
     frame(&mut app);
-    assert!(app.send_to_both_offered());
-    app.toggle_send_to_both();
+    assert!(app.send_to_all_offered().is_some());
+    app.toggle_send_to_all();
     app.conv.composer.input = "both of you".into();
     assert!(app.mirror_payload().is_some());
     app.conv.composer.input = "/compact".into();
@@ -424,7 +424,7 @@ fn send_to_both_is_offered_only_while_both_groups_show_chats_you_can_send_to() {
     // A file in front of one group: no more Send to both.
     app.open_editor_file(folder.join("a.rs"));
     frame(&mut app);
-    assert!(!app.send_to_both_offered());
+    assert!(!app.send_to_all_offered().is_some());
 }
 
 #[test]
@@ -443,7 +443,7 @@ fn send_to_both_skips_a_view_only_owned_chat() {
     frame(&mut app);
 
     assert_eq!(groups(&app), [vec!["Left", "Right"], vec!["Worker"]]);
-    assert!(!app.send_to_both_offered());
+    assert!(!app.send_to_all_offered().is_some());
 }
 
 #[test]

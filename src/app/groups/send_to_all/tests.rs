@@ -1,0 +1,353 @@
+//! Send to all: which chats it is offered for, what it sends them, and what it is called. No
+//! test reaches an agent: chats answer already, so a prompt waits in their queue, or run on an
+//! API at an address where nothing listens.
+
+use eframe::egui::{self, accesskit};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
+use crate::agent::CompleteEvent;
+use crate::app::OxiApp;
+use crate::app::add_to_chat::tests::shortcut::whole_window;
+use crate::app::add_to_chat::tests::{Folder, app, click_at, picker_rows, search_chats};
+use crate::app::compaction::{ActiveCompaction, QueuedSend};
+use crate::app::layout::{Command, Place, Side, TabId};
+use crate::app::state::SessionKey;
+use crate::model::{ChatMessage, MsgRole, Session, SessionConfig, UserAttachment};
+use crate::settings::LlmProviderKind;
+
+type Window = Harness<'static, OxiApp>;
+
+/// Chats "One" to "Four", each in a group of its own, side by side in that order. One is
+/// current.
+fn four_chats(folder: &Folder) -> (OxiApp, [SessionKey; 4]) {
+    let mut app = app(folder);
+    for title in ["Three", "Four"] {
+        app.conv.workspaces[0].sessions.push(chat(folder, title));
+    }
+    app.layout_chats_changed(0);
+    for si in 1..4 {
+        let (left, tab) = (chat_tab(&app, si - 1), chat_tab(&app, si));
+        split(&mut app, tab, left);
+    }
+    app.select_session_in_workspace(0, 0);
+    let keys = [0, 1, 2, 3].map(|si| app.session_key(0, si));
+    assert_eq!(app.shown_chats(), keys);
+    (app, keys)
+}
+
+fn chat(folder: &Folder, title: &str) -> Session {
+    let mut session = OxiApp::blank_session(title);
+    let file = folder.0.join(format!("{title}.jsonl"));
+    session.session_file = Some(file.to_string_lossy().into_owned());
+    session
+}
+
+fn chat_tab(app: &OxiApp, si: usize) -> TabId {
+    app.chat_tab_of(0, si).expect("a tab for the chat")
+}
+
+/// Gives `tab` a group of its own, right of `beside`'s.
+fn split(app: &mut OxiApp, tab: TabId, beside: TabId) {
+    let group = app.active_layout().unwrap().group_of(beside).unwrap();
+    let side = Side::Right;
+    app.apply_layout(0, Command::SplitGroup { tab, group, side });
+}
+
+/// Opens a file in front of each of the chats `covered`, in its group, then shows One.
+fn cover(app: &mut OxiApp, folder: &Folder, covered: &[usize]) {
+    for si in covered {
+        app.show_tab(chat_tab(app, *si));
+        let file = folder.0.join(format!("{si}.rs"));
+        std::fs::write(&file, "fn covering() {}\n").unwrap();
+        app.open_editor_file(file);
+    }
+    app.show_tab(chat_tab(app, 0));
+}
+
+#[test]
+fn it_is_offered_for_every_chat_on_screen_whatever_the_other_groups_show() {
+    let folder = Folder::new();
+    let (mut app, _) = four_chats(&folder);
+    assert_eq!(app.send_to_all_offered(), Some(4));
+
+    cover(&mut app, &folder, &[3]);
+    assert_eq!(app.shown_groups().len(), 4);
+    assert_eq!(app.send_to_all_offered(), Some(3));
+}
+
+#[test]
+fn it_is_not_offered_while_the_current_chat_is_behind_another_tab() {
+    let folder = Folder::new();
+    let (mut app, chats) = four_chats(&folder);
+    app.open_editor_file(folder.0.join("a.rs"));
+    assert_eq!(
+        app.current_chat_key(),
+        Some(chats[0]),
+        "no longer on screen"
+    );
+    assert_eq!(app.shown_chats(), chats[1..]);
+
+    assert_eq!(app.send_to_all_offered(), None);
+}
+
+#[test]
+fn a_view_only_chat_is_left_out() {
+    let folder = Folder::new();
+    let (mut app, chats) = four_chats(&folder);
+    let mut worker = chat(&folder, "Worker");
+    worker.config = Some(SessionConfig {
+        lead: app.session_by_key(chats[0]).session_file.clone(),
+        ..SessionConfig::from_provider(app.conv.settings.active_config())
+    });
+    app.conv.workspaces[0].sessions.push(worker);
+    app.open_chat_tab(0, 4, Place::Active);
+    let (one, worker) = (chat_tab(&app, 0), chat_tab(&app, 4));
+    split(&mut app, worker, one);
+    app.show_tab(one);
+    assert_eq!(app.shown_chats().len(), 5);
+
+    assert_eq!(app.send_to_all_offered(), Some(4));
+
+    // Nor is it offered from the view-only chat.
+    app.show_tab(worker);
+    assert_eq!(app.send_to_all_offered(), None);
+}
+
+/// Puts a prompt with an image and a text attachment in the composer.
+fn write_prompt(app: &mut OxiApp) {
+    let composer = &mut app.conv.composer;
+    composer.input = "compare the parsers".to_owned();
+    composer.pending_images = vec![("image/png".to_owned(), vec![1, 2, 3])];
+    composer.pending_texts = vec![UserAttachment::Text {
+        name: "a.rs:1-2".to_owned(),
+        text: "fn a() {}".to_owned(),
+    }];
+}
+
+fn nothing_in_the_composer(app: &OxiApp) -> bool {
+    let composer = &app.conv.composer;
+    composer.input.is_empty()
+        && composer.pending_images.is_empty()
+        && composer.pending_texts.is_empty()
+}
+
+/// Whether `text` with `attachments` is what [`write_prompt`] wrote.
+fn is_the_prompt(text: &str, attachments: &[UserAttachment]) -> bool {
+    let [
+        UserAttachment::Image { mime, data },
+        UserAttachment::Text { name, text: added },
+    ] = attachments
+    else {
+        return false;
+    };
+    text == "compare the parsers"
+        && (mime.as_str(), data.as_slice()) == ("image/png", &[1, 2, 3])
+        && (name.as_str(), added.as_str()) == ("a.rs:1-2", "fn a() {}")
+}
+
+/// The prompts sent in chat `key`.
+fn sent(app: &OxiApp, key: SessionKey) -> Vec<&ChatMessage> {
+    let messages = &app.session_by_key(key).messages;
+    messages
+        .iter()
+        .filter(|message| message.role == MsgRole::User)
+        .collect()
+}
+
+/// The prompts waiting for chat `key` to finish its response.
+fn queued(app: &OxiApp, key: SessionKey) -> Vec<&QueuedSend> {
+    app.run_state(key)
+        .map_or_else(Vec::new, |run| run.queued.iter().collect())
+}
+
+#[test]
+fn a_prompt_reaches_every_chat_once_each_with_its_own_agent_and_model() {
+    use LlmProviderKind::{CustomAnthropic, OpenAi, OpenRouter};
+    let folder = Folder::new();
+    let (mut app, chats) = four_chats(&folder);
+    // Three's group shows a file, so Three gets nothing.
+    cover(&mut app, &folder, &[2]);
+    let agents = [
+        (chats[0], OpenAi, "gpt-one"),
+        (chats[1], OpenRouter, "router-two"),
+        (chats[3], CustomAnthropic, "claude-four"),
+    ];
+    for (key, provider, model) in agents {
+        // Nothing listens there.
+        app.conv.settings.provider_mut(provider).base_url = "http://127.0.0.1:9/v1".to_owned();
+        let config = app.conv.settings.provider(provider);
+        app.session_mut_by_key(key).config = Some(SessionConfig {
+            model_id: model.to_owned(),
+            ..SessionConfig::from_provider(config)
+        });
+    }
+    app.toggle_send_to_all();
+    write_prompt(&mut app);
+
+    app.send_message();
+
+    for (key, provider, model) in agents {
+        let prompts = sent(&app, key);
+        assert_eq!(prompts.len(), 1, "{model}");
+        assert!(is_the_prompt(&prompts[0].text, &prompts[0].attachments));
+        let reply = app.session_by_key(key).messages.last().unwrap();
+        let route = reply.route.as_deref().expect("who answers");
+        assert_eq!((route.provider, route.model.as_str()), (provider, model));
+    }
+    assert!(sent(&app, chats[2]).is_empty());
+    assert_eq!(app.current_chat_key(), Some(chats[0]));
+    assert!(
+        nothing_in_the_composer(&app),
+        "sent, so not left as a draft"
+    );
+}
+
+#[test]
+fn a_prompt_waits_in_the_queue_of_each_chat_that_is_answering() {
+    let folder = Folder::new();
+    let (mut app, chats) = four_chats(&folder);
+    for key in chats {
+        app.run_state_mut(key).begin_waiting_response();
+    }
+    app.toggle_send_to_all();
+    write_prompt(&mut app);
+
+    app.send_message();
+
+    for key in chats {
+        let [prompt] = queued(&app, key)[..] else {
+            panic!("{} prompts for {key:?}", queued(&app, key).len());
+        };
+        let images = prompt.images.iter().cloned();
+        let images = images.map(|(mime, data)| UserAttachment::Image { mime, data });
+        let attachments: Vec<_> = images.chain(prompt.texts.iter().cloned()).collect();
+        assert!(is_the_prompt(&prompt.text, &attachments));
+    }
+    assert!(nothing_in_the_composer(&app));
+
+    // A slash command is for the current chat.
+    app.conv.composer.input = "/plan the parsers".to_owned();
+    app.send_message();
+    assert_eq!(chats.map(|key| queued(&app, key).len()), [2, 1, 1, 1]);
+}
+
+/// Has chat `key` summarize its older messages, which it can't take a prompt during.
+fn compact(app: &mut OxiApp, key: SessionKey) -> std::sync::mpsc::Sender<CompleteEvent> {
+    let (summarizer, rx) = std::sync::mpsc::channel();
+    app.conv.compaction = Some(ActiveCompaction {
+        key,
+        session_file: app.session_by_key(key).session_file.clone(),
+        rx,
+        split_len: 0,
+        queued_send: None,
+    });
+    summarizer
+}
+
+#[test]
+fn a_prompt_the_current_chat_cannot_take_stays_a_draft_and_reaches_no_other_chat() {
+    let folder = Folder::new();
+    let (mut app, chats) = four_chats(&folder);
+    for key in &chats[1..] {
+        app.run_state_mut(*key).begin_waiting_response();
+    }
+    let _summarizer = compact(&mut app, chats[0]);
+    app.toggle_send_to_all();
+    write_prompt(&mut app);
+
+    app.send_message();
+
+    assert_eq!(app.conv.composer.input, "compare the parsers");
+    assert_eq!(app.conv.composer.pending_images.len(), 1);
+    assert_eq!(app.conv.composer.pending_texts.len(), 1);
+    // They would get it twice when it is sent again.
+    assert_eq!(chats.map(|key| queued(&app, key).len()), [0; 4]);
+
+    app.conv.compaction = None;
+    app.run_state_mut(chats[0]).begin_waiting_response();
+    app.send_message();
+    assert_eq!(chats.map(|key| queued(&app, key).len()), [1; 4]);
+}
+
+#[test]
+fn a_prompt_another_chat_cannot_take_yet_waits_in_its_queue() {
+    let folder = Folder::new();
+    let (mut app, chats) = four_chats(&folder);
+    for key in [chats[0], chats[1], chats[3]] {
+        app.run_state_mut(key).begin_waiting_response();
+    }
+    let _summarizer = compact(&mut app, chats[2]);
+    app.toggle_send_to_all();
+    write_prompt(&mut app);
+
+    app.send_message();
+
+    assert_eq!(chats.map(|key| queued(&app, key).len()), [1; 4]);
+    assert!(nothing_in_the_composer(&app));
+}
+
+/// `app` in a window with room for the toggle in each of four groups.
+fn window(app: OxiApp) -> Window {
+    let mut window = whole_window(app);
+    window.set_size(egui::vec2(2400.0, 800.0));
+    window.run_steps(6);
+    window
+}
+
+/// The composer's toggle: what it says, and whether it is on.
+fn toggle(window: &Window) -> Option<(String, bool)> {
+    let node = window.query_by_role(accesskit::Role::CheckBox)?;
+    let on = node.accesskit_node().toggled() == Some(accesskit::Toggled::True);
+    Some((node.accesskit_node().label()?, on))
+}
+
+fn click_toggle(window: &mut Window) {
+    let at = window
+        .get_by_role(accesskit::Role::CheckBox)
+        .rect()
+        .center();
+    click_at(window, at, egui::PointerButton::Primary);
+}
+
+/// What the palette, left open, calls it.
+fn palette_title(window: &mut Window) -> String {
+    window.state_mut().open_file_picker_with(">");
+    window.run_steps(3);
+    search_chats(window, "send to");
+    picker_rows(window).swap_remove(0)
+}
+
+#[test]
+fn the_toggle_and_the_palette_say_how_many_chats_it_reaches() {
+    let folder = Folder::new();
+    let (app, _) = four_chats(&folder);
+    let mut window = window(app);
+    let says = |text: &str, on| Some((text.to_owned(), on));
+    assert_eq!(toggle(&window), says("Send to all (4)", false));
+    click_toggle(&mut window);
+    assert_eq!(toggle(&window), says("Send to all (4)", true));
+
+    cover(window.state_mut(), &folder, &[2, 3]);
+    window.run_steps(4);
+    assert_eq!(toggle(&window), says("Send to both", true));
+    assert_eq!(palette_title(&mut window), "Chat: Send to Both");
+    window.key_press(egui::Key::Escape);
+    window.run_steps(3);
+
+    // It isn't offered with no other chat on screen, and is still on when one is back.
+    cover(window.state_mut(), &folder, &[1]);
+    window.run_steps(4);
+    assert_eq!(toggle(&window), None);
+    for si in [1, 2, 0] {
+        let tab = chat_tab(window.state(), si);
+        window.state_mut().show_tab(tab);
+    }
+    window.run_steps(4);
+    assert_eq!(toggle(&window), says("Send to all (3)", true));
+
+    assert_eq!(palette_title(&mut window), "Chat: Send to All (3)");
+    window.key_press(egui::Key::Enter);
+    window.run_steps(6);
+    assert_eq!(toggle(&window), says("Send to all (3)", false));
+}

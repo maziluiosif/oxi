@@ -24,6 +24,7 @@ pub(crate) const AUTO_COMPACT_THRESHOLD: f32 = crate::agent::AUTO_COMPACT_THRESH
 const COMPACT_TRANSCRIPT_CAP_CHARS: usize = 300_000;
 
 /// A user message deferred while an auto-compaction runs; sent once compaction completes.
+#[derive(Clone)]
 pub(crate) struct QueuedSend {
     pub text: String,
     pub images: Vec<(String, Vec<u8>)>,
