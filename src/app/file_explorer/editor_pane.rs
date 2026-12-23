@@ -4,8 +4,9 @@
 //! - [`EditorPane`] is what one of them draws: the group's tab and that tab's document.
 //!   Everything that draws the editor is told its pane.
 //! - Commands and keys act on the *followed* pane ([`OxiApp::followed_pane`]): the focused
-//!   group's, or while a chat has focus the one last used. `EditorState.active` is its document
-//!   and `EditorState.side` its group's state. The other panes only draw, and never take a key.
+//!   group's, or while a chat has focus the one that had it last. `EditorState.active` is its
+//!   document and `EditorState.side` its group's state. The other panes only draw, and never
+//!   take a key.
 //! - [`EditorSide`] is what a group keeps beside its tab's document: Find, and what its editor
 //!   last drew.
 //! - [`TabView`] is what a tab keeps of its document. A file and its diffs are one document, so

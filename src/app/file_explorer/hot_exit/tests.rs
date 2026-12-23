@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use super::super::super::OxiApp;
 use super::super::super::state::Workspace;
-use crate::app::layout::{DiffSource, TabKey, persist};
+use crate::app::layout::{Command, DiffSource, TabKey, persist};
 use crate::app::tab_strip::StripTab;
 
 /// A worktree folder on disk with some files and a chat, resolved the way open documents store
@@ -561,4 +561,52 @@ fn quitting_asks_about_the_edits_of_both_groups_diffs_and_saves_both() {
     let on_disk = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
     assert_eq!(on_disk("a.rs"), "left edits");
     assert_eq!(on_disk("b.rs"), "right edits");
+}
+
+#[test]
+fn a_restart_loads_the_file_of_every_group_and_leaves_the_focus_where_it_was() {
+    let folder = Folder::new(&["a.rs"]);
+    let mut first = launch(&folder);
+    first.open_editor_file(folder.join("a.rs"));
+    first.new_untitled_file();
+    let (untitled, _) = first.front_tab().unwrap();
+    first.apply_layout(0, Command::Split(untitled));
+    first.focus_other_group();
+    frame(&mut first);
+    quit(&mut first);
+    drop(first);
+
+    let second = launch(&folder);
+    assert_eq!(shown(&second), ("a.rs on disk".into(), false));
+    let panes = second.editor_panes();
+    assert_eq!(panes.len(), 2);
+    assert!(panes.iter().all(|pane| pane.document.is_some()));
+    assert!(
+        second.conv.editor.follows(&panes[0]),
+        "the left one, as before"
+    );
+}
+
+#[test]
+fn a_remote_file_that_arrives_for_its_tab_does_not_take_the_focus() {
+    let folder = Folder::new(&["a.rs"]);
+    let mut app = launch(&folder);
+    // Not on disk, so its tab waits, as one of a remote file does.
+    let late = folder.join("late.rs");
+    let place = crate::app::layout::Place::Other;
+    let key = TabKey::File(late.clone());
+    app.open_editor_file(folder.join("a.rs"));
+    app.apply_layout(0, Command::Open { key, place });
+    app.focus_other_group();
+    frame(&mut app);
+    assert_eq!(app.editor_panes()[1].document, None);
+
+    app.finish_tab_load(late, Ok(("late text".into(), None, None)));
+    assert_eq!(shown(&app), ("a.rs on disk".into(), false));
+    let right = &app.editor_panes()[1];
+    let document = app.conv.editor.document_of(right).unwrap();
+    assert_eq!(document.content, "late text");
+
+    app.finish_tab_load(folder.join("closed.rs"), Ok(("gone".into(), None, None)));
+    assert_eq!(app.conv.editor.documents.len(), 2, "no tab wants it");
 }

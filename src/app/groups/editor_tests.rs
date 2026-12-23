@@ -7,9 +7,10 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
 use crate::app::OxiApp;
 use crate::app::add_to_chat::tests::shortcut::whole_window;
-use crate::app::add_to_chat::tests::{Folder, app, click_at};
-use crate::app::layout::{Command, TabId, TabKey};
+use crate::app::add_to_chat::tests::{Folder, app, click_at, confirm_chat};
+use crate::app::layout::{Command, DiffSource, GroupId, Place, Side, TabId, TabKey};
 use crate::app::tab_strip::StripTab;
+use crate::git::{GitOp, GitSender};
 
 type Window = Harness<'static, OxiApp>;
 
@@ -62,19 +63,30 @@ fn texts(window: &Window) -> Vec<String> {
     texts.into_iter().map(|(_, text)| text).collect()
 }
 
+fn write_image(folder: &Folder, name: &str) {
+    let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));
+    image.save(folder.0.join(name)).unwrap();
+}
+
 fn text_of(window: &Window, name: &str) -> String {
     let documents = &window.state().conv.editor.documents;
     let document = documents.iter().find(|d| d.path.ends_with(name));
     document.expect("the file is open").content.clone()
 }
 
-/// A click on character `at` of the text on side `side` (0 is the left one).
-fn click_text(window: &mut Window, side: usize, at: usize) {
+/// Where those texts are.
+fn text_rects(window: &Window) -> Vec<egui::Rect> {
     let mut rects: Vec<_> = window
         .query_all_by_role(egui::accesskit::Role::MultilineTextInput)
         .map(|node| node.rect())
         .collect();
     rects.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    rects
+}
+
+/// A click on character `at` of the text on side `side` (0 is the left one).
+fn click_text(window: &mut Window, side: usize, at: usize) {
+    let rects = text_rects(window);
     let glyph = window
         .ctx
         .fonts_mut(|fonts| fonts.glyph_width(&crate::theme::editor_font(), 'n'));
@@ -310,11 +322,7 @@ fn a_file_dropped_on_a_side_opens_there() {
     let folder = folder();
     std::fs::write(folder.0.join("c.rs"), "c").unwrap();
     let mut window = side_by_side(&folder);
-    let left = window
-        .get_all_by_role(egui::accesskit::Role::MultilineTextInput)
-        .map(|node| node.rect())
-        .min_by(|a, b| a.left().total_cmp(&b.left()))
-        .unwrap();
+    let left = text_rects(&window)[0];
     window.event(egui::Event::PointerMoved(left.center()));
     window.run_steps(2);
     window.input_mut().dropped_files = vec![egui::DroppedFile {
@@ -325,4 +333,337 @@ fn a_file_dropped_on_a_side_opens_there() {
     window.input_mut().dropped_files.clear();
     window.run_steps(3);
     assert_eq!(texts(&window), ["c", B]);
+}
+
+/// `a.rs` in the left group and its unsaved changes in the right one, which is focused.
+fn file_beside_its_diff(folder: &Folder) -> Window {
+    let mut app = app(folder);
+    app.open_editor_file(folder.0.join("a.rs"));
+    app.preview_diff_beside("a.rs", DiffSource::Unsaved);
+    let window = whole_window(app);
+    assert_eq!(window.state().conv.editor.documents.len(), 1);
+    assert_eq!(texts(&window), [A, A]);
+    window
+}
+
+#[test]
+fn a_file_beside_its_diff_is_edited_in_either() {
+    let folder = folder();
+    let mut window = file_beside_its_diff(&folder);
+
+    click_text(&mut window, 1, 3);
+    type_text(&mut window, "x");
+    let typed = A.replacen("fn a", "fn xa", 1);
+    assert_eq!(texts(&window), [typed.as_str(), &typed]);
+
+    // The file's side shows the edit, undoes it as its own, and keeps its own caret.
+    click_text(&mut window, 0, 0);
+    type_text(&mut window, "y");
+    let both = format!("y{typed}");
+    assert_eq!(texts(&window), [both.as_str(), &both]);
+    press(&mut window, CMD, Key::S);
+    assert_eq!(on_disk(&folder, "a.rs"), both);
+    for _ in 0..4 {
+        press(&mut window, CMD, Key::Z);
+    }
+    assert_eq!(text_of(&window, "a.rs"), A);
+
+    // The diff's caret was after the x: it stays there as the text before it changes.
+    press(&mut window, CMD, Key::Backslash);
+    type_text(&mut window, "z");
+    assert_eq!(text_of(&window, "a.rs"), A.replacen("fn a", "fn za", 1));
+}
+
+#[test]
+fn the_status_bar_and_go_to_line_follow_the_focused_side() {
+    let folder = folder();
+    let mut window = side_by_side(&folder);
+    window
+        .state_mut()
+        .show_explorer(crate::app::right_sidebar::ExplorerView::Files);
+    window.run_steps(6);
+    let selected = |window: &Window| {
+        let role = egui::accesskit::Role::MultilineTextInput;
+        let texts = window.query_all_by_role(role).map(|node| node.rect());
+        let centre = texts.map(|rect| rect.right()).fold(0.0, f32::max);
+        let rows = window.query_all_by_role(egui::accesskit::Role::Button);
+        rows.filter(|row| row.rect().left() > centre)
+            .map(|row| row.accesskit_node())
+            .filter(|row| row.toggled() == Some(egui::accesskit::Toggled::True))
+            .filter_map(|row| row.label())
+            .filter(|label| label.ends_with(".rs"))
+            .collect::<Vec<_>>()
+    };
+    let caret = |window: &Window| {
+        let label = window.get_by_label_contains(", Column ");
+        let node = label.accesskit_node();
+        node.label().or(node.value()).unwrap()
+    };
+
+    click_text(&mut window, 1, 4);
+    assert_eq!(caret(&window), "Line 1, Column 5");
+    assert_eq!(selected(&window), ["b.rs"]);
+    click_text(&mut window, 0, 2);
+    assert_eq!(caret(&window), "Line 1, Column 3");
+    assert_eq!(selected(&window), ["a.rs"]);
+
+    // Go to Line, on the left: the right side stays where it was.
+    press(&mut window, Modifiers::CTRL, Key::G);
+    type_text(&mut window, "2");
+    press(&mut window, Modifiers::NONE, Key::Enter);
+    assert_eq!(caret(&window), "Line 2, Column 1");
+    press(&mut window, CMD, Key::Backslash);
+    assert_eq!(caret(&window), "Line 1, Column 5");
+}
+
+#[test]
+fn a_side_without_a_text_takes_the_keys_from_the_other() {
+    let folder = folder();
+    write_image(&folder, "pic.png");
+    let mut app = app(&folder);
+    app.open_editor_file(folder.0.join("a.rs"));
+    app.preview_editor_file_beside(folder.0.join("pic.png"));
+    let mut window = whole_window(app);
+    click_text(&mut window, 0, 0);
+    type_text(&mut window, "x");
+    assert_eq!(text_of(&window, "a.rs"), format!("x{A}"));
+
+    press(&mut window, CMD, Key::Backslash);
+    assert_eq!(focused_file(&window).as_deref(), Some("pic.png"));
+    type_text(&mut window, "y");
+    press(&mut window, Modifiers::NONE, Key::Backspace);
+    press(&mut window, CMD, Key::W);
+    assert_eq!(text_of(&window, "a.rs"), format!("x{A}"));
+    assert_eq!(texts(&window), [format!("x{A}")], "the image closed");
+}
+
+#[test]
+fn a_markdown_preview_an_image_a_diff_and_a_commit_show_beside_each_other() {
+    let folder = folder();
+    write_image(&folder, "pic.png");
+    std::fs::write(folder.0.join("notes.md"), "# The title\n").unwrap();
+    let mut app = app(&folder);
+    app.open_editor_file(folder.0.join("notes.md"));
+    app.preview_editor_file_beside(folder.0.join("pic.png"));
+    let mut window = whole_window(app);
+
+    let markdown_shown = |window: &Window| window.query_by_label("The title").is_some();
+    assert_eq!(texts(&window), ["# The title\n"]);
+    assert!(!markdown_shown(&window));
+    let left = window.state().shown_groups()[0];
+    window.state_mut().focus_group(left);
+    window.get_by_label("Preview").click();
+    window.run_steps(3);
+    assert!(markdown_shown(&window));
+    assert!(window.query_by_label("Fit").is_some(), "the image's zoom");
+
+    // The image gives way to a diff, then to a commit; the preview stays.
+    window
+        .state_mut()
+        .preview_diff_beside("a.rs", DiffSource::Unsaved);
+    window.run_steps(3);
+    assert!(markdown_shown(&window));
+    assert_eq!(texts(&window), [A]);
+    window.state_mut().open_commit_tab("a1b2c3d4", true);
+    window.run_steps(1);
+    let patch = "commit a1b2c3d4\n\n    The message\n".to_owned();
+    window.state_mut().conv.git.diff = Some(("Commit a1b2c3d4".into(), patch.clone()));
+    window.run_steps(3);
+    assert!(markdown_shown(&window));
+    assert_eq!(window.state().shown_patch(), Some(patch.as_str()));
+}
+
+#[test]
+fn two_patches_on_screen_each_keep_their_own_and_git_is_not_asked_forever() {
+    let folder = folder();
+    let mut app = app(&folder);
+    let (sender, asked) = GitSender::for_test();
+    app.conv.git_ui.tx = Some(sender);
+    app.open_commit_tab("aaaaaaaa", false);
+    app.open_commit_tab("bbbbbbbb", false);
+    let (b, _) = app.front_tab().unwrap();
+    app.apply_layout(0, Command::Split(b));
+    app.refollow_file_tabs();
+
+    // Git answers the newest request only.
+    let mut answered = 0;
+    for _ in 0..20 {
+        let newest = asked.try_iter().filter_map(|(op, generation)| match op {
+            GitOp::ShowCommit(hash) => Some((hash, generation)),
+            _ => None,
+        });
+        if let Some((hash, generation)) = newest.last() {
+            answered += 1;
+            app.conv.git.view_generation = generation;
+            app.conv.git.diff = Some((format!("Commit {hash}"), format!("patch {hash}")));
+        }
+        app.follow_file_tabs(true);
+    }
+    assert_eq!(app.shown_patch(), Some("patch bbbbbbbb"));
+    assert!(answered <= 3, "asked {answered} times");
+    let shown = app.conv.git.diff.as_ref().unwrap();
+    assert_eq!(shown.0, "Commit bbbbbbbb", "Git keeps the focused one");
+    app.focus_other_group();
+    assert_eq!(app.shown_patch(), Some("patch aaaaaaaa"));
+}
+
+#[test]
+fn an_edit_makes_the_preview_on_its_side_permanent() {
+    let folder = folder();
+    let mut app = app(&folder);
+    app.preview_editor_file(folder.0.join("a.rs"));
+    app.preview_editor_file_beside(folder.0.join("b.rs"));
+    let mut window = whole_window(app);
+    let previews = |window: &Window| {
+        let tabs = ["a.rs", "b.rs"].map(|name| tab_of(window, name));
+        let layout = window.state().active_layout().unwrap();
+        tabs.map(|tab| layout.tab(tab).unwrap().preview())
+    };
+    assert_eq!(previews(&window), [true, true]);
+
+    click_text(&mut window, 0, 0);
+    type_text(&mut window, "x");
+    assert_eq!(previews(&window), [false, true]);
+    click_text(&mut window, 1, 0);
+    type_text(&mut window, "x");
+    assert_eq!(previews(&window), [false, false]);
+}
+
+/// Draws the editors of all of the layout's groups in columns, however many.
+fn columns(app: OxiApp) -> Window {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1500.0, 600.0))
+        .build_ui_state(
+            |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
+                0 => crate::theme::apply_theme(ui.ctx(), "dark"),
+                1 | 2 => {}
+                _ => {
+                    app.follow_file_tabs(true);
+                    let groups = app.active_layout().unwrap().groups();
+                    ui.columns(groups.len(), |columns| {
+                        for (ui, group) in columns.iter_mut().zip(groups) {
+                            app.render_text_editor(ui, group);
+                        }
+                    });
+                }
+            },
+            app,
+        );
+    harness.run_steps(6);
+    harness
+}
+
+/// A group on the right for each of `keys`, the last one focused, after the first group.
+fn one_group_each(app: &mut OxiApp, keys: Vec<TabKey>) -> Vec<GroupId> {
+    for key in keys {
+        let group = app.active_layout().unwrap().active_group();
+        let place = Place::Active;
+        app.apply_layout(0, Command::Open { key, place });
+        app.refollow_file_tabs();
+        let (tab, _) = app.front_tab().unwrap();
+        let side = Side::Right;
+        app.apply_layout(0, Command::SplitGroup { tab, group, side });
+        app.refollow_file_tabs();
+    }
+    app.active_layout().unwrap().groups()
+}
+
+#[test]
+fn any_number_of_groups_can_each_have_an_editor() {
+    let folder = folder();
+    std::fs::write(folder.0.join("c.rs"), "c").unwrap();
+    let mut app = app(&folder);
+    let files = ["a.rs", "b.rs", "c.rs"].map(|name| TabKey::File(folder.0.join(name)));
+    let groups = one_group_each(&mut app, files.to_vec());
+    assert_eq!(groups.len(), 4, "the chats' and one for each file");
+    let mut window = columns(app);
+    assert_eq!(texts(&window), [A, B, "c"]);
+
+    let typed = ["x", "y", "z"];
+    for (group, text) in groups[1..].iter().zip(typed) {
+        window.state_mut().focus_group(*group);
+        window.run_steps(3);
+        type_text(&mut window, text);
+    }
+    assert_eq!(
+        texts(&window),
+        [format!("{A}x"), format!("{B}y"), "cz".to_owned()]
+    );
+}
+
+#[test]
+fn a_file_and_two_of_its_diffs_are_one_text() {
+    let folder = folder();
+    let mut app = app(&folder);
+    let path = folder.0.join("a.rs");
+    let diff = |source| TabKey::Diff {
+        path: folder.0.join("a.rs"),
+        source,
+    };
+    let keys = vec![
+        TabKey::File(path),
+        diff(DiffSource::Unsaved),
+        diff(DiffSource::WorkTree),
+    ];
+    let groups = one_group_each(&mut app, keys);
+    let mut window = columns(app);
+    for (group, text) in groups[1..].iter().zip(["x", "y"]) {
+        window.state_mut().focus_group(*group);
+        window.run_steps(3);
+        type_text(&mut window, text);
+    }
+    let typed = format!("y{A}x");
+    // The third diff has no repository to compare with, so it shows no text.
+    assert_eq!(texts(&window), [typed.as_str(), &typed]);
+    assert_eq!(window.state().conv.editor.documents.len(), 1);
+    // Each kept its own caret: the file's is still after its x.
+    window.state_mut().focus_group(groups[1]);
+    window.run_steps(3);
+    type_text(&mut window, "z");
+    assert_eq!(text_of(&window, "a.rs"), format!("y{A}xz"));
+}
+
+#[test]
+fn after_a_close_the_keys_go_to_what_the_group_shows_then() {
+    let folder = folder();
+    for unsaved in [false, true] {
+        let mut window = side_by_side(&folder);
+        click_text(&mut window, 0, 0);
+        if unsaved {
+            type_text(&mut window, "x");
+        }
+        press(&mut window, CMD, Key::W);
+        if unsaved {
+            button(&mut window, "Don't save");
+        }
+        type_text(&mut window, "hello");
+        assert_eq!(window.state().conv.composer.input, "hello");
+        assert_eq!(text_of(&window, "b.rs"), B);
+    }
+}
+
+#[test]
+fn closing_all_files_saves_the_edits_of_both_sides() {
+    let folder = folder();
+    let mut window = both_edited(&folder);
+    window.state_mut().request_close_all_editor_tabs();
+    window.run_steps(2);
+    button(&mut window, "Save all & close");
+    assert_eq!(on_disk(&folder, "a.rs"), format!("x{A}"));
+    assert_eq!(on_disk(&folder, "b.rs"), format!("x{B}"));
+    assert!(window.state().conv.editor.documents.is_empty());
+}
+
+#[test]
+fn the_menu_of_a_side_acts_on_that_side() {
+    let folder = folder();
+    let mut window = side_by_side(&folder);
+    let left = text_rects(&window)[0];
+    let at = left.left_top() + egui::vec2(20.0, 8.0);
+    click_at(&mut window, at, egui::PointerButton::Secondary);
+    assert_eq!(focused_file(&window).as_deref(), Some("a.rs"));
+    window.get_by_label_contains("Add to Chat").click();
+    window.run_steps(4);
+    confirm_chat(&mut window);
+    assert_eq!(window.state().conv.composer.input, "@a.rs ");
 }

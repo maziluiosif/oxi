@@ -172,10 +172,7 @@ impl OxiApp {
     /// composer.
     fn drop_paths(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, pos: Option<egui::Pos2>) {
         let into_editor = self.drop_targets_editor(ctx, pos);
-        if into_editor
-            && let Some((group, _)) = self.editor_at(ctx, pos)
-            && self.shown_groups().contains(&group)
-        {
+        if into_editor && let Some((group, _)) = self.editor_at(ctx, pos) {
             self.focus_group(group);
         }
         self.attach_paths(paths, into_editor);
@@ -265,6 +262,7 @@ impl OxiApp {
     }
 
     /// The editor on screen at `pos` and its group; without a position, the one commands act on.
+    /// Not one showing Git's patch or a file that did not open.
     fn editor_at(
         &self,
         ctx: &egui::Context,
@@ -274,14 +272,15 @@ impl OxiApp {
         self.conv
             .editor
             .drawn_editors(frame_nr)
+            .filter(|(group, _)| {
+                let pane = self.editor_pane(*group);
+                pane.is_some_and(|pane| pane.document.is_some())
+            })
             .find(|(_, rect)| pos.is_none_or(|pos| rect.contains(pos)))
     }
 
     /// True only when the drop explicitly lands on a visible editor pane (and not the composer).
     fn drop_targets_editor(&self, ctx: &egui::Context, drop_pos: Option<egui::Pos2>) -> bool {
-        if self.conv.editor.active.is_none() {
-            return false;
-        }
         let composer_rect = self.conv.composer.last_card_rect;
         match drop_pos {
             Some(pos) => {
@@ -293,7 +292,7 @@ impl OxiApp {
             }
             // Without coordinates (some Windows/Linux drags), only open in the editor when the
             // composer is not visible on screen (fullscreen editor, not split with chat).
-            None => composer_rect.is_none(),
+            None => composer_rect.is_none() && self.conv.editor.active.is_some(),
         }
     }
 

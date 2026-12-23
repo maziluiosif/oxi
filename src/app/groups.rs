@@ -19,7 +19,9 @@
 //! - **Send to both** mirrors each prompt into the other group's chat while both groups' active
 //!   tabs are chats you can send to.
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, Ui};
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontId, PointerButton, Rect, Sense, Stroke, Ui,
+};
 
 use crate::theme::*;
 
@@ -154,21 +156,18 @@ impl OxiApp {
     }
 
     /// The tab whose document the editor's commands act on: the focused group's active tab, or,
-    /// when that is no file, diff or commit, the one of the group they last acted on, else of
-    /// the first group on screen that has one. Otherwise the focused group's tab, which leaves
-    /// them nothing to act on.
+    /// when that is no file, diff or commit, that of the group on screen that has one and had
+    /// the focus last. Otherwise the focused group's tab, which leaves them nothing to act on.
     pub(crate) fn editor_tab(&self) -> Option<(TabId, &TabKey)> {
         let front = self.front_tab()?;
         if front.1.in_editor() {
             return Some(front);
         }
-        let root = self.layout_root(self.conv.active_workspace);
         let shown = self.shown_groups();
-        let last = self.conv.editor.group.as_ref();
-        let last = last.filter(|(r, group)| *r == root && shown.contains(group));
-        last.map(|(_, group)| *group)
+        self.active_layout()?
+            .groups_by_recency()
             .into_iter()
-            .chain(shown.iter().copied())
+            .filter(|group| shown.contains(group))
             .find_map(|group| self.group_front(group).filter(|(_, key)| key.in_editor()))
             .or(Some(front))
     }
@@ -428,9 +427,9 @@ impl OxiApp {
         let focused = self
             .active_layout()
             .is_some_and(|layout| layout.active_group() == group);
-        // A press anywhere in an unfocused group focuses it, before anything in it reacts. Not
-        // where the divider is grabbed, nor on a prompt or menu over it, which can belong to the
-        // group in focus.
+        // A press anywhere in an unfocused group focuses it, before anything in it reacts; a
+        // right press too, as its menu acts on the focused group. Not where the divider is
+        // grabbed, nor on a prompt or menu over it, which can belong to the group in focus.
         let mut presses = rect;
         if split {
             let area = ui.max_rect();
@@ -440,8 +439,11 @@ impl OxiApp {
                 presses.max.x -= DIVIDER_GRAB.0;
             }
         }
-        let pressed =
-            ui.input(|input| input.pointer.primary_pressed()) && ui.rect_contains_pointer(presses);
+        let pressed = ui.input(|input| {
+            input.pointer.primary_pressed()
+                || input.pointer.button_pressed(PointerButton::Secondary)
+        });
+        let pressed = pressed && ui.rect_contains_pointer(presses);
         if split && !focused && pressed {
             self.focus_group(group);
         }
