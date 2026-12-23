@@ -101,6 +101,8 @@ struct MouseState {
     held: Option<u8>,
     /// Last reported cell (col, row), 0-based, to detect motion across cells.
     last_cell: Option<(u16, u16)>,
+    /// The button that is down began to drag a tab, so what it does isn't the program's.
+    drags_tab: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1233,8 +1235,11 @@ impl TerminalSession {
             }
         }
 
-        // A tab dragged over the terminal, and its drop there, aren't the program's either.
-        if egui::DragAndDrop::has_any_payload(ui.ctx()) {
+        // A tab dragged over the terminal, and its drop there, aren't the program's either. Nor is
+        // what the button does after Esc called the drag off, until it is up.
+        self.mouse.drags_tab |= egui::DragAndDrop::has_any_payload(ui.ctx());
+        if self.mouse.drags_tab {
+            self.mouse.drags_tab = ui.input(|i| i.pointer.any_down());
             return;
         }
 

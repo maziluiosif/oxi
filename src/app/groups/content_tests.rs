@@ -265,6 +265,45 @@ fn a_tab_can_be_dropped_over_every_kind_and_its_program_or_page_does_not_notice(
 }
 
 #[test]
+fn a_program_does_not_notice_a_tab_drag_called_off_over_it_until_the_button_is_up() {
+    let Tabs {
+        mut app,
+        folder: _folder,
+        chats,
+        ..
+    } = tabs();
+    let mouse = echoing("\\033[?1003h\\033[?1006h\\nmouse");
+    let mouse = open_terminal(&mut app, mouse);
+    split(&mut app, mouse, chats[0], Side::Right);
+    app.show_tab(chats[0]);
+    let mut window = whole_window(app);
+    window.set_size(vec2(2000.0, 1100.0));
+    window.run_steps(6);
+    let said = |window: &Window| {
+        // Time for what it would echo.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let app = window.state();
+        let session = app.terminal_tabs.session(&app.layout_root(0), mouse);
+        shown(session.unwrap()).trim().to_owned()
+    };
+    let over = window.state().arrangement().groups[1].1.center();
+    let from = window.get_by_label("Two").rect().center();
+    hold_from(&mut window, from, over);
+
+    window.key_press(Key::Escape);
+    window.run_steps(1);
+    window.hover_at(over + vec2(50.0, 50.0));
+    window.run_steps(2);
+    let_go(&mut window, over + vec2(50.0, 50.0));
+    assert_eq!(said(&window), "mouse");
+
+    // The next moves are its own.
+    window.hover_at(over);
+    window.run_steps(2);
+    assert!(said(&window).contains("[<35;"), "{}", said(&window));
+}
+
+#[test]
 fn a_tab_of_any_kind_dropped_on_an_edge_is_in_front_and_takes_the_keys() {
     let Tabs {
         app,
