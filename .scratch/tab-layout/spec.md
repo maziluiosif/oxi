@@ -8,6 +8,7 @@ This spec is the single source of truth for the design.
 - `code-map.md` in this folder lists where each part touches the code today. The tickets in `issues/` point to its sections by heading instead of copying file paths. Refresh it when the code moves; delete it when the last ticket closes.
 - The work is split into tickets under `issues/`. 01–25 are numbered in dependency order; 26–30 are follow-ups, of which 26 and 27 are still open. 31–36 (browser tabs) were added later.
 - The bottom terminal panel, which this spec first kept, is gone: terminal tabs replace it. `../terminal-tabs-only/spec.md` replaces Q11, Q20 and user story 97.
+- `../flexible-splits/spec.md` replaces the two-group limit: Q5, Q17, Q23, user stories 61, 62, 66, 69, 70 and 71, and the 640 px rule. It refines Q24/Q45, Q67 and Q73. Until its tickets close, the code still follows this spec there.
 
 ## Problem Statement
 
@@ -108,17 +109,17 @@ oxi adopts a layout modelled on Orca:
 
 ### Splits
 
-61. As an oxi user, I want up to two groups side by side, so that I can keep a chat next to a file, terminal or another chat.
-62. As an oxi user, I want to split by "Split Right" or "Move to Other Group" in a tab's menu, by dragging a tab onto the right quarter of the centre, by ⌥-click in Explorer or Source Control, or by "New chat side by side", so that splitting is available wherever I am.
+61. As an oxi user, I want up to two groups side by side, so that I can keep a chat next to a file, terminal or another chat. *(Replaced by `../flexible-splits/`.)*
+62. As an oxi user, I want to split by "Split Right" or "Move to Other Group" in a tab's menu, by dragging a tab onto the right quarter of the centre, by ⌥-click in Explorer or Source Control, or by "New chat side by side", so that splitting is available wherever I am. *(Replaced by `../flexible-splits/`.)*
 63. As an oxi user, I want "Open in split view" on chat rows of the current worktree only, so that a split never mixes worktrees.
 64. As an oxi user, I want to drag tabs to reorder them within a strip and to move them to the other strip, so that I can arrange my work.
 65. As an oxi user, I want closing or moving the last tab of a group to collapse the split, so that empty groups don't linger.
-66. As an oxi user, I want "Merge groups" to move the second group's tabs to the end of the first, so that I can undo a split without losing tabs.
+66. As an oxi user, I want "Merge groups" to move the second group's tabs to the end of the first, so that I can undo a split without losing tabs. *(Replaced by `../flexible-splits/`.)*
 67. As an oxi user, I want a link clicked in a chat (a file reference, a turn-change card, an agent's "open file") to open in the other group when the view is split, moving the tab there if it is already open beside the chat, so that the chat stays visible next to what it points to.
 68. As an oxi user, I want Go to Definition, Find References results and ⌘P to open in the current group, so that code navigation stays where I'm reading.
-69. As an oxi user, I want "Send to both" when both groups' active tabs are chats I can send to (not view-only owned chats), so that I can still send one prompt to two agents.
-70. As an oxi user, I want ⌘\ to move focus between groups, so that I can work in a split from the keyboard.
-71. As an oxi user, I want the second group hidden (not removed) when the centre is narrower than 640 px, with ⌘\ toggling which group is shown and routing into the hidden group revealing it *(default)*, so that splits degrade on small windows.
+69. As an oxi user, I want "Send to both" when both groups' active tabs are chats I can send to (not view-only owned chats), so that I can still send one prompt to two agents. *(Replaced by `../flexible-splits/`.)*
+70. As an oxi user, I want ⌘\ to move focus between groups, so that I can work in a split from the keyboard. *(Replaced by `../flexible-splits/`.)*
+71. As an oxi user, I want the second group hidden (not removed) when the centre is narrower than 640 px, with ⌘\ toggling which group is shown and routing into the hidden group revealing it *(default)*, so that splits degrade on small windows. *(Replaced by `../flexible-splits/`.)*
 72. As an oxi user, I want the split ratio remembered per worktree, so that each worktree keeps its arrangement.
 
 ### Closing, archiving and reopening
@@ -233,7 +234,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
 | Q2 | A strict tree Project → Worktree → Chat. The main checkout is always shown as a worktree row. | A uniform tree and stable keyboard stepping; matches Orca. |
 | Q3 | **Closing a chat tab stops the chat and archives it.** | The tab set should mean "what I'm working on", with nothing hidden behind it. The maintainer chose this over a close that only hides the view. |
 | Q4 | Preview tabs for files and diffs, never for chats. | Browsing the Explorer must not flood the strip. |
-| Q5 | At most two groups side by side, modelled as a split tree. | Keeps today's Chat\|Editor and Chat\|Chat splits; the tree leaves room for more groups later. |
+| Q5 | At most two groups side by side, modelled as a split tree. *(Replaced by `../flexible-splits/`.)* | Keeps today's Chat\|Editor and Chat\|Chat splits; the tree leaves room for more groups later. |
 | Q7 | Closing a busy chat asks first (Q46). ⌘⇧T unarchives and reopens it. Pinned tabs have no close button. Tab pinning replaces sidebar chat pinning. | Closing is destructive but recoverable, and pinning protects against it. |
 | Q8 | Under a worktree, the left sidebar lists exactly that worktree's chat tabs, in tab order. | One list, two views. |
 | Q9 | Right-sidebar History is chat history, archived chats included. The git log stays a Source Control sub-tab. | Closing archives, so archived chats need a home. Matches Orca's agent history panel. |
@@ -243,12 +244,12 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
 | Q13 | Diffs and commit diffs are their own tab kinds. The working-tree side stays editable. Combined "all changes" diffs are out of scope. Diff tabs are not persisted. | Orca does the same; diffs are cheap to rebuild from git. |
 | Q14 | Switching worktree is always allowed. Unsaved buffers stay with their worktree's tabs. | — |
 | Q15 | The left sidebar keeps the Inbox, pinned projects, stepping and sort modes. History moves to the right sidebar. The general chat is an ordinary project. | — |
-| Q17 | "Send to both" appears when both groups' active tabs are chats. ⌘\ moves focus between groups. | Keeps an existing feature. |
+| Q17 | "Send to both" appears when both groups' active tabs are chats. ⌘\ moves focus between groups. *(Replaced by `../flexible-splits/`.)* | Keeps an existing feature. |
 | Q18 | Not tabs: Settings (a full-window page) and the Activity window (floating). The Markdown preview becomes a toggle in the file tab. | A global page doesn't belong in per-worktree tabs. |
 | Q19 | Egui app only. Other clients keep listing archived chats, and the chats they create show up here as tabs. | — |
 | Q20 | **No longer applies:** the bottom panel is gone (`../terminal-tabs-only/spec.md`). It was: terminal tabs and the bottom panel are independent shells on the same backend, and moving a terminal between them is not in v1. | — |
 | Q22/Q32 | Persistence copies Orca's model: one versioned `layout.json`, debounced writes, repaired on load. Large data goes in side files. JSON, not SQLite. | A proven model. SQLite would be a new dependency with no benefit at this size. |
-| Q23 | Splits are side by side only. Closing a group's last tab collapses the split. Each tab exists at most once per worktree. | — |
+| Q23 | Splits are side by side only. Closing a group's last tab collapses the split. Each tab exists at most once per worktree. *(The first sentence is replaced by `../flexible-splits/`.)* | — |
 | Q24/Q45 | When the view is split, links in a chat open in the other group. A target already open in the chat's own group is moved there. | Keeps the chat visible next to what it points to. |
 | Q26 | A worktree with no tabs shows a landing view. Creating a worktree opens one chat tab. | — |
 | Q28 | Ctrl+Tab steps through tabs in strip order, not most-recently-used order. | Predictable, and matches today's behaviour. |
@@ -405,7 +406,7 @@ Double-clicking, editing, pinning or dragging a preview tab makes it permanent.
 
 - **Back/forward** covers every tab kind. There is one history across every worktree, local and remote; it moves between groups and switches worktree. A worktree with no tabs is not a stop, and tabs opened in a background worktree are not recorded (ticket 28).
 - **The landing view** of an empty worktree offers New Chat (⌘N), New Terminal (⌘T), New Browser Tab (⌥⇧⌘B) and Open File (⌘P). It also lists the worktree's recently archived chats *(default)*.
-- **When the centre is narrower than 640 px**, the second group is hidden but not removed. A hidden group does not count as visible for the unseen rule *(default)*.
+- **When the centre is narrower than 640 px**, the second group is hidden but not removed. A hidden group does not count as visible for the unseen rule *(default)*. *(Replaced by `../flexible-splits/`.)*
 
 ### Closing
 
@@ -675,7 +676,7 @@ Off Mac, Ctrl+Shift+[ / ] stay Fold/Unfold, Ctrl+1–9 stay nth project and Ctrl
 
 - The Tauri frontend: adopting per-worktree tabs, close = archive, the status model and the layout file semantics. Its current global tab list stays as it is.
 - Archive in other clients (headless, remote, Android, Ink, Sublime), and sharing archive state through the headless protocol.
-- More than two groups, vertical splits, and cross-worktree splits.
+- Cross-worktree splits. More than two groups and vertical splits were out of scope here; see `../flexible-splits/spec.md`.
 - Sending ordinary web links to the built-in browser, separate cookies per worktree or chat, bookmarks, downloads and browsing history (Q70, Q77).
 - Forwarding a remote worktree's `localhost` to the built-in browser.
 - Combined "all changes" diff tabs, a git graph tab and a PR tab.

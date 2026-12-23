@@ -17,9 +17,10 @@
 - [ ] Markdown preview, media files and diffs work on either side, including one of each at the same time.
 - [ ] Unsaved edits on both sides are covered: closing a tab asks about the right file, hot exit drafts both, and quit misses neither.
 - [ ] A document still has at most one tab per worktree, so opening it in the other group moves it there as today.
-- [ ] Below 640 px only the focused group shows, as today.
+- [ ] Nothing assumes two editors at most: `../../flexible-splits/spec.md` allows any number of groups, and this ticket is its prerequisite.
 
 ## Comments
 
 - Follow-up from the code review of tickets 01–25. Ticket 14 recorded the gap: the editor draws one document at a time, and much of the editor code asks for "the active document". Passing the document (or its group) into that code first, with no change in behaviour, would make the rest of this ticket small.
 - The unsaved-edits criterion matters most: hot exit and the unsaved-changes prompt were read through for the split case but not tested with a split open.
+- The criterion about 640 px was dropped: `../../flexible-splits/spec.md` (Q10) ends that rule. Until its ticket 02 is in, the rule still applies.
