@@ -47,3 +47,8 @@ Gaps:
 - The turn-change card is tested from what its click runs, not by a click on the card.
 
 Tests: `groups/other_group_tests.rs` is the spec's table with one, two and three groups; `browser_tabs/tests/placing.rs` has the row for agents' pages; `groups/focus_tests.rs` has the keys and the palette. Merged with 03, 05 and 06.
+
+Added by the review:
+
+- **A remote file that arrives after a switch of worktree** opens in the worktree it was asked in. Its chat's tab was looked up in the worktree shown by then, where the same id is another tab. `RemoteIo` keeps the worktree with each file (`Opening.worktree`). When another one shows, `open_out_of_sight` puts the tab in the first one's layout, and the file is read again when that worktree shows. Tested as above, without a remote host.
+- **"New Chat Side by Side" works with no chat open.** The guard that stopped it had no reason in the spec or its tickets. With one group that shows a file it splits right, with more it uses the other group. On the landing view, where nothing is open, the new chat fills the centre.

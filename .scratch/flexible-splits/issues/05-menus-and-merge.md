@@ -29,7 +29,7 @@ In `src/app/groups/menu.rs`:
 - `merge_groups()` (moved from `groups.rs`; Merge Groups and Merge All Groups), `merge_into_other_group(group)`, and `merge_focused_group()` for the palette.
 - `offers(Action)` says whether a command makes sense with the groups there are. A tab's menu and the palette leave out one that doesn't, and the macOS menu bar greys it out. Other group commands can join it.
 
-For the code map: `tab_menu` in `tab_strip.rs` is a method now and asks the layout itself, so `SplitState` is gone. `StripAction::Split(tab, side)` is Split Right / Split Down and `StripAction::MoveToOther(tab)` is Move to Other Group (still `Command::Split`).
+`tab_menu` in `tab_strip.rs` is a method now and asks the layout itself, so `SplitState` is gone. `StripAction::SplitGroup(tab, side)` is Split Right / Split Down and `StripAction::MoveToOther(tab)` is Move to Other Group (`Command::MoveToOther`); both were named `Split` until the review.
 
 Choices:
 
@@ -41,3 +41,5 @@ Gaps:
 
 - Seen only through the test harness. The greying in the macOS menu bar has no test: the menu is native.
 - `lead_skips_exhausted_provider_without_launching_it` failed once in a full run here, and passed alone and in the next full run. It didn't fail in 8 partial runs on the integration branch. The likely cause is older: any test that draws the status bar starts a real usage check, which writes to the quota board without `quota::TEST_LOCK`, and this test puts an exhausted Codex on that board.
+
+- Found by the review: `the_palette_splits_the_group_of_the_tab_in_front_or_says_why_not` failed now and then, because another test had saved the right sidebar open and the window had no room left to split. `one_group` in `pane_tests.rs` closes it now.

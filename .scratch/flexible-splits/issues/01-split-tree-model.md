@@ -45,3 +45,5 @@ Choices:
 - With the wider ratio bounds, the divider between two groups can now go down to 300 px on a centre wider than 1500 px. It used to stop at a fifth.
 
 Until ticket 02, a layout with more than two groups shows only the focused one, as a narrow window does, and ⌘\ goes through them all. Two groups above each other are drawn side by side.
+
+Changed by the review: `Command::Split` is `Command::MoveToOther`, `Side::in_order` orders the two halves of a split, and `Layout::split_ratio()` is for tests only.

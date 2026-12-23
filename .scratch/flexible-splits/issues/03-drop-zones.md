@@ -34,9 +34,7 @@ Choices:
 - The highlight for an edge covers half the pane with its strip; the one for the middle leaves the strip out.
 - `Layout::can_split` decides what changes nothing. In `a | (b | c)`, dropping `a`'s only tab on the left edge of `b` is offered: the order stays but the sizes change (see ticket 01).
 
-Also fixed: a program in a terminal that asked for the mouse, such as vim or htop, got the moves of a tab dragged over it and the button's release when it was dropped there (`handle_mouse` in `src/terminal.rs`). After Esc, with the button still down, it still gets them.
-
-For the code map: the entry on groups still describes the right quarter, and its test list names the drag tests that were in `pane_tests.rs`.
+Also fixed: a program in a terminal that asked for the mouse, such as vim or htop, got the moves of a tab dragged over it and the button's release when it was dropped there (`handle_mouse` in `src/terminal.rs`). After Esc it gets nothing either until the button is up (`MouseState.drags_tab`, added by the review).
 
 Tests:
 

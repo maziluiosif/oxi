@@ -95,8 +95,8 @@ Terminal tabs get what they lack, everything that opens in the panel opens as a 
 
 ## Accepted losses
 
-- A terminal can't sit under a chat, or stay visible across every tab.
-- A chat and two terminals can't be seen together, since there are at most two groups.
+- A terminal can't stay visible across every tab.
+- ~~A terminal can't sit under a chat. A chat and two terminals can't be seen together.~~ Both work since `../flexible-splits/`: a group can be split on any side, as often as there is room.
 - There is no terminal with no folder open, nor in an SSH worktree whose tabs never load.
 
 ## Implementation notes
