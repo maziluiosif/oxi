@@ -19,11 +19,11 @@
 //! - **⌥-click** on a file in Explorer or a change in Source Control previews it in the other
 //!   group, splitting the view if there is one group; a tab open in the focused group moves
 //!   there ([`OxiApp::preview_editor_file_beside`], [`OxiApp::preview_diff_beside`]).
-//! - **Send to both** mirrors each prompt into the other group's chat while both groups' active
-//!   tabs are chats you can send to.
+//! - **Send to all** ([`send_to_all`]) sends each prompt to every chat on screen that takes one.
 
 mod arrangement;
 mod drop_zones;
+pub(crate) mod send_to_all;
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, PointerButton, Rect, Sense, Stroke, Ui,
@@ -43,8 +43,9 @@ const FOOTER_H: f32 = 46.0;
 /// The groups' state beside the layout, not saved.
 #[derive(Default)]
 pub(crate) struct GroupsView {
-    /// Prompts sent in the current chat go to the other group's chat too.
-    pub(crate) send_to_both: bool,
+    /// Prompts sent in the current chat go to the other chats on screen too, while that is
+    /// offered.
+    send_to_all: bool,
     /// Where the centre was last drawn.
     centre: Option<Rect>,
     /// While set, an open goes through [`Command::Route`] from this chat tab.
@@ -211,92 +212,6 @@ impl OxiApp {
         }
         self.select_session_in_workspace(key.workspace_idx, key.session_idx);
         self.active_session_key() == key
-    }
-
-    /// The two chats Send to both would reach: both groups' active tabs, each a chat you can
-    /// send to (not a view-only owned chat, which its lead drives).
-    fn send_to_both_chats(&self) -> Option<[SessionKey; 2]> {
-        let layout = self.active_layout()?;
-        let [a, b] = layout.groups()[..] else {
-            return None;
-        };
-        let sendable = |group: GroupId| {
-            let tab = layout.group(group)?.active()?;
-            if layout.tab(tab)?.view_only() {
-                return None;
-            }
-            self.group_chat(group)
-        };
-        Some([sendable(a)?, sendable(b)?])
-    }
-
-    /// Whether Send to both is offered: both groups' active tabs are chats you can send to.
-    pub(crate) fn send_to_both_offered(&self) -> bool {
-        self.send_to_both_chats().is_some()
-    }
-
-    /// Whether prompts go to both chats now.
-    pub(crate) fn sending_to_both(&self) -> bool {
-        self.layouts.groups.send_to_both && self.send_to_both_offered()
-    }
-
-    pub(crate) fn toggle_send_to_both(&mut self) {
-        let groups = &mut self.layouts.groups;
-        groups.send_to_both = !groups.send_to_both;
-    }
-
-    /// The chat beside the current one that Send to both reaches.
-    fn other_chat(&self) -> Option<SessionKey> {
-        let current = self.current_chat_key()?;
-        let [a, b] = self.send_to_both_chats()?;
-        match current {
-            c if c == a => Some(b),
-            c if c == b => Some(a),
-            _ => None,
-        }
-    }
-
-    /// The composer contents to send to the other chat too, taken before a send consumes them.
-    pub(crate) fn mirror_payload(&self) -> Option<MirrorPayload> {
-        if !self.sending_to_both() {
-            return None;
-        }
-        let composer = &self.conv.composer;
-        let text = composer.input.trim();
-        // Slash commands act on one chat (and `/new` adds one).
-        if text.starts_with('/') {
-            return None;
-        }
-        if text.is_empty()
-            && composer.pending_images.is_empty()
-            && composer.pending_texts.is_empty()
-        {
-            return None;
-        }
-        Some(MirrorPayload {
-            input: composer.input.clone(),
-            images: composer.pending_images.clone(),
-            texts: composer.pending_texts.clone(),
-        })
-    }
-
-    /// Send `payload` into the other group's chat, with that chat's own agent and model.
-    pub(crate) fn send_to_other_chat(&mut self, payload: MirrorPayload) {
-        let Some(key) = self.other_chat() else {
-            return;
-        };
-        // The composer carries the payload into the send, then gets the current chat's draft
-        // back.
-        let composer = &mut self.conv.composer;
-        let input = std::mem::replace(&mut composer.input, payload.input);
-        let images = std::mem::replace(&mut composer.pending_images, payload.images);
-        let texts = std::mem::replace(&mut composer.pending_texts, payload.texts);
-        self.send_message_for(key, false);
-        self.transcript_mut(key).scroll_to_bottom_once = true;
-        let composer = &mut self.conv.composer;
-        composer.input = input;
-        composer.pending_images = images;
-        composer.pending_texts = texts;
     }
 
     /// Runs `open` as a link clicked in the current chat: what it opens goes to the other group
@@ -521,13 +436,6 @@ impl OxiApp {
             "Click to reply in this chat".into()
         }
     }
-}
-
-/// The composer contents mirrored into the other chat.
-pub(crate) struct MirrorPayload {
-    input: String,
-    images: Vec<(String, Vec<u8>)>,
-    texts: Vec<crate::model::UserAttachment>,
 }
 
 fn paint_pane_header(ui: &Ui, rect: Rect, label: &str) {
