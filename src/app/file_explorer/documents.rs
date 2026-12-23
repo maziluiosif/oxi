@@ -215,10 +215,9 @@ impl OxiApp {
         if crate::vfs::is_remote(&safe_path) {
             // Two round trips to the host: wait for them off the UI thread.
             let from = self.route_source();
-            self.conv
-                .editor
-                .remote_io
-                .open(safe_path, reveal_in_explorer, from);
+            let worktree = self.layout_root(self.conv.active_workspace);
+            let io = &mut self.conv.editor.remote_io;
+            io.open(safe_path, worktree, reveal_in_explorer, from);
             self.conv.editor.error = None;
             return;
         }

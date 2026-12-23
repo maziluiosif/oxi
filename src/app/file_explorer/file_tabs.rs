@@ -339,20 +339,22 @@ impl OxiApp {
         let Some(document) = editor.documents.get(index) else {
             return;
         };
-        let key = document_key(document);
-        let preview = editor
-            .file_tabs
-            .preview
-            .take_if(|(path, _)| *path == document.path)
-            .map(|(_, place)| place);
+        let (key, path) = (document_key(document), document.path.clone());
         editor.active = Some(index);
         editor.hidden_active = None;
-        let command = match preview {
-            Some(place) => self.open_command(key, true, place),
-            None => self.open_command(key, false, Place::Active),
-        };
+        let command = self.document_command(key, &path);
         self.apply_layout(self.conv.active_workspace, command);
         self.follow_pane();
+    }
+
+    /// What opens or focuses tab `key` of the document at `path`: a preview if the click on it
+    /// asked for one.
+    pub(super) fn document_command(&mut self, key: TabKey, path: &Path) -> Command {
+        let preview = &mut self.conv.editor.file_tabs.preview;
+        match preview.take_if(|(wanted, _)| wanted == path) {
+            Some((_, place)) => self.open_command(key, true, place),
+            None => self.open_command(key, false, Place::Active),
+        }
     }
 
     /// A single click on a file in Explorer: its tab opens as a preview, which the next single
@@ -647,7 +649,9 @@ impl OxiApp {
                     return;
                 }
                 if crate::vfs::is_remote(path) {
-                    self.conv.editor.remote_io.load_for_tab(path.clone());
+                    let worktree = self.layout_root(self.conv.active_workspace);
+                    let io = &mut self.conv.editor.remote_io;
+                    io.load_for_tab(path.clone(), worktree);
                     return;
                 }
                 match super::documents::load_document(path) {
