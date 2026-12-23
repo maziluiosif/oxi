@@ -378,7 +378,9 @@ impl OxiApp {
 
     /// Adds terminal `tab_index`'s selection, or its recent output, to a chat.
     pub(super) fn add_terminal_to_chat(&mut self, ctx: &egui::Context, tab_index: usize) {
-        let content = terminal_content(self.terminals.get(tab_index), tab_index);
+        let term = self.terminals.get(tab_index);
+        let title = term.map(|term| term.display_title(tab_index));
+        let content = terminal_content(term, &title.unwrap_or_default());
         self.add_to_chat_from(ctx, content, FocusBack::TerminalPanel);
     }
 
@@ -1391,21 +1393,19 @@ fn adjust_indices_after_close(
 }
 
 /// What Add to Chat takes from a terminal, in the panel or in a tab: the selected text, else its
-/// last lines, as an attachment named after its title. `n` is its place among the others, for
-/// "Shell n". `None` is a terminal that hasn't started.
+/// last lines, as an attachment named after its `title`. `None` is a terminal that hasn't started.
 pub(super) fn terminal_content(
     term: Option<&TerminalSession>,
-    n: usize,
+    title: &str,
 ) -> Result<ChatContent, String> {
     let text = term.and_then(|term| {
         term.selected_text()
             .or_else(|| term.recent_output_snippet(RECENT_OUTPUT_LINES))
     });
-    let (Some(term), Some(text)) = (term, text) else {
+    let Some(text) = text else {
         return Err("The terminal has no output to add.".to_owned());
     };
-    let name = format!("terminal: {}", term.display_title(n));
-    ChatText::fenced(name, "", &text).map(ChatContent::Text)
+    ChatText::fenced(format!("terminal: {title}"), "", &text).map(ChatContent::Text)
 }
 
 /// Compact header action button that adds the selection or recent output to a chat.

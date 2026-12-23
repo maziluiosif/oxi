@@ -10,6 +10,8 @@ use crate::app::SessionKey;
 use crate::app::layout::TabKey;
 use crate::app::state::Workspace;
 
+mod rename;
+
 /// Workspace `wi`, with saved chats titled `titles`. Their session files are in a folder no
 /// test can write.
 fn workspace(wi: usize, titles: &[&str]) -> Workspace {

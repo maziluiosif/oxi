@@ -30,8 +30,8 @@ pub(crate) struct Layouts {
     loaded: HashSet<PathBuf>,
     /// `layout.json` could not be read: every worktree is rebuilt from its chats, not migrated.
     rebuild: bool,
-    /// The chat tab being renamed in the strip, and its draft title.
-    pub(crate) renaming: Option<(ChatId, String)>,
+    /// The tab being renamed in the strip, and its draft title.
+    pub(crate) renaming: Option<(Renaming, String)>,
     /// The tab each group's strip last scrolled into view, and its worktree.
     pub(crate) strip_shown: HashMap<super::layout::GroupId, (PathBuf, TabId)>,
     /// The groups' state beside the layout (`groups.rs`).
@@ -40,6 +40,15 @@ pub(crate) struct Layouts {
     pub(crate) closing: super::chat_close::Closing,
     /// Restored layouts whose paths are being probed off the UI thread.
     probes: Vec<LayoutProbe>,
+}
+
+/// What a rename in the strip names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Renaming {
+    /// A chat, by its tab.
+    Chat(ChatId),
+    /// A terminal tab, by its worktree's root and its id.
+    Terminal(PathBuf, TabId),
 }
 
 /// Whether the paths a worktree's restored layout names exist, being answered on a thread of

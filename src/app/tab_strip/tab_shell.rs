@@ -97,6 +97,14 @@ impl TabShell {
         self.rect.left() + TAB_PAD_X + ICON + GAP
     }
 
+    /// Where the inline rename field goes: from `left` to the tab's right edge.
+    pub(super) fn rename_area(&self, left: f32) -> Rect {
+        Rect::from_min_max(
+            egui::pos2(left, self.rect.top() + 3.0),
+            egui::pos2(self.rect.right() - 4.0, self.rect.bottom() - 3.0),
+        )
+    }
+
     /// Draws the label `galley` from `left`, centred on the tab's height.
     pub(super) fn paint_label(
         &self,

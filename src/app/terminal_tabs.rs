@@ -12,6 +12,7 @@
 //! ([`persist::scrollback_file`]). A restored tab shows it above a dim separator when its fresh
 //! shell starts. Closing the tab deletes the file. The bottom panel keeps no scrollback. The
 //! shell's title is kept in the tab too (`layout.json`), and names it until its shell starts.
+//! A name the user gives the tab is kept there as well, and goes before any title.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,7 @@ use super::OxiApp;
 use super::add_to_chat::add_to_chat_label;
 use super::layout::persist;
 use super::layout::{Command, TabId, TabKey};
+use super::layouts::Renaming;
 use super::tab_strip::StripTab;
 use super::terminal_panel::terminal_content;
 use crate::terminal::{TerminalSession, scrollback};
@@ -245,20 +247,81 @@ impl OxiApp {
         session.recent_output_snippet(usize::MAX)
     }
 
-    /// What terminal tab `tab` of workspace `wi` is called in the strip: what runs in it; before
-    /// its shell starts, its title from before a restart; else "Shell n" (`n` counting from 0
-    /// among the strip's terminals).
+    /// What terminal tab `tab` of workspace `wi` is called in the strip: its name
+    /// ([`Self::terminal_tab_name`]), and whether its shell has exited.
     pub(crate) fn terminal_tab_title(&self, wi: usize, tab: TabId, n: usize) -> String {
+        let name = self.terminal_tab_name(wi, tab, n);
+        match self.terminal_tabs.session(&self.layout_root(wi), tab) {
+            Some(session) if !session.is_alive() => format!("{name} (exited)"),
+            _ => name,
+        }
+    }
+
+    /// Terminal tab `tab` of workspace `wi`'s name: the one the user gave it; else what runs in
+    /// it; before its shell starts, its title from before a restart; else "Shell n" (`n` counting
+    /// from 0 among the strip's terminals).
+    fn terminal_tab_name(&self, wi: usize, tab: TabId, n: usize) -> String {
         let root = self.layout_root(wi);
+        let layout = self.layouts.store.layout(&root);
+        let saved = layout.and_then(|layout| layout.tab(tab));
+        if let Some(name) = saved.and_then(|tab| tab.name()) {
+            return name.to_owned();
+        }
         match self.terminal_tabs.session(&root, tab) {
-            Some(session) if session.is_alive() => session.display_title(n),
-            Some(session) => format!("{} (exited)", session.display_title(n)),
-            None => self
-                .layouts
-                .store
-                .layout(&root)
-                .and_then(|layout| layout.tab(tab)?.title())
+            Some(session) => session.display_title(n),
+            None => saved
+                .and_then(|tab| tab.title())
                 .map_or_else(|| format!("Shell {}", n + 1), str::to_owned),
+        }
+    }
+
+    /// Terminal tab `tab`'s place among the strip's terminals of workspace `wi`, for "Shell n".
+    fn terminal_tab_place(&self, wi: usize, tab: TabId) -> usize {
+        let tabs = self.strip_tabs(wi).unwrap_or_default();
+        let place = tabs.iter().find_map(|t| match t {
+            StripTab::Terminal(id, n) if *id == tab => Some(*n),
+            _ => None,
+        });
+        place.unwrap_or_default()
+    }
+
+    /// Whether terminal tab `tab` of workspace `wi` is being renamed in the strip.
+    pub(super) fn renaming_terminal(&self, wi: usize, tab: TabId) -> bool {
+        matches!(
+            &self.layouts.renaming,
+            Some((Renaming::Terminal(root, renaming), _))
+                if *renaming == tab && *root == self.layout_root(wi)
+        )
+    }
+
+    /// Rename… in terminal tab `tab`'s menu, or a double click on it, in the active worktree: its
+    /// name is edited in place.
+    pub(super) fn start_terminal_rename(&mut self, tab: TabId) {
+        let wi = self.conv.active_workspace;
+        let name = self.terminal_tab_name(wi, tab, self.terminal_tab_place(wi, tab));
+        self.layouts.renaming = Some((Renaming::Terminal(self.layout_root(wi), tab), name));
+    }
+
+    /// Draws the rename field of terminal tab `tab` of the active worktree at `rect`. Enter names
+    /// the tab, or with nothing in the field gives it back its title; Esc, or focus moving
+    /// elsewhere, changes nothing.
+    pub(super) fn terminal_rename_field(&mut self, ui: &mut Ui, rect: egui::Rect, tab: TabId) {
+        let Some((_, draft)) = &mut self.layouts.renaming else {
+            return;
+        };
+        let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
+        let Some(confirmed) = super::sidebar::session_rename_field(ui, rect, draft) else {
+            return;
+        };
+        let name = std::mem::take(draft);
+        self.layouts.renaming = None;
+        let root = self.layout_root(self.conv.active_workspace);
+        if confirmed && self.layouts.store.set_terminal_name(&root, tab, &name) {
+            self.layouts.changed();
+        }
+        // Back to the shell, unless a click already put the focus elsewhere.
+        if confirmed || escaped {
+            self.focus_active_view_next_frame();
         }
     }
 
@@ -266,13 +329,9 @@ impl OxiApp {
     /// a chat.
     pub(super) fn add_terminal_tab_to_chat(&mut self, ctx: &egui::Context, tab: TabId) {
         let wi = self.conv.active_workspace;
-        let tabs = self.strip_tabs(wi).unwrap_or_default();
-        let n = tabs.iter().find_map(|t| match t {
-            StripTab::Terminal(id, n) if *id == tab => Some(*n),
-            _ => None,
-        });
+        let name = self.terminal_tab_name(wi, tab, self.terminal_tab_place(wi, tab));
         let session = self.terminal_tabs.session(&self.layout_root(wi), tab);
-        self.add_to_chat(ctx, terminal_content(session, n.unwrap_or_default()));
+        self.add_to_chat(ctx, terminal_content(session, &name));
     }
 
     /// Asks the terminal tab in front to take keyboard focus when next drawn. `false` when no
