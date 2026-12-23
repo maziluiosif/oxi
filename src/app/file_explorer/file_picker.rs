@@ -778,11 +778,13 @@ impl OxiApp {
             .iter()
             .enumerate()
             .filter(|(_, (_, command))| editing || command.scope != Scope::Editor)
+            .filter(|(_, (_, command))| self.offers(command.action))
             .filter_map(|(index, (title, command))| {
+                let title = self.current_title(title, command);
                 let score = if query.is_empty() {
                     0
                 } else {
-                    fuzzy_path_score(title, query)?
+                    fuzzy_path_score(&title, query)?
                 };
                 Some((score, recency(index), index, title, command))
             })
@@ -815,8 +817,8 @@ impl OxiApp {
                 (
                     score,
                     PickerEntry {
-                        primary: title.clone(),
-                        primary_matches: fuzzy_match_positions(title, query),
+                        primary_matches: fuzzy_match_positions(&title, query),
+                        primary: title.into_owned(),
                         secondary: String::new(),
                         secondary_matches: Vec::new(),
                         trailing: command

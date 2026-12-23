@@ -4002,7 +4002,7 @@ fn review_split_view(rec: &mut Recorder<'_>) {
     };
     rec.harness.run_steps(6);
     rec.still("split-view");
-    rec.app().toggle_send_to_both();
+    rec.app().toggle_send_to_all();
     rec.harness.run_steps(3);
     rec.still("split-mirror");
     // "Send to both": one prompt lands in both chats.

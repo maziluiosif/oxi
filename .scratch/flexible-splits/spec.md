@@ -103,6 +103,7 @@ Several actions open something in "the other group". With more than two panes, t
 - It reaches every such chat. It says "Send to both" for two and "Send to all (3)" for three.
 - *(default)* The toggle stays on as panes come and go, and applies whenever it is offered.
 - Each chat uses its own agent and model, and slash commands go to the current chat only, as today.
+- *(default, added by ticket 06)* A prompt the current chat can't take now, for example while it compacts, stays in the composer and reaches no chat. Otherwise the others would get it twice when it is sent again.
 
 ## Implementation notes
 

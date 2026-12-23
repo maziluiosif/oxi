@@ -13,8 +13,8 @@
 //! archived. Every tab's menu also has Close Others, Close to the Right and Pin / Unpin. A pinned
 //! tab sits first and shows a pin in place of its ✕ (a click unpins it); no close reaches it,
 //! single or bulk. Dragging a tab moves it among its group's pinned or other tabs, or onto a
-//! tab of the other group's strip. Split Right / Move to Other Group and Merge Groups are in
-//! every tab's menu (see `groups.rs`). A chat tab's menu also renames the chat (one name for
+//! tab of the other group's strip. Every tab's menu splits its group, moves it to the other group
+//! and merges groups (see `groups/menu.rs`). A chat tab's menu also renames the chat (one name for
 //! both), copies its session file's path, or marks it read or unread; a terminal tab's renames
 //! the tab, as a double click on it does, restarts its shell, or adds its output to a chat.
 
@@ -29,8 +29,9 @@ use super::add_to_chat::add_to_chat_label;
 use super::agent_status::{GLYPH, paint_status_glyph};
 use super::browser_tabs::PageMarks;
 use super::chat_tabs::ChatTab;
+use super::commands::{Action, AppAction};
 use super::file_explorer::FileTabAction;
-use super::layout::{ChatStatus, Command, GroupId, TabId};
+use super::layout::{ChatStatus, Command, GroupId, Layout, Side, TabId};
 use super::layouts::Renaming;
 use super::sidebar::{RenameEdit, rename_field};
 use crate::theme::*;
@@ -104,15 +105,6 @@ struct TitledLabel<'a> {
     running: bool,
 }
 
-/// What a tab's menu offers about the two groups.
-#[derive(Clone, Copy)]
-struct SplitState {
-    /// The tab can go to the other group (there is one, or it is not its group's only tab).
-    can_split: bool,
-    /// There are two groups.
-    split: bool,
-}
-
 /// Ctrl+Tab and ⌘⇧] / [: which way to step through the strip's tabs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TabStep {
@@ -142,10 +134,14 @@ enum StripAction {
     Reorder(TabId, usize),
     /// A tab of the other group dropped at `index` of this one.
     Move(TabId, GroupId, usize),
-    /// Split Right / Move to Other Group.
-    Split(TabId),
-    /// Merge Groups.
-    Merge,
+    /// Split Right / Split Down.
+    Split(TabId, Side),
+    /// Move to Other Group.
+    MoveToOther(TabId),
+    /// Merge into Other Group.
+    MergeIntoOther(GroupId),
+    /// Merge Groups / Merge All Groups.
+    MergeAll,
     /// Rename a chat.
     Rename(usize),
     /// Rename a terminal tab.
@@ -183,7 +179,6 @@ impl OxiApp {
             return;
         };
         let front = layout.group(group).and_then(|g| g.active());
-        let split = layout.is_split();
         let Some(mut tabs) = self.strip_tabs(wi) else {
             return;
         };
@@ -191,10 +186,6 @@ impl OxiApp {
         if tabs.is_empty() {
             return;
         }
-        let splits = SplitState {
-            can_split: split || tabs.len() > 1,
-            split,
-        };
         let shown = front.map(|tab| (self.layout_root(wi), tab));
         let reveal = self.layouts.strip_shown.get(&group) != shown.as_ref();
         match shown {
@@ -236,9 +227,7 @@ impl OxiApp {
                                 reveal,
                             };
                             let picked = match (tab, label) {
-                                (StripTab::Chat(chat), _) => {
-                                    self.chat_tab(ui, wi, *chat, state, splits)
-                                }
+                                (StripTab::Chat(chat), _) => self.chat_tab(ui, wi, *chat, state),
                                 (StripTab::Terminal(id, n), _) => {
                                     let title = self.terminal_tab_title(wi, *id, *n);
                                     let root = self.layout_root(wi);
@@ -248,7 +237,7 @@ impl OxiApp {
                                         marks: PageMarks::default(),
                                         running: self.terminal_tabs.shows_running(&root, *id),
                                     };
-                                    self.titled_tab(ui, wi, tab, label, state, splits)
+                                    self.titled_tab(ui, wi, tab, label, state)
                                 }
                                 (StripTab::Browser(id), _) => {
                                     let title = self.browser_tab_title(wi, *id);
@@ -258,9 +247,9 @@ impl OxiApp {
                                         marks: self.browser_tabs.marks(&self.layout_root(wi), *id),
                                         running: false,
                                     };
-                                    self.titled_tab(ui, wi, tab, label, state, splits)
+                                    self.titled_tab(ui, wi, tab, label, state)
                                 }
-                                (_, Some(label)) => self.file_tab(ui, tab, label, state, splits),
+                                (_, Some(label)) => self.file_tab(ui, tab, label, state),
                                 (_, None) => None,
                             };
                             if let Some(a) = picked {
@@ -319,11 +308,13 @@ impl OxiApp {
                 self.apply_layout(wi, Command::Move { tab, group, index });
                 self.show_tab(tab);
             }
-            Some(StripAction::Split(tab)) => {
+            Some(StripAction::Split(tab, side)) => self.split_tab(tab, side),
+            Some(StripAction::MoveToOther(tab)) => {
                 self.apply_layout(wi, Command::Split(tab));
                 self.show_tab(tab);
             }
-            Some(StripAction::Merge) => self.merge_groups(),
+            Some(StripAction::MergeIntoOther(group)) => self.merge_into_other_group(group),
+            Some(StripAction::MergeAll) => self.merge_groups(),
             Some(StripAction::Rename(si)) => {
                 let session = &self.conv.workspaces[wi].sessions[si];
                 self.layouts.renaming =
@@ -413,7 +404,6 @@ impl OxiApp {
             running,
         }: TitledLabel<'_>,
         state: TabState,
-        splits: SplitState,
     ) -> Option<StripAction> {
         let tab = shown.tab();
         let text_color = if state.active {
@@ -498,7 +488,7 @@ impl OxiApp {
             action = Some(dropped);
         }
         response.context_menu(|ui| {
-            let picked = tab_menu(ui, tab, pinned, splits).or_else(|| match shown {
+            let picked = self.tab_menu(ui, tab, pinned).or_else(|| match shown {
                 StripTab::Terminal(..) => self.terminal_tab_menu(ui, wi, tab),
                 _ => None,
             });
@@ -548,7 +538,6 @@ impl OxiApp {
         wi: usize,
         tab: ChatTab,
         state: TabState,
-        splits: SplitState,
     ) -> Option<StripAction> {
         let active = state.active;
         let session = &self.conv.workspaces[wi].sessions[tab.si];
@@ -634,7 +623,7 @@ impl OxiApp {
             .session_file
             .clone();
         response.context_menu(|ui| {
-            if let Some(picked) = tab_menu(ui, tab.tab, pinned, splits) {
+            if let Some(picked) = self.tab_menu(ui, tab.tab, pinned) {
                 action = Some(picked);
                 ui.close();
             }
@@ -938,50 +927,57 @@ fn pin_button(
     pin.on_hover_text("Unpin")
 }
 
-/// The items every tab's menu starts with: the closes, Pin or Unpin, then Split Right (Move to
-/// Other Group while split) and Merge Groups. A pinned tab can't be closed; the bulk closes
-/// leave pinned tabs alone.
-fn tab_menu(
-    ui: &mut Ui,
-    tab: TabId,
-    pinned: bool,
-    SplitState { can_split, split }: SplitState,
-) -> Option<StripAction> {
-    let mut picked = None;
-    if ui
-        .add_enabled(!pinned, egui::Button::new("Close"))
-        .on_disabled_hover_text("Unpin the tab to close it")
-        .clicked()
-    {
-        picked = Some(StripAction::Close(tab));
+impl OxiApp {
+    /// The items every tab's menu starts with: the closes, Pin or Unpin, then what it does with
+    /// the groups. A pinned tab can't be closed; the bulk closes leave pinned tabs alone.
+    fn tab_menu(&self, ui: &mut Ui, tab: TabId, pinned: bool) -> Option<StripAction> {
+        let mut picked = None;
+        if ui
+            .add_enabled(!pinned, egui::Button::new("Close"))
+            .on_disabled_hover_text("Unpin the tab to close it")
+            .clicked()
+        {
+            picked = Some(StripAction::Close(tab));
+        }
+        if ui.button("Close Others").clicked() {
+            picked = Some(StripAction::CloseOthers(tab));
+        }
+        if ui.button("Close to the Right").clicked() {
+            picked = Some(StripAction::CloseToRight(tab));
+        }
+        ui.separator();
+        if ui.button(if pinned { "Unpin" } else { "Pin" }).clicked() {
+            picked = Some(StripAction::Pin(tab, !pinned));
+        }
+        ui.separator();
+        for (label, side) in [("Split Right", Side::Right), ("Split Down", Side::Bottom)] {
+            let refusal = self.split_refusal(tab, side);
+            let split = ui.add_enabled(refusal.is_none(), egui::Button::new(label));
+            if split.clicked() {
+                picked = Some(StripAction::Split(tab, side));
+            }
+            if let Some(why) = refusal {
+                split.on_disabled_hover_text(why);
+            }
+        }
+        let split = self.active_layout().is_some_and(Layout::is_split);
+        if split && ui.button("Move to Other Group").clicked() {
+            picked = Some(StripAction::MoveToOther(tab));
+        }
+        if self.offers(Action::Run(AppAction::MergeGroups)) && ui.button("Merge Groups").clicked() {
+            picked = Some(StripAction::MergeAll);
+        }
+        if self.offers(Action::Run(AppAction::MergeAllGroups)) {
+            if ui.button("Merge into Other Group").clicked() {
+                let group = self.active_layout().and_then(|l| l.group_of(tab));
+                picked = group.map(StripAction::MergeIntoOther);
+            }
+            if ui.button("Merge All Groups").clicked() {
+                picked = Some(StripAction::MergeAll);
+            }
+        }
+        picked
     }
-    if ui.button("Close Others").clicked() {
-        picked = Some(StripAction::CloseOthers(tab));
-    }
-    if ui.button("Close to the Right").clicked() {
-        picked = Some(StripAction::CloseToRight(tab));
-    }
-    ui.separator();
-    if ui.button(if pinned { "Unpin" } else { "Pin" }).clicked() {
-        picked = Some(StripAction::Pin(tab, !pinned));
-    }
-    ui.separator();
-    let label = if split {
-        "Move to Other Group"
-    } else {
-        "Split Right"
-    };
-    if ui
-        .add_enabled(can_split, egui::Button::new(label))
-        .on_disabled_hover_text("The only tab can't leave its group")
-        .clicked()
-    {
-        picked = Some(StripAction::Split(tab));
-    }
-    if split && ui.button("Merge Groups").clicked() {
-        picked = Some(StripAction::Merge);
-    }
-    picked
 }
 
 /// "+", after the last tab: a new chat, terminal, browser or untitled file tab.

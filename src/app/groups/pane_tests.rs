@@ -13,7 +13,7 @@ use crate::app::{OxiApp, PendingApproval};
 use crate::model::{ChatMessage, Session, SessionConfig};
 use crate::settings::LlmProviderKind;
 
-fn chat(root: &str, name: &str, topic: &str) -> Session {
+pub(super) fn chat(root: &str, name: &str, topic: &str) -> Session {
     let mut session = OxiApp::blank_session(name);
     session.session_file = Some(format!("{root}/{name}.jsonl"));
     session
@@ -42,7 +42,7 @@ fn app() -> (OxiApp, SessionKey, SessionKey) {
 }
 
 /// "Left" and "Right" as tabs of one group, Left in front.
-fn one_group() -> (OxiApp, SessionKey, SessionKey) {
+pub(super) fn one_group() -> (OxiApp, SessionKey, SessionKey) {
     crate::secrets::use_mock_store();
     let dir = std::env::temp_dir().join(format!("oxi-split-panes-{}", rand::random::<u64>()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -75,7 +75,7 @@ fn one_group() -> (OxiApp, SessionKey, SessionKey) {
 }
 
 /// The chat titles of each group, left to right.
-fn groups(app: &OxiApp) -> Vec<Vec<String>> {
+pub(super) fn groups(app: &OxiApp) -> Vec<Vec<String>> {
     let layout = app.active_layout().expect("loaded");
     layout
         .groups()
@@ -114,7 +114,7 @@ fn drag_tab(harness: &mut Harness<'_, OxiApp>, tab: &str, onto: egui::Pos2) {
 
 /// The centre's groups as the window draws them, its fonts installed first, over the title
 /// band's window-drag strip (macOS only) as in the window.
-fn render(app: OxiApp) -> Harness<'static, OxiApp> {
+pub(super) fn render(app: OxiApp) -> Harness<'static, OxiApp> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 720.0))
         .build_ui_state(
@@ -286,7 +286,7 @@ fn each_group_has_its_own_strip_and_a_tab_dragged_onto_the_other_strip_moves_the
 }
 
 /// Left beside Right, which is above "Below" (about gamma), a third chat. Left is focused.
-fn three_groups() -> OxiApp {
+pub(super) fn three_groups() -> OxiApp {
     let (mut app, left, right) = app();
     let root = app.conv.workspaces[0].root_path.clone();
     app.conv.workspaces[0]
@@ -329,7 +329,7 @@ fn two_by_two() -> OxiApp {
 }
 
 /// Where each group is drawn, in reading order.
-fn group_rects(harness: &Harness<'_, OxiApp>) -> Vec<egui::Rect> {
+pub(super) fn group_rects(harness: &Harness<'_, OxiApp>) -> Vec<egui::Rect> {
     let groups = harness.state().arrangement().groups.into_iter();
     groups.map(|(_, rect)| rect).collect()
 }

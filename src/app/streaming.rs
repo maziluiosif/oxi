@@ -82,8 +82,11 @@ impl OxiApp {
         } else {
             let mirror = self.mirror_payload();
             self.send_message_opts(false);
-            if let Some(payload) = mirror {
-                self.send_to_other_chat(payload);
+            // What this chat couldn't take is still the draft: the others get it once it goes.
+            if let Some(payload) = mirror
+                && !self.composer_has_message()
+            {
+                self.send_to_other_chats(payload);
             }
         }
     }
