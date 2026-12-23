@@ -10,11 +10,11 @@
 
 ## Acceptance
 
-- [ ] "Rename…" in the tab's menu and a double-click edit the name in place. Enter confirms and Esc cancels.
-- [ ] An empty name brings back the automatic title.
-- [ ] The name shows in the strip, the "All tabs" list and an Add to Chat attachment.
-- [ ] The name survives a restart of oxi, also for a tab whose shell has not started. A program that sets the title does not change it.
-- [ ] A `layout.json` without names still loads.
+- [x] "Rename…" in the tab's menu and a double-click edit the name in place. Enter confirms and Esc cancels.
+- [x] An empty name brings back the automatic title.
+- [x] The name shows in the strip, the "All tabs" list and an Add to Chat attachment.
+- [x] The name survives a restart of oxi, also for a tab whose shell has not started. A program that sets the title does not change it.
+- [x] A `layout.json` without names still loads.
 
 ## Notes
 
@@ -22,3 +22,9 @@
 - The saved `title` is the automatic one, used until the shell starts, so the name needs its own field.
 
 ## Comments
+
+- The name is the layout tab's `name`, not the session's `custom_title`: it is there before the shell starts, a restarted shell keeps it, and it can't end up in the saved automatic `title`. `custom_title` is now used only by the panel (and by tests that need a titled session), so it can go with the panel.
+- As with a chat tab, moving focus elsewhere cancels the rename. The panel confirms it.
+- The field is at least 110 points wide, since a tab called "zsh" would leave almost no room to type.
+- After Enter or Esc the keys go back to the view in front.
+- `terminal_content` takes the terminal's title instead of its number.

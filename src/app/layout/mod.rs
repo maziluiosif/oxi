@@ -383,6 +383,25 @@ impl LayoutStore {
         changed
     }
 
+    /// Names terminal tab `tab` as the user typed it. An empty name counts as none, which brings
+    /// back its title. Other tabs keep nothing. Returns whether that changed anything to save.
+    pub(crate) fn set_terminal_name(&mut self, root: &Path, tab: TabId, name: &str) -> bool {
+        let Some(tab) = self
+            .worktrees
+            .get_mut(root)
+            .and_then(|w| w.layout.tab_mut(tab))
+            .filter(|t| t.key == TabKey::Terminal)
+        else {
+            return false;
+        };
+        let name = Some(name.trim())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        let changed = tab.name != name;
+        tab.name = name;
+        changed
+    }
+
     /// Keeps the last URL and title of browser tab `tab`'s page, for its label, ⌘⇧T and after a
     /// restart. An empty one counts as none. Other tabs keep nothing. Returns whether that
     /// changed anything to save.

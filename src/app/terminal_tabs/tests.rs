@@ -10,6 +10,9 @@ use crate::app::SessionKey;
 use crate::app::layout::TabKey;
 use crate::app::state::Workspace;
 
+mod rename;
+mod running_dot;
+
 /// Workspace `wi`, with saved chats titled `titles`. Their session files are in a folder no
 /// test can write.
 fn workspace(wi: usize, titles: &[&str]) -> Workspace {
@@ -794,7 +797,10 @@ mod add_to_chat {
         let folder = chat::Folder::new();
         let (mut window, tab) = window_on_mouse_program(&folder);
 
-        let in_strip = window.get_by_label("build").rect().center();
+        let in_strip = window
+            .get_by_label("build, program running")
+            .rect()
+            .center();
         chat::pick_from_menu(&mut window, in_strip, "Add to Chat");
         assert_eq!(chat::picker_rows(&window)[0], "One, Current");
         window.key_press(egui::Key::Escape);
@@ -816,7 +822,10 @@ mod add_to_chat {
         window.run_steps(2);
         assert_eq!(window.state().terminal_tab_in_front(), None);
 
-        let tab = window.get_by_label("build").rect().center();
+        let tab = window
+            .get_by_label("build, program running")
+            .rect()
+            .center();
         chat::pick_from_menu(&mut window, tab, "Add to Chat");
         chat::confirm_chat(&mut window);
 

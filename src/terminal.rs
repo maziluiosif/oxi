@@ -9,6 +9,8 @@ use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 use std::sync::OnceLock;
+#[cfg(unix)]
+use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(unix)]
@@ -56,6 +58,13 @@ const FG_PROC_REFRESH_INTERVAL: Duration = Duration::from_millis(1500);
 /// Minimum interval before re-querying after a process group leader change.
 #[cfg(unix)]
 const FG_PROC_MIN_INTERVAL: Duration = Duration::from_millis(250);
+
+/// How often a shell is checked for a program that started or ended without printing anything.
+#[cfg(unix)]
+const JOB_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+
+/// The app's end of a terminal's pty.
+type PtyMaster = Box<dyn MasterPty + Send>;
 
 #[cfg(unix)]
 #[derive(Default)]
@@ -169,7 +178,8 @@ const SCROLLBACK: usize = 5000;
 /// A live PTY session plus its parsed screen state.
 pub struct TerminalSession {
     pub(crate) process: Option<TerminalProcess>,
-    /// User-defined tab title set via double-click / context menu inline rename.
+    /// User-defined tab title set via double-click / context menu inline rename in the bottom
+    /// panel. The name of a tab in the centre's strip is kept in the layout instead.
     pub custom_title: Option<String>,
     /// Short name of the spawned shell/program (e.g. `zsh`, `bash`, `ssh`, `pwsh`) used as a
     /// smart fallback when no custom title, OSC title, or foreground command is active.
@@ -181,14 +191,18 @@ pub struct TerminalSession {
     /// Writes here are forwarded to the shell's stdin. Shared with the reader thread so it can
     /// answer terminal status queries emitted by Windows ConPTY.
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    /// Kept so we can resize the kernel pty window when the panel size changes.
-    master: Box<dyn MasterPty + Send>,
+    /// Kept so we can resize the kernel pty window when the panel size changes. Only the session
+    /// owns it: [`watch_jobs`] looks at it through a weak reference.
+    master: Arc<Mutex<PtyMaster>>,
     /// Flipped to `false` by the reader thread when the shell exits (EOF).
     alive: Arc<AtomicBool>,
     /// The shell's pid, compared against the pty's foreground process group to tell an idle
     /// prompt from a running command.
     #[cfg(unix)]
     shell_pid: Option<u32>,
+    /// Whether a program ran when that was last shown or checked ([`watch_jobs`]).
+    #[cfg(unix)]
+    job_seen: Arc<AtomicBool>,
     /// Throttled cache for the foreground process name on Linux (`/proc/<pgid>/comm`) and macOS
     /// (`libc::proc_name`), avoiding repeated syscalls on every frame.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -317,6 +331,15 @@ impl TerminalSession {
         let process = TerminalProcess::new(limit);
         let terminal = Self::spawn_builder(ctx, cmd, (24, 100), Some(process.clone()), None, &[])?;
         Ok((terminal, process))
+    }
+
+    /// An ordinary terminal whose shell is `shell`, for tests that decide what it runs.
+    #[cfg(all(test, unix))]
+    pub(crate) fn spawn_shell_for_test(
+        ctx: &egui::Context,
+        shell: CommandBuilder,
+    ) -> Result<Self, String> {
+        Self::spawn_builder(ctx, shell, (24, 80), None, Some("sh".into()), &[])
     }
 
     /// `ssh <args>` in a terminal, for an interactive job on a remote server (a coding agent's
@@ -470,6 +493,16 @@ impl TerminalSession {
             })
             .ok();
 
+        let master = Arc::new(Mutex::new(pair.master));
+        #[cfg(unix)]
+        let job_seen = Arc::new(AtomicBool::new(false));
+        // A command terminal is busy until its output ends, which repaints by itself.
+        #[cfg(unix)]
+        if process.is_none() {
+            let shell = (Arc::downgrade(&master), shell_pid);
+            watch_jobs(ctx.clone(), shell, alive.clone(), job_seen.clone());
+        }
+
         Ok(Self {
             process,
             custom_title: None,
@@ -477,10 +510,12 @@ impl TerminalSession {
             parser,
             output_generation,
             writer,
-            master: pair.master,
+            master,
             alive,
             #[cfg(unix)]
             shell_pid,
+            #[cfg(unix)]
+            job_seen,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             fg_proc_cache: Mutex::new(ForegroundProcCache::default()),
             #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
@@ -577,7 +612,7 @@ impl TerminalSession {
             }
             return None;
         }
-        let pgid = self.master.process_group_leader()?;
+        let pgid = foreground_group(&self.master)?;
         if let Ok(mut cache) = self.fg_proc_cache.lock() {
             let now = Instant::now();
             if let Some(last) = cache.last_checked {
@@ -606,7 +641,7 @@ impl TerminalSession {
             }
             return None;
         }
-        let pgid = self.master.process_group_leader()?;
+        let pgid = foreground_group(&self.master)?;
         let (cached, needs_refresh) = {
             let Ok(mut cache) = self.fg_proc_cache.lock() else {
                 return None;
@@ -689,15 +724,22 @@ impl TerminalSession {
         }
         #[cfg(unix)]
         {
-            match (self.master.process_group_leader(), self.shell_pid) {
-                (Some(group), Some(shell)) => group as u32 != shell,
-                _ => true,
-            }
+            runs_job(&self.master, self.shell_pid)
         }
         #[cfg(not(unix))]
         {
             true
         }
+    }
+
+    /// Whether to show the terminal as running a program. Unlike [`Self::has_foreground_job`],
+    /// an ordinary terminal on Windows never does: a program can't be told from an idle shell
+    /// there. An agent's terminal runs its command on every platform.
+    pub fn shows_running(&self) -> bool {
+        let running = (cfg!(unix) || self.process.is_some()) && self.has_foreground_job();
+        #[cfg(unix)]
+        self.job_seen.store(running, Ordering::SeqCst);
+        running
     }
 
     /// Type `text` at the shell prompt without running it.
@@ -772,12 +814,15 @@ impl TerminalSession {
         }
         self.rows = rows;
         self.cols = cols;
-        let _ = self.master.resize(PtySize {
+        let size = PtySize {
             rows,
             cols,
             pixel_width: 0,
             pixel_height: 0,
-        });
+        };
+        if let Ok(master) = self.master.lock() {
+            let _ = master.resize(size);
+        }
         if let Ok(mut p) = self.parser.lock() {
             let scrolled = set_screen_size(p.screen_mut(), rows, cols);
             p.callbacks_mut().scrolled_rows += u64::from(scrolled);
@@ -1482,6 +1527,51 @@ impl Drop for TerminalSession {
             let _ = process.kill();
         }
     }
+}
+
+/// The pty's foreground process group.
+#[cfg(unix)]
+fn foreground_group(master: &Mutex<PtyMaster>) -> Option<i32> {
+    let master = master.lock().unwrap_or_else(|e| e.into_inner());
+    master.process_group_leader()
+}
+
+/// Whether the pty's foreground is a program rather than the shell `shell_pid` at its prompt.
+#[cfg(unix)]
+fn runs_job(master: &Mutex<PtyMaster>, shell_pid: Option<u32>) -> bool {
+    match (foreground_group(master), shell_pid) {
+        (Some(group), Some(shell)) => group as u32 != shell,
+        _ => true,
+    }
+}
+
+/// Repaints when a program starts or ends in a shell (its pty and pid) without printing
+/// anything, since only output repaints otherwise. It compares with `seen`, which
+/// [`TerminalSession::shows_running`] updates too, so an unchanged terminal never repaints. Ends
+/// with the shell or its session.
+#[cfg(unix)]
+fn watch_jobs(
+    ctx: egui::Context,
+    (master, shell_pid): (Weak<Mutex<PtyMaster>>, Option<u32>),
+    alive: Arc<AtomicBool>,
+    seen: Arc<AtomicBool>,
+) {
+    let Ok(runtime) = crate::runtime::runtime() else {
+        return;
+    };
+    runtime.spawn(async move {
+        while alive.load(Ordering::SeqCst) {
+            let Some(master) = master.upgrade() else {
+                return;
+            };
+            let running = runs_job(&master, shell_pid);
+            drop(master);
+            if seen.swap(running, Ordering::SeqCst) != running {
+                ctx.request_repaint();
+            }
+            tokio::time::sleep(JOB_CHECK_INTERVAL).await;
+        }
+    });
 }
 
 /// Short basename of `$SHELL` on Unix (e.g. `/bin/zsh` -> `zsh`).
