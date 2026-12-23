@@ -5,6 +5,8 @@
 //! monospace text and forwards keyboard input back to the PTY.
 
 use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 #[cfg(windows)]
@@ -63,8 +65,8 @@ const FG_PROC_MIN_INTERVAL: Duration = Duration::from_millis(250);
 #[cfg(unix)]
 const JOB_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 
-/// The app's end of a terminal's pty.
-type PtyMaster = Box<dyn MasterPty + Send>;
+/// The app's end of a terminal's pty. `None` once the terminal has hung up.
+type PtyMaster = Option<Box<dyn MasterPty + Send>>;
 
 #[cfg(unix)]
 #[derive(Default)]
@@ -192,6 +194,10 @@ pub struct TerminalSession {
     /// Kept so we can resize the kernel pty window when the panel size changes. Only the session
     /// owns it: [`watch_jobs`] looks at it through a weak reference.
     master: Arc<Mutex<PtyMaster>>,
+    /// Held for as long as the reader thread should read an ordinary terminal's pty: dropping it
+    /// stops the thread, which lets go of the pty. An agent's command is read to its end.
+    #[cfg(unix)]
+    _reading: Option<UnixStream>,
     /// Flipped to `false` by the reader thread when the shell exits (EOF).
     alive: Arc<AtomicBool>,
     /// The shell's pid, compared against the pty's foreground process group to tell an idle
@@ -389,15 +395,29 @@ impl TerminalSession {
         // pty report EOF cleanly when the shell exits.
         drop(pair.slave);
 
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|e| format!("pty reader: {e}"))?;
-        let writer = Arc::new(Mutex::new(
+        #[cfg(unix)]
+        let (reading, mut reader, writer) = {
+            let (reading, stopped) = if process.is_none() {
+                let (ours, readers) = UnixStream::pair().map_err(|e| format!("pty: {e}"))?;
+                (Some(ours), Some(readers))
+            } else {
+                (None, None)
+            };
+            let pty = pty_file(pair.master.as_ref()).map_err(|e| format!("pty reader: {e}"))?;
+            let writer = pty_file(pair.master.as_ref()).map_err(|e| format!("pty writer: {e}"))?;
+            let writer: Box<dyn Write + Send> = Box::new(writer);
+            (reading, PtyReader { pty, stopped }, writer)
+        };
+        #[cfg(not(unix))]
+        let (mut reader, writer) = (
+            pair.master
+                .try_clone_reader()
+                .map_err(|e| format!("pty reader: {e}"))?,
             pair.master
                 .take_writer()
                 .map_err(|e| format!("pty writer: {e}"))?,
-        ));
+        );
+        let writer = Arc::new(Mutex::new(writer));
 
         let mut parser =
             vt100::Parser::new_with_callbacks(rows, cols, SCROLLBACK, TerminalCallbacks::default());
@@ -491,7 +511,7 @@ impl TerminalSession {
             })
             .ok();
 
-        let master = Arc::new(Mutex::new(pair.master));
+        let master = Arc::new(Mutex::new(Some(pair.master)));
         #[cfg(unix)]
         let job_seen = Arc::new(AtomicBool::new(false));
         // A command terminal is busy until its output ends, which repaints by itself.
@@ -509,6 +529,8 @@ impl TerminalSession {
             output_generation,
             writer,
             master,
+            #[cfg(unix)]
+            _reading: reading,
             alive,
             #[cfg(unix)]
             shell_pid,
@@ -815,7 +837,9 @@ impl TerminalSession {
             pixel_width: 0,
             pixel_height: 0,
         };
-        if let Ok(master) = self.master.lock() {
+        if let Ok(master) = self.master.lock()
+            && let Some(master) = master.as_ref()
+        {
             let _ = master.resize(size);
         }
         if let Ok(mut p) = self.parser.lock() {
@@ -1510,11 +1534,74 @@ impl std::fmt::Debug for PendingTerminal {
     }
 }
 
+/// Ends what runs in the terminal. An agent's command is killed, and its output still read to the
+/// end. An ordinary terminal hangs up, as when a terminal window closes: its pty closes, and the
+/// system hangs up the shell and the program in the foreground. So no pid is signalled, which
+/// could be another process's by now.
 impl Drop for TerminalSession {
     fn drop(&mut self) {
         if let Some(process) = &self.process {
             let _ = process.kill();
+            return;
         }
+        let mut master = self.master.lock().unwrap_or_else(|e| e.into_inner());
+        let master = master.take();
+        // Closing a ConPTY can wait for what runs in it, so not on the UI thread.
+        #[cfg(windows)]
+        let _ = std::thread::Builder::new()
+            .name("oxi-pty-closer".to_string())
+            .spawn(move || drop(master));
+        // The reader thread lets go of the pty once `_reading` is dropped.
+        #[cfg(not(windows))]
+        drop(master);
+    }
+}
+
+/// Another handle on a pty, to read or write it. `portable_pty`'s own writer types a newline
+/// when dropped, which could run a command left at the prompt.
+#[cfg(unix)]
+fn pty_file(master: &(dyn MasterPty + Send)) -> std::io::Result<std::fs::File> {
+    let fd = master.as_raw_fd().ok_or(std::io::ErrorKind::Unsupported)?;
+    // SAFETY: `master` owns the descriptor and outlives this borrow of it.
+    let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+    Ok(fd.try_clone_to_owned()?.into())
+}
+
+/// Reads a pty until its shell exits or the session is dropped.
+#[cfg(unix)]
+struct PtyReader {
+    pty: std::fs::File,
+    /// The other end of [`TerminalSession::_reading`], which nothing is written to: it is
+    /// readable once that end is dropped. `None` reads until the shell exits.
+    stopped: Option<UnixStream>,
+}
+
+#[cfg(unix)]
+impl Read for PtyReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::os::fd::AsRawFd as _;
+        if let Some(stopped) = &self.stopped {
+            let wait_for = |fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let mut fds = [
+                wait_for(self.pty.as_raw_fd()),
+                wait_for(stopped.as_raw_fd()),
+            ];
+            // SAFETY: `fds` is an array of two that outlives the call, and both are open.
+            while unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+            if fds[1].revents != 0 {
+                return Ok(0);
+            }
+        }
+        self.pty.read(buf)
     }
 }
 
@@ -1522,7 +1609,7 @@ impl Drop for TerminalSession {
 #[cfg(unix)]
 fn foreground_group(master: &Mutex<PtyMaster>) -> Option<i32> {
     let master = master.lock().unwrap_or_else(|e| e.into_inner());
-    master.process_group_leader()
+    master.as_ref()?.process_group_leader()
 }
 
 /// Whether the pty's foreground is a program rather than the shell `shell_pid` at its prompt.
