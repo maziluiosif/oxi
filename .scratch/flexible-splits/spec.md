@@ -62,7 +62,7 @@ Any pane can be split on any side, as often as there is room. Dragging a tab ove
 ### Focus
 
 - ⌘\ (Ctrl+\) goes to the next pane in reading order and wraps around. It is called "Focus Next Group".
-  - *(default, added by ticket 04)* On macOS it also leaves a focused terminal, or the cycle would end there. Elsewhere Ctrl+\ stays the shell's there, as before: it quits the running program. The palette's command and Ctrl+` lead out of it.
+  - *(default, added by ticket 04)* On macOS it also leaves a focused terminal. Elsewhere Ctrl+\ stays the shell's there, as before: it quits the running program, so the cycle ends in a terminal. The palette's command and Ctrl+` lead out of it.
 - The palette also has "Focus Group Left", "Right", "Above" and "Below", without default keys. They go to the pane that touches the focused one on that side; if several do, to the most recently focused one *(default)*. At the edge they do nothing.
 - A press anywhere in a pane focuses it, as today.
 
