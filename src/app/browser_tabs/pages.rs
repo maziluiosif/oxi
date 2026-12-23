@@ -280,9 +280,4 @@ impl OxiApp {
             self.follow_layout();
         }
     }
-
-    /// The workspace whose layout is kept under `root`.
-    pub(crate) fn workspace_at(&self, root: &Path) -> Option<usize> {
-        (0..self.conv.workspaces.len()).find(|&wi| self.layout_root(wi) == root)
-    }
 }

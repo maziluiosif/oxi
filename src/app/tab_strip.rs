@@ -367,8 +367,7 @@ impl OxiApp {
         let Some((root, command)) = self.layouts.store.go(back) else {
             return;
         };
-        let Some(wi) = (0..self.conv.workspaces.len()).find(|&wi| self.layout_root(wi) == root)
-        else {
+        let Some(wi) = self.workspace_at(&root) else {
             return;
         };
         if wi != self.conv.active_workspace {

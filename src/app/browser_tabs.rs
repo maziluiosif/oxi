@@ -35,14 +35,12 @@ use eframe::egui;
 
 use super::OxiApp;
 use super::layout::{Command, Place, Reveal, TabId, TabKey};
+use super::layouts::TabAt;
 use crate::browser::agent_pages::OpenedPage;
 use crate::browser::{BrowserManager, PageId, PageInfo, Popup};
 use capture::Capture;
 use pages::{PageEvent, PageLink};
 use view::PageView;
-
-/// A browser tab: its worktree's root and its id there.
-type TabAt = (PathBuf, TabId);
 
 /// Every browser tab's page, and what the tab shows around it.
 pub(crate) struct BrowserTabs {

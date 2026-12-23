@@ -18,6 +18,9 @@ use super::layout::persist::{LayoutFile, LayoutJson};
 use super::layout::{ChatList, Layout, LayoutStore, Place, Presence, TabId, paths_to_probe};
 use crate::model::ChatId;
 
+/// A tab: its worktree's root and its id there.
+pub(crate) type TabAt = (PathBuf, TabId);
+
 /// The app's side of the layouts: the store, `layout.json` and what the file keeps beside them.
 #[derive(Default)]
 pub(crate) struct Layouts {
@@ -33,7 +36,7 @@ pub(crate) struct Layouts {
     /// The tab being renamed in the strip, and its draft title.
     pub(crate) renaming: Option<(Renaming, String)>,
     /// The tab each group's strip last scrolled into view, and its worktree.
-    pub(crate) strip_shown: HashMap<super::layout::GroupId, (PathBuf, TabId)>,
+    pub(crate) strip_shown: HashMap<super::layout::GroupId, TabAt>,
     /// The groups' state beside the layout (`groups.rs`).
     pub(crate) groups: super::groups::GroupsView,
     /// Closed chats waiting for their archive time (`chat_close.rs`).
@@ -47,8 +50,8 @@ pub(crate) struct Layouts {
 pub(crate) enum Renaming {
     /// A chat, by its tab.
     Chat(ChatId),
-    /// A terminal tab, by its worktree's root and its id.
-    Terminal(PathBuf, TabId),
+    /// A terminal tab.
+    Terminal(TabAt),
 }
 
 /// Whether the paths a worktree's restored layout names exist, being answered on a thread of
@@ -114,6 +117,11 @@ impl OxiApp {
     /// The root a workspace's layout is kept under.
     pub(crate) fn layout_root(&self, wi: usize) -> PathBuf {
         PathBuf::from(&self.conv.workspaces[wi].root_path)
+    }
+
+    /// The workspace whose layout is kept under `root`.
+    pub(crate) fn workspace_at(&self, root: &Path) -> Option<usize> {
+        (0..self.conv.workspaces.len()).find(|&wi| self.layout_root(wi) == root)
     }
 
     /// At start: drops the layouts of roots that are no longer workspaces, then reconciles or
@@ -304,8 +312,7 @@ impl OxiApp {
         if !self.layouts.is_loaded(root) {
             return;
         }
-        let Some(wi) = (0..self.conv.workspaces.len()).find(|&wi| self.layout_root(wi) == root)
-        else {
+        let Some(wi) = self.workspace_at(root) else {
             return;
         };
         let sessions = self.session_infos(wi);

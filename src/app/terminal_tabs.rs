@@ -28,7 +28,7 @@ use super::OxiApp;
 use super::add_to_chat::{ChatContent, ChatText, add_to_chat_label};
 use super::layout::persist;
 use super::layout::{Command, TabId, TabKey};
-use super::layouts::Renaming;
+use super::layouts::{Renaming, TabAt};
 use super::tab_strip::StripTab;
 use super::terminal_find::{TerminalFindState, take_escape_key, take_find_key, take_step_key};
 use crate::terminal::{TerminalSession, scrollback};
@@ -43,7 +43,7 @@ const RECENT_OUTPUT_LINES: usize = 40;
 /// Every terminal tab's shell, by worktree root and tab id.
 #[derive(Default)]
 pub(crate) struct TerminalTabs {
-    shells: HashMap<(PathBuf, TabId), TabShell>,
+    shells: HashMap<TabAt, TabShell>,
     /// Agents' terminals that have no tab yet.
     waiting: Vec<from_chat::WaitingTerminal>,
     /// The terminal the user asked for, until it opens.
@@ -103,7 +103,7 @@ impl TerminalTabs {
     }
 
     /// The tabs whose shell or command has ended and that the user hasn't looked at.
-    fn ended_unseen(&self) -> Vec<(PathBuf, TabId)> {
+    fn ended_unseen(&self) -> Vec<TabAt> {
         let ended = |shell: &TabShell| {
             let session = shell.session.as_ref();
             !shell.looked_at && session.is_some_and(TerminalSession::has_ended)
@@ -374,7 +374,7 @@ impl OxiApp {
     pub(super) fn renaming_terminal(&self, wi: usize, tab: TabId) -> bool {
         matches!(
             &self.layouts.renaming,
-            Some((Renaming::Terminal(root, renaming), _))
+            Some((Renaming::Terminal((root, renaming)), _))
                 if *renaming == tab && *root == self.layout_root(wi)
         )
     }
@@ -384,7 +384,7 @@ impl OxiApp {
     pub(super) fn start_terminal_rename(&mut self, tab: TabId) {
         let wi = self.conv.active_workspace;
         let name = self.terminal_tab_name(wi, tab, self.terminal_tab_place(wi, tab));
-        self.layouts.renaming = Some((Renaming::Terminal(self.layout_root(wi), tab), name));
+        self.layouts.renaming = Some((Renaming::Terminal((self.layout_root(wi), tab)), name));
     }
 
     /// Draws the rename field of terminal tab `tab` of the active worktree at `rect`. Enter names
