@@ -505,8 +505,7 @@ impl OxiApp {
         let root = self.layout_root(wi);
         let session = self.terminal_tabs.session(&root, tab);
         // An agent owns its terminal's command.
-        let agents = session.is_some_and(|session| session.process.is_some());
-        if !agents
+        if !self.is_agents_terminal(&root, tab)
             && ui
                 .add_enabled(
                     self.terminal_tabs.tried_to_start(&root, tab),

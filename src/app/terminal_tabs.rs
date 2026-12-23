@@ -474,6 +474,8 @@ impl OxiApp {
         self.start_terminal_tab_shell(ui.ctx(), wi, tab, size);
         let frame = ui.ctx().cumulative_frame_nr();
         let in_front = self.terminal_tab_in_front() == Some(tab);
+        // An agent owns its terminal's command.
+        let can_restart = !self.is_agents_terminal(&root, tab);
         let shell = self.terminal_tabs.entry(&root, tab);
         shell.looked_at = true;
         if !in_front {
@@ -527,8 +529,7 @@ impl OxiApp {
                 }
             });
         }
-        // An agent owns its terminal's command, so only an ordinary shell can be restarted.
-        let exited = session.has_ended() && session.process.is_none();
+        let exited = can_restart && session.has_ended();
         // Below the find bar.
         let rect = drawn.response.rect;
         let restart = match failed {

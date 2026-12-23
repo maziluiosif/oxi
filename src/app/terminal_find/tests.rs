@@ -160,7 +160,7 @@ fn an_open_search_starts_over_in_a_restarted_shell() {
     let folder = chat::Folder::new();
     let mut app = chat::app(&folder);
     let mut terminal = ready_after("error one\\r\\nerror two\\r\\nerror three");
-    // Not an agent's, which can't be restarted.
+    // Not an agent's command, which would make restarting ask first.
     terminal.process = None;
     let tab = chat::open_terminal(&mut app, terminal);
     let root = app.layout_root(0);

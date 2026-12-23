@@ -195,7 +195,7 @@ impl OxiApp {
     }
 
     /// Whether an agent started the terminal of tab `tab` of worktree `root`.
-    pub(super) fn is_agents_terminal(&self, root: &Path, tab: TabId) -> bool {
+    pub(in crate::app) fn is_agents_terminal(&self, root: &Path, tab: TabId) -> bool {
         let layout = self.layouts.store.layout(root);
         layout
             .and_then(|layout| layout.tab(tab))

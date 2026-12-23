@@ -320,7 +320,11 @@ fn quitting_keeps_the_output_from_before_every_restart() {
 #[test]
 fn an_agents_terminal_cannot_be_restarted() {
     let folder = chat::Folder::new();
-    let (mut app, tab) = app_in_server(&folder);
+    let mut app = chat::app(&folder);
+    let place = Place::Active;
+    app.apply_layout(0, Command::OpenAgentTerminal { place });
+    let tab = *tabs(&app).last().unwrap();
+    app.show_terminal_tab(tab);
     let program = run_sleep(&mut app, 0, tab);
     let mut window = chat::window(app);
 
