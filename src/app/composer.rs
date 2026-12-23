@@ -25,7 +25,7 @@ use eframe::egui::{
 use crate::theme::*;
 
 use super::composer_helpers::estimate_message_chars;
-use super::groups::send_to_all::toggle_label;
+use super::groups::send_to_all::{toggle_label, toggle_labels};
 use super::{OxiApp, SessionKey};
 
 /// Diameter of the round send button.
@@ -1046,27 +1046,42 @@ impl OxiApp {
         // Context, usage limits and output speed live in the status bar. Selectors can shed
         // secondary options and truncate the provider in the rest.
         // The narrow selector still has both a model badge and an overflow menu.
-        let mut budget = width - SEND_DIAM - 6.0 - selectors::MIN_SELECTOR_WIDTH;
+        let room = width - SEND_DIAM - 6.0;
+        let mut budget = room - selectors::MIN_SELECTOR_WIDTH;
         // Keep Stop available even if a recording was started with Space in a narrow pane.
         let recording = self.conv.voice_ui.recording;
-        let show_mic =
+        let mut show_mic =
             recording || (self.conv.settings.dictation.enabled && budget >= MIC_DIAM + 6.0);
         let mic_width = voice_context::mic_width(recording, width, budget);
         if show_mic {
             budget -= mic_width + 6.0;
         }
         // "Send to both" while another chat is on screen, right of everything but send / mic.
-        let send_to_all = self
-            .send_to_all_offered()
-            .map(|chats| (chats, self.sending_to_all()))
-            .filter(|&(chats, on)| {
-                let w = send_to_all_galley(ui, chats, on).size().x + SEND_TO_ALL_PAD.x;
-                let fits = budget >= w + 6.0;
-                if fits {
-                    budget -= w + 6.0;
-                }
-                fits
-            });
+        // While on, the user has to see it: it gets shorter, and at last takes the place of all
+        // but send and Stop.
+        let mut show_selector = true;
+        let sends_to = self.send_to_all_offered();
+        let send_to_all = sends_to.and_then(|chats| {
+            let on = self.send_to_all_on();
+            let forms = if on { 3 } else { 1 };
+            let labels = toggle_labels(chats).into_iter().take(forms);
+            let mut toggles: Vec<_> = labels
+                .map(|label| SendToAllToggle::new(ui, chats, on, label))
+                .collect();
+            if let Some(at) = toggles.iter().position(|t| budget >= t.width() + 6.0) {
+                budget -= toggles[at].width() + 6.0;
+                return Some(toggles.swap_remove(at));
+            }
+            let room = room - if recording { mic_width + 6.0 } else { 0.0 };
+            let shortest = toggles.pop().filter(|_| on)?;
+            let left = room - shortest.width() - 6.0;
+            if left < 0.0 {
+                return None;
+            }
+            show_mic = recording;
+            show_selector = left >= selectors::MIN_SELECTOR_WIDTH;
+            Some(shortest)
+        });
         let show_attach = budget >= ATTACH_DIAM + 6.0;
         if show_attach {
             budget -= ATTACH_DIAM + 6.0;
@@ -1122,9 +1137,12 @@ impl OxiApp {
                 }
             }
 
-            if let Some((chats, on)) = send_to_all
-                && send_to_all_toggle(ui, chats, on).clicked()
-            {
+            let toggle = send_to_all.map(|toggle| toggle.show(ui));
+            if sends_to.is_some() {
+                let seen = |toggle: &egui::Response| ui.clip_rect().contains_rect(toggle.rect);
+                self.note_send_to_all_seen(toggle.as_ref().is_some_and(seen));
+            }
+            if toggle.is_some_and(|toggle| toggle.clicked()) {
                 self.toggle_send_to_all();
             }
 
@@ -1143,7 +1161,9 @@ impl OxiApp {
                 if show_evidence {
                     self.render_evidence_toggle(ui);
                 }
-                self.render_model_selector(ui);
+                if show_selector {
+                    self.render_model_selector(ui);
+                }
                 if show_hint {
                     for &hint in control.hints {
                         if composer_text_fits(ui, hint, 8.0) {
@@ -1252,50 +1272,64 @@ impl OxiApp {
 /// Room around the "Send to both" label.
 const SEND_TO_ALL_PAD: egui::Vec2 = egui::vec2(10.0, 6.0);
 
-fn send_to_all_galley(ui: &Ui, chats: usize, on: bool) -> std::sync::Arc<egui::Galley> {
-    let label = toggle_label(chats);
-    ui.painter().layout_no_wrap(
-        if on {
-            format!("\u{2713} {label}")
-        } else {
-            label
-        },
-        egui::FontId::proportional(FS_TINY),
-        if on { c_accent() } else { c_text_muted() },
-    )
+/// "Send to both", or "Send to all (3)", beside send while other groups show chats you can send
+/// to: a checkbox-like text toggle, accented while on.
+struct SendToAllToggle {
+    /// The chats it reaches, the current one included.
+    chats: usize,
+    on: bool,
+    galley: std::sync::Arc<egui::Galley>,
 }
 
-/// "Send to both", or "Send to all (3)", beside send while other groups show chats you can send
-/// to: a checkbox-like text toggle, accented while on. `chats` counts the current one.
-fn send_to_all_toggle(ui: &mut Ui, chats: usize, on: bool) -> egui::Response {
-    let galley = send_to_all_galley(ui, chats, on);
-    let (rect, resp) =
-        ui.allocate_exact_size(galley.size() + SEND_TO_ALL_PAD, egui::Sense::click());
-    resp.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::Checkbox,
-            ui.is_enabled(),
-            on,
-            toggle_label(chats),
-        )
-    });
-    if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(RADIUS_ROW), c_row_hover());
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+impl SendToAllToggle {
+    /// It says `label`, which can be short; its accessible name is always the whole one.
+    fn new(ui: &Ui, chats: usize, on: bool, label: String) -> Self {
+        let galley = ui.painter().layout_no_wrap(
+            if on {
+                format!("\u{2713} {label}")
+            } else {
+                label
+            },
+            egui::FontId::proportional(FS_TINY),
+            if on { c_accent() } else { c_text_muted() },
+        );
+        Self { chats, on, galley }
     }
-    ui.painter().galley(
-        rect.center() - galley.size() * 0.5,
-        galley,
-        egui::Color32::PLACEHOLDER,
-    );
-    let reach = match chats {
-        ..=2 => "both chats".to_owned(),
-        _ => format!("all {chats} chats"),
-    };
-    resp.on_hover_text(format!(
-        "Send each prompt to {reach}, each with its own agent and model"
-    ))
+
+    fn width(&self) -> f32 {
+        self.galley.size().x + SEND_TO_ALL_PAD.x
+    }
+
+    fn show(self, ui: &mut Ui) -> egui::Response {
+        let Self { chats, on, galley } = self;
+        let (rect, resp) =
+            ui.allocate_exact_size(galley.size() + SEND_TO_ALL_PAD, egui::Sense::click());
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::Checkbox,
+                ui.is_enabled(),
+                on,
+                toggle_label(chats),
+            )
+        });
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::same(RADIUS_ROW), c_row_hover());
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        ui.painter().galley(
+            rect.center() - galley.size() * 0.5,
+            galley,
+            egui::Color32::PLACEHOLDER,
+        );
+        let reach = match chats {
+            ..=2 => "both chats".to_owned(),
+            _ => format!("all {chats} chats"),
+        };
+        resp.on_hover_text(format!(
+            "Send each prompt to {reach}, each with its own agent and model"
+        ))
+    }
 }
 
 #[cfg(test)]

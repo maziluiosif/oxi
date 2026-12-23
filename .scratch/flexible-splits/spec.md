@@ -102,6 +102,7 @@ Several actions open something in "the other group". With more than two panes, t
 - "Send to both" is offered when the current chat and at least one other pane show a chat you can send to. Panes showing anything else don't matter. View-only owned chats don't count, as today.
 - It reaches every such chat. It says "Send to both" for two and "Send to all (3)" for three.
 - *(default)* The toggle stays on as panes come and go, and applies whenever it is offered.
+  - *(default, added by the review)* While it is on, the composer always shows it where a prompt goes to every chat. Where there is no room for "Send to all (3)" it says "✓ all (3)", then "✓ 3", and before that goes too, the microphone and the model selector do. In a pane under about 145 px wide nothing fits, and the prompt goes to the current chat only. While it is off, a narrow composer leaves it out, as before.
 - Each chat uses its own agent and model, and slash commands go to the current chat only, as today.
 - *(default, added by ticket 06)* A prompt the current chat can't take now, for example while it compacts, stays in the composer and reaches no chat. Otherwise the others would get it twice when it is sent again.
 

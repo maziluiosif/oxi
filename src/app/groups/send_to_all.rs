@@ -1,6 +1,7 @@
 //! Send to all: while the current chat and another group show chats you can send to, a toggle in
 //! the composer sends each prompt to every one of them, each with its own agent and model. What
 //! the other groups show doesn't matter. The toggle stays as it is while groups come and go.
+//! While it is on the composer shows it, or the prompt goes to the current chat only.
 
 use crate::app::OxiApp;
 use crate::app::compaction::QueuedSend;
@@ -21,7 +22,16 @@ pub(crate) fn toggle_label(chats: usize) -> String {
     }
 }
 
-/// The same for the command in the menu and the palette, which capitalize their names.
+/// The same from long to short, for a composer with less room.
+pub(crate) fn toggle_labels(chats: usize) -> [String; 3] {
+    let short = match chats {
+        ..=2 => "both".to_owned(),
+        _ => format!("all ({chats})"),
+    };
+    [toggle_label(chats), short, chats.to_string()]
+}
+
+/// [`toggle_label`] for the command in the menu and the palette, which capitalize their names.
 pub(crate) fn command_label(chats: usize) -> String {
     match chats {
         ..=2 => "Send to Both".to_owned(),
@@ -61,9 +71,20 @@ impl OxiApp {
         Some(self.send_to_all_chats().len()).filter(|chats| *chats > 0)
     }
 
-    /// Whether prompts go to all of them now.
+    /// Whether the toggle is on, which only counts while it is offered.
+    pub(crate) fn send_to_all_on(&self) -> bool {
+        self.layouts.groups.send_to_all
+    }
+
+    /// Whether prompts go to all of them now. Not while the composer is too narrow to say so.
     pub(crate) fn sending_to_all(&self) -> bool {
-        self.layouts.groups.send_to_all && self.send_to_all_offered().is_some()
+        let groups = &self.layouts.groups;
+        groups.send_to_all && !groups.send_to_all_hidden && self.send_to_all_offered().is_some()
+    }
+
+    /// The composer had room for the toggle, or not.
+    pub(crate) fn note_send_to_all_seen(&mut self, seen: bool) {
+        self.layouts.groups.send_to_all_hidden = !seen;
     }
 
     pub(crate) fn toggle_send_to_all(&mut self) {

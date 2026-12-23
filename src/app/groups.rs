@@ -52,6 +52,8 @@ pub(crate) struct GroupsView {
     /// Prompts sent in the current chat go to the other chats on screen too, while that is
     /// offered.
     send_to_all: bool,
+    /// The composer had no room to show that, so they go to the current chat only.
+    send_to_all_hidden: bool,
     /// Where the centre was last drawn.
     centre: Option<Rect>,
     /// While set, an open goes through [`Command::Route`] from this chat tab.

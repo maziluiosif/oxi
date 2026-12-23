@@ -453,3 +453,60 @@ fn the_toggle_and_the_palette_say_how_many_chats_it_reaches() {
     window.run_steps(6);
     assert_eq!(toggle(&window), says("Send to all (3)", false));
 }
+
+/// The toggle as painted, "✓ Send to both" or shorter, if all of it can be seen left of send.
+fn painted_toggle(window: &Window) -> Option<String> {
+    let send = window.get_by_label("Stop generation").rect();
+    window.output().shapes.iter().find_map(|clipped| {
+        let egui::Shape::Text(text) = &clipped.shape else {
+            return None;
+        };
+        let rect = text.visual_bounding_rect();
+        let label = text.galley.text();
+        let seen = clipped.clip_rect.contains_rect(rect) && rect.right() <= send.left();
+        (label.starts_with('✓') && seen).then(|| label.to_owned())
+    })
+}
+
+#[test]
+fn while_on_it_shows_at_any_width_or_a_prompt_goes_to_the_current_chat_only() {
+    let folder = Folder::new();
+    let (mut app, chats) = four_chats(&folder);
+    for key in chats {
+        app.run_state_mut(key).begin_waiting_response();
+    }
+    app.toggle_send_to_all();
+    app.conv.settings.dictation.enabled = true;
+    let mut window = window(app);
+    let mut last = f32::INFINITY;
+    let mut said = Vec::new();
+    for width in (200..=2400).rev().step_by(50) {
+        window.set_size(egui::vec2(width as f32, 800.0));
+        window.run_steps(4);
+        let room = window.state().arrangement().groups[0].1.width();
+        assert!(room <= last);
+        last = room;
+        let shown = painted_toggle(&window);
+
+        let app = window.state_mut();
+        app.conv.composer.input = "compare".to_owned();
+        app.send_message();
+        let got = chats.map(|key| {
+            let queue = &mut app.run_state_mut(key).queued;
+            std::mem::take(queue).len()
+        });
+
+        let reached = if shown.is_some() {
+            [1; 4]
+        } else {
+            [1, 0, 0, 0]
+        };
+        assert_eq!(got, reached, "{room} px wide");
+        assert!(shown.is_some() || room < 145.0, "{room} px wide");
+        if shown.is_some() && said.last() != shown.as_ref() {
+            said.extend(shown);
+        }
+    }
+    assert!(last < 60.0, "narrower than anything that fits");
+    assert_eq!(said, ["✓ Send to all (4)", "✓ all (4)", "✓ 4"]);
+}
