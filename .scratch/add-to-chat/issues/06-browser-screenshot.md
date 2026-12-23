@@ -43,7 +43,7 @@
 ### Decided here
 
 - Leaving the worktree gives the capture up even if the user is back before it is done. Opening Settings does too, since the picker would be over it. Another tab of the same worktree doesn't.
-- One capture for a chat at a time: the camera of a second page takes over from the first. The first one's file is still saved.
+- One capture for a chat at a time: the camera of a second page takes over from the first. The first one's file is still saved, and a notice says that its page wasn't added.
 
 ### Surprises
 
@@ -60,3 +60,8 @@
 - **WebView2 on Windows was not run.** Its page is hidden while the menu is open, and may still be when "Save Screenshot" starts the capture. Whether WebView2 captures a hidden page is worth a try there.
 - A native page's picture has the display's full resolution (2448×1454 for a tab half that size), so a large tab full of photos could pass the 6 MB limit. The chat says so then.
 - As before, a failed capture's error stays on the tab until the page loads something, even if the next capture works.
+
+### Fixed after review
+
+- A capture that ends under a dialog or another picker is held, and its picker opens once that has closed. Leaving the worktree, closing the tab and opening Settings still give it up.
+- The user's captures wait while oxi hides the page (`BrowserManager::capture_shown`), so "Save Screenshot" on Windows starts only once the menu is gone and the page is back. The agents' tool doesn't wait. Tested with the fake Chromium and pages placed as on Windows; **still not run on Windows**.

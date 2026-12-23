@@ -64,3 +64,9 @@ The caller doesn't attach, reveal, focus or check limits. A refusal by the chose
 
 - The header button keeps its paper-plane icon, which still suggests sending. Only the labels were in this ticket.
 - The terminal tests run on Unix only. The hover texts have no test.
+
+### Fixed after review
+
+- The module is `src/app/add_to_chat.rs`; it was `selection_to_chat.rs`. `add_to_chat_label`, the action's two names, is there too.
+- `ChatText::fenced` returns a `Result`: it refuses more than 512 KB, so no surface can leave the limit out (see 07).
+- `texts`, `output` and `press_shortcut` in `add_to_chat::tests` replace the copies the surfaces' tests had.

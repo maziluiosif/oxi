@@ -61,3 +61,7 @@
 - The palette with a real Chrome in front: its two halves ran, the palette with the fake and the reading with the real one.
 - Remembering the selection in a `WKWebView` has no automated test: the fakes have no native page.
 - In the probe, one selection made by mouse right after a script had put the focus in an iframe gave a screenshot. With a real click in the iframe first, the text was added.
+
+### Fixed after review
+
+- The shortcut's and the palette's captures follow the same new rules as the camera's: see 06.

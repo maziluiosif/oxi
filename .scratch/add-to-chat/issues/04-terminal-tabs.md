@@ -28,7 +28,7 @@
 
 - Right-clicking a terminal tab offers "Add to Chat", or "Add Selection to Chat" with a selection, under "Copy".
 - A terminal tab's menu in the strip ends with the same item. It works for a tab that isn't in front. It is disabled, with a hover text, while the tab has no shell: not started yet, or it couldn't start.
-- `terminal_content(term, n)` and `add_to_chat_label(selected)` in `src/app/terminal_panel.rs` serve the panel and the tabs. `n` is the terminal's place among the others, for "Shell n". The attachment is `terminal: <title>`, without the " (exited)" the strip adds.
+- `terminal_content(term, n)` in `src/app/terminal_panel.rs` and `add_to_chat_label(selected)` in `src/app/add_to_chat.rs` serve the panel and the tabs. `n` is the terminal's place among the others, for "Shell n". The attachment is `terminal: <title>`, without the " (exited)" the strip adds.
 - The panel's button has a paperclip, `ICON_ATTACH`: the content is attached to a draft. Tickets 06 and 07's buttons can use the same icon. The one it replaces was the composer's Send arrow, not a paper plane.
 
 ### For ticket 05

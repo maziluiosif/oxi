@@ -38,4 +38,7 @@
 ### Not covered
 
 - The tests use the fake Chromium. The button over a native WebView, beside "DevTools", hasn't been tried.
-- The console limits how many messages it keeps, not how long each is, and the attachment has no limit of its own. A page that logs very long messages makes a very long attachment.
+
+### Fixed after review
+
+- The console, and selections in the editor and in terminals, had no size limit. They now have the 512 KB of buffers and pages, with the same notice and no picker. The limit is `MAX_TEXT_ATTACHMENT_BYTES` in `src/theme.rs`. No test sends that much through a terminal.

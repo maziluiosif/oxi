@@ -45,7 +45,7 @@
   - `search_chats(&mut window, "old")`, `picker_rows(&window)`, `selected_row(&window)`. A row's label includes its mark: `"One, Current"`, `"Old, Archived"`.
   - `Folder`, `app`, `close_chats`, `window`, `attached`, `composer_focused`: a worktree on disk with chats One (current) and Two, and its window.
   - A harness of your own has to call `app.render_file_picker(ui.ctx())` after the views. The ones in `browser_tabs/tests.rs` and `terminal_tabs/tests.rs` don't yet.
-- **03, 04, 06, 07:** nothing to do for focus when the user cancels. It goes back to the widget that had it, else to the view in front. Only the terminal panel is special (`from_terminal_panel`), as it is never the view in front.
+- **03, 04, 06, 07:** nothing to do for focus when the user cancels. It goes back to the widget that had it, else to the view in front. Only the terminal panel is special, as it is never the view in front: it calls `add_to_chat_from` with `FocusBack::TerminalPanel`.
 - **05, 08:** if a picker is already open when `add_to_chat` is called, the chat picker replaces it and returns focus to what had it before the first one.
 - **06, 07:** the picker shows in the next frame that is drawn. Request a repaint if the content comes from a background task.
 
@@ -56,5 +56,9 @@
 
 ### Not covered
 
-- Choosing while the worktree's chat list is still loading has no test.
 - Another blank "New chat" that is open in a tab is listed like any open chat, next to the "New Chat" row.
+
+### Fixed after review
+
+- In a remote worktree whose chat list was still loading, the list's arrival put the saved chat in front, and what was just added to the new chat with it. A new chat with a draft now stays in front, in a tab of its own (`apply_remote_list` in `src/app/remote.rs`). This holds for typed text too.
+- If the picker is open when that list arrives, and the blank new chat it offers as "Current" goes, choosing it says that the chat is gone. Nothing is added.
