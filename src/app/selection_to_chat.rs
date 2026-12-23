@@ -16,6 +16,8 @@ use super::attachments::Outcome;
 use super::file_explorer::fuzzy_path_score;
 use super::layout::ChatRef;
 
+mod shortcut;
+
 /// The most chats the picker lists.
 const MAX_CHATS: usize = 100;
 

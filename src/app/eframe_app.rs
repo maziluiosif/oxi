@@ -422,6 +422,7 @@ impl OxiApp {
     /// definition under the caret, Cmd/Ctrl+R lists the file's symbols, Cmd/Ctrl+Shift+R the
     /// project's, Ctrl+G (macOS) goes to a line, Cmd/Ctrl+. stops a run.
     pub(super) fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
+        self.handle_add_to_chat_key(ctx);
         if self.any_modal_open(ctx) {
             return;
         }
@@ -465,7 +466,6 @@ impl OxiApp {
             goto_line,
             stop,
             escape,
-            selection_to_chat,
         ) = ctx.input(|i| {
             (
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::N),
@@ -507,7 +507,6 @@ impl OxiApp {
                     && i.key_pressed(Key::G),
                 i.modifiers.matches_exact(cmd) && i.key_pressed(Key::Period),
                 i.key_pressed(Key::Escape),
-                i.modifiers.matches_exact(cmd.plus(Modifiers::ALT)) && i.key_pressed(Key::L),
             )
         });
         let find_next = find_next && !terminal_focused;
@@ -775,9 +774,6 @@ impl OxiApp {
                 .editor
                 .active_document()
                 .is_some_and(|document| document.media.is_none());
-        if selection_to_chat && editing {
-            self.add_editor_to_chat(ctx);
-        }
         if goto_symbol && editing {
             self.open_file_picker_with("@");
         } else if goto_line && editing {

@@ -95,6 +95,7 @@ One action, **Add to Chat**, on every surface. It captures what the user is look
 - ⌥⌘L / Ctrl+Alt+L works in the editor, terminals and web pages. The shell or a Chromium page no longer receives that key.
 - In a native WebView the OS gives the page keys before oxi sees them, so the shortcut there is best effort. The toolbar button is the guaranteed route.
 - The action applies to the surface with keyboard focus. *(default)* If none has it, it applies to the focused group's front tab; if that is a chat, to the other group's front tab while split. If that gives nothing to add, a notice says so.
+  - *(default)* In a window too narrow for both groups, the hidden one doesn't count: the user can't see what would be added.
 - *(default)* From the command palette, it applies to the surface that had focus before the palette opened.
 
 ## Implementation notes

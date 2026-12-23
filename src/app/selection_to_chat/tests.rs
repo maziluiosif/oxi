@@ -16,6 +16,8 @@ use crate::app::state::Workspace;
 use crate::app::terminal_tabs::KeyFocus;
 use crate::model::UserAttachment;
 
+mod shortcut;
+
 /// A worktree folder on disk with `a.rs`, its path canonical as documents keep it.
 pub(crate) struct Folder(pub(crate) PathBuf);
 

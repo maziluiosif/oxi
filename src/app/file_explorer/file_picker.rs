@@ -1237,11 +1237,14 @@ impl OxiApp {
             .retain(|&recent| recent != index);
         self.conv.editor.palette_recent.insert(0, index);
         self.conv.editor.palette_recent.truncate(8);
+        let focus = self.conv.editor.file_picker_return_focus.take().flatten();
         let editor = command.scope == Scope::Editor;
-        if !editor && let Some(Some(id)) = self.conv.editor.file_picker_return_focus.take() {
+        if editor {
+            self.conv.editor.focus_editor_next_frame = true;
+        } else if let Some(id) = focus {
             ctx.memory_mut(|memory| memory.request_focus(id));
         }
-        self.queue_action(command.action, editor);
+        self.queue_action(command.action, editor || focus.is_some());
     }
 
     /// Show `target` in the editor behind the picker. Files open as a temporary preview tab;

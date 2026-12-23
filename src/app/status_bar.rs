@@ -89,9 +89,13 @@ impl OxiApp {
                     }
 
                     if palette_button(ui).clicked() {
+                        // The click is about to take focus from the view that has it, which
+                        // the commands act on.
+                        let focus = ui.memory(|memory| memory.focused());
                         self.request_settings_exit(
                             crate::app::state::SettingsExitAction::CommandPalette,
                         );
+                        self.conv.editor.file_picker_return_focus = Some(focus);
                     }
 
                     if file_shown || !settings_on {

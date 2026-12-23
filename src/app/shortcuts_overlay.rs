@@ -434,6 +434,9 @@ mod tests {
         );
         assert!(rows.iter().any(|(_, _, l)| l == "Send the message"));
         assert!(rows.iter().any(|(s, _, _)| s == "Chat"));
+        let add_to_chat = rows.iter().filter(|(_, _, l)| l.ends_with("to Chat"));
+        let add_to_chat: Vec<_> = add_to_chat.map(|(_, _, l)| l.as_str()).collect();
+        assert_eq!(add_to_chat, ["Go to Chat", "Add to Chat"]);
         // No row twice.
         for (i, row) in rows.iter().enumerate() {
             assert!(!rows[i + 1..].contains(row), "{row:?} listed twice");

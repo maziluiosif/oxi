@@ -487,12 +487,6 @@ fn build_menus() -> Vec<MenuSpec> {
                 editor(keys("Move Line Down", move_line, Key::ArrowDown)),
                 editor(keys("Duplicate Line", cmd_shift(), Key::D)),
                 editor(keys("Delete Line", cmd_shift(), Key::K)),
-                Separator,
-                editor(keys(
-                    "Add Selection to Chat",
-                    cmd().plus(Modifiers::ALT),
-                    Key::L,
-                )),
             ],
         },
         MenuSpec {
@@ -576,6 +570,7 @@ fn build_menus() -> Vec<MenuSpec> {
             title: "Chat",
             entries: vec![
                 c(run("Attach Files…", AttachImage)),
+                c(keys("Add to Chat", cmd().plus(Modifiers::ALT), Key::L).palette("Add to Chat")),
                 Separator,
                 c(keys("Next Tab", Modifiers::CTRL, Key::Tab)),
                 c(keys(
@@ -706,20 +701,18 @@ pub(crate) fn shortcut_label(modifiers: Modifiers, key: Key) -> String {
 /// A command picked from the menu or the palette, waiting for its frame.
 pub(crate) struct QueuedAction {
     action: Action,
-    /// Frames to let pass first, so focus can move back to the editor before its keys land.
+    /// Frames to let pass first, so what focus goes back to is drawn with it before its keys land.
     wait: u8,
 }
 
 impl OxiApp {
-    /// Run `action` as if its keys were pressed; editor commands from the palette first give
-    /// focus back to the editor.
-    pub(crate) fn queue_action(&mut self, action: Action, refocus_editor: bool) {
-        if refocus_editor {
-            self.conv.editor.focus_editor_next_frame = true;
-        }
+    /// Run `action` as if its keys were pressed. With `refocusing`, focus is on its way back to
+    /// where the keys should land: the editor only knows its selection, and a terminal that it
+    /// has the keys, once drawn with focus.
+    pub(crate) fn queue_action(&mut self, action: Action, refocusing: bool) {
         self.queued_actions.push(QueuedAction {
             action,
-            wait: if refocus_editor { 2 } else { 0 },
+            wait: if refocusing { 2 } else { 0 },
         });
     }
 
@@ -920,6 +913,25 @@ mod tests {
             assert_eq!(command.shortcut, None);
             assert_eq!(command.action, Action::Run(AppAction::NewFile));
         }
+    }
+
+    #[test]
+    fn add_to_chat_is_one_command_and_needs_no_open_file() {
+        let commands: Vec<_> = palette_commands()
+            .iter()
+            .filter(|(title, command)| {
+                title.contains("to Chat") && command.label.starts_with("Add")
+            })
+            .collect();
+        let [(title, command)] = commands[..] else {
+            panic!("{} commands", commands.len());
+        };
+        assert_eq!(
+            (title.as_str(), command.label),
+            ("Add to Chat", "Add to Chat")
+        );
+        assert_eq!(command.shortcut, Some((cmd().plus(Modifiers::ALT), Key::L)));
+        assert!(command.scope == Scope::App);
     }
 
     #[test]
