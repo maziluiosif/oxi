@@ -55,6 +55,8 @@ Any pane can be split on any side, as often as there is room. Dragging a tab ove
   - A row is the longest run of side-by-side splits directly inside each other; a column likewise.
 - When the centre is too small for the minimums, all panes stay visible and shrink in proportion. Nothing is ever hidden. Then a drag can't make a pane that is under the minimum smaller, but can make it larger.
   - Shrinking stores nothing: the proportions come back with the space.
+  - *(default, added by ticket 02)* Width and height are judged separately. While a direction has room for every minimum, no pane is drawn under it. When it hasn't, the panes shrink from the minimum by the same factor, not from their stored sizes. Otherwise a divider would jump as the window crosses the threshold: at a stored 70/30, from 300/300 px to 420/180 px.
+    - So in a direction that is too small, every pane is under the minimum and its dividers don't move: making one pane larger would make another smaller. "Can make it larger" then only holds for the other direction, such as making a too-narrow pane taller.
   - How very small panes should behave is left open; see "Out of scope".
 
 ### Focus
