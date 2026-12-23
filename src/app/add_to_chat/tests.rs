@@ -15,6 +15,8 @@ use crate::app::layout::Command;
 use crate::app::state::Workspace;
 use crate::app::terminal_tabs::KeyFocus;
 use crate::model::UserAttachment;
+#[cfg(unix)]
+use crate::terminal::test_support::{echoing, running};
 
 pub(crate) mod shortcut;
 
@@ -495,7 +497,7 @@ fn with_nothing_to_add_a_notice_shows_and_no_chat_changes() {
     let folder = Folder::new();
     let mut app = app(&folder);
     close_chats(&mut app);
-    open_terminal(&mut app, terminal("exec sleep 60"));
+    open_terminal(&mut app, running("exec sleep 60"));
     let mut window = window(app);
 
     pick_from_menu(&mut window, IN_THE_TAB, "Add to Chat");
@@ -644,7 +646,7 @@ fn a_file_or_folder_is_mentioned_once_after_the_draft() {
 
 /// Opens a terminal tab called "build" in front, on `terminal`.
 #[cfg(unix)]
-fn open_terminal(
+pub(crate) fn open_terminal(
     app: &mut OxiApp,
     terminal: crate::terminal::TerminalSession,
 ) -> crate::app::layout::TabId {
@@ -654,17 +656,6 @@ fn open_terminal(
     app.terminal_tabs.insert_for_test(&root, tab, terminal);
     app.layouts.store.set_terminal_name(&root, tab, "build");
     tab
-}
-
-/// A terminal running the shell command `run`.
-#[cfg(unix)]
-fn terminal(run: &str) -> crate::terminal::TerminalSession {
-    let mut program = portable_pty::CommandBuilder::new("sh");
-    program.args(["-c", run]);
-    let (terminal, _) =
-        crate::terminal::TerminalSession::spawn_command(&egui::Context::default(), program, 1024)
-            .expect("sh starts");
-    terminal
 }
 
 /// A right click at `pos`, then a click on the menu's `label`.
@@ -684,7 +675,7 @@ fn with_no_chat_open_a_terminals_output_goes_to_a_new_one() {
     let folder = Folder::new();
     let mut app = app(&folder);
     close_chats(&mut app);
-    let terminal = shortcut::echoing("first line\\r\\nsecond line");
+    let terminal = echoing("first line\\r\\nsecond line");
     open_terminal(&mut app, terminal);
     let mut window = window(app);
 
@@ -927,7 +918,7 @@ fn a_click_outside_on_something_that_takes_focus_keeps_it_there() {
 fn cancelling_goes_back_to_the_terminal_tab() {
     let folder = Folder::new();
     let mut app = app(&folder);
-    open_terminal(&mut app, terminal("exec sleep 60"));
+    open_terminal(&mut app, running("exec sleep 60"));
     let mut window = window(app);
     for outside in [None, Some(IN_THE_STRIP)] {
         let focus = window.state().key_focus(&window.ctx);

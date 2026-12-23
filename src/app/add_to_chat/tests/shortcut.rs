@@ -3,6 +3,8 @@
 use super::*;
 #[cfg(unix)]
 use crate::app::layout::TabId;
+#[cfg(unix)]
+use crate::terminal::test_support::{echoing, shown, wait_for};
 
 /// The keys as Windows and Linux report them. A Mac takes them too, and its shells would get
 /// Ctrl+L from them, which ⌥⌘L never is.
@@ -60,38 +62,10 @@ fn replay(app: &mut OxiApp, ctx: &egui::Context) {
     }
 }
 
-/// A terminal that has printed `line` (a `printf` format) and then shows every byte it gets:
-/// Ctrl+L as `^L`.
-#[cfg(unix)]
-pub(crate) fn echoing(line: &str) -> crate::terminal::TerminalSession {
-    let run = format!("stty raw -echo; printf '{line}\\r\\n'; exec cat -uv");
-    let terminal = terminal(&run);
-    let last = line.rsplit("\\n").next().unwrap();
-    wait_for(&terminal, last);
-    terminal
-}
-
-#[cfg(unix)]
-#[track_caller]
-fn wait_for(terminal: &crate::terminal::TerminalSession, text: &str) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !shown(terminal).contains(text) {
-        assert!(std::time::Instant::now() < deadline, "{text} never showed");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-}
-
-#[cfg(unix)]
-fn shown(terminal: &crate::terminal::TerminalSession) -> String {
-    terminal
-        .recent_output_snippet(usize::MAX)
-        .unwrap_or_default()
-}
-
 /// Opens a terminal tab in front that has printed `line`.
 #[cfg(unix)]
 fn open_terminal_tab(app: &mut OxiApp, line: &str) -> TabId {
-    open_terminal(app, echoing(line))
+    open_terminal(app, echoing(&format!("{line}\\r\\n")))
 }
 
 /// Opens two terminal tabs side by side, which have printed "on the left" and "on the right".

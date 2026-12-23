@@ -7,6 +7,8 @@ use egui_kittest::kittest::Queryable as _;
 use super::*;
 use crate::app::add_to_chat::tests as chat;
 use crate::app::add_to_chat::tests::shortcut::whole_window;
+#[cfg(unix)]
+use crate::terminal::test_support::echoing;
 
 /// ⌘T; Ctrl+T off macOS.
 const NEW: (egui::Modifiers, egui::Key) = if cfg!(target_os = "macos") {
@@ -60,7 +62,7 @@ fn open_running(app: &mut OxiApp) -> TabId {
     let tab = app.terminal_tab_in_front().unwrap();
     #[cfg(unix)]
     app.terminal_tabs
-        .insert_for_test(&app.layout_root(0), tab, chat::shortcut::echoing("ready"));
+        .insert_for_test(&app.layout_root(0), tab, echoing("ready\\r\\n"));
     tab
 }
 

@@ -165,10 +165,10 @@ fn a_program_that_starts_and_ends_silently_updates_a_background_tab_without_cons
 #[cfg(unix)]
 #[test]
 fn a_shell_that_exits_silently_updates_a_background_tab_though_a_program_it_left_runs_on() {
-    use crate::terminal::test_support::shell_that_leaves;
+    use crate::terminal::test_support::{shell_that_leaves, start};
     let (mut window, tab) = window_with_background_terminal();
     let shell = shell_that_leaves("exec sleep 60", "echo $!; echo $$; read go");
-    let session = TerminalSession::spawn_shell_for_test(&window.ctx, shell).expect("sh starts");
+    let session = start(|| TerminalSession::spawn_shell_for_test(&window.ctx, shell.clone()));
     put(&mut window, tab, session);
     let pids = || -> Vec<i32> {
         let shown = window.state().terminal_tab_text(0, tab).unwrap_or_default();

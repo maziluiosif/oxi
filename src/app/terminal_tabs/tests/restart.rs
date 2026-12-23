@@ -6,6 +6,7 @@ use egui_kittest::kittest::Queryable as _;
 use super::*;
 use crate::app::add_to_chat::tests as chat;
 use crate::terminal::TerminalSession;
+use crate::terminal::test_support::{shell_that_leaves, start};
 
 /// Gives terminal tab `tab` a shell that prints "error 7" and runs `then`. Returns its pid.
 fn put_shell(app: &mut OxiApp, tab: TabId, then: &str) -> i32 {
@@ -19,15 +20,8 @@ fn put_shell(app: &mut OxiApp, tab: TabId, then: &str) -> i32 {
 /// Gives terminal tab `tab` the shell `sh` and waits until it shows `text`. Returns the pid it
 /// printed first.
 fn put_running(app: &mut OxiApp, tab: TabId, sh: &portable_pty::CommandBuilder, text: &str) -> i32 {
-    // macOS now and then refuses a pty while other tests open theirs ("openpty: … code: -6").
-    let mut attempts = (0..20).map(|_| {
-        let spawned = TerminalSession::spawn_shell_for_test(&egui::Context::default(), sh.clone());
-        if spawned.is_err() {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        spawned
-    });
-    let session = attempts.find_map(Result::ok).expect("sh starts");
+    let ctx = egui::Context::default();
+    let session = start(|| TerminalSession::spawn_shell_for_test(&ctx, sh.clone()));
     app.terminal_tabs
         .insert_for_test(&app.layout_root(0), tab, session);
     wait_for_text(app, 0, tab, text);
@@ -74,7 +68,7 @@ fn restart(window: &mut Harness<'_, OxiApp>, name: &str) {
     window.run_steps(3);
 }
 
-/// Restarts terminal tab `tab` again while macOS refuses the new shell's pty, as in [`put_shell`].
+/// Restarts terminal tab `tab` again while macOS refuses the new shell's pty, as in [`start`].
 fn retry_refused(window: &mut Harness<'_, OxiApp>, tab: TabId) {
     for _ in 0..20 {
         let root = window.state().layout_root(0);
@@ -207,7 +201,7 @@ fn a_shell_that_exited_can_be_restarted_or_closed_though_a_program_it_left_runs_
     let folder = chat::Folder::new();
     let (mut app, tab) = app_in_server(&folder);
     let left = "echo $$; echo left; exec sleep 60";
-    let shell = crate::terminal::test_support::shell_that_leaves(left, "exit");
+    let shell = shell_that_leaves(left, "exit");
     let left = put_running(&mut app, tab, &shell, "left");
     let mut window = chat::window(app);
     wait_until_exited(window.state(), tab);

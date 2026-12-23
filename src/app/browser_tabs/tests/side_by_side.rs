@@ -222,7 +222,7 @@ fn go_to_terminal_leaves_a_focused_page_and_comes_back_to_it() {
     #[cfg(unix)]
     {
         let (root, tab) = (app.layout_root(0), app.terminal_tab_in_front().unwrap());
-        let program = crate::app::add_to_chat::tests::shortcut::echoing("ready");
+        let program = crate::terminal::test_support::echoing("ready");
         app.terminal_tabs.insert_for_test(&root, tab, program);
     }
     app.show_tab(page);

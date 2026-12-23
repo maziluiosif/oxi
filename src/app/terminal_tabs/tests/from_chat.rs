@@ -11,6 +11,7 @@ use super::*;
 use crate::agent::AgentEvent;
 use crate::app::add_to_chat::tests as chat;
 use crate::model::{AssistantBlock, ChatMessage};
+use crate::terminal::test_support::start;
 use crate::terminal::{PendingTerminal, TerminalProcess, TerminalSession};
 
 /// One frame's worth of what opens and closes a chat's terminals.
@@ -27,15 +28,8 @@ fn agent_runs(app: &mut OxiApp, (wi, si): (usize, usize), script: &str) -> Termi
     command.args(["-c", script]);
     // As the agent starts it: it knows no window.
     let agents = egui::Context::default();
-    // macOS now and then refuses a pty while other tests open theirs.
-    let mut attempts = (0..20).map(|_| {
-        let spawned = TerminalSession::spawn_command(&agents, command.clone(), 1024);
-        if spawned.is_err() {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        spawned
-    });
-    let (session, process) = attempts.find_map(Result::ok).expect("sh starts");
+    let (session, process) =
+        start(|| TerminalSession::spawn_command(&agents, command.clone(), 1024));
     let (tx, rx) = mpsc::channel();
     let terminal = PendingTerminal(Arc::new(Mutex::new(Some(session))));
     tx.send(AgentEvent::AcpTerminal(terminal)).unwrap();
@@ -620,14 +614,7 @@ fn a_command_is_typed_once_at_the_prompt_and_not_run() {
     );
     sh.args(["-c", &slow]);
     sh.env_remove("ENV");
-    let mut attempts = (0..20).map(|_| {
-        let spawned = TerminalSession::spawn_shell_for_test(&ctx, sh.clone());
-        if spawned.is_err() {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        spawned
-    });
-    let session = attempts.find_map(Result::ok).expect("sh starts");
+    let session = start(|| TerminalSession::spawn_shell_for_test(&ctx, sh.clone()));
     app.terminal_tabs
         .insert_for_test(&app.layout_root(0), tab, session);
     for _ in 0..40 {

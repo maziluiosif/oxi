@@ -11,68 +11,29 @@ use crate::app::add_to_chat::tests as chat;
 use crate::app::layout::{Command, TabId};
 use crate::app::terminal_tabs::KeyFocus;
 use crate::terminal::TerminalSession;
+use crate::terminal::test_support::{echoing, running, shown, wait_for};
 
 const CMD: egui::Modifiers = egui::Modifiers::COMMAND;
 const CMD_SHIFT: egui::Modifiers = CMD.plus(egui::Modifiers::SHIFT);
 const NONE: egui::Modifiers = egui::Modifiers::NONE;
 
-/// A terminal that has printed `text` (a `printf` format) and then shows every byte it gets:
-/// Ctrl+G as `^G`.
-fn echoing(text: &str) -> TerminalSession {
-    running(&format!(
-        "stty raw -echo; printf '{text}\\r\\n<ready>'; exec cat -uv"
-    ))
-}
-
-/// A terminal running `run`, once it has printed "<ready>".
-fn running(run: &str) -> TerminalSession {
-    let mut program = portable_pty::CommandBuilder::new("sh");
-    program.args(["-c", run]);
-    let ctx = egui::Context::default();
-    // macOS now and then refuses a pty while other tests open theirs ("openpty: … code: -6").
-    let mut attempts = (0..20).map(|_| {
-        let spawned = TerminalSession::spawn_command(&ctx, program.clone(), 1024);
-        if spawned.is_err() {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        spawned
-    });
-    let (terminal, _) = attempts.find_map(Result::ok).expect("sh starts");
-    wait_for(&terminal, "<ready>");
-    terminal
-}
-
-fn shown(terminal: &TerminalSession) -> String {
-    terminal
-        .recent_output_snippet(usize::MAX)
-        .unwrap_or_default()
-}
-
-#[track_caller]
-fn wait_for(terminal: &TerminalSession, text: &str) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !shown(terminal).contains(text) {
-        assert!(std::time::Instant::now() < deadline, "{text} never showed");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+/// A terminal that has printed `text` (a `printf` format) and "<ready>", and then shows every byte
+/// it gets: Ctrl+G as `^G`.
+fn ready_after(text: &str) -> TerminalSession {
+    echoing(&format!("{text}\\r\\n<ready>"))
 }
 
 /// Opens a terminal tab in front that has printed `text`.
 fn open_terminal_tab(app: &mut OxiApp, text: &str) -> TabId {
-    open_tab_on(app, echoing(text))
+    chat::open_terminal(app, ready_after(text))
 }
 
-fn open_tab_on(app: &mut OxiApp, terminal: TerminalSession) -> TabId {
-    app.open_terminal_tab();
-    let tab = app.terminal_tab_in_front().unwrap();
-    let root = app.layout_root(0);
-    app.terminal_tabs.insert_for_test(&root, tab, terminal);
-    tab
-}
-
-/// Opens a terminal tab in front that prints what [`print`] gives it.
-fn open_printing_tab(app: &mut OxiApp) -> TabId {
-    open_tab_on(app, running("stty -echo; echo '<ready>'; exec cat"))
+/// Opens a terminal tab in front that prints what [`print`] gives it, once `run` has printed
+/// "<ready>".
+fn open_printing_tab(app: &mut OxiApp, run: &str) -> TabId {
+    let terminal = running(&format!("stty -echo; {run}; exec cat"));
+    wait_for(&terminal, "<ready>");
+    chat::open_terminal(app, terminal)
 }
 
 /// Prints `lines` in terminal tab `tab`, and waits for the last of them to show.
@@ -198,10 +159,10 @@ fn cmd_f_in_a_terminal_tab_opens_its_find_bar_and_no_other_find() {
 fn an_open_search_starts_over_in_a_restarted_shell() {
     let folder = chat::Folder::new();
     let mut app = chat::app(&folder);
-    let mut terminal = echoing("error one\\r\\nerror two\\r\\nerror three");
+    let mut terminal = ready_after("error one\\r\\nerror two\\r\\nerror three");
     // Not an agent's, which can't be restarted.
     terminal.process = None;
-    let tab = open_tab_on(&mut app, terminal);
+    let tab = chat::open_terminal(&mut app, terminal);
     let root = app.layout_root(0);
     app.layouts.store.set_terminal_name(&root, tab, "api");
     let mut window = chat::shortcut::whole_window(app);
@@ -435,7 +396,7 @@ fn lines(from: usize, to: usize, errors: &[usize]) -> Vec<String> {
 fn opening_the_bar_over_a_full_terminal_keeps_its_last_lines() {
     let folder = chat::Folder::new();
     let mut app = chat::app(&folder);
-    let tab = open_printing_tab(&mut app);
+    let tab = open_printing_tab(&mut app, "echo '<ready>'");
     let mut window = chat::shortcut::whole_window(app);
     print(&mut window, tab, &lines(1, 100, &[99, 100]));
     window.run_steps(1);
@@ -455,7 +416,7 @@ fn opening_the_bar_over_a_full_terminal_keeps_its_last_lines() {
 fn output_that_arrives_keeps_the_current_match_and_is_searched_at_most_every_250_ms() {
     let folder = chat::Folder::new();
     let mut app = chat::app(&folder);
-    let tab = open_printing_tab(&mut app);
+    let tab = open_printing_tab(&mut app, "echo '<ready>'");
     let mut window = chat::shortcut::whole_window(app);
     print(&mut window, tab, &lines(1, 100, &[20, 50, 80]));
     press(&mut window, CMD, egui::Key::F);
@@ -609,8 +570,8 @@ fn the_current_match_stays_when_the_oldest_output_is_dropped_for_the_new() {
     let folder = chat::Folder::new();
     let mut app = chat::app(&folder);
     // More than the scrollback keeps.
-    let run = "stty -echo; seq 1 5200; printf 'error one\\nerror two\\nerror three\\n<ready>\\n'";
-    let tab = open_tab_on(&mut app, running(&format!("{run}; exec cat")));
+    let run = "seq 1 5200; printf 'error one\\nerror two\\nerror three\\n<ready>\\n'";
+    let tab = open_printing_tab(&mut app, run);
     let mut window = chat::shortcut::whole_window(app);
     // Down to the bottom of the window.
     print(&mut window, tab, &lines(1, 18, &[]));
