@@ -15,7 +15,7 @@
 //! tab of the other group's strip. Split Right / Move to Other Group and Merge Groups are in
 //! every tab's menu (see `groups.rs`). A chat tab's menu also renames the chat (one name for
 //! both), copies its session file's path, or marks it read or unread; a terminal tab's renames
-//! the tab, as a double click on it does, or adds its output to a chat.
+//! the tab, as a double click on it does, restarts its shell, or adds its output to a chat.
 
 mod file_tab;
 mod strip_tabs;
@@ -140,6 +140,8 @@ enum StripAction {
     Rename(usize),
     /// Rename a terminal tab.
     RenameTerminal(TabId),
+    /// A terminal tab's Restart Shell.
+    RestartTerminal(TabId),
     CopyPath(String),
     /// Mark as Read (`false`) or Mark as Unread (`true`).
     MarkUnseen(usize, bool),
@@ -313,6 +315,9 @@ impl OxiApp {
                     Some((Renaming::Chat(session.chat_id), session.title.clone()));
             }
             Some(StripAction::RenameTerminal(tab)) => self.start_terminal_rename(tab),
+            Some(StripAction::RestartTerminal(tab)) => {
+                self.request_terminal_restart(ui.ctx(), wi, tab);
+            }
             Some(StripAction::CopyPath(path)) => ui.ctx().copy_text(path),
             Some(StripAction::MarkUnseen(si, unseen)) => {
                 self.set_chat_unseen(self.session_key(wi, si), unseen);
@@ -497,7 +502,21 @@ impl OxiApp {
         if ui.button("Rename…").clicked() {
             return Some(StripAction::RenameTerminal(tab));
         }
-        let session = self.terminal_tabs.session(&self.layout_root(wi), tab);
+        let root = self.layout_root(wi);
+        let session = self.terminal_tabs.session(&root, tab);
+        // An agent owns its terminal's command.
+        let agents = session.is_some_and(|session| session.process.is_some());
+        if !agents
+            && ui
+                .add_enabled(
+                    self.terminal_tabs.tried_to_start(&root, tab),
+                    egui::Button::new("Restart Shell"),
+                )
+                .on_disabled_hover_text("The tab's shell hasn't started")
+                .clicked()
+        {
+            return Some(StripAction::RestartTerminal(tab));
+        }
         let selected = session.is_some_and(|session| session.selected_text().is_some());
         ui.add_enabled(
             session.is_some(),

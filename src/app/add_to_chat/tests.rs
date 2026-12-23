@@ -82,7 +82,7 @@ pub(crate) fn close_chats(app: &mut OxiApp) {
     assert_eq!(app.current_chat_key(), None, "the landing view shows");
 }
 
-/// The window: global keys, the terminal panel, the centre and toasts.
+/// The window: global keys, the terminal panel, the centre, toasts and confirmations.
 pub(crate) fn window(app: OxiApp) -> Harness<'static, OxiApp> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1100.0, 700.0))
@@ -100,6 +100,7 @@ pub(crate) fn window(app: OxiApp) -> Harness<'static, OxiApp> {
                     app.render_main_area(ui);
                     app.render_file_picker(ui.ctx());
                     crate::ui::chrome::render_toast(ui.ctx());
+                    app.render_confirm_prompt(ui.ctx());
                 }
             },
             app,

@@ -4,7 +4,8 @@
 //! themselves are kept here, by worktree root and tab id, apart from the bottom panel's: a
 //! switch of tab or worktree never stops one, and the panel's parking limit doesn't apply. A
 //! tab's shell starts the first time the tab shows, so a tab restored after a restart gets a
-//! fresh shell in its saved directory. Closing the tab kills its shell.
+//! fresh shell in its saved directory. Closing the tab kills its shell. Restarting it starts a
+//! fresh one there, below the earlier output and a dim separator.
 //!
 //! Focus is tracked per terminal: each knows whether it held focus when it was last drawn.
 //!
@@ -17,7 +18,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Align2, FontId, Ui};
+use eframe::egui::{self, FontId, Ui};
 
 use super::OxiApp;
 use super::add_to_chat::add_to_chat_label;
@@ -40,7 +41,7 @@ pub(crate) struct TerminalTabs {
 struct TabShell {
     /// `None` until the tab first shows.
     session: Option<TerminalSession>,
-    /// Why the shell couldn't start. It is not tried again.
+    /// Why the shell couldn't start or restart. It is not tried again until the user restarts it.
     error: Option<String>,
     /// Take keyboard focus when next drawn.
     focus_next_frame: bool,
@@ -56,6 +57,12 @@ impl TerminalTabs {
     /// The tab's shell, once it has started.
     pub(super) fn session(&self, root: &Path, tab: TabId) -> Option<&TerminalSession> {
         self.get(root, tab)?.session.as_ref()
+    }
+
+    /// Whether the tab's shell has been started, or couldn't be.
+    pub(super) fn tried_to_start(&self, root: &Path, tab: TabId) -> bool {
+        self.get(root, tab)
+            .is_some_and(|shell| shell.session.is_some() || shell.error.is_some())
     }
 
     fn entry(&mut self, root: &Path, tab: TabId) -> &mut TabShell {
@@ -188,26 +195,69 @@ impl OxiApp {
         (rows, cols): (u16, u16),
     ) {
         let root = self.layout_root(wi);
-        if self
-            .terminal_tabs
-            .get(&root, tab)
-            .is_some_and(|shell| shell.session.is_some() || shell.error.is_some())
-        {
+        if self.terminal_tabs.tried_to_start(&root, tab) {
             return;
         }
-        let cwd = self
-            .terminal_tab_cwd(wi, tab)
-            .to_string_lossy()
-            .into_owned();
-        let windows_terminal = self.conv.settings.windows_terminal;
         let saved = persist::scrollback_file(&crate::app_dirs::data_dir(), &root, tab);
         let earlier = std::fs::read(saved)
             .map(|saved| scrollback::restored(&saved))
             .unwrap_or_default();
-        let shell = self.terminal_tabs.entry(&root, tab);
-        match TerminalSession::spawn_showing(ctx, &cwd, rows, cols, windows_terminal, &earlier) {
-            Ok(session) => shell.session = Some(session),
+        self.spawn_terminal_tab_shell(ctx, wi, tab, (rows, cols), &earlier);
+    }
+
+    /// Gives terminal tab `tab` of workspace `wi` a new shell in the tab's directory, with
+    /// `earlier` output above it. The shell it had is hung up, or stays if none can be started.
+    fn spawn_terminal_tab_shell(
+        &mut self,
+        ctx: &egui::Context,
+        wi: usize,
+        tab: TabId,
+        (rows, cols): (u16, u16),
+        earlier: &[u8],
+    ) {
+        let cwd = self.terminal_tab_cwd(wi, tab);
+        let cwd = cwd.to_string_lossy();
+        // On Windows, the shell chosen in Settings by now.
+        let windows_terminal = self.conv.settings.windows_terminal;
+        let started =
+            TerminalSession::spawn_showing(ctx, &cwd, rows, cols, windows_terminal, earlier);
+        let shell = self.terminal_tabs.entry(&self.layout_root(wi), tab);
+        match started {
+            Ok(session) => {
+                shell.session = Some(session);
+                shell.error = None;
+            }
             Err(e) => shell.error = Some(e),
+        }
+    }
+
+    /// Restart Shell in terminal tab `tab` of workspace `wi`: asks first when a program runs in it,
+    /// as closing the tab does.
+    pub(super) fn request_terminal_restart(&mut self, ctx: &egui::Context, wi: usize, tab: TabId) {
+        if self.terminal_tabs.busy(&self.layout_root(wi), tab) {
+            self.request_confirm(super::state::ConfirmAction::RestartTerminal { wi, tab });
+        } else {
+            self.restart_terminal_tab(ctx, wi, tab);
+        }
+    }
+
+    /// Starts a fresh shell in terminal tab `tab` of workspace `wi`, below what the tab shows.
+    /// Its place, pin and name are the layout's, so they stay.
+    pub(super) fn restart_terminal_tab(&mut self, ctx: &egui::Context, wi: usize, tab: TabId) {
+        if wi >= self.conv.workspaces.len() {
+            return;
+        }
+        let root = self.layout_root(wi);
+        if let Some(session) = self.terminal_tabs.session(&root, tab) {
+            let size = session.size();
+            let earlier = scrollback::restarted(&session.capture_for_restart());
+            self.spawn_terminal_tab_shell(ctx, wi, tab, size, &earlier);
+        } else {
+            // It couldn't start. Drawing the tab tries again, at the tab's size.
+            self.terminal_tabs.kill(&root, tab);
+        }
+        if wi == self.conv.active_workspace && self.terminal_tab_in_front() == Some(tab) {
+            self.focus_active_view_next_frame();
         }
     }
 
@@ -388,7 +438,8 @@ impl OxiApp {
     }
 
     /// Draws terminal tab `tab` of the active worktree into the rest of `ui`, starting its
-    /// shell the first time.
+    /// shell the first time. Once the shell has exited, or if it couldn't start, a button
+    /// restarts it.
     pub(crate) fn render_terminal_tab(&mut self, ui: &mut Ui, tab: TabId) {
         let wi = self.conv.active_workspace;
         let root = self.layout_root(wi);
@@ -397,17 +448,12 @@ impl OxiApp {
         self.start_terminal_tab_shell(ui.ctx(), wi, tab, size);
         let frame = ui.ctx().cumulative_frame_nr();
         let shell = self.terminal_tabs.entry(&root, tab);
-        if let Some(error) = &shell.error {
-            ui.painter().text(
-                rect.left_top() + egui::vec2(2.0, 2.0),
-                Align2::LEFT_TOP,
-                format!("Failed to start terminal: {error}"),
-                FontId::monospace(FS_TINY),
-                c_danger(),
-            );
-            return;
-        }
+        let failed = shell.error.as_ref();
+        let failed = failed.map(|error| format!("Failed to start terminal: {error}"));
         let Some(session) = shell.session.as_mut() else {
+            if failed.is_some_and(|failed| failed_to_start(ui, rect, &failed)) {
+                self.request_terminal_restart(ui.ctx(), wi, tab);
+            }
             return;
         };
         let mut focus = shell.focus_next_frame;
@@ -439,8 +485,17 @@ impl OxiApp {
                 }
             });
         }
+        // An agent owns its terminal's command, so only an ordinary shell can be restarted.
+        let exited = !session.is_alive() && session.process.is_none();
+        let restart = match failed {
+            Some(failed) => restart_note(ui, rect, &failed, c_danger()),
+            None => exited && restart_note(ui, rect, "Shell exited", c_text_muted()),
+        };
         if add_to_chat {
             self.add_terminal_tab_to_chat(ui.ctx(), tab);
+        }
+        if restart {
+            self.request_terminal_restart(ui.ctx(), wi, tab);
         }
     }
 
@@ -497,6 +552,39 @@ impl OxiApp {
             }
         }
     }
+}
+
+/// Says at `rect`, where a terminal would be, that it `failed` to start, above a "Restart"
+/// button. Returns whether that was pressed.
+fn failed_to_start(ui: &mut Ui, rect: egui::Rect, failed: &str) -> bool {
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(2.0)));
+    let failed = egui::RichText::new(failed).font(FontId::monospace(FS_TINY));
+    ui.label(failed.color(c_danger()));
+    ui.add_space(SPACE_XS);
+    crate::ui::chrome::mini_button_accent(&mut ui, "Restart").clicked()
+}
+
+/// Shows `note` and a "Restart" button at the top right of the terminal drawn at `rect`. Returns
+/// whether the button was pressed. They lie over the terminal, which keeps its size: with fewer
+/// rows the emulator would drop the newest ones.
+fn restart_note(ui: &mut Ui, rect: egui::Rect, note: &str, color: egui::Color32) -> bool {
+    let mut row = rect.shrink(SPACE_XS);
+    row.set_height(COMPACT_HEIGHT + 2.0 * SPACE_XS);
+    let mut ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("terminal_restart_note")
+            .max_rect(row)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    crate::ui::chrome::popup_frame()
+        .inner_margin(egui::Margin::symmetric(SPACE_SM as i8, SPACE_XS as i8))
+        .show(&mut ui, |ui| {
+            let restart = crate::ui::chrome::mini_button_accent(ui, "Restart").clicked();
+            let note = egui::RichText::new(note).size(FS_TINY).color(color);
+            ui.add(egui::Label::new(note).truncate());
+            restart
+        })
+        .inner
 }
 
 /// Deletes a scrollback file. One that isn't there is already deleted.

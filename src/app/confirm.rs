@@ -475,6 +475,13 @@ impl OxiApp {
                     self.close_confirm_texts(*wi, confirm)
                 }
             }
+            ConfirmAction::RestartTerminal { .. } => (
+                "Restart terminal?".to_string(),
+                "A program is still running in this terminal. Restarting the shell stops it."
+                    .to_string(),
+                None,
+                "Restart".to_string(),
+            ),
         }
     }
 
@@ -539,6 +546,7 @@ impl OxiApp {
             ConfirmAction::ReplaceInFiles { .. } => self.replace_in_files(),
             ConfirmAction::RemoveServer { host } => self.remove_saved_server(&host),
             ConfirmAction::CloseTabs { wi, confirm } => self.close_tabs(wi, confirm.then),
+            ConfirmAction::RestartTerminal { wi, tab } => self.restart_terminal_tab(ctx, wi, tab),
         }
     }
 }

@@ -557,6 +557,11 @@ impl TerminalSession {
         self.alive.load(Ordering::SeqCst)
     }
 
+    /// The rows and columns of the grid.
+    pub(crate) fn size(&self) -> (u16, u16) {
+        (self.rows, self.cols)
+    }
+
     /// Monotonic counter incremented whenever PTY output is processed or the grid resizes.
     pub fn output_generation(&self) -> u64 {
         self.output_generation.load(Ordering::Relaxed)
@@ -780,6 +785,24 @@ impl TerminalSession {
             return Vec::new();
         };
         scrollback::capture(parser.screen_mut(), scrollback::MAX_BYTES)
+    }
+
+    /// [`Self::capture_scrollback`] to show above a restarted shell: under a full-screen
+    /// program, the output from before it instead of the program's screen.
+    pub(crate) fn capture_for_restart(&self) -> Vec<u8> {
+        let Ok(mut parser) = self.parser.lock() else {
+            return Vec::new();
+        };
+        let full_screen = parser.screen().alternate_screen();
+        if full_screen {
+            parser.process(b"\x1b[?47l");
+        }
+        let output = scrollback::capture(parser.screen_mut(), scrollback::MAX_BYTES);
+        if full_screen {
+            // Back to the program, which keeps running if no new shell can be started.
+            parser.process(b"\x1b[?47h");
+        }
+        output
     }
 
     /// Case-insensitively scan all scrollback + live rows for `query`, returning

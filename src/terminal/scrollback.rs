@@ -104,13 +104,24 @@ fn rows_oldest_first(screen: &mut vt100::Screen) -> Vec<Row> {
 /// What a restored terminal shows before its new shell starts: the `saved` output, then a dim
 /// "— restored —" line. Nothing when nothing was saved.
 pub(crate) fn restored(saved: &[u8]) -> Vec<u8> {
-    if saved.is_empty() {
+    above_new_shell(saved, "restored")
+}
+
+/// [`restored`] for a shell that is restarted below its `earlier` output: the line says
+/// "— restarted —".
+pub(crate) fn restarted(earlier: &[u8]) -> Vec<u8> {
+    above_new_shell(earlier, "restarted")
+}
+
+/// `output`, then a dim line saying `what` happened to the terminal. Nothing without output.
+fn above_new_shell(output: &[u8], what: &str) -> Vec<u8> {
+    if output.is_empty() {
         return Vec::new();
     }
-    let mut out = saved.to_vec();
+    let mut out = output.to_vec();
     out.extend_from_slice(NEWLINE);
     out.extend_from_slice(RESET);
-    out.extend_from_slice("\x1b[2m— restored —".as_bytes());
+    out.extend_from_slice(format!("\x1b[2m— {what} —").as_bytes());
     out.extend_from_slice(RESET);
     out.extend_from_slice(NEWLINE);
     out

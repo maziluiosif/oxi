@@ -160,3 +160,22 @@ fn a_terminal_with_nothing_saved_gets_no_separator() {
     assert!(saved.is_empty());
     assert!(restored(&saved).is_empty());
 }
+
+#[test]
+fn a_restarted_terminal_shows_its_output_then_a_dim_separator_then_the_new_shell() {
+    let mut before = terminal(24, 80, b"\x1b[31merror\r\n$ exit\r\n");
+    let earlier = capture(before.screen_mut(), MAX_BYTES);
+
+    let mut after = terminal(24, 80, &restarted(&earlier));
+    after.process(b"new prompt");
+
+    assert_eq!(
+        text(after.screen_mut()),
+        ["error", "$ exit", "— restarted —", "new prompt"]
+    );
+    let cell = |row| after.screen().cell(row, 0).unwrap();
+    assert_eq!(cell(0).fgcolor(), vt100::Color::Idx(1));
+    assert!(cell(2).dim());
+    assert!(!cell(3).dim(), "the shell's own");
+    assert!(restarted(b"").is_empty(), "nothing to set apart");
+}

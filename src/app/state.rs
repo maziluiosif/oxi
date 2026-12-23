@@ -149,6 +149,11 @@ pub enum ConfirmAction {
         wi: usize,
         confirm: super::layout::Confirm,
     },
+    /// Restart the shell of terminal tab `tab` of workspace `wi`, in which a program runs.
+    RestartTerminal {
+        wi: usize,
+        tab: super::layout::TabId,
+    },
 }
 
 #[derive(Clone)]

@@ -11,6 +11,8 @@ use crate::app::layout::TabKey;
 use crate::app::state::Workspace;
 
 mod rename;
+#[cfg(unix)]
+mod restart;
 mod running_dot;
 
 /// Workspace `wi`, with saved chats titled `titles`. Their session files are in a folder no
@@ -465,6 +467,39 @@ fn a_terminal_tabs_title_comes_back_after_a_restart_until_its_shell_starts() {
         "build server",
         "its last title until its shell starts"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_restarted_terminal_uses_the_shell_chosen_in_settings_by_now() {
+    use crate::settings::WindowsTerminal;
+    let (dir, root) = scratch("restart-shell");
+    let mut app = launch(&dir, &root);
+    app.open_terminal_tab();
+    let tab = app.terminal_tab_in_front().unwrap();
+    let ctx = egui::Context::default();
+    let shows = |app: &OxiApp, prompt: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::time::Instant::now() < deadline {
+            let shown = app.terminal_tab_text(0, tab).unwrap_or_default();
+            if shown.lines().any(|line| line.starts_with(prompt)) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        false
+    };
+    app.conv.settings.windows_terminal = WindowsTerminal::Cmd;
+    app.start_terminal_tab_shell(&ctx, 0, tab, (24, 200));
+    let folder = root.to_string_lossy().into_owned();
+    assert!(shows(&app, &folder), "cmd's prompt");
+
+    app.conv.settings.windows_terminal = WindowsTerminal::PowerShell;
+    assert!(app.terminal_tab_running(0, tab), "choosing stops nothing");
+    app.restart_terminal_tab(&ctx, 0, tab);
+
+    assert!(shows(&app, "PS "), "PowerShell's prompt");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
