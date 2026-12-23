@@ -24,7 +24,7 @@ pub(crate) struct MenuBar {
     _menu: Menu,
     actions: HashMap<MenuId, Action>,
     panels: Vec<(Panel, CheckMenuItem)>,
-    /// The other items, for the commands whose names change.
+    /// The other items, for the commands whose names change or that don't always make sense.
     items: Vec<(&'static Command, MenuItem)>,
     events: mpsc::Receiver<MenuId>,
 }
@@ -247,8 +247,8 @@ impl OxiApp {
     }
 
     /// Keep the View check marks in step with the panels, however they were toggled, and the
-    /// names of the commands with what they do now. Called at the end of the frame, after every
-    /// toggle.
+    /// names of the commands with what they do now; grey out those that make no sense with the
+    /// groups there are. Called at the end of the frame, after every toggle.
     pub(crate) fn sync_menu_bar(&mut self, ctx: &egui::Context) {
         let Some(menu) = &self.menu_bar else {
             return;
@@ -261,6 +261,10 @@ impl OxiApp {
             }
         }
         for (command, item) in &menu.items {
+            let offered = self.offers(command.action);
+            if item.is_enabled() != offered {
+                item.set_enabled(offered);
+            }
             if let Some(label) = self.current_label(command)
                 && item.text() != label
             {

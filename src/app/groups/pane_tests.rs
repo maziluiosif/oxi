@@ -286,7 +286,7 @@ fn each_group_has_its_own_strip_and_a_tab_dragged_onto_the_other_strip_moves_the
 }
 
 /// Left beside Right, which is above "Below" (about gamma), a third chat. Left is focused.
-fn three_groups() -> OxiApp {
+pub(super) fn three_groups() -> OxiApp {
     let (mut app, left, right) = app();
     let root = app.conv.workspaces[0].root_path.clone();
     app.conv.workspaces[0]

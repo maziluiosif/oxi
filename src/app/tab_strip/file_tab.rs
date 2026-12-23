@@ -9,7 +9,7 @@ use super::super::OxiApp;
 use super::super::add_to_chat::add_to_chat_label;
 use super::super::file_explorer::{FileTabAction, FileTabLook, file_icon};
 use super::tab_shell::{TabShell, label_job};
-use super::{SplitState, StripAction, StripTab, TabState, corner_action, tab_menu};
+use super::{StripAction, StripTab, TabState, corner_action};
 use crate::theme::*;
 
 impl OxiApp {
@@ -20,7 +20,6 @@ impl OxiApp {
         tab: &StripTab,
         label: &str,
         state: TabState,
-        splits: SplitState,
     ) -> Option<StripAction> {
         let active = state.active;
         let id = tab.tab();
@@ -90,7 +89,7 @@ impl OxiApp {
         let response = response.on_hover_text(hover);
         response.context_menu(|ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            let picked = tab_menu(ui, id, pinned, splits).or_else(|| {
+            let picked = self.tab_menu(ui, id, pinned).or_else(|| {
                 ui.separator();
                 file_tab_menu(ui, &look).map(|a| StripAction::File(id, a))
             });

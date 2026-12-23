@@ -9,6 +9,7 @@
 //!   agent and model, and a click focuses it. A file, diff or commit shows in the group's own
 //!   editor. Commands and keys act on the focused group's, or on the one last used while the
 //!   focused group shows none ([`OxiApp::editor_tab`]).
+//! - **Splitting and merging** from a tab's menu and the palette is in [`menu`].
 //! - **Focus.** A press anywhere in a group focuses it; ⌘\ focuses the next group.
 //! - **Dragging a tab** over a group's content shows where it goes: an edge splits the group, the
 //!   middle moves the tab into it ([`drop_zones`]).
@@ -23,6 +24,7 @@
 
 mod arrangement;
 mod drop_zones;
+mod menu;
 pub(crate) mod send_to_all;
 
 use eframe::egui::{
@@ -193,13 +195,6 @@ impl OxiApp {
         self.ensure_session_loaded(key);
         self.transcript_mut(key).scroll_to_bottom_once = true;
         self.follow_layout();
-    }
-
-    /// "Merge groups": the second group's tabs go to the end of the first.
-    pub(crate) fn merge_groups(&mut self) {
-        self.apply_layout(self.conv.active_workspace, Command::MergeAll);
-        self.follow_layout();
-        self.refollow_file_tabs();
     }
 
     /// Make the chat at `key` the current one before acting on it from a group that shows it

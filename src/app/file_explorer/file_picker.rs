@@ -778,6 +778,7 @@ impl OxiApp {
             .iter()
             .enumerate()
             .filter(|(_, (_, command))| editing || command.scope != Scope::Editor)
+            .filter(|(_, (_, command))| self.offers(command.action))
             .filter_map(|(index, (title, command))| {
                 let title = self.current_title(title, command);
                 let score = if query.is_empty() {

@@ -12,6 +12,7 @@ use eframe::egui::{self, Key, Modifiers};
 
 use super::OxiApp;
 use super::add_to_chat::add_to_chat_label;
+use super::layout::Side;
 use super::state::SettingsTab;
 
 const WEBSITE: &str = "https://maziluiosif.github.io/oxi/";
@@ -47,7 +48,11 @@ pub(crate) enum AppAction {
     PreviousUserPrompt,
     NextUserPrompt,
     ToggleSendToAll,
+    SplitRight,
+    SplitDown,
     MergeGroups,
+    MergeIntoOtherGroup,
+    MergeAllGroups,
     CloseAllEditorTabs,
     GotoProject,
 }
@@ -605,7 +610,11 @@ fn build_menus() -> Vec<MenuSpec> {
                     ..run("Focus Other Group", FocusOtherGroup)
                 }),
                 c(run("Send to Both", ToggleSendToAll)),
+                c(run("Split Right", SplitRight)),
+                c(run("Split Down", SplitDown)),
                 c(run("Merge Groups", MergeGroups)),
+                c(run("Merge into Other Group", MergeIntoOtherGroup)),
+                c(run("Merge All Groups", MergeAllGroups)),
                 Separator,
                 c(run("Export as Markdown…", ExportChat)),
             ],
@@ -880,7 +889,10 @@ impl OxiApp {
                 }
             }
             AppAction::ToggleSendToAll => self.toggle_send_to_all(),
-            AppAction::MergeGroups => self.merge_groups(),
+            AppAction::SplitRight => self.split_front_tab(ctx, Side::Right),
+            AppAction::SplitDown => self.split_front_tab(ctx, Side::Bottom),
+            AppAction::MergeGroups | AppAction::MergeAllGroups => self.merge_groups(),
+            AppAction::MergeIntoOtherGroup => self.merge_focused_group(),
             AppAction::GotoProject => self.open_file_picker_with("%"),
         }
     }
