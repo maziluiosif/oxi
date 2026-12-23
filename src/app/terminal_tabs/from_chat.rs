@@ -41,8 +41,18 @@ pub(super) struct WaitingTerminal {
 /// then nothing for [`PROMPT_QUIET`], but no longer than [`PROMPT_LONGEST`].
 pub(super) struct TypedCommand {
     command: String,
-    /// Once the shell runs: since when, its output generation, and since when that is the same.
-    seen: Option<(Instant, u64, Instant)>,
+    /// `None` until the shell runs.
+    seen: Option<SeenOutput>,
+}
+
+/// What a new shell has printed so far.
+struct SeenOutput {
+    /// When the shell was first seen running.
+    started: Instant,
+    /// The shell's output generation when it was last looked at.
+    generation: u64,
+    /// Since when that has been the same.
+    quiet_since: Instant,
 }
 
 const PROMPT_QUIET: Duration = Duration::from_millis(150);
@@ -52,14 +62,19 @@ impl TypedCommand {
     /// How long to wait before typing it into `session`.
     fn due_in(&mut self, session: &TerminalSession) -> Duration {
         let now = Instant::now();
-        let output = session.output_generation();
-        let (started, seen, since) = self.seen.get_or_insert((now, output, now));
-        if *seen != output {
-            (*seen, *since) = (output, now);
+        let generation = session.output_generation();
+        let seen = self.seen.get_or_insert(SeenOutput {
+            started: now,
+            generation,
+            quiet_since: now,
+        });
+        if seen.generation != generation {
+            seen.generation = generation;
+            seen.quiet_since = now;
         }
-        let longest = PROMPT_LONGEST.saturating_sub(now - *started);
+        let longest = PROMPT_LONGEST.saturating_sub(now - seen.started);
         match session.recent_output_snippet(1) {
-            Some(_) => longest.min(PROMPT_QUIET.saturating_sub(now - *since)),
+            Some(_) => longest.min(PROMPT_QUIET.saturating_sub(now - seen.quiet_since)),
             None => longest,
         }
     }
@@ -128,10 +143,10 @@ impl OxiApp {
         let wi = self.conv.active_workspace;
         let root = self.layout_root(wi);
         // Not `Place::Beside` while split: the click may have moved the focus off the chat.
-        let chats = self.group_of_chat(wi, chat);
+        let chat_group = self.group_of_chat(wi, chat);
         let layout = self.layouts.store.layout(&root);
         let mut groups = layout.map(Layout::groups).unwrap_or_default().into_iter();
-        let other = chats.and_then(|chats| groups.find(|group| *group != chats));
+        let other = chat_group.and_then(|chat_group| groups.find(|group| *group != chat_group));
         self.new_terminal_tab(other.map_or(Place::Beside, Place::In));
         if let Some(tab) = self.terminal_tab_in_front() {
             self.terminal_tabs.entry(&root, tab).typed = Some(TypedCommand {
@@ -151,8 +166,8 @@ impl OxiApp {
                 self.terminal_tabs.waiting.push(waiting);
                 continue;
             };
-            let chats = self.group_of_chat(wi, waiting.chat);
-            let place = chats.map_or(Place::Active, Place::In);
+            let chat_group = self.group_of_chat(wi, waiting.chat);
+            let place = chat_group.map_or(Place::Active, Place::In);
             let effects = self.apply_layout(wi, Command::OpenAgentTerminal { place });
             match effects[..] {
                 [Effect::AgentTerminalOpened(tab)] => {

@@ -245,7 +245,8 @@ pub struct TerminalSession {
 
 impl TerminalSession {
     /// Spawn the user's default shell in `cwd`, wired to a fresh PTY, with `earlier` output on
-    /// screen before the shell writes anything: a restored terminal's scrollback.
+    /// screen before the shell writes anything: a restored terminal's scrollback, or what a
+    /// restarted one showed.
     pub(crate) fn spawn(
         ctx: &egui::Context,
         cwd: &str,
@@ -845,11 +846,6 @@ impl TerminalSession {
             parser.process(b"\x1b[?47h");
         }
         output
-    }
-
-    /// How many rows the screen has.
-    pub(crate) fn rows(&self) -> u16 {
-        self.rows
     }
 
     /// Case-insensitively scan all scrollback + live rows for `query`, returning the matches and

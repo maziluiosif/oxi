@@ -140,7 +140,7 @@ impl TerminalFindState {
             return;
         }
         let generation = session.output_generation();
-        let rows = session.rows();
+        let (rows, _) = session.size();
         let start_over = reset_to_latest || !self.cached || self.cached_query != self.query;
         let resized = self.cached_rows != rows;
         let now = Instant::now();
