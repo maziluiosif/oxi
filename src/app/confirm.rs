@@ -592,10 +592,7 @@ impl OxiApp {
                     (true, true) => self.remove_worktree(wi, worktree),
                     (true, false) => self.remove_workspace(wi),
                     // The dialog named what these stop.
-                    (false, true) => {
-                        self.stop_workspace(wi);
-                        self.remove_project(wi, true, allow_unversioned);
-                    }
+                    (false, true) => self.stop_and_trash_project(wi, allow_unversioned),
                     (false, false) => self.remove_project_from_oxi(wi),
                 }
             }

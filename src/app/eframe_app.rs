@@ -98,6 +98,7 @@ impl eframe::App for OxiApp {
         self.drain_worktree_setups(ctx);
         self.poll_delegations(ctx);
         self.prune_vanished_worktrees();
+        self.poll_trash_when_stopped(ctx);
         self.drain_turn_changes();
         self.drain_rewind_jobs();
         self.drain_chores(ctx);

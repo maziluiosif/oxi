@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -14,6 +15,16 @@ use crate::workspace_removal::{self, DiskCheck};
 enum Source {
     Local(Receiver<DiskCheck>),
     Server(crate::remote::client::Pending),
+}
+
+/// How long moving a project to the Trash waits for its chats to stop.
+const STOP_WAIT: Duration = Duration::from_secs(15);
+
+/// A project whose folder goes to the Trash once its chats have stopped.
+pub(crate) struct TrashWhenStopped {
+    root: String,
+    allow_unversioned: bool,
+    until: Instant,
 }
 
 /// What moving the folder of the project in the confirmation dialog to the Trash would lose.
@@ -211,9 +222,61 @@ impl OxiApp {
             .iter()
             .position(|w| w.root_path == location)
         {
-            Some(wi) if !self.workspace_running(wi) => self.delete_workspace(wi),
+            Some(wi) if !self.workspace_running(wi) => self.delete_workspace_removed_elsewhere(wi),
             _ if local => self.sync_workspaces_to_settings(),
             _ => {}
+        }
+    }
+
+    /// Workspace `wi` was removed by the assistant, a phone or a server, so nobody was asked
+    /// about unsaved work in it here: with any, it stays until the user removes it.
+    pub(super) fn delete_workspace_removed_elsewhere(&mut self, wi: usize) {
+        if self.has_unsaved_work(wi) {
+            let name = crate::theme::workspace_sidebar_label(&self.conv.workspaces[wi].root_path);
+            self.conv.sidebar.notice = Some(format!(
+                "\u{201c}{name}\u{201d} was removed elsewhere. It stays open here because it has \
+                 unsaved files, an unsent message or a running program."
+            ));
+            return;
+        }
+        self.delete_workspace(wi);
+    }
+
+    /// Stop what runs in workspace `wi`, then move its folder to the Trash. A server ends a
+    /// chat's turn a moment after it is asked to, so this may wait for it
+    /// ([`Self::poll_trash_when_stopped`]).
+    pub(super) fn stop_and_trash_project(&mut self, wi: usize, allow_unversioned: bool) {
+        self.stop_workspace(wi);
+        if self.workspace_running(wi) {
+            self.conv.trash_when_stopped = Some(TrashWhenStopped {
+                root: self.conv.workspaces[wi].root_path.clone(),
+                allow_unversioned,
+                until: Instant::now() + STOP_WAIT,
+            });
+            return;
+        }
+        self.remove_project(wi, true, allow_unversioned);
+    }
+
+    /// Go on with a removal that waits for its chats to stop. Called each frame.
+    pub(crate) fn poll_trash_when_stopped(&mut self, ctx: &eframe::egui::Context) {
+        let Some(waiting) = &self.conv.trash_when_stopped else {
+            return;
+        };
+        let wi = self
+            .conv
+            .workspaces
+            .iter()
+            .position(|w| w.root_path == waiting.root);
+        if wi.is_some_and(|wi| self.workspace_running(wi)) && Instant::now() < waiting.until {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        let allow_unversioned = waiting.allow_unversioned;
+        self.conv.trash_when_stopped = None;
+        if let Some(wi) = wi {
+            // Still running after the wait: this says so and keeps the project.
+            self.remove_project(wi, true, allow_unversioned);
         }
     }
 
@@ -297,6 +360,40 @@ mod tests {
             notice.contains("was not deleted") && notice.contains("uncommitted"),
             "{notice}"
         );
+    }
+
+    #[test]
+    fn a_removal_elsewhere_keeps_a_project_with_an_unsent_message() {
+        let (mut app, root) = app_with("app-rm-draft");
+        app.conv.composer.input = "not sent yet".into();
+        app.on_workspace_removed(&root, true);
+        assert!(app.conv.workspaces.iter().any(|w| w.root_path == root));
+        assert_eq!(app.conv.composer.input, "not sent yet");
+        assert!(app.conv.sidebar.notice.is_some());
+    }
+
+    #[test]
+    fn moving_to_the_trash_waits_for_a_chat_that_is_still_stopping() {
+        let (mut app, root) = app_with("app-rm-wait");
+        let ctx = eframe::egui::Context::default();
+        let key = app.session_key(0, 0);
+        app.run_state_mut(key).waiting_response = true;
+        // As left by a stop the server has not carried out yet. Not a git repository and not
+        // allowed as such, so the folder is never really trashed here.
+        app.conv.trash_when_stopped = Some(TrashWhenStopped {
+            root,
+            allow_unversioned: false,
+            until: Instant::now() + STOP_WAIT,
+        });
+        app.poll_trash_when_stopped(&ctx);
+        assert!(app.conv.trash_when_stopped.is_some(), "still waiting");
+        assert!(app.conv.sidebar.notice.is_none());
+
+        app.run_state_mut(key).waiting_response = false;
+        app.poll_trash_when_stopped(&ctx);
+        assert!(app.conv.trash_when_stopped.is_none());
+        let notice = app.conv.sidebar.notice.clone().unwrap_or_default();
+        assert!(notice.contains("not a git repository"), "{notice}");
     }
 
     #[test]

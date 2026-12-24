@@ -54,6 +54,8 @@ pub(crate) struct AssistantInfo {
     unseen: bool,
     /// A newly rotated chapter waiting to be shown once `chats.list` includes it.
     pending_chapter: Option<String>,
+    /// The chapter `pending_chapter` follows: only a view of that chat moves on to the new one.
+    pending_chapter_from: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -274,6 +276,7 @@ impl AssistantInfo {
             context: AssistantContextInfo::from_wire(&v["context"]),
             unseen: false,
             pending_chapter: None,
+            pending_chapter_from: None,
         })
     }
 }
@@ -477,20 +480,22 @@ impl OxiApp {
         else {
             return;
         };
+        let mut outgoing = None;
         if let Some(info) = self.remote.assistants.get_mut(host) {
             info.pending_chapter = None;
+            outgoing = info.pending_chapter_from.take();
         }
         let active_si = self.conv.workspaces[wi].active;
         let active_key = self.session_key(wi, active_si);
-        let active_is_saved = self.conv.workspaces[wi].sessions[active_si]
-            .session_file
-            .is_some();
+        // Not another chat of the assistant's, opened from History.
+        let shows_outgoing = outgoing.is_some()
+            && self.conv.workspaces[wi].sessions[active_si].session_file == outgoing;
         if self.conv.active_workspace == wi
             && self.assistant_daemon_host() == host
             && active_si != si
-            && active_is_saved
+            && shows_outgoing
             && !self.chat_is_busy(active_key)
-            && self.conv.composer.input.trim().is_empty()
+            && !self.chat_has_draft(active_key)
         {
             self.snapshot_outgoing_chapter(wi, active_si, si, &target);
             self.select_session_in_workspace(wi, si);
@@ -776,6 +781,7 @@ impl OxiApp {
                     if let Some(prev) = self.remote.assistants.get(&host) {
                         info.unseen = prev.unseen;
                         info.pending_chapter = prev.pending_chapter.clone();
+                        info.pending_chapter_from = prev.pending_chapter_from.clone();
                     }
                     self.remote.assistants.insert(host, info);
                 }
@@ -817,10 +823,14 @@ impl OxiApp {
                     if let Some(chat) = params["chat"].as_str() {
                         let full = daemon_location(host, chat);
                         if info.chat.as_deref() != Some(full.as_str()) {
-                            let had_previous = info.chat.is_some();
-                            info.chat = Some(full.clone());
+                            let previous = info.chat.replace(full.clone());
                             reload_chat = true;
-                            if had_previous {
+                            if previous.is_some() {
+                                // A chapter that was never shown is skipped: the view is still
+                                // on the one before it.
+                                if info.pending_chapter.is_none() {
+                                    info.pending_chapter_from = previous;
+                                }
                                 info.pending_chapter = Some(full);
                             }
                         }
@@ -1953,6 +1963,41 @@ mod tests {
                 .pending_chapter
                 .is_none()
         );
+    }
+
+    #[test]
+    fn chapter_rotation_leaves_an_older_chat_opened_from_history_alone() {
+        let mut app = app_with(&["/tmp/project", &assistant_root()]);
+        app.conv.active_workspace = 1;
+        let chat = |name: &str| {
+            let mut session = OxiApp::blank_session(name);
+            session.session_file = Some(format!("/c/{name}.jsonl"));
+            session
+                .messages
+                .push(crate::model::ChatMessage::user(name, &[]));
+            session
+        };
+        app.conv.workspaces[1].sessions = vec![chat("current"), chat("ancient"), chat("next")];
+        app.conv.workspaces[1].active = 1;
+        let info = AssistantInfo::from_wire(
+            LOCAL_MACHINE,
+            &json!({"root": assistant_root(), "chat": "/c/current.jsonl"}),
+        )
+        .unwrap();
+        app.remote.assistants.insert(LOCAL_MACHINE.into(), info);
+
+        app.on_assistant_notification(
+            LOCAL_MACHINE,
+            "assistant_context",
+            &json!({
+                "chat": "/c/next.jsonl",
+                "context": {"estimated_tokens": 300, "turns": 1, "compacting": false}
+            }),
+        );
+
+        let shown = app.active_session().session_file.as_deref();
+        assert_eq!(shown, Some("/c/ancient.jsonl"), "the chat being read stays");
+        assert!(app.conv.workspaces[1].archived.is_empty());
     }
 
     #[test]

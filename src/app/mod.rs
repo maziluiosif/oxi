@@ -348,6 +348,7 @@ impl OxiApp {
                 confirm_prompt: None,
                 worktree_risk: None,
                 project_removal: None,
+                trash_when_stopped: None,
                 rewind_check: None,
                 rewind_jobs: Vec::new(),
                 title_gen: Vec::new(),

@@ -262,13 +262,16 @@ const VANISHED_WORKTREE_CHECK_EVERY: Duration = Duration::from_secs(2);
 /// Whether `ws` is a work tree on this computer whose folder is gone: removed with
 /// `git worktree remove`, deleted by hand, or cleaned up after a worker or the assistant
 /// merged it. A project's own checkout never counts (a missing project folder keeps its row
-/// and says so in the composer, see `missing_workspace_folder`), nor does a remote one.
+/// and says so in the composer, see `missing_workspace_folder`), nor does a remote one, nor one
+/// on a drive that is not there right now: its parent folder is gone too, or can't be read.
 fn is_vanished_worktree(ws: &Workspace, worktrees_dir: &Path) -> bool {
     if ws.root_path.is_empty() || crate::remote::is_remote(&ws.root_path) {
         return false;
     }
     let root = Path::new(&ws.root_path);
-    (ws.worktree.is_some() || root.starts_with(worktrees_dir)) && !root.is_dir()
+    (ws.worktree.is_some() || root.starts_with(worktrees_dir))
+        && matches!(root.try_exists(), Ok(false))
+        && root.parent().is_some_and(Path::is_dir)
 }
 
 impl OxiApp {
@@ -318,7 +321,7 @@ impl OxiApp {
 
     /// Whether dropping workspace `wi` would lose something the user wrote or runs: a file with
     /// unsaved changes, an unsent message, or a program in a terminal tab.
-    fn has_unsaved_work(&self, wi: usize) -> bool {
+    pub(super) fn has_unsaved_work(&self, wi: usize) -> bool {
         let composer = &self.conv.composer;
         !self.unsaved_files_in_workspace(wi).is_empty()
             || self.removal_stops(wi, None).terminals > 0
@@ -552,6 +555,11 @@ mod vanished_tests {
         // Opened after its folder was gone, so git couldn't say it's a work tree.
         assert!(super::is_vanished_worktree(
             &workspace(&gone, None, &[]),
+            &worktrees
+        ));
+        // Its drive is not mounted.
+        assert!(!super::is_vanished_worktree(
+            &workspace(&dirs.path("no-volume/tree"), Some("/x"), &[]),
             &worktrees
         ));
         // A remote one lives on another machine.

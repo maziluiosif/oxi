@@ -1105,6 +1105,8 @@ pub struct ConversationState {
     pub worktree_risk: Option<super::worktrees::WorktreeRiskCheck>,
     /// What deleting the folder of the project behind [`Self::confirm_prompt`] would lose.
     pub project_removal: Option<super::project_removal::ProjectRemovalCheck>,
+    /// A confirmed move to the Trash that waits for the project's chats to stop.
+    pub trash_when_stopped: Option<super::project_removal::TrashWhenStopped>,
     /// What the rewind behind [`Self::confirm_prompt`] would restore, and its conflict check.
     pub rewind_check: Option<super::rewind::RewindCheck>,
     /// Rewinds waiting for their files to be restored.

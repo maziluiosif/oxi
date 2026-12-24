@@ -6,8 +6,7 @@
 //!
 //! A worktree whose folder vanished outside oxi while oxi runs is removed the same way, unless it
 //! holds unsaved work (`OxiApp::drop_vanished_worktrees`): then it stays until it is removed here.
-//! One that vanished while oxi was closed isn't listed at the next start, but keeps its layout
-//! and side folder.
+//! One that vanished while oxi was closed isn't listed at the next start.
 
 use std::path::{Path, PathBuf};
 

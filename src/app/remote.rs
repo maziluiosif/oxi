@@ -1313,7 +1313,7 @@ impl OxiApp {
                 if !path.is_empty() {
                     let loc = daemon_location(host, &path);
                     if let Some(wi) = self.conv.workspaces.iter().position(|w| w.root_path == loc) {
-                        self.delete_workspace(wi);
+                        self.delete_workspace_removed_elsewhere(wi);
                     }
                     // Not removed while a chat in it still runs: look again next frame, which
                     // hides it until it can go.
@@ -1739,7 +1739,17 @@ impl OxiApp {
                 }
             }
             Asked::RemoveProject(root) => match result {
-                Ok(_) => self.on_workspace_removed(&root, false),
+                // The user confirmed it here, in a dialog that listed the unsaved files.
+                Ok(_) => {
+                    if let Some(wi) = self
+                        .conv
+                        .workspaces
+                        .iter()
+                        .position(|w| w.root_path == root)
+                    {
+                        self.delete_workspace(wi);
+                    }
+                }
                 Err(e) => self.conv.sidebar.notice = Some(format!("Could not remove project: {e}")),
             },
             Asked::Action(what) => {
