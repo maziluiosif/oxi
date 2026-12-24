@@ -13,6 +13,15 @@ pub(crate) struct FindOptions {
     pub whole_word: bool,
 }
 
+/// The longest selection, in characters, that becomes the query when a search opens.
+const MAX_SELECTED_QUERY: usize = 1000;
+
+/// Whether the selection `text` becomes the query when a search opens: if it is short and on one
+/// line.
+pub(crate) fn is_query(text: &str) -> bool {
+    !text.is_empty() && !text.contains('\n') && text.chars().count() <= MAX_SELECTED_QUERY
+}
+
 /// The query is not a valid regular expression.
 #[derive(Debug)]
 pub(crate) struct InvalidPattern;

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Rect, vec2};
 
 use crate::app::state::EditorState;
+use crate::text_find::is_query;
 use crate::ui::find_bar::{FindBar, FindCount, FindOption};
 
 use super::super::OxiApp;
@@ -132,7 +133,7 @@ impl EditorState {
     pub(crate) fn single_line_selection(&self, pane: &EditorPane) -> Option<String> {
         let (start, end) = self.selection_bytes(pane)?;
         let selected = self.document_of(pane)?.content.get(start..end)?;
-        (start < end && end - start <= 200 && !selected.contains('\n')).then(|| selected.to_owned())
+        is_query(selected).then(|| selected.to_owned())
     }
 
     /// Whether the pane shows a text to search and replace in: no image, Markdown preview or

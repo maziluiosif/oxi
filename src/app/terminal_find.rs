@@ -8,13 +8,11 @@ use eframe::egui::{self, Key, Modifiers, Rect};
 
 use crate::terminal::TerminalSession;
 use crate::terminal::find::{TerminalFindMatch, TerminalFindOverlay};
-use crate::text_find::{FindOptions, FindPattern, InvalidPattern};
+use crate::text_find::{FindOptions, FindPattern, InvalidPattern, is_query};
 use crate::ui::find_bar::{FindBar, FindBarState, FindCount, FindOption};
 
 /// Minimum interval between output-triggered terminal find rescans while streaming.
 const FIND_RESCAN_INTERVAL: Duration = Duration::from_millis(250);
-/// The longest selection, in characters, that opening the bar searches for.
-const MAX_SELECTED_QUERY: usize = 1000;
 
 /// A terminal's search, and the state of its find bar. Closing the bar keeps both.
 #[derive(Default)]
@@ -88,8 +86,7 @@ impl TerminalFindState {
     /// else on the last query.
     pub(super) fn open(&mut self, ctx: &egui::Context, session: &TerminalSession) {
         let selection = session.selected_line();
-        let short = |text: &String| text.chars().count() <= MAX_SELECTED_QUERY;
-        self.bar.open(ctx, selection.filter(short));
+        self.bar.open(ctx, selection.filter(|text| is_query(text)));
         self.seen = false;
         // Catches up at once with what was printed while it was closed.
         self.last_scan_at = None;

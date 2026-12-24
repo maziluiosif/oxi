@@ -1031,6 +1031,21 @@ fn enter_in_the_frame_that_changes_the_query_steps_in_the_new_matches() {
 }
 
 #[test]
+fn a_selection_of_up_to_1000_characters_becomes_the_query() {
+    for (length, taken) in [(1000, true), (1001, false)] {
+        let folder = Folder::new();
+        // Two bytes for each.
+        let line = "ă".repeat(length);
+        let mut window = window_of(editing(&folder, &line));
+        click_line(&mut window, 0);
+        press(&mut window, CMD, Key::A);
+        press(&mut window, CMD, Key::F);
+        let expected = if taken { &*line } else { "" };
+        assert!(query(&window) == expected, "{length}");
+    }
+}
+
+#[test]
 fn the_text_can_be_edited_while_the_bar_is_open() {
     let folder = Folder::new();
     let mut window = window_of(editing(&folder, "é needle é é\nneedle"));
