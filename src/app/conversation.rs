@@ -528,7 +528,7 @@ impl OxiApp {
             && ctx.memory(|m| m.top_modal_layer()).is_none()
             && !crate::ui::chrome::modal_shown_recently(ctx)
             && !self.conv.editor.file_picker_open
-            && !self.conv.editor.followed.find_open
+            && !self.conv.editor.followed.find.is_open()
             && self
                 .transcript(key)
                 .is_none_or(|t| !t.find.is_open() && t.message_menu.is_none())
@@ -2250,7 +2250,7 @@ mod tests;
 mod chat_view_tests;
 #[cfg(test)]
 #[path = "conversation/find_tests.rs"]
-mod find_tests;
+pub(crate) mod find_tests;
 
 fn messages_streaming(messages: &[crate::model::ChatMessage]) -> bool {
     messages.iter().any(|m| m.streaming)

@@ -1,5 +1,7 @@
 //! Find in the chat, driven through the window: the keys, the History list and clicks, then what
 //! the bar and the transcript show.
+//!
+//! The `pub(crate)` helpers are for the tests of the other surfaces with a bar.
 
 use eframe::egui;
 use egui_kittest::Harness;
@@ -14,15 +16,15 @@ use crate::app::{OxiApp, PendingApproval};
 use crate::model::ChatMessage;
 use crate::settings::RightSidebarTab;
 
-const CMD: egui::Modifiers = egui::Modifiers::COMMAND;
+pub(crate) const CMD: egui::Modifiers = egui::Modifiers::COMMAND;
 const CMD_SHIFT: egui::Modifiers = CMD.plus(egui::Modifiers::SHIFT);
 const NONE: egui::Modifiers = egui::Modifiers::NONE;
 
-type Window = Harness<'static, OxiApp>;
+pub(crate) type Window = Harness<'static, OxiApp>;
 
 /// The window without its status bar, which asks for the subscriptions' usage with the logins of
 /// whoever runs the tests.
-fn window_of(app: OxiApp) -> Window {
+pub(crate) fn window_of(app: OxiApp) -> Window {
     let mut window = Harness::builder()
         .with_size(egui::vec2(1100.0, 700.0))
         .build_ui_state(
@@ -56,18 +58,18 @@ fn talk(app: &mut OxiApp, si: usize, topics: &[&str]) {
     }
 }
 
-fn press(window: &mut Window, modifiers: egui::Modifiers, key: egui::Key) {
+pub(crate) fn press(window: &mut Window, modifiers: egui::Modifiers, key: egui::Key) {
     window.key_press_modifiers(modifiers, key);
     window.run_steps(3);
 }
 
-fn type_text(window: &mut Window, text: &str) {
+pub(crate) fn type_text(window: &mut Window, text: &str) {
     window.event(egui::Event::Text(text.to_owned()));
     window.run_steps(3);
 }
 
 /// The query fields of the bars that show, left to right.
-fn fields(window: &Window) -> Vec<egui_kittest::Node<'_>> {
+pub(crate) fn fields(window: &Window) -> Vec<egui_kittest::Node<'_>> {
     let closes = window.query_all_by_label("Close");
     let rows: Vec<_> = closes.map(|close| close.rect().center().y).collect();
     let fields = window.query_all_by_role(egui::accesskit::Role::TextInput);
@@ -79,7 +81,7 @@ fn fields(window: &Window) -> Vec<egui_kittest::Node<'_>> {
 }
 
 /// Where the Close button of the bar with `field` is. A notice in the window can have one too.
-fn close_button(window: &Window, field: egui::Rect) -> egui::Rect {
+pub(crate) fn close_button(window: &Window, field: egui::Rect) -> egui::Rect {
     let closes = window.query_all_by_label("Close").map(|close| close.rect());
     closes
         .filter(|close| close.center().y == field.center().y && close.left() > field.right())
@@ -94,12 +96,12 @@ fn query(window: &Window) -> Option<String> {
     Some(fields.first()?.value().unwrap_or_default())
 }
 
-/// The bar's count: "2 of 3", or "No matches".
-fn count(window: &Window) -> Option<String> {
+/// The bar's count: "2 of 3", or what it says instead.
+pub(crate) fn count(window: &Window) -> Option<String> {
     let texts = window.query_all_by_role(egui::accesskit::Role::Label);
     texts
         .filter_map(|text| text.value())
-        .find(|text| text == "No matches" || is_count(text))
+        .find(|text| matches!(&**text, "No matches" | "Invalid pattern") || is_count(text))
 }
 
 fn is_count(text: &str) -> bool {
@@ -300,7 +302,10 @@ fn side_by_side(folder: &Folder, focused: usize) -> OxiApp {
 }
 
 /// The agent of chat `si` asks to run a command. Its answer arrives on the returned channel.
-fn ask_approval(app: &mut OxiApp, si: usize) -> std::sync::mpsc::Receiver<ApprovalDecision> {
+pub(crate) fn ask_approval(
+    app: &mut OxiApp,
+    si: usize,
+) -> std::sync::mpsc::Receiver<ApprovalDecision> {
     let (answer, answers) = std::sync::mpsc::channel();
     let run = app.run_state_mut(app.session_key(0, si));
     run.waiting_response = true;
@@ -399,7 +404,7 @@ fn in_a_narrow_group_the_bar_stays_inside_it_or_goes_away_and_cmd_g_still_steps(
 }
 
 /// A click as the window gets it, the press and the release in frames of their own.
-fn click(window: &mut Window, at: egui::Pos2) {
+pub(crate) fn click(window: &mut Window, at: egui::Pos2) {
     window.hover_at(at);
     window.run_steps(1);
     for pressed in [true, false] {
@@ -414,7 +419,7 @@ fn click(window: &mut Window, at: egui::Pos2) {
 }
 
 /// The queries of the bars that show, left to right, and which field has the keys.
-fn bars(window: &Window) -> (Vec<String>, Option<usize>) {
+pub(crate) fn bars(window: &Window) -> (Vec<String>, Option<usize>) {
     let fields = fields(window);
     let queries = fields.iter().map(|field| field.value().unwrap_or_default());
     let focused = fields.iter().position(|field| field.is_focused());
@@ -467,7 +472,7 @@ fn escape_closes_the_chats_bar_before_the_find_of_a_file_beside_it() {
     let file = app.front_tab().unwrap().0;
     app.apply_layout(0, Command::MoveToOther(file));
     let mut window = window_of(app);
-    let file_find = |window: &Window| window.state().conv.editor.followed.find_open;
+    let file_find = |window: &Window| window.state().conv.editor.followed.find.is_open();
     press(&mut window, CMD, egui::Key::F);
     assert!(file_find(&window));
     window.state_mut().select_session_in_workspace(0, 0);

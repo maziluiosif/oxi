@@ -817,20 +817,24 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.harness.run_steps(4);
         rec.still("git-branches");
         rec.app().conv.git_ui.tab = GitTab::Changes;
-        rec.app().conv.editor.followed.find_open = true;
-        rec.app().conv.editor.followed.find_query = "ordered".into();
+        let app = rec.app();
+        app.conv.editor.followed.find.query = "ordered".into();
+        let pane = app.followed_pane().expect("the file is in front");
+        app.conv.editor.open_find(&pane, false);
         rec.harness.run_steps(4);
         rec.still("editor-find");
-        rec.app().conv.editor.followed.find_replace_open = true;
-        rec.app().conv.editor.followed.find_options.whole_word = true;
-        rec.app().conv.editor.followed.replace_query = "sorted".into();
+        let group = &mut rec.app().conv.editor.followed;
+        group.find.replace_open = true;
+        group.find.replacement = "sorted".into();
+        group.find_options.whole_word = true;
         rec.harness.run_steps(4);
         rec.still("editor-find-replace");
-        rec.app().conv.editor.followed.find_query = "no such text".into();
+        rec.app().conv.editor.followed.find.query = "no such text".into();
         rec.harness.run_steps(4);
         rec.still("editor-find-none");
-        rec.app().conv.editor.followed.find_open = false;
-        rec.app().conv.editor.followed.find_replace_open = false;
+        let find = &mut rec.app().conv.editor.followed.find;
+        find.close();
+        find.replace_open = false;
         // Sublime-style editor preferences: bigger font, caret line, white space, no minimap.
         {
             let prefs = &mut rec.app().conv.settings.editor;

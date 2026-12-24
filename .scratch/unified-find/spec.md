@@ -47,7 +47,7 @@ Find looks and behaves the same in the chat, the text editor and the terminal: t
 
 - Stepping to a match scrolls it clear of the bar.
 - A match at the top of the content can't scroll clear. In the terminal the bar moves to the bottom right while such a match is current.
-  - *(default)* The editor does the same.
+  - *(default)* The editor does the same, but only where the bar would cover the match: for one beside it the bar stays at the top. The bar also goes to the bottom when it, or its Replace row, opens over the current match, since opening scrolls nothing (ticket 02).
 
 ### What is remembered
 

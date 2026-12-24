@@ -714,11 +714,10 @@ impl OxiApp {
             && self.editor_in_front()
             && self.conv.editor.active_document().is_some()
             && let Some(pane) = self.followed_pane()
+            && self.conv.editor.open_find(&pane, find_replace)
         {
-            self.conv.editor.open_find(&pane, find_replace);
-            ctx.memory_mut(|memory| {
-                memory.request_focus(super::file_explorer::find_field_id(&pane));
-            });
+            // Before the text is drawn: what is typed next in this frame is for the bar.
+            ctx.memory_mut(|memory| memory.stop_text_input());
         }
         if (find_next || find_previous)
             && !self.conv.settings_page.open
@@ -774,7 +773,7 @@ impl OxiApp {
         if stop && self.any_waiting_response() {
             self.send_abort();
         }
-        // Escape: leave settings, close the editor find panel, or hand focus back to the
+        // Escape: leave settings, close the editor's find bar, or hand focus back to the
         // editor/composer. A focused terminal's Escape doesn't get here (`terminal_focused`).
         // Escape for the shared confirm modal is handled by the modal itself.
         // The closes below take the key, so nothing drawn later this frame (the approval card's
@@ -785,12 +784,12 @@ impl OxiApp {
             self.dismiss_file_picker(ctx);
             take_escape();
         } else if escape
-            && self.conv.editor.followed.find_open
+            && self.conv.editor.followed.find.is_open()
             // Of a chat and a file that are both searched, the one in front.
             && (self.editor_in_front() || !chat_find_open)
             && let Some(pane) = self.followed_pane()
         {
-            self.conv.editor.close_find(&pane);
+            self.escape_find(ctx, &pane);
             take_escape();
         } else if escape && chat_find_open {
             self.escape_chat_find(ctx);
