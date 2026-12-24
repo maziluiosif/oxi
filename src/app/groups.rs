@@ -526,5 +526,9 @@ mod other_group_tests;
 mod pane_tests;
 
 #[cfg(test)]
+#[path = "groups/scrollbar_tests.rs"]
+mod scrollbar_tests;
+
+#[cfg(test)]
 #[path = "groups/tests.rs"]
 mod tests;

@@ -14,6 +14,9 @@ use crate::theme::*;
 use super::OxiApp;
 use super::git_panel::GitTab;
 
+/// Around the sidebar's content. Its lists' scroll bars sit in it.
+pub(super) const PADDING: f32 = 8.0;
+
 /// What the right sidebar shows on screen. Seeded from settings at startup; the settings keep
 /// the saved layout, which Distraction Free mode leaves alone.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -181,7 +184,7 @@ impl OxiApp {
         ui.set_min_height(ui.max_rect().height());
         egui::Frame::new()
             .fill(c_bg_sidebar())
-            .inner_margin(Margin::same(8))
+            .inner_margin(Margin::same(PADDING as i8))
             .show(ui, |ui| {
                 ui.set_min_width(ui.max_rect().width());
                 ui.set_min_height(ui.max_rect().height());

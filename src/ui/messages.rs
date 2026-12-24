@@ -180,10 +180,15 @@ pub(super) fn show_bounded_scroll_box(
     }
 
     let box_h = content_height.clamp(min_height, max_height);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, box_h), egui::Sense::hover());
-    let mut offset_y = 0.0_f32;
-    let mut inner_h = 0.0_f32;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+    let (mut rect, _) = ui.allocate_exact_size(egui::vec2(width, box_h), egui::Sense::hover());
+    // The scroll bar sits in the padding of the card around the box.
+    rect.max.x += crate::ui::scrollbar::LANE;
+    let offset_y;
+    let inner_h;
+    // Not a scope: that would widen the card to `rect`.
+    let mut box_ui = ui.new_child(egui::UiBuilder::new().id_salt(scroll_id).max_rect(rect));
+    {
+        let ui = &mut box_ui;
         let scroll_source = if allow_wheel {
             egui::containers::scroll_area::ScrollSource {
                 drag: egui::containers::scroll_area::DragScroll::Never,
@@ -211,7 +216,7 @@ pub(super) fn show_bounded_scroll_box(
             });
         offset_y = output.state.offset.y;
         inner_h = output.content_size.y;
-    });
+    }
     if offset_y > 1.5 {
         paint_vertical_fade(ui.painter(), rect, fade_bg, true);
     }

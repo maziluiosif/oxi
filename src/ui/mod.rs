@@ -8,6 +8,7 @@ pub mod messages;
 pub mod model_picker;
 pub mod preview_expand;
 pub mod provider_icon;
+pub mod scrollbar;
 pub mod select_menu;
 pub mod window_chrome;
 

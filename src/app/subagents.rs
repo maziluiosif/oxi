@@ -2,6 +2,7 @@
 use super::{OxiApp, SessionKey};
 use crate::model::delegated::DelegatedChat;
 use crate::theme::*;
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{self, RichText, Ui};
 
 fn selected_id(app: &OxiApp, key: SessionKey) -> egui::Id {
@@ -238,7 +239,7 @@ impl OxiApp {
                         );
                         egui::ScrollArea::vertical()
                             .max_height(320.0)
-                            .show(ui, |ui| {
+                            .show_in_padding(ui, 6.0, |ui| {
                                 for c in chats.iter().filter(|c| {
                                     c.parent == c.root
                                         || !chats
@@ -529,6 +530,8 @@ impl OxiApp {
         egui::ScrollArea::vertical()
             .id_salt(("subagent_transcript", &root, &id))
             .max_height((ui.available_height() - approval_height).max(40.0))
+            // `column` leaves room for the bar.
+            .content_margin(egui::Margin::ZERO)
             .stick_to_bottom(!task)
             .show(ui, |ui| {
                 column(ui, |ui| {

@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{self, Align, Layout, RichText, ScrollArea, Ui};
 
 use crate::theme::*;
@@ -501,7 +502,7 @@ impl OxiApp {
                     ScrollArea::vertical()
                         .id_salt(("workspace_file_explorer", filtering))
                         .auto_shrink([false, false])
-                        .show(ui, |ui| {
+                        .show_in_padding(ui, super::super::right_sidebar::PADDING, |ui| {
                             let tree = ExplorerTree {
                                 root: &root,
                                 ignored: &ignored,
@@ -1154,8 +1155,6 @@ fn paint_explorer_entry(
     name: &str,
     git_status: Option<char>,
 ) {
-    // Keep the status letter clear of the floating scrollbar painted over the right edge.
-    const SCROLLBAR_GAP: f32 = 10.0;
     let painter = ui.painter_at(rect);
     let center_y = rect.center().y;
     let x = paint_explorer_entry_icons(&painter, rect, indent, chevron, icon, color);
@@ -1163,7 +1162,7 @@ fn paint_explorer_entry(
     let mut name_right = rect.right() - 4.0;
     if let Some(status) = git_status {
         let status_rect = painter.text(
-            egui::pos2(rect.right() - SCROLLBAR_GAP - 4.0, center_y),
+            egui::pos2(rect.right() - 4.0, center_y),
             egui::Align2::RIGHT_CENTER,
             status,
             egui::FontId::monospace(FS_TINY),

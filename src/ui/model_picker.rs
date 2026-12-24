@@ -6,6 +6,7 @@
 //! switches both in one step, which is why the composer no longer needs a separate provider
 //! dropdown.
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{
     self, CornerRadius, Frame, Id, Margin, PopupCloseBehavior, RectAlign, Response, RichText,
     Sense, Stroke, TextEdit, Ui,
@@ -382,6 +383,7 @@ fn body(
         );
         egui::ScrollArea::vertical()
             .id_salt(popup_id.with("rail"))
+            .content_margin(egui::Margin::ZERO)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut rail, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
@@ -475,7 +477,7 @@ fn body(
         egui::ScrollArea::vertical()
             .id_salt(popup_id.with("list"))
             .auto_shrink([false, false])
-            .show(&mut right, |ui| {
+            .show_in_padding(&mut right, 8.0, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 if rows.is_empty() {
                     let text = if searching {

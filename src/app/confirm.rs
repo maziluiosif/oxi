@@ -1,6 +1,7 @@
 //! Shared confirmation flow for destructive actions: one pending [`ConfirmAction`]
 //! app-wide, rendered as a centered modal over everything (see `chrome::confirm_modal`).
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui;
 
 use eframe::egui::RichText;
@@ -667,7 +668,7 @@ fn render_unsaved_files(ui: &mut egui::Ui, files: &[std::path::PathBuf]) {
     egui::ScrollArea::vertical()
         .id_salt("confirm_unsaved_files")
         .max_height(120.0)
-        .show(ui, |ui| {
+        .show_in_padding(ui, crate::ui::chrome::MODAL_PADDING, |ui| {
             for path in files {
                 ui.label(
                     RichText::new(path.display().to_string())

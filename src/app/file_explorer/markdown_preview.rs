@@ -57,7 +57,7 @@ mod tests {
 
     #[test]
     fn preview_stacks_paragraphs_even_in_a_horizontal_parent() {
-        for (width, expected_left) in [(320.0, 16.0), (900.0, 50.0), (1400.0, 300.0)] {
+        for (width, expected_left) in [(320.0, 16.0), (900.0, 46.0), (1400.0, 296.0)] {
             let ctx = egui::Context::default();
             crate::theme::apply_theme(&ctx, "dark");
             let path = std::path::Path::new("/tmp/readme.md");

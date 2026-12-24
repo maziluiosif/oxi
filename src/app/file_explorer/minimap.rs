@@ -371,25 +371,7 @@ pub(super) fn paint(
     selected_lines: Option<(usize, usize)>,
     geometry: &MinimapGeometry,
 ) -> Option<f32> {
-    const SCROLLBAR_WIDTH: f32 = 10.0;
-    let (whole_rect, response) = ui.allocate_exact_size(
-        egui::vec2(size.x + SCROLLBAR_WIDTH, size.y),
-        egui::Sense::click_and_drag(),
-    );
-    let minimap_rect = egui::Rect::from_min_max(
-        whole_rect.min,
-        egui::pos2(whole_rect.right() - SCROLLBAR_WIDTH, whole_rect.bottom()),
-    );
-    let scrollbar_rect = egui::Rect::from_min_max(
-        egui::pos2(minimap_rect.right(), whole_rect.top()),
-        whole_rect.max,
-    );
-    ui.painter()
-        .rect_filled(scrollbar_rect, 0.0, c_bg_elevated());
-    // Minimap turned off: just the scrollbar.
-    if minimap_rect.width() < 1.0 {
-        return scrollbar_only(ui, &response, scroll, scrollbar_rect);
-    }
+    let (minimap_rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
     ui.painter().rect_filled(minimap_rect, 0.0, c_bg_main());
 
     // Fixed-scale rows, VS Code style. When the file outgrows the strip, the map scrolls in sync
@@ -503,71 +485,14 @@ pub(super) fn paint(
         );
     }
 
-    let scrollbar_viewport_fraction = exact_viewport_fraction.clamp(0.06, 1.0);
-    let handle_height = scrollbar_rect.height() * scrollbar_viewport_fraction;
-    let handle_top =
-        scrollbar_rect.top() + offset_fraction * (scrollbar_rect.height() - handle_height);
-    ui.painter().rect_filled(
-        egui::Rect::from_min_size(
-            egui::pos2(scrollbar_rect.left() + 2.0, handle_top),
-            egui::vec2(SCROLLBAR_WIDTH - 4.0, handle_height),
-        ),
-        3.0,
-        crate::theme::blend_color(c_text_faint(), c_bg_elevated(), 0.25),
-    );
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if response.clicked() || response.dragged() {
         response.interact_pointer_pos().map(|position| {
-            ((position.y - whole_rect.top() + map_offset) / natural_height.max(1.0)).clamp(0.0, 1.0)
+            ((position.y - minimap_rect.top() + map_offset) / natural_height.max(1.0))
+                .clamp(0.0, 1.0)
         })
-    } else if response.hovered() && max_y > 0.0 {
-        // Forward wheel/trackpad movement because the minimap is outside the editor ScrollArea.
-        let wheel_y = ui.input(|input| input.smooth_scroll_delta.y);
-        (wheel_y != 0.0).then(|| ((scroll.state.offset.y - wheel_y) / max_y).clamp(0.0, 1.0))
-    } else {
-        None
-    }
-}
-
-/// The editor's scrollbar without a minimap beside it: drag or click the track to scroll.
-fn scrollbar_only(
-    ui: &Ui,
-    response: &egui::Response,
-    scroll: &EditorScrollOutput,
-    rect: egui::Rect,
-) -> Option<f32> {
-    const INSET: f32 = 2.0;
-    let max_y = (scroll.content_size.y - scroll.inner_rect.height()).max(0.0);
-    if max_y <= 0.0 {
-        return None;
-    }
-    let fraction = (scroll.state.offset.y / max_y).clamp(0.0, 1.0);
-    let visible = (scroll.inner_rect.height() / scroll.content_size.y.max(1.0)).clamp(0.06, 1.0);
-    let handle_height = rect.height() * visible;
-    let handle_top = rect.top() + fraction * (rect.height() - handle_height);
-    let hot = response.hovered() || response.dragged();
-    ui.painter().rect_filled(
-        egui::Rect::from_min_size(
-            egui::pos2(rect.left() + INSET, handle_top),
-            egui::vec2(rect.width() - INSET * 2.0, handle_height),
-        ),
-        3.0,
-        crate::theme::blend_color(
-            if hot { c_text_muted() } else { c_text_faint() },
-            c_bg_elevated(),
-            0.25,
-        ),
-    );
-    if response.clicked() || response.dragged() {
-        response.interact_pointer_pos().map(|position| {
-            let travel = (rect.height() - handle_height).max(1.0);
-            ((position.y - rect.top() - handle_height * 0.5) / travel).clamp(0.0, 1.0)
-        })
-    } else if response.hovered() {
-        let wheel_y = ui.input(|input| input.smooth_scroll_delta.y);
-        (wheel_y != 0.0).then(|| ((scroll.state.offset.y - wheel_y) / max_y).clamp(0.0, 1.0))
     } else {
         None
     }

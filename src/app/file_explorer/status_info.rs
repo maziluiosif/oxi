@@ -2,6 +2,7 @@
 //! indentation (Spaces: 4 / Tab Size: 4, with Sublime's indentation menu) and the syntax, which
 //! can be changed for the tab.
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{self, RichText};
 
 use crate::theme::*;
@@ -212,7 +213,7 @@ impl OxiApp {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 egui::ScrollArea::vertical()
                     .max_height(360.0)
-                    .show(ui, |ui| {
+                    .show_in_padding(ui, 4.0, |ui| {
                         for (name, id) in SYNTAXES {
                             if crate::ui::chrome::menu_item_row(
                                 ui,

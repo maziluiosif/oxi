@@ -1,5 +1,6 @@
 //! Branches tab (list + create/checkout) and history tab (commit log + diff-on-click).
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Layout, RichText, ScrollArea, Sense, Ui,
 };
@@ -119,7 +120,7 @@ impl OxiApp {
             .max_height(ui.available_height())
             .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-            .show(ui, |ui| {
+            .show_in_padding(ui, crate::app::right_sidebar::PADDING, |ui| {
                 for branch in matches {
                     ui.push_id(("branch", branch), |ui| {
                         self.render_branch_row(ui, branch, branch == current);
@@ -288,7 +289,7 @@ impl OxiApp {
             .max_height(ui.available_height())
             .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-            .show(ui, |ui| {
+            .show_in_padding(ui, crate::app::right_sidebar::PADDING, |ui| {
                 if log.is_empty() {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {

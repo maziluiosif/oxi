@@ -211,6 +211,7 @@ impl OxiApp {
             let scrolled = egui::ScrollArea::horizontal()
                 .id_salt(("chat_tab_strip", group))
                 .max_width(strip_w)
+                .content_margin(egui::Margin::ZERO)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 // Dragging a tab moves it; the strip scrolls near its ends meanwhile.
                 .scroll_source(egui::scroll_area::ScrollSource {

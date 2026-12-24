@@ -2,6 +2,7 @@
 //! (Claude Code in a terminal, say) and continue it as an oxi chat. See
 //! [`crate::agent::acp::list_sessions`].
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui::{self, RichText};
@@ -323,7 +324,7 @@ impl OxiApp {
                         ImportState::Listed(sessions) => {
                             egui::ScrollArea::vertical()
                                 .max_height(320.0)
-                                .show(ui, |ui| {
+                                .show_in_padding(ui, crate::ui::chrome::MODAL_PADDING, |ui| {
                                     for session in sessions {
                                         if session_row(ui, session) {
                                             import = Some(session.session_id.clone());

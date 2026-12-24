@@ -7,6 +7,7 @@
 //! or is cancelled they keep waiting: the agent never starts in a half-prepared work tree unless
 //! the user runs the script again or chooses to continue without it.
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -448,7 +449,7 @@ impl OxiApp {
                             .id_salt(("worktree_setup_output", &setup.root))
                             .max_height(160.0)
                             .stick_to_bottom(true)
-                            .show(ui, |ui| {
+                            .show_in_padding(ui, 8.0, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.label(
                                     RichText::new(if output.is_empty() {

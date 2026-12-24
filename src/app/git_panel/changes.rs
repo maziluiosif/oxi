@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Layout, RichText, ScrollArea, Sense, Ui,
@@ -423,7 +424,7 @@ impl OxiApp {
             .max_height(available_h)
             .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-            .show(ui, |ui| {
+            .show_in_padding(ui, crate::app::right_sidebar::PADDING, |ui| {
                 if !staged.is_empty() {
                     self.render_section(ui, "Staged changes", &staged, true);
                     ui.add_space(6.0);

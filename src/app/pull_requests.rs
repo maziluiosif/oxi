@@ -5,6 +5,7 @@
 //! (see [`crate::git::pull_request`]) on a background thread, again every minute (more often
 //! while checks run) and whenever the branch changes.
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -555,7 +556,7 @@ impl OxiApp {
                         ui.add_space(6.0);
                         egui::ScrollArea::vertical()
                             .max_height(220.0)
-                            .show(ui, |ui| {
+                            .show_in_padding(ui, crate::ui::chrome::MODAL_PADDING, |ui| {
                                 crate::ui::chrome::settings_text_area(
                                     ui,
                                     &mut dialog.new.body,

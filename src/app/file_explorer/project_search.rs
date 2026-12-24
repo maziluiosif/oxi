@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{self, Align, FontId, Layout, Rect, RichText, ScrollArea, Sense, Ui};
 
 use crate::theme::*;
@@ -1092,7 +1093,7 @@ impl OxiApp {
         ScrollArea::vertical()
             .id_salt("project_search_results")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .show_in_padding(ui, super::super::right_sidebar::PADDING, |ui| {
                 let width = ui.available_width();
                 for (index, row) in rows.into_iter().enumerate() {
                     let (rect, response) =

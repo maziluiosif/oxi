@@ -4,6 +4,7 @@
 //! so a new command or a changed key shows up here by itself; only the keys that depend on
 //! where focus is (composer, editor gestures) are listed by hand below.
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{self, Key, Modifiers, RichText, TextEdit, Ui};
 
 use crate::theme::*;
@@ -331,7 +332,7 @@ fn render_rows(ui: &mut Ui, query: &str, max_h: f32, reset_scroll: bool, steer_f
     scroll
         .max_height(max_h)
         .auto_shrink([false, true])
-        .show(ui, |ui| {
+        .show_in_padding(ui, crate::ui::chrome::MODAL_PADDING, |ui| {
             if rows.is_empty() {
                 ui.label(
                     RichText::new("No shortcut matches")

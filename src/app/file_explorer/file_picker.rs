@@ -6,6 +6,7 @@
 //! also opens two sub-pickers: "Switch Provider / Model…" and "Switch Git Branch…". Add to Chat
 //! asks here which chat gets its content.
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1591,7 +1592,7 @@ impl OxiApp {
                 let list = ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .animated(false)
-                    .show(ui, |ui| {
+                    .show_in_padding(ui, 10.0, |ui| {
                         if matches.is_empty() {
                             ui.label(RichText::new(NO_MATCHES[mode]).color(c_text_muted()));
                         }

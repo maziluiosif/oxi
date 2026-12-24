@@ -950,10 +950,16 @@ pub fn setup_style(ctx: &egui::Context) {
     style.spacing.slider_width = 240.0;
     style.spacing.slider_rail_height = 4.0;
     // Floating scroll bars stay hidden while dormant and fade in on hover/scroll.
+    // `ui::scrollbar` draws the same bar where egui can't.
     style.spacing.scroll.bar_width = 6.0;
     style.spacing.scroll.floating_width = 3.0;
     style.spacing.scroll.floating_allocated_width = 0.0;
     style.spacing.scroll.handle_min_length = 24.0;
+    // What scrolls keeps clear of its bar, even while there is nothing to scroll.
+    style.spacing.scroll.content_margin = egui::Margin {
+        right: crate::ui::scrollbar::LANE as i8,
+        ..egui::Margin::ZERO
+    };
     style.spacing.scroll.floating = true;
     style.spacing.scroll.dormant_background_opacity = 0.0;
     style.spacing.scroll.dormant_handle_opacity = 0.0;

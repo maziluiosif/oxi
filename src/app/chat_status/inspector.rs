@@ -2,6 +2,7 @@
 use super::*;
 use crate::agent::runner::{HandoffPreview, archive_turn, handoff_preview};
 use crate::model::{ChatMessage, UserAttachment};
+use crate::ui::scrollbar::ScrollAreaExt as _;
 
 pub(in crate::app) struct Inspector {
     provider: LlmProviderKind,
@@ -89,7 +90,7 @@ impl OxiApp {
             egui::ScrollArea::vertical()
                 .id_salt(("history", state.resume, turn))
                 .max_height((ctx.content_rect().height() - 320.).clamp(80., 420.))
-                .show(ui, |ui| {
+                .show_in_padding(ui, 10.0, |ui| {
                     if body.is_empty() {
                         ui.weak("No additional history to send for this session.");
                     } else {

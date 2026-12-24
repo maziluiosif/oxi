@@ -7,6 +7,7 @@ mod projects;
 pub(super) mod stepping;
 mod workspace_list;
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Layout, RichText, ScrollArea, Sense, Stroke, Ui,
@@ -16,6 +17,10 @@ use crate::theme::*;
 
 use super::OxiApp;
 use projects::{ProjectDrag, ProjectSlot};
+
+/// What the sidebar's 8 px of padding leaves for the list's scroll bar: the strip that resizes the
+/// sidebar reaches into it.
+const SCROLLBAR_ROOM: f32 = 8.0 - SIDEBAR_RESIZE_SEP_W / 2.0;
 pub(super) use workspace_list::{RenameEdit, rename_field};
 
 impl OxiApp {
@@ -62,7 +67,7 @@ impl OxiApp {
             .id_salt("sidebar_main_scroll")
             .auto_shrink([false, false])
             .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-            .show(ui, |ui| {
+            .show_in_padding(ui, SCROLLBAR_ROOM, |ui| {
                 self.render_sidebar_session_list(ui);
             });
         // Drawn this frame, or not listed at all (a hidden worker's work tree).

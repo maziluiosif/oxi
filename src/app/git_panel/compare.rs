@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{self, Receiver};
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Layout, RichText, ScrollArea, Sense, Ui,
 };
@@ -236,7 +237,7 @@ impl OxiApp {
             .max_height(ui.available_height())
             .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-            .show(ui, |ui| {
+            .show_in_padding(ui, crate::app::right_sidebar::PADDING, |ui| {
                 if data.commits.is_empty() && data.files.is_empty() {
                     ui.add_space(10.0);
                     ui.label(

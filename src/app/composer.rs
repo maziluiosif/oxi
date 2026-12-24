@@ -17,6 +17,7 @@ mod voice_context;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{
     self, Button, Color32, CornerRadius, Frame, Id, Image, Margin, Order, RichText, Sense, Stroke,
     TextEdit, TextureHandle, Ui, text::CCursor, text::CCursorRange,
@@ -34,6 +35,8 @@ const SEND_DIAM: f32 = 28.0;
 const ATTACH_DIAM: f32 = CONTROL_HEIGHT;
 /// Diameter of the round mic (dictation) button.
 const MIC_DIAM: f32 = CONTROL_HEIGHT;
+/// Right of the composer's text and tray, where their scroll bars sit.
+const COMPOSER_PAD_RIGHT: f32 = 14.0;
 const COMPOSER_FRAME_MARGIN: f32 = SPACE_MD;
 const COMPOSER_GAP: f32 = SPACE_SM;
 const COMPOSER_CONTROLS_GAP: f32 = 6.0;
@@ -217,7 +220,7 @@ fn composer_text_edit(
                 .animated(false)
                 .min_scrolled_height(160.0)
                 .max_height(160.0)
-                .show(ui, |ui| {
+                .show_in_padding(ui, COMPOSER_PAD_RIGHT, |ui| {
                     let selection_shape = ui.painter().add(egui::Shape::Noop);
                     // Under the TextEdit: painted on top, the hint's first glyph (the stem of
                     // "M") hid the caret, which sits at the same x on an empty draft.
@@ -442,7 +445,7 @@ impl OxiApp {
             .id_salt("composer_tray")
             .max_height(max_h)
             .auto_shrink([false, true])
-            .show(ui, |ui| {
+            .show_in_padding(ui, COMPOSER_PAD_RIGHT, |ui| {
                 self.render_task_panel(ui, server.as_deref());
                 self.render_plan_ready_bar(ui);
                 self.render_interrupted_notice(ui);
@@ -645,7 +648,7 @@ impl OxiApp {
                     })
                     .inner_margin(Margin {
                         left: 16,
-                        right: 14,
+                        right: COMPOSER_PAD_RIGHT as i8,
                         top: 14,
                         bottom: 10,
                     })

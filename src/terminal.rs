@@ -139,6 +139,7 @@ fn shell_cwd(cwd: &str) -> String {
 
 use crate::settings::WindowsTerminal;
 use crate::theme;
+use crate::ui::scrollbar::{Axis, Bar, LANE};
 
 /// Whether WSL can be launched on this Windows installation.
 #[cfg(windows)]
@@ -167,8 +168,9 @@ fn cell_size(ui: &Ui) -> (f32, f32) {
     })
 }
 
-/// The rows and columns of a terminal drawn in an area of `size`.
+/// The rows and columns of a terminal drawn in an area of `size`, beside its scroll bar's lane.
 pub fn grid_size(ui: &Ui, size: egui::Vec2) -> (u16, u16) {
+    let size = size - egui::vec2(LANE, 0.0);
     let (cell_w, cell_h) = cell_size(ui);
     let cols = ((size.x / cell_w).floor() as i32).clamp(1, 1000) as u16;
     let rows = ((size.y / cell_h).floor() as i32).clamp(1, 1000) as u16;
@@ -933,6 +935,8 @@ impl TerminalSession {
         let (cell_w, cell_h) = cell_size(ui);
         let (rows, cols) = grid_size(ui, rect.size());
         self.resize(rows, cols);
+        let lane = rect.with_min_x(rect.right() - LANE);
+        let rect = rect.with_max_x(lane.left());
 
         let id = ui.id().with("terminal_surface");
         let resp = ui.interact(rect, id, Sense::click_and_drag());
@@ -947,7 +951,7 @@ impl TerminalSession {
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
-        self.handle_mouse(ui, rect, cell_w, cell_h, &resp);
+        self.handle_mouse(ui, rect, lane, cell_w, cell_h, &resp);
         // Apply scrollback view (no-op when an app has grabbed the mouse / offset is 0).
         // `set_scrollback` clamps to the buffer length; read the offset back so further
         // wheel deltas accumulate from the effective position.
@@ -974,9 +978,42 @@ impl TerminalSession {
         }
 
         self.paint_grid(ui, rect, &font, cell_w, cell_h, focused, find);
+        self.scroll_bar(ui, rect, lane, cell_h);
         TerminalUiResponse {
             response: resp,
             focused,
+        }
+    }
+
+    /// How far up the scrollback the view is.
+    #[cfg(test)]
+    pub(crate) fn rows_scrolled_up(&self) -> usize {
+        self.scroll_offset
+    }
+
+    /// The bar for the scrollback. A full-screen program's screen has none, so no bar either.
+    fn scroll_bar(&mut self, ui: &mut Ui, rect: Rect, lane: Rect, row_h: f32) {
+        let Ok(history) = self.parser.lock().map(|mut parser| {
+            let screen = parser.screen_mut();
+            screen.set_scrollback(usize::MAX);
+            let history = screen.scrollback();
+            screen.set_scrollback(self.scroll_offset);
+            history
+        }) else {
+            return;
+        };
+        let bar = Bar {
+            axis: Axis::Y,
+            lane,
+            area: rect.union(lane),
+            content: (history + usize::from(self.rows)) as f32 * row_h,
+            viewport: f32::from(self.rows) * row_h,
+            offset: history.saturating_sub(self.scroll_offset) as f32 * row_h,
+        };
+        if let Some(offset) = bar.show(ui, ui.id().with("terminal_bar")) {
+            // From the bottom, in whole rows.
+            self.scroll_offset = history.saturating_sub((offset / row_h).round() as usize);
+            ui.ctx().request_repaint();
         }
     }
 
@@ -1066,6 +1103,7 @@ impl TerminalSession {
         &mut self,
         ui: &Ui,
         rect: Rect,
+        lane: Rect,
         cell_w: f32,
         cell_h: f32,
         resp: &egui::Response,
@@ -1150,7 +1188,7 @@ impl TerminalSession {
                 selection.pointer = pos;
             }
 
-            let scroll_y = if hovered || dragging {
+            let scroll_y = if hovered || dragging || ui.rect_contains_pointer(lane) {
                 ui.input(|input| input.smooth_scroll_delta.y)
             } else {
                 0.0

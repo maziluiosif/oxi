@@ -6,6 +6,8 @@ use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{self, Margin, ScrollArea, TextEdit, Ui};
 
 use crate::theme::*;
+use crate::ui::diff_view::{RULER_W, Ruler, RulerMark};
+use crate::ui::scrollbar::{Axis, Bar, LANE};
 
 use super::super::OxiApp;
 use super::super::add_to_chat::add_to_chat_label;
@@ -242,13 +244,17 @@ impl OxiApp {
             disk_git_line_changes
         };
         const MINIMAP_WIDTH: f32 = 96.0;
-        let editor_view_size = ui.available_size();
-        const MINIMAP_SCROLLBAR_WIDTH: f32 = 10.0;
+        let wraps = if diff_key != 0 { diff_wrap } else { word_wrap };
+        let mut editor_view_size = ui.available_size();
+        // Without soft wrap, a lane under the text holds its sideways scroll bar.
+        if !wraps {
+            editor_view_size.y -= LANE;
+        }
         let minimap_width = if prefs.minimap { MINIMAP_WIDTH } else { 0.0 };
         let side_strip_width = if diff_key != 0 {
-            super::diff_editor::RULER_W
+            RULER_W
         } else {
-            minimap_width + MINIMAP_SCROLLBAR_WIDTH
+            minimap_width + LANE
         };
         let prospective_editor_width =
             (editor_view_size.x - gutter_width - side_strip_width).max(80.0);
@@ -258,7 +264,6 @@ impl OxiApp {
         //
         // Unwrapped, the width moves no rows and turning wrap on or off moves them all: the
         // anchor goes by the width the text wraps at (infinite when it doesn't).
-        let wraps = if diff_key != 0 { diff_wrap } else { word_wrap };
         let prospective_width_bits = if wraps {
             prospective_editor_width.to_bits()
         } else {
@@ -295,7 +300,8 @@ impl OxiApp {
                     ui.set_height(editor_view_size.y.max(24.0));
                     let mut scroll_area = ScrollArea::both()
                         .id_salt("text_editor_scroll")
-                        // A shared scrollbar is painted to the right of the minimap below.
+                        // Its bars are drawn below: right of the minimap, and under the text.
+                        .content_margin(egui::Margin::ZERO)
                         .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
                         .auto_shrink([false, false]);
                     if let Some(offset) = diff_scroll_request {
@@ -2007,19 +2013,26 @@ impl OxiApp {
                     .navigation_cursor_char = caret_char;
             }
 
-            // The minimap is outside the editor ScrollArea. Its own narrow scroll strip is painted
-            // after it, so the visual order is source → minimap → scrollbar. A diff shows its
-            // overview ruler there instead.
+            // Beside the editor's ScrollArea, left to right: the minimap and the scroll bar, or a
+            // diff's ruler, which has a bar of its own.
+            let view_h = editor_view_size.y.max(24.0);
+            let content = scroll_output.content_size;
+            let viewport = scroll_output.inner_rect.size();
+            let offset = scroll_output.state.offset;
+            let text_rect = scroll_output.inner_rect;
+            let mut scrolled_y = None;
+            // The pointer over any of it shows the bars, the lane under the text included.
+            let mut area = gutter_rect.union(text_rect);
+            if !wraps {
+                area.max.y += LANE;
+            }
             if let Some(decor) = &diff_decor {
-                let (ruler_rect, _) = ui.allocate_exact_size(
-                    egui::vec2(super::diff_editor::RULER_W, editor_view_size.y.max(24.0)),
-                    egui::Sense::hover(),
-                );
-                let content_top = scroll_output.inner_rect.top() - scroll_output.state.offset.y;
-                let spans: Vec<_> = self.conv.editor.documents[index]
-                    .tab
-                    .diff
-                    .as_ref()
+                let (ruler_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(RULER_W, view_h), egui::Sense::hover());
+                area = area.union(ruler_rect);
+                let content_top = text_rect.top() - offset.y;
+                let diff = self.conv.editor.documents[index].tab.diff.as_ref();
+                let marks: Vec<_> = diff
                     .map(|diff| {
                         // `new_spans` follows the changes the editor last aligned.
                         let decor = diff.aligned_decor(decor);
@@ -2027,46 +2040,80 @@ impl OxiApp {
                             .new_spans
                             .iter()
                             .zip(&decor.changes)
-                            .map(|(&(top, bottom), change)| {
-                                (
-                                    top - content_top,
-                                    bottom - content_top,
-                                    !change.old_lines.is_empty(),
-                                    !change.new_lines.is_empty(),
-                                )
+                            .map(|(&(top, bottom), change)| RulerMark {
+                                top: top - content_top,
+                                bottom: bottom - content_top,
+                                removed: !change.old_lines.is_empty(),
+                                added: !change.new_lines.is_empty(),
                             })
                             .collect()
                     })
                     .unwrap_or_default();
-                if let Some(offset) = super::diff_editor::ruler(
-                    ui,
-                    ruler_rect,
-                    &spans,
-                    scroll_output.content_size.y,
-                    scroll_output.inner_rect.height(),
-                    scroll_output.state.offset.y,
-                ) {
-                    let mut state = scroll_output.state;
-                    state.offset.y = offset;
-                    state.store(ui.ctx(), scroll_output.id);
-                    ui.ctx().request_repaint();
+                let ruler = Ruler {
+                    rect: ruler_rect,
+                    area: diff.map_or(area, |diff| diff.area(area)),
+                    content_h: content.y,
+                    viewport_h: viewport.y,
+                    scroll_y: offset.y,
+                };
+                scrolled_y = ruler.show(ui, marks);
+            } else {
+                let mut wheel_rect = egui::Rect::NOTHING;
+                if prefs.minimap {
+                    let size = egui::vec2(minimap_width, view_h);
+                    let fraction = minimap::paint(
+                        ui,
+                        size,
+                        &scroll_output,
+                        editor_text_width,
+                        scroll_output.inner.2,
+                        self.conv.editor.documents[index]
+                            .tab
+                            .minimap_cache
+                            .as_ref()
+                            .expect("minimap geometry is prepared during editor rendering"),
+                    );
+                    scrolled_y = fraction.map(|f| (content.y - viewport.y).max(0.0) * f);
+                    wheel_rect = ui.min_rect().with_min_x(text_rect.right());
                 }
-            } else if let Some(fraction) = minimap::paint(
-                ui,
-                egui::vec2(minimap_width, editor_view_size.y.max(24.0)),
-                &scroll_output,
-                editor_text_width,
-                scroll_output.inner.2,
-                self.conv.editor.documents[index]
-                    .tab
-                    .minimap_cache
-                    .as_ref()
-                    .expect("minimap geometry is prepared during editor rendering"),
-            ) {
+                let (lane, _) =
+                    ui.allocate_exact_size(egui::vec2(LANE, view_h), egui::Sense::hover());
+                area = area.union(lane);
+                let bar = Bar {
+                    axis: Axis::Y,
+                    lane,
+                    area,
+                    content: content.y,
+                    viewport: viewport.y,
+                    offset: offset.y,
+                };
+                scrolled_y = scrolled_y
+                    .or(bar.show(ui, scroll_output.id.with("bar_y")))
+                    .or_else(|| bar.wheel_over(ui, wheel_rect.union(lane)));
+            }
+            let mut scrolled_x = None;
+            if !wraps {
+                let bar = Bar {
+                    axis: Axis::X,
+                    lane: egui::Rect::from_min_size(
+                        text_rect.left_bottom(),
+                        egui::vec2(text_rect.width(), LANE),
+                    ),
+                    area,
+                    content: content.x,
+                    viewport: viewport.x,
+                    offset: offset.x,
+                };
+                scrolled_x = bar
+                    .show(ui, scroll_output.id.with("bar_x"))
+                    .or_else(|| bar.wheel_over(ui, bar.lane));
+            }
+            if scrolled_x.is_some() || scrolled_y.is_some() {
                 let mut state = scroll_output.state;
-                let max_y =
-                    (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
-                state.offset.y = max_y * fraction;
+                state.offset = egui::vec2(
+                    scrolled_x.unwrap_or(offset.x),
+                    scrolled_y.unwrap_or(offset.y),
+                );
                 state.store(ui.ctx(), scroll_output.id);
                 ui.ctx().request_repaint();
             }

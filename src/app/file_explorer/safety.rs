@@ -2,6 +2,7 @@
 //! files and untitled buffers as drafts (`hot_exit.rs`): it asks only about what no draft can
 //! keep, and about settings that could not be saved.
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use std::path::PathBuf;
 
 use eframe::egui::{self, Align, Layout, RichText};
@@ -335,7 +336,7 @@ impl OxiApp {
                         ui.add_space(6.0);
                         egui::ScrollArea::vertical()
                             .max_height(140.0)
-                            .show(ui, |ui| {
+                            .show_in_padding(ui, crate::ui::chrome::MODAL_PADDING, |ui| {
                                 // Quitting covers what no draft keeps, in every worktree.
                                 let documents: Vec<&EditorDocument> = match prompt {
                                     EditorPrompt::Exit => self

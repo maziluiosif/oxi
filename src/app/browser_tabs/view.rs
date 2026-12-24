@@ -3,6 +3,7 @@
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, RichText, Stroke, Ui,
 };
@@ -430,7 +431,7 @@ impl Page<'_> {
                 egui::ScrollArea::vertical()
                     .id_salt(("browser_console", self.at))
                     .auto_shrink(false)
-                    .show(ui, |ui| {
+                    .show_in_padding(ui, 8.0, |ui| {
                         if logs.is_empty() && network_errors.is_empty() {
                             ui.label(
                                 RichText::new("No console messages or network errors yet.")

@@ -1,6 +1,7 @@
 //! Settings page scaffolding: the sidebar/header/body layout, tab dispatch, and the
 //! small pill/chip widgets shared across the other settings submodules.
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{
     self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke, Ui,
 };
@@ -709,9 +710,8 @@ impl OxiApp {
                                 Frame::new()
                                     .inner_margin(Margin {
                                         left: 32,
-                                        // The reserved 10px scroll gutter adds to this;
-                                        // 22 + 10 keeps optical symmetry with the left.
-                                        right: 22,
+                                        // With the scroll bar's lane, as much as on the left.
+                                        right: 32 - crate::ui::scrollbar::LANE as i8,
                                         top: 20,
                                         bottom: 48,
                                     })
@@ -1023,7 +1023,7 @@ impl OxiApp {
             ScrollArea::vertical()
                 .id_salt("settings_nav_scroll")
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
+                .show_in_padding(ui, 10.0, |ui| {
                     if let Some(s) = self.render_settings_nav(ui) {
                         switch_scope = Some(s);
                     }
@@ -1067,7 +1067,7 @@ impl OxiApp {
             ScrollArea::vertical()
                 .id_salt("settings_search_scroll")
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
+                .show_in_padding(ui, 10.0, |ui| {
                     if hits.is_empty() {
                         ui.add_space(6.0);
                         ui.label(

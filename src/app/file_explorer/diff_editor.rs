@@ -24,19 +24,19 @@ use eframe::egui::{
 
 use crate::git::{GitLineChange, GitLineKind};
 use crate::theme::*;
-use crate::ui::diff_view::{path_title_job, segment, toolbar_icon, toolbar_title};
+use crate::ui::diff_view::{
+    RULER_W, Ruler, RulerMark, path_title_job, segment, toolbar_icon, toolbar_title,
+};
+use crate::ui::scrollbar::LANE;
 
 use super::super::OxiApp;
 use super::EditorPane;
 pub(crate) use decor::{
     Alignment, Change, DiffDecor, LineGeometry, PaneRows, Side, Underlay, ZoneText, apply_gaps,
-    ruler,
 };
 pub(crate) use pane::PaneCache;
 
 const TOOLBAR_H: f32 = 32.0;
-/// Width of the overview ruler that replaces the minimap in diff mode.
-pub(super) const RULER_W: f32 = 12.0;
 /// Below this width two panes are too cramped to read; fall back to the inline layout.
 const MIN_SPLIT_WIDTH: f32 = 640.0;
 
@@ -262,6 +262,16 @@ impl DocumentDiff {
         self.base.is_some() && (self.source.editable() || self.staged.is_some())
     }
 
+    /// The whole diff, for what the pointer has to be over to show its scroll bar: `new_side`,
+    /// and the base pane beside it.
+    pub(super) fn area(&self, new_side: Rect) -> Rect {
+        if self.inline {
+            new_side
+        } else {
+            new_side.union(self.frame.old_clip)
+        }
+    }
+
     /// Brings the change at 0-based `line` (or the first change) into view on the next frame.
     pub(super) fn reveal_change(&mut self, line: Option<usize>) {
         self.reveal = Some(line);
@@ -472,6 +482,11 @@ impl DocumentDiff {
     #[cfg(test)]
     pub(crate) fn frame_new_span(&self, index: usize) -> Option<(f32, f32)> {
         self.frame.new_spans.get(index).copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scrolled(&self) -> f32 {
+        self.scroll_y
     }
 
     #[cfg(test)]
@@ -973,30 +988,31 @@ impl OxiApp {
         }
         diff.scroll_y = diff.scroll_y.min(max);
         let content_top = output.clip.top() - diff.scroll_y;
-        let spans: Vec<_> = output
+        let marks: Vec<_> = output
             .spans
             .iter()
             .zip(&decor.changes)
-            .map(|(&(top, bottom), change)| {
-                (
-                    top - content_top,
-                    bottom - content_top,
-                    !change.old_lines.is_empty(),
-                    !change.new_lines.is_empty(),
-                )
+            .map(|(&(top, bottom), change)| RulerMark {
+                top: top - content_top,
+                bottom: bottom - content_top,
+                removed: !change.old_lines.is_empty(),
+                added: !change.new_lines.is_empty(),
             })
             .collect();
         diff.frame.new_spans = output.spans;
         diff.frame.new_clip = output.clip;
-        let ruler_rect = Rect::from_min_max(pos2(pane_rect.right(), rect.top()), rect.max);
-        if let Some(y) = decor::ruler(
-            ui,
-            ruler_rect,
-            &spans,
-            output.content_h,
-            output.viewport_h,
-            diff.scroll_y,
-        ) {
+        let lane = if wrap { 0.0 } else { LANE };
+        let ruler = Ruler {
+            rect: Rect::from_min_max(
+                pos2(pane_rect.right(), rect.top()),
+                rect.max - vec2(0.0, lane),
+            ),
+            area: diff.area(rect),
+            content_h: output.content_h,
+            viewport_h: output.viewport_h,
+            scroll_y: diff.scroll_y,
+        };
+        if let Some(y) = ruler.show(ui, marks) {
             diff.scroll_y = y;
             ui.ctx().request_repaint();
         }

@@ -174,7 +174,8 @@ fn render_thinking_body(ui: &mut Ui, scroll_id: Id, text: &str, live: bool) {
     let frame = Frame::new()
         .inner_margin(Margin {
             left: 12,
-            right: 4,
+            // The body's scroll bar sits here.
+            right: crate::ui::scrollbar::LANE as i8,
             top: 2,
             bottom: 2,
         })

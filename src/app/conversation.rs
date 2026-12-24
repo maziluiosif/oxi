@@ -898,6 +898,8 @@ impl OxiApp {
             .max_height(transcript_h)
             // Keep full height when the transcript is short so the composer stays bottom-anchored.
             .auto_shrink([false, false])
+            // The column leaves room for the bar (`chat_column_center_width`).
+            .content_margin(egui::Margin::ZERO)
             .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
             .scroll_source(egui::containers::scroll_area::ScrollSource {
                 drag: egui::containers::scroll_area::DragScroll::Never,

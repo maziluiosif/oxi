@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{
     self, CornerRadius, Frame, Id, Margin, Order, RichText, Sense, Stroke, TextEdit, Ui,
     text::CCursor, text::CCursorRange,
@@ -352,7 +353,7 @@ impl OxiApp {
                             .max_height(list_h)
                             .min_scrolled_height(list_h)
                             .auto_shrink([false, true])
-                            .show(ui, |ui| {
+                            .show_in_padding(ui, 4.0, |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 for (i, item) in items.iter().enumerate() {
                                     let is_selected = i == selected;

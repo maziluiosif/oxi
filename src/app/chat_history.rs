@@ -2,6 +2,7 @@
 //! with project and period filters and a search over titles and what was said. It starts on the
 //! current project.
 
+use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{self, Color32, CornerRadius, FontId, RichText, ScrollArea, Sense, Stroke, Ui};
 
@@ -303,7 +304,7 @@ impl OxiApp {
             .id_salt("history_list")
             .auto_shrink([false, false])
             .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-            .show(ui, |ui| {
+            .show_in_padding(ui, super::right_sidebar::PADDING, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for chat in chats {
                     let selected = current == Some(chat.key);

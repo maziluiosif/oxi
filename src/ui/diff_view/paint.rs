@@ -693,58 +693,23 @@ impl DiffView {
         !opened && response.clicked()
     }
 
-    pub(super) fn ruler(&mut self, ui: &mut Ui, rect: Rect) {
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, c_bg_main());
-        painter.vline(
-            rect.left() + 0.5,
-            rect.y_range(),
-            Stroke::new(1.0, c_border_subtle()),
-        );
-        let total = self.layout.total.max(1.0);
-        // Short diffs map 1:1 instead of stretching their few changes over the whole ruler.
-        let scale = rect.height() / total.max(self.viewport_h);
-        let lane = (rect.width() - 4.0) / 2.0;
-        for change in &self.layout.changes {
-            let y = rect.top() + change.y * scale;
-            let h = (change.h * scale).max(2.0);
-            if change.removed {
-                painter.rect_filled(
-                    Rect::from_min_size(pos2(rect.left() + 2.0, y), vec2(lane, h)),
-                    0.0,
-                    c_diff_del_fg().gamma_multiply(0.8),
-                );
-            }
-            if change.added {
-                painter.rect_filled(
-                    Rect::from_min_size(pos2(rect.left() + 2.0 + lane, y), vec2(lane, h)),
-                    0.0,
-                    c_diff_add_fg().gamma_multiply(0.8),
-                );
-            }
-        }
-        if total <= self.viewport_h {
-            return;
-        }
-        let thumb = Rect::from_min_size(
-            pos2(rect.left() + 1.0, rect.top() + self.scroll_y * scale),
-            vec2(rect.width() - 1.0, (self.viewport_h * scale).max(8.0)),
-        );
-        let response = ui.interact(rect, ui.id().with("diff_ruler"), Sense::click_and_drag());
-        painter.rect_filled(
-            thumb,
-            0.0,
-            c_text().gamma_multiply(if response.hovered() || response.dragged() {
-                0.16
-            } else {
-                0.08
-            }),
-        );
-        if (response.clicked() || response.dragged())
-            && let Some(pointer) = response.interact_pointer_pos()
-        {
-            let y = (pointer.y - rect.top()) / scale - self.viewport_h / 2.0;
-            self.pending_scroll = Some(y.clamp(0.0, total - self.viewport_h));
+    pub(super) fn ruler(&mut self, ui: &mut Ui, rect: Rect, area: Rect) {
+        let marks = self.layout.changes.iter().map(|change| RulerMark {
+            top: change.y,
+            bottom: change.y + change.h,
+            removed: change.removed,
+            added: change.added,
+        });
+        let ruler = Ruler {
+            rect,
+            area,
+            content_h: self.layout.total,
+            viewport_h: self.viewport_h,
+            scroll_y: self.scroll_y,
+        };
+        if let Some(y) = ruler.show(ui, marks) {
+            self.pending_scroll = Some(y);
+            ui.ctx().request_repaint();
         }
     }
 }

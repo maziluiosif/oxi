@@ -873,3 +873,62 @@ mod add_to_chat {
         assert!(chat::texts(&window).is_empty());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_terminals_scroll_bar_goes_through_its_scrollback() {
+    use egui_kittest::kittest::Queryable as _;
+    let bar = |harness: &egui_kittest::Harness<'_, OxiApp>| {
+        // Its sidebar's list may have one too.
+        harness
+            .query_all_by_role(egui::accesskit::Role::ScrollBar)
+            .map(|node| node.rect())
+            .find(|rect| rect.right() > 1000.0)
+    };
+    let window = |text: &str| {
+        let mut app = app(1);
+        app.open_terminal_tab();
+        let tab = app.terminal_tab_in_front().unwrap();
+        printed(&mut app, 0, tab, text);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1100.0, 700.0))
+            .build_ui_state(
+                |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
+                    0 => crate::theme::setup_style(ui.ctx()),
+                    _ => app.render_main_area(ui),
+                },
+                app,
+            );
+        harness.run_steps(4);
+        (harness, tab)
+    };
+    let up = |harness: &mut egui_kittest::Harness<'_, OxiApp>, tab| {
+        let root = harness.state().layout_root(0);
+        let shell = harness.state_mut().terminal_tabs.entry(&root, tab);
+        shell.session.as_ref().unwrap().rows_scrolled_up()
+    };
+
+    let (short, _) = window("one line\\n");
+    assert_eq!(bar(&short), None, "nothing to scroll");
+    // What a full-screen program shows has no scrollback, whatever was printed before.
+    let lines: String = (1..=300).map(|n| format!("line {n}\\n")).collect();
+    let (full_screen, _) = window(&format!("{lines}\\033[?1049h\\nfull screen"));
+    assert_eq!(bar(&full_screen), None);
+
+    let (mut long, tab) = window(&lines);
+    let lane = bar(&long).expect("there is scrollback");
+    assert_eq!(lane.width(), crate::ui::scrollbar::LANE);
+    assert_eq!(up(&mut long, tab), 0);
+    for pressed in [true, false] {
+        let pos = lane.center_top() + egui::vec2(0.0, 2.0);
+        long.event(egui::Event::PointerMoved(pos));
+        long.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        long.run_steps(2);
+    }
+    assert!(up(&mut long, tab) > 200, "{}", up(&mut long, tab));
+}
