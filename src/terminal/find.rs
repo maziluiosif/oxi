@@ -94,10 +94,12 @@ impl TerminalSession {
         } else {
             0
         };
+        self.apply_view(true);
         let Ok(mut parser) = self.parser.lock() else {
             return false;
         };
-        let top = parser.callbacks().scrolled_rows as i64;
+        self.applied_at = parser.callbacks().scrolled_rows;
+        let top = self.applied_at as i64;
         let screen = parser.screen_mut();
         let rows = (found.start.0 - top, found.end.0 - top);
         let history = history(screen);

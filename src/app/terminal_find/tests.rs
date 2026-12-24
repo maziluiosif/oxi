@@ -775,6 +775,51 @@ fn the_first_step_after_opening_goes_to_the_current_match_unless_that_shows() {
 }
 
 #[test]
+fn a_scrolled_back_view_stays_on_its_rows_while_output_streams_and_the_bar_is_open() {
+    let folder = chat::Folder::new();
+    let mut app = chat::app(&folder);
+    let tab = open_printing_tab(&mut app, "echo '<ready>'");
+    let mut window = window_of(app);
+    print(&mut window, tab, &lines(1, 100, &[40, 50, 100]));
+    press(&mut window, CMD, egui::Key::F);
+    type_text(&mut window, "error");
+    press(&mut window, egui::Modifiers::SHIFT, egui::Key::Enter);
+    let current = |window: &Harness<'_, OxiApp>| (highlighted(window).1, current_match(window));
+    let found = current(&window);
+    assert_eq!(found.0.as_deref(), Some("error 50"));
+    // The word selected with the mouse moves along with its line.
+    let (from, to) = (found.1[0].left_center(), found.1[0].right_center());
+    let inside = egui::vec2(2.0, 0.0);
+    select(&mut window, from + inside, to - inside);
+    let selected = |window: &Harness<'_, OxiApp>| session(window, tab).selected_line();
+    assert_eq!(selected(&window).as_deref(), Some("error"));
+
+    // More than a screenful.
+    print(&mut window, tab, &lines(101, 160, &[]));
+    window.run_steps(2);
+    assert_eq!(current(&window), found);
+    assert_eq!(selected(&window).as_deref(), Some("error"));
+
+    // A step before the new output is drawn.
+    print(&mut window, tab, &lines(161, 175, &[]));
+    press(&mut window, CMD_SHIFT, egui::Key::G);
+    let found = current(&window);
+    assert_eq!(found.0.as_deref(), Some("error 40"));
+    assert!(found.1[0].top() > field(&window).bottom());
+    print(&mut window, tab, &lines(176, 200, &[]));
+    window.run_steps(2);
+    assert_eq!(current(&window), found);
+
+    // At the bottom it follows the output.
+    press(&mut window, CMD, egui::Key::F);
+    type_text(&mut window, "line 200");
+    assert_eq!(session(&window, tab).rows_scrolled_up(), 0);
+    print(&mut window, tab, &lines(201, 210, &[]));
+    window.run_steps(2);
+    assert_eq!(session(&window, tab).rows_scrolled_up(), 0);
+}
+
+#[test]
 fn a_step_shows_the_match_below_the_bar_or_the_bar_goes_to_the_bottom() {
     let folder = chat::Folder::new();
     let mut app = chat::app(&folder);

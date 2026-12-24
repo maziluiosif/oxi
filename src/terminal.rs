@@ -102,6 +102,14 @@ struct TerminalSelection {
     pointer: Pos2,
 }
 
+impl TerminalSelection {
+    /// Stays on its text, which moved up by `rows`.
+    fn move_up(&mut self, rows: i64) {
+        self.anchor.0 -= rows;
+        self.focus.0 -= rows;
+    }
+}
+
 fn shell_cwd(cwd: &str) -> String {
     #[cfg(windows)]
     {
@@ -235,6 +243,8 @@ pub struct TerminalSession {
     selection: Option<TerminalSelection>,
     /// Scrollback view offset (rows up from the bottom) used when no app grabs the mouse.
     scroll_offset: usize,
+    /// How many rows had scrolled off the screen when `scroll_offset` was last applied.
+    applied_at: u64,
     /// Fractional lines accumulated by selection edge auto-scroll between frames.
     selection_scroll_remainder: f32,
 }
@@ -571,6 +581,7 @@ impl TerminalSession {
             mouse: MouseState::default(),
             selection: None,
             scroll_offset: 0,
+            applied_at: 0,
             selection_scroll_remainder: 0.0,
         })
     }
@@ -875,10 +886,10 @@ impl TerminalSession {
         if let Ok(mut p) = self.parser.lock() {
             let scrolled = set_screen_size(p.screen_mut(), rows, cols);
             p.callbacks_mut().scrolled_rows += u64::from(scrolled);
-            let scrolled = i64::from(scrolled);
+            // They don't move the view, which ends in the same row as before.
+            self.applied_at += u64::from(scrolled);
             if let Some(selection) = self.selection.as_mut() {
-                selection.anchor.0 -= scrolled;
-                selection.focus.0 -= scrolled;
+                selection.move_up(scrolled.into());
             }
         }
         self.output_generation.fetch_add(1, Ordering::Relaxed);
@@ -914,13 +925,8 @@ impl TerminalSession {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
         self.handle_mouse(ui, rect, lane, cell_w, cell_h, &resp);
-        // Apply scrollback view (no-op when an app has grabbed the mouse / offset is 0).
-        // `set_scrollback` clamps to the buffer length; read the offset back so further
-        // wheel deltas accumulate from the effective position.
-        if let Ok(mut p) = self.parser.lock() {
-            p.screen_mut().set_scrollback(self.scroll_offset);
-            self.scroll_offset = p.screen().scrollback();
-        }
+        // While finding, the view belongs to the match, not to the output that streams in.
+        self.apply_view(find.is_some());
 
         let focused = resp.has_focus();
         if focused {
@@ -945,6 +951,27 @@ impl TerminalSession {
             response: resp,
             focused,
         }
+    }
+
+    /// Applies the scrollback view (no-op when an app has grabbed the mouse / offset is 0). With
+    /// `hold`, one that is scrolled back stays on its rows, whatever scrolled off the screen since
+    /// the last time.
+    fn apply_view(&mut self, hold: bool) {
+        let Ok(mut parser) = self.parser.lock() else {
+            return;
+        };
+        let scrolled_rows = parser.callbacks().scrolled_rows;
+        let scrolled = scrolled_rows - std::mem::replace(&mut self.applied_at, scrolled_rows);
+        if hold && self.scroll_offset > 0 {
+            self.scroll_offset += scrolled as usize;
+            if let Some(selection) = self.selection.as_mut() {
+                selection.move_up(scrolled as i64);
+            }
+        }
+        // `set_scrollback` clamps to the buffer length; read the offset back so further
+        // wheel deltas accumulate from the effective position.
+        parser.screen_mut().set_scrollback(self.scroll_offset);
+        self.scroll_offset = parser.screen().scrollback();
     }
 
     /// How far up the scrollback the view is.
