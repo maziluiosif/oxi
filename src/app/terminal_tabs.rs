@@ -494,18 +494,18 @@ impl OxiApp {
         };
         let mut focus = shell.focus_next_frame;
         // Each terminal and its find bar have their own ids, so egui keeps focus per terminal.
-        let drawn = ui
+        let (drawn, bar) = ui
             .push_id(("terminal_tab", &root, tab), |ui| {
-                if shell.find.is_open() {
-                    let field = ui.id().with("find");
-                    focus |= shell.find.bar(ui, field, session);
-                }
+                shell.find.refresh(ui.ctx(), session);
                 let (_, rect) = ui.allocate_space(ui.available_size());
-                session.ui_with_find(ui, rect, &mut focus, shell.find.overlay())
+                let drawn = session.ui_with_find(ui, rect, &mut focus, shell.find.overlay());
+                let (id, pane) = (ui.id().with("find"), drawn.response.rect);
+                let bar = shell.find.show_bar(ui.ctx(), id, pane, session);
+                (drawn, bar)
             })
             .inner;
-        shell.focus_next_frame = focus;
-        if drawn.focused || shell.find.field_focused() {
+        shell.focus_next_frame = focus || bar.closed;
+        if drawn.focused || shell.find.has_focus() {
             shell.focused_in = Some(frame);
         }
         let mut add_to_chat = false;
@@ -532,11 +532,9 @@ impl OxiApp {
             });
         }
         let exited = can_restart && session.has_ended();
-        // Below the find bar.
-        let rect = drawn.response.rect;
         let restart = match failed {
-            Some(failed) => restart_note(ui, rect, &failed, c_danger()),
-            None => exited && restart_note(ui, rect, "Shell exited", c_text_muted()),
+            Some(failed) => restart_note(ui, bar.below, &failed, c_danger()),
+            None => exited && restart_note(ui, bar.below, "Shell exited", c_text_muted()),
         };
         if add_to_chat {
             self.add_terminal_tab_to_chat(ui.ctx(), tab);
@@ -547,10 +545,9 @@ impl OxiApp {
     }
 
     /// Carries out ⌘F / Ctrl+F for the terminal tab in front, and while its find bar is open
-    /// ⌘G / Ctrl+G, with Shift too, and the bar's Escape. Takes the key out of the input so the
-    /// shell never sees it.
+    /// ⌘G / Ctrl+G and F3, with Shift too, and the bar's Escape. Takes the key out of the input so
+    /// the shell never sees it.
     pub(crate) fn handle_terminal_tab_find_keys(&mut self, ctx: &egui::Context) {
-        let focus = self.key_focus(ctx);
         // Settings has a find of its own.
         if self.conv.settings_page.open || self.conv.editor.file_picker_open {
             return;
@@ -567,15 +564,14 @@ impl OxiApp {
             shell.find.open(session);
             return;
         }
-        if focus != KeyFocus::TerminalTab || !shell.find.is_open() {
+        if !shell.find.is_open() {
             return;
         }
         if let Some(forward) = ctx.input_mut(take_step_key) {
             shell.find.step(ctx, session, forward);
-        } else if shell.find.field_focused() && ctx.input_mut(take_escape_key) {
+        } else if shell.find.has_focus() && ctx.input_mut(take_escape_key) {
             // Here rather than in the bar: an approval drawn before it would be denied.
-            shell.find.close();
-            shell.focus_next_frame = true;
+            shell.focus_next_frame |= shell.find.escape(ctx);
         }
     }
 
@@ -663,7 +659,7 @@ fn failed_to_start(ui: &mut Ui, rect: egui::Rect, failed: &str) -> bool {
     crate::ui::chrome::mini_button_accent(&mut ui, "Restart").clicked()
 }
 
-/// Shows `note` and a "Restart" button at the top right of the terminal drawn at `rect`. Returns
+/// Shows `note` and a "Restart" button at the top right of `rect`, in the terminal. Returns
 /// whether the button was pressed. They lie over the terminal, so its lines stay where they are.
 fn restart_note(ui: &mut Ui, rect: egui::Rect, note: &str, color: egui::Color32) -> bool {
     let mut row = rect.shrink(SPACE_XS);

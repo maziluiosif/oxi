@@ -96,7 +96,6 @@ impl FindBarState {
     }
 
     /// Whether something in the bar had the keys when it was last drawn.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the terminal's (ticket 03)"))]
     pub fn has_focus(&self) -> bool {
         self.has_focus
     }
@@ -124,13 +123,6 @@ pub enum FindCount {
     /// `current` counts from 0.
     Matches { current: usize, total: usize },
     /// The query is no regular expression.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "for surfaces with a regex option (tickets 02 to 04)"
-        )
-    )]
     InvalidPattern,
 }
 
@@ -145,7 +137,6 @@ pub struct FindOption<'a> {
 }
 
 /// The options that mean the same on every surface.
-#[cfg_attr(not(test), expect(dead_code, reason = "tickets 02 to 04"))]
 impl<'a> FindOption<'a> {
     pub fn regex(on: &'a mut bool) -> Self {
         Self {

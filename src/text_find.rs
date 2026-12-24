@@ -56,6 +56,10 @@ impl FindPattern {
     }
 
     /// Whether anything in `text` matches.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the chat's options (ticket 04)")
+    )]
     pub(crate) fn is_match(&self, text: &str) -> bool {
         self.matches(text).next().is_some()
     }
