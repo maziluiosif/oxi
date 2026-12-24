@@ -87,23 +87,25 @@ impl TerminalSession {
     }
 
     /// Scrolls to `found`, unless it shows already below the top `covered` rows. When it
-    /// [can't](Self::can_clear) get there, they don't count.
-    pub(crate) fn scroll_to_match(&mut self, found: &TerminalFindMatch, covered: u16) {
+    /// [can't](Self::can_clear) get there, they don't count. Whether the view moved.
+    pub(crate) fn scroll_to_match(&mut self, found: &TerminalFindMatch, covered: u16) -> bool {
         let covered = if self.can_clear(found, covered) {
             covered
         } else {
             0
         };
         let Ok(mut parser) = self.parser.lock() else {
-            return;
+            return false;
         };
         let top = parser.callbacks().scrolled_rows as i64;
         let screen = parser.screen_mut();
         let rows = (found.start.0 - top, found.end.0 - top);
         let history = history(screen);
         let (height, _) = screen.size();
-        self.scroll_offset = offset_showing(rows, height, covered, history, self.scroll_offset);
+        let view = self.scroll_offset;
+        self.scroll_offset = offset_showing(rows, height, covered, history, view);
         screen.set_scrollback(self.scroll_offset);
+        self.scroll_offset != view
     }
 
     /// Whether `found` can scroll clear of the top `covered` rows: a match in the first rows of

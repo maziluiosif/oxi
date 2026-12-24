@@ -25,6 +25,8 @@ pub(crate) struct TerminalFindState {
     /// Of `search`, oldest first.
     matches: Vec<TerminalFindMatch>,
     current: usize,
+    /// Whether the terminal was scrolled to the current match since the bar opened.
+    seen: bool,
     /// `None` when the next scan doesn't have to wait.
     last_scan_at: Option<Instant>,
 }
@@ -62,6 +64,7 @@ impl TerminalFindState {
         self.search = None;
         self.matches.clear();
         self.current = 0;
+        self.seen = false;
         self.last_scan_at = None;
     }
 
@@ -87,6 +90,7 @@ impl TerminalFindState {
         let selection = session.selected_line();
         let short = |text: &String| text.chars().count() <= MAX_SELECTED_QUERY;
         self.bar.open(ctx, selection.filter(short));
+        self.seen = false;
         // Catches up at once with what was printed while it was closed.
         self.last_scan_at = None;
     }
@@ -100,7 +104,8 @@ impl TerminalFindState {
         closes
     }
 
-    /// Steps to the next or previous match, around the ends, and scrolls `session` to it.
+    /// Steps to the next or previous match, around the ends, and scrolls `session` to it. The first
+    /// step after opening, which scrolls nothing, goes to the current match if that is out of view.
     pub(super) fn step(
         &mut self,
         ctx: &egui::Context,
@@ -109,7 +114,7 @@ impl TerminalFindState {
     ) {
         self.refresh(ctx, session);
         let count = self.matches.len();
-        if count == 0 {
+        if count == 0 || (!self.seen && self.reveal_current(ctx, session)) {
             return;
         }
         self.current = if forward {
@@ -120,11 +125,12 @@ impl TerminalFindState {
         self.reveal_current(ctx, session);
     }
 
-    /// Scrolls `session` to the current match, clear of the bar.
-    fn reveal_current(&self, ctx: &egui::Context, session: &mut TerminalSession) {
-        if let Some(current) = self.matches.get(self.current) {
-            session.scroll_to_match(current, self.covered_rows(ctx));
-        }
+    /// Scrolls `session` to the current match, clear of the bar. Whether it had to.
+    fn reveal_current(&mut self, ctx: &egui::Context, session: &mut TerminalSession) -> bool {
+        self.seen = true;
+        let covered = self.covered_rows(ctx);
+        let current = self.matches.get(self.current);
+        current.is_some_and(|current| session.scroll_to_match(current, covered))
     }
 
     /// How many rows the bar covers at the top of the terminal.

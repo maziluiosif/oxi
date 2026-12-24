@@ -724,6 +724,57 @@ fn the_bar_floats_so_opening_and_closing_it_neither_resizes_nor_scrolls_the_term
 }
 
 #[test]
+fn the_first_step_after_opening_goes_to_the_current_match_unless_that_shows() {
+    let steps = [
+        (NONE, egui::Key::Enter, "1 of 3", "2 of 3"),
+        (egui::Modifiers::SHIFT, egui::Key::Enter, "2 of 3", "1 of 3"),
+        (CMD, egui::Key::G, "1 of 3", "2 of 3"),
+    ];
+    for (modifiers, key, next, after) in steps {
+        let folder = chat::Folder::new();
+        let mut app = chat::app(&folder);
+        let tab = open_printing_tab(&mut app, "echo '<ready>'");
+        let mut window = window_of(app);
+        print(&mut window, tab, &lines(1, 100, &[50, 60, 100]));
+        window.run_steps(1);
+        let at = window.ctx.content_rect().center();
+        let line = loop {
+            let mut lines = painted(&window).into_iter();
+            if let Some((line, _)) = lines.find(|(_, text)| text.trim_end() == "error 60") {
+                break line;
+            }
+            scroll_up(&mut window, at);
+        };
+        select(
+            &mut window,
+            line + egui::vec2(2.0, 8.0),
+            line + egui::vec2(38.0, 8.0),
+        );
+        let view = session(&window, tab).rows_scrolled_up();
+
+        // Opening starts at the newest match and scrolls nothing.
+        press(&mut window, CMD, egui::Key::F);
+        assert_eq!(query(&window).as_deref(), Some("error"));
+        assert_eq!(count(&window).as_deref(), Some("3 of 3"));
+        assert_eq!(session(&window, tab).rows_scrolled_up(), view);
+        assert_eq!(highlighted(&window).1, None, "out of view");
+
+        press(&mut window, modifiers, key);
+        assert_eq!(count(&window).as_deref(), Some("3 of 3"), "{key:?}");
+        assert_eq!(highlighted(&window).1.as_deref(), Some("error 100"));
+        press(&mut window, modifiers, key);
+        assert_eq!(count(&window).as_deref(), Some(next), "{key:?}");
+
+        // It still shows when the bar opens again, so the step goes on from it.
+        press(&mut window, NONE, egui::Key::Escape);
+        press(&mut window, CMD, egui::Key::F);
+        assert_eq!(count(&window).as_deref(), Some(next));
+        press(&mut window, modifiers, key);
+        assert_eq!(count(&window).as_deref(), Some(after), "{key:?}");
+    }
+}
+
+#[test]
 fn a_step_shows_the_match_below_the_bar_or_the_bar_goes_to_the_bottom() {
     let folder = chat::Folder::new();
     let mut app = chat::app(&folder);
