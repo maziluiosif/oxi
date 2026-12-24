@@ -26,6 +26,12 @@ pub(crate) fn is_query(text: &str) -> bool {
 #[derive(Debug)]
 pub(crate) struct InvalidPattern;
 
+impl std::fmt::Display for InvalidPattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Invalid pattern")
+    }
+}
+
 /// A query, compiled once to search any number of texts with. An empty query matches nothing.
 ///
 /// Literal queries are escaped and run through the same engine, so case folding is Unicode-aware
@@ -82,8 +88,7 @@ fn is_whole_word(text: &str, range: &Range<usize>) -> bool {
 #[derive(Default)]
 pub(crate) struct FindResults {
     pub ranges: Vec<Range<usize>>,
-    /// Set when the query is not a valid regular expression.
-    pub error: Option<String>,
+    pub error: Option<InvalidPattern>,
     /// Kept for `$1`-style replacement expansion in regex mode.
     pattern: Option<FindPattern>,
 }
@@ -99,8 +104,8 @@ pub(crate) fn find_matches(content: &str, query: &str, options: FindOptions) -> 
             error: None,
             pattern: Some(pattern),
         },
-        Err(InvalidPattern) => FindResults {
-            error: Some("Invalid pattern".to_owned()),
+        Err(error) => FindResults {
+            error: Some(error),
             ..Default::default()
         },
     }

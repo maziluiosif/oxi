@@ -819,21 +819,21 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.app().conv.git_ui.tab = GitTab::Changes;
         let ctx = rec.harness.ctx.clone();
         let app = rec.app();
-        app.conv.editor.followed.find.query = "ordered".into();
+        app.conv.editor.followed.find.bar.query = "ordered".into();
         let pane = app.followed_pane().expect("the file is in front");
         app.conv.editor.open_find(&ctx, &pane, false);
         rec.harness.run_steps(4);
         rec.still("editor-find");
         let group = &mut rec.app().conv.editor.followed;
-        group.find.replace_open = true;
-        group.find.replacement = "sorted".into();
-        group.find_options.whole_word = true;
+        group.find.bar.replace_open = true;
+        group.find.bar.replacement = "sorted".into();
+        group.find.options.whole_word = true;
         rec.harness.run_steps(4);
         rec.still("editor-find-replace");
-        rec.app().conv.editor.followed.find.query = "no such text".into();
+        rec.app().conv.editor.followed.find.bar.query = "no such text".into();
         rec.harness.run_steps(4);
         rec.still("editor-find-none");
-        let find = &mut rec.app().conv.editor.followed.find;
+        let find = &mut rec.app().conv.editor.followed.find.bar;
         find.close();
         find.replace_open = false;
         // Sublime-style editor preferences: bigger font, caret line, white space, no minimap.

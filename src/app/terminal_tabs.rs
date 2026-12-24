@@ -31,10 +31,10 @@ use super::layout::{Command, TabId, TabKey};
 use super::layouts::{Renaming, TabAt};
 use super::sidebar::{RenameEdit, rename_field};
 use super::tab_strip::StripTab;
-use super::terminal_find::{TerminalFindState, take_escape_key, take_find_key, take_step_key};
+use super::terminal_find::{TerminalFindState, take_find_key, take_step_key};
 use crate::terminal::{TerminalSession, scrollback};
 use crate::theme::*;
-use crate::ui::find_bar::FindBarState;
+use crate::ui::find_bar::{FindBarState, take_escape};
 
 mod from_chat;
 mod go_to;
@@ -590,7 +590,7 @@ impl OxiApp {
         // A bar without room for it can't have the keys. The terminal has them then, and nothing
         // else would close the search.
         let without_room = has_keys && !shell.find.bar.has_room() && !egui::Popup::is_any_open(ctx);
-        if (shell.find.has_focus() || without_room) && ctx.input_mut(take_escape_key) {
+        if (shell.find.has_focus() || without_room) && ctx.input_mut(take_escape) {
             // Here rather than in the bar: an approval drawn before it would be denied.
             shell.focus_next_frame |= shell.find.escape(ctx);
         }

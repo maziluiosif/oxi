@@ -41,7 +41,7 @@ struct Search {
     chat: (usize, usize),
     fingerprint: u64,
     /// Where the matching units start.
-    matches: Arc<Vec<usize>>,
+    matches: Vec<usize>,
 }
 
 impl ChatFind {
@@ -54,25 +54,17 @@ impl ChatFind {
         self.search.as_ref()?.pattern.as_ref().ok().cloned()
     }
 
-    /// What the last search found.
-    fn count(&self) -> FindCount {
-        match &self.search {
-            Some(search) if search.pattern.is_err() => FindCount::InvalidPattern,
-            search => FindCount::Matches {
-                current: self.current,
-                total: search.as_ref().map_or(0, |search| search.matches.len()),
-            },
-        }
+    /// Where the unit of the current match starts.
+    pub(super) fn current_match(&self) -> Option<usize> {
+        self.search.as_ref()?.matches.get(self.current).copied()
     }
 
     /// Steps to the next or previous match, around the ends, and scrolls to it.
     fn step(&mut self, forward: bool) {
-        let FindCount::Matches {
-            total: total @ 1.., ..
-        } = self.count()
-        else {
+        let total = self.search.as_ref().map_or(0, |last| last.matches.len());
+        if total == 0 {
             return;
-        };
+        }
         self.current = if forward {
             (self.current + 1) % total
         } else {
@@ -163,7 +155,7 @@ impl OxiApp {
     /// Escape with the find bar of the chat at `key` open: closes what the bar has open, then the
     /// bar.
     pub(crate) fn escape_chat_find(&mut self, ctx: &egui::Context, key: SessionKey) {
-        if !self.transcript_mut(key).find.bar.close_menu(ctx) {
+        if self.transcript_mut(key).find.bar.escape(ctx) {
             self.close_chat_find(key);
         }
     }
@@ -181,19 +173,15 @@ impl OxiApp {
             .is_some_and(|transcript| transcript.find.is_open())
     }
 
-    /// The matches of the chat at `key` while its find bar is open, cached until the query, an
-    /// option or the transcript changes.
-    pub(super) fn chat_find_matches(
-        &mut self,
-        key: SessionKey,
-        units: &[(usize, usize)],
-    ) -> Arc<Vec<usize>> {
+    /// Searches the `units` of the chat at `key` again while its find bar is open, if the query, an
+    /// option or the transcript changed.
+    pub(super) fn search_chat(&mut self, key: SessionKey, units: &[(usize, usize)]) {
         let (wi, si) = (key.workspace_idx, key.session_idx);
         let chat = self.session_by_key(key).chat_id;
         let messages = &self.conv.workspaces[wi].sessions[si].messages;
         let find = &mut self.conv.transcripts.chat_mut(chat).find;
         if !find.is_open() {
-            return Arc::default();
+            return;
         }
         let fingerprint = {
             use std::hash::{Hash, Hasher};
@@ -211,15 +199,16 @@ impl OxiApp {
         });
         let pattern = match last {
             Some(last) if last.chat == (wi, si) && last.fingerprint == fingerprint => {
-                return Arc::clone(&find.search.insert(last).matches);
+                find.search = Some(last);
+                return;
             }
             Some(last) => last.pattern,
             None => FindPattern::new(&find.bar.query, find.options).map(Arc::new),
         };
-        let matches = Arc::new(match &pattern {
+        let matches = match &pattern {
             Ok(pattern) => matching_units(messages, units, pattern, find.include_tools),
             Err(InvalidPattern) => Vec::new(),
-        });
+        };
         find.current = find.current.min(matches.len().saturating_sub(1));
         find.search = Some(Search {
             query: find.bar.query.clone(),
@@ -228,9 +217,8 @@ impl OxiApp {
             pattern,
             chat: (wi, si),
             fingerprint,
-            matches: Arc::clone(&matches),
+            matches,
         });
-        matches
     }
 
     /// The find bar of the chat at `key` over its transcript, which shows in `pane`, and in `above`
@@ -249,16 +237,20 @@ impl OxiApp {
         // No scrolling gets such a match from under the bar.
         let stuck = unscrolled.is_some_and(|rect| rect.intersects(find.bar.top_area(pane)));
         let at_bottom = stuck && above.height() >= find.bar.clearance();
+        let search = find.search.as_ref();
+        let invalid = search.is_some_and(|search| search.pattern.is_err());
+        let total = search.map_or(0, |search| search.matches.len());
+        let [regex, case_sensitive, whole_word] = FindOption::all(&mut find.options);
         let shown = FindBar {
             // Each chat's own, so two chats side by side can each show one.
             id: transcript.scroll_id.with("chat_find_bar"),
             hint: "Find in chat",
             pane: if at_bottom { above } else { pane },
-            count: find.count(),
+            count: FindCount::new(invalid, find.current, total),
             options: &mut [
-                FindOption::regex(&mut find.options.regex),
-                FindOption::case_sensitive(&mut find.options.case_sensitive),
-                FindOption::whole_word(&mut find.options.whole_word),
+                regex,
+                case_sensitive,
+                whole_word,
                 FindOption {
                     label: ToggleLabel::Icon(ICON_TERMINAL),
                     name: "Include tool outputs",
@@ -278,7 +270,7 @@ impl OxiApp {
         if let Some(forward) = shown.step {
             // In the matches of what was typed in the same frame.
             let units = super::transcript_units(&self.session_by_key(key).messages);
-            self.chat_find_matches(key, &units);
+            self.search_chat(key, &units);
             self.transcript_mut(key).find.step(forward);
         }
         if shown.close {

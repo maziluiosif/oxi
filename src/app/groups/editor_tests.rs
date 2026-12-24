@@ -137,14 +137,14 @@ fn tab_of(window: &Window, name: &str) -> TabId {
     tab.expect("the file has a tab").tab()
 }
 
-/// What the open Find panels search for and the match each is on, left to right.
+/// What the open find bars search for and the match each is on, left to right.
 fn finds(window: &Window) -> Vec<(String, usize)> {
     let app = window.state();
     let panes = app.editor_panes();
     let groups = panes.iter().map(|pane| app.conv.editor.group_editor(pane));
     groups
         .filter(|group| group.find.is_open())
-        .map(|group| (group.find.query.clone(), group.find_active_match))
+        .map(|group| (group.find.bar.query.clone(), group.find.current))
         .collect()
 }
 

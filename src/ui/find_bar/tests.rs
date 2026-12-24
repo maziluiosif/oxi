@@ -14,9 +14,7 @@ struct Surface {
     pane: Rect,
     find: FindBarState,
     count: FindCount,
-    regex: bool,
-    case_sensitive: bool,
-    whole_word: bool,
+    options: FindOptions,
     tools: bool,
     replace: bool,
     at_bottom: bool,
@@ -36,9 +34,7 @@ impl Surface {
                 current: 2,
                 total: 12,
             },
-            regex: false,
-            case_sensitive: false,
-            whole_word: false,
+            options: FindOptions::default(),
             tools: false,
             replace: false,
             at_bottom: false,
@@ -48,15 +44,16 @@ impl Surface {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        let [regex, case_sensitive, whole_word] = FindOption::all(&mut self.options);
         let told = FindBar {
             id: egui::Id::new("bar"),
             hint: "Find",
             pane: self.pane,
             count: self.count,
             options: &mut [
-                FindOption::regex(&mut self.regex),
-                FindOption::case_sensitive(&mut self.case_sensitive),
-                FindOption::whole_word(&mut self.whole_word),
+                regex,
+                case_sensitive,
+                whole_word,
                 FindOption {
                     label: ToggleLabel::Icon(ICON_TERMINAL),
                     name: "Include tool outputs",
@@ -212,7 +209,7 @@ fn folded_options_are_in_a_menu_whose_button_is_tinted_while_any_is_on() {
     click(&mut window, "Search options");
     assert!(!is_on(&window, "Regular expression"));
     click(&mut window, "Regular expression");
-    assert!(window.state().regex);
+    assert!(window.state().options.regex);
     click(&mut window, "Include tool outputs");
     assert!(window.state().tools, "the menu stays open");
     assert!(is_on(&window, "Search options"));
@@ -247,13 +244,12 @@ fn a_surface_that_takes_escape_itself_closes_the_menu_first() {
     let mut window = window(Surface::new(FOLDED));
     click(&mut window, "Search options");
     let ctx = window.ctx.clone();
-    assert!(window.state_mut().find.close_menu(&ctx));
+    assert!(!window.state_mut().find.escape(&ctx));
     window.run_steps(3);
     assert!(!has(&window, "Regular expression"));
-    assert!(
-        !window.state_mut().find.close_menu(&ctx),
-        "nothing to close"
-    );
+    assert!(window.state().find.is_open());
+    assert!(window.state_mut().find.escape(&ctx));
+    assert!(!window.state().find.is_open());
 }
 
 #[test]
@@ -271,8 +267,8 @@ fn an_options_shortcut_works_while_the_bar_has_the_keys_and_only_then() {
         press(&mut window, mods, Key::W);
         press(&mut window, mods, Key::C);
         let on = |window: &Window| {
-            let surface = window.state();
-            (surface.regex, surface.case_sensitive, surface.whole_word)
+            let options = window.state().options;
+            (options.regex, options.case_sensitive, options.whole_word)
         };
         assert_eq!(on(&window), (true, true, false));
         assert_eq!(told(&mut window), ["changed"; 4]);

@@ -62,7 +62,7 @@ pub(crate) use editor_pane::{EditorGroup, EditorPane, GroupEditor, OtherGroups};
 pub(crate) use editor_tabs::digit;
 pub(crate) use file_picker::{PickerCache, PickerOutline, workspace_file_list};
 pub(crate) use file_tabs::{FileTabAction, FileTabLook, FileTabState};
-pub(crate) use find_replace::{FindCache, FindView};
+pub(crate) use find_replace::EditorFind;
 pub(crate) use hot_exit::FileDrafts;
 pub(crate) use line_layout::hanging_paragraph;
 pub(crate) use minimap::MinimapGeometry;

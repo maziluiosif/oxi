@@ -21,13 +21,11 @@ use std::sync::LazyLock;
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{Context, Id, Rect};
 
-use crate::ui::find_bar::FindBarState;
-
 use super::super::OxiApp;
 use super::super::layout::{GroupId, TabId, TabKey};
 use super::super::state::{EditorDocument, EditorState};
 use super::file_tabs::document_key;
-use super::{DocumentDiff, DocumentId, EditorLayoutCache, FindCache, FindOptions, FindView};
+use super::{DocumentDiff, DocumentId, EditorFind, EditorLayoutCache};
 use super::{MinimapGeometry, editor_body::forget_layout};
 
 /// A group of a worktree, by the worktree's layout root.
@@ -48,36 +46,7 @@ pub(crate) struct EditorPane {
 /// A group's find bar, and what its editor last drew.
 #[derive(Default)]
 pub struct GroupEditor {
-    /// The bar, with the query and the replacement.
-    pub find: FindBarState,
-    /// Regex / case-sensitive / whole-word toggles.
-    pub find_options: FindOptions,
-    /// The document searched last. The rest is about its matches.
-    pub find_document: Option<DocumentId>,
-    /// Selected occurrence in the document's current search results.
-    pub find_active_match: usize,
-    /// Byte offset the incremental search starts from: the editor selection when Find opened.
-    pub find_origin_byte: usize,
-    /// Matches for the document, reused until its text, the query or the options change.
-    pub find_cache: Option<FindCache>,
-    /// Whether the search or the user went to `find_active_match`: closing Find selects it.
-    pub find_has_navigated: bool,
-    /// Whether `find_active_match` was in view when Find opened, or was gone to since. The next
-    /// step goes on from it, and otherwise to it.
-    pub find_seen: bool,
-    /// The bar or its Replace row just opened: see on the next frame where the match shows.
-    pub find_look: bool,
-    /// The bar is at the bottom until the next match: it opened over the current one.
-    pub find_at_bottom: bool,
-    /// Where the text was drawn, for the bar that is drawn over it next.
-    pub find_view: Option<FindView>,
-    /// Move the editor caret to `find_active_match` on the next render of this document. In
-    /// another one, which came to the front since, it is another text.
-    pub find_select_pending: Option<DocumentId>,
-    /// Reveal `find_active_match` without moving the editor caret or taking focus from Find.
-    pub find_reveal_pending: bool,
-    /// Return keyboard focus to the editor after Find is closed, preserving its current match.
-    pub find_focus_editor_pending: bool,
+    pub(crate) find: EditorFind,
     /// Primary editor selection (sorted char indices) as of the last editor frame.
     pub editor_selection_chars: Option<(usize, usize)>,
     /// Last caret char index observed in the document, resolved to a byte offset only when a

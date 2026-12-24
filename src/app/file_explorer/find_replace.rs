@@ -8,12 +8,12 @@ use eframe::egui::{self, Rect, vec2};
 
 use crate::app::state::EditorState;
 use crate::text_find::is_query;
-use crate::ui::find_bar::{FindBar, FindCount, FindOption};
+use crate::ui::find_bar::{FindBar, FindBarState, FindCount, FindOption};
 
 use super::super::OxiApp;
 use super::editor_logic::{char_index_to_byte, clamp_byte_range};
 use super::editor_paint::byte_range_rects;
-use super::{EditorLayoutCache, EditorPane, FindOptions, FindResults, GroupEditor, find_matches};
+use super::{DocumentId, EditorLayoutCache, EditorPane, FindOptions, FindResults, find_matches};
 
 /// Matches of the Find query in one document revision.
 pub(crate) struct FindCache {
@@ -23,6 +23,42 @@ pub(crate) struct FindCache {
     query: String,
     options: FindOptions,
     results: Arc<FindResults>,
+}
+
+/// An editor group's search, and the state of its find bar. Closing the bar keeps the query and the
+/// options.
+#[derive(Default)]
+pub(crate) struct EditorFind {
+    /// With the query and the replacement.
+    pub(in crate::app) bar: FindBarState,
+    pub(in crate::app) options: FindOptions,
+    /// The document searched last. The rest is about its matches.
+    document: Option<DocumentId>,
+    /// The current one of the matches.
+    pub(in crate::app) current: usize,
+    /// Byte offset the incremental search starts from: the editor selection when Find opened.
+    origin_byte: usize,
+    /// Matches for the document, reused until its text, the query or the options change.
+    cache: Option<FindCache>,
+    /// Whether the search or the user went to the current match: closing Find selects it.
+    navigated: bool,
+    /// Whether the current match was in view when Find opened, or was gone to since. The next step
+    /// goes on from it, and otherwise to it.
+    seen: bool,
+    /// The bar or its Replace row just opened over the text, or another document came under it: see
+    /// on the next frame where the match shows.
+    just_opened: bool,
+    /// The bar is at the bottom until the next match: it opened over the current one.
+    at_bottom: bool,
+    /// Where the text was drawn, for the bar that is drawn over it next.
+    pub(super) view: Option<FindView>,
+    /// Move the editor caret to the current match on the next render of this document. In another
+    /// one, which came to the front since, it is another text.
+    pub(super) select_pending: Option<DocumentId>,
+    /// Reveal the current match without moving the editor caret or taking focus from Find.
+    pub(super) reveal_pending: bool,
+    /// Return keyboard focus to the editor after Find is closed, preserving its current match.
+    pub(in crate::app) focus_editor_pending: bool,
 }
 
 /// Where the text the find bar is over was last drawn, on screen.
@@ -94,26 +130,26 @@ impl EditorState {
         let (group, Some(document)) = self.parts_of(pane) else {
             return Arc::default();
         };
-        if let Some(cache) = &group.find_cache
+        if let Some(cache) = &group.find.cache
             && cache.revision == document.content_revision
             && cache.content_len == document.content.len()
             && cache.path == document.path
-            && cache.options == group.find_options
-            && cache.query == group.find.query
+            && cache.options == group.find.options
+            && cache.query == group.find.bar.query
         {
             return Arc::clone(&cache.results);
         }
         let results = Arc::new(find_matches(
             &document.content,
-            &group.find.query,
-            group.find_options,
+            &group.find.bar.query,
+            group.find.options,
         ));
-        group.find_cache = Some(FindCache {
+        group.find.cache = Some(FindCache {
             path: document.path.clone(),
             revision: document.content_revision,
             content_len: document.content.len(),
-            query: group.find.query.clone(),
-            options: group.find_options,
+            query: group.find.bar.query.clone(),
+            options: group.find.options,
             results: Arc::clone(&results),
         });
         results
@@ -165,20 +201,20 @@ impl EditorState {
         let group = self.group_editor_mut(pane);
         // The text has no caret while the bar has the keys.
         let same_search = group.find.is_open()
-            && caret.is_none_or(|caret| caret == group.find_origin_byte)
+            && caret.is_none_or(|caret| caret == group.find.origin_byte)
             && query
                 .as_ref()
-                .is_none_or(|query| *query == group.find.query);
-        group.find.open(ctx, query);
-        group.find.replace_open |= replace;
-        group.find_look = true;
+                .is_none_or(|query| *query == group.find.bar.query);
+        group.find.bar.open(ctx, query);
+        group.find.bar.replace_open |= replace;
+        group.find.just_opened = true;
         if same_search {
             return true;
         }
-        group.find_document = document;
-        group.find_origin_byte = caret.unwrap_or(0);
-        group.find_select_pending = None;
-        group.find_focus_editor_pending = false;
+        group.find.document = document;
+        group.find.origin_byte = caret.unwrap_or(0);
+        group.find.select_pending = None;
+        group.find.focus_editor_pending = false;
         self.find_from_caret(pane);
         true
     }
@@ -188,13 +224,13 @@ impl EditorState {
     fn find_from_caret(&mut self, pane: &EditorPane) -> bool {
         let results = self.find_results(pane);
         let group = self.group_editor_mut(pane);
-        let origin = group.find_origin_byte;
+        let origin = group.find.origin_byte;
         let mut ranges = results.ranges.iter();
-        group.find_active_match = ranges.position(|range| range.start >= origin).unwrap_or(0);
-        group.find_has_navigated = false;
-        group.find_seen = false;
-        group.find_reveal_pending = false;
-        group.find_at_bottom = false;
+        group.find.current = ranges.position(|range| range.start >= origin).unwrap_or(0);
+        group.find.navigated = false;
+        group.find.seen = false;
+        group.find.reveal_pending = false;
+        group.find.at_bottom = false;
         !results.ranges.is_empty()
     }
 
@@ -203,7 +239,7 @@ impl EditorState {
     fn find_as_typed(&mut self, pane: &EditorPane) {
         if self.find_from_caret(pane) {
             let group = self.group_editor_mut(pane);
-            group.go_to_match(group.find_active_match);
+            group.find.go_to_match(group.find.current);
         }
     }
 
@@ -220,8 +256,8 @@ impl EditorState {
         let document = self.document_of(pane).map(|document| document.view.id);
         let group = self.group_editor_mut(pane);
         let open = group.find.is_open();
-        let active = group.find_active_match.min(count - 1);
-        let next = if open && group.find_seen {
+        let active = group.find.current.min(count - 1);
+        let next = if open && group.find.seen {
             if forward {
                 (active + 1) % count
             } else {
@@ -229,7 +265,7 @@ impl EditorState {
             }
         } else {
             let (start, end) = if open {
-                (group.find_origin_byte, group.find_origin_byte)
+                (group.find.origin_byte, group.find.origin_byte)
             } else {
                 selection.unwrap_or((0, 0))
             };
@@ -247,10 +283,10 @@ impl EditorState {
                     .unwrap_or(count - 1)
             }
         };
-        group.go_to_match(next);
+        group.find.go_to_match(next);
         if !open {
-            group.find_select_pending = document;
-            group.find_focus_editor_pending = true;
+            group.find.select_pending = document;
+            group.find.focus_editor_pending = true;
         }
         true
     }
@@ -258,13 +294,13 @@ impl EditorState {
     /// Close the bar and return the focus to the editor, with the match gone to selected.
     pub(crate) fn close_find(&mut self, pane: &EditorPane) {
         let group = self.group_editor_mut(pane);
-        group.find.close();
-        group.find_look = false;
-        group.find_at_bottom = false;
-        group.find_reveal_pending = false;
-        let searched = group.find_document;
-        group.find_select_pending = searched.filter(|_| group.find_has_navigated);
-        group.find_focus_editor_pending = true;
+        group.find.bar.close();
+        group.find.just_opened = false;
+        group.find.at_bottom = false;
+        group.find.reveal_pending = false;
+        let searched = group.find.document;
+        group.find.select_pending = searched.filter(|_| group.find.navigated);
+        group.find.focus_editor_pending = true;
     }
 
     /// Replace the current match and move to the following one. Before it was seen this only
@@ -274,15 +310,15 @@ impl EditorState {
         if results.ranges.is_empty() {
             return;
         }
-        if !self.group_editor(pane).find_seen {
+        if !self.group_editor(pane).find.seen {
             self.find_step(pane, true);
             return;
         }
         let (group, Some(document)) = self.parts_of(pane) else {
             return;
         };
-        let range = results.ranges[group.find_active_match.min(results.ranges.len() - 1)].clone();
-        let text = results.replacement_for(&document.content, &range, &group.find.replacement);
+        let range = results.ranges[group.find.current.min(results.ranges.len() - 1)].clone();
+        let text = results.replacement_for(&document.content, &range, &group.find.bar.replacement);
         document.content.replace_range(range.clone(), &text);
         mark_edited(document);
         // Continue after the inserted text, so a replacement containing the query is not
@@ -294,7 +330,7 @@ impl EditorState {
         if results.ranges.is_empty() {
             self.find_from_caret(pane);
         } else {
-            self.group_editor_mut(pane).go_to_match(next);
+            self.group_editor_mut(pane).find.go_to_match(next);
         }
     }
 
@@ -314,7 +350,7 @@ impl EditorState {
             replaced.push_str(&results.replacement_for(
                 &document.content,
                 range,
-                &group.find.replacement,
+                &group.find.bar.replacement,
             ));
             copied = range.end;
         }
@@ -332,31 +368,35 @@ fn mark_edited(document: &mut crate::app::state::EditorDocument) {
     document.tab.minimap_cache = None;
 }
 
-impl GroupEditor {
+impl EditorFind {
+    pub(crate) fn is_open(&self) -> bool {
+        self.bar.is_open()
+    }
+
     /// Makes match `index` the current one and scrolls to it.
     fn go_to_match(&mut self, index: usize) {
-        self.find_active_match = index;
-        self.find_has_navigated = true;
-        self.find_seen = true;
-        self.find_reveal_pending = true;
-        self.find_at_bottom = false;
+        self.current = index;
+        self.navigated = true;
+        self.seen = true;
+        self.reveal_pending = true;
+        self.at_bottom = false;
     }
 
     /// Sees where the current match shows, once the bar or its Replace row opened over the text.
     /// The text doesn't move for that: over the match, the bar goes to the bottom.
     fn look_at_match(&mut self, view: &FindView) {
-        self.find_at_bottom = false;
+        self.at_bottom = false;
         let Some(found) = view.current else {
             return;
         };
         // egui rounds where it puts the text to whole pixels.
-        self.find_seen |= view.text.expand(1.0).contains_rect(found);
-        let top = self.find.top_area(view.pane);
+        self.seen |= view.text.expand(1.0).contains_rect(found);
+        let top = self.bar.top_area(view.pane);
         if found.intersects(top) {
             let bottom = top.translate(vec2(0.0, view.pane.height() - top.height()));
-            self.find_at_bottom = !found.intersects(bottom);
+            self.at_bottom = !found.intersects(bottom);
             // In a low pane only scrolling helps.
-            self.find_reveal_pending |= !self.find_at_bottom;
+            self.reveal_pending |= !self.at_bottom;
         }
     }
 }
@@ -365,7 +405,7 @@ impl OxiApp {
     /// Escape with `pane`'s find bar open: closes what the bar has open, then the bar.
     pub(crate) fn escape_find(&mut self, ctx: &egui::Context, pane: &EditorPane) {
         let editor = &mut self.conv.editor;
-        if !editor.group_editor_mut(pane).find.close_menu(ctx) {
+        if editor.group_editor_mut(pane).find.bar.escape(ctx) {
             editor.close_find(pane);
         }
     }
@@ -374,56 +414,45 @@ impl OxiApp {
     /// text to search shows, as before a diff has loaded.
     pub(super) fn render_find_bar(&mut self, ctx: &egui::Context, pane: &EditorPane) {
         let editor = &mut self.conv.editor;
-        let Some(view) = editor.group_editor_mut(pane).find_view.take() else {
+        let Some(view) = editor.group_editor_mut(pane).find.view.take() else {
             return;
         };
         let follows = editor.follows(pane);
         let results = editor.find_results(pane);
         let total = results.ranges.len();
         let document = editor.document_of(pane).map(|document| document.view.id);
-        let another = editor.group_editor(pane).find_document != document;
+        let another = editor.group_editor(pane).find.document != document;
         if another {
             // Another tab came to the front under the open bar.
             let caret = editor.selection_bytes(pane).map_or(0, |(start, _)| start);
             let group = editor.group_editor_mut(pane);
-            group.find_document = document;
-            group.find_origin_byte = caret;
+            group.find.document = document;
+            group.find.origin_byte = caret;
             editor.find_from_caret(pane);
         }
         let group = editor.group_editor_mut(pane);
-        group.find_active_match = group.find_active_match.min(total.saturating_sub(1));
-        if std::mem::take(&mut group.find_look) {
-            group.look_at_match(&view);
+        group.find.current = group.find.current.min(total.saturating_sub(1));
+        if std::mem::take(&mut group.find.just_opened) {
+            group.find.look_at_match(&view);
         }
-        let replace_open = group.find.replace_open;
-        let options = &mut group.find_options;
+        let find = &mut group.find;
+        let replace_open = find.bar.replace_open;
         let shown = FindBar {
             id: egui::Id::new(("editor_find_bar", &pane.group)),
             hint: "Find",
             pane: view.pane,
-            count: if results.error.is_some() {
-                FindCount::InvalidPattern
-            } else {
-                FindCount::Matches {
-                    current: group.find_active_match,
-                    total,
-                }
-            },
-            options: &mut [
-                FindOption::regex(&mut options.regex),
-                FindOption::case_sensitive(&mut options.case_sensitive),
-                FindOption::whole_word(&mut options.whole_word),
-            ],
+            count: FindCount::new(results.error.is_some(), find.current, total),
+            options: &mut FindOption::all(&mut find.options),
             replace: true,
-            at_bottom: group.find_at_bottom || view.stuck_under(group.find.top_area(view.pane)),
+            at_bottom: find.at_bottom || view.stuck_under(find.bar.top_area(view.pane)),
         }
-        .show(ctx, &mut group.find);
-        if !follows && group.find.has_focus() {
+        .show(ctx, &mut find.bar);
+        if !follows && find.bar.has_focus() {
             // The keys are for the group in focus, also when that shows something without keys
             // of its own.
             ctx.memory_mut(|memory| memory.stop_text_input());
         }
-        group.find_look = another || group.find.replace_open != replace_open;
+        find.just_opened = another || find.bar.replace_open != replace_open;
 
         if shown.changed {
             editor.find_as_typed(pane);
@@ -440,7 +469,7 @@ impl OxiApp {
             editor.close_find(pane);
         }
         let group = editor.group_editor(pane);
-        if group.find_reveal_pending || group.find_look || shown.replace_all || shown.close {
+        if group.find.reveal_pending || group.find.just_opened || shown.replace_all || shown.close {
             // The text is drawn before the bar.
             ctx.request_repaint();
         }

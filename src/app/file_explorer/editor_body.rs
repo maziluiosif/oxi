@@ -77,8 +77,8 @@ impl OxiApp {
         let group = self.conv.editor.group_editor(pane);
         let find_open = group.find.is_open();
         let find_results = if find_open
-            || group.find_select_pending.is_some()
-            || group.find_focus_editor_pending
+            || group.find.select_pending.is_some()
+            || group.find.focus_editor_pending
         {
             self.conv.editor.find_results(pane)
         } else {
@@ -88,12 +88,12 @@ impl OxiApp {
         let document = self.conv.editor.documents[index].view.id;
         let group = self.conv.editor.group_editor_mut(pane);
         let active_find_match =
-            (!find_ranges.is_empty()).then(|| group.find_active_match.min(find_ranges.len() - 1));
+            (!find_ranges.is_empty()).then(|| group.find.current.min(find_ranges.len() - 1));
         let select_find_match =
-            group.find_select_pending.take() == Some(document) && active_find_match.is_some();
-        let reveal_find_match = group.find_reveal_pending && active_find_match.is_some();
-        let focus_editor_for_find = std::mem::take(&mut group.find_focus_editor_pending);
-        group.find_reveal_pending = false;
+            group.find.select_pending.take() == Some(document) && active_find_match.is_some();
+        let reveal_find_match = group.find.reveal_pending && active_find_match.is_some();
+        let focus_editor_for_find = std::mem::take(&mut group.find.focus_editor_pending);
+        group.find.reveal_pending = false;
         let focus_editor_requested = follows
             && (std::mem::take(&mut self.conv.editor.focus_editor_next_frame)
                 || focus_editor_for_find);
@@ -303,8 +303,14 @@ impl OxiApp {
                 egui::vec2(editor_view_width, gutter_rect.height()),
             );
             let find_pane = gutter_rect.union(find_text).intersect(ui.clip_rect());
-            let find_bar_area =
-                find_open.then(|| self.conv.editor.group_editor(pane).find.top_area(find_pane));
+            let find_bar_area = find_open.then(|| {
+                self.conv
+                    .editor
+                    .group_editor(pane)
+                    .find
+                    .bar
+                    .top_area(find_pane)
+            });
             let mut find_view = FindView {
                 pane: find_pane,
                 text: find_text,
@@ -1783,7 +1789,7 @@ impl OxiApp {
             }
 
             if find_open {
-                self.conv.editor.group_editor_mut(pane).find_view = Some(find_view);
+                self.conv.editor.group_editor_mut(pane).find.view = Some(find_view);
             }
 
             let gutter_clip = gutter_rect.intersect(ui.clip_rect());

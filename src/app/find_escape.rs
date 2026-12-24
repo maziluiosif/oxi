@@ -41,7 +41,7 @@ impl OxiApp {
     /// Whether the file in front shows its find bar.
     pub(super) fn file_in_front_shows_find(&self, ctx: &egui::Context) -> bool {
         self.searchable_file_in_front()
-            .is_some_and(|pane| self.conv.editor.group_editor(&pane).find.is_drawn(ctx))
+            .is_some_and(|pane| self.conv.editor.group_editor(&pane).find.bar.is_drawn(ctx))
     }
 
     /// Closes the find bar that shows over the chat or the file in front, but first what the bar
@@ -105,7 +105,7 @@ impl OxiApp {
     /// What is searched in the focused group, if the bar has no room there.
     fn searched_without_room(&self) -> Option<Searched> {
         let (searched, bar) = if let Some(pane) = self.searchable_file_in_front() {
-            let bar = &self.conv.editor.group_editor(&pane).find;
+            let bar = &self.conv.editor.group_editor(&pane).find.bar;
             (Searched::File(pane), bar)
         } else if let Some(tab) = self.terminal_tab_in_front() {
             (Searched::Terminal(tab), self.terminal_find_bar(tab)?)

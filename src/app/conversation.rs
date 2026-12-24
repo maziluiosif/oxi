@@ -946,7 +946,7 @@ impl OxiApp {
                         let message_count = self.conv.workspaces[wi].sessions[si].messages.len();
                         if message_count == 0 {
                             // For the bar, which also tells an invalid pattern.
-                            self.chat_find_matches(key, &[]);
+                            self.search_chat(key, &[]);
                             let usable_h = (transcript_h - bottom_overlay_h - 20.0).max(0.0);
                             self.render_empty_state(ui, key, usable_h);
                         } else {
@@ -956,9 +956,9 @@ impl OxiApp {
                             // regardless of conversation length.
                             let units =
                                 transcript_units(&self.conv.workspaces[wi].sessions[si].messages);
-                            let find_matches = self.chat_find_matches(key, &units);
+                            self.search_chat(key, &units);
                             let find = &self.conv.transcripts.chat_mut(chat).find;
-                            let find_target = find_matches.get(find.current).copied();
+                            let find_target = find.current_match();
                             let mut find_reveal = find.reveal;
                             // What floats over the transcript's top.
                             let clearance = if find_shows {
@@ -1025,7 +1025,7 @@ impl OxiApp {
                             let previously_rendered =
                                 std::mem::take(&mut self.conv.transcripts.chat_mut(chat).rendered);
                             // Find matches are marked inside the transcript's text only; the
-                            // query is cleared again right after the units are drawn.
+                            // pattern is cleared again right after the units are drawn.
                             crate::theme::set_text_highlight(ui.ctx(), find_pattern);
                             for (start, end) in units {
                                 let messages = &self.conv.workspaces[wi].sessions[si].messages;

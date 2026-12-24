@@ -777,7 +777,7 @@ impl OxiApp {
         // Escape for the shared confirm modal is handled by the modal itself.
         // The closes below take the key, so nothing drawn later this frame (the approval card's
         // Escape = Deny) acts on it a second time.
-        let take_escape = || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let take_escape = || ctx.input_mut(crate::ui::find_bar::take_escape);
         if escape && self.conv.editor.file_picker_open {
             self.dismiss_file_picker(ctx);
             take_escape();

@@ -94,11 +94,7 @@ impl TerminalFindState {
 
     /// Escape: closes what the bar has open, else the bar. Whether it closed the bar.
     pub(super) fn escape(&mut self, ctx: &egui::Context) -> bool {
-        let closes = !self.bar.close_menu(ctx);
-        if closes {
-            self.bar.close();
-        }
-        closes
+        self.bar.escape(ctx)
     }
 
     /// Steps to the next or previous match, around the ends, and scrolls `session` to it. The first
@@ -220,19 +216,8 @@ impl TerminalFindState {
             id,
             hint: "Find in terminal",
             pane,
-            count: if invalid {
-                FindCount::InvalidPattern
-            } else {
-                FindCount::Matches {
-                    current: self.current,
-                    total: self.matches.len(),
-                }
-            },
-            options: &mut [
-                FindOption::regex(&mut self.options.regex),
-                FindOption::case_sensitive(&mut self.options.case_sensitive),
-                FindOption::whole_word(&mut self.options.whole_word),
-            ],
+            count: FindCount::new(invalid, self.current, self.matches.len()),
+            options: &mut FindOption::all(&mut self.options),
             replace: false,
             at_bottom,
         }
@@ -281,11 +266,6 @@ pub(super) fn take_step_key(input: &mut egui::InputState) -> Option<bool> {
         let pressed = input.modifiers.matches_exact(modifiers) && input.consume_key(modifiers, key);
         pressed.then_some(forward)
     })
-}
-
-/// Takes Escape out of the input. Whether it was pressed.
-pub(super) fn take_escape_key(input: &mut egui::InputState) -> bool {
-    input.consume_key(Modifiers::NONE, Key::Escape)
 }
 
 /// Where the match that was current is in the new matches: its place, or the closest one to it by

@@ -19,6 +19,7 @@ use eframe::egui::{
     self, Align, Align2, FontId, Layout, Rect, Response, RichText, ScrollArea, Sense, Ui, Vec2,
 };
 
+use crate::text_find::FindPattern;
 use crate::theme::*;
 use crate::ui::find_bar::{
     FindOption, TOGGLE, icon_button, option_toggles, options_width, query_field, replace_chevron,
@@ -738,9 +739,8 @@ impl OxiApp {
             search.kind = None;
             return;
         }
-        let validity = find_matches("", &key.query, key.options);
-        if let Some(error) = validity.error {
-            search.error = Some(error);
+        if let Err(error) = FindPattern::new(&key.query, key.options) {
+            search.error = Some(error.to_string());
             search.kind = None;
             return;
         }
@@ -1187,18 +1187,8 @@ impl OxiApp {
             search.replace_open = !search.replace_open;
         }
         let field = row.with_min_x(field_left);
-        let FindOptions {
-            regex,
-            case_sensitive,
-            whole_word,
-        } = &mut search.options;
         // The form has no shortcuts for them.
-        let options = &mut [
-            FindOption::regex(regex),
-            FindOption::case_sensitive(case_sensitive),
-            FindOption::whole_word(whole_word),
-        ]
-        .map(|option| FindOption {
+        let options = &mut FindOption::all(&mut search.options).map(|option| FindOption {
             key: None,
             ..option
         });

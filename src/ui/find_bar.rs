@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Align2, CornerRadius, FontId, Key, Modifiers, Rect, Response, Sense, Ui};
 
+use crate::text_find::{FindOptions, InvalidPattern};
 use crate::theme::*;
 use crate::ui::chrome::{
     icon_button_plain_enabled, keyboard_focus_ring, menu_item_row, paint_icon_glyph, popup_frame,
@@ -116,14 +117,15 @@ impl FindBarState {
         self.has_focus
     }
 
-    /// Closes the options' menu. Whether it was open. For a surface that takes Escape before the
-    /// bar is drawn: Escape closes the menu first, then the bar.
-    pub fn close_menu(&mut self, ctx: &egui::Context) -> bool {
+    /// Escape, for a surface that [takes](take_escape) it before the bar is drawn: closes the
+    /// options' menu if that is open, else the bar. Whether it closed the bar.
+    pub fn escape(&mut self, ctx: &egui::Context) -> bool {
         let Some(menu) = self.menu.take() else {
-            return false;
+            self.close();
+            return true;
         };
         egui::Popup::close_id(ctx, menu);
-        true
+        false
     }
 
     /// How far down from its pane's top the open bar reaches, and a gap: a match shown lower than
@@ -150,6 +152,17 @@ pub enum FindCount {
     InvalidPattern,
 }
 
+impl FindCount {
+    /// Of a search that is `invalid`, or is at match `current` of `total`.
+    pub fn new(invalid: bool, current: usize, total: usize) -> Self {
+        if invalid {
+            Self::InvalidPattern
+        } else {
+            Self::Matches { current, total }
+        }
+    }
+}
+
 /// A toggle inside the query field.
 pub struct FindOption<'a> {
     pub label: ToggleLabel,
@@ -160,33 +173,29 @@ pub struct FindOption<'a> {
     pub on: &'a mut bool,
 }
 
-/// The options that mean the same on every surface.
 impl<'a> FindOption<'a> {
-    pub fn regex(on: &'a mut bool) -> Self {
-        Self {
-            label: ToggleLabel::Text(".*"),
-            name: "Regular expression",
-            key: Some(Key::R),
-            on,
-        }
-    }
-
-    pub fn case_sensitive(on: &'a mut bool) -> Self {
-        Self {
-            label: ToggleLabel::Text("Aa"),
-            name: "Case sensitive",
-            key: Some(Key::C),
-            on,
-        }
-    }
-
-    pub fn whole_word(on: &'a mut bool) -> Self {
-        Self {
-            label: ToggleLabel::Word,
-            name: "Whole word",
-            key: Some(Key::W),
-            on,
-        }
+    /// The toggles that every surface has.
+    pub(crate) fn all(options: &'a mut FindOptions) -> [Self; 3] {
+        [
+            Self {
+                label: ToggleLabel::Text(".*"),
+                name: "Regular expression",
+                key: Some(Key::R),
+                on: &mut options.regex,
+            },
+            Self {
+                label: ToggleLabel::Text("Aa"),
+                name: "Case sensitive",
+                key: Some(Key::C),
+                on: &mut options.case_sensitive,
+            },
+            Self {
+                label: ToggleLabel::Word,
+                name: "Whole word",
+                key: Some(Key::W),
+                on: &mut options.whole_word,
+            },
+        ]
     }
 }
 
@@ -334,7 +343,7 @@ impl FindBar<'_> {
             FindCount::Matches { current, total } => {
                 (format!("{} of {total}", current + 1), c_text_faint())
             }
-            FindCount::InvalidPattern => ("Invalid pattern".to_owned(), c_error_fg()),
+            FindCount::InvalidPattern => (InvalidPattern.to_string(), c_error_fg()),
         };
         let font = FontId::proportional(FS_TINY);
         Some(ctx.fonts_mut(|fonts| fonts.layout_no_wrap(text, font, color)))
@@ -373,7 +382,7 @@ impl FindBar<'_> {
         let mut buttons = Vec::new();
 
         if state.menu.is_some() && ui.input_mut(take_escape) {
-            state.close_menu(ui.ctx());
+            state.escape(ui.ctx());
             keys_to = Some(query_id);
         }
         if self.replace {
@@ -707,7 +716,8 @@ fn take_enter(input: &mut egui::InputState) -> bool {
         || input.consume_key(Modifiers::NONE, Key::Enter)
 }
 
-fn take_escape(input: &mut egui::InputState) -> bool {
+/// Takes Escape out of the input. Whether it was pressed.
+pub fn take_escape(input: &mut egui::InputState) -> bool {
     input.consume_key(Modifiers::NONE, Key::Escape)
 }
 

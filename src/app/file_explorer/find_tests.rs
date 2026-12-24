@@ -560,7 +560,7 @@ fn files_side_by_side_each_have_a_bar_and_a_click_on_one_brings_the_keys_to_its_
     assert_eq!(followed(&window), "text.rs");
     assert_eq!(bars(&window), (both(), Some(1)));
     press(&mut window, CMD, Key::G);
-    let active = |window: &Window| window.state().conv.editor.followed.find_active_match;
+    let active = |window: &Window| window.state().conv.editor.followed.find.current;
     assert_eq!(active(&window), 1);
     press(&mut window, NONE, Key::Escape);
     assert_eq!(bars(&window), (vec!["fn".to_owned()], None));
@@ -585,7 +585,7 @@ fn a_new_group_starts_without_the_query_and_options_of_the_other() {
     assert_eq!(followed(&window), "a.rs");
     press(&mut window, CMD, Key::F);
     assert_eq!(bars(&window), (vec!["needle".into(), "".into()], Some(1)));
-    let options = window.state().conv.editor.followed.find_options;
+    let options = window.state().conv.editor.followed.find.options;
     assert_eq!(options, Default::default());
 }
 
@@ -868,7 +868,8 @@ fn escape_closes_the_folded_options_before_the_bar() {
             .conv
             .editor
             .followed
-            .find_options
+            .find
+            .options
             .case_sensitive
     );
     press(&mut window, NONE, Key::Escape);
