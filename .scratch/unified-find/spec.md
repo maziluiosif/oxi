@@ -59,6 +59,7 @@ Find looks and behaves the same in the chat, the text editor and the terminal: t
 - A match is still a whole message, tinted as today.
 - Options run on the message's Markdown source, one text block at a time. `^` and `$` match at line ends.
 - Spaces at either end of the query count.
+- *(default)* The words that the app already marks in the drawn text follow the options too (ticket 04).
 
 ### Terminal
 

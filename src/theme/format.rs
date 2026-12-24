@@ -766,7 +766,7 @@ mod tests {
         );
 
         let mut job = styled_job(&[("Ște", Color32::WHITE), ("rgere ă", Color32::GREEN)]);
-        apply_highlight(&mut job, &[0..9], fill);
+        apply_highlight(&mut job, std::slice::from_ref(&(0..9)), fill);
         assert_eq!(highlighted(&job, fill), vec!["Ște", "rgere"]);
     }
 
