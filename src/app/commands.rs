@@ -42,6 +42,8 @@ pub(crate) enum AppAction {
     NewGeneralChat,
     NewTerminal,
     NewFile,
+    OpenAssistant,
+    FreshAssistant,
     ChatSplit,
     NewWorktreeChat,
     FocusNextGroup,
@@ -336,6 +338,14 @@ fn build_menus() -> Vec<MenuSpec> {
                 c(new_file),
                 c(keys("New Scratchpad", cmd_shift(), Key::N)),
                 c(run("New General Chat", NewGeneralChat)),
+                c(keys_run(
+                    "Open Assistant",
+                    OpenAssistant,
+                    cmd_shift(),
+                    Key::A,
+                )),
+                c(run("New Assistant Conversation", FreshAssistant)
+                    .palette("Assistant: Start Fresh")),
                 Separator,
                 c(run("Open Folder…", OpenFolder).palette("File: Open Folder as Workspace")),
                 c(run("Connect to Remote Host…", ConnectRemote)
@@ -881,6 +891,8 @@ impl OxiApp {
             AppAction::NewGeneralChat => self.new_general_chat(),
             AppAction::NewTerminal => self.open_terminal_tab(),
             AppAction::NewFile => self.new_untitled_file(),
+            AppAction::OpenAssistant => self.open_assistant(),
+            AppAction::FreshAssistant => self.start_fresh_assistant(),
             AppAction::CloseAllEditorTabs => self.request_close_all_editor_tabs(),
             AppAction::ChatSplit => self.new_chat_beside(),
             AppAction::NewWorktreeChat => self.new_worktree_chat(),

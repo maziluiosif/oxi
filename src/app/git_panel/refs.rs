@@ -221,7 +221,7 @@ impl OxiApp {
         }
 
         let mut force_delete = false;
-        response.context_menu(|ui| {
+        crate::ui::chrome::context_menu(&response, |ui| {
             if ui
                 .add_enabled(!is_current, egui::Button::new("Checkout"))
                 .clicked()

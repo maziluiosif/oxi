@@ -144,7 +144,8 @@ fn placed(mut section: Vec<String>, root: &str, slot: &ProjectSlot) -> Vec<Strin
 impl OxiApp {
     /// Projects in sidebar order, by workspace index: pinned ones in pin order, then the
     /// others by `settings.sidebar_sort` (or as held under the pointer). Ctrl+1…9 and "Go to
-    /// Project…" pick from these. The hidden scratch workspace is left out.
+    /// Project…" pick from these. The hidden scratch workspace is left out, and so is the
+    /// assistant's, which has a row of its own.
     pub(crate) fn sidebar_projects(&self) -> Vec<usize> {
         let workspaces = &self.conv.workspaces;
         let parents: Vec<Option<usize>> = (0..workspaces.len())
@@ -154,7 +155,9 @@ impl OxiApp {
             .filter(|&wi| {
                 parents[wi].is_none()
                     && !self.is_scratch_workspace(wi)
+                    && !self.is_assistant_workspace(wi)
                     && self.workspace_on_active_server(wi)
+                    && !self.sidebar_hides_vanished(wi)
             })
             .collect();
         let now = SystemTime::now();
@@ -296,7 +299,15 @@ impl OxiApp {
                 .is_some_and(|info| root.starts_with(&info.main_root))
                 && sidebar_parent(workspaces, child) == Some(wi)
                 && !self.sidebar_hides_worktree(child)
+                && !self.sidebar_hides_vanished(child)
         })
+    }
+
+    /// Whether `wi` is a work tree whose folder is gone, waiting to be removed (see
+    /// `OxiApp::drop_vanished_worktrees`).
+    fn sidebar_hides_vanished(&self, wi: usize) -> bool {
+        let vanished = &self.conv.sidebar.vanished_worktrees;
+        !vanished.is_empty() && vanished.contains(&self.conv.workspaces[wi].root_path)
     }
 
     /// Whether `wi` is an Orchestrator worker's work tree that gets no row under its project.
@@ -425,9 +436,22 @@ impl OxiApp {
     }
 
     /// The project's name as the sidebar shows it: the folder name alone, like the breadcrumb,
-    /// with its parent folder added only when another open project has the same name.
+    /// with its parent folder added only when another open project has the same name. Remote
+    /// projects include their server's display name (e.g. `oxi · mac-mini`).
     pub(crate) fn sidebar_project_label(&self, wi: usize) -> String {
         let root = &self.conv.workspaces[wi].root_path;
+        let host_label = |path: &str, base: String| match crate::remote::host_of(path) {
+            Some(host) => {
+                let display = self.conv.servers.display_name(host);
+                let raw_suffix = format!(" · {host}");
+                if let Some(prefix) = base.strip_suffix(&raw_suffix) {
+                    format!("{prefix} · {display}")
+                } else {
+                    base
+                }
+            }
+            None => base,
+        };
         let short = workspace_short_label(root);
         let clash = self.conv.workspaces.iter().enumerate().any(|(other, ws)| {
             other != wi
@@ -435,11 +459,12 @@ impl OxiApp {
                 && !self.is_scratch_workspace(other)
                 && workspace_short_label(&ws.root_path) == short
         });
-        if clash {
+        let label = if clash {
             workspace_sidebar_label(root)
         } else {
             short
-        }
+        };
+        host_label(root, label)
     }
 
     /// Project `wi`'s color. Projects claim their preferred hue in the order they were added;
@@ -474,7 +499,8 @@ impl OxiApp {
     /// unfolded by hand stays open until the next switch away from it.
     pub(super) fn sidebar_follow_active_project(&mut self) {
         let top = self.sidebar_top_project(self.conv.active_workspace);
-        if top >= self.conv.workspaces.len() {
+        // A look at the assistant leaves the projects as they are.
+        if top >= self.conv.workspaces.len() || self.is_assistant_workspace(top) {
             return;
         }
         let root = self.conv.workspaces[top].root_path.clone();
@@ -570,7 +596,7 @@ impl OxiApp {
             "Add a project",
             "Add a project: a folder here, or one on another machine",
         );
-        egui::Popup::from_toggle_button_response(&response)
+        crate::ui::chrome::button_menu(&response)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                         let active_remote = self.conv.servers.active.host().map(str::to_string);
@@ -632,13 +658,11 @@ impl OxiApp {
             "Projects options",
             "Sort projects, work trees and chats",
         );
-        egui::Popup::from_toggle_button_response(&response)
-            .gap(4.0)
+        crate::ui::chrome::button_menu(&response)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .frame(crate::ui::chrome::popup_frame().inner_margin(egui::Margin::same(4)))
             .show(|ui| {
                 ui.set_min_width(140.0);
-                section_menu_title(ui, "Sort by");
+                crate::ui::chrome::menu_caption(ui, "Sort by");
                 let sort = self.conv.settings.sidebar_sort;
                 let mut picked = None;
                 for option in SidebarSort::ALL {
@@ -906,16 +930,6 @@ pub(super) fn split_project_label(label: &str, remote: bool) -> (&str, Option<&s
         Some((name, host)) if remote => (name, Some(host)),
         _ => (label, None),
     }
-}
-
-/// A group title inside a section's options menu.
-fn section_menu_title(ui: &mut Ui, title: &str) {
-    ui.add_space(2.0);
-    ui.label(
-        RichText::new(title)
-            .size(FS_TINY)
-            .color(c_sidebar_section()),
-    );
 }
 
 /// A menu item with a check before it when it is the current choice. Returns whether it was

@@ -121,13 +121,16 @@ impl CdpPage {
         }
     }
 
-    /// Start or stop the frame stream to match whether anyone is watching the page.
-    async fn sync_stream(&self, size: (u32, u32)) {
+    /// Start or stop the frame stream to match whether anyone is watching the page. Without
+    /// `draws`, nobody can see the frames: the page is only kept rendering.
+    async fn sync_stream(&self, size: (u32, u32), draws: bool) {
         let mut on = self.stream.lock().await;
         let wanted = self.is_watched();
         if wanted && !*on {
             self.keep_visible(true).await;
-            self.start_stream(size).await;
+            if draws {
+                self.start_stream(size).await;
+            }
         } else if !wanted && *on {
             self.session.stop_screencast().await;
             self.keep_visible(false).await;
@@ -193,6 +196,8 @@ impl CdpPage {
 /// A browser that has just been launched.
 pub(super) struct Launched {
     pub child: Option<Child>,
+    /// `None` for a fake browser, which has no profile.
+    pub profile: Option<discovery::ProfileGuard>,
     pub port: u16,
     pub ws_path: String,
     pub binary_name: String,
@@ -201,6 +206,8 @@ pub(super) struct Launched {
 /// The running browser process.
 pub(super) struct Chromium {
     child: Option<Child>,
+    /// Keeps other oxi processes off the profile until the browser has stopped.
+    _profile: Option<discovery::ProfileGuard>,
     port: u16,
     browser: Arc<cdp::CdpSession>,
     /// The blank page Chromium starts with. Closed once there is a page to keep it running.
@@ -254,6 +261,7 @@ impl BrowserManager {
         if let Some((port, ws_path)) = self.fake_chromium.clone() {
             return Ok(Launched {
                 child: None,
+                profile: None,
                 port,
                 ws_path,
                 binary_name: "Fake Chromium".to_string(),
@@ -265,7 +273,7 @@ impl BrowserManager {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let binary = discovery::discover_browser(&custom).ok_or_else(|| {
-            "No Chromium-based browser found (Chrome, Brave, Edge, Chromium, or Arc). Install one or set a custom browser path in Settings → Tools & MCP.".to_string()
+            "No Chromium-based browser found (Chrome, Brave, Edge, Chromium, or Arc). Install one or set a custom browser path in Settings → Tools.".to_string()
         })?;
         let (width, height) = self.default_viewport();
         let profile = Self::profile_dir();
@@ -276,6 +284,7 @@ impl BrowserManager {
         .map_err(|e| format!("browser launch task panicked: {e}"))??;
         Ok(Launched {
             child: Some(launched.child),
+            profile: Some(launched.profile_guard),
             port: launched.port,
             ws_path: launched.ws_path,
             binary_name: launched.binary_name,
@@ -298,6 +307,7 @@ impl BrowserManager {
         };
         let mut chromium = Chromium {
             child: launched.child,
+            _profile: launched.profile,
             port: launched.port,
             browser: Arc::new(browser),
             startup_targets: Vec::new(),
@@ -649,9 +659,10 @@ impl BrowserManager {
             let Ok(rt) = crate::runtime::runtime() else {
                 continue;
             };
+            let draws = self.draws_pages();
             rt.spawn(async move {
                 let Some(cdp) = page.chromium() else { return };
-                cdp.sync_stream(page.viewport()).await;
+                cdp.sync_stream(page.viewport(), draws).await;
             });
         }
     }
@@ -674,14 +685,15 @@ impl BrowserManager {
             return;
         }
         let page = Arc::clone(page);
+        let draws = self.draws_pages();
         tokio::spawn(async move {
             let Some(cdp) = page.chromium() else { return };
-            cdp.sync_stream(page.viewport()).await;
+            cdp.sync_stream(page.viewport(), draws).await;
             while cdp.is_driven() && !page.is_closed() {
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
             cdp.drive_watched.store(false, Ordering::Release);
-            cdp.sync_stream(page.viewport()).await;
+            cdp.sync_stream(page.viewport(), draws).await;
         });
     }
 
@@ -762,6 +774,7 @@ impl BrowserManager {
             }
         }
         if capture
+            && self.draws_pages()
             && cdp.is_watched()
             && !cdp.session.streaming()
             && let Some(frame) = cdp.capture_frame().await

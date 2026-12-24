@@ -1077,7 +1077,7 @@ impl OxiApp {
                         let add_to_chat = (has_selection || document.tab.diff.is_none())
                             .then(|| add_to_chat_label(has_selection));
                         if navigation_supported || add_to_chat.is_some() {
-                            output.response.context_menu(|ui| {
+                            crate::ui::chrome::context_menu(&output.response, |ui| {
                                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                 let menu_button = |ui: &mut Ui, label: &str, shortcut: &str| {
                                     ui.add(egui::Button::new(label).gap(8.0).right_text(

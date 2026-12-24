@@ -95,10 +95,22 @@ impl OxiApp {
         self.show_history();
     }
 
+    /// The projects History lists chats of: those on the sidebar, and the assistant's
+    /// workspace, which has its own row there.
+    fn history_projects(&self) -> Vec<usize> {
+        let mut projects = self.sidebar_projects();
+        if let Some(assistant) = self.assistant_workspace()
+            && !projects.contains(&assistant)
+        {
+            projects.push(assistant);
+        }
+        projects
+    }
+
     /// The project in front, unless there is none on the sidebar (no project open).
     fn history_current_project(&self) -> Option<usize> {
         let current = self.sidebar_top_project(self.conv.active_workspace);
-        self.sidebar_projects()
+        self.history_projects()
             .contains(&current)
             .then_some(current)
     }
@@ -141,7 +153,7 @@ impl OxiApp {
     /// on the sidebar that passes the filters and the search.
     pub(crate) fn history_chats(&mut self) -> Vec<HistoryChat> {
         let query = self.history_query();
-        let mut projects = self.sidebar_projects();
+        let mut projects = self.history_projects();
         if let Some(root) = self.history_project_root() {
             projects.retain(|&wi| self.conv.workspaces[wi].root_path == root);
         }
@@ -353,7 +365,7 @@ impl OxiApp {
     /// The project picker and the period pills.
     fn render_history_filters(&mut self, ui: &mut Ui) {
         let projects: Vec<_> = self
-            .sidebar_projects()
+            .history_projects()
             .into_iter()
             .map(|wi| {
                 let root = self.conv.workspaces[wi].root_path.clone();
@@ -568,7 +580,7 @@ impl OxiApp {
         };
 
         let mut pick = response.clicked().then_some(Pick::Open(key));
-        response.context_menu(|ui| {
+        crate::ui::chrome::context_menu(&response, |ui| {
             if ui.button("Open").clicked() {
                 pick = Some(Pick::Open(key));
                 ui.close();

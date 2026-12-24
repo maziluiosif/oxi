@@ -182,15 +182,15 @@ impl OxiApp {
                 .stop_and_transcribe(local, self.conv.settings.dictation.language.clone());
             return;
         }
-        let claude = self.conv.settings.dictation.backend == DictationBackend::Claude;
-        if !claude && self.active_voice_model_path().is_none() {
+        let backend = self.conv.settings.dictation.backend;
+        if backend == DictationBackend::Local && self.active_voice_model_path().is_none() {
             self.open_settings_page();
             self.conv.settings_page.tab = crate::app::state::SettingsTab::Voice;
             return;
         }
         self.conv.voice_ui.owner = Some(self.active_session_key());
         self.conv.voice_ui.recording = true;
-        self.start_voice_segment(claude);
+        self.start_voice_segment(backend);
     }
 
     /// Dictation for this chat is still listening or finalizing.
@@ -213,13 +213,16 @@ impl OxiApp {
         true
     }
 
-    fn start_voice_segment(&mut self, claude: bool) {
+    fn start_voice_segment(&mut self, backend: crate::settings::DictationBackend) {
         let voice = &mut self.conv.voice_ui;
         voice.error = None;
         voice.last_input.clone_from(&self.conv.composer.input);
-        voice.live_base = claude.then(|| voice.last_input.clone());
-        let language = claude.then(|| self.conv.settings.dictation.language.clone());
-        voice.results = Some(self.voice.start_recording(language));
+        voice.live_base = (backend == crate::settings::DictationBackend::Claude)
+            .then(|| voice.last_input.clone());
+        voice.results = Some(
+            self.voice
+                .start_recording(backend, self.conv.settings.dictation.language.clone()),
+        );
     }
 
     /// Keep exactly what is visible. Disconnect first, including during finalization,
@@ -264,7 +267,7 @@ impl OxiApp {
             self.cancel_dictation();
         } else if let Some(base) = &voice.live_base {
             if base != &voice.last_input || input.is_empty() {
-                self.start_voice_segment(true);
+                self.start_voice_segment(crate::settings::DictationBackend::Claude);
             } else {
                 self.conv.voice_ui.live_base = Some(input.clone());
                 self.conv.voice_ui.last_input.clone_from(input);
@@ -318,9 +321,14 @@ impl OxiApp {
                     match result {
                         Ok(text) => {
                             let input = &mut self.conv.composer.input;
-                            let final_text =
-                                join_dictation(base.as_deref().unwrap_or(input), text.trim());
-                            replace_transcript(ctx, input, &final_text);
+                            // An empty final pass after live text heard nothing new: keep (and
+                            // send) what the user saw instead of falling back to the text from
+                            // before the dictation, which lost whole messages.
+                            if !(text.trim().is_empty() && base.is_some()) {
+                                let final_text =
+                                    join_dictation(base.as_deref().unwrap_or(input), text.trim());
+                                replace_transcript(ctx, input, &final_text);
+                            }
                             self.conv.voice_ui.error = None;
                         }
                         Err(e) => {
@@ -488,8 +496,9 @@ mod dictation_tests {
 
     fn segment(commands: &Receiver<VoiceCmd>) -> Sender<VoiceMsg> {
         let VoiceCmd::StartRecording {
+            backend: crate::settings::DictationBackend::Claude,
             result_tx,
-            claude_language: Some(_),
+            ..
         } = commands.try_recv().unwrap()
         else {
             panic!("expected Claude recording")
@@ -608,6 +617,26 @@ mod dictation_tests {
         );
         assert_eq!(app.run_state(key).unwrap().queued.len(), 1);
         assert_eq!(app.conv.composer.input, "ciornă corectată");
+    }
+
+    #[test]
+    fn an_empty_final_pass_sends_the_live_text_instead_of_dropping_it() {
+        let (mut app, commands) = test_app();
+        let key = app.active_session_key();
+        app.run_state_mut(key).begin_waiting_response();
+        app.conv.composer.input = "Context:".into();
+        app.toggle_dictation();
+        let tx = segment(&commands);
+        live(&mut app, &tx, "trimite asta");
+        assert_eq!(app.conv.composer.input, "Context: trimite asta");
+        app.send_message();
+        tx.send(VoiceMsg::TranscriptionDone(Ok("  ".into())))
+            .unwrap();
+        app.drain_voice(&egui::Context::default());
+        let queued = &app.run_state(key).unwrap().queued;
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].text, "Context: trimite asta");
+        assert!(app.conv.composer.input.is_empty());
     }
 
     #[test]
@@ -740,5 +769,39 @@ mod dictation_tests {
         assert_eq!(join_dictation("a", "hi"), "a hi");
         assert_eq!(join_dictation("a\n", "hi"), "a\nhi");
         assert_eq!(join_dictation("a", ""), "a");
+    }
+
+    #[test]
+    fn codex_dictation_starts_without_whisper_and_appends_final_text() {
+        let (mut app, commands) = test_app();
+        app.conv.settings.dictation.backend = crate::settings::DictationBackend::Codex;
+        app.conv.settings.dictation.model_id = None;
+        app.conv.composer.input = "prefix".into();
+        app.toggle_dictation();
+        assert!(app.conv.voice_ui.recording);
+        assert!(app.conv.voice_ui.live_base.is_none());
+        let VoiceCmd::StartRecording {
+            backend: crate::settings::DictationBackend::Codex,
+            result_tx,
+            ..
+        } = commands.try_recv().unwrap()
+        else {
+            panic!("expected Codex recording")
+        };
+        result_tx
+            .send(VoiceMsg::RecordingStarted(Ok(Default::default())))
+            .unwrap();
+        app.drain_voice(&egui::Context::default());
+        app.toggle_dictation();
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(VoiceCmd::StopAndTranscribe { .. })
+        ));
+        result_tx
+            .send(VoiceMsg::TranscriptionDone(Ok("din Codex.".into())))
+            .unwrap();
+        app.drain_voice(&egui::Context::default());
+        assert_eq!(app.conv.composer.input, "prefix din Codex.");
+        assert!(!app.conv.voice_ui.transcribing);
     }
 }

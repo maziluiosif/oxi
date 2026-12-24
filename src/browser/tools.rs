@@ -231,6 +231,7 @@ pub(crate) fn call_local(
     args: &Value,
 ) -> Result<String, String> {
     let mgr = BrowserManager::shared();
+    mgr.load_settings_if_headless();
     crate::runtime::runtime()?.block_on(run(&mgr, chat, name, args))
 }
 

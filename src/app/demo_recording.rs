@@ -61,15 +61,19 @@ fn render_gallery() {
     run_gallery(&mut rec);
 }
 
-/// Renders the extra staged README screenshots (Orchestrator and Evidence mode) into
-/// `OXI_DEMO_STILLS` in the exact same stage style as `record_demo`.
+/// Renders the extra staged README & website screenshots (Orchestrator, Evidence, Connectors,
+/// Document viewers, and Multi-server / Server picker) into `OXI_DEMO_STILLS` in the exact same
+/// stage style as `record_demo`.
 #[test]
-#[ignore = "renders staged Orchestrator and Evidence screenshots; set OXI_DEMO_STILLS"]
+#[ignore = "renders staged README and website feature screenshots; set OXI_DEMO_STILLS"]
 fn render_readme_extras() {
     let stills = PathBuf::from(std::env::var("OXI_DEMO_STILLS").expect("OXI_DEMO_STILLS"));
     let mut rec = setup(Some(stills), None, Vec::new());
     render_orchestrator_stage(&mut rec);
     render_evidence_stage(&mut rec);
+    render_connectors_stage(&mut rec);
+    render_documents_stage(&mut rec);
+    render_servers_stage(&mut rec);
 }
 
 /// A fresh sample project, throwaway home and seeded app. With `video`, frames are composed on
@@ -165,6 +169,10 @@ fn run_gallery(rec: &mut Recorder<'_>) {
     }
     if std::env::var_os("OXI_SPLIT_REVIEW").is_some() {
         review_split_view(rec);
+        return;
+    }
+    if std::env::var_os("OXI_ASSISTANT_REVIEW").is_some() {
+        review_assistant(rec);
         return;
     }
     if std::env::var_os("OXI_WORKTREE_REVIEW").is_some() {
@@ -323,6 +331,30 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         crate::ui::chrome::request_settings_reveal(&rec.harness.ctx, "Approvals");
         rec.harness.run_steps(4);
         rec.still("settings-search-reveal");
+        // The assistant hub with a standby. Its settings must not save themselves: the hub
+        // would then try to reach the made-up servers.
+        let now = rec.harness.ctx.input(|i| i.time);
+        let servers = {
+            let app = rec.app();
+            app.conv.settings_page.tab = SettingsTab::Appearance;
+            app.conv.settings_page.last_input_at = now + 60.0;
+            app.conv.settings.assistant_hosts = vec!["local".into(), "gpu-box".into()];
+            std::mem::replace(
+                &mut app.conv.servers.servers,
+                ["gpu-box", "mac-studio"]
+                    .map(super::servers::SavedServer::new)
+                    .into(),
+            )
+        };
+        crate::ui::chrome::request_settings_reveal(&rec.harness.ctx, "Assistant hub");
+        rec.harness.run_steps(4);
+        rec.still("settings-assistant-hub");
+        {
+            let app = rec.app();
+            app.conv.settings.assistant_hosts.clear();
+            app.conv.settings_page.last_input_at = now;
+            app.conv.servers.servers = servers;
+        }
         // A pending change marks its page in the nav until it saves itself.
         rec.app().conv.settings.editor.minimap = !rec.app().conv.settings.editor.minimap;
         rec.app().conv.settings_page.tab = SettingsTab::Editor;
@@ -385,6 +417,15 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         }
         rec.harness.run_steps(3);
         rec.still("settings-providers-overview");
+        for (kind, model) in [
+            (LlmProviderKind::ClaudeCodeAcp, "opus"),
+            (LlmProviderKind::CodexAcp, "gpt-6.3-astra"),
+        ] {
+            rec.app().conv.settings.toggle_star(kind, model);
+        }
+        for kind in [LlmProviderKind::LlamaCpp, LlmProviderKind::LocalHf] {
+            rec.app().conv.settings.router.prefs_mut(kind).enabled = false;
+        }
         for provider in [
             LlmProviderKind::Orchestrator,
             LlmProviderKind::Router,
@@ -495,9 +536,10 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             model: "sonnet".into(),
             effort: "medium".into(),
             tier: "standard".into(),
+            task: "debug".into(),
             strategy: "Balanced".into(),
             reason: "Standard task (fix, test). Claude Code (ACP) · sonnet because: right size \
-                     for the task; your standard-task model; subscription, 5h 32% used, 7d 61% \
+                     for the task; subscription, 5h 32% used, 7d 61% \
                      used. Next best: OpenRouter · anthropic/claude-sonnet-4.5 (pay per use, ~$0.17)."
                 .into(),
             alternatives: vec![
@@ -611,6 +653,31 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         }
         rec.harness.run_steps(3);
         rec.still("chat-error");
+        // A reply that failed: the way out sits right after it, also in a chat opened later.
+        {
+            let app = rec.app();
+            let key = app.active_session_key();
+            app.run_state_mut(key).stream_error = None;
+            app.append_assistant_answer(
+                key,
+                "\n[Error] HTTP 429 Too Many Requests: usage limit reached, resets at 18:00\n",
+            );
+        }
+        rec.harness.run_steps(4);
+        rec.still("chat-reply-failed");
+        {
+            let app = rec.app();
+            let key = app.active_session_key();
+            if let Some(AssistantBlock::Answer(text)) = app
+                .session_mut_by_key(key)
+                .messages
+                .last_mut()
+                .and_then(|m| m.blocks.last_mut())
+                && let Some(at) = text.find("\n[Error] ")
+            {
+                text.truncate(at);
+            }
+        }
         {
             let app = rec.app();
             let key = app.active_session_key();
@@ -1844,7 +1911,7 @@ fn tour(rec: &mut Recorder<'_>) {
     rec.chapter(
         6,
         "Make it yours",
-        "Seven themes, your own MCP servers, keyless web search and local voice dictation.",
+        "Seven themes, 55+ MCP connectors, built-in browser and live voice dictation.",
     );
     for theme in [
         "light",
@@ -3921,8 +3988,9 @@ fn review_project_sidebar(rec: &mut Recorder<'_>) {
         0,
         "no sticky row while the project row is on screen"
     );
-    let over_sidebar =
-        rec.harness.get_by_label("Project blog").rect().center() - egui::vec2(0.0, 80.0);
+    // In this short window the project row can start below the list, over the footer: scroll
+    // from the list's title, which is always on screen.
+    let over_sidebar = rec.harness.get_by_label("Projects").rect().center();
     rec.harness.event(egui::Event::PointerMoved(over_sidebar));
     for _ in 0..6 {
         rec.harness.event(egui::Event::MouseWheel {
@@ -4074,6 +4142,111 @@ fn review_split_view(rec: &mut Recorder<'_>) {
         rec.app().active_workspace().root_path
     );
     rec.still("general-chat");
+}
+
+/// The assistant's row, its empty conversation, its schedules and a scheduled answer.
+fn review_assistant(rec: &mut Recorder<'_>) {
+    rec.harness.set_pixels_per_point(1.0);
+    rec.harness.run_steps(4);
+    rec.still("assistant-row");
+    rec.harness.get_by_label("Assistant").click();
+    rec.harness.run_steps(6);
+    let wi = rec.app().conv.active_workspace;
+    assert!(rec.app().is_assistant_workspace(wi));
+    rec.still("assistant-empty");
+    let root = rec.app().active_workspace().root_path.clone();
+    let info = super::assistant::AssistantInfo::from_wire(
+        super::remote::LOCAL_MACHINE,
+        &serde_json::json!({"root": root, "schedules": [
+            {"id": "a", "title": "Morning report", "prompt": "Summarize yesterday's work",
+             "when": "Every day at 08:00", "cron": "0 8 * * *", "enabled": true,
+             "next_run": 1_798_000_000, "last_run": null, "retry_at": 1_797_920_000},
+            {"id": "b", "title": "Watch the release build and say when it is done",
+             "prompt": "Check CI", "when": "Every 30 minutes", "cron": "*/30 * * * *",
+             "enabled": false, "next_run": null, "last_run": 5},
+            {"id": "c", "title": "Call the dentist", "prompt": "Remind me",
+             "when": "Once", "cron": null, "enabled": false, "next_run": null, "last_run": 5}
+        ], "memory": [
+            {"id": "m1", "section": "profile", "key": "Language",
+             "content": "Answer in Romanian; code and commits stay in English.", "source": "chat"},
+            {"id": "m2", "section": "open_loop", "key": "Invoices",
+             "content": "Ask on Friday whether last month's invoices were imported.",
+             "source": "chat"},
+            {"id": "m3", "section": "project", "key": "Release day",
+             "content": "Releases go out on Tuesdays, after the preview build is green.",
+             "source": "user"},
+        ]}),
+    );
+    rec.app()
+        .remote
+        .assistants
+        .insert(super::remote::LOCAL_MACHINE.into(), info.unwrap());
+    let project = rec.project.to_string_lossy().into_owned();
+    let app = rec.app();
+    let parent = app.acp_session_key(app.active_session_key());
+    let started = crate::settings::unix_now() - 260;
+    let task = |id: &str, state: &str, title: &str, extra: serde_json::Value| {
+        let mut row = serde_json::json!({
+            "parent": parent, "parent_root": root, "work_root": project, "delivered": true,
+            "status": {"task": id, "state": state, "provider": "codexacp", "model": "gpt-5",
+                       "title": title, "chat": format!("/tmp/{id}.jsonl")},
+        });
+        let extra = extra.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(extra);
+        super::remote::DaemonDelegationRow::from_wire(super::remote::LOCAL_MACHINE, &row).unwrap()
+    };
+    app.remote.delegations = vec![
+        task(
+            "t1",
+            "running",
+            "Fix the login redirect",
+            serde_json::json!({"activity": "Running cargo test", "started_at": started}),
+        ),
+        task(
+            "t2",
+            "running",
+            "Update the pricing page copy and its translations",
+            serde_json::json!({"needs_approval": true, "started_at": started}),
+        ),
+        task(
+            "t3",
+            "interrupted",
+            "Import last month's invoices",
+            serde_json::json!({"resumable": true}),
+        ),
+    ];
+    let menu = "Assistant schedules and options";
+    rec.harness.get_by_label(menu).click();
+    rec.harness.run_steps(6);
+    rec.still("assistant-schedules");
+    rec.harness.key_press(egui::Key::Escape);
+    rec.harness.run_steps(3);
+    super::assistant::MemoryEditorState::open_for_review(&rec.harness.ctx, true);
+    rec.harness.run_steps(4);
+    rec.still("assistant-memory");
+    super::assistant::MemoryEditorState::open_for_review(&rec.harness.ctx, false);
+    rec.harness.run_steps(2);
+    // The list above the composer belongs to daemon chats; nothing here connects to one.
+    rec.app().conn.local_daemon = true;
+    rec.harness.run_steps(6);
+    rec.still("assistant-tasks");
+    rec.app().conn.local_daemon = false;
+    rec.app().remote.delegations.clear();
+    let asked = crate::model::ChatMessage::user(
+        "[Scheduled] Morning report\nThe user did not type this.\n\nSummarize yesterday's work",
+        &[],
+    );
+    let mut answer = crate::model::ChatMessage::streaming_assistant(None);
+    answer.blocks = vec![crate::model::AssistantBlock::Answer(
+        "**oxi**: the assistant branch builds; two tests are left.\n\n**website**: nothing new."
+            .into(),
+    )];
+    answer.finish_streaming();
+    let app = rec.app();
+    let key = app.active_session_key();
+    app.session_mut_by_key(key).messages = vec![asked, answer];
+    rec.harness.run_steps(6);
+    rec.still("assistant-scheduled-answer");
 }
 
 fn review_worktree_sidebar(rec: &mut Recorder) {
@@ -4260,11 +4433,11 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     );
     rec.still("worktrees-listed");
     {
-        rec.harness.get_by_label("Hide sidebar").click();
+        rec.harness.get_by_label_contains("Hide sidebar").click();
         rec.harness.run_steps(3);
         assert!(!rec.app().conv.sidebar.open);
         rec.still("titlebar-sidebar-hidden");
-        rec.harness.get_by_label("Show sidebar").click();
+        rec.harness.get_by_label_contains("Show sidebar").click();
         rec.harness.run_steps(3);
         assert!(rec.app().conv.sidebar.open);
     }
@@ -4343,7 +4516,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     rec.harness.get_by_label(&checkout_label).click_secondary();
     rec.harness.run_steps(3);
     assert!(rec.harness.query_by_label("New chat here").is_some());
-    assert!(rec.harness.query_by_label("Remove from sidebar").is_none());
+    assert!(rec.harness.query_by_label("Remove from sidebar…").is_none());
     assert!(
         rec.harness
             .query_by_label("New chat in a work tree")
@@ -4371,7 +4544,7 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
             .query_by_label("New chat in a work tree")
             .is_none()
     );
-    assert!(rec.harness.query_by_label("Remove from sidebar").is_some());
+    assert!(rec.harness.query_by_label("Remove from sidebar…").is_some());
     rec.still("sidebar-worktree-context-menu");
     rec.harness.key_press(egui::Key::Escape);
     rec.harness.run_steps(3);
@@ -4673,6 +4846,8 @@ fn review_composer_pickers(rec: &mut Recorder<'_>) {
                 .harness
                 .query_all_by_role(egui::accesskit::Role::ComboBox)
                 .map(|node| node.rect())
+                // The server picker in the status bar is a combo box too.
+                .filter(|rect| rect.center().y / scale < context.y - 12.0)
                 .collect();
             assert!(!controls.is_empty(), "provider must remain visible");
             assert!(
@@ -4821,6 +4996,8 @@ fn review_composer_pickers(rec: &mut Recorder<'_>) {
         let key = app.active_session_key();
         let session = app.session_mut_by_key(key);
         session.messages.push(ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: "Here are all the screenshots".into(),
             is_summary: false,
@@ -5267,7 +5444,7 @@ fn review_subagent_chats(rec: &mut Recorder<'_>) {
         rec.harness.run_steps(5);
         rec.still(&format!("subagents-child-{width}"));
         assert!(rec.harness.query_by_label("Send message").is_none());
-        click_label(rec, "← Chat");
+        click_label(rec, "Chat");
         rec.harness.run_steps(3);
         assert!(rec.harness.query_by_label("Send message").is_some());
     }
@@ -5528,6 +5705,7 @@ fn render_orchestrator_stage(rec: &mut Recorder<'_>) {
         );
     }
     rec.harness.run_steps(6);
+    rec.still("orchestrator");
     rec.staged_still(
         "orchestrator",
         "Orchestrate a team of agents",
@@ -5535,50 +5713,90 @@ fn render_orchestrator_stage(rec: &mut Recorder<'_>) {
     );
 }
 
-/// Synthetic fallback UI mockup for Evidence mode captures when headless Chrome is unavailable.
-fn write_synthetic_login_mockup(path: &Path, show_error: bool) {
-    let mut img = image::RgbaImage::from_pixel(640, 360, image::Rgba([250, 250, 247, 255]));
-    let fill_rect = |img: &mut image::RgbaImage, x0: u32, y0: u32, w: u32, h: u32, c: [u8; 4]| {
-        for y in y0..(y0 + h).min(img.height()) {
-            for x in x0..(x0 + w).min(img.width()) {
-                img.put_pixel(x, y, image::Rgba(c));
-            }
-        }
-    };
-    let stroke_rect = |img: &mut image::RgbaImage, x0: u32, y0: u32, w: u32, h: u32, c: [u8; 4]| {
-        fill_rect(img, x0, y0, w, 2, c);
-        fill_rect(img, x0, y0 + h.saturating_sub(2), w, 2, c);
-        fill_rect(img, x0, y0, 2, h, c);
-        fill_rect(img, x0 + w.saturating_sub(2), y0, 2, h, c);
-    };
-    // Title bar block
-    fill_rect(&mut img, 48, 44, 108, 20, [34, 38, 46, 255]);
-    // Email input
-    fill_rect(&mut img, 48, 88, 280, 38, [255, 255, 255, 255]);
-    stroke_rect(&mut img, 48, 88, 280, 38, [204, 204, 204, 255]);
-    fill_rect(&mut img, 60, 103, 140, 8, [96, 104, 118, 255]);
-    // Password input
-    fill_rect(&mut img, 48, 138, 280, 38, [255, 255, 255, 255]);
-    let pw_border = if show_error {
-        [221, 51, 51, 255]
-    } else {
-        [204, 204, 204, 255]
-    };
-    stroke_rect(&mut img, 48, 138, 280, 38, pw_border);
-    for i in 0..7 {
-        fill_rect(&mut img, 62 + i * 14, 154, 6, 6, [55, 62, 74, 255]);
-    }
-    // Optional inline error bar
-    let btn_y = if show_error {
-        fill_rect(&mut img, 48, 188, 240, 12, [221, 51, 51, 255]);
-        214
-    } else {
-        190
-    };
-    // Sign in button
-    fill_rect(&mut img, 48, btn_y, 96, 36, [226, 106, 44, 255]);
-    fill_rect(&mut img, 70, btn_y + 14, 52, 8, [255, 255, 255, 255]);
-    img.save(path).expect("save synthetic mockup");
+/// Render a crisp 2× Retina "Sign in" web page mockup using egui (instant, deterministic,
+/// never hangs on headless browser prompts).
+fn write_login_mockup(path: &Path, show_error: bool) {
+    use eframe::egui::{Color32, CornerRadius, FontId, Frame, Margin, RichText, Stroke, vec2};
+    let mut harness = Harness::builder()
+        .with_size(vec2(520.0, 300.0))
+        .with_pixels_per_point(2.0)
+        .wgpu()
+        .build_ui(|ui| {
+            let bg = Color32::from_rgb(250, 250, 247);
+            let ink = Color32::from_rgb(24, 27, 33);
+            let border = Color32::from_rgb(206, 210, 218);
+            let red = Color32::from_rgb(212, 46, 46);
+            let rust = Color32::from_rgb(226, 106, 44);
+            ui.painter().rect_filled(ui.max_rect(), 0.0, bg);
+            Frame::NONE.inner_margin(Margin::same(38)).show(ui, |ui| {
+                ui.label(
+                    RichText::new("Sign in")
+                        .font(FontId::proportional(21.0))
+                        .strong()
+                        .color(ink),
+                );
+                ui.add_space(16.0);
+                // Email field
+                Frame::NONE
+                    .fill(Color32::WHITE)
+                    .stroke(Stroke::new(1.0, border))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(12, 9))
+                    .show(ui, |ui| {
+                        ui.set_width(280.0);
+                        ui.label(
+                            RichText::new("ana@example.com")
+                                .font(FontId::proportional(13.0))
+                                .color(ink),
+                        );
+                    });
+                ui.add_space(10.0);
+                // Password field
+                Frame::NONE
+                    .fill(Color32::WHITE)
+                    .stroke(Stroke::new(
+                        if show_error { 1.5 } else { 1.0 },
+                        if show_error { red } else { border },
+                    ))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(12, 9))
+                    .show(ui, |ui| {
+                        ui.set_width(280.0);
+                        ui.label(
+                            RichText::new("••••••••••")
+                                .font(FontId::proportional(13.0))
+                                .color(ink),
+                        );
+                    });
+                if show_error {
+                    ui.add_space(7.0);
+                    ui.label(
+                        RichText::new("Wrong password. Try again or reset it.")
+                            .font(FontId::proportional(12.5))
+                            .color(red),
+                    );
+                }
+                ui.add_space(14.0);
+                Frame::NONE
+                    .fill(rust)
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(18, 9))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("Sign in")
+                                .font(FontId::proportional(13.0))
+                                .strong()
+                                .color(Color32::WHITE),
+                        );
+                    });
+            });
+        });
+    harness.ctx.set_fonts(crate::theme::font_definitions(
+        &crate::theme::FontSelection::default(),
+    ));
+    harness.run_steps(2);
+    let img = harness.render().expect("render login mockup");
+    img.save(path).expect("save login mockup");
 }
 
 /// Staged README screenshot of Evidence mode: before/after captures, a passing check, and
@@ -5587,43 +5805,10 @@ fn render_evidence_stage(rec: &mut Recorder<'_>) {
     use crate::evidence::{Claim, EvidenceItem, EvidenceReport, ItemKind, Origin, Phase};
     let dir = rec.project.join(".evidence-stage");
     std::fs::create_dir_all(&dir).unwrap();
-    let page = |error: &str| {
-        format!(
-            "<html><body style=\"font-family:-apple-system,sans-serif;background:#fafaf7;margin:0;padding:48px\">\
-             <h2 style=\"margin:0 0 20px\">Sign in</h2>\
-             <input placeholder=\"Email\" value=\"ana@example.com\" style=\"display:block;width:280px;padding:10px;margin-bottom:10px;border:1px solid #ccc;border-radius:8px\">\
-             <input type=password value=\"hunter2\" style=\"display:block;width:280px;padding:10px;margin-bottom:10px;border:1px solid {};border-radius:8px\">{}\
-             <button style=\"padding:10px 20px;border:0;border-radius:8px;background:#e26a2c;color:white\">Sign in</button></body></html>",
-            if error.is_empty() { "#ccc" } else { "#d33" },
-            error
-        )
-    };
-    let shoot = |name: &str, html: String, show_error: bool| -> PathBuf {
-        let file = dir.join(format!("{name}.html"));
-        std::fs::write(&file, html).unwrap();
-        let out = dir.join(format!("{name}.png"));
-        match crate::evidence::capture::url(
-            &format!("file://{}", file.display()),
-            &out,
-            640,
-            360,
-            500,
-        ) {
-            Ok(captured) => captured.file,
-            Err(_) => {
-                write_synthetic_login_mockup(&out, show_error);
-                out
-            }
-        }
-    };
-    let before = shoot("before", page(""), false);
-    let after = shoot(
-        "after",
-        page(
-            "<p style=\"color:#d33;margin:0 0 12px;font-size:14px\">Wrong password. Try again or reset it.</p>",
-        ),
-        true,
-    );
+    let before = dir.join("before.png");
+    let after = dir.join("after.png");
+    write_login_mockup(&before, false);
+    write_login_mockup(&after, true);
     let item = |id: &str, kind, phase, label: &str, file: Option<&Path>| EvidenceItem {
         workspace: None,
         id: id.into(),
@@ -5731,11 +5916,233 @@ fn render_evidence_stage(rec: &mut Recorder<'_>) {
         std::thread::sleep(Duration::from_millis(50));
     }
     rec.harness.run_steps(6);
+    rec.still("evidence");
     rec.staged_still(
         "evidence",
         "Verify every change with Evidence mode",
         "Before/after captures and checks run by oxi, cited in a proof report.",
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Staged screenshot of Settings → Connectors (55+ MCP connectors with 1-click sign-in).
+fn render_connectors_stage(rec: &mut Recorder<'_>) {
+    {
+        let app = rec.app();
+        app.conv.right_sidebar.open = false;
+        app.conv.settings.mcp_servers = vec![
+            crate::settings::McpServerConfig {
+                name: "github".into(),
+                catalog_id: "io.github.github/github-mcp-server".into(),
+                transport: crate::settings::McpTransport::Http,
+                url: "https://api.githubcopilot.com/mcp/".into(),
+                oauth: true,
+                enabled: true,
+                ..Default::default()
+            },
+            crate::settings::McpServerConfig {
+                name: "composio".into(),
+                catalog_id: crate::connectors::COMPOSIO_CATALOG_ID.into(),
+                transport: crate::settings::McpTransport::Http,
+                url: "https://connect.composio.dev/mcp".into(),
+                oauth: true,
+                enabled: true,
+                ..Default::default()
+            },
+        ];
+        let tokens = serde_json::json!({
+            "github": {
+                "url": "https://api.githubcopilot.com/mcp/",
+                "token_endpoint": "",
+                "client_id": "demo",
+                "access_token": "demo-token",
+                "refresh_token": ""
+            },
+            "composio": {
+                "url": "https://connect.composio.dev/mcp",
+                "token_endpoint": "",
+                "client_id": "demo",
+                "access_token": "demo-token",
+                "refresh_token": ""
+            }
+        });
+        let tokens_path = crate::app_dirs::config_dir().join("mcp-tokens.json");
+        if let Some(parent) = tokens_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&tokens_path, serde_json::to_string_pretty(&tokens).unwrap());
+        app.open_settings_page();
+        app.conv.settings_page.tab = super::state::SettingsTab::Connectors;
+    }
+    rec.harness.run_steps(6);
+    rec.still("connectors");
+    rec.staged_still(
+        "connectors",
+        "Connect your tools in one click",
+        "55+ MCP connectors with browser sign-in — Gmail, Slack, GitHub, Linear, Bitwarden and more.",
+    );
+}
+
+/// Write a tiny valid OpenDocument Spreadsheet (`.ods`) for the in-app document viewer stage.
+fn write_demo_spreadsheet(path: &Path) {
+    use std::io::Write as _;
+    let content_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.2">
+  <office:body><office:spreadsheet>
+    <table:table table:name="Q4 Summary">
+      <table:table-row><table:table-cell><text:p>Metric</text:p></table:table-cell><table:table-cell><text:p>Q3 2026</text:p></table:table-cell><table:table-cell><text:p>Q4 2026</text:p></table:table-cell><table:table-cell><text:p>Change</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>Enterprise ARR</text:p></table:table-cell><table:table-cell><text:p>$412,000</text:p></table:table-cell><table:table-cell><text:p>$553,000</text:p></table:table-cell><table:table-cell><text:p>+34.2%</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>Active Workspaces</text:p></table:table-cell><table:table-cell><text:p>3,840</text:p></table:table-cell><table:table-cell><text:p>4,915</text:p></table:table-cell><table:table-cell><text:p>+28.0%</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>API Requests / day</text:p></table:table-cell><table:table-cell><text:p>1.42M</text:p></table:table-cell><table:table-cell><text:p>1.83M</text:p></table:table-cell><table:table-cell><text:p>+28.9%</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>Median Latency (p50)</text:p></table:table-cell><table:table-cell><text:p>29 ms</text:p></table:table-cell><table:table-cell><text:p>24 ms</text:p></table:table-cell><table:table-cell><text:p>-17.2%</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>p95 Latency</text:p></table:table-cell><table:table-cell><text:p>54 ms</text:p></table:table-cell><table:table-cell><text:p>42 ms</text:p></table:table-cell><table:table-cell><text:p>-22.2%</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>Self-Serve Churn</text:p></table:table-cell><table:table-cell><text:p>3.1%</text:p></table:table-cell><table:table-cell><text:p>2.2%</text:p></table:table-cell><table:table-cell><text:p>-0.9 pp</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>Net Dollar Retention</text:p></table:table-cell><table:table-cell><text:p>114%</text:p></table:table-cell><table:table-cell><text:p>121%</text:p></table:table-cell><table:table-cell><text:p>+7.0 pp</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>Support Median Reply</text:p></table:table-cell><table:table-cell><text:p>18 min</text:p></table:table-cell><table:table-cell><text:p>11 min</text:p></table:table-cell><table:table-cell><text:p>-38.9%</text:p></table:table-cell></table:table-row>
+    </table:table>
+    <table:table table:name="By Region">
+      <table:table-row><table:table-cell><text:p>Region</text:p></table:table-cell><table:table-cell><text:p>ARR</text:p></table:table-cell><table:table-cell><text:p>Growth</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>North America</text:p></table:table-cell><table:table-cell><text:p>$298,000</text:p></table:table-cell><table:table-cell><text:p>+31.4%</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>Europe</text:p></table:table-cell><table:table-cell><text:p>$176,000</text:p></table:table-cell><table:table-cell><text:p>+39.8%</text:p></table:table-cell></table:table-row>
+      <table:table-row><table:table-cell><text:p>APAC</text:p></table:table-cell><table:table-cell><text:p>$79,000</text:p></table:table-cell><table:table-cell><text:p>+33.1%</text:p></table:table-cell></table:table-row>
+    </table:table>
+  </office:spreadsheet></office:body>
+</office:document-content>"#;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let file = std::fs::File::create(path).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    writer
+        .start_file("content.xml", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    writer.write_all(content_xml.as_bytes()).unwrap();
+    writer.finish().unwrap();
+}
+
+/// Staged screenshot of the in-app Document & Spreadsheet viewer in a group beside the chat.
+fn render_documents_stage(rec: &mut Recorder<'_>) {
+    let ods_path = rec.project.join("reports").join("q4-metrics.ods");
+    write_demo_spreadsheet(&ods_path);
+    {
+        let app = rec.app();
+        app.conv.settings_page.open = false;
+        app.conv.settings_page.original = None;
+        app.conv.right_sidebar.open = false;
+        app.new_chat();
+        app.conv.sidebar.open = false;
+        app.set_active_session_provider(LlmProviderKind::ClaudeCodeAcp);
+        app.active_session_mut().title = "Analyze Q4 metrics".into();
+        let answer = "Highlights from **Q4 Summary** (`reports/q4-metrics.ods`):\n\n\
+            - **Enterprise ARR** led growth at **+34.2%** QoQ (`$412k` → `$553k`)\n\
+            - **p95 latency** dropped **22.2%** down to `42 ms` while daily API requests rose **+28.9%**\n\
+            - **Europe** was the fastest-growing region at **+39.8%**";
+        app.active_session_mut().messages = vec![
+            message(
+                MsgRole::User,
+                "Summarize the biggest movers in @reports/q4-metrics.ods",
+                vec![],
+            ),
+            message(
+                MsgRole::Assistant,
+                answer,
+                vec![AssistantBlock::Answer(answer.into())],
+            ),
+        ];
+        app.open_editor_file_only(ods_path);
+        app.conv.sidebar.open = false;
+        // The sheet in a group beside the chat, which gets the focus back.
+        let wi = app.conv.active_workspace;
+        if let Some((tab, _)) = app.front_tab() {
+            app.apply_layout(wi, super::layout::Command::MoveToOther(tab));
+            app.focus_next_group();
+        }
+    }
+    // Let the background spreadsheet parser finish and paint the grid.
+    for _ in 0..25 {
+        rec.harness.run_steps(2);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    rec.harness.run_steps(6);
+    rec.still("document-viewer");
+    rec.staged_still(
+        "documents",
+        "Read PDFs, spreadsheets and docs in-app",
+        "Preview PDFs, Word, Excel, PowerPoint and GIFs right beside your chat.",
+    );
+}
+
+/// Staged screenshot of multi-server management: status bar Server Picker showing Local + saved
+/// SSH hosts alongside live subscription usage badges.
+fn render_servers_stage(rec: &mut Recorder<'_>) {
+    use super::servers::SavedServer;
+    {
+        let app = rec.app();
+        app.conv.settings_page.open = false;
+        app.conv.settings_page.original = None;
+        app.conv.right_sidebar.open = false;
+        app.conv.sidebar.open = true;
+        app.conv.sidebar.width = 240.0;
+        app.merge_groups();
+        app.new_chat();
+        app.set_active_session_provider(LlmProviderKind::ClaudeCodeAcp);
+        app.active_session_mut().title = "Run benchmark on GPU box".into();
+        let answer = "Benchmark finished on **GPU Workstation** (`gpu-box`):\n\n\
+            - `qwen3-coder-32b-q4_k_m.gguf` served via `llama-server` at **94.2 tok/s**\n\
+            - All 18 integration tests passed in **6.4 s**";
+        app.active_session_mut().messages = vec![
+            message(
+                MsgRole::User,
+                "Run the model throughput benchmark on gpu-box and check integration tests",
+                vec![],
+            ),
+            message(
+                MsgRole::Assistant,
+                answer,
+                vec![AssistantBlock::Answer(answer.into())],
+            ),
+        ];
+        app.conv.servers.servers = vec![
+            SavedServer {
+                host: "gpu-box".into(),
+                label: Some("GPU Workstation".into()),
+                color: Some(1),
+            },
+            SavedServer {
+                host: "staging-eu".into(),
+                label: Some("Staging EU".into()),
+                color: Some(0),
+            },
+            SavedServer {
+                host: "mac-studio".into(),
+                label: Some("Mac Studio".into()),
+                color: Some(3),
+            },
+        ];
+    }
+    rec.harness.run_steps(4);
+    let scale = rec.harness.ctx.pixels_per_point();
+    let server_pos = rec
+        .harness
+        .query_all_by_label_contains("Switch server")
+        .next()
+        .map(|node| (node.rect().center().to_vec2() / scale).to_pos2());
+    if let Some(pos) = server_pos {
+        rec.harness.event(Event::PointerMoved(pos));
+        rec.primary_button(pos, true);
+        rec.harness.run_steps(2);
+        rec.primary_button(pos, false);
+    }
+    rec.harness.run_steps(6);
+    rec.still("servers");
+    rec.staged_still(
+        "servers",
+        "Local and remote servers, one window",
+        "Switch SSH hosts from the status bar, manage remote agents, and pair your phone.",
+    );
+    egui::Popup::close_all(&rec.harness.ctx);
 }
 
 /// Closes the active worktree's diff and commit tabs, and keeps its files.

@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>oxi: your Claude Code, Codex and Cursor subscriptions in one conversation</title>
-  <meta name="description" content="oxi is a free, open-source desktop coding agent built in Rust. Use your Claude Code, Codex, Cursor and Copilot subscriptions in one conversation, switching agents mid-chat with the context carried over, or run open GGUF models on your own machine. Agent, diff review, Git and plan mode in one native window, around 70 MB of RAM." />
+  <title>oxi: Claude Code, Codex, Antigravity, Cursor &amp; local models in one native workspace</title>
+  <meta name="description" content="oxi is a free, open-source desktop coding agent built in Rust. Use Claude Code, Codex, Antigravity, Cursor, Copilot, OpenCode and Muse Code in one workspace, orchestrate multi-agent teams in parallel worktrees, browse live with your agent, connect 55+ MCP tools, or run open GGUF models locally. Around 70 MB of RAM." />
 
   <!-- Open Graph / social -->
-  <meta property="og:title" content="oxi: the native coding agent for any model" />
-  <meta property="og:description" content="Use your Claude Code, Codex and Cursor subscriptions in one conversation: switch agents mid-chat and the context comes along. Or run open models on your own machine. One native Rust binary, free and open source." />
+  <meta property="og:title" content="oxi: the native coding workspace for every agent and model" />
+  <meta property="og:description" content="Switch agents mid-chat with full context, orchestrate parallel worker teams in git worktrees, share a live in-app Browser, connect 55+ MCP tools, or run local models. One native Rust binary, free and open source." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://maziluiosif.github.io/oxi/" />
   <meta property="og:image" content="https://maziluiosif.github.io/oxi/media/social-preview.png" />
@@ -20,8 +20,8 @@
     "@type": "SoftwareApplication",
     "name": "oxi",
     "applicationCategory": "DeveloperApplication",
-    "operatingSystem": "macOS, Linux, Windows",
-    "description": "A native, open-source desktop coding agent. Use Claude Code, Codex, Cursor and Copilot in one conversation, or run open GGUF models locally.",
+    "operatingSystem": "macOS, Linux, Windows, Android",
+    "description": "A native, open-source desktop coding workspace in Rust. Use Claude Code, Codex, Antigravity, Cursor, Copilot, OpenCode and Muse Code in one conversation, orchestrate multi-agent teams in parallel git worktrees, share a built-in browser, connect 55+ MCP tools, or run open GGUF models locally.",
     "url": "https://maziluiosif.github.io/oxi/",
     "downloadUrl": "https://github.com/maziluiosif/oxi/releases/latest",
     "license": "https://opensource.org/licenses/MIT",
@@ -94,7 +94,7 @@
       font-weight: 600; font-size: 0.9rem;
     }
     .nav-cta:hover { background: var(--rust-2); text-decoration: none; }
-    @media (max-width: 720px) { .nav-links a:not(.nav-cta) { display: none; } }
+    @media (max-width: 780px) { .nav-links a:not(.nav-cta) { display: none; } }
 
     /* Hero */
     .hero { padding: 76px 0 40px; text-align: center; position: relative; overflow: hidden; }
@@ -119,8 +119,8 @@
       background: linear-gradient(120deg, var(--rust), var(--rust-2));
       -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
     }
-    .subtitle { font-size: clamp(1.05rem, 2.2vw, 1.28rem); color: var(--muted); max-width: 720px; margin: 0 auto 34px; }
-    .subtitle code, .card code, .step code, .install-note code {
+    .subtitle { font-size: clamp(1.05rem, 2.2vw, 1.24rem); color: var(--muted); max-width: 760px; margin: 0 auto 34px; }
+    .subtitle code, .card code, .step code, .showcase-card code, .install-note code {
       background: var(--bg-soft); border: 1px solid var(--border); border-radius: 5px; padding: 1px 6px;
       font-size: 0.85em; color: var(--rust-2);
     }
@@ -135,20 +135,31 @@
     .btn-ghost { background: var(--card); color: var(--text); border-color: var(--border); }
     .hero-note { color: var(--muted); font-size: 0.85rem; }
 
-
     /* Sections */
     section { padding: 88px 0; }
     section.soft { background: var(--bg-soft); }
-    .section-head { text-align: center; max-width: 680px; margin: 0 auto 48px; }
+    .section-head { text-align: center; max-width: 700px; margin: 0 auto 48px; }
     .section-head h2 { font-size: clamp(1.7rem, 4vw, 2.45rem); letter-spacing: -0.025em; margin: 0 0 12px; line-height: 1.15; }
     .section-head p { color: var(--muted); font-size: 1.05rem; margin: 0; }
     .eyebrow { color: var(--rust-2); font-weight: 700; font-size: 0.8rem; letter-spacing: 0.09em; text-transform: uppercase; margin-bottom: 10px; }
 
     /* Feature grid */
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 18px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 24px; }
     .card h3 { margin: 0 0 8px; font-size: 1.08rem; letter-spacing: -0.01em; }
     .card p { margin: 0; color: var(--muted); font-size: 0.95rem; }
+
+    /* Showcase screens grid */
+    .showcase-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 22px; }
+    @media (max-width: 820px) { .showcase-grid { grid-template-columns: 1fr; } }
+    .showcase-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+      overflow: hidden; display: flex; flex-direction: column;
+    }
+    .showcase-card img { width: 100%; border-bottom: 1px solid var(--border); }
+    .showcase-body { padding: 20px 22px 22px; }
+    .showcase-body h3 { margin: 0 0 8px; font-size: 1.14rem; letter-spacing: -0.015em; }
+    .showcase-body p { margin: 0; color: var(--muted); font-size: 0.94rem; }
 
     /* Performance stats */
     .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
@@ -212,7 +223,6 @@
     .foot-inner { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
     .foot-links { display: flex; gap: 20px; }
     .foot-badge { display: block; line-height: 0; }
-
 
     /* Hero install line */
     .quick-install {
@@ -300,7 +310,9 @@
       <nav class="nav-links">
         <a href="#demo">Tour</a>
         <a href="#how">How it works</a>
+        <a href="#screens">Screens</a>
         <a href="#features">Features</a>
+        <a href="#themes">Themes</a>
         <a href="#faq">FAQ</a>
         <a href="blog/">Blog</a>
         <a href="https://github.com/maziluiosif/oxi">GitHub</a>
@@ -312,12 +324,13 @@
   <!-- HERO -->
   <div class="hero">
     <div class="wrap">
-      <span class="badge"><span class="dot"></span> Native Rust app · <b>free and open source</b></span>
+      <span class="badge"><span class="dot"></span> Native Rust app · <b>free and open source</b> · ~70 MB RAM</span>
       <h1>Your AI subscriptions,<br><span class="grad">one conversation</span></h1>
       <p class="subtitle">
-        Start a chat with Claude Code, hand it to Codex, Cursor or Copilot halfway through,
-        and the context comes along. Or run open models on your own machine. Agent, diff
-        review, Git and a terminal in one fast native window.
+        Start a chat with Claude Code, hand it to Codex, Antigravity, Cursor, Copilot, OpenCode or Muse Code
+        mid-conversation with full context—or run multi-agent Orchestrator teams in parallel worktrees and
+        local GGUF models on your own hardware. Built-in Browser, 55+ MCP connectors, diff review, document
+        viewers, Git and terminal in one fast native window.
       </p>
 
       <div class="quick-install" aria-label="Install command">
@@ -328,14 +341,14 @@
       <p class="os-switch">
         <button type="button" data-os="unix" aria-pressed="true">macOS / Linux</button> ·
         <button type="button" data-os="win" aria-pressed="false">Windows</button> ·
-        <a href="#install">Homebrew and other options</a>
+        <a href="#install">Homebrew, Android &amp; other options</a>
       </p>
 
       <div class="cta-row">
         <a class="btn btn-primary" href="https://github.com/maziluiosif/oxi/releases/latest">Download the latest release</a>
         <a class="btn btn-ghost" href="https://github.com/maziluiosif/oxi">Star on GitHub</a>
       </div>
-      <p class="hero-note">macOS (Apple Silicon) · Linux (x86_64) · Windows (x86_64) · MIT licensed · no account</p>
+      <p class="hero-note">macOS (Apple Silicon) · Linux (x86_64) · Windows (x86_64) · Android companion · MIT licensed · no account</p>
 
       <div class="player" id="demo" title="Click to pause">
         <video id="demo-video" autoplay muted loop playsinline preload="metadata" poster="media/poster.jpg"
@@ -360,12 +373,12 @@
         <div class="step">
           <div class="step-text">
             <span class="step-num">1</span>
-            <h3>Pick a model</h3>
-            <p>Local models are a guided setup, not a wall of settings.</p>
+            <h3>Pick a model or subscription</h3>
+            <p>oxi auto-detects existing agent logins and API keys on first run, and local models are a guided setup.</p>
             <ul>
-              <li><b>Free and private:</b> install the <code>llama.cpp</code> runtime with one click, download a GGUF from HuggingFace, click <b>Run</b>.</li>
-              <li><b>Already subscribed?</b> Pick Claude Code, Codex, Cursor or Copilot. They use your existing login.</li>
-              <li><b>Have a key?</b> OpenAI, OpenRouter, Azure, Anthropic-compatible and more.</li>
+              <li><b>Already subscribed?</b> Claude Code and Codex run on their native CLIs; Antigravity, Cursor, Copilot, OpenCode and Muse Code connect over ACP using your existing login.</li>
+              <li><b>Free and private:</b> install <code>llama-server</code> with one click, download a GGUF from HuggingFace, click <b>Run</b>—locally or over SSH.</li>
+              <li><b>Have a key?</b> OpenAI, OpenRouter, Azure, Meta Muse, OpenCode Go, Anthropic-compatible and more.</li>
             </ul>
           </div>
           <div class="frame"><img src="https://raw.githubusercontent.com/maziluiosif/oxi/dev/assets/screenshots/local-models.png" alt="Local HF settings with the runtime installed and a Qwen model running" loading="lazy" /></div>
@@ -377,8 +390,8 @@
             <p>One conversation is not tied to one subscription.</p>
             <ul>
               <li>Let Claude Code fix it, then ask Codex to double-check, in the same chat.</li>
-              <li>The new agent gets the conversation so far, so you never repeat yourself.</li>
-              <li>Hit a rate limit? Switch to the subscription that still has quota and keep going.</li>
+              <li>The new agent gets the conversation so far—and you can inspect or pin exact handoff turns anytime.</li>
+              <li>Hit a rate limit? Watch live subscription usage badges in the status bar, or let the Router fail over automatically.</li>
             </ul>
           </div>
           <div class="frame"><video autoplay muted loop playsinline preload="metadata" poster="media/switch-poster.jpg"
@@ -387,72 +400,139 @@
         <div class="step">
           <div class="step-text">
             <span class="step-num">3</span>
-            <h3>Ask, and watch it work</h3>
+            <h3>Ask, steer, and verify</h3>
             <p>The agent reads, edits and runs commands in your workspace, and every step stays visible.</p>
             <ul>
-              <li>Reasoning, tool calls and their output as they happen.</li>
-              <li>Edits and shell commands can ask for your approval first.</li>
-              <li>Type <code>/plan</code> to investigate before changing anything.</li>
+              <li>Live composer micro-status strip, reasoning trails, tool calls, and mid-turn steering or queuing.</li>
+              <li>Switch permission modes right in the composer (<code>Manual</code>, <code>Auto-accept edits</code>, <code>Bypass</code>).</li>
+              <li>Type <code>/plan</code> to investigate first, <code>/evidence</code> for captured proof, or <code>/learn</code> to save reusable project rules.</li>
             </ul>
           </div>
-          <div class="frame"><img src="https://raw.githubusercontent.com/maziluiosif/oxi/dev/assets/screenshots/agent-run.png" alt="The agent running tests, reading stats.py and showing its edit as a diff" loading="lazy" /></div>
+          <div class="frame"><img src="https://raw.githubusercontent.com/maziluiosif/oxi/dev/assets/screenshots/agent-run.png" alt="The agent running tests, reading stats.py and showing its edit as a diff with live micro-status strip" loading="lazy" /></div>
         </div>
         <div class="step">
           <div class="step-text">
             <span class="step-num">4</span>
             <h3>Review, then commit</h3>
-            <p>Every change opens in a real diff editor, next to the Git panel.</p>
+            <p>Every change opens in a real diff editor beside the unified right sidebar.</p>
             <ul>
-              <li>Side by side or inline, and editable in place.</li>
-              <li>Stage or discard any block with one click.</li>
-              <li>Commit and push, with AI-written messages if you want them.</li>
+              <li>Side by side or inline, editable in place, with word highlights and inline review comments sent together to the agent.</li>
+              <li>Stage or discard any hunk with one click, plus image diffs with a swipe divider.</li>
+              <li>Commit, branch, open pull requests, and manage git worktrees—with AI commit messages built in.</li>
             </ul>
           </div>
-          <div class="frame"><img src="https://raw.githubusercontent.com/maziluiosif/oxi/dev/assets/screenshots/diff-review.png" alt="A side-by-side diff with Stage and Discard buttons on the change" loading="lazy" /></div>
+          <div class="frame"><img src="https://raw.githubusercontent.com/maziluiosif/oxi/dev/assets/screenshots/diff-review.png" alt="A side-by-side diff with Comment, Stage and Discard buttons on the change" loading="lazy" /></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- NEW SCREENS & WORKFLOWS -->
+  <section id="screens">
+    <div class="wrap">
+      <div class="section-head">
+        <div class="eyebrow">Built for real work</div>
+        <h2>More than a chat box</h2>
+        <p>Multi-agent teams, a shared live browser, one-click connectors, verified evidence, document viewers and remote SSH control—all native.</p>
+      </div>
+      <div class="showcase-grid">
+        <div class="showcase-card">
+          <img src="https://raw.githubusercontent.com/maziluiosif/oxi/dev/assets/screenshots/stage-orchestrator.png" alt="Orchestrator lead chat coordinating parallel worker agents across isolated git worktrees" loading="lazy" />
+          <div class="showcase-body">
+            <h3>Orchestrate a team of agents</h3>
+            <p>Pick a lead agent to split big tasks across parallel workers from your configured providers. Concurrent editors work in isolated git worktrees and merge back as uncommitted changes for review, with automatic quota-aware rerouting.</p>
+          </div>
+        </div>
+        <div class="showcase-card">
+          <img src="https://raw.githubusercontent.com/maziluiosif/oxi/dev/assets/screenshots/stage-browser.png" alt="Built-in Browser panel in the unified right sidebar shared by user and agent" loading="lazy" />
+          <div class="showcase-body">
+            <h3>Built-in live Browser panel</h3>
+            <p>Open <code>/browser</code> or press <code>Cmd/Ctrl+Alt+B</code> to dock a live browser in the unified right sidebar—backed by native OS WebView or Chromium CDP live screencast. Built-in and external ACP/CLI agents share the exact live session via 11 <code>browser_*</code> tools.</p>
+          </div>
+        </div>
+        <div class="showcase-card">
+          <img src="https://raw.githubusercontent.com/maziluiosif/oxi/dev/assets/screenshots/stage-connectors.png" alt="Settings Connectors catalog showing 55+ MCP connectors with one-click browser sign-in" loading="lazy" />
+          <div class="showcase-body">
+            <h3>55+ one-click MCP Connectors</h3>
+            <p>Connect Gmail, Google Drive, Calendar, Slack, GitHub, Linear, Notion, Bitwarden and more from <b>Settings → Connectors</b> (plus live MCP Registry search). Hosted tools sign in via browser OAuth; Google &amp; Slack connect through Composio in one click.</p>
+          </div>
+        </div>
+        <div class="showcase-card">
+          <img src="https://raw.githubusercontent.com/maziluiosif/oxi/dev/assets/screenshots/stage-evidence.png" alt="Evidence mode report citing captured before/after screenshots and passing checks" loading="lazy" />
+          <div class="showcase-body">
+            <h3>Verify every claim with Evidence mode</h3>
+            <p>Toggle the camera or run <code>/evidence</code> so agents capture before/after screenshots or recordings, run real checks through oxi, and cite verified proof in a report beneath their reply—flagging missing or contradicted claims automatically.</p>
+          </div>
+        </div>
+        <div class="showcase-card">
+          <img src="https://raw.githubusercontent.com/maziluiosif/oxi/dev/assets/screenshots/stage-documents.png" alt="In-app spreadsheet viewer opened beside chat in Split View" loading="lazy" />
+          <div class="showcase-body">
+            <h3>In-app PDF, spreadsheet &amp; doc viewers</h3>
+            <p>Preview PDFs (zoom, page jump, searchable text), Word/ODT/RTF/EPUB documents, Excel/ODS spreadsheets (virtualized grid, row filter, click-to-copy), PowerPoint/ODP decks and animated GIFs right beside your chat in Split View.</p>
+          </div>
+        </div>
+        <div class="showcase-card">
+          <img src="https://raw.githubusercontent.com/maziluiosif/oxi/dev/assets/screenshots/stage-servers.png" alt="Status bar Server Picker switching between local computer and saved SSH servers" loading="lazy" />
+          <div class="showcase-body">
+            <h3>Local, remote SSH &amp; Android companion</h3>
+            <p>Switch between your computer and saved SSH hosts from the status bar Server Picker (<code>⌃⌘1..9</code>), administer remote agents &amp; connectors with dual App/Server settings, keep remote chats alive across reconnects, and pair the Android app via QR code.</p>
+          </div>
         </div>
       </div>
     </div>
   </section>
 
   <!-- FEATURES -->
-  <section id="features">
+  <section id="features" class="soft">
     <div class="wrap">
       <div class="section-head">
         <div class="eyebrow">Why oxi</div>
         <h2>Your model, your machine, your workflow</h2>
-        <p>Most coding tools assume their cloud and their subscription. oxi lets you bring your own.</p>
+        <p>Most coding tools lock you into their cloud, their model and a heavy Electron shell. oxi lets you bring everything you already use.</p>
       </div>
       <div class="grid">
         <div class="card">
-          <h3>It runs the models for you</h3>
-          <p>Find a GGUF on HuggingFace and click Run. oxi installs <code>llama-server</code> and starts the model, here or on a GPU box over SSH. LM Studio and Ollama work too.</p>
-        </div>
-        <div class="card">
           <h3>Every subscription, one chat</h3>
-          <p>Drive Claude Code, Codex, Cursor or Copilot inside oxi over ACP, and switch between them mid-conversation. The Router can pick a provider per task and switch when a quota runs out.</p>
+          <p>Run Claude Code and Codex on their native CLIs, plus Antigravity, Cursor, GitHub Copilot, OpenCode and Muse Code over ACP. Switch mid-chat, track live quotas in the status bar, or let Router auto-select and fail over.</p>
         </div>
         <div class="card">
-          <h3>Review like in your editor</h3>
-          <p>An editable diff editor with word highlights and block staging, plus tabs, go to definition, find and replace, a minimap and a terminal.</p>
+          <h3>Local &amp; remote open models</h3>
+          <p>Pick a GGUF from HuggingFace and click Run: oxi installs <code>llama-server</code> and starts it locally or over SSH. LM Studio, Ollama and llama.cpp share a clean 3-mode connection card (This machine / LAN or Tailscale / SSH Tunnel).</p>
         </div>
         <div class="card">
-          <h3>Plan first, then build</h3>
-          <p><code>/plan</code> investigates without touching a file and keeps a live checklist. One click turns the plan into changes.</p>
+          <h3>Orchestrator &amp; subagents</h3>
+          <p>Spin up parallel workers across providers in isolated git worktrees with 3-way merge handoff, delegate tasks cross-provider, and inspect folded subagent and workflow transcripts.</p>
         </div>
         <div class="card">
-          <h3>Light and fast</h3>
-          <p>One native binary, no bundled browser. Around 70 MB of RAM at idle, and a frame of a long chat draws in about a millisecond.</p>
+          <h3>Live Browser &amp; Computer Use</h3>
+          <p>Dock a native WebView or Chromium CDP browser right beside chat for interactive debugging and agent automation. Optionally enable SHA256-verified <code>agent-desktop</code> MCP for desktop control.</p>
         </div>
         <div class="card">
-          <h3>Nothing phones home</h3>
-          <p>Chats, settings and models stay on your machine. Keys go to the OS keychain. Web search and voice dictation work without extra keys.</p>
+          <h3>Editor, Diffs &amp; Documents</h3>
+          <p>Editable side-by-side and inline diffs with hunk staging and inline review comments, image diffs, Chat + Editor split, mirrored Split Chat, PDF/Office/GIF viewers, go to definition, minimap and terminal.</p>
+        </div>
+        <div class="card">
+          <h3>Plan, Evidence &amp; Checkpoints</h3>
+          <p><code>/plan</code> investigates safely with a live checklist, <code>/evidence</code> verifies claims with real captures and checks, <code>/learn</code> saves reusable project rules, and git-ref checkpoints let you rewind chats and files.</p>
+        </div>
+        <div class="card">
+          <h3>Live Voice &amp; Image Generation</h3>
+          <p>Dictate offline with local Whisper or stream live transcripts with the Claude dictation engine. Generate images inline with <code>/image</code> using local <code>mflux</code>, remote SSH, or OpenAI-compatible APIs.</p>
+        </div>
+        <div class="card">
+          <h3>Multi-Server SSH &amp; Phone</h3>
+          <p>Run agents, Git and terminals on remote SSH hosts with persistent chats and remote server admin from your desktop. Pair the Android companion app over Tailscale or LAN for approvals and replies on the go.</p>
+        </div>
+        <div class="card">
+          <h3>Fast, private &amp; local-first</h3>
+          <p>One native Rust binary, ~70 MB of RAM at idle, ~1 ms frames. Chats stay on your machine (or your SSH host), keys live in the OS keychain, and <code>oxi askpass</code> keeps CLI secrets out of transcripts.</p>
         </div>
       </div>
     </div>
   </section>
 
   <!-- PERFORMANCE -->
-  <section id="performance" class="soft">
+  <section id="performance">
     <div class="wrap">
       <div class="section-head">
         <div class="eyebrow">Performance</div>
@@ -482,45 +562,51 @@
   </section>
 
   <!-- PROVIDERS -->
-  <section>
+  <section class="soft">
     <div class="wrap">
       <div class="section-head">
         <div class="eyebrow">Providers</div>
         <h2>Bring your own model</h2>
-        <p>Switch per chat from the composer, pick a default in Settings, or let the Router choose.</p>
+        <p>Switch per chat from the composer, pick a default in Settings, let the Router choose, or orchestrate a team.</p>
       </div>
       <div class="providers">
-        <span class="chip"><b>Router</b> · picks per task</span>
+        <span class="chip"><b>Orchestrator</b> · parallel teams</span>
+        <span class="chip"><b>Router</b> · quota-aware auto</span>
+        <span class="chip"><b>Claude Code</b> · native CLI</span>
+        <span class="chip"><b>Codex</b> · native CLI</span>
+        <span class="chip"><b>Antigravity</b> · agy acp</span>
+        <span class="chip">Cursor · ACP</span>
+        <span class="chip">GitHub Copilot · ACP</span>
+        <span class="chip">OpenCode · ACP</span>
+        <span class="chip">Muse Code · ACP</span>
+        <span class="chip">GPT Codex · ChatGPT sign-in</span>
         <span class="chip"><b>Local HF</b> · GGUF</span>
         <span class="chip"><b>Remote HF</b> · GGUF over SSH</span>
         <span class="chip">LM Studio</span>
         <span class="chip">Ollama</span>
         <span class="chip">llama.cpp</span>
-        <span class="chip">Claude Code · ACP</span>
-        <span class="chip">Cursor · ACP</span>
-        <span class="chip">Codex · ACP</span>
-        <span class="chip">GPT Codex · ChatGPT sign-in</span>
         <span class="chip">OpenAI</span>
         <span class="chip">Azure OpenAI</span>
         <span class="chip">OpenRouter</span>
-        <span class="chip">Anthropic-compatible</span>
         <span class="chip">OpenCode Go</span>
+        <span class="chip">Meta Muse</span>
+        <span class="chip">Anthropic-compatible</span>
       </div>
     </div>
   </section>
 
   <!-- THEMES -->
-  <section id="themes" class="soft">
+  <section id="themes">
     <div class="wrap">
       <div class="section-head">
         <div class="eyebrow">Themes</div>
-        <h2>Five built-in themes</h2>
-        <p>Each one restyles the whole app, editor included. Or load your own from JSON.</p>
+        <h2>Seven built-in themes</h2>
+        <p>Antigravity by default, plus six classics. Each restyles the whole app, editor included—or load your own from JSON.</p>
       </div>
       <div class="gallery">
         <figure>
-          <img src="https://raw.githubusercontent.com/maziluiosif/oxi/dev/assets/screenshots/theme-mariana.png" alt="oxi in the Sublime 4 theme" loading="lazy" />
-          <figcaption>Sublime 4</figcaption>
+          <img src="https://raw.githubusercontent.com/maziluiosif/oxi/dev/assets/screenshots/theme-antigravity.png" alt="oxi in the Antigravity theme" loading="lazy" />
+          <figcaption>Antigravity (default)</figcaption>
         </figure>
         <figure>
           <img src="https://raw.githubusercontent.com/maziluiosif/oxi/dev/assets/screenshots/theme-dark.png" alt="oxi in the Dark theme" loading="lazy" />
@@ -535,26 +621,34 @@
           <figcaption>Midnight</figcaption>
         </figure>
         <figure>
+          <img src="https://raw.githubusercontent.com/maziluiosif/oxi/dev/assets/screenshots/theme-zed.png" alt="oxi in the Zed theme" loading="lazy" />
+          <figcaption>Zed</figcaption>
+        </figure>
+        <figure>
           <img src="https://raw.githubusercontent.com/maziluiosif/oxi/dev/assets/screenshots/theme-sublime.png" alt="oxi in the Sublime theme" loading="lazy" />
           <figcaption>Sublime</figcaption>
+        </figure>
+        <figure>
+          <img src="https://raw.githubusercontent.com/maziluiosif/oxi/dev/assets/screenshots/theme-mariana.png" alt="oxi in the Sublime 4 theme" loading="lazy" />
+          <figcaption>Sublime 4</figcaption>
         </figure>
       </div>
     </div>
   </section>
 
   <!-- INSTALL -->
-  <section id="install">
+  <section id="install" class="soft">
     <div class="wrap">
       <div class="section-head">
         <div class="eyebrow">Install</div>
         <h2>Get it in a minute</h2>
-        <p>One command on macOS, Linux or Windows. Run it again to update.</p>
+        <p>One command on macOS, Linux or Windows. Run <code>oxi update</code> or the same command to update.</p>
       </div>
       <div class="install">
         <div class="tabs" role="tablist" aria-label="Install method">
           <button class="tab" role="tab" aria-selected="true" aria-controls="p-quick" id="t-quick">Quick install</button>
           <button class="tab" role="tab" aria-selected="false" aria-controls="p-brew" id="t-brew" tabindex="-1">Homebrew</button>
-          <button class="tab" role="tab" aria-selected="false" aria-controls="p-release" id="t-release" tabindex="-1">Prebuilt release</button>
+          <button class="tab" role="tab" aria-selected="false" aria-controls="p-release" id="t-release" tabindex="-1">Prebuilt &amp; Android</button>
           <button class="tab" role="tab" aria-selected="false" aria-controls="p-source" id="t-source" tabindex="-1">From source</button>
         </div>
         <div class="panel" role="tabpanel" id="p-quick" aria-labelledby="t-quick">
@@ -563,7 +657,7 @@
 
 <span class="c"># Windows (x86_64), in PowerShell</span>
 <span class="p">irm</span> https://maziluiosif.github.io/oxi/install.ps1 | iex<button class="copy" type="button" data-copy="#c-quick" data-copy-os="1">Copy</button></div>
-          <p class="install-note">Then run <code>oxi</code> in a project folder, or open it from your apps menu. <code>oxi update</code> updates it.</p>
+          <p class="install-note">Then run <code>oxi</code> in a project folder, or open it from your apps menu. Also installs the Sublime Text package if Sublime Text is present.</p>
         </div>
         <div class="panel" role="tabpanel" id="p-brew" aria-labelledby="t-brew" hidden>
           <div class="code" id="c-brew"><span class="p">brew</span> tap maziluiosif/tap
@@ -576,8 +670,11 @@
           <div class="code"><span class="c"># macOS: after moving oxi.app to /Applications</span>
 <span class="p">xattr</span> -cr /Applications/oxi.app
 
-<span class="c"># Windows: first launch, click More info → Run anyway</span></div>
-          <p class="install-note">Get the archive for your platform from <a href="https://github.com/maziluiosif/oxi/releases/latest">the latest release</a>.</p>
+<span class="c"># Windows: first launch, click More info → Run anyway</span>
+
+<span class="c"># Android: download oxi-android.apk from Releases, then scan the QR code</span>
+<span class="c"># in Settings → Server &amp; phone (or run `oxi server install`)</span></div>
+          <p class="install-note">Get the desktop archive or <code>oxi-android.apk</code> from <a href="https://github.com/maziluiosif/oxi/releases/latest">the latest release</a>.</p>
         </div>
         <div class="panel" role="tabpanel" id="p-source" aria-labelledby="t-source" hidden>
           <div class="code" id="c-source"><span class="c"># needs Rust 1.92 or newer, plus native C/C++ build tools</span>
@@ -591,7 +688,7 @@
   </section>
 
   <!-- FAQ -->
-  <section id="faq" class="soft">
+  <section id="faq">
     <div class="wrap">
       <div class="section-head">
         <div class="eyebrow">FAQ</div>
@@ -600,19 +697,23 @@
       <div class="faq">
         <details>
           <summary>Is it really free?</summary>
-          <p>Yes. oxi is MIT licensed and has no account, no telemetry and no paid tier. You only pay for a hosted model if you choose one; local models cost nothing.</p>
+          <p>Yes. oxi is MIT licensed and has no account, no telemetry and no paid tier. You only pay for a hosted model or coding subscription if you choose one; local models cost nothing.</p>
         </details>
         <details>
           <summary>Does my code leave my machine?</summary>
           <p>Not with a local model: the model, your chats and your settings all stay on your computer. With a hosted provider, the prompt and the files the agent reads go to that provider, as with any coding assistant.</p>
         </details>
         <details>
-          <summary>Do I need a GPU?</summary>
-          <p>No. Apple Silicon Macs run 7B to 14B coding models well. On a laptop without a strong GPU, run the model on another machine over SSH with Remote HF, or use a hosted provider.</p>
+          <summary>I already pay for Claude Code, Codex, Antigravity or Cursor. Why use oxi?</summary>
+          <p>oxi drives Claude Code and Codex directly on their native CLIs—and Antigravity, Cursor, Copilot, OpenCode and Muse Code over ACP—using your existing logins. Around them you get one native desktop workspace: mid-chat switching with full context, Orchestrator parallel teams in git worktrees, a built-in Browser panel, 55+ MCP connectors, editable diff review, Evidence mode, document viewers, remote SSH hosts, and a Router that switches when a quota runs out.</p>
         </details>
         <details>
-          <summary>I already pay for Claude Code, Codex or Cursor. Why use oxi?</summary>
-          <p>oxi drives them over ACP with your existing login, and adds a desktop UI around them: the diff editor, Git, plan mode with a checklist, and a Router that can switch to a local model or another subscription when a quota runs out.</p>
+          <summary>Can I use oxi with remote machines or from my phone?</summary>
+          <p>Yes. Connect to any SSH host from the status bar Server Picker—agents, files, Git and terminals run on that machine, and remote chats stay alive across reconnects. Enable <code>oxi server</code> in <b>Settings → Server &amp; phone</b> to pair the Android companion app by QR code over Tailscale or LAN.</p>
+        </details>
+        <details>
+          <summary>Do I need a GPU for local models?</summary>
+          <p>No. Apple Silicon Macs run 7B to 14B coding models well. On a laptop without a strong GPU, run the model on another machine over SSH with Remote HF, or connect to Ollama / LM Studio / llama.cpp over LAN or Tailscale.</p>
         </details>
         <details>
           <summary>Why does macOS or Windows warn about the app?</summary>
@@ -620,14 +721,14 @@
         </details>
         <details>
           <summary>Is the agent safe to let loose?</summary>
-          <p>File edits and shell commands can ask for approval first, and that prompt is the real safety boundary: commands and MCP tools are not sandboxed. Plan mode lets the agent investigate without changing anything.</p>
+          <p>Composer permission modes and per-tool approval prompts in <b>Settings → Permissions</b> are the real safety boundary: shell commands and MCP tools are not sandboxed. Plan mode (<code>/plan</code>) lets the agent investigate without changing anything, and git-ref checkpoints let you rewind chats and files.</p>
         </details>
       </div>
     </div>
   </section>
 
   <!-- CLOSING CTA -->
-  <section class="cta-band">
+  <section class="cta-band soft">
     <div class="wrap">
       <h2>Try it on your next bug</h2>
       <p>One command, a minute to install, and your first fix a few minutes later.</p>

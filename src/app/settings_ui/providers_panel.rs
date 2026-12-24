@@ -240,20 +240,29 @@ impl OxiApp {
         let overview = self.cached_provider_overview(ui.ctx());
 
         // ── Back to Providers overview ──
-        ui.horizontal(|ui| {
-            let back = flat_button_icon(
-                ui,
-                ICON_CHEVRON_LEFT,
-                "Providers",
-                FS_SMALL,
-                egui::vec2(104.0, CONTROL_HEIGHT),
-                c_text_muted(),
-            )
-            .on_hover_text("Back to all providers (Esc)");
-            if back.clicked() {
-                self.conv.settings_page.provider_detail_open = false;
-            }
-        });
+        // The button's own padding would push its label right of the page's edge, so it starts
+        // that much further left.
+        let mut back_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("provider_detail_back")
+                .max_rect(
+                    ui.available_rect_before_wrap()
+                        .translate(egui::vec2(-8.0, 0.0)),
+                ),
+        );
+        let back = flat_button_icon(
+            &mut back_ui,
+            ICON_CHEVRON_LEFT,
+            "Providers",
+            FS_SMALL,
+            egui::vec2(104.0, CONTROL_HEIGHT),
+            c_text_muted(),
+        )
+        .on_hover_text("Back to all providers (Esc)");
+        if back.clicked() {
+            self.conv.settings_page.provider_detail_open = false;
+        }
+        ui.add_space(back.rect.height());
         ui.add_space(6.0);
 
         // ── Provider hero header (badge + title + version + blurb, Active/Make active + toggle) ──
@@ -305,7 +314,7 @@ impl OxiApp {
                 .id_salt(("provider_detail_actions", provider.slug()))
                 .max_rect(egui::Rect::from_min_max(
                     egui::pos2(header_full.left(), top),
-                    egui::pos2(header_full.right(), top + 80.0),
+                    egui::pos2(header_full.right(), top + 42.0),
                 ))
                 .layout(Layout::right_to_left(Align::Center)),
         );

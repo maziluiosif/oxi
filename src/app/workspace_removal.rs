@@ -4,8 +4,10 @@
 //! shown, the most recently visited remaining worktree comes to the front. Its session files
 //! stay as they are; History lists chats only from worktrees still in oxi.
 //!
-//! A worktree whose folder vanished outside oxi is still a workspace: it keeps its layout and
-//! side folder until it is removed here.
+//! A worktree whose folder vanished outside oxi while oxi runs is removed the same way, unless it
+//! holds unsaved work (`OxiApp::drop_vanished_worktrees`): then it stays until it is removed here.
+//! One that vanished while oxi was closed isn't listed at the next start, but keeps its layout
+//! and side folder.
 
 use std::path::{Path, PathBuf};
 

@@ -161,6 +161,26 @@ fn tool_action_label(name: &str) -> String {
         "scratchpad_read" => "Read scratchpad",
         "chat_read" => "Read earlier turns",
         "chat_search" => "Searched past chats",
+        "list_projects" => "Listed projects",
+        "create_project" => "Created project",
+        "remove_project" => "Removed project",
+        "worktree_list" => "Listed worktrees",
+        "worktree_discard" => "Discarded worktree",
+        "worktree_merge" => "Merged worktree",
+        "list_chats" => "Listed chats",
+        "start_work" => "Started work",
+        "message_chat" => "Wrote to a chat",
+        "schedule_create" => "Scheduled",
+        "schedule_update" => "Changed schedule",
+        "schedule_delete" => "Deleted schedule",
+        "memory_save" => "Saved memory",
+        "memory_forget" => "Forgot memory",
+        "memory_search" => "Searched memory",
+        "memory_read" => "Read memory",
+        "settings_list" => "Read settings",
+        "settings_set" => "Changed settings",
+        "models_list" => "Listed models",
+        "model_set" => "Changed model",
         "learn_rules" => "Saved rules",
         "guardian_review" => "Guardian review",
         "diagnostics" => "Checked",
@@ -210,6 +230,26 @@ fn tool_running_label(name: &str) -> String {
         "scratchpad_read" => "Reading scratchpad",
         "chat_read" => "Reading earlier turns",
         "chat_search" => "Searching past chats",
+        "list_projects" => "Listing projects",
+        "create_project" => "Creating project",
+        "remove_project" => "Removing project",
+        "worktree_list" => "Listing worktrees",
+        "worktree_discard" => "Discarding worktree",
+        "worktree_merge" => "Merging worktree",
+        "list_chats" => "Listing chats",
+        "start_work" => "Starting work",
+        "message_chat" => "Writing to a chat",
+        "schedule_create" => "Scheduling",
+        "schedule_update" => "Changing schedule",
+        "schedule_delete" => "Deleting schedule",
+        "memory_save" => "Saving memory",
+        "memory_forget" => "Forgetting memory",
+        "memory_search" => "Searching memory",
+        "memory_read" => "Reading memory",
+        "settings_list" => "Reading settings",
+        "settings_set" => "Changing settings",
+        "models_list" => "Listing models",
+        "model_set" => "Changing model",
         "learn_rules" => "Saving rules",
         "guardian_review" => "Guardian reviewing",
         "diagnostics" => "Checking",
@@ -385,6 +425,45 @@ fn tool_target(name: &str, args_summary: Option<&String>) -> Option<String> {
         "web_fetch" => short_url(str_arg("url")?, 56),
         "task" => command_preview(str_arg("description").or_else(|| str_arg("prompt"))?, 60),
         "scratchpad" => str_arg("mode").unwrap_or("notes").to_string(),
+        "start_work" => match str_arg("title") {
+            Some(title) => format!("{}: {}", str_arg("project")?, command_preview(title, 60)),
+            None => str_arg("project")?.to_string(),
+        },
+        "list_chats" => str_arg("project")?.to_string(),
+        "create_project" => str_arg("name").or_else(|| str_arg("path"))?.to_string(),
+        "remove_project" => str_arg("project")?.to_string(),
+        "worktree_list" => str_arg("project")?.to_string(),
+        "worktree_discard" | "worktree_merge" => {
+            str_arg("branch").or_else(|| str_arg("path"))?.to_string()
+        }
+        "message_chat" => command_preview(str_arg("text")?, 60),
+        "schedule_create" | "schedule_update" => command_preview(str_arg("title")?, 60),
+        "memory_save" | "memory_forget" | "memory_read" => {
+            command_preview(str_arg("key").or_else(|| str_arg("id"))?, 60)
+        }
+        "memory_search" => command_preview(str_arg("query")?, 60),
+        "settings_list" => command_preview(str_arg("query")?, 60),
+        "settings_set" => match str_arg("key") {
+            Some(key) => key.to_string(),
+            None => {
+                let keys: Vec<&String> = v.get("changes")?.as_object()?.keys().collect();
+                command_preview(
+                    &keys
+                        .iter()
+                        .map(|k| k.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    60,
+                )
+            }
+        },
+        "model_set" => {
+            let target = str_arg("target").unwrap_or("default");
+            match str_arg("model").or_else(|| str_arg("provider")) {
+                Some(what) => format!("{target}: {}", command_preview(what, 50)),
+                None => target.to_string(),
+            }
+        }
         "todo_write" => {
             let todos = crate::agent::tools::parse_todos(&v)?;
             let done = todos

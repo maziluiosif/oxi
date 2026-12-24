@@ -85,6 +85,7 @@ impl Server {
             "plan": chat.plan_mode,
             "evidence": chat.evidence_mode.enabled(),
             "context": chat.session.agent_context.map(|(_, used, size)| json!({"used": used, "size": size})),
+            "previous_chapter": chat.session.previous_chapter,
         }))
     }
 
@@ -204,7 +205,8 @@ pub(super) fn server_info() -> Value {
         "features": [
             protocol::FEATURE,
             protocol::ADMIN_FEATURE,
-            protocol::OAUTH_SECRETS_FEATURE
+            protocol::OAUTH_SECRETS_FEATURE,
+            crate::chat_files::CHAT_FILES_FEATURE,
         ],
         "service": super::server_admin::service_json(),
     })

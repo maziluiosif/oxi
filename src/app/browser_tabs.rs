@@ -233,6 +233,7 @@ impl OxiApp {
         engine.set_repaint_ctx(ctx.clone());
         engine.set_backend(self.conv.settings.browser_backend);
         engine.set_custom_binary_path(&self.conv.settings.browser_binary_path);
+        engine.set_gui_window_visible(!native::minimized(ctx));
         // In this order: a popup needs the tab of the page that opened it.
         self.take_page_events();
         self.start_tabs_for_agents();

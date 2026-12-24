@@ -94,7 +94,12 @@ impl ClaudeStream {
             let _ = tx.send(());
         }
         self.done_rx
-            .recv_timeout(CONNECT_TIMEOUT + FINAL_TIMEOUT + Duration::from_secs(2))
+            .recv_timeout(
+                crate::claude_code_auth::REFRESH_TIMEOUT
+                    + CONNECT_TIMEOUT
+                    + FINAL_TIMEOUT
+                    + Duration::from_secs(2),
+            )
             .unwrap_or_else(|_| Err("Claude dictation timed out".to_string()))
     }
 }
@@ -123,7 +128,9 @@ impl Session {
             message,
             finishing: false,
         };
-        let token = crate::claude_code_auth::access_token().map_err(early)?;
+        let token = crate::claude_code_auth::fresh_access_token()
+            .await
+            .map_err(early)?;
         let mut request = stream_url(&language)
             .into_client_request()
             .map_err(|e| early(e.to_string()))?;
@@ -319,6 +326,11 @@ impl Transcript {
     /// Returns true when the full text changed.
     fn update(&mut self, data: &str) -> bool {
         let data = data.trim();
+        // An empty update (sent as a segment closes, or as the stream ends) carries no words:
+        // taking it would wipe the segment the user still sees, and the final transcript with it.
+        if data.is_empty() {
+            return false;
+        }
         if !self.committed.is_empty() && data.starts_with(self.committed.as_str()) {
             // Cumulative again: it carries the committed text itself.
             self.committed.clear();
@@ -467,6 +479,18 @@ mod tests {
         // …and a cumulative one isn't doubled.
         t.update("Hello world Second one. Third");
         assert_eq!(t.full(), "Hello world Second one. Third");
+    }
+
+    #[test]
+    fn empty_updates_never_wipe_what_was_heard() {
+        let mut t = Transcript::default();
+        assert!(t.update("Trimite mesajul"));
+        assert!(!t.update(""));
+        assert!(!t.update("  "));
+        assert_eq!(t.full(), "Trimite mesajul");
+        t.endpoint();
+        assert!(!t.update(""));
+        assert_eq!(t.full(), "Trimite mesajul");
     }
 
     #[test]

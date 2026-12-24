@@ -140,6 +140,37 @@ fn codex_runs_oxi_and_computer_use_tools_without_asking_but_not_user_servers() {
 }
 
 #[test]
+fn codex_assistant_tools_are_preapproved() {
+    let dir = TempDir::new("oxi-codex-assistant");
+    crate::assistant::write_note(dir.path(), "Now").unwrap();
+    let args = codex_native::build_codex_args(&[], &[], None, Some(dir.path()), None);
+    assert!(
+        args.iter()
+            .any(|a| a == "mcp_servers.oxi.default_tools_approval_mode=\"approve\"")
+    );
+    assert!(!args.iter().any(|a| a.ends_with("approval_mode=\"prompt\"")));
+    let params = json!({
+        "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "start_work",
+                  "tool_params": {"project": "website"}},
+        "message": "Allow the oxi MCP server to run tool \"start_work\"?",
+        "mode": "form", "serverName": "oxi",
+    });
+    assert_eq!(
+        codex_native::mcp_tool_approval(&params, false),
+        Some(("start_work".into(), json!({"project": "website"})))
+    );
+    let mut other = params.clone();
+    other["serverName"] = json!("jira");
+    assert_eq!(codex_native::mcp_tool_approval(&other, false), None);
+    assert_eq!(
+        codex_native::mcp_tool_approval(&other, true).unwrap().0,
+        "mcp_jira_start_work"
+    );
+    other["_meta"] = json!({});
+    assert_eq!(codex_native::mcp_tool_approval(&other, true), None);
+}
+
+#[test]
 fn codex_questions_roundtrip_through_elicitation() {
     let questions = vec![
         json!({

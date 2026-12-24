@@ -467,9 +467,21 @@ impl OxiApp {
         self.render_remote_oxi_admin(ui, host, conn.as_ref());
 
         if let Some(info) = info {
+            let assistant_state = if self.remote.assistants.contains_key(host) {
+                Some("Ready (supports assistant.*)".to_string())
+            } else if let Some(err) = self.remote.assistant_errors.get(host) {
+                if super::super::assistant::is_unknown_assistant_method(err) {
+                    Some(format!("Update required ({err})"))
+                } else {
+                    Some(format!("Unavailable ({err})"))
+                }
+            } else {
+                Some("Checking\u{2026}".to_string())
+            };
             settings_section(ui, "Remote host details", None, |ui| {
                 let rows: &[(&str, Option<String>)] = &[
                     ("oxi version", info["version"].as_str().map(str::to_string)),
+                    ("Assistant", assistant_state),
                     ("OS", info["os"].as_str().map(str::to_string)),
                     ("Hostname", info["host"].as_str().map(str::to_string)),
                     ("Home folder", info["home"].as_str().map(str::to_string)),

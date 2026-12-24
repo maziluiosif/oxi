@@ -27,6 +27,176 @@ for line in sys.stdin:
         send(dict(id=m['id'], result={}))
 "#;
 
+/// Handle what the fake agents send until `done`.
+fn serve_until(
+    server: &mut Server,
+    rx: &mpsc::Receiver<Input>,
+    mut done: impl FnMut(&Server) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done(server) {
+        assert!(Instant::now() < deadline, "timed out");
+        if let Ok(input) = rx.recv_timeout(Duration::from_millis(20)) {
+            server.handle(input);
+        }
+        server.follow_delegations();
+    }
+}
+
+/// [`fake_agent_server`] with its project registered and an assistant chat that answered once.
+/// Returns the server, the project, the assistant's chat and its mailbox.
+pub(super) fn assistant_server(
+    tx: Sender<Input>,
+    rx: &mpsc::Receiver<Input>,
+    name: &str,
+) -> (Server, String, String, PathBuf) {
+    crate::app_dirs::isolate_assistant_dir(name);
+    let (mut server, project) = fake_agent_server(tx, name);
+    let claude = server.settings.provider(LlmProviderKind::ClaudeCodeAcp);
+    server.assistant.config = Some(SessionConfig::from_provider(claude));
+    server.settings.acp_workspace_preferences.clear();
+    server
+        .settings
+        .workspaces
+        .push(serde_json::from_value(json!({"root_path": project})).unwrap());
+    let info = server.assistant_get().unwrap();
+    let sent = server
+        .send_prompt(&json!({"root": info["root"], "text": "hi"}))
+        .unwrap();
+    let chat = sent["chat"].as_str().unwrap().to_string();
+    serve_until(&mut server, rx, |s| s.chats[&chat].run.is_none());
+    let key = acp_session_key_for(&chat, server.chats[&chat].session.config.as_ref());
+    let dir = crate::delegation::dir_for(&key);
+    assert!(crate::assistant::is_mailbox(&dir));
+    (server, project, chat, dir)
+}
+
+fn asked(server: &Server, chat: &str) -> Vec<String> {
+    let messages = &server.chats[chat].session.messages;
+    let users = messages.iter().filter(|m| m.role == MsgRole::User);
+    users.map(|m| m.text.clone()).collect()
+}
+
+fn start_work(server: &mut Server, dir: &Path, project: &str) -> String {
+    let work =
+        json!({"project": project, "prompt": "Fix it", "title": "Fix", "provider": "claude"});
+    server
+        .assistant_call(dir, crate::assistant::START_WORK, &work)
+        .unwrap();
+    let task = server.delegations.last().unwrap();
+    task.status.chat.clone().unwrap()
+}
+
+/// A stopped or failed turn takes the user's own waiting messages with it, never a report.
+#[test]
+fn reports_and_scheduled_runs_outlive_a_stopped_turn() {
+    let (tx, rx) = mpsc::channel();
+    let (mut server, _, chat, _) = assistant_server(tx, &rx, "headless-queue-survives");
+    let root = server.chats[&chat].root.clone();
+    let report = "[Delegated task] Task t1 (x): completed.\n\nReport:\nAll good";
+    let steered = "[Delegated task] Task t2 (x): completed.\n\nReport:\nAlso good";
+    for text in ["one", "typed behind it"] {
+        server
+            .send_prompt(&json!({"root": root, "chat": chat, "text": text}))
+            .unwrap();
+    }
+    let live = server.chats.get_mut(&chat).unwrap();
+    live.queued
+        .push_back(Prompt::internal(report.into(), Origin::System));
+    live.run.as_ref().unwrap().steer.push(steered.into());
+    server.cancel(&json!({"chat": chat})).unwrap();
+    server.finish_turn(&chat, crate::agent::AgentOutcome::Cancelled);
+    serve_until(&mut server, &rx, |s| {
+        s.chats[&chat].run.is_none() && s.chats[&chat].queued.is_empty()
+    });
+    assert_eq!(&asked(&server, &chat)[1..], ["one", steered, report]);
+}
+
+/// Work the user stopped in its own chat is not reported as done, and can be resumed.
+#[test]
+fn a_task_stopped_in_its_chat_is_cancelled_and_resumes_in_place() {
+    let (tx, rx) = mpsc::channel();
+    let (mut server, project, chat, dir) = assistant_server(tx, &rx, "headless-stopped-task");
+    let worker = start_work(&mut server, &dir, &project);
+    assert!(server.chats[&worker].unattended);
+    server.cancel(&json!({"chat": worker})).unwrap();
+    server.finish_turn(&worker, crate::agent::AgentOutcome::Cancelled);
+    server.follow_delegations();
+    assert!(
+        !server.delegations[0].status.state.ended(),
+        "the user may still send it in another direction"
+    );
+    server.chats.get_mut(&worker).unwrap().last_event = Instant::now() - Duration::from_secs(60);
+    server.follow_delegations();
+    let task = &server.delegations[0];
+    assert_eq!(task.status.state, crate::delegation::TaskState::Cancelled);
+    assert!(server.chats[&chat].run.is_none(), "no turn about it");
+    let note = server.interrupted_assistant_tasks_note();
+    assert!(note.contains("\"Fix\" stopped"), "{note}");
+
+    let listed = server.list_delegations(&json!({}))["tasks"][0].clone();
+    assert_eq!(listed["resumable"], true);
+    let named = json!({"parent": listed["parent"], "task": listed["status"]["task"]});
+    server.rpc_resume_delegation(&named).unwrap();
+    assert_eq!(server.delegations.len(), 1, "it replaces the stopped one");
+    let resumed = server.delegations[0].status.chat.clone();
+    assert_eq!(resumed.as_deref(), Some(worker.as_str()));
+    serve_until(&mut server, &rx, |s| asked(s, &chat).len() == 2);
+    let state = server.delegations[0].status.state;
+    assert_eq!(state, crate::delegation::TaskState::Completed);
+}
+
+/// Stopping a task that waits behind the user's own message leaves that message running, and a
+/// task's report does not wait for what the user asks after it.
+#[test]
+fn a_task_shares_its_chat_with_the_user() {
+    let (tx, rx) = mpsc::channel();
+    let (mut server, project, _, dir) = assistant_server(tx, &rx, "headless-shared-chat");
+    let sent = server
+        .send_prompt(&json!({"root": project, "text": "mine"}))
+        .unwrap();
+    let shared = sent["chat"].as_str().unwrap().to_string();
+    let short = Path::new(&shared).file_stem().unwrap().to_str().unwrap();
+    let message = json!({"chat": short, "text": "And the tests"});
+    server
+        .assistant_call(&dir, crate::assistant::MESSAGE_CHAT, &message)
+        .unwrap();
+    server.follow_delegations();
+    let listed = server.list_delegations(&json!({}));
+    assert_eq!(
+        listed["tasks"][0]["activity"],
+        "waiting for the chat to be free"
+    );
+    let listed = &listed["tasks"][0];
+    let named = json!({"parent": listed["parent"], "task": listed["status"]["task"]});
+    server.rpc_cancel_delegation(&named).unwrap();
+    let live = &server.chats[&shared];
+    assert!(live.queued.is_empty());
+    let run = live.run.as_ref().expect("the user's turn goes on");
+    assert!(!run.cancel.load(Ordering::SeqCst));
+    serve_until(&mut server, &rx, |s| s.chats[&shared].run.is_none());
+
+    server
+        .assistant_call(&dir, crate::assistant::MESSAGE_CHAT, &message)
+        .unwrap();
+    server
+        .send_prompt(&json!({"root": project, "chat": shared, "text": "another thing"}))
+        .unwrap();
+    let over = |s: &Server| {
+        let turn = s.chats[&shared].task_turn.as_ref().unwrap();
+        turn.ended.is_some()
+    };
+    while !over(&server) {
+        server.handle(rx.recv_timeout(Duration::from_secs(20)).unwrap());
+    }
+    assert!(server.chats[&shared].run.is_some(), "the user's next turn");
+    server.follow_delegations();
+    let task = server.delegations.last().unwrap();
+    assert_eq!(task.status.state, crate::delegation::TaskState::Completed);
+    let result = task.status.result.as_deref();
+    assert_eq!(result, Some("mode=default"));
+}
+
 /// A server whose chats run [`FAKE_AGENT`], with settings pinned so it stays, and the
 /// workspace `name` its chats run in. A test that runs a turn holds `quota::TEST_LOCK`: others
 /// give this provider a process-wide cooldown, and the turn would go to a real one.
@@ -833,4 +1003,275 @@ fn daemon_delegation_runs_task_broadcasts_and_dismisses() {
     let _ = std::fs::remove_file(&parent_chat);
     let _ = std::fs::remove_file(&child_chat);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The assistant end to end on fake agents: it schedules, the schedule runs in its own chat and
+/// is kept for the phone, and work it starts in another project reports back to it.
+#[test]
+fn the_assistant_schedules_itself_and_hands_work_to_other_projects() {
+    fn finish(server: &mut Server, rx: &mpsc::Receiver<Input>, chat: &str) {
+        while server.chats[chat].run.is_some() {
+            let input = rx
+                .recv_timeout(Duration::from_secs(20))
+                .expect("agent hung");
+            server.handle(input);
+        }
+    }
+    crate::app_dirs::isolate_assistant_dir("headless-assistant-project");
+    let (tx, rx) = mpsc::channel();
+    let (mut server, project) = fake_agent_server(tx, "headless-assistant-project");
+    let claude =
+        SessionConfig::from_provider(server.settings.provider(LlmProviderKind::ClaudeCodeAcp));
+    server.assistant.config = Some(claude.clone());
+    server.settings.acp_workspace_preferences.clear();
+    server.assistant.forget_deliveries();
+
+    let info = server.assistant_get().unwrap();
+    let root = info["root"].as_str().unwrap().to_string();
+    assert!(info["chat"].is_null() && root.ends_with("oxi-assistant"));
+    // Its default model is its own, and picking one there leaves other chats alone.
+    server
+        .set_config(&json!({"root": root, "effort": "high"}))
+        .unwrap();
+    assert!(server.last_config.is_none());
+
+    let sent = server
+        .send_prompt(&json!({"root": root, "text": "I need a report every morning"}))
+        .unwrap();
+    let chat = sent["chat"].as_str().unwrap().to_string();
+    let dir = crate::delegation::dir_for(&chat);
+    let note = crate::assistant::read_note(&dir).expect("the mailbox is marked");
+    assert!(note.contains("Now: ") && note.contains("- none"), "{note}");
+    finish(&mut server, &rx, &chat);
+    assert!(
+        server.assistant_get().unwrap()["deliveries"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "an answer to what the user typed is no delivery"
+    );
+
+    let args = json!({"title": "Morning report", "prompt": "What changed?", "cron": "0 8 * * *"});
+    let made = server
+        .assistant_call(&dir, crate::assistant::SCHEDULE_CREATE, &args)
+        .unwrap();
+    assert!(made.contains("Every day at 08:00"), "{made}");
+    assert!(server.assistant.waiting(), "the server stays up for it");
+    let info = server.assistant_get().unwrap();
+    assert_eq!(info["chat"], chat.as_str());
+    let id = info["schedules"][0]["id"].as_str().unwrap().to_string();
+    server
+        .schedule_request("schedule.run", &json!({"id": id}))
+        .unwrap();
+    finish(&mut server, &rx, &chat);
+    let info = server.assistant_get().unwrap();
+    assert_eq!(info["deliveries"][0]["title"], "Morning report");
+    assert_eq!(info["deliveries"][0]["text"], "mode=default");
+    let asked = server.chats[&chat]
+        .session
+        .messages
+        .iter()
+        .rfind(|m| m.role == MsgRole::User)
+        .unwrap();
+    assert!(asked.is_system_report() && asked.text.ends_with("What changed?"));
+
+    // Work in another project, found by a loosely spoken name.
+    std::fs::create_dir_all(&project).unwrap();
+    server
+        .settings
+        .workspaces
+        .push(serde_json::from_value(json!({"root_path": project})).unwrap());
+    let work = |project: &str| json!({"project": project, "prompt": "Fix it", "title": "Fix", "provider": "claude"});
+    let unknown =
+        server.assistant_call(&dir, crate::assistant::START_WORK, &work("nothing like it"));
+    assert!(unknown.unwrap_err().contains("No project"));
+    // Installed or not, the fake agent stands in for Claude Code.
+    let started = server
+        .assistant_call(
+            &dir,
+            crate::assistant::START_WORK,
+            &work("Headless assistant project"),
+        )
+        .unwrap();
+    assert!(started.contains("headless-assistant-project"), "{started}");
+    let worker = server
+        .chats
+        .iter()
+        .find(|(_, c)| c.root == project)
+        .map(|(id, _)| id.clone())
+        .expect("a chat in the project");
+    let listed = server
+        .assistant_call(&dir, crate::assistant::LIST_PROJECTS, &json!({}))
+        .unwrap();
+    assert!(
+        listed.contains("\"Fix\"") && listed.contains("running"),
+        "{listed}"
+    );
+    finish(&mut server, &rx, &worker);
+    server.follow_delegations();
+    std::thread::sleep(Duration::from_millis(2100));
+    server.follow_delegations();
+    assert!(
+        server.chats[&chat].run.is_some(),
+        "the report reached the assistant"
+    );
+    finish(&mut server, &rx, &chat);
+    let info = server.assistant_get().unwrap();
+    assert_eq!(info["deliveries"][1]["seq"], 2);
+
+    // More work in the same chat keeps its context.
+    let short = Path::new(&worker).file_stem().unwrap().to_str().unwrap();
+    let message = json!({"chat": short, "text": "And the tests"});
+    server
+        .assistant_call(&dir, crate::assistant::MESSAGE_CHAT, &message)
+        .unwrap();
+    finish(&mut server, &rx, &worker);
+    assert_eq!(server.chats[&worker].session.messages.len(), 4);
+    let own = json!({"chat": Path::new(&chat).file_stem().unwrap().to_str().unwrap(), "text": "x"});
+    assert!(
+        server
+            .assistant_call(&dir, crate::assistant::MESSAGE_CHAT, &own)
+            .is_err()
+    );
+
+    // Other chats' mailboxes get none of this.
+    let other = crate::delegation::dir_for(&worker);
+    assert!(
+        server
+            .assistant_call(&other, crate::assistant::LIST_PROJECTS, &json!({}))
+            .is_err()
+    );
+    server
+        .schedule_request("schedule.delete", &json!({"id": id}))
+        .unwrap();
+    assert!(!server.assistant.waiting());
+
+    // Persistent memory tools inject into the preamble and stay searchable.
+    let saved = server
+        .assistant_call(
+            &dir,
+            crate::assistant::MEMORY_SAVE,
+            &json!({"section": "profile", "key": "Language", "content": "Reply concisely in Romanian."}),
+        )
+        .unwrap();
+    assert!(saved.contains("Saved memory"), "{saved}");
+    let note = server.assistant_note();
+    assert!(note.contains("Reply concisely in Romanian."), "{note}");
+    let found = server
+        .assistant_call(
+            &dir,
+            crate::assistant::MEMORY_SEARCH,
+            &json!({"query": "romanian"}),
+        )
+        .unwrap();
+    assert!(found.contains("Language"), "{found}");
+    let read_back = server
+        .assistant_call(
+            &dir,
+            crate::assistant::MEMORY_READ,
+            &json!({"key": "Language", "section": "profile"}),
+        )
+        .unwrap();
+    assert!(
+        read_back.contains("Reply concisely in Romanian."),
+        "{read_back}"
+    );
+    let info = server.assistant_get().unwrap();
+    assert_eq!(info["memory"].as_array().unwrap().len(), 1);
+    assert!(info["context"]["turns"].as_u64().unwrap() >= 1);
+
+    // Client RPC save & delete work too.
+    let rpc_saved = server
+        .memory_request(
+            "memory.save",
+            &json!({"section": "open_loop", "key": "Verify mini", "content": "Update manus-mac-mini"}),
+        )
+        .unwrap();
+    let rpc_id = rpc_saved["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        server.assistant_get().unwrap()["memory"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    server
+        .memory_request("memory.delete", &json!({"id": rpc_id}))
+        .unwrap();
+    server
+        .assistant_call(
+            &dir,
+            crate::assistant::MEMORY_FORGET,
+            &json!({"key": "Language", "section": "profile"}),
+        )
+        .unwrap();
+    assert!(
+        server.assistant_get().unwrap()["memory"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Chapter rotation archives the old chat and starts a new one with a handoff summary.
+    let prev_chat = chat.clone();
+    server.finish_assistant_rotation(&root, &prev_chat, "Old chapter", Err("offline".into()));
+    let info = server.assistant_get().unwrap();
+    let next_chat = info["chat"].as_str().unwrap().to_string();
+    assert_ne!(next_chat, prev_chat);
+    assert_eq!(info["context"]["chapters_rotated"], 1);
+    let first_msg = &server.chats[&next_chat].session.messages[0];
+    assert!(first_msg.is_summary);
+    assert!(first_msg.text.contains("Old chapter"));
+    let link = server.chats[&next_chat]
+        .session
+        .previous_chapter
+        .as_ref()
+        .expect("previous_chapter stored on rotated session");
+    assert_eq!(link.id, prev_chat);
+    assert_eq!(link.title, "Old chapter");
+    assert!(link.rotated_at > 0);
+
+    let opened = server
+        .open_chat(&json!({"root": root, "chat": next_chat}))
+        .unwrap();
+    assert_eq!(opened["previous_chapter"]["id"], prev_chat);
+    assert_eq!(opened["previous_chapter"]["title"], "Old chapter");
+
+    let fetched = server
+        .get_chat(&json!({"root": root, "chat": next_chat}))
+        .unwrap();
+    assert_eq!(fetched["previous_chapter"]["id"], prev_chat);
+    assert_eq!(fetched["previous_chapter"]["title"], "Old chapter");
+}
+
+#[test]
+fn assistant_routed_task_is_idempotent_and_returns_final_report() {
+    let (tx, rx) = mpsc::channel();
+    let (mut server, project) = fake_agent_server(tx, "routed-assistant-project");
+    server
+        .settings
+        .workspaces
+        .push(serde_json::from_value(json!({"root_path":project})).unwrap());
+    let request = json!({"id":crate::model::new_message_id(),"args":{"project":project,"prompt":"Check","provider":"claude"}});
+    for _ in 0..2 {
+        assert_eq!(
+            server
+                .assistant_route("assistant.route_task", &request)
+                .unwrap()["pending"],
+            true
+        );
+    }
+    assert_eq!(server.delegations.len(), 1);
+    let worker = server.delegations[0].status.chat.clone().unwrap();
+    while server.chats[&worker].run.is_some() {
+        server.handle(rx.recv_timeout(Duration::from_secs(20)).unwrap());
+    }
+    server.follow_delegations();
+    std::thread::sleep(Duration::from_millis(2100));
+    server.follow_delegations();
+    let result = server
+        .assistant_route("assistant.route_task", &request)
+        .unwrap();
+    assert!(result["report"].as_str().unwrap().contains("mode=default"));
+    assert_eq!(server.delegations.len(), 1);
 }

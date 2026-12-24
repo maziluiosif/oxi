@@ -105,8 +105,9 @@ pub enum ConfirmAction {
     },
     DeleteWorkspace {
         wi: usize,
-        /// For a work tree workspace: also remove the work tree (folder and branch).
-        remove_worktree: bool,
+        /// For a work tree workspace: also remove the work tree (folder and branch). For a
+        /// project: also move its folder to the Trash.
+        remove_folder: bool,
     },
     RemoveWorktree {
         wi: usize,
@@ -737,6 +738,12 @@ pub struct SidebarState {
     /// Right edge of the sidebar drawn this frame, or `None` while it is hidden: Go Back and
     /// Go Forward line up against it.
     pub drawn_right: Option<f32>,
+    /// When the sidebar last looked for work trees whose folder is gone
+    /// (`OxiApp::prune_vanished_worktrees`); `None` checks on the next frame.
+    pub vanished_check: Option<Instant>,
+    /// Roots of work trees whose folder is gone but that couldn't be removed yet (a chat in
+    /// them still runs). The sidebar doesn't list them.
+    pub vanished_worktrees: HashSet<String>,
     /// Stops the last sidebar frame drew, top to bottom, so tests can check that
     /// `sidebar_stops` walks the same rows.
     #[cfg(test)]
@@ -835,6 +842,55 @@ pub struct SettingsPageState {
     pub connectors: super::settings_ui::connectors_panel::ConnectorsState,
 }
 
+/// Older Assistant chapter loaded purely for continuous UI display above the active chapter.
+#[derive(Clone)]
+pub struct ArchivedChapter {
+    pub id: String,
+    pub rotated_at: i64,
+    pub messages: Vec<crate::model::ChatMessage>,
+    pub previous_chapter: Option<crate::model::ChapterLink>,
+}
+
+/// UI-only chain of earlier Assistant chapters for one active chapter file.
+#[derive(Default)]
+pub struct ChapterHistory {
+    /// Active assistant chapter file this chain belongs to.
+    pub active_file: Option<String>,
+    /// Oldest-first archived chapters immediately preceding the active chapter.
+    pub chapters: Vec<ArchivedChapter>,
+    /// Chapter id currently being fetched from a daemon (`chat.get`).
+    pub loading_prev: Option<String>,
+    /// Chapter ids that failed to load (avoid retrying endlessly).
+    pub failed: std::collections::HashSet<String>,
+    /// Measured heights for archived transcript units, keyed by `(chapter_id, unit_start)`.
+    pub heights: std::collections::HashMap<(String, usize), TranscriptUnitHeight>,
+    /// Total height of the archived section rendered last frame (to compute prepend delta).
+    pub last_prefix_height: f32,
+    /// Whether an older chapter was prepended and needs its scroll offset compensated next frame.
+    pub awaiting_prepend_delta: bool,
+}
+
+impl ChapterHistory {
+    pub fn reset(&mut self, active_file: Option<String>) {
+        self.active_file = active_file;
+        self.chapters.clear();
+        self.loading_prev = None;
+        self.failed.clear();
+        self.heights.clear();
+        self.last_prefix_height = 0.0;
+        self.awaiting_prepend_delta = false;
+    }
+
+    pub fn prepend(&mut self, chapter: ArchivedChapter) -> bool {
+        if self.chapters.iter().any(|c| c.id == chapter.id) {
+            return false;
+        }
+        self.chapters.insert(0, chapter);
+        self.awaiting_prepend_delta = true;
+        true
+    }
+}
+
 /// One chat's transcript scrolling, virtualization caches and per-message UI. Each chat keeps
 /// its own (see [`super::transcripts::ChatTranscripts`]).
 pub struct TranscriptState {
@@ -843,6 +899,10 @@ pub struct TranscriptState {
     /// Keep transcript `stick_to_bottom` for a few frames while a newly opened/session-loaded
     /// conversation settles its layout.
     pub stick_bottom_hold_frames: u8,
+    /// Whether last frame's view was (nearly) at the end of the transcript.
+    pub at_bottom: bool,
+    /// The failure card at the end of the transcript last frame, to notice a new one.
+    pub error_shown: Option<(SessionKey, String)>,
     /// Measured heights of transcript units (a user message or a contiguous assistant run),
     /// keyed by `(workspace_idx, session_idx, unit_start_message_idx)`. Units outside the
     /// scroll viewport advance the cursor by their cached height instead of being rendered,
@@ -880,6 +940,8 @@ pub struct TranscriptState {
     pub secondary_click: Option<egui::Pos2>,
     /// The chat's search, and its Cmd/Ctrl+F bar over the transcript.
     pub find: super::conversation::find::ChatFind,
+    /// UI-only archived Assistant chapters displayed above the active chapter.
+    pub chapter_history: ChapterHistory,
 }
 
 impl TranscriptState {
@@ -900,6 +962,8 @@ impl Default for TranscriptState {
             // A freshly opened chat starts at its newest message.
             scroll_to_bottom_once: true,
             stick_bottom_hold_frames: 0,
+            at_bottom: true,
+            error_shown: None,
             heights: Default::default(),
             width_bits: 0,
             width_changed_at: f64::NEG_INFINITY,
@@ -914,6 +978,7 @@ impl Default for TranscriptState {
             swallowing_secondary: false,
             secondary_click: None,
             find: Default::default(),
+            chapter_history: ChapterHistory::default(),
         }
     }
 }
@@ -993,6 +1058,8 @@ pub struct ConversationState {
     /// state, the centre the start screen (see `OxiApp::no_project_open`), and nothing is
     /// persisted until the user opens a folder.
     pub no_workspace: bool,
+    /// What new project chats use, kept while the assistant's chat is open.
+    pub project_config: Option<crate::model::SessionConfig>,
     pub composer: ComposerState,
     pub sidebar: SidebarState,
     pub explorer: ExplorerState,
@@ -1036,6 +1103,8 @@ pub struct ConversationState {
     /// What removing the work tree behind [`Self::confirm_prompt`] would lose, and the
     /// user's choices about it.
     pub worktree_risk: Option<super::worktrees::WorktreeRiskCheck>,
+    /// What deleting the folder of the project behind [`Self::confirm_prompt`] would lose.
+    pub project_removal: Option<super::project_removal::ProjectRemovalCheck>,
     /// What the rewind behind [`Self::confirm_prompt`] would restore, and its conflict check.
     pub rewind_check: Option<super::rewind::RewindCheck>,
     /// Rewinds waiting for their files to be restored.

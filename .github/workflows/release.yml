@@ -242,16 +242,129 @@ jobs:
         with:
           name: release-metadata
 
-      - name: Commit, tag and push the verified release
+      - name: Merge release commit via pull request and tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.changelog.outputs.version }}
         run: |
-          version="${{ needs.changelog.outputs.version }}"
+          set -euo pipefail
+          tag="v${VERSION}"
+          branch="release/${tag}"
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add CHANGELOG.md Cargo.toml Cargo.lock
-          git commit -m "chore(release): v${version}"
-          git tag -a "v${version}" -m "oxi v${version}"
-          # The release commit is published only after every platform built successfully.
-          git push --atomic origin HEAD:master "refs/tags/v${version}"
+          git fetch origin +refs/heads/master:refs/remotes/origin/master
+
+          # If the tag already exists (e.g. a retry after asset upload failed), reuse it
+          # only when it is already reachable from master.
+          if git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
+            git fetch origin "refs/tags/${tag}:refs/tags/${tag}"
+            if ! git merge-base --is-ancestor "refs/tags/${tag}^{commit}" origin/master; then
+              echo "Tag ${tag} already exists on origin but is not an ancestor of master." >&2
+              exit 1
+            fi
+            echo "Tag ${tag} already exists and is on master; skipping PR and tag steps."
+            exit 0
+          fi
+
+          # On a retry after the release PR merged but before tagging finished, reuse it.
+          merged_info=$(gh pr list --base master --head "$branch" --state merged \
+            --json number,headRefOid,mergeCommit \
+            --jq 'if length > 0 then .[0] | "\(.number) \(.headRefOid) \(.mergeCommit.oid)" else empty end')
+          if [ -n "$merged_info" ]; then
+            read -r pr release_sha merge_sha <<< "$merged_info"
+            echo "Release PR #${pr} is already merged (${merge_sha})."
+          else
+            git add CHANGELOG.md Cargo.toml Cargo.lock
+            git commit -m "chore(release): ${tag}"
+            release_sha=$(git rev-parse HEAD)
+
+            # Push only the ephemeral release branch; Protect master blocks direct pushes (GH013).
+            remote_sha=$(git ls-remote --heads origin "refs/heads/${branch}" | awk '{print $1}')
+            if [ -n "$remote_sha" ]; then
+              git push --force-with-lease="refs/heads/${branch}:${remote_sha}" origin "HEAD:refs/heads/${branch}"
+            else
+              git push origin "HEAD:refs/heads/${branch}"
+            fi
+
+            pr_title="chore(release): ${tag}"
+            {
+              echo "Publishes the generated ${tag} changelog and Cargo version bump after all platform builds succeeded."
+              echo
+              echo "The \`${tag}\` tag is pushed only after this PR merges into \`master\`."
+            } > pr_body.md
+
+            pr=$(gh pr list --base master --head "$branch" --state open --json number --jq '.[0].number // empty')
+            if [ -n "$pr" ]; then
+              gh pr edit "$pr" --title "$pr_title" --body-file pr_body.md
+            else
+              gh pr create \
+                --base master \
+                --head "$branch" \
+                --title "$pr_title" \
+                --body-file pr_body.md
+              pr=$(gh pr list --base master --head "$branch" --state open --json number --jq '.[0].number // empty')
+            fi
+            test -n "$pr"
+
+            # PRs created with GITHUB_TOKEN do not trigger pull_request workflows.
+            # Dispatch CI explicitly on the release branch so Protect master receives
+            # the required `ci` check for this commit.
+            gh workflow run ci.yml --ref "$branch" -f ref="$release_sha"
+            auto_merge=$(gh pr view "$pr" --json autoMergeRequest --jq '.autoMergeRequest // empty')
+            if [ -z "$auto_merge" ]; then
+              gh pr merge "$pr" --auto --merge \
+                --subject "$pr_title" \
+                --match-head-commit "$release_sha"
+            fi
+
+            # Wait for required `ci` check and merge before creating the tag, so a failed
+            # or closed PR never leaves an orphan tag or GitHub release behind.
+            merge_sha=""
+            for _ in $(seq 1 120); do
+              # GitHub can hold the pull_request run of a bot-opened PR as "action_required".
+              for run in $(gh run list --workflow ci.yml --commit "$release_sha" \
+                  --json databaseId,conclusion \
+                  --jq '.[] | select(.conclusion == "action_required") | .databaseId'); do
+                gh api --method POST "repos/${GH_REPO}/actions/runs/${run}/approve" \
+                  || echo "::warning::Could not approve CI run ${run}; approve it in the Actions tab."
+              done
+              state=$(gh pr view "$pr" --json state --jq .state)
+              if [ "$state" = "MERGED" ]; then
+                merge_sha=$(gh pr view "$pr" --json mergeCommit --jq .mergeCommit.oid)
+                break
+              fi
+              if [ "$state" = "CLOSED" ]; then
+                echo "Release PR #${pr} was closed without merging; not creating tag ${tag}." >&2
+                exit 1
+              fi
+              sleep 15
+            done
+            if [ -z "$merge_sha" ]; then
+              echo "Timed out waiting for release PR #${pr} to merge; tag ${tag} was not created." >&2
+              echo "Check PR #${pr} (CI status or required approval), merge it if needed, then rerun this workflow." >&2
+              exit 1
+            fi
+          fi
+
+          # Tag the exact verified release commit when it is in master's ancestry (--merge);
+          # fall back to the merge commit if a manual squash/rebase merge replaced the SHA so
+          # `git describe --tags` on master still finds this release.
+          git fetch origin +refs/heads/master:refs/remotes/origin/master
+          if git cat-file -e "${release_sha}^{commit}" 2>/dev/null && \
+              git merge-base --is-ancestor "$release_sha" "$merge_sha"; then
+            tag_target="$release_sha"
+          else
+            tag_target="$merge_sha"
+          fi
+
+          git tag -a "$tag" "$tag_target" -m "oxi ${tag}"
+          git push origin "refs/tags/${tag}"
+
+          # Best-effort cleanup of the ephemeral release branch.
+          git push origin --delete "$branch" \
+            || echo "::warning::Could not delete branch ${branch}; delete it manually."
 
       - name: Download packaged binaries
         uses: actions/download-artifact@v8
@@ -293,33 +406,46 @@ jobs:
     if: needs.changelog.outputs.released == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Reconcile master and dev after the release
+      - name: Sync release commit from master back to dev
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          VERSION: v${{ needs.changelog.outputs.version }}
         run: |
-          version="v${{ needs.changelog.outputs.version }}"
+          set -euo pipefail
           release_sha=$(gh api "repos/${GH_REPO}/git/ref/heads/master" --jq .object.sha)
           test -n "$release_sha"
-          pr=$(gh pr list --base dev --head master --state open --json number --jq '.[0].number')
+
+          # Idempotent: skip when dev already contains master (e.g. rerun after sync merged).
+          ahead_by=$(gh api "repos/${GH_REPO}/compare/dev...master" --jq .ahead_by)
+          if [ "$ahead_by" -eq 0 ]; then
+            echo "dev already contains master (${release_sha}); nothing to sync."
+            exit 0
+          fi
+
+          pr=$(gh pr list --base dev --head master --state open --json number --jq '.[0].number // empty')
           if [ -z "$pr" ]; then
             gh pr create \
               --base dev \
               --head master \
-              --title "chore: sync release ${version} back to dev" \
-              --body "Brings the generated ${version} changelog and Cargo version bump back to dev."
-            pr=$(gh pr list --base dev --head master --state open --json number --jq '.[0].number')
+              --title "chore: sync release ${VERSION} back to dev" \
+              --body "Brings the generated ${VERSION} changelog and Cargo version bump back to dev."
+            pr=$(gh pr list --base dev --head master --state open --json number --jq '.[0].number // empty')
           fi
           test -n "$pr"
 
           # PRs created with GITHUB_TOKEN do not trigger pull_request workflows. Dispatch CI
-          # explicitly for the release commit so protected dev receives its required check.
-          gh workflow run ci.yml --ref master -f ref="${version}"
-          gh pr merge "$pr" --auto --merge
+          # explicitly for the release commit on master so protected dev receives its required check.
+          gh workflow run ci.yml --ref master -f ref="$release_sha"
+          auto_merge=$(gh pr view "$pr" --json autoMergeRequest --jq '.autoMergeRequest // empty')
+          if [ -z "$auto_merge" ]; then
+            gh pr merge "$pr" --auto --merge
+          fi
 
-          # Wait for required checks and auto-merge, then fast-forward master to the sync
-          # merge commit. Both branches consequently end at the exact same SHA, rather
-          # than retaining a history-only difference which appears in the next release PR.
+          # Wait for required checks and auto-merge. Do NOT fast-forward master to the sync
+          # merge commit: Protect master forbids direct ref updates (GH013), and a reverse PR
+          # merge would only add a new merge commit ahead of dev. Keeping master as an ancestor
+          # of dev keeps release_changelog.py (--no-merges) clean.
           sync_sha=""
           for _ in $(seq 1 120); do
             # GitHub can hold the pull_request run of a bot-opened PR as "action_required".
@@ -342,22 +468,11 @@ jobs:
             fi
             sleep 15
           done
-          test -n "$sync_sha"
-
-          # Never promote work that reached dev while this sync PR was waiting for CI.
-          # In the normal release flow the sync merge changes history only, so its tree
-          # must be byte-for-byte identical to the verified release tree on master.
-          release_tree=$(gh api "repos/${GH_REPO}/git/commits/${release_sha}" --jq .tree.sha)
-          sync_tree=$(gh api "repos/${GH_REPO}/git/commits/${sync_sha}" --jq .tree.sha)
-          if [ "$release_tree" != "$sync_tree" ]; then
-            echo "dev changed while release ${version} was syncing; refusing to move master." >&2
+          if [ -z "$sync_sha" ]; then
+            echo "Timed out waiting for sync PR #${pr} to merge into dev." >&2
             exit 1
           fi
-
-          # This is a non-forced fast-forward: the sync merge has the release commit
-          # on master as a parent. GitHub-token ref updates do not start another workflow.
-          gh api --method PATCH "repos/${GH_REPO}/git/refs/heads/master" \
-            -f sha="$sync_sha" -F force=false
+          echo "Synced master (${release_sha}) into dev (${sync_sha})."
 
   homebrew:
     needs: [changelog, publish]

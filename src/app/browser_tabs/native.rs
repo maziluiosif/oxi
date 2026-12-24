@@ -26,9 +26,10 @@ impl OxiApp {
         }
     }
 
-    /// Whether something is open that no page may show behind.
+    /// Whether the window is minimized, or something is open that no page may show behind.
     fn hides_pages(&self, ctx: &egui::Context) -> bool {
-        self.conv.settings_page.open
+        minimized(ctx)
+            || self.conv.settings_page.open
             || self.dialog_or_picker_open(ctx)
             || super::super::activity_window::activity_window_open(ctx)
             || egui::DragAndDrop::has_payload_of_type::<TabDrag>(ctx)
@@ -152,6 +153,10 @@ impl OxiApp {
             input.events.push(event);
         }
     }
+}
+
+pub(super) fn minimized(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.viewport().minimized.unwrap_or(false))
 }
 
 fn is_toast(layer: egui::LayerId) -> bool {

@@ -55,6 +55,11 @@
 			} else return;
 			event.preventDefault();
 			event.stopPropagation();
+		} else if (overlay.prompt && event.key === 'Escape') {
+			// A yes/no question has no text field to catch it.
+			finish(null);
+			event.preventDefault();
+			event.stopPropagation();
 		}
 	}
 
@@ -115,7 +120,7 @@
 	{@const prompt = overlay.prompt}
 	<!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
 	<div class="scrim" transition:fade={{duration: 120}} onclick={() => finish(null)}>
-		<div class="dialog" onclick={e => e.stopPropagation()} transition:fly={{y: 8, duration: 160}}>
+		<div class="dialog" role="dialog" aria-modal="true" aria-label={prompt.title} tabindex="-1" onclick={e => e.stopPropagation()} transition:fly={{y: 8, duration: 160}}>
 			<h3>{prompt.title}</h3>
 			{#if prompt.message}<p>{prompt.message}</p>{/if}
 			<form
@@ -130,7 +135,6 @@
 						bind:this={input}
 						bind:value
 						placeholder={prompt.placeholder}
-						onkeydown={e => e.key === 'Escape' && finish(null)}
 					/>
 				{/if}
 				<div class="actions">

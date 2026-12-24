@@ -11,7 +11,7 @@ use git2::{
 use super::{current_branch, err, open_repo, repo_root};
 
 /// Where oxi keeps the work trees it creates.
-fn worktrees_dir() -> PathBuf {
+pub(crate) fn worktrees_dir() -> PathBuf {
     crate::app_dirs::data_dir().join("worktrees")
 }
 

@@ -261,7 +261,7 @@ fn the_removal_prompt_names_the_running_chats_and_its_ok_stops_them_and_removes_
     mid_turn(&mut app, 1, "Halfway there");
     app.request_confirm(ConfirmAction::DeleteWorkspace {
         wi: 1,
-        remove_worktree: false,
+        remove_folder: false,
     });
 
     let mut frame = 0;

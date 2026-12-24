@@ -53,7 +53,7 @@ const SETTINGS_NAV: &[SettingsNavGroup] = &[
         items: &[
             (SettingsTab::Providers, ICON_PROVIDERS, "Providers"),
             (SettingsTab::ImageGen, ICON_IMAGE, "Image generation"),
-            (SettingsTab::Agent, ICON_TOOLS, "Tools & MCP"),
+            (SettingsTab::Agent, ICON_TOOLS, "Tools"),
             (SettingsTab::Connectors, ICON_PLUG, "Connectors"),
             (SettingsTab::Permissions, ICON_SHIELD, "Permissions"),
             (SettingsTab::Prompts, ICON_PROMPTS, "Prompts"),
@@ -292,6 +292,12 @@ impl OxiApp {
                     || cur.notify_in_background != orig.notify_in_background
                     || cur.keep_awake_while_working != orig.keep_awake_while_working
                     || cur.steer_follow_ups != orig.steer_follow_ups
+                    || cur.primary_assistant_host != orig.primary_assistant_host
+                    || cur.assistant_hosts != orig.assistant_hosts
+                    || cur.assistant_manual_failover != orig.assistant_manual_failover
+                    || cur.assistant_primary_probe != orig.assistant_primary_probe
+                    || cur.assistant_cron_retiring != orig.assistant_cron_retiring
+                    || cur.assistant_cron_secondary != orig.assistant_cron_secondary
             }
             SettingsTab::Editor => {
                 cur.editor != orig.editor || cur.windows_terminal != orig.windows_terminal
@@ -311,15 +317,9 @@ impl OxiApp {
                         .any(|t| cur.oxi_tool_asks(t.name) != orig.oxi_tool_asks(t.name))
             }
             SettingsTab::Agent => {
-                let non_catalog_changed = cur
-                    .mcp_servers
-                    .iter()
-                    .filter(|s| s.catalog_id.is_empty())
-                    .ne(orig.mcp_servers.iter().filter(|s| s.catalog_id.is_empty()));
                 cur.tools_enabled != orig.tools_enabled
                     || cur.web_search_backend != orig.web_search_backend
                     || cur.searxng_url != orig.searxng_url
-                    || non_catalog_changed
                     || cur.computer_use != orig.computer_use
             }
             SettingsTab::Permissions => {
@@ -328,6 +328,7 @@ impl OxiApp {
                     || cur.bash_allowlist != orig.bash_allowlist
                     || cur.workspace_tool_allowlist != orig.workspace_tool_allowlist
                     || cur.oxi_tool_confirmation != orig.oxi_tool_confirmation
+                    || cur.assistant_tasks_auto_approve != orig.assistant_tasks_auto_approve
                     || cur.max_tool_rounds != orig.max_tool_rounds
                     || cur.bash_timeout_cap_secs != orig.bash_timeout_cap_secs
                     || cur.acp_idle_minutes != orig.acp_idle_minutes
@@ -351,11 +352,10 @@ impl OxiApp {
                     || cur.git_executable != orig.git_executable
             }
             SettingsTab::ImageGen => cur.image_gen != orig.image_gen,
-            SettingsTab::Connectors => cur
-                .mcp_servers
-                .iter()
-                .filter(|s| !s.catalog_id.is_empty())
-                .ne(orig.mcp_servers.iter().filter(|s| !s.catalog_id.is_empty())),
+            SettingsTab::Connectors => {
+                cur.mcp_servers != orig.mcp_servers
+                    || cur.assistant_vault_access != orig.assistant_vault_access
+            }
             SettingsTab::Server | SettingsTab::Storage => false,
             SettingsTab::About => cur.auto_update != orig.auto_update,
         }

@@ -44,6 +44,14 @@ const MAX_CONSOLE_ENTRIES: usize = 200;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 const MAX_NETWORK_ERRORS: usize = 100;
 
+/// Maximum time to wait for the GUI main thread to dequeue a WebView command before failing fast.
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(1500);
+pub(crate) const UNRESPONSIVE_ERROR_PREFIX: &str = "native WebView GUI is not responding";
+
+pub(crate) fn is_unresponsive_error(msg: &str) -> bool {
+    msg.starts_with(UNRESPONSIVE_ERROR_PREFIX)
+}
+
 /// Main-frame initialization script injected at `document_start` to capture console messages,
 /// failed `fetch`/`XHR` requests, and SPA navigation updates (`pushState`/`replaceState`).
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -191,6 +199,13 @@ const INIT_SCRIPT: &str = r#"(function () {
   window.addEventListener('DOMContentLoaded', notifyNav);
   window.addEventListener('load', notifyNav);
 })();"#;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+struct QueuedCommand {
+    cmd: WebViewCommand,
+    /// Told once the GUI thread has taken the command.
+    started: Option<Arc<Notify>>,
+}
 
 #[allow(dead_code)]
 pub(crate) enum WebViewCommand {
@@ -428,7 +443,7 @@ fn now_ms() -> u64 {
 pub(crate) struct WebViewBridge {
     attached: AtomicBool,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    cmd_tx: Mutex<Option<mpsc::Sender<WebViewCommand>>>,
+    cmd_tx: Mutex<Option<mpsc::Sender<QueuedCommand>>>,
     next_eval_id: AtomicU64,
 }
 
@@ -463,22 +478,54 @@ impl WebViewBridge {
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    fn send_cmd(&self, cmd: WebViewCommand) -> Result<(), String> {
+    fn send_cmd_inner(
+        &self,
+        cmd: WebViewCommand,
+        started: Option<Arc<Notify>>,
+    ) -> Result<(), String> {
         let tx = self
             .cmd_tx
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .ok_or_else(|| "native WebView host is not attached".to_string())?;
-        tx.send(cmd)
+        tx.send(QueuedCommand { cmd, started })
             .map_err(|_| "native WebView host channel closed".to_string())?;
         BrowserManager::shared().request_repaint();
         Ok(())
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn send_cmd(&self, cmd: WebViewCommand) -> Result<(), String> {
+        self.send_cmd_inner(cmd, None)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn send_cmd_inner(
+        &self,
+        _cmd: WebViewCommand,
+        _started: Option<Arc<Notify>>,
+    ) -> Result<(), String> {
+        Err("native WebView is not supported on this platform".to_string())
+    }
+
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn send_cmd(&self, _cmd: WebViewCommand) -> Result<(), String> {
         Err("native WebView is not supported on this platform".to_string())
+    }
+
+    /// Send a command and wait until the GUI thread has taken it, which it doesn't while it draws
+    /// no frames.
+    async fn send_cmd_checked(&self, cmd: WebViewCommand) -> Result<(), String> {
+        let started = Arc::new(Notify::new());
+        let notified = started.notified();
+        self.send_cmd_inner(cmd, Some(Arc::clone(&started)))?;
+        if tokio::time::timeout(DRAIN_TIMEOUT, notified).await.is_err() {
+            return Err(format!(
+                "{UNRESPONSIVE_ERROR_PREFIX} (window hidden, minimized, or throttled)"
+            ));
+        }
+        Ok(())
     }
 
     /// Send a command and wait for the GUI thread to answer it. `doing` names it in errors.
@@ -489,7 +536,7 @@ impl WebViewBridge {
         cmd: impl FnOnce(oneshot::Sender<Result<T, String>>) -> WebViewCommand,
     ) -> Result<T, String> {
         let (tx, rx) = oneshot::channel();
-        self.send_cmd(cmd(tx))?;
+        self.send_cmd_checked(cmd(tx)).await?;
         tokio::time::timeout(timeout, rx)
             .await
             .map_err(|_| format!("timed out {doing}"))?
@@ -534,11 +581,12 @@ impl WebViewBridge {
         let script = wrap_eval_script(id, expression);
         let (tx, rx) = oneshot::channel();
         native.pending_evals().insert(id, tx);
-        if let Err(e) = self.send_cmd(WebViewCommand::Eval {
+        let eval = WebViewCommand::Eval {
             page: Arc::clone(page),
             script,
             eval_id: id,
-        }) {
+        };
+        if let Err(e) = self.send_cmd_checked(eval).await {
             native.pending_evals().remove(&id);
             return Err(e);
         }
@@ -682,8 +730,10 @@ pub(crate) fn build_click_js(
         _ => 0,
     };
     let dbl = if double_click { "true" } else { "false" };
+    let deep = super::DEEP_DOM_HELPER_JS;
     Ok(format!(
         r#"(() => {{
+  {deep}
   const sel = {sel_json};
   const cx = {cx};
   const cy = {cy};
@@ -691,13 +741,14 @@ pub(crate) fn build_click_js(
   let x = cx;
   let y = cy;
   if (sel !== null) {{
-    el = document.querySelector(sel);
-    if (!el) return {{ error: "Element not found: " + sel }};
+    const found = __oxiQueryDeep(sel);
+    if (!found) return {{ error: "Element not found: " + sel }};
+    el = found.el;
     el.scrollIntoView({{ block: "center", inline: "center", behavior: "instant" }});
     const r = el.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) return {{ error: "Element has zero size (hidden): " + sel }};
-    x = r.left + r.width / 2;
-    y = r.top + r.height / 2;
+    x = found.offsetX + r.left + r.width / 2;
+    y = found.offsetY + r.top + r.height / 2;
   }} else if (cx !== null && cy !== null) {{
     el = document.elementFromPoint(cx, cy);
     if (!el) return {{ error: "No element at (" + cx + ", " + cy + ")" }};
@@ -745,13 +796,15 @@ pub(crate) fn build_type_js(
     let text_json = serde_json::to_string(text).map_err(|e| e.to_string())?;
     let clear_js = if clear { "true" } else { "false" };
     let submit_js = if submit { "true" } else { "false" };
+    let deep = super::DEEP_DOM_HELPER_JS;
     Ok(format!(
         r#"(() => {{
+  {deep}
   const sel = {sel_json};
   const text = {text_json};
   const doClear = {clear_js};
   const doSubmit = {submit_js};
-  let el = sel !== null ? document.querySelector(sel) : document.activeElement;
+  let el = sel !== null ? (__oxiQueryDeep(sel)?.el || null) : __oxiActiveElementDeep();
   if (!el || el === document.body) {{
     return {{ error: sel !== null ? ("Element not found: " + sel) : "No focused input element; pass `ref` or `selector`" }};
   }}
@@ -1122,7 +1175,7 @@ mod host {
 
     /// Main-thread owner of all native `wry::WebView` pages embedded inside Oxi's window.
     pub(crate) struct NativeWebViewHost {
-        cmd_rx: mpsc::Receiver<WebViewCommand>,
+        cmd_rx: mpsc::Receiver<QueuedCommand>,
         event_tx: mpsc::Sender<WebViewEvent>,
         event_rx: mpsc::Receiver<WebViewEvent>,
         web_context: WebContext,
@@ -1585,7 +1638,13 @@ mod host {
         }
 
         fn drain_commands<W: HasWindowHandle>(&mut self, window: &W) {
-            while let Ok(cmd) = self.cmd_rx.try_recv() {
+            let queued: Vec<QueuedCommand> = self.cmd_rx.try_iter().collect();
+            // All of them before any runs: opening one page can take longer than the call after
+            // it waits for the window.
+            for started in queued.iter().filter_map(|queued| queued.started.as_ref()) {
+                started.notify_waiters();
+            }
+            for QueuedCommand { cmd, .. } in queued {
                 match cmd {
                     WebViewCommand::Open { page, url, reply } => {
                         // Closed again before this frame got to it.
@@ -1961,7 +2020,8 @@ mod tests {
     #[test]
     fn click_js_handles_selector_and_coords() {
         let by_sel = build_click_js(Some("#btn"), None, "left", false).unwrap();
-        assert!(by_sel.contains("querySelector(sel)"));
+        assert!(by_sel.contains("__oxiQueryDeep(sel)"));
+        assert!(by_sel.contains("__oxiFrameOffset"));
         let by_xy = build_click_js(None, Some((10.0, 20.0)), "right", false).unwrap();
         assert!(by_xy.contains("elementFromPoint"));
         assert!(by_xy.contains("const btn = 2;"));
@@ -2012,5 +2072,12 @@ mod tests {
 
         a.console_and_network(true);
         assert_eq!(a.error_count(), 0);
+    }
+    #[test]
+    fn detects_unresponsive_webview_error() {
+        assert!(is_unresponsive_error(&format!(
+            "{UNRESPONSIVE_ERROR_PREFIX} (window hidden)"
+        )));
+        assert!(!is_unresponsive_error("Element not found: #login"));
     }
 }

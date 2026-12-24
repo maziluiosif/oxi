@@ -160,7 +160,7 @@ impl OxiApp {
     }
 
     /// The chat with session file `file`.
-    fn chat_by_file(&self, file: &str) -> Option<SessionKey> {
+    pub(in crate::app) fn chat_by_file(&self, file: &str) -> Option<SessionKey> {
         self.conv.workspaces.iter().enumerate().find_map(|(wi, w)| {
             w.sessions
                 .iter()

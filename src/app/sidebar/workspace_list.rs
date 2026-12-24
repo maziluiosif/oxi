@@ -24,6 +24,7 @@ impl OxiApp {
         let can_worktree = project_header
             && is_main
             && !crate::app_dirs::is_general_chats_dir(&root_path)
+            && !self.is_assistant_workspace(wi)
             && !self.is_remote_workspace(wi);
         let remote_status = self.remote_status(wi);
         // Moved or deleted since it was added: dimmed, and says so on hover.
@@ -456,7 +457,7 @@ impl OxiApp {
         } else {
             response.on_hover_text(tip.join("\n"))
         };
-        response.context_menu(|ui| {
+        crate::ui::chrome::context_menu(&response, |ui| {
             sidebar_menu_heading(ui, kind, &root_label, &root_path);
             if ui.button("New chat here").clicked() {
                 self.select_workspace(wi);
@@ -540,7 +541,11 @@ impl OxiApp {
             if project_header {
                 ui.separator();
                 if ui
-                    .button(if pinned { "Unpin project" } else { "Pin project" })
+                    .button(if pinned {
+                        "Unpin project"
+                    } else {
+                        "Pin project"
+                    })
                     .on_hover_text("Pinned projects stay at the top of the list")
                     .clicked()
                 {
@@ -549,13 +554,16 @@ impl OxiApp {
                 }
             }
             ui.separator();
-            if ui
-                .button(RichText::new("Remove from sidebar…").color(c_danger()))
-                .clicked()
-            {
+            // A running chat doesn't block it: the prompt names what removing stops.
+            let label = if worktree.is_some() {
+                "Remove from sidebar…"
+            } else {
+                "Remove project…"
+            };
+            if ui.button(RichText::new(label).color(c_danger())).clicked() {
                 self.request_confirm(crate::app::state::ConfirmAction::DeleteWorkspace {
                     wi,
-                    remove_worktree: false,
+                    remove_folder: false,
                 });
                 ui.close();
             }
@@ -760,7 +768,7 @@ impl OxiApp {
                                 self.close_subagent(ui.ctx(), self.active_session_key());
                                 self.select_session_in_workspace(wi, si);
                             }
-                            response.context_menu(|ui| {
+                            crate::ui::chrome::context_menu(&response, |ui| {
                                 sidebar_menu_heading(ui, "Chat", &title, &root_label);
                                 let row_key = self.session_key(wi, si);
                                 // Only within the worktree in front: a split never mixes
@@ -1257,16 +1265,7 @@ pub(in crate::app) fn rename_field(
 
 /// Keep the origin visible even when the menu covers the clicked row.
 fn sidebar_menu_heading(ui: &mut Ui, kind: &str, title: &str, detail: &str) {
-    ui.add(
-        egui::Label::new(
-            RichText::new(format!("{kind} · {title}"))
-                .size(FS_SMALL)
-                .color(c_text_muted()),
-        )
-        .truncate(),
-    )
-    .on_hover_text(detail);
-    ui.separator();
+    crate::ui::chrome::menu_caption(ui, &format!("{kind} · {title}")).on_hover_text(detail);
 }
 
 /// A hover-only icon action on a sidebar row, painted and interacted in place.

@@ -259,7 +259,7 @@ impl Page<'_> {
                         if shoot.clicked() {
                             ask = Some(Ask::AddScreenshot);
                         }
-                        shoot.context_menu(|ui| {
+                        crate::ui::chrome::context_menu(&shoot, |ui| {
                             if ui.button("Save Screenshot").clicked() {
                                 self.save_screenshot();
                                 ui.close();
@@ -399,19 +399,21 @@ impl Page<'_> {
                 ui.set_min_size(ui.available_size());
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Clear").clicked() {
+                        if crate::ui::chrome::mini_button(ui, "Clear").clicked() {
                             self.act(
                                 |m, id| async move { m.console_logs(&id, true).await.map(|_| ()) },
                             );
                         }
                         let listed = !logs.is_empty() || !network_errors.is_empty();
-                        let add = egui::Button::new(add_to_chat_label(false)).small();
-                        if ui.add_enabled(listed, add).clicked() {
+                        let label = add_to_chat_label(false);
+                        let add =
+                            crate::ui::chrome::mini_button_icon_enabled(ui, "", label, listed);
+                        if add.clicked() {
                             ask = snap.map(|snap| Ask::AddToChat(console_content(snap)));
                         }
                         if let Some((id, _)) = &self.open
                             && self.engine.use_native_webview()
-                            && ui.small_button("DevTools").clicked()
+                            && crate::ui::chrome::mini_button(ui, "DevTools").clicked()
                         {
                             self.engine.open_devtools(id);
                         }
@@ -542,7 +544,7 @@ fn empty_page(ui: &mut Ui, engine: &EngineStatus) -> Option<Ask> {
             ui.horizontal(|ui| {
                 ui.add_space((ui.available_width() - 330.0).max(0.0) * 0.5);
                 for address in QUICK_OPEN {
-                    if ui.small_button(address).clicked() {
+                    if crate::ui::chrome::mini_button(ui, address).clicked() {
                         ask = Some(Ask::Load(address.to_owned()));
                     }
                 }
@@ -557,14 +559,12 @@ fn empty_page(ui: &mut Ui, engine: &EngineStatus) -> Option<Ask> {
         ));
         ui.add_space(6.0);
         ui.label(
-            RichText::new(
-                "Install any Chromium browser or set a custom path in Settings → Tools & MCP.",
-            )
-            .size(FS_TINY)
-            .color(c_text_muted()),
+            RichText::new("Install any Chromium browser or set a custom path in Settings → Tools.")
+                .size(FS_TINY)
+                .color(c_text_muted()),
         );
         ui.add_space(10.0);
-        if ui.button("Open Browser Settings").clicked() {
+        if crate::ui::chrome::ghost_button(ui, "Open browser settings", false).clicked() {
             ask = Some(Ask::BrowserSettings);
         }
     });

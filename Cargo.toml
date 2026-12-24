@@ -1,6 +1,6 @@
 [package]
 name = "oxi"
-version = "1.61.0"
+version = "1.66.0"
 edition = "2024"
 # Floor set by the strictest dependency (egui 0.35 requires 1.92).
 rust-version = "1.92"
@@ -87,7 +87,7 @@ whisper-rs = { version = "0.16", features = ["metal"] }
 mac-notification-sys = "0.6"
 block2 = "0.6"
 objc2 = "0.6.4"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSBundle", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSObject", "NSString", "NSURL", "block2"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSBundle", "NSData", "NSDictionary", "NSError", "NSFileManager", "NSGeometry", "NSObject", "NSString", "NSURL", "block2"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSBitmapImageRep", "NSDragging", "NSEvent", "NSImage", "NSPasteboard", "NSResponder", "NSView", "NSWindow", "block2", "objc2-quartz-core"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGPath"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CALayer", "CAShapeLayer", "objc2-core-foundation", "objc2-core-graphics"] }
@@ -105,7 +105,7 @@ whisper-rs = "0.16"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-native-keyring-store = "1"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Power", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Power", "Win32_UI_Input_KeyboardAndMouse"] }
 # The WebView's own events (keys, focus), which wry doesn't pass on. Same version as wry's.
 webview2-com = "0.39"
 # Keep gpu-allocator's broad windows dependency aligned with wgpu-hal. Without this pin Cargo can

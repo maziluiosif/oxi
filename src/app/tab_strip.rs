@@ -488,7 +488,7 @@ impl OxiApp {
         if let Some(dropped) = self.tab_drop(ui, &response, tab, title) {
             action = Some(dropped);
         }
-        response.context_menu(|ui| {
+        crate::ui::chrome::context_menu(&response, |ui| {
             let picked = self.tab_menu(ui, tab, pinned).or_else(|| match shown {
                 StripTab::Terminal(..) => self.terminal_tab_menu(ui, wi, tab),
                 _ => None,
@@ -623,7 +623,7 @@ impl OxiApp {
         let file = self.conv.workspaces[wi].sessions[tab.si]
             .session_file
             .clone();
-        response.context_menu(|ui| {
+        crate::ui::chrome::context_menu(&response, |ui| {
             if let Some(picked) = self.tab_menu(ui, tab.tab, pinned) {
                 action = Some(picked);
                 ui.close();
@@ -668,7 +668,7 @@ impl OxiApp {
     ) -> Option<StripTab> {
         let mut picked = None;
         let button = menu_button(ui, ICON_ANGLE_DOWN, "All tabs");
-        egui::Popup::menu(&button).show(|ui| {
+        crate::ui::chrome::button_menu(&button).show(|ui| {
             ui.set_max_width(TAB_LIST_W);
             for (tab, label) in tabs.iter().zip(labels) {
                 let title = match (tab, label) {
@@ -986,7 +986,7 @@ fn new_tab_menu(ui: &mut Ui) -> Option<StripAction> {
     let mut picked = None;
     let button = menu_button(ui, ICON_PLUS, "New tab");
     let shortcut = |key| super::commands::shortcut_label(eframe::egui::Modifiers::COMMAND, key);
-    egui::Popup::menu(&button).show(|ui| {
+    crate::ui::chrome::button_menu(&button).show(|ui| {
         let chat = egui::Button::new("Chat").shortcut_text(shortcut(egui::Key::N));
         if ui.add(chat).clicked() {
             picked = Some(StripAction::NewChat);

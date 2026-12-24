@@ -200,7 +200,29 @@ pub(super) fn tool_subject(name: &str, args: Option<&Value>) -> String {
     let Some(args) = args else {
         return String::new();
     };
+    let text = |key: &str| args.get(key).and_then(Value::as_str);
+    if name == crate::assistant::START_WORK
+        && let Some(project) = text("project")
+    {
+        let task = text("title").or(text("prompt")).unwrap_or_default();
+        return format!("{project}: {}", task.lines().next().unwrap_or_default());
+    }
     let keys: &[&str] = match name {
+        crate::assistant::MESSAGE_CHAT => &["text"],
+        crate::assistant::LIST_CHATS => &["project"],
+        crate::assistant::CREATE_PROJECT => &["name", "path", "clone_url"],
+        crate::assistant::WORKTREE_LIST => &["project"],
+        crate::assistant::WORKTREE_DISCARD | crate::assistant::WORKTREE_MERGE => {
+            &["branch", "path", "project"]
+        }
+        crate::assistant::SCHEDULE_CREATE | crate::assistant::SCHEDULE_UPDATE => &["title"],
+        crate::assistant::MEMORY_SAVE
+        | crate::assistant::MEMORY_FORGET
+        | crate::assistant::MEMORY_READ => &["key", "id"],
+        crate::assistant::MEMORY_SEARCH => &["query"],
+        crate::assistant::SETTINGS_LIST => &["query"],
+        crate::assistant::SETTINGS_SET => &["key"],
+        crate::assistant::MODEL_SET => &["target"],
         "bash" => &["command"],
         "move" => &["from"],
         _ => &[
@@ -242,6 +264,9 @@ pub(super) fn message_json(message: &ChatMessage) -> Value {
             "role": "user",
             "text": crate::app::mentions::strip_mention_context(&message.text),
             "summary": message.is_summary,
+            // Nobody typed it: a finished task's report, or a schedule's prompt.
+            "report": message.is_system_report(),
+            "scheduled": crate::assistant::scheduled_title(&message.text),
             "attachments": attachments,
             "images": images,
         });

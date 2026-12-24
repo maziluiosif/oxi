@@ -292,11 +292,18 @@ impl AppSettings {
         if value.get(LAYOUT_V1_MIGRATED).is_none() {
             settings.layout_v1_migrated = false;
         }
+        // Fields left out of the file while empty are missing from the defaults, but not from
+        // what was just read. Taken for unknown, their old value would come back on the next
+        // save after the user cleared them.
         if let Value::Object(file) = &value
             && let Ok(Value::Object(known)) = serde_json::to_value(Self::default())
+            && let Ok(Value::Object(read)) = serde_json::to_value(&settings)
         {
             for (key, raw) in file {
-                if !known.contains_key(key) && !NOT_SAVED.contains(&key.as_str()) {
+                if !known.contains_key(key)
+                    && !read.contains_key(key)
+                    && !NOT_SAVED.contains(&key.as_str())
+                {
                     settings
                         .unreadable
                         .fields

@@ -18,6 +18,27 @@ data class ChatSummary(
 
 data class ChatConfig(val provider: String, val label: String, val model: String, val effort: String)
 
+/** Link from an Assistant chapter to the chapter that preceded it after a rotation. */
+data class ChapterLink(val id: String, val title: String, val rotatedAt: Long)
+
+/** An earlier Assistant chapter fetched strictly for UI-only display above the active chapter. */
+data class ArchivedChapter(
+    val id: String,
+    val title: String,
+    val rotatedAt: Long,
+    val messages: List<Message>,
+    val previousChapter: ChapterLink? = null,
+)
+
+fun parseChapterLink(obj: JSONObject?): ChapterLink? = obj?.let {
+    val id = it.str("id") ?: return@let null
+    ChapterLink(
+        id = id,
+        title = it.optString("title"),
+        rotatedAt = it.optLong("rotated_at", 0L),
+    )
+}
+
 /** [question]: the agent asks something (an ACP elicitation) instead of wanting a tool allowed. */
 data class Approval(val tool: String, val summary: String, val allowPrefix: String?, val question: Question? = null)
 
@@ -38,7 +59,16 @@ sealed interface Block {
 
 sealed interface Message {
     /** [images]: indexes into the message's attachments that are images (`chat.image`). */
-    data class User(val text: String, val attachments: List<String>, val images: List<Int> = emptyList()) : Message
+    data class User(
+        val text: String,
+        val attachments: List<String>,
+        val images: List<Int> = emptyList(),
+        /** Nobody typed it: a finished task's report, or ([scheduled]: its title) a schedule's prompt. */
+        val report: Boolean = false,
+        val scheduled: String? = null,
+        /** Synthetic summary or previous-chapter handoff message. */
+        val summary: Boolean = false,
+    ) : Message
     data class Assistant(
         val streaming: Boolean,
         val blocks: List<Block>,
@@ -96,10 +126,19 @@ data class EvidenceItem(
 
 data class QuotaWindow(val label: String, val usedPct: Double, val resetsIn: Long?)
 
-private fun JSONObject.str(key: String): String? =
+data class VoiceInfo(val backend: String, val language: String, val available: List<String>) {
+    fun label(id: String = backend): String = when (id) {
+        "claude" -> "Claude"
+        "codex" -> "Codex"
+        "local" -> "Whisper"
+        else -> id
+    }
+}
+
+internal fun JSONObject.str(key: String): String? =
     if (isNull(key)) null else optString(key).takeIf { it.isNotEmpty() }
 
-private fun JSONArray?.objects(): List<JSONObject> =
+internal fun JSONArray?.objects(): List<JSONObject> =
     if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 
 fun parseProviders(init: JSONObject): List<Provider> =
@@ -108,6 +147,29 @@ fun parseProviders(init: JSONObject): List<Provider> =
     }
 
 fun parseFeatures(init: JSONObject): Set<String> = init.optJSONArray("features").strings().toSet()
+
+fun parseVoiceInfo(init: JSONObject): VoiceInfo? = init.optJSONObject("voice")?.let { v ->
+    VoiceInfo(
+        backend = v.optString("backend").ifBlank { "local" },
+        language = v.optString("language").ifBlank { "auto" },
+        available = v.optJSONArray("available").strings(),
+    )
+}
+
+/** What deleting a project's folder would lose (`workspaces.removal_check`). */
+data class RemovalCheck(val blockers: List<String>, val unversioned: Boolean, val busy: Boolean) {
+    /** The folder may go to the Trash; a folder outside git only once the user agreed. */
+    fun allowsTrash(allowUnversioned: Boolean) = blockers.isEmpty() && !busy && (!unversioned || allowUnversioned)
+}
+
+fun parseRemovalCheck(obj: JSONObject): RemovalCheck {
+    val blockers = obj.optJSONArray("blockers")
+    return RemovalCheck(
+        blockers = List(blockers?.length() ?: 0) { blockers!!.optString(it) }.filter { it.isNotBlank() },
+        unversioned = obj.optBoolean("unversioned"),
+        busy = obj.optBoolean("busy"),
+    )
+}
 
 fun parseWorkspaces(arr: JSONArray?): List<Workspace> =
     arr.objects().map {
@@ -149,6 +211,9 @@ fun parseMessage(obj: JSONObject): Message {
             obj.optString("text"),
             if (attachments == null) emptyList() else (0 until attachments.length()).map { attachments.optString(it) },
             obj.optJSONArray("images").objects().map { it.optInt("index") },
+            obj.optBoolean("report"),
+            obj.str("scheduled"),
+            obj.optBoolean("summary"),
         )
     }
     val blocks = obj.optJSONArray("blocks").objects().map { b ->

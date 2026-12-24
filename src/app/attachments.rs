@@ -623,6 +623,7 @@ mod tests {
 
     #[test]
     fn drop_routing_prefers_composer_over_split_editor() {
+        crate::app_dirs::isolate_config_dir("dnd-route");
         let ctx = egui::Context::default();
         let mut app = OxiApp::new();
         let dir = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-dnd-route", "d");

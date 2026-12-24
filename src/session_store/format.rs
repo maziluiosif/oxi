@@ -16,7 +16,7 @@ pub fn session_file_stem_or_generated(path: &Path) -> String {
 }
 
 pub fn chat_message_to_json_entries(message: &ChatMessage) -> Vec<Value> {
-    match message.role {
+    let mut entries = match message.role {
         MsgRole::User => {
             let mut v = json!({
                 "role": "user",
@@ -58,7 +58,12 @@ pub fn chat_message_to_json_entries(message: &ChatMessage) -> Vec<Value> {
             }
             entries
         }
+    };
+    if let Some(first) = entries.first_mut() {
+        first["msg_id"] = json!(message.msg_id);
+        first["created_at"] = json!(message.created_at);
     }
+    entries
 }
 
 fn user_content_to_json(text: &str, attachments: &[UserAttachment]) -> Value {
@@ -194,6 +199,8 @@ mod tests {
     fn pasted_text_round_trips_and_reaches_provider_intact() {
         let payload = "  început\n@src/main.rs\n/compact\n".repeat(500);
         let message = ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: "Inspect this".into(),
             is_summary: false,
@@ -269,6 +276,8 @@ mod tests {
     #[test]
     fn user_message_to_json_plain_text() {
         let msg = ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: "hello".into(),
             is_summary: false,
@@ -292,6 +301,8 @@ mod tests {
     #[test]
     fn summary_message_serializes_summary_flag() {
         let msg = ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: "## Goal\nbuild X".into(),
             is_summary: true,
@@ -318,6 +329,8 @@ mod tests {
     #[test]
     fn user_message_with_image_produces_array_content() {
         let msg = ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: "look".into(),
             is_summary: false,
@@ -344,6 +357,8 @@ mod tests {
     #[test]
     fn assistant_message_with_thinking_and_answer() {
         let msg = ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::Assistant,
             text: String::new(),
             is_summary: false,
@@ -369,6 +384,8 @@ mod tests {
     #[test]
     fn assistant_message_with_tool_produces_tool_result() {
         let msg = ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::Assistant,
             text: String::new(),
             is_summary: false,
@@ -401,6 +418,8 @@ mod tests {
     #[test]
     fn assistant_message_with_tool_diff_includes_details() {
         let msg = ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::Assistant,
             text: String::new(),
             is_summary: false,
@@ -438,6 +457,8 @@ mod tests {
     #[test]
     fn empty_blocks_skipped() {
         let msg = ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::Assistant,
             text: String::new(),
             is_summary: false,

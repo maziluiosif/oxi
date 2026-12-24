@@ -69,6 +69,24 @@ impl AppSettings {
             .collect()
     }
 
+    fn model_key(kind: LlmProviderKind, model: &str) -> String {
+        format!("{}/{model}", kind.slug())
+    }
+
+    /// Whether a model is starred: listed first in the model menu and preferred by the Router.
+    pub fn is_starred(&self, kind: LlmProviderKind, model: &str) -> bool {
+        self.favorite_models.contains(&Self::model_key(kind, model))
+    }
+
+    pub fn toggle_star(&mut self, kind: LlmProviderKind, model: &str) {
+        let key = Self::model_key(kind, model);
+        if let Some(at) = self.favorite_models.iter().position(|f| *f == key) {
+            self.favorite_models.remove(at);
+        } else {
+            self.favorite_models.push(key);
+        }
+    }
+
     /// Whether a provider is enabled in Settings → Providers (toggling off hides it from pickers
     /// without erasing credentials or CLI detection).
     pub fn is_provider_enabled(&self, kind: LlmProviderKind) -> bool {

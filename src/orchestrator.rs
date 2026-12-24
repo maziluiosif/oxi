@@ -566,6 +566,7 @@ fn state_word(state: TaskState) -> &'static str {
         TaskState::Running => "running",
         TaskState::Completed => "done",
         TaskState::Failed => "failed",
+        TaskState::Interrupted => "interrupted",
         TaskState::Cancelled => "stopped",
         TaskState::Rejected => "not started",
     }
@@ -848,6 +849,16 @@ fn worker_request(
     dir: &Path,
     request: impl FnOnce(u64) -> crate::delegation::Request,
 ) -> Result<String, String> {
+    app_request(dir, "Check worker_status before retrying.", request)
+}
+
+/// Drop a request in mailbox `dir` and wait for the server's [`reply`]. `lost` is the advice for
+/// a request that was taken but never answered.
+pub(crate) fn app_request(
+    dir: &Path,
+    lost: &str,
+    request: impl FnOnce(u64) -> crate::delegation::Request,
+) -> Result<String, String> {
     let reply = rand::random::<u64>();
     let file = crate::delegation::requests_dir(dir)
         .join(format!("{}-{reply}.json", crate::delegation::now_millis()));
@@ -864,12 +875,11 @@ fn worker_request(
             "The oxi app did not take the request.".to_string()
         }
         crate::delegation::NoAnswer::Lost => {
-            "The request was taken but has not returned. Check worker_status before retrying."
-                .to_string()
+            format!("The request was taken but has not returned. {lost}")
         }
     })?;
     let _ = std::fs::remove_file(&response);
-    serde_json::from_slice(&bytes).map_err(|e| format!("Invalid worker response: {e}"))?
+    serde_json::from_slice(&bytes).map_err(|e| format!("Invalid response: {e}"))?
 }
 
 fn reply_path(dir: &Path, reply: u64) -> PathBuf {
@@ -1038,7 +1048,7 @@ pub fn merge_worktree(id: &str, w: &WorkerInfo) -> Result<String, String> {
     Ok(text)
 }
 
-fn remove_applied_tree(wt: &Path, tree: &str) -> Result<(), String> {
+pub(crate) fn remove_applied_tree(wt: &Path, tree: &str) -> Result<(), String> {
     if crate::git::handoff::tree_of(wt).as_deref() != Ok(tree) {
         return Err(format!(
             "The patch was applied, but the worker tree changed or could not be verified. Its work tree was kept at {}.",

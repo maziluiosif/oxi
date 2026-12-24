@@ -11,6 +11,7 @@ mod orchestrator;
 mod oxi_tools;
 pub mod patch;
 mod provider;
+pub mod registry;
 mod router;
 
 pub use app_settings::*;

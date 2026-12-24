@@ -38,6 +38,7 @@ impl OxiApp {
             section.format.italics = look.preview;
         }
         let galley = ui.painter().layout_job(job);
+        let cut_short = galley.elided;
         let mut announced = label.to_owned();
         for (on, note) in [
             (look.dirty, ", unsaved"),
@@ -65,7 +66,7 @@ impl OxiApp {
         let mut action = shell
             .corner(ui, label, pinned, look.dirty)
             .map(|click| corner_action(click, id, StripAction::File(id, FileTabAction::Close)));
-        let response = shell.response;
+        let mut response = shell.response;
         if action.is_none() && response.double_clicked() {
             action = Some(StripAction::File(id, FileTabAction::Promote));
         } else if action.is_none() && response.clicked() {
@@ -74,20 +75,33 @@ impl OxiApp {
         if let Some(dropped) = self.tab_drop(ui, &response, id, label) {
             action = Some(dropped);
         }
-        let mut hover = match tab {
-            StripTab::File { path, .. } if look.gone => {
-                format!("{}\nDeleted from disk", path.display())
+        if response.hovered() {
+            // The name helps only where it says more than the tab.
+            let mut hover: Vec<String> = match tab {
+                StripTab::File { path, .. } | StripTab::Diff { path, .. } => {
+                    let path = self.file_tab_path(path);
+                    let says_more = label != path && !label.starts_with(&format!("{path} ("));
+                    (cut_short || says_more).then_some(path)
+                }
+                StripTab::Commit { hash, .. } => Some(format!("Commit {hash}")),
+                _ => cut_short.then(|| label.to_owned()),
             }
-            StripTab::File { path, .. } | StripTab::Diff { path, .. } => path.display().to_string(),
-            StripTab::Commit { hash, .. } => format!("Commit {hash}"),
-            StripTab::Untitled(..) => format!("{label}\nNot saved yet"),
-            _ => "Scratchpad".to_owned(),
-        };
-        if look.preview {
-            hover.push_str("\nPreview: double-click to keep it open");
+            .into_iter()
+            .collect();
+            if look.gone && matches!(tab, StripTab::File { .. }) {
+                hover.push("Deleted from disk".to_owned());
+            }
+            if matches!(tab, StripTab::Untitled(..)) {
+                hover.push("Not saved yet".to_owned());
+            }
+            if look.preview {
+                hover.push("Preview: double-click to keep it open".to_owned());
+            }
+            if !hover.is_empty() {
+                response = response.on_hover_text(hover.join("\n"));
+            }
         }
-        let response = response.on_hover_text(hover);
-        response.context_menu(|ui| {
+        crate::ui::chrome::context_menu(&response, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             let picked = self.tab_menu(ui, id, pinned).or_else(|| {
                 ui.separator();

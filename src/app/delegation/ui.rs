@@ -116,10 +116,13 @@ impl OxiApp {
         }
         struct Row {
             source: RowRef,
-            is_worker: bool,
             label: String,
             state: TaskState,
             chat: Option<String>,
+            /// Folder of `chat`, to open it when the sidebar does not have it.
+            root: Option<String>,
+            /// Another turn in its chat can go on with it.
+            resumable: bool,
             error: Option<String>,
             detail: Option<String>,
             rerouted_from: Option<String>,
@@ -171,10 +174,11 @@ impl OxiApp {
                 let w = t.status.worker.as_ref();
                 Row {
                     source: RowRef::Local(i),
-                    is_worker,
                     label,
                     state: t.status.state,
                     chat: t.status.chat.clone(),
+                    root: t.status.worktree.clone(),
+                    resumable: false,
                     error: t.status.error.clone(),
                     detail,
                     rerouted_from,
@@ -198,6 +202,11 @@ impl OxiApp {
                     let is_worker = t.is_worker();
                     let (label, detail, rerouted_from, needs_approval) =
                         build_label_and_detail(&t.status, is_worker);
+                    let detail = detail.or_else(|| {
+                        let parts = [t.running_for(), t.activity.clone()];
+                        let parts: Vec<String> = parts.into_iter().flatten().collect();
+                        (!parts.is_empty()).then(|| parts.join(" · "))
+                    });
                     Row {
                         source: RowRef::Daemon {
                             host: t.host.clone(),
@@ -205,14 +214,15 @@ impl OxiApp {
                             task: t.status.task.clone(),
                             delivered: t.delivered,
                         },
-                        is_worker,
                         label,
                         state: t.status.state,
                         chat: t.chat_location(),
+                        root: t.chat_root(),
+                        resumable: t.resumable,
                         error: t.status.error.clone(),
                         detail,
                         rerouted_from,
-                        needs_approval,
+                        needs_approval: needs_approval || t.needs_approval,
                         discardable: t.discardable,
                         dismissable: t.status.state.ended()
                             && t.delivered
@@ -238,7 +248,12 @@ impl OxiApp {
             .count();
         let failed = rows
             .iter()
-            .filter(|r| matches!(r.state, TaskState::Failed | TaskState::Rejected))
+            .filter(|r| {
+                matches!(
+                    r.state,
+                    TaskState::Failed | TaskState::Interrupted | TaskState::Rejected
+                )
+            })
             .count();
         let unmerged = rows
             .iter()
@@ -253,7 +268,7 @@ impl OxiApp {
             None
         } else if approvals > 0 {
             let verb = if approvals == 1 { "needs" } else { "need" };
-            Some((format!("· {approvals} {verb} approval"), c_warning_fg()))
+            Some((format!("· {approvals} {verb} you"), c_warning_fg()))
         } else if failed > 0 {
             Some((format!("· {failed} failed"), c_error_fg()))
         } else if active > 0 {
@@ -263,19 +278,26 @@ impl OxiApp {
         } else {
             None
         };
+        // The assistant hands work to project chats: tasks, not subagents.
+        let noun = if self.is_assistant_workspace(key.workspace_idx) {
+            "Tasks"
+        } else {
+            "Subagents"
+        };
         crate::app::composer::tray_fold_header(
             ui,
             fold_id,
             &mut folded,
             ICON_AGENT,
-            &format!("Subagents {completed}/{}", rows.len()),
+            &format!("{noun} {completed}/{}", rows.len()),
             summary.as_ref().map(|(s, c)| (s.as_str(), *c)),
         );
         if folded {
             ui.add_space(4.0);
             return;
         }
-        let mut open = None;
+        let mut open: Option<usize> = None;
+        let mut resume: Option<usize> = None;
         let mut stop: Option<usize> = None;
         let mut dismiss: Option<usize> = None;
         let mut discard: Option<usize> = None;
@@ -284,16 +306,16 @@ impl OxiApp {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (text, color) = match row.state {
-                    _ if row.needs_approval => ("Needs approval", c_warning_fg()),
+                    _ if row.needs_approval => ("Needs you", c_warning_fg()),
                     TaskState::Starting => ("Starting", c_text_muted()),
-                    TaskState::Running if row.is_worker => ("Working", c_accent()),
-                    TaskState::Running => ("Delegated", c_accent()),
+                    TaskState::Running => ("Working", c_accent()),
                     TaskState::Completed => ("Done", c_success()),
                     TaskState::Failed => ("Failed", c_error_fg()),
+                    TaskState::Interrupted => ("Interrupted", c_warning_fg()),
                     TaskState::Cancelled => ("Stopped", c_text_muted()),
                     TaskState::Rejected => ("Not started", c_error_fg()),
                 };
-                if matches!(row.state, TaskState::Starting | TaskState::Running) {
+                if !row.needs_approval && !row.state.ended() {
                     crate::theme::small_spinner(ui);
                 }
                 let reroute_note = row
@@ -313,6 +335,13 @@ impl OxiApp {
                             .clicked()
                     {
                         dismiss = Some(ri);
+                    }
+                    if row.resumable
+                        && crate::ui::chrome::mini_button(ui, "Resume")
+                            .on_hover_text("Go on where it was cut short")
+                            .clicked()
+                    {
+                        resume = Some(ri);
                     }
                     if row.state.ended()
                         && row.discardable
@@ -339,12 +368,13 @@ impl OxiApp {
                     {
                         stop = Some(ri);
                     }
-                    if let Some(chat) = &row.chat
-                        && crate::ui::chrome::mini_button(ui, "Open")
+                    let label = if row.needs_approval { "Answer" } else { "Open" };
+                    if row.chat.is_some()
+                        && crate::ui::chrome::mini_button(ui, label)
                             .on_hover_text("Show the task's chat")
                             .clicked()
                     {
-                        open = Some(chat.clone());
+                        open = Some(ri);
                     }
                     // Why it failed, after its title: the report only reaches the parent agent.
                     let detail_text = match (&reroute_note, &row.detail) {
@@ -436,10 +466,17 @@ impl OxiApp {
                 _ => {}
             }
         }
-        if let Some(file) = open
-            && let Some(key) = self.chat_by_file(&file)
+        if let Some(ri) = resume
+            && let RowRef::Daemon {
+                host, parent, task, ..
+            } = &rows[ri].source
         {
-            self.select_session_in_workspace(key.workspace_idx, key.session_idx);
+            self.remote_resume_delegation(host, parent, task);
+        }
+        if let Some(row) = open.map(|ri| &rows[ri])
+            && let Some(chat) = &row.chat
+        {
+            self.open_chat_in(chat, row.root.as_deref());
         }
     }
 }

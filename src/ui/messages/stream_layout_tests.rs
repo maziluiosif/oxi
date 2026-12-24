@@ -55,6 +55,8 @@ fn check_stream(thinking: &str) {
     crate::theme::apply_theme(&ctx, "dark");
     let mut frame = 0;
     let mut msg = ChatMessage {
+        msg_id: crate::model::new_message_id(),
+        created_at: chrono::Utc::now().timestamp_micros(),
         role: MsgRole::Assistant,
         text: String::new(),
         is_summary: false,

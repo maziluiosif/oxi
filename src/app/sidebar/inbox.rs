@@ -35,8 +35,10 @@ impl OxiApp {
     /// open in the main view.
     pub(crate) fn sidebar_offscreen_activity(&self) -> Vec<ActivityItem> {
         let mut items = Vec::new();
+        let assistant = self.assistant_workspace();
         for (wi, workspace) in self.conv.workspaces.iter().enumerate() {
-            if self.sidebar_chats_expanded(wi) {
+            // The assistant's own row says how it stands.
+            if self.sidebar_chats_expanded(wi) || Some(wi) == assistant {
                 continue;
             }
             for (si, session) in workspace.sessions.iter().enumerate() {
@@ -130,11 +132,10 @@ impl OxiApp {
         let title = sidebar_session_title_display(&self.conv.workspaces[wi].sessions[si].title);
         let top = self.sidebar_top_project(wi);
         let mut project = self.sidebar_project_label(top);
-        if !self.workspace_on_active_server(top) {
-            let server_tag = crate::remote::host_of(&self.conv.workspaces[top].root_path)
-                .map(|h| self.conv.servers.display_name(h))
-                .unwrap_or_else(|| "local".to_string());
-            project = format!("{project} @ {server_tag}");
+        if !self.workspace_on_active_server(top)
+            && !crate::remote::is_remote(&self.conv.workspaces[top].root_path)
+        {
+            project = format!("{project} · local");
         }
         let tag_color = self.sidebar_project_color(top);
         let place = match &self.conv.workspaces[wi].worktree {

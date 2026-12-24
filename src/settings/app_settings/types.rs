@@ -200,6 +200,9 @@ pub enum DictationBackend {
     /// Claude's speech-to-text with Claude Code's sign-in (`crate::voice_stream`): live text,
     /// no model download. Not a public API, so it stays opt-in.
     Claude,
+    /// OpenAI Codex / ChatGPT's speech-to-text (`crate::voice_codex`): uploads WAV on stop using
+    /// oxi's Codex OAuth or `~/.codex/auth.json`. Not a public API, so it stays opt-in.
+    Codex,
 }
 
 /// Settings for speech-to-text dictation. The whisper model itself is loaded lazily
@@ -242,7 +245,7 @@ impl Default for DictationSettings {
 pub const CHECKOUT_FOLD: &str = "checkout";
 
 /// One persisted sidebar workspace and its folded state.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceEntry {
     pub root_path: String,
     #[serde(default)]

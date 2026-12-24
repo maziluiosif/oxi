@@ -161,7 +161,10 @@ fn setting_row_tagged<R>(
     let top = ui.cursor().top();
     let content_top = top + ROW_PAD;
 
-    let prev_ctrl_w = ui.data(|d| d.get_temp::<f32>(ctrl_w_id));
+    // Last frame's control size: its width picks the layout, its height centers small
+    // controls (a pill, a plain value) on the label's line like the taller ones.
+    let prev_ctrl = ui.data(|d| d.get_temp::<egui::Vec2>(ctrl_w_id));
+    let prev_ctrl_w = prev_ctrl.map(|size| size.x);
     let stack = prev_ctrl_w.is_some_and(|w| w > 0.5 && full.width() - w - ROW_GAP < MIN_ROW_TEXT_W);
 
     if stack {
@@ -188,7 +191,7 @@ fn setting_row_tagged<R>(
         );
         let inner = control(&mut control_ui);
         let control_rect = control_ui.min_rect();
-        ui.data_mut(|d| d.insert_temp(ctrl_w_id, control_rect.width()));
+        ui.data_mut(|d| d.insert_temp(ctrl_w_id, control_rect.size()));
         let bottom = control_rect.bottom().max(text_rect.bottom()) + ROW_PAD;
         let row = egui::Rect::from_min_max(
             egui::pos2(full.left(), top),
@@ -202,18 +205,19 @@ fn setting_row_tagged<R>(
         return inner;
     }
 
+    let control_nudge = prev_ctrl.map_or(0.0, |size| ((CONTROL_HEIGHT - size.y) * 0.5).max(0.0));
     let mut control_ui = ui.new_child(
         UiBuilder::new()
             .id_salt(id.with("control"))
             .max_rect(egui::Rect::from_min_max(
-                egui::pos2(full.left(), content_top),
+                egui::pos2(full.left(), content_top + control_nudge),
                 egui::pos2(full.right(), content_top + 4000.0),
             ))
             .layout(Layout::right_to_left(Align::Min)),
     );
     let inner = control(&mut control_ui);
     let control_rect = control_ui.min_rect();
-    ui.data_mut(|d| d.insert_temp(ctrl_w_id, control_rect.width()));
+    ui.data_mut(|d| d.insert_temp(ctrl_w_id, control_rect.size()));
     let text_right = if control_rect.width() > 0.5 {
         control_rect.left() - ROW_GAP
     } else {

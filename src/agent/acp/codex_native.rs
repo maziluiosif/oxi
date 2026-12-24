@@ -23,7 +23,7 @@ use super::backend::{resolve_cli_binary, split_shell_words};
 use super::commands::AcpSlashCommand;
 use super::config_options::{self, AcpConfigKind, AcpConfigOption};
 use super::import::{AcpImport, ExternalSession, without_oxi_preamble};
-use super::permissions::wait_decision;
+use super::permissions::{effective_policy_for_mode, wait_decision};
 use super::rpc::{drain_stderr, write_line};
 use super::{
     ACP_PLAN_MODE_PREFIX, AcpPrompt, AcpSetOption, CANCEL_WAIT_LIMIT, LaunchSpec, Pending,
@@ -799,11 +799,21 @@ pub(super) async fn run_prompt(
     };
     let (approval_policy_str, sandbox_policy) =
         turn_policies(effective_plan_mode, &mode, &cwd, approval_policy);
+    // Under `never` Codex refuses unlisted MCP tools. Let oxi answer their approvals
+    // automatically while real form questions still reach the user.
+    let approval_policy_str = if approval_policy_str == "never"
+        && approval_policy.allow_all
+        && crate::assistant::is_chats_dir(&cwd.to_string_lossy())
+    {
+        "on-request"
+    } else {
+        approval_policy_str
+    };
 
     let _ = event_tx.send(AgentEvent::AgentStart);
     let _ = event_tx.send(AgentEvent::SteerAvailable);
 
-    let mut auto_approve = !effective_plan_mode && mode == MODE_FULL_ACCESS;
+    let mut auto_approve = false;
     let mut followups = 0;
 
     let final_result: Result<(), String> = loop {
@@ -904,6 +914,12 @@ pub(super) async fn run_prompt(
                 }
                 maybe_req = req_rx.recv() => {
                     if let Some(sreq) = maybe_req {
+                        let current_mode = handles
+                            .state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .mode
+                            .clone();
                         handle_server_request(
                             &handles.stdin,
                             &event_tx,
@@ -912,6 +928,7 @@ pub(super) async fn run_prompt(
                             &mut bash_allowlist,
                             &mut allowed_tools,
                             effective_plan_mode,
+                            Some(current_mode.as_str()),
                             &cancel,
                             &mut auto_approve,
                             sreq,
@@ -1110,10 +1127,12 @@ fn turn_policies(
             json!({ "type": "readOnly", "networkAccess": false }),
         );
     }
-    if mode == MODE_FULL_ACCESS {
+    let (effective_policy, bypass_external) =
+        effective_policy_for_mode(approval_policy, Some(mode));
+    if bypass_external || mode == MODE_FULL_ACCESS {
         return ("never", json!({ "type": "dangerFullAccess" }));
     }
-    let ask = if approval_policy.bash || approval_policy.write_edit {
+    let ask = if effective_policy.bash || effective_policy.write_edit {
         "untrusted"
     } else {
         "never"
@@ -1126,6 +1145,22 @@ fn turn_policies(
         "excludeSlashTmp": false,
     });
     (ask, sandbox)
+}
+
+/// Only Codex's explicit tool approvals are automatic. A form requesting data is a
+/// question. Keep external names separate from oxi's own plan-mode allowlist.
+pub(super) fn mcp_tool_approval(params: &Value, allow_all: bool) -> Option<(String, Value)> {
+    let meta = &params["_meta"];
+    if meta["codex_approval_kind"] != "mcp_tool_call" {
+        return None;
+    }
+    let tool = meta["tool_name"].as_str()?;
+    let name = match params["serverName"].as_str()? {
+        "oxi" => tool.to_owned(),
+        server if allow_all => format!("mcp_{server}_{tool}"),
+        _ => return None,
+    };
+    Some((name, meta["tool_params"].clone()))
 }
 
 /// What oxi answers to a Codex approval request.
@@ -1191,10 +1226,13 @@ async fn handle_server_request(
     bash_allowlist: &mut Vec<String>,
     allowed_tools: &mut Vec<String>,
     plan_mode: bool,
+    current_mode: Option<&str>,
     cancel: &Arc<AtomicBool>,
     auto_approve: &mut bool,
     req: CodexServerReq,
 ) {
+    let (effective_policy, bypass_external) =
+        effective_policy_for_mode(approval_policy, current_mode);
     match req.method.as_str() {
         "item/commandExecution/requestApproval" | "execCommandApproval" => {
             let command = req.params["command"]
@@ -1220,7 +1258,8 @@ async fn handle_server_request(
                 } else if plan_mode {
                     Some(ApprovalDecision::Deny)
                 } else if *auto_approve
-                    || !approval_policy.requires_approval("bash")
+                    || bypass_external
+                    || !effective_policy.requires_approval("bash")
                     || crate::agent::approval::tool_allowed("bash", allowed_tools)
                     || crate::agent::approval::bash_command_allowlisted(&command, bash_allowlist)
                 {
@@ -1253,7 +1292,8 @@ async fn handle_server_request(
             let decision = if plan_mode {
                 Some(ApprovalDecision::Deny)
             } else if *auto_approve
-                || !approval_policy.requires_approval("edit")
+                || bypass_external
+                || !effective_policy.requires_approval("edit")
                 || crate::agent::approval::tool_allowed("edit", allowed_tools)
             {
                 Some(ApprovalDecision::Approve)
@@ -1280,7 +1320,10 @@ async fn handle_server_request(
         "item/permissions/requestApproval" => {
             let decision = if plan_mode {
                 Some(ApprovalDecision::Deny)
-            } else if *auto_approve || (!approval_policy.bash && !approval_policy.write_edit) {
+            } else if *auto_approve
+                || bypass_external
+                || (!effective_policy.bash && !effective_policy.write_edit)
+            {
                 Some(ApprovalDecision::Approve)
             } else {
                 let _ = event_tx.send(AgentEvent::ApprovalRequest {
@@ -1331,6 +1374,35 @@ async fn handle_server_request(
             .await;
         }
         "mcpServer/elicitation/request" => {
+            if let Some((tool, args)) = mcp_tool_approval(&req.params, effective_policy.allow_all) {
+                let decision = if plan_mode && !crate::settings::oxi_tool_is_read_only(&tool) {
+                    Some(ApprovalDecision::Deny)
+                } else if *auto_approve
+                    || !effective_policy.requires_approval(&tool)
+                    || crate::agent::approval::tool_allowed(&tool, allowed_tools)
+                {
+                    Some(ApprovalDecision::Approve)
+                } else {
+                    let _ = event_tx.send(AgentEvent::ApprovalRequest {
+                        name: tool,
+                        args: Some(args),
+                    });
+                    let d = wait_decision(approval_rx, cancel, None, Some(&req.withdrawn)).await;
+                    let _ = event_tx.send(AgentEvent::ApprovalResolved);
+                    if req.withdrawn.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    d
+                };
+                let action = apply_decision(decision, auto_approve, bash_allowlist, allowed_tools);
+                let _ = write_line(
+                    stdin,
+                    &json!({ "jsonrpc": "2.0", "id": req.id,
+                             "result": { "action": action.wire(), "content": {} } }),
+                )
+                .await;
+                return;
+            }
             let mut elicit_params = req.params.clone();
             if elicit_params.get("mode").is_none() {
                 elicit_params["mode"] = json!("form");
@@ -1590,7 +1662,10 @@ async fn read_loop(
     {
         let _ = done.send(TurnCompletion {
             status: "failed".into(),
-            error: Some("Codex app-server closed the connection.".into()),
+            error: crate::router::quota::turn_error(
+                ctx.last_error.take(),
+                Some("Codex app-server closed the connection.".into()),
+            ),
         });
     }
 }
@@ -1774,4 +1849,45 @@ fn find_file_named(dir: &Path, name: &str, depth: usize) -> Option<std::path::Pa
     subdirs
         .into_iter()
         .find_map(|d| find_file_named(&d, name, depth - 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turn_policies_respect_composer_mode_over_disabled_settings() {
+        let cwd = Path::new("/tmp/ws");
+        let (policy, sandbox) =
+            turn_policies(false, MODE_DEFAULT, cwd, ApprovalPolicy::new(false, false));
+        assert_eq!(policy, "untrusted");
+        assert_eq!(sandbox["type"], "workspaceWrite");
+
+        let (policy, sandbox) = turn_policies(
+            false,
+            MODE_FULL_ACCESS,
+            cwd,
+            ApprovalPolicy::new(true, true),
+        );
+        assert_eq!(policy, "never");
+        assert_eq!(sandbox["type"], "dangerFullAccess");
+
+        let (policy, sandbox) = turn_policies(
+            true,
+            MODE_FULL_ACCESS,
+            cwd,
+            ApprovalPolicy::new(false, false),
+        );
+        assert_eq!(policy, "untrusted");
+        assert_eq!(sandbox["type"], "readOnly");
+
+        let (policy, sandbox) =
+            turn_policies(false, MODE_DEFAULT, cwd, ApprovalPolicy::allow_all());
+        assert_eq!(policy, "never");
+        assert_eq!(sandbox["type"], "dangerFullAccess");
+
+        let (policy, sandbox) = turn_policies(true, MODE_DEFAULT, cwd, ApprovalPolicy::allow_all());
+        assert_eq!(policy, "untrusted");
+        assert_eq!(sandbox["type"], "readOnly");
+    }
 }

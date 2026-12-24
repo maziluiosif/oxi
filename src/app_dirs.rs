@@ -7,6 +7,10 @@ use std::path::PathBuf;
 
 /// `<platform config dir>/oxi`: settings, themes, the usage ledger and the logs.
 pub fn config_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_CONFIG_DIR.with_borrow(Clone::clone) {
+        return dir;
+    }
     root(Kind::Config).join("oxi")
 }
 
@@ -35,6 +39,39 @@ pub fn general_chats_dir() -> PathBuf {
 /// Whether workspace `root_path` is the general chats folder.
 pub fn is_general_chats_dir(root_path: &str) -> bool {
     std::path::Path::new(root_path) == general_chats_dir()
+}
+
+/// `~/oxi-assistant`: where the assistant's chats run (see [`crate::assistant`]).
+pub fn assistant_chats_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_ASSISTANT_DIR.with_borrow(Clone::clone) {
+        return dir;
+    }
+    root(Kind::Home).join("oxi-assistant")
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_ASSISTANT_DIR: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+    static TEST_CONFIG_DIR: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Give this test's thread an assistant folder of its own: the newest chat in it is the
+/// assistant's, so tests sharing one would take over each other's conversation.
+#[cfg(test)]
+pub fn isolate_assistant_dir(name: &str) {
+    let dir = crate::fsutil::unique_temp_path(&test_root(), name, "asst").join("oxi-assistant");
+    TEST_ASSISTANT_DIR.set(Some(dir));
+}
+
+/// Give this test's thread a settings folder of its own: a project it opens is saved there, and
+/// another test's app would start with it.
+#[cfg(test)]
+pub fn isolate_config_dir(name: &str) {
+    let dir = crate::fsutil::unique_temp_path(&test_root(), name, "config");
+    TEST_CONFIG_DIR.set(Some(dir));
 }
 
 /// The user's home folder: `$HOME` when set, else the platform's profile folder. Windows rarely
@@ -100,6 +137,7 @@ mod tests {
             cache_dir(),
             home_config_dir(),
             general_chats_dir(),
+            assistant_chats_dir(),
         ] {
             assert!(dir.starts_with(test_root()), "{}", dir.display());
         }

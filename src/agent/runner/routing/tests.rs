@@ -41,8 +41,45 @@ for line in sys.stdin:
         send(dict(id=m['id'], result={}))
 "#;
 
+// Native agents can report a terminal quota failure without closing every command.
+#[cfg(unix)]
+const NATIVE_LIMIT: &str = r#"#!/usr/bin/env python3
+import sys, json
+def send(**msg):
+    print(json.dumps(msg), flush=True)
+for line in sys.stdin:
+    m = json.loads(line)
+    method = m.get("method")
+    if m.get("type") == "control_request":
+        send(type="control_response", response=dict(subtype="success", request_id=m["request_id"],
+            response=dict(models=[],commands=[],current_permission_mode="default")))
+    elif m.get("type") == "user":
+        send(type="stream_event", event=dict(type="content_block_start", index=0,
+            content_block=dict(type="tool_use", id="todo1", name="mcp__oxi__todo_write", input={})))
+        send(type="assistant", message=dict(content=[
+            dict(type="tool_use", id="todo1", name="mcp__oxi__todo_write", input=dict(todos=[])),
+            dict(type="tool_use", id="cmd", name="Bash", input=dict(command="test-build"))]))
+        send(type="rate_limit_event", rate_limit_info=dict(status="rejected"))
+        send(type="result", subtype="error_during_execution", is_error=True, result="failed")
+    elif method == "thread/start":
+        send(id=m["id"], result=dict(thread=dict(id="t"),model="default"))
+    elif method == "turn/start":
+        send(id=m["id"], result=dict(turn=dict(id="turn",status="inProgress")))
+        send(id=931, method="mcpServer/elicitation/request", params=dict(threadId="t", turnId="turn",
+            serverName="test_external", _meta=dict(codex_approval_kind="mcp_tool_call", tool_name="edit")))
+        assert json.loads(sys.stdin.readline())["result"]["action"] == "accept"
+        send(method="item/started", params=dict(threadId="t",turnId="turn",
+            item=dict(type="commandExecution",id="cmd",command="test-build",status="inProgress")))
+        send(method="turn/completed", params=dict(threadId="t",
+            turn=dict(id="turn",status="failed",error=dict(message="You've hit your usage limit."))))
+    elif "id" in m:
+        send(id=m["id"], result=dict(data=[]))
+"#;
+
 fn user(text: &str) -> ChatMessage {
     ChatMessage {
+        msg_id: crate::model::new_message_id(),
+        created_at: chrono::Utc::now().timestamp_micros(),
         role: MsgRole::User,
         text: text.into(),
         is_summary: false,
@@ -83,6 +120,7 @@ async fn run_case(
         active_provider: if matches!(
             mode,
             "pinned"
+                | "named_quota"
                 | "pinned_full"
                 | "worker_full"
                 | "direct_full"
@@ -158,10 +196,18 @@ async fn run_case(
     if mode == "fourth" {
         settings.provider_mut(LlmProviderKind::Router).model_id = "subscriptions-first".into();
     }
-    let api_first = matches!(mode, "http" | "http429" | "streamquota");
+    let api_first = matches!(
+        mode,
+        "http" | "http429" | "streamquota" | "direct_subscription"
+    );
+    if mode == "direct_subscription" {
+        settings.active_provider = LlmProviderKind::OpenAi;
+        settings.router.prefs_mut(LlmProviderKind::OpenAi).billing =
+            Some(crate::settings::Billing::Subscription);
+    }
     let server = if api_first || matches!(mode, "tohttp" | "fourth") {
         let server = wiremock::MockServer::start().await;
-        let response = if mode == "http" {
+        let response = if matches!(mode, "http" | "direct_subscription") {
             wiremock::ResponseTemplate::new(402).set_body_string("insufficient credits")
         } else if mode == "http429" {
             wiremock::ResponseTemplate::new(429)
@@ -201,6 +247,7 @@ async fn run_case(
             } else if matches!(
                 mode,
                 "exhaust"
+                    | "assistant"
                     | "fourth"
                     | "tohttp"
                     | "pinned"
@@ -219,7 +266,10 @@ async fn run_case(
             LlmProviderKind::ClaudeCodeAcp,
             if mode == "authwait" {
                 "auth"
-            } else if matches!(mode, "exhaust" | "fourth" | "directwait" | "chain") {
+            } else if matches!(
+                mode,
+                "exhaust" | "fourth" | "directwait" | "chain" | "named_quota"
+            ) {
                 "quota"
             } else {
                 "success"
@@ -236,6 +286,20 @@ async fn run_case(
             script.display(),
             log.display()
         );
+    }
+    #[cfg(unix)]
+    if matches!(mode, "native_claude" | "native_codex") {
+        use std::os::unix::fs::PermissionsExt;
+        let (kind, name) = if mode == "native_claude" {
+            (LlmProviderKind::ClaudeCodeAcp, "claude")
+        } else {
+            settings.active_provider = LlmProviderKind::CodexAcp;
+            (LlmProviderKind::CodexAcp, "codex")
+        };
+        let bin = root.join(name);
+        std::fs::write(&bin, NATIVE_LIMIT).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        settings.provider_mut(kind).acp_command = format!("\"{}\"", bin.display());
     }
     if api_first {
         settings.router.prefs_mut(LlmProviderKind::CodexAcp).enabled = false;
@@ -292,12 +356,23 @@ async fn run_case(
             acp: acp.clone(),
             mcp: crate::agent::mcp::McpManager::new(),
             acp_session_key: session_key.clone(),
-            cwd: root.clone(),
-            chat_for_history: vec![user(if api_first {
+            cwd: if matches!(mode, "assistant" | "native_codex") {
+                let dir = crate::assistant::chats_dir();
+                std::fs::create_dir_all(&dir).unwrap();
+                dir
+            } else {
+                root.clone()
+            },
+            chat_for_history: vec![user(if mode == "direct_subscription" {
+                "Fix the parser"
+            } else if api_first {
                 "Use OpenAI API for this task"
             } else if mode == "image" {
                 "Generează o imagine cu o pisică pe lună"
-            } else if matches!(mode, "pinned" | "lead" | "worker" | "solo") {
+            } else if matches!(
+                mode,
+                "pinned" | "lead" | "worker" | "solo" | "native_claude" | "named_quota"
+            ) {
                 "foloseste claude care sunt stirile de azi?"
             } else if matches!(
                 mode,
@@ -369,6 +444,8 @@ async fn run_case(
     let replay = if matches!(mode, "tohttp" | "fourth") {
         let requests = server.as_ref().unwrap().received_requests().await.unwrap();
         String::from_utf8(requests.last().unwrap().body.clone()).unwrap()
+    } else if mode == "native_claude" {
+        std::fs::read_to_string(root.join("first.json")).unwrap_or_default()
     } else {
         std::fs::read_to_string(root.join("second.json")).unwrap_or_default()
     };
@@ -381,6 +458,38 @@ async fn run_case(
         crate::router::quota::clear_cooldown(kind);
     }
     (events, replay)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_quota_interrupts_unfinished_commands_and_continues() {
+    let _guard = crate::router::quota::TEST_LOCK.lock().await;
+    for mode in ["native_claude", "native_codex"] {
+        let (events, replay) = run_case(mode, false, false, false).await;
+        if mode == "native_codex" {
+            assert!(!events.iter().any(|e| matches!(
+                e,
+                AgentEvent::ApprovalRequest { .. } | AgentEvent::ElicitationRequest { .. }
+            )));
+        }
+        assert!(
+            matches!(
+                events.last(),
+                Some(AgentEvent::Finished(AgentOutcome::Success { .. }))
+            ),
+            "{mode}: {events:?}"
+        );
+        assert!(
+            replay.contains("test-build") && replay.contains("Interrupted"),
+            "{mode}: {events:?} {replay}"
+        );
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolUpdate(u) if u.tool_call_id == "cmd" && u.metadata.status == ToolStatus::Interrupted)));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ToolUpdate(u) if u.tool_call_id == "todo1"))
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -502,6 +611,19 @@ async fn acp_failover_replays_progress_preserves_permissions_and_stops_safely() 
         Some(AgentEvent::Finished(AgentOutcome::Success { .. }))
     ));
 
+    let (events, replay) = run_case("assistant", false, false, false).await;
+    assert!(replay.contains("tests passed"), "{events:?}");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ApprovalRequest { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::TextDelta(t) if t == "Permission yes"))
+    );
+
     let (events, _) = run_case("quota", false, true, false).await;
     assert!(
         !events
@@ -557,6 +679,15 @@ async fn acp_failover_replays_progress_preserves_permissions_and_stops_safely() 
         events.last(),
         Some(AgentEvent::Finished(AgentOutcome::Success { .. }))
     ));
+    let (events, _) = run_case("named_quota", false, false, false).await;
+    assert!(
+        matches!(
+            events.last(),
+            Some(AgentEvent::Finished(AgentOutcome::Success { .. }))
+        ),
+        "{events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::Routed(note) if note.provider == LlmProviderKind::CodexAcp && note.failover_from.is_some())), "{events:?}");
     let (events, _) = run_case("structured", false, false, false).await;
     assert!(
         events.iter().any(
@@ -601,6 +732,18 @@ async fn acp_failover_replays_progress_preserves_permissions_and_stops_safely() 
             assert!(replay.contains("tests passed"));
         }
     }
+    crate::router::quota::clear_cooldown(LlmProviderKind::OpenAi);
+    let (events, _) = run_case("direct_subscription", false, false, false).await;
+    assert!(
+        matches!(
+            events.last(),
+            Some(AgentEvent::Finished(AgentOutcome::Success { .. }))
+        ),
+        "{events:?}"
+    );
+    assert!(events.iter().any(
+        |e| matches!(e, AgentEvent::Routed(note) if note.provider == LlmProviderKind::ClaudeCodeAcp)
+    ));
     crate::router::quota::clear_cooldown(LlmProviderKind::OpenAi);
     let (events, _) = run_case("exhaust", false, false, false).await;
     let routes: Vec<_> = events

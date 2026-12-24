@@ -255,6 +255,11 @@ pub struct AppSettings {
     /// chats keep addressing workspaces by their index in `workspaces`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_projects: Vec<String>,
+    /// Project roots the user removed from oxi. Their chats stay on disk, so without this the
+    /// server would keep listing them (to phones and the assistant) as folders with chats.
+    /// Adding the folder again takes it off this list. See [`crate::workspace_removal`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_workspaces: Vec<String>,
     /// Order of the sidebar's unpinned projects, work trees and chats.
     #[serde(default)]
     pub sidebar_sort: SidebarSort,
@@ -301,6 +306,30 @@ pub struct AppSettings {
     /// `crate::computer_use`). The app sends this to the SSH servers it connects to.
     #[serde(default)]
     pub computer_use: bool,
+    /// Let oxi's assistant use a password vault connector (Bitwarden) too. Off by default: it
+    /// reads email and web pages on its own (see `crate::assistant::limit_connectors`).
+    #[serde(default)]
+    pub assistant_vault_access: bool,
+    /// Work the assistant hands to projects runs without approval prompts, like the assistant
+    /// itself: nobody watches those chats (see `crate::assistant::configure_task`).
+    #[serde(default = "default_true")]
+    pub assistant_tasks_auto_approve: bool,
+    /// Optional SSH host (e.g. `"manus-mac-mini"`) that owns this client's primary assistant
+    /// (conversation, memory, open loops, and schedules). `None` means use the local assistant
+    /// (or the active server's assistant when viewing a remote host).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_assistant_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assistant_hosts: Vec<String>,
+    #[serde(default)]
+    pub assistant_manual_failover: bool,
+    #[serde(default)]
+    pub assistant_cron_secondary: Option<String>,
+    /// An offline secondary keeps its last role. Revoke it before arming another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_cron_retiring: Option<String>,
+    #[serde(default)]
+    pub assistant_primary_probe: String,
     /// Record raw provider/agent traffic for the Activity window (see
     /// `crate::agent::activity_log`). Off by default; the log itself is never written to disk.
     #[serde(default)]
@@ -490,6 +519,7 @@ impl Default for AppSettings {
             auto_title_chats: default_auto_title_chats(),
             workspaces: Vec::new(),
             pinned_projects: Vec::new(),
+            removed_workspaces: Vec::new(),
             sidebar_sort: SidebarSort::default(),
             sidebar_focus_active_project: true,
             last_active_workspace_root_path: None,
@@ -504,6 +534,14 @@ impl Default for AppSettings {
             git_executable: String::new(),
             mcp_servers: Vec::new(),
             computer_use: false,
+            assistant_vault_access: false,
+            assistant_tasks_auto_approve: true,
+            primary_assistant_host: None,
+            assistant_hosts: vec![],
+            assistant_manual_failover: false,
+            assistant_cron_secondary: None,
+            assistant_cron_retiring: None,
+            assistant_primary_probe: String::new(),
             activity_log_enabled: false,
             auto_update: true,
             router: super::router::RouterSettings::default(),
@@ -512,6 +550,27 @@ impl Default for AppSettings {
             image_gen: super::ImageGenSettings::default(),
             unreadable: Default::default(),
         }
+    }
+}
+
+impl AppSettings {
+    /// The normalized remote SSH host pinned as the primary assistant hub, or `None` when
+    /// using the default local/per-server assistant.
+    pub fn assistant_hub_host(&self) -> Option<&str> {
+        self.assistant_hosts
+            .first()
+            .map(String::as_str)
+            .or(self.primary_assistant_host.as_deref())
+            .map(str::trim)
+            .filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case("local"))
+    }
+
+    /// Set or clear the primary assistant hub host, normalizing empty/`"local"` values to `None`.
+    pub fn set_primary_assistant_host(&mut self, host: Option<String>) {
+        self.assistant_hosts.clear();
+        self.primary_assistant_host = host
+            .map(|h| h.trim().to_string())
+            .filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case("local"));
     }
 }
 

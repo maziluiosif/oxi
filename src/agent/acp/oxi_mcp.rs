@@ -56,7 +56,9 @@ pub(super) fn server_spec(
     if let Some(chat) = chat {
         env.push((CHAT_ENV.to_string(), chat.to_json().to_string()));
     }
-    if let Some(ep) = crate::browser::ipc::resolved_endpoint() {
+    // Only pin child MCP servers to a bridge hosted by *this* process (the GUI). Headless/daemon
+    // processes start children in local mode so they do not silently block on a hidden desktop GUI.
+    if let Some(ep) = crate::browser::ipc::active_endpoint() {
         env.push((crate::browser::ipc::BRIDGE_URL_ENV.to_string(), ep.url));
         env.push((crate::browser::ipc::BRIDGE_TOKEN_ENV.to_string(), ep.token));
     } else {
@@ -124,6 +126,7 @@ pub(super) fn oxi_tool_name(s: &str) -> Option<&'static str> {
         .chain(crate::evidence::tools::NAMES)
         .chain(crate::delegation::NAMES)
         .chain(crate::orchestrator::NAMES)
+        .chain(crate::assistant::NAMES)
         .chain(crate::browser::tools::NAMES)
         .find(|tool| {
             s.strip_suffix(tool)
@@ -173,7 +176,7 @@ fn scratchpad_tools() -> [Value; 2] {
 
 fn call_scratchpad(name: &str, args: &Value) -> Result<String, String> {
     if !scratchpad_enabled() {
-        return Err("The scratchpad tool is turned off in oxi's Settings → Tools & MCP.".into());
+        return Err("The scratchpad tool is turned off in oxi's Settings → Tools.".into());
     }
     let path = crate::scratchpad::path();
     if name == SCRATCHPAD_READ {
@@ -210,6 +213,11 @@ fn orchestrator_role() -> Option<crate::orchestrator::Role> {
 /// `delegate_task` and friends: for plain chats. A lead has its own tools; a worker none.
 fn offers_delegation() -> bool {
     delegation_dir().is_some() && orchestrator_role().is_none()
+}
+
+/// The chat is oxi's assistant: `start_work` takes the place of `delegate_task`.
+fn offers_assistant() -> bool {
+    delegation_dir().is_some_and(|dir| crate::assistant::is_mailbox(&dir))
 }
 
 fn offers_orchestration() -> bool {
@@ -278,7 +286,13 @@ fn instructions() -> String {
         text.push(' ');
         text.push_str(crate::evidence::tools::INSTRUCTIONS);
     }
-    if offers_delegation() {
+    if offers_assistant() {
+        text.push_str(
+            " list_projects, create_project, remove_project, worktree_*, list_chats, start_work, message_chat, schedule_* and memory_* tools \
+             reach the user's projects, chats, schedules and persistent memory: you are oxi's \
+             assistant.",
+        );
+    } else if offers_delegation() {
         text.push_str(
             " delegate_task hands a task to another agent (another provider or model) through \
              oxi; its report comes back to this chat.",
@@ -371,7 +385,16 @@ fn handle(msg: &Value) -> Option<Value> {
                 })
             };
             if offers_delegation() {
-                tools.extend(crate::delegation::tool_definitions().iter().map(as_mcp));
+                let assistant = offers_assistant();
+                tools.extend(
+                    crate::delegation::tool_definitions()
+                        .iter()
+                        .map(as_mcp)
+                        .filter(|def| !assistant || def["name"] != crate::delegation::DELEGATE),
+                );
+                if assistant {
+                    tools.extend(crate::assistant::tool_definitions().iter().map(as_mcp));
+                }
             }
             if offers_orchestration() {
                 tools.extend(crate::orchestrator::tool_definitions().iter().map(as_mcp));
@@ -411,7 +434,7 @@ fn handle(msg: &Value) -> Option<Value> {
             let name = msg["params"]["name"].as_str().unwrap_or_default();
             let (text, is_error) = if !tool_enabled_in_settings(name) {
                 (
-                    format!("The `{name}` tool is turned off in oxi's Settings → Tools & MCP."),
+                    format!("The `{name}` tool is turned off in oxi's Settings → Tools."),
                     true,
                 )
             } else {
@@ -421,6 +444,22 @@ fn handle(msg: &Value) -> Option<Value> {
                     Ok(text) => (text, false),
                     Err(e) => (e, true),
                 }
+            };
+            json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
+        }
+        "tools/call"
+            if msg["params"]["name"]
+                .as_str()
+                .is_some_and(|name| crate::assistant::NAMES.contains(&name)) =>
+        {
+            let name = msg["params"]["name"].as_str().unwrap_or_default();
+            let (text, is_error) = match crate::assistant::call(
+                delegation_dir().as_deref(),
+                name,
+                &msg["params"]["arguments"],
+            ) {
+                Ok(text) => (text, false),
+                Err(e) => (e, true),
             };
             json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
         }

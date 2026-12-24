@@ -28,9 +28,12 @@ pub const CANCEL: &str = "task_cancel";
 pub const NAMES: [&str; 3] = [DELEGATE, STATUS, CANCEL];
 
 /// Whether `text` is a synthetic completion report delivered back to a chat by oxi
-/// (either an orchestrator worker batch or a plain delegated task).
+/// (either an orchestrator worker batch or a plain delegated task), or a prompt one of the
+/// assistant's schedules sent. Nobody typed these.
 pub fn is_report_message(text: &str) -> bool {
-    crate::orchestrator::is_worker_report(text) || text.starts_with("[Delegated task] ")
+    crate::orchestrator::is_worker_report(text)
+        || text.starts_with("[Delegated task] ")
+        || text.starts_with(crate::assistant::SCHEDULED_PREFIX)
 }
 /// How long `delegate_task` waits for the app to take the request.
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -149,11 +152,39 @@ pub fn worker_records(parent: &str) -> PathBuf {
         .join(session_hash(parent))
 }
 
+/// Durable records for non-worker delegated tasks (`start_work`, `message_chat`, `delegate_task`),
+/// independent of the PID-scoped mailbox so restarts reconcile interrupted tasks instead of losing
+/// them silently.
+pub fn task_records_dir() -> PathBuf {
+    crate::app_dirs::data_dir().join("delegated-tasks")
+}
+
+pub fn task_record_path(dir: &Path, task: &str) -> PathBuf {
+    dir.join(format!("{task}.json"))
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct WorkerRecord {
     pub status: Status,
     #[serde(default)]
     pub delivered: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskRecord {
+    pub status: Status,
+    pub parent: String,
+    pub parent_chat: String,
+    pub parent_root: String,
+    pub work_root: String,
+    #[serde(default)]
+    pub delivered: bool,
+    #[serde(default)]
+    pub auto_merge: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_note: Option<String>,
 }
 
 /// Mailboxes of processes that no longer run (their folder is named after the process id).
@@ -209,6 +240,12 @@ pub enum Request {
     Discard {
         task: String,
     },
+    /// The assistant used one of its tools (see [`crate::assistant`]).
+    Assistant {
+        tool: String,
+        args: Value,
+        reply: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +256,7 @@ pub enum TaskState {
     Running,
     Completed,
     Failed,
+    Interrupted,
     Cancelled,
     /// Not started: the reason is in `error`.
     Rejected,
@@ -531,6 +569,7 @@ pub fn describe(status: &Status) -> String {
         TaskState::Running => "running",
         TaskState::Completed => "completed",
         TaskState::Failed => "failed",
+        TaskState::Interrupted => "interrupted",
         TaskState::Cancelled => "cancelled",
         TaskState::Rejected => "not started",
     };

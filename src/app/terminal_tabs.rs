@@ -511,7 +511,7 @@ impl OxiApp {
         }
         let mut add_to_chat = false;
         if !session.mouse_reporting_active() {
-            drawn.response.context_menu(|ui| {
+            crate::ui::chrome::context_menu(&drawn.response, |ui| {
                 let selection = session.selected_text();
                 let add = add_to_chat_label(selection.is_some());
                 let copy = ui.add_enabled(selection.is_some(), egui::Button::new("Copy"));

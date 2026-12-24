@@ -389,7 +389,7 @@ mod tests {
         app.conv.editor.documents = vec![document(b.clone(), true)];
         app.request_confirm(ConfirmAction::DeleteWorkspace {
             wi: 0,
-            remove_worktree: false,
+            remove_folder: false,
         });
 
         let mut frame = 0;

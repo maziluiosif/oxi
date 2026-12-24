@@ -27,7 +27,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** A chat this phone is waiting on. */
-data class Followed(val root: String, val title: String, val running: Boolean)
+data class Followed(val root: String, val title: String, val running: Boolean, val server: String? = null)
 
 /** A short plain line out of a markdown answer, for a notification. */
 fun snippet(markdown: String, max: Int = 360): String {
@@ -52,6 +52,8 @@ class TurnWatch(private val app: OxiApp) {
     /** Approvals still unanswered, to notify about once the app leaves the screen. */
     private val approvals = HashMap<String, JSONObject>()
     private var stopJob: Job? = null
+    /** Chats whose delivery was just announced, so the end of the turn doesn't do it again. */
+    private val delivered = HashSet<String>()
 
     init {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -104,13 +106,20 @@ class TurnWatch(private val app: OxiApp) {
 
     /** Drop the notifications of chat [id]: it is on screen, or was answered. */
     fun clear(id: String) {
-        manager.cancel(TAG_DONE, id.hashCode())
-        manager.cancel(TAG_APPROVAL, id.hashCode())
+        manager.activeNotifications
+            .filter { it.id == id.hashCode() && it.tag != null }
+            .forEach { manager.cancel(it.tag, it.id) }
     }
 
     private fun onNote(note: Note) {
         val p = note.params
         val id = p.optString("chat")
+        if (note.method == "assistant_delivery") return deliver(listOf(parseDelivery(p)))
+        if (note.method == "turn" && p.optBoolean("running") && id !in followed) {
+            // The assistant goes on by itself: a report came in, or a schedule is due.
+            val assistant = ServerStore.active(app)?.let { AssistantStore.load(app, it.id) }
+            if (assistant?.chat == id) follow(assistant.root, id, ASSISTANT_TITLE, running = true)
+        }
         val chat = followed[id] ?: return
         when (note.method) {
             "turn" -> {
@@ -163,8 +172,35 @@ class TurnWatch(private val app: OxiApp) {
         approvals.remove(id)
         val answer = answers.remove(id)
         manager.cancel(TAG_APPROVAL, id.hashCode())
-        if (!onScreen() && outcome != "cancelled") notifyDone(id, chat, answer, error)
+        val told = delivered.remove(id)
+        if (!onScreen() && outcome != "cancelled" && !told) notifyDone(id, chat, answer, error)
         updateService()
+    }
+
+    /** Tell about what the assistant delivered on its own, unless it was shown already. */
+    fun deliver(deliveries: List<Delivery>, source: String? = null, sourceRoot: String? = null) {
+        val server = source ?: ServerStore.active(app)?.id ?: return
+        val root = sourceRoot ?: AssistantStore.load(app, server)?.root ?: return
+        val new = unseen(deliveries, AssistantStore.seen(app, server))
+        if (deliveries.isNotEmpty()) AssistantStore.markSeen(app, server, deliveries)
+        if (onScreen()) return
+        new.forEach { d ->
+            if (followed[d.chat]?.running == true) delivered += d.chat
+            val chat = Followed(root, d.title, false, server)
+            notifyDone(d.chat, chat, d.text.takeUnless { d.failed }, d.text.takeIf { d.failed }, tag = "delivery:${d.seq}")
+        }
+    }
+
+    /** The assistant's run stopped at an approval while nobody was connected to hear of it. */
+    fun waiting(root: String, id: String, approval: JSONObject, server: String? = null) {
+        if (server != null && ServerStore.active(app)?.id != server) {
+            if (!onScreen()) notifyApproval(id, Followed(root, ASSISTANT_TITLE, true, server), approval)
+            return
+        }
+        follow(root, id, ASSISTANT_TITLE, running = true)
+        approvals[id] = approval
+        val shown = manager.activeNotifications.any { it.tag == TAG_APPROVAL && it.id == id.hashCode() }
+        if (!onScreen() && !shown) followed[id]?.let { notifyApproval(id, it, approval) }
     }
 
     /** Back online: a turn may have ended while the connection was down. */
@@ -236,13 +272,13 @@ class TurnWatch(private val app: OxiApp) {
         app, id.hashCode(),
         Intent(app, MainActivity::class.java).setAction(ACTION_OPEN_CHAT)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra(EXTRA_CHAT, id).putExtra(EXTRA_ROOT, chat.root).putExtra(EXTRA_TITLE, chat.title),
+            .putExtra("oxi.server", chat.server ?: ServerStore.active(app)?.id).putExtra(EXTRA_CHAT, id).putExtra(EXTRA_ROOT, chat.root).putExtra(EXTRA_TITLE, chat.title),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
     private fun action(name: String, id: String, chat: Followed, decision: String?, mutable: Boolean): PendingIntent {
         val intent = Intent(app, NoteActionReceiver::class.java).setAction(name)
-            .putExtra(EXTRA_CHAT, id).putExtra(EXTRA_ROOT, chat.root).putExtra(EXTRA_TITLE, chat.title)
+            .putExtra("oxi.server", chat.server ?: ServerStore.active(app)?.id).putExtra(EXTRA_CHAT, id).putExtra(EXTRA_ROOT, chat.root).putExtra(EXTRA_TITLE, chat.title)
         if (decision != null) intent.putExtra(EXTRA_DECISION, decision)
         // One per chat and choice: extras alone don't tell PendingIntents apart.
         val request = 31 * id.hashCode() + (decision ?: name).hashCode()
@@ -251,7 +287,7 @@ class TurnWatch(private val app: OxiApp) {
         return PendingIntent.getBroadcast(app, request, intent, flags)
     }
 
-    private fun notifyDone(id: String, chat: Followed, answer: String?, error: String?) {
+    private fun notifyDone(id: String, chat: Followed, answer: String?, error: String?, tag: String = TAG_DONE) {
         val text = error ?: answer?.let { snippet(it) } ?: "The reply is ready"
         val reply = NotificationCompat.Action.Builder(
             R.drawable.ic_stat_oxi, "Reply", action(ACTION_REPLY, id, chat, null, mutable = true),
@@ -269,7 +305,7 @@ class TurnWatch(private val app: OxiApp) {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setContentIntent(open(id, chat))
             .addAction(reply)
-        post(TAG_DONE, id, builder.build())
+        post(tag, id, builder.build())
     }
 
     private fun notifyApproval(id: String, chat: Followed, approval: JSONObject) {
@@ -277,7 +313,7 @@ class TurnWatch(private val app: OxiApp) {
         val summary = approval.optString("summary")
         val builder = NotificationCompat.Builder(app, CHANNEL_APPROVAL)
             .setSmallIcon(R.drawable.ic_stat_oxi)
-            .setContentTitle(if (question) "oxi has a question" else "Allow ${approval.optString("tool")}?")
+            .setContentTitle(if (question) "oxi has a question" else approvalTitle(approval.optString("tool")))
             .setSubText(chat.title.ifBlank { chat.root.substringAfterLast('/') })
             .setContentText(summary)
             .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
@@ -332,6 +368,7 @@ class TurnWatch(private val app: OxiApp) {
         const val EXTRA_TITLE = "title"
         const val EXTRA_DECISION = "decision"
         const val KEY_REPLY = "text"
+        const val ASSISTANT_TITLE = "Assistant"
         private const val ACCENT = 0xFFE8833A.toInt()
         private const val ERROR = 0xFFE5645A.toInt()
     }
@@ -385,6 +422,16 @@ class NoteActionReceiver : BroadcastReceiver() {
         val pending = goAsync()
         app.scope.launch {
             try {
+                val owner = intent.getStringExtra("oxi.server")
+                if (owner != null && owner != ServerStore.active(app)?.id) {
+                    val server = ServerStore.load(app).first { it.id == owner }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        HubPeer(server).use { it.connect(); it.call(method, params) }
+                    }
+                    app.watch.clear(id)
+                    AssistantStore.lookAgain(app, owner)
+                    return@launch
+                }
                 app.connect()
                 // A broadcast gets about ten seconds.
                 withTimeout(8500) {

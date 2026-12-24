@@ -12,6 +12,8 @@ mod activity_window;
 mod add_to_chat;
 mod agent_handlers;
 mod agent_status;
+mod assistant;
+mod assistant_settings;
 mod attachments;
 pub(crate) mod browser_tabs;
 mod chat_close;
@@ -36,6 +38,7 @@ mod eframe_app;
 mod evidence_card;
 mod file_explorer;
 mod find_escape;
+mod project_removal;
 mod pull_requests;
 mod stash;
 pub(crate) use file_explorer::{hanging_paragraph, search_json, workspace_file_list};
@@ -303,6 +306,7 @@ impl OxiApp {
                 workspaces,
                 active_workspace,
                 no_workspace,
+                project_config: None,
                 composer: state::ComposerState {
                     focus_next_frame: true,
                     stash: stash::load(),
@@ -343,6 +347,7 @@ impl OxiApp {
                 git: crate::git::GitState::default(),
                 confirm_prompt: None,
                 worktree_risk: None,
+                project_removal: None,
                 rewind_check: None,
                 rewind_jobs: Vec::new(),
                 title_gen: Vec::new(),
@@ -654,6 +659,7 @@ impl OxiApp {
     /// in front, and what has the focus, is up to the caller.
     fn make_chat_current(&mut self, workspace_idx: usize, session_idx: usize) {
         self.capture_active_session_config();
+        self.keep_project_config(workspace_idx);
         self.swap_session_input(workspace_idx, session_idx);
         self.conv.active_workspace = workspace_idx;
         self.conv.workspaces[workspace_idx].active = session_idx;
@@ -872,6 +878,7 @@ impl OxiApp {
             agent_context: None,
             wire_cache: None,
             disk_mtime: None,
+            previous_chapter: None,
         }
     }
 
@@ -943,6 +950,10 @@ impl OxiApp {
             return config;
         }
         let root_path = &self.conv.workspaces[key.workspace_idx].root_path;
+        if let Some(config) = self.assistant_default_config(root_path) {
+            self.session_mut_by_key(key).config = Some(config.clone());
+            return config;
+        }
         let config = if let Some((host, remote_path)) = crate::remote::split(root_path)
             && let Some(cache) = self.remote.settings.get(host)
             && cache.status == remote::RemoteSettingsStatus::Ready
@@ -1126,11 +1137,15 @@ impl OxiApp {
             session.delegated = messages.delegated;
             session.messages = messages.messages;
             session.config = messages.config;
+            session.previous_chapter = messages.previous_chapter;
             session.messages_loaded = true;
             if let Some(cache) = wire {
                 session.wire_cache = Some(cache);
             }
             self.recover_interrupted_run(key);
+            if key == self.active_session_key() && self.is_assistant_workspace(key.workspace_idx) {
+                self.maybe_preload_previous_chapter();
+            }
         }
     }
 

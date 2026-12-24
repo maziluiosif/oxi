@@ -31,7 +31,8 @@ pub fn messages_from_get_messages(data: &Value) -> Vec<ChatMessage> {
         return vec![];
     };
     let mut out = Vec::new();
-    for m in arr {
+    for (index, m) in arr.iter().enumerate() {
+        let start = out.len();
         let Some(role) = m.get("role").and_then(|r| r.as_str()) else {
             continue;
         };
@@ -39,6 +40,8 @@ pub fn messages_from_get_messages(data: &Value) -> Vec<ChatMessage> {
             "user" => {
                 let (text, attachments) = parse_user_message(m);
                 out.push(ChatMessage {
+                    msg_id: crate::model::new_message_id(),
+                    created_at: chrono::Utc::now().timestamp_micros(),
                     role: MsgRole::User,
                     text,
                     is_summary: m.get("summary").and_then(|x| x.as_bool()).unwrap_or(false),
@@ -70,6 +73,8 @@ pub fn messages_from_get_messages(data: &Value) -> Vec<ChatMessage> {
                     .and_then(|r| serde_json::from_value(r.clone()).ok())
                     .map(Box::new);
                 out.push(ChatMessage {
+                    msg_id: crate::model::new_message_id(),
+                    created_at: chrono::Utc::now().timestamp_micros(),
                     role: MsgRole::Assistant,
                     text: String::new(),
                     is_summary: false,
@@ -93,6 +98,20 @@ pub fn messages_from_get_messages(data: &Value) -> Vec<ChatMessage> {
                 merge_tool_result(&mut out, m);
             }
             _ => {}
+        }
+        if out.len() > start {
+            let scope = data["legacy_scope"].as_str().unwrap_or_default();
+            out[start].msg_id = m["msg_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    format!(
+                        "legacy-{}",
+                        crate::assistant::replica::digest(format!("{scope}/{index}/{m}"))
+                    )
+                });
+            out[start].created_at = m["created_at"].as_i64().unwrap_or(index as i64);
         }
     }
     out
@@ -264,6 +283,8 @@ fn merge_tool_result(out: &mut Vec<ChatMessage>, m: &Value) {
     }
 
     out.push(ChatMessage {
+        msg_id: crate::model::new_message_id(),
+        created_at: chrono::Utc::now().timestamp_micros(),
         role: MsgRole::Assistant,
         text: String::new(),
         is_summary: false,

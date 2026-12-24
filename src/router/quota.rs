@@ -404,6 +404,14 @@ pub fn is_quota_error(error: &str) -> bool {
         "exceeded your current quota",
         "quota limit",
         "out of credits",
+        "out of usage credits",
+        "subscription limit reached",
+        "reached your weekly limit",
+        "reached your session limit",
+        "reached your 5 hour limit",
+        "reached your quota",
+        "used up your quota",
+        "exhausted your current quota",
         "usage limit",
         "hit your limit",
         "insufficient credits",
@@ -692,7 +700,7 @@ pub async fn refresh(settings: &AppSettings, force: bool) {
         if has(LlmProviderKind::AntigravityAcp) && settings.router.read_antigravity_usage {
             store(
                 LlmProviderKind::AntigravityAcp,
-                probe_antigravity_cli().await,
+                probe_antigravity_cli(std::path::Path::new("agy")).await,
             );
         }
     };
@@ -814,6 +822,7 @@ async fn probe_claude(client: &reqwest::Client, token: &str) -> Result<QuotaSnap
 /// files are skipped.
 async fn probe_claude_cli() -> Result<QuotaSnapshot, String> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    crate::agent::acp::refuse_real_agent_cli_in_tests(std::path::Path::new("claude"))?;
     let mut cmd = tokio::process::Command::new("claude");
     crate::shell_env::apply_async(&mut cmd).await;
     cmd.args([
@@ -892,6 +901,11 @@ async fn probe_claude_cli() -> Result<QuotaSnapshot, String> {
     Ok(snap)
 }
 
+/// Have Claude Code refresh its own expired access token: it does so before the usage request.
+pub(crate) async fn refresh_claude_code_login() -> Result<(), String> {
+    probe_claude_cli().await.map(|_| ())
+}
+
 /// `/api/oauth/usage`: `{ five_hour: { utilization, resets_at }, seven_day: {…},
 /// seven_day_opus: {…} | null, seven_day_sonnet: {…} | null, extra_usage: {…} }` with
 /// `utilization` in percent and `resets_at` as RFC 3339.
@@ -929,8 +943,28 @@ pub(crate) fn parse_claude_usage(v: &Value) -> QuotaSnapshot {
 /// Ask the `agy` CLI for its `/usage` quota summary (`agy --print /usage --output-format json`).
 /// Antigravity reads its own login, so oxi never touches Google credentials directly, and `/usage`
 /// runs without sending a model prompt.
-async fn probe_antigravity_cli() -> Result<QuotaSnapshot, String> {
-    let mut cmd = tokio::process::Command::new("agy");
+///
+/// `agy --print` answers a missing sign-in by opening Google's sign-in page in the browser, and
+/// this runs every few minutes with nobody asking for it, so it only runs once
+/// `agy login --status` (which never opens anything) says that agy is signed in.
+async fn probe_antigravity_cli(agy: &std::path::Path) -> Result<QuotaSnapshot, String> {
+    use crate::agent::acp::cli_manage::{CliAuthState, antigravity_cli_auth};
+    match antigravity_cli_auth(agy).await? {
+        CliAuthState::SignedIn { .. } => {}
+        CliAuthState::SignedOut => {
+            return Err(
+                "Antigravity is not signed in. Sign in under Settings → Providers → Antigravity."
+                    .into(),
+            );
+        }
+        CliAuthState::Unknown => {
+            return Err(
+                "Could not check the Antigravity sign-in. Update the agy CLI to see its usage."
+                    .into(),
+            );
+        }
+    }
+    let mut cmd = tokio::process::Command::new(agy);
     crate::shell_env::apply_async(&mut cmd).await;
     cmd.args(["--print", "/usage", "--output-format", "json"])
         .current_dir(std::env::temp_dir())
@@ -1505,7 +1539,7 @@ fn as_f64(v: &Value) -> Option<f64> {
 
 // ── Other apps' credentials (opt-in, read-only) ───────────────────────────────
 
-fn codex_cli_token() -> Result<(String, String), String> {
+pub(crate) fn codex_cli_token() -> Result<(String, String), String> {
     let home = std::env::var_os("CODEX_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| dirs::home_dir().map(|h| h.join(".codex")))
@@ -2065,12 +2099,58 @@ mod tests {
         assert!(no_credits.is_exhausted_for("any", now));
     }
 
+    /// `agy --print` opens Google's sign-in page when signed out: a background usage read must
+    /// stop at `login --status`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn signed_out_antigravity_is_never_asked_for_usage() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("oxi-agy-usage-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (agy, calls, signed_in) = (dir.join("agy"), dir.join("calls"), dir.join("in"));
+        let script = format!(
+            "#!/bin/sh\necho \"$1\" >> '{}'\n\
+             if [ \"$1\" = login ]; then\n\
+             [ -e '{}' ] && echo 'Signed in as a (Google OAuth).' && exit 0\n\
+             echo 'Error: not signed in' >&2; exit 1\nfi\n\
+             echo 'Gemini 5h 90% remaining (resets in 1 hour 2 minutes)'\n",
+            calls.display(),
+            signed_in.display()
+        );
+        crate::fsutil::save(&agy, script.as_bytes()).unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let error = probe_antigravity_cli(&agy).await.unwrap_err();
+        assert!(error.contains("not signed in"), "{error}");
+        assert_eq!(std::fs::read_to_string(&calls).unwrap(), "login\n");
+
+        crate::fsutil::save(&signed_in, b"").unwrap();
+        let snap = probe_antigravity_cli(&agy).await.unwrap();
+        assert_eq!(snap.windows.len(), 1, "{snap:?}");
+        assert_eq!(
+            std::fs::read_to_string(&calls).unwrap(),
+            "login\nlogin\n--print\n"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn tests_cannot_read_usage_from_the_real_clis() {
+        let refused = "must not launch a real agent";
+        let agy = probe_antigravity_cli(std::path::Path::new("agy")).await;
+        assert!(agy.unwrap_err().contains(refused));
+        assert!(probe_claude_cli().await.unwrap_err().contains(refused));
+    }
+
     /// Runs the real `agy` CLI (needs an Antigravity login), so it's ignored by default:
     /// `cargo test -- --ignored antigravity_cli_reports_usage`.
     #[tokio::test]
     #[ignore]
     async fn antigravity_cli_reports_usage() {
-        let snap = probe_antigravity_cli().await.unwrap();
+        crate::agent::acp::allow_real_agent_clis();
+        let snap = probe_antigravity_cli(std::path::Path::new("agy"))
+            .await
+            .unwrap();
         assert!(!snap.windows.is_empty(), "{snap:?}");
     }
 }

@@ -35,10 +35,20 @@ type Family = (&'static str, Quality, Option<(f64, f64)>);
 /// First match wins, so specific variants precede their family.
 const FAMILIES: &[Family] = &[
     // Anthropic
+    ("fable", 5, Some((8.0, 40.0))),
+    ("opus-5-5", 5, Some((4.0, 20.0))),
+    ("opus-5.5", 5, Some((4.0, 20.0))),
     ("opus", 5, Some((5.0, 25.0))),
     ("sonnet", 4, Some((3.0, 15.0))),
     ("haiku", 3, Some((1.0, 5.0))),
     // OpenAI
+    ("gpt-5.6-luna", 3, Some((1.25, 10.0))),
+    ("gpt-5.6-terra", 4, Some((1.25, 10.0))),
+    ("gpt-5.6-sol", 5, Some((1.25, 10.0))),
+    ("-luna", 3, Some((0.1, 0.5))),
+    ("-terra", 4, Some((1.0, 5.0))),
+    ("-sol", 5, Some((2.0, 10.0))),
+    ("-astra", 5, Some((8.0, 40.0))),
     ("gpt-5-nano", 2, Some((0.05, 0.4))),
     ("gpt-5-mini", 3, Some((0.25, 2.0))),
     ("codex-mini", 3, Some((0.25, 2.0))),
@@ -53,10 +63,11 @@ const FAMILIES: &[Family] = &[
     ("gpt-oss-120b", 3, Some((0.1, 0.5))),
     ("gpt-oss", 2, Some((0.05, 0.2))),
     // Google
-    ("gemini-4-carbon", 5, Some((2.5, 15.0))),
-    ("gemini-4-neon", 5, Some((2.0, 12.0))),
-    ("gemini-4-argon", 4, Some((0.8, 4.0))),
-    ("gemini-4-hydrogen", 3, Some((0.3, 2.0))),
+    ("gemini-helium", 4, Some((1.5, 7.5))),
+    ("gemini-4-carbon", 5, Some((4.0, 20.0))),
+    ("gemini-4-neon", 5, Some((3.0, 15.0))),
+    ("gemini-4-argon", 4, Some((4.0, 20.0))),
+    ("gemini-4-hydrogen", 4, Some((1.5, 7.5))),
     ("gemini-3.5-pro", 5, Some((2.0, 12.0))),
     ("gemini-3.1-pro", 5, Some((2.0, 12.0))),
     ("gemini-3-pro", 5, Some((2.0, 12.0))),
@@ -76,6 +87,12 @@ const FAMILIES: &[Family] = &[
     ("devstral", 3, Some((0.1, 0.3))),
     ("codestral", 3, Some((0.3, 0.9))),
 ];
+
+/// Whether the id names a family listed here, rather than being rated by guesswork.
+pub fn is_known(model: &str) -> bool {
+    let m = normalize(model);
+    FAMILIES.iter().any(|(needle, _, _)| m.contains(needle))
+}
 
 /// Estimated quality of a model id.
 ///
@@ -169,9 +186,13 @@ mod tests {
         assert_eq!(quality("gemini-4-carbon"), 5);
         assert_eq!(quality("gemini-4-neon"), 5);
         assert_eq!(quality("gemini-4-argon"), 4);
-        assert_eq!(quality("gemini-4-hydrogen"), 3);
+        assert_eq!(quality("gemini-4-hydrogen"), 4);
         assert_eq!(quality("gemini-3.5-pro"), 5);
         assert_eq!(quality("default"), 4);
+        for id in ["gpt-6.3-astra", "gpt-6.2-sol", "claude-fable-5-2", "opus"] {
+            assert_eq!(quality(id), 5, "{id}");
+        }
+        assert_eq!(quality("gpt-6-luna"), 3);
     }
 
     #[test]

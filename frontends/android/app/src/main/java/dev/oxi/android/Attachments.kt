@@ -112,10 +112,14 @@ object Attachments {
         ImageDecoder.decodeBitmap(source, fit(maxEdge))
     }.getOrNull()
 
+    /** A bitmap from raw image bytes, scaled down to fit [maxEdge]. */
+    fun bitmapFromBytes(bytes: ByteArray, maxEdge: Int = 1600): Bitmap? = runCatching {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes)), fit(maxEdge))
+    }.getOrNull()
+
     /** A bitmap from base64 image data (`chat.image`, `fs.read`), scaled down to fit [maxEdge]. */
     fun bitmapFromBase64(data: String, maxEdge: Int = 1600): Bitmap? = runCatching {
-        val bytes = Base64.decode(data, Base64.DEFAULT)
-        ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes)), fit(maxEdge))
+        bitmapFromBytes(Base64.decode(data, Base64.DEFAULT), maxEdge)
     }.getOrNull()
 
     private fun fit(maxEdge: Int) = ImageDecoder.OnHeaderDecodedListener { decoder, info, _ ->

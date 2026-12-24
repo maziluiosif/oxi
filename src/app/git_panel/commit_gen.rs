@@ -310,21 +310,20 @@ impl OxiApp {
     /// Kick off the LLM completion for the commit message once the diff is in hand.
     fn start_commit_gen(&mut self, diff: &str) {
         self.conv.git_ui.commit_gen_pending = false;
-        let config = crate::router::helper_config(
-            &self.conv.settings,
-            self.conv.settings.commit_msg_config(),
-            diff.len(),
-        );
+        let config = self.conv.settings.commit_msg_config();
         let system_prompt = self.conv.settings.commit_msg_system_prompt.clone();
         let user_prompt =
             format!("Write a git commit message for the following diff.\n\n```diff\n{diff}\n```");
-        let (rx, _handle) = crate::agent::spawn_completion(crate::agent::CompleteRequest {
-            config,
-            system_prompt,
-            user_prompt,
-            max_chars: Some(1500),
-            effort_override: Some("low".to_string()),
-        });
+        let (rx, _handle) = crate::agent::spawn_completion(
+            &self.conv.settings,
+            crate::agent::CompleteRequest {
+                config,
+                system_prompt,
+                user_prompt,
+                max_chars: Some(1500),
+                effort_override: Some("low".to_string()),
+            },
+        );
         // Stash whatever the user already typed: the stream writes into the field,
         // and a failed generation must not cost them their own draft.
         self.conv.git_ui.commit_gen_stash =
@@ -348,6 +347,10 @@ impl OxiApp {
         let mut done = false;
         loop {
             match rx.try_recv() {
+                Ok(crate::agent::CompleteEvent::Reset) => {
+                    self.conv.git_ui.commit_message.clear();
+                    ctx.request_repaint();
+                }
                 Ok(crate::agent::CompleteEvent::Delta(d)) => {
                     self.conv.git_ui.commit_message.push_str(&d);
                     ctx.request_repaint();

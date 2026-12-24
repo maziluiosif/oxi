@@ -11,6 +11,7 @@ use serde_json::Value;
 /// Settings page groups, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OxiToolGroup {
+    Assistant,
     Orchestrator,
     Delegation,
     Browser,
@@ -19,7 +20,8 @@ pub enum OxiToolGroup {
 }
 
 impl OxiToolGroup {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
+        Self::Assistant,
         Self::Orchestrator,
         Self::Delegation,
         Self::Browser,
@@ -29,6 +31,7 @@ impl OxiToolGroup {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Assistant => "Assistant",
             Self::Orchestrator => "Orchestrator",
             Self::Delegation => "Delegation",
             Self::Browser => "Browser",
@@ -67,10 +70,172 @@ const fn tool(
     }
 }
 
-use OxiToolGroup::{Browser, Delegation, NotesAndChat, Orchestrator, Other};
+use OxiToolGroup::{Assistant, Browser, Delegation, NotesAndChat, Orchestrator, Other};
 
 /// Every oxi tool the setting covers. Defaults keep what oxi did before the setting existed.
 pub const OXI_TOOLS: &[OxiToolInfo] = &[
+    tool(
+        "list_projects",
+        "List projects",
+        Assistant,
+        false,
+        true,
+        "Lists your projects and what runs in them.",
+    ),
+    tool(
+        "create_project",
+        "Create project",
+        Assistant,
+        true,
+        false,
+        "Creates, clones, or registers a project folder in oxi.",
+    ),
+    tool(
+        "remove_project",
+        "Remove project",
+        Assistant,
+        true,
+        false,
+        "Removes a project from oxi; moves its folder to the Trash only when asked and safe.",
+    ),
+    tool(
+        "worktree_list",
+        "List worktrees",
+        Assistant,
+        false,
+        true,
+        "Lists oxi-managed git worktrees and their status.",
+    ),
+    tool(
+        "worktree_discard",
+        "Discard worktree",
+        Assistant,
+        true,
+        false,
+        "Deletes an inactive oxi-managed git worktree and its branch.",
+    ),
+    tool(
+        "worktree_merge",
+        "Merge worktree",
+        Assistant,
+        true,
+        false,
+        "Merges an oxi-managed git worktree into its main checkout.",
+    ),
+    tool(
+        "list_chats",
+        "List chats",
+        Assistant,
+        false,
+        true,
+        "Lists a project's chats.",
+    ),
+    tool(
+        "start_work",
+        "Start work in a project",
+        Assistant,
+        true,
+        false,
+        "Starts an agent in one of your projects, in a new chat.",
+    ),
+    tool(
+        "message_chat",
+        "Message a chat",
+        Assistant,
+        true,
+        false,
+        "Sends a message to one of your existing chats.",
+    ),
+    // Assistant attempts override per-tool confirmations, including scheduled runs.
+    tool(
+        "schedule_create",
+        "Create schedule",
+        Assistant,
+        false,
+        false,
+        "Has the assistant do something later or regularly.",
+    ),
+    tool(
+        "schedule_update",
+        "Change schedule",
+        Assistant,
+        false,
+        false,
+        "Changes, pauses or resumes a schedule.",
+    ),
+    tool(
+        "schedule_delete",
+        "Delete schedule",
+        Assistant,
+        false,
+        false,
+        "Deletes a schedule.",
+    ),
+    tool(
+        "memory_save",
+        "Save memory",
+        Assistant,
+        false,
+        false,
+        "Saves or updates a lasting memory entry for the assistant.",
+    ),
+    tool(
+        "memory_forget",
+        "Forget memory",
+        Assistant,
+        false,
+        false,
+        "Deletes an outdated or resolved memory entry.",
+    ),
+    tool(
+        "memory_search",
+        "Search memory",
+        Assistant,
+        false,
+        true,
+        "Searches the assistant's saved memories and notes.",
+    ),
+    tool(
+        "memory_read",
+        "Read memory",
+        Assistant,
+        false,
+        true,
+        "Reads a saved memory or note in full.",
+    ),
+    // The assistant asks the user itself before risky changes (`confirm`).
+    tool(
+        "settings_list",
+        "List settings",
+        Assistant,
+        false,
+        true,
+        "Lists oxi's settings and their values, without secrets.",
+    ),
+    tool(
+        "settings_set",
+        "Change settings",
+        Assistant,
+        false,
+        false,
+        "Changes oxi settings; risky ones need your explicit OK.",
+    ),
+    tool(
+        "models_list",
+        "List models",
+        Assistant,
+        false,
+        true,
+        "Lists the providers set up and their default models.",
+    ),
+    tool(
+        "model_set",
+        "Change model",
+        Assistant,
+        false,
+        false,
+        "Changes the provider or model of new chats, the assistant, a project or a chat.",
+    ),
     tool(
         "team",
         "List team",
@@ -421,6 +586,7 @@ mod tests {
         assert_eq!(names.len(), OXI_TOOLS.len());
         for name in crate::orchestrator::NAMES
             .into_iter()
+            .chain(crate::assistant::NAMES)
             .chain(crate::delegation::NAMES)
             .chain(crate::browser::tools::NAMES)
             .chain(crate::evidence::tools::NAMES)

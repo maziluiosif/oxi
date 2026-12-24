@@ -149,7 +149,10 @@ impl OxiApp {
             |ui| {
                 let ask_count = OXI_TOOLS
                     .iter()
-                    .filter(|info| self.conv.settings.oxi_tool_asks(info.name))
+                    .filter(|info| {
+                        info.group != OxiToolGroup::Assistant
+                            && self.conv.settings.oxi_tool_asks(info.name)
+                    })
                     .count();
                 let auto_count = OXI_TOOLS.len().saturating_sub(ask_count);
                 let summary = format!("{ask_count} ask \u{00b7} {auto_count} auto");
@@ -159,6 +162,29 @@ impl OxiApp {
                     }
                 });
                 for group in OxiToolGroup::ALL {
+                    if group == OxiToolGroup::Assistant {
+                        setting_row(
+                            ui,
+                            "Assistant",
+                            Some("Runs enabled tools without approval, including on a schedule."),
+                            |ui| {
+                                ui.label("Allow all");
+                            },
+                        );
+                        let mut ask = !self.conv.settings.assistant_tasks_auto_approve;
+                        setting_permission_row(
+                            ui,
+                            "perm_assistant_tasks",
+                            "Assistant's work in projects",
+                            None,
+                            Some(
+                                "Auto lets chats the assistant starts run any command and change files without asking. Ask makes them wait for your OK, even while you are away. Chats you start keep their own permissions.",
+                            ),
+                            &mut ask,
+                        );
+                        self.conv.settings.assistant_tasks_auto_approve = !ask;
+                        continue;
+                    }
                     let group_tools: Vec<_> =
                         OXI_TOOLS.iter().filter(|t| t.group == group).collect();
                     let g_ask = group_tools

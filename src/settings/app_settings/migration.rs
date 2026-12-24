@@ -205,6 +205,30 @@ impl AppSettings {
         if self.commit_msg_system_prompt.trim().is_empty() {
             self.commit_msg_system_prompt = default_commit_msg_system_prompt();
         }
+        self.primary_assistant_host = self
+            .primary_assistant_host
+            .take()
+            .map(|h| h.trim().to_string())
+            .filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case("local"));
+        let mut hosts = Vec::new();
+        for host in &self.assistant_hosts {
+            let host = host.trim();
+            let host = if host.eq_ignore_ascii_case("local") {
+                "local"
+            } else {
+                host
+            }
+            .to_string();
+            if !host.is_empty() && !hosts.contains(&host) {
+                hosts.push(host);
+            }
+        }
+        // Do not silently grant a new host access to an existing assistant.
+        if hosts.is_empty() {
+            hosts.extend(self.primary_assistant_host.clone());
+        }
+        self.assistant_hosts = hosts;
+        self.primary_assistant_host = self.assistant_hub_host().map(str::to_owned);
         if !self.sidebar_width.is_finite() || self.sidebar_width <= 0.0 {
             self.sidebar_width = default_sidebar_width();
         }

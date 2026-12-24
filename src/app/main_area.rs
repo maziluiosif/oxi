@@ -256,11 +256,8 @@ impl OxiApp {
             );
             self.conv.settings.right_sidebar_width = self.conv.right_sidebar.width;
         }
-        if sep.drag_stopped()
-            && let Err(e) = self.conv.settings.save()
-        {
-            self.run_state_mut(self.active_session_key()).stream_error =
-                Some(format!("Save settings: {e}"));
+        if sep.drag_stopped() {
+            self.save_settings_quietly();
         }
         if sep.hovered() || sep.dragged() {
             c_accent()

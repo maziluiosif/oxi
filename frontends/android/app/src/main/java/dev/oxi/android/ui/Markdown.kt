@@ -2,10 +2,12 @@ package dev.oxi.android.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,10 +24,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,7 +43,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -47,6 +55,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -55,6 +64,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.oxi.android.ChatFiles
+import dev.oxi.android.MdInlineSegment
+import dev.oxi.android.OxiViewModel
 import kotlinx.coroutines.delay
 
 // ---- blocks ---------------------------------------------------------------------------------
@@ -177,7 +189,8 @@ private val codeInline = Color(0xFFF0B68A)
 private val urlRe = Regex("""https?://[^\s<>()\[\]]+[^\s<>()\[\].,;:!?'"]""")
 
 /** `**bold**`, `*italic*`, `***both***`, `~~strike~~`, `` `code` ``, `[text](url)`, bare URLs. */
-fun inline(text: String): AnnotatedString = buildAnnotatedString { appendInline(text) }
+fun inline(text: String, onFileLink: ((String) -> Unit)? = null): AnnotatedString =
+    buildAnnotatedString { appendInline(text, onFileLink) }
 
 private fun AnnotatedString.Builder.link(label: String, url: String) {
     withLink(
@@ -188,7 +201,17 @@ private fun AnnotatedString.Builder.link(label: String, url: String) {
     ) { append(label) }
 }
 
-private fun AnnotatedString.Builder.appendInline(text: String) {
+private fun AnnotatedString.Builder.fileLink(label: String, target: String, onFileLink: (String) -> Unit) {
+    withLink(
+        LinkAnnotation.Clickable(
+            tag = "file",
+            styles = TextLinkStyles(SpanStyle(color = Oxi.copper, textDecoration = TextDecoration.Underline)),
+            linkInteractionListener = { onFileLink(target) },
+        ),
+    ) { append(label) }
+}
+
+private fun AnnotatedString.Builder.appendInline(text: String, onFileLink: ((String) -> Unit)? = null) {
     var i = 0
     val plain = StringBuilder()
     fun flushPlain() {
@@ -225,7 +248,7 @@ private fun AnnotatedString.Builder.appendInline(text: String) {
                 if (end < 0) { plain.append("***"); i += 3; continue }
                 flushPlain()
                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic, color = Oxi.text)) {
-                    appendInline(text.substring(i + 3, end))
+                    appendInline(text.substring(i + 3, end), onFileLink)
                 }
                 i = end + 3
             }
@@ -234,14 +257,14 @@ private fun AnnotatedString.Builder.appendInline(text: String) {
                 val end = text.indexOf(mark, i + 2)
                 if (end < 0) { plain.append(mark); i += 2; continue }
                 flushPlain()
-                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = Oxi.text)) { appendInline(text.substring(i + 2, end)) }
+                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = Oxi.text)) { appendInline(text.substring(i + 2, end), onFileLink) }
                 i = end + 2
             }
             text.startsWith("~~", i) -> {
                 val end = text.indexOf("~~", i + 2)
                 if (end < 0) { plain.append("~~"); i += 2; continue }
                 flushPlain()
-                withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = Oxi.muted)) { appendInline(text.substring(i + 2, end)) }
+                withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = Oxi.muted)) { appendInline(text.substring(i + 2, end), onFileLink) }
                 i = end + 2
             }
             (c == '*' || c == '_') && i + 1 < text.length && !text[i + 1].isWhitespace() &&
@@ -249,7 +272,7 @@ private fun AnnotatedString.Builder.appendInline(text: String) {
                 val end = text.indexOf(c, i + 1)
                 if (end < 0 || text[end - 1].isWhitespace()) { plain.append(c); i++; continue }
                 flushPlain()
-                withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendInline(text.substring(i + 1, end)) }
+                withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendInline(text.substring(i + 1, end), onFileLink) }
                 i = end + 1
             }
             c == '[' -> {
@@ -258,9 +281,12 @@ private fun AnnotatedString.Builder.appendInline(text: String) {
                 if (close < 0 || end < 0) { plain.append(c); i++; continue }
                 flushPlain()
                 val label = text.substring(i + 1, close)
-                val url = text.substring(close + 2, end).substringBefore(' ')
-                if (url.startsWith("http")) link(label, url)
-                else withStyle(SpanStyle(color = Oxi.copper)) { append(label) }
+                val url = text.substring(close + 2, end).trim().removeSurrounding("<", ">").substringBefore(' ')
+                when {
+                    url.startsWith("https://") || url.startsWith("http://") -> link(label, url)
+                    onFileLink != null && ChatFiles.parseLocalFileRef(url) != null -> fileLink(label, url, onFileLink)
+                    else -> withStyle(SpanStyle(color = Oxi.copper)) { append(label) }
+                }
                 i = end + 1
             }
             else -> { plain.append(c); i++ }
@@ -433,8 +459,17 @@ private fun TableRow(cells: List<String>, widths: List<Dp>, align: List<Char>, h
 
 // ---- document -------------------------------------------------------------------------------
 
+/** Optional hooks for chat Markdown rendering: remote images, zoom, and `file://` links. */
+class MarkdownMedia(
+    val vm: OxiViewModel,
+    val images: Map<String, ImageBitmap?>,
+    val imageErrors: Map<String, String>,
+    val onZoom: (ImageBitmap) -> Unit,
+    val onOpenFile: (String) -> Unit,
+)
+
 @Composable
-fun Markdown(text: String, modifier: Modifier = Modifier) {
+fun Markdown(text: String, modifier: Modifier = Modifier, media: MarkdownMedia? = null) {
     val blocks = remember(text) { parse(text) }
     SelectionContainer(modifier) {
         Column {
@@ -448,20 +483,144 @@ fun Markdown(text: String, modifier: Modifier = Modifier) {
                     prev is MdBlock.Heading -> 8.dp
                     else -> 11.dp
                 }
-                Box(Modifier.padding(top = gap)) { MdBlockView(block) }
+                Box(Modifier.padding(top = gap)) { MdBlockView(block, media) }
             }
         }
     }
 }
 
 @Composable
-private fun MdBlockView(block: MdBlock) {
+private fun RichTextBlock(
+    text: String,
+    style: androidx.compose.ui.text.TextStyle,
+    color: Color = Color.Unspecified,
+    media: MarkdownMedia?,
+) {
+    val segments = remember(text) { ChatFiles.splitInlineImages(text) }
+    if (segments.size == 1 && segments[0] is MdInlineSegment.Text) {
+        Text(inline(text, media?.onOpenFile), style = style, color = color)
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        segments.forEach { seg ->
+            when (seg) {
+                is MdInlineSegment.Text -> {
+                    val trimmed = seg.text.trim()
+                    if (trimmed.isNotEmpty()) {
+                        Text(inline(trimmed, media?.onOpenFile), style = style, color = color)
+                    }
+                }
+                is MdInlineSegment.Image -> MarkdownImageBlock(seg, media)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownImageBlock(segment: MdInlineSegment.Image, media: MarkdownMedia?) {
+    val uriHandler = LocalUriHandler.current
+    val alt = segment.alt.trim()
+    val dest = segment.destination.trim()
+    val supported = ChatFiles.isDataImageUrl(dest) ||
+        ChatFiles.isSafeHttpsImageUrl(dest) ||
+        ChatFiles.parseLocalFileRef(dest) != null
+    val label = ChatFiles.displayLabel(alt, dest)
+
+    if (!supported || media == null) {
+        Text(
+            "![$alt]($dest)",
+            style = MonoSmall.copy(fontSize = 12.5.sp),
+            color = Oxi.muted,
+        )
+        return
+    }
+
+    val key = media.vm.markdownImageKey(dest)
+    val loaded = key in media.images
+    val bitmap = media.images[key]
+    val error = media.imageErrors[key]
+    LaunchedEffect(key) { media.vm.loadMarkdownImage(dest) }
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        when {
+            bitmap != null -> {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = label,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Oxi.raised)
+                        .border(1.dp, Oxi.line, RoundedCornerShape(12.dp))
+                        .clickable {
+                            val link = segment.linkUrl
+                            if (link != null && (link.startsWith("https://") || link.startsWith("http://"))) {
+                                runCatching { uriHandler.openUri(link) }
+                            } else {
+                                media.onZoom(bitmap)
+                            }
+                        },
+                )
+                if (alt.isNotEmpty()) {
+                    Text(alt, style = MaterialTheme.typography.labelSmall, color = Oxi.muted)
+                }
+            }
+            loaded -> {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Oxi.raised)
+                        .border(1.dp, Oxi.line, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Rounded.BrokenImage, null, tint = Oxi.faint, modifier = Modifier.size(20.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(label, style = MaterialTheme.typography.bodySmall, color = Oxi.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(error ?: "Could not load image", style = MaterialTheme.typography.labelSmall, color = Oxi.muted)
+                    }
+                    Text(
+                        "Retry",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Oxi.copper,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { media.vm.retryMarkdownImage(dest) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            else -> {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Oxi.raised)
+                        .border(1.dp, Oxi.line, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Oxi.copper)
+                    Text(label, style = MaterialTheme.typography.bodySmall, color = Oxi.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MdBlockView(block: MdBlock, media: MarkdownMedia?) {
     val body = MaterialTheme.typography.bodyLarge
     when (block) {
-        is MdBlock.Para -> Text(inline(block.text), style = body)
+        is MdBlock.Para -> RichTextBlock(block.text, style = body, media = media)
         is MdBlock.Heading -> Column {
             Text(
-                inline(block.text),
+                inline(block.text, media?.onOpenFile),
                 style = when (block.level) {
                     1 -> MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold)
                     2 -> MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
@@ -490,10 +649,11 @@ private fun MdBlockView(block: MdBlock) {
                     else -> Text(block.marker, style = body.copy(fontFeatureSettings = "tnum"), color = Oxi.muted)
                 }
             }
-            Text(
-                inline(block.text),
+            RichTextBlock(
+                block.text,
                 style = body,
                 color = if (block.checked == true) Oxi.muted else Oxi.text,
+                media = media,
             )
         }
         is MdBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
@@ -501,8 +661,8 @@ private fun MdBlockView(block: MdBlock) {
             Column(Modifier.padding(start = 12.dp)) {
                 parse(block.text).forEach { inner ->
                     when (inner) {
-                        is MdBlock.Para -> Text(inline(inner.text), style = body.copy(fontStyle = FontStyle.Italic), color = Oxi.muted)
-                        else -> MdBlockView(inner)
+                        is MdBlock.Para -> RichTextBlock(inner.text, style = body.copy(fontStyle = FontStyle.Italic), color = Oxi.muted, media = media)
+                        else -> MdBlockView(inner, media)
                     }
                 }
             }

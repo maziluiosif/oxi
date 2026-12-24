@@ -879,7 +879,8 @@ pub fn setup_style(ctx: &egui::Context) {
     } else {
         Visuals::light()
     };
-    visuals.window_fill = p.bg_main;
+    // Menus, tooltips and windows float above the page, as `chrome::popup_frame` does.
+    visuals.window_fill = p.bg_elevated;
     visuals.panel_fill = p.bg_main;
     visuals.extreme_bg_color = p.bg_input;
     visuals.faint_bg_color = p.faint_bg;
@@ -904,6 +905,8 @@ pub fn setup_style(ctx: &egui::Context) {
     visuals.widgets.active.bg_fill = p.widget_active_bg;
     visuals.widgets.active.weak_bg_fill = p.widget_active_bg;
     visuals.widgets.open.bg_fill = p.widget_open_bg;
+    // Title bars of floating windows; egui's own gray clashes with every palette.
+    visuals.widgets.open.weak_bg_fill = p.widget_open_bg;
     // Text selection uses a desaturated tint of the accent.
     visuals.selection.bg_fill = p.selection_bg;
     visuals.selection.stroke = Stroke::new(1.0, p.selection_stroke);

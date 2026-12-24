@@ -242,14 +242,16 @@ impl OxiApp {
         config.model_id = session_config.model_id;
         config.effort = session_config.effort;
         config.context_window = session_config.context_window;
-        let config = crate::router::helper_config(&self.conv.settings, config, transcript.len());
-        let (rx, _handle) = spawn_completion(CompleteRequest {
-            config,
-            system_prompt: COMPACTION_SYSTEM_PROMPT.to_string(),
-            user_prompt: transcript,
-            max_chars: Some(8_000),
-            effort_override: Some("low".to_string()),
-        });
+        let (rx, _handle) = spawn_completion(
+            &self.conv.settings,
+            CompleteRequest {
+                config,
+                system_prompt: COMPACTION_SYSTEM_PROMPT.to_string(),
+                user_prompt: transcript,
+                max_chars: Some(8_000),
+                effort_override: Some("low".to_string()),
+            },
+        );
         self.run_state_mut(key).stream_error = None;
         self.conv.compaction = Some(ActiveCompaction {
             key,
@@ -322,7 +324,7 @@ impl OxiApp {
         // Collect a terminal result without holding the borrow across the mutations below.
         let result: Result<String, String> = loop {
             match active.rx.try_recv() {
-                Ok(CompleteEvent::Delta(_)) => {}
+                Ok(CompleteEvent::Delta(_) | CompleteEvent::Reset) => {}
                 Ok(CompleteEvent::Done(r)) => break r,
                 Err(std::sync::mpsc::TryRecvError::Empty) => return,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -364,6 +366,8 @@ impl OxiApp {
                     sess.messages.insert(
                         0,
                         ChatMessage {
+                            msg_id: crate::model::new_message_id(),
+                            created_at: chrono::Utc::now().timestamp_micros(),
                             role: MsgRole::User,
                             text: summary,
                             is_summary: true,
@@ -428,6 +432,8 @@ mod tests {
 
     fn user(text: &str) -> ChatMessage {
         ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: text.to_string(),
             is_summary: false,
@@ -444,6 +450,8 @@ mod tests {
 
     fn assistant(answer: &str) -> ChatMessage {
         ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::Assistant,
             text: String::new(),
             is_summary: false,

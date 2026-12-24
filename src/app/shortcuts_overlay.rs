@@ -350,8 +350,14 @@ fn render_rows(ui: &mut Ui, query: &str, max_h: f32, reset_scroll: bool, steer_f
             }
             let split = column_break(&sections, ui.available_width());
             let (left, right) = sections.split_at(split);
+            // Keep the keys clear of the scroll bar, and the left column's keys clear of the
+            // right column's labels.
+            ui.set_max_width(ui.available_width() - 14.0);
+            let spacing = ui.spacing().item_spacing.x;
+            ui.spacing_mut().item_spacing.x = 32.0;
             ui.columns(if right.is_empty() { 1 } else { 2 }, |columns| {
                 for (column, half) in columns.iter_mut().zip([left, right]) {
+                    column.spacing_mut().item_spacing.x = spacing;
                     for (section, list) in half {
                         column.label(strong_rich(section, FS_SMALL, c_text_strong()));
                         column.add_space(4.0);

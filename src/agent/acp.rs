@@ -92,9 +92,21 @@ pub(crate) fn refuse_real_agent_cli_in_tests(program: &std::path::Path) -> Resul
     backend::refuse_real_program_in_tests(&program.to_string_lossy())
 }
 
+/// Lift [`refuse_real_agent_cli_in_tests`] in an `#[ignore]`d live test.
+#[cfg(test)]
+pub(crate) fn allow_real_agent_clis() {
+    backend::allow_real_agents();
+}
+
 /// Whether oxi's managed standalone Antigravity ACP server is already downloaded on disk.
 pub(crate) fn antigravity_installed() -> bool {
     antigravity::is_managed_installed()
+}
+
+/// Native turns have a terminal result even when a tool never reports its own result.
+pub(crate) fn uses_native_protocol(cfg: &crate::settings::ProviderConfig) -> bool {
+    cfg.is_acp()
+        && backend::BackendKind::detect(&cfg.effective_acp_command()) != backend::BackendKind::Acp
 }
 
 /// Whether `cfg`'s agent can start without installing anything first, i.e. it is set up on this
@@ -1505,15 +1517,20 @@ async fn spawn_conn(
     if !needs_history {
         sessions::remember(session_key, command_line, cwd, &session_id);
     }
-    if needs_history && let Some(options) = res.get("configOptions") {
-        config_options::remember_defaults(command_line, options);
+    let mut legacy_modes = res.get("modes").cloned().unwrap_or(Value::Null);
+    let raw_options = res.get("configOptions").cloned().unwrap_or(Value::Null);
+    if needs_history {
+        let defaults = modes::with_legacy_mode_option(&raw_options, &legacy_modes);
+        if defaults.as_array().is_some_and(|a| !a.is_empty()) {
+            config_options::remember_defaults(command_line, &defaults);
+        }
     }
     // What the composer showed for this chat before: when its agent ran last, or what was
     // picked from the remembered options while it launched (falling back to the last-used
     // permission mode for this agent).
     let previous = config_options::options_for_launch(session_key, command_line);
     let available_models = parse_available_models(&res);
-    let mut config_options = res.get("configOptions").cloned().unwrap_or(Value::Null);
+    let mut config_options = raw_options;
     config_options = set_matching_config_option(
         &stdin,
         &next_id,
@@ -1546,11 +1563,20 @@ async fn spawn_conn(
     } else {
         config_options
     };
-    *modes.lock().unwrap_or_else(|e| e.into_inner()) = ModeState::new(
-        config_options,
-        res.get("modes").cloned().unwrap_or(Value::Null),
-    )
-    .published_as(session_key, command_line);
+    if !previous.is_empty() {
+        modes::restore_legacy_mode(
+            &stdin,
+            &next_id,
+            &pending,
+            &session_id,
+            &config_options,
+            &mut legacy_modes,
+            &previous,
+        )
+        .await;
+    }
+    *modes.lock().unwrap_or_else(|e| e.into_inner()) =
+        ModeState::new(config_options, legacy_modes).published_as(session_key, command_line);
 
     let handles = ConnHandles {
         stdin,
@@ -2113,6 +2139,11 @@ async fn run_prompt(
                 }
                 maybe = perm_rx.recv() => {
                     if let Some(pr) = maybe {
+                        let current_mode = handles
+                            .modes
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .current_permission_mode();
                         handle_permission(
                             &handles.stdin,
                             event_tx.clone(),
@@ -2121,6 +2152,7 @@ async fn run_prompt(
                             &mut bash_allowlist,
                             &mut allowed_tools,
                             plan_mode,
+                            current_mode.as_deref(),
                             &cancel,
                             &mut auto_approve,
                             pr,
@@ -2345,6 +2377,11 @@ async fn run_attach(
                 _ = &mut end_rx => break,
                 maybe = perm_rx.recv() => {
                     if let Some(pr) = maybe {
+                        let current_mode = handles
+                            .modes
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .current_permission_mode();
                         handle_permission(
                             &handles.stdin,
                             event_tx.clone(),
@@ -2353,6 +2390,7 @@ async fn run_attach(
                             &mut bash_allowlist,
                             &mut allowed_tools,
                             plan_mode,
+                            current_mode.as_deref(),
                             &cancel,
                             &mut auto_approve,
                             pr,

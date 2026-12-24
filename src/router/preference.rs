@@ -323,6 +323,8 @@ mod tests {
     }
     fn user(text: &str) -> ChatMessage {
         ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: text.into(),
             is_summary: false,

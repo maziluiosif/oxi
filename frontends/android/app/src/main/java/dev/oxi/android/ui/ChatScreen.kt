@@ -1,9 +1,12 @@
 package dev.oxi.android.ui
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.core.content.ContextCompat
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -54,8 +58,13 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Edit
@@ -102,6 +111,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.oxi.android.Approval
 import dev.oxi.android.Block
+import dev.oxi.android.approvalTitle
+import dev.oxi.android.ConnState
 import dev.oxi.android.MainActivity
 import dev.oxi.android.Message
 import dev.oxi.android.Todo
@@ -115,6 +126,8 @@ import dev.oxi.android.OpenChat
 import dev.oxi.android.OxiViewModel
 import dev.oxi.android.PendingAttachment
 import dev.oxi.android.UiState
+import dev.oxi.android.VoiceState
+import dev.oxi.android.isPreviousChapterHandoff
 
 @Composable
 fun ChatScreen(vm: OxiViewModel, state: UiState) {
@@ -125,10 +138,22 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
     var draft by remember(chat.root, chat.id, chat.draftSeed) { mutableStateOf(vm.draftFor(chat)) }
     var picker by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf(false) }
+    var schedules by remember { mutableStateOf(false) }
+    var memorySheet by remember { mutableStateOf(false) }
+    val assistant = state.assistant?.takeIf { state.onAssistant }
     var zoom by remember { mutableStateOf<ImageBitmap?>(null) }
     val images by vm.images.collectAsState()
+    val imageErrors by vm.imageErrors.collectAsState()
     val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PICK)) { vm.attach(it) }
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.attach(it) }
+    val recordAudioPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) vm.startVoice(draft)
+        else vm.toast("Allow microphone access to use voice input")
+    }
+    val startVoice = {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (granted) vm.startVoice(draft) else recordAudioPerm.launch(Manifest.permission.RECORD_AUDIO)
+    }
     val list = rememberLazyListState()
     // Jump to the end once the transcript has loaded, then follow only from the bottom.
     var opened by remember(chat.id) { mutableStateOf(false) }
@@ -146,19 +171,123 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress to atBottom }.collect { (scrolling, bottom) -> if (scrolling) follow = bottom }
     }
+    val hasArchived = assistant != null && chat.archivedChapters.isNotEmpty()
+    val hideActiveHandoff = hasArchived && chat.messages.firstOrNull()?.let(::isPreviousChapterHandoff) == true
+    val activeVisibleStart = if (hideActiveHandoff) 1 else 0
+    val prefixItemCount = if (assistant == null) 0 else {
+        var count = 0
+        if (chat.loadingPreviousChapter || chat.oldestPreviousChapter != null) count += 1
+        chat.archivedChapters.forEachIndexed { ci, ch ->
+            if (ci > 0) count += 1
+            val start = if (ci > 0 && ch.messages.firstOrNull()?.let(::isPreviousChapterHandoff) == true) 1 else 0
+            count += (ch.messages.size - start).coerceAtLeast(0)
+        }
+        if (hasArchived) count += 1
+        count
+    }
+    val lastActiveListIndex = (prefixItemCount + (chat.messages.size - activeVisibleStart) - 1).coerceAtLeast(0)
     val contentKey = chat.messages.size to (chat.messages.lastOrNull()?.let(::contentSize) ?: 0)
     LaunchedEffect(contentKey, chat.approval, chat.messages.lastOrNull()?.let(::latestTodoArgsOf)) {
         if ((follow || !opened) && chat.messages.isNotEmpty()) {
-            list.scrollToItem(chat.messages.lastIndex, Int.MAX_VALUE / 2)
+            list.scrollToItem(lastActiveListIndex, Int.MAX_VALUE / 2)
             opened = true
         }
     }
+    // Preserve scroll position when older chapters are prepended above the viewport.
+    var prevArchivedCount by remember(chat.id) { mutableStateOf(chat.archivedChapters.size) }
+    var prevFirstVisibleKey by remember(chat.id) { mutableStateOf<Any?>(null) }
+    var prevFirstVisibleOffset by remember(chat.id) { mutableStateOf(0) }
+    LaunchedEffect(list) {
+        snapshotFlow { list.layoutInfo.visibleItemsInfo.firstOrNull()?.let { it.key to it.offset } }
+            .collect { pair ->
+                if (pair != null) {
+                    prevFirstVisibleKey = pair.first
+                    prevFirstVisibleOffset = pair.second
+                }
+            }
+    }
+    LaunchedEffect(chat.archivedChapters.size) {
+        val grew = chat.archivedChapters.size > prevArchivedCount
+        prevArchivedCount = chat.archivedChapters.size
+        val anchorKey = prevFirstVisibleKey
+        val anchorOffset = (-prevFirstVisibleOffset).coerceAtLeast(0)
+        if (grew && !follow && anchorKey != null) {
+            val idx = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == anchorKey }?.index
+                ?: run {
+                    // Locate the previously visible key in the flat item sequence.
+                    var pos = 0
+                    var found = -1
+                    if (assistant != null && (chat.loadingPreviousChapter || chat.oldestPreviousChapter != null)) pos += 1
+                    for ((ci, ch) in chat.archivedChapters.withIndex()) {
+                        if (ci > 0) {
+                            if ("div:${ch.id}" == anchorKey) { found = pos; break }
+                            pos += 1
+                        }
+                        val start = if (ci > 0 && ch.messages.firstOrNull()?.let(::isPreviousChapterHandoff) == true) 1 else 0
+                        for (mi in start until ch.messages.size) {
+                            if ("${ch.id}:$mi" == anchorKey) { found = pos; break }
+                            pos += 1
+                        }
+                        if (found >= 0) break
+                    }
+                    if (found < 0 && hasArchived) {
+                        if ("div:active" == anchorKey) found = pos
+                        pos += 1
+                    }
+                    if (found < 0) {
+                        for (mi in activeVisibleStart until chat.messages.size) {
+                            if ("active:$mi" == anchorKey) { found = pos; break }
+                            pos += 1
+                        }
+                    }
+                    found
+                }
+            if (idx >= 0) list.scrollToItem(idx, anchorOffset)
+        }
+    }
+    LaunchedEffect(list, opened, chat.oldestPreviousChapter, chat.loadingPreviousChapter) {
+        if (assistant == null || !opened || chat.loadingPreviousChapter || chat.oldestPreviousChapter == null) return@LaunchedEffect
+        snapshotFlow { list.firstVisibleItemIndex }.collect { idx ->
+            if (idx <= 1 && !chat.loadingPreviousChapter && chat.oldestPreviousChapter != null) {
+                vm.loadPreviousChapter()
+            }
+        }
+    }
     LaunchedEffect(chat.id == null) {
-        if (chat.id == null && chat.messages.isEmpty()) list.scrollToItem(0)
+        if (chat.id == null && chat.messages.isEmpty() && !hasArchived) list.scrollToItem(0)
     }
 
     Column(Modifier.fillMaxSize().background(Oxi.bg).imePadding()) {
-        TopBar(
+        if (assistant != null) TopBar(
+            title = "Assistant",
+            subtitle = listOfNotNull(
+                state.active?.name?.takeIf { state.servers.size > 1 },
+                when (state.conn) {
+                    is ConnState.Failed -> "offline, retrying"
+                    ConnState.Connecting -> "connecting…"
+                    else -> null
+                },
+                if (assistant.context?.compacting == true) "compacting…" else chat.contextPct?.let { "$it% context" },
+            ).joinToString(" · "),
+            leading = { Icon(Icons.Rounded.AutoAwesome, null, tint = Oxi.copper, modifier = Modifier.padding(end = 8.dp).size(20.dp)) },
+            actions = {
+                IconButton(onClick = { vm.openProjects() }) { Icon(Icons.Rounded.Folder, "Projects", tint = Oxi.muted) }
+                if (assistant.memorySupported || assistant.context != null) {
+                    IconButton(onClick = { memorySheet = true }) {
+                        Icon(
+                            Icons.Rounded.Psychology,
+                            "Memory and context",
+                            tint = if (assistant.context?.compacting == true) Oxi.copper else Oxi.muted,
+                        )
+                    }
+                }
+                IconButton(onClick = { schedules = true }) {
+                    Icon(Icons.Rounded.Schedule, "Scheduled", tint = if (assistant.nextRun != null) Oxi.copper else Oxi.muted)
+                }
+                if (chat.id != null) IconButton(onClick = { vm.freshAssistant() }) { Icon(Icons.Rounded.AddComment, "Start fresh", tint = Oxi.muted) }
+                ServerSwitchButton(vm, state)
+            },
+        ) else TopBar(
             title = chat.title.ifBlank { "New chat" },
             subtitle = listOfNotNull(
                 state.active?.name?.takeIf { state.servers.size > 1 },
@@ -172,10 +301,16 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
                 ServerSwitchButton(vm, state)
             },
         )
+        if (assistant != null && (assistant.fallback || state.hubStatus != null)) {
+            val label = if (assistant.fallback) "Running on fallback · ${state.active?.name} → ${assistant.hosts.firstOrNull().orEmpty()} · " else ""
+            Text(label + (state.hubStatus ?: "Sync pending"), color = Oxi.copper, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (chat.loading && chat.messages.isEmpty()) {
+            if (chat.loading && chat.messages.isEmpty() && !hasArchived) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center), color = Oxi.copper)
-            } else if (chat.messages.isEmpty()) {
+            } else if (chat.messages.isEmpty() && !hasArchived && assistant != null) {
+                EmptyAssistant(Modifier.align(Alignment.Center)) { draft = it; vm.setDraft(chat, it) }
+            } else if (chat.messages.isEmpty() && !hasArchived) {
                 EmptyChat(chat, Modifier.align(Alignment.Center))
             }
             LazyColumn(
@@ -184,14 +319,76 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                itemsIndexed(chat.messages) { index, message ->
+                if (assistant != null) {
+                    if (chat.loadingPreviousChapter || chat.oldestPreviousChapter != null) {
+                        item(key = "load_prev_chapter") {
+                            Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                                if (chat.loadingPreviousChapter) {
+                                    Text("Loading earlier chapter…", style = MaterialTheme.typography.labelSmall, color = Oxi.muted)
+                                } else {
+                                    Text(
+                                        "Load earlier chapter",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Oxi.muted,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable { vm.loadPreviousChapter() }
+                                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    chat.archivedChapters.forEachIndexed { ci, chapter ->
+                        if (ci > 0) {
+                            val prevAt = chat.archivedChapters[ci - 1].rotatedAt
+                            val dividerAt = chapter.previousChapter?.rotatedAt?.takeIf { it > 0L } ?: prevAt
+                            item(key = "div:${chapter.id}") {
+                                ChapterDividerRow(dividerAt)
+                            }
+                        }
+                        val startIdx = if (ci > 0 && chapter.messages.firstOrNull()?.let(::isPreviousChapterHandoff) == true) 1 else 0
+                        val visible = chapter.messages.drop(startIdx)
+                        itemsIndexed(
+                            visible,
+                            key = { offset, _ -> "${chapter.id}:${startIdx + offset}" },
+                        ) { offset, message ->
+                            val index = startIdx + offset
+                            when (message) {
+                                is Message.User -> when {
+                                    message.report -> ReportRow(message)
+                                    message.summary -> SummaryRow(message)
+                                    else -> UserBubble(message, index, chapter.id, vm, images) { zoom = it }
+                                }
+                                is Message.Assistant -> AssistantMessage(message, live = false, vm, images, imageErrors) { zoom = it }
+                            }
+                        }
+                    }
+                    if (hasArchived) {
+                        val fallbackAt = chat.archivedChapters.lastOrNull()?.rotatedAt ?: 0L
+                        val activeDividerAt = chat.previousChapter?.rotatedAt?.takeIf { it > 0L } ?: fallbackAt
+                        item(key = "div:active") {
+                            ChapterDividerRow(activeDividerAt)
+                        }
+                    }
+                }
+                val activeMessages = chat.messages.drop(activeVisibleStart)
+                itemsIndexed(
+                    activeMessages,
+                    key = { offset, _ -> "active:${activeVisibleStart + offset}" },
+                ) { offset, message ->
+                    val index = activeVisibleStart + offset
                     when (message) {
-                        is Message.User -> UserBubble(message, index, chat.id, vm, images) { zoom = it }
-                        is Message.Assistant -> AssistantMessage(message, live = chat.running && index == chat.messages.lastIndex, vm, images) { zoom = it }
+                        is Message.User -> when {
+                            message.report -> ReportRow(message)
+                            message.summary -> SummaryRow(message)
+                            else -> UserBubble(message, index, chat.id, vm, images) { zoom = it }
+                        }
+                        is Message.Assistant -> AssistantMessage(message, live = chat.running && index == chat.messages.lastIndex, vm, images, imageErrors) { zoom = it }
                     }
                 }
                 if (chat.status != null || chat.error != null) {
-                    item {
+                    item(key = "status_error") {
                         Text(
                             chat.error ?: chat.status ?: "",
                             color = if (chat.error != null) Oxi.red else Oxi.yellow,
@@ -209,11 +406,12 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
                         .clip(CircleShape)
                         .background(Oxi.raised)
                         .border(1.dp, Oxi.line, CircleShape)
-                        .clickable { follow = true; scope.launch { list.scrollToItem(chat.messages.lastIndex, Int.MAX_VALUE / 2) } },
+                        .clickable { follow = true; scope.launch { list.scrollToItem(lastActiveListIndex, Int.MAX_VALUE / 2) } },
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.Rounded.ArrowDownward, "Jump to the end", tint = Oxi.text, modifier = Modifier.size(18.dp)) }
             }
         }
+        if (assistant != null) ActivityStrip(assistant.activity) { vm.openActivity(it) }
         val todoArgs = remember(chat.messages) { latestTodoArgs(chat.messages) }
         val todos = remember(todoArgs) { parseTodos(todoArgs) }
         if (todos != null && (chat.running || todos.any { it.status != "completed" })) TodoStrip(todos)
@@ -221,12 +419,15 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
         Composer(
             chat = chat,
             draft = draft,
+            voice = state.voice,
+            voiceSupported = "voice" in state.features,
             onDraft = { draft = it; vm.setDraft(chat, it) },
             onSend = {
-                vm.setDraft(chat, "")
-                vm.send(draft)
-                draft = ""
-                (context as? MainActivity)?.askForNotifications()
+                // BasicTextField includes composing text in onValueChange. The server
+                // acknowledgement refreshes draftSeed, ending that composition.
+                if (vm.send(draft)) {
+                    (context as? MainActivity)?.askForNotifications()
+                }
             },
             onStop = { vm.cancel() },
             onPicker = { picker = true },
@@ -236,9 +437,17 @@ fun ChatScreen(vm: OxiViewModel, state: UiState) {
             onFiles = { pickFiles.launch(arrayOf("*/*")) },
             onRemove = { vm.removeAttachment(it) },
             onEvidence = { vm.setEvidence(!chat.evidence) },
+            onVoiceStart = startVoice,
+            onVoiceStop = { sendAfter ->
+                vm.stopVoice(sendAfter)
+                if (sendAfter) (context as? MainActivity)?.askForNotifications()
+            },
+            onVoiceCancel = { vm.cancelVoice() },
         )
     }
     zoom?.let { ImageZoom(it) { zoom = null } }
+    if (schedules) SchedulesSheet(vm, state) { schedules = false }
+    if (memorySheet) MemorySheet(vm, state) { memorySheet = false }
     if (picker) ProviderSheet(vm, state, chat) { picker = false }
     if (rename) {
         var title by remember { mutableStateOf(chat.title) }
@@ -328,15 +537,25 @@ private fun AssistantMessage(
     live: Boolean,
     vm: OxiViewModel,
     images: Map<String, ImageBitmap?>,
+    imageErrors: Map<String, String>,
     onZoom: (ImageBitmap) -> Unit,
 ) {
+    val media = remember(vm, images, imageErrors, onZoom) {
+        MarkdownMedia(
+            vm = vm,
+            images = images,
+            imageErrors = imageErrors,
+            onZoom = onZoom,
+            onOpenFile = { dest -> vm.openFileLink(dest, onZoom) },
+        )
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // Consecutive tool calls read as one group.
         var i = 0
         val blocks = m.blocks
         while (i < blocks.size) {
             when (val b = blocks[i]) {
-                is Block.Answer -> if (b.text.isNotBlank()) Markdown(b.text)
+                is Block.Answer -> if (b.text.isNotBlank()) Markdown(b.text, media = media)
                 is Block.Thinking -> if (b.text.isNotBlank()) ThinkingRow(b.text, live && i == blocks.lastIndex)
                 is Block.Tool -> {
                     val group = mutableListOf<Block.Tool>()
@@ -519,6 +738,13 @@ private fun toolVerb(t: Block.Tool): String {
         t.kind == "search" || n == "grep" || n == "glob" || n == "find" -> "Search"
         t.kind == "fetch" || n.contains("fetch") || n.contains("web") -> "Fetch"
         n == "todo_write" || n.contains("todo") -> "Plan"
+        n.endsWith("start_work") -> "Start work"
+        n.endsWith("message_chat") -> "Message chat"
+        n.endsWith("list_projects") -> "Look at projects"
+        n.endsWith("list_chats") -> "Look at chats"
+        n.endsWith("schedule_create") -> "Schedule"
+        n.endsWith("schedule_update") -> "Change schedule"
+        n.endsWith("schedule_delete") -> "Delete schedule"
         else -> t.name.replaceFirstChar { it.uppercase() }.ifBlank { "Tool" }
     }
 }
@@ -613,7 +839,7 @@ private fun ApprovalCard(a: Approval, vm: OxiViewModel) {
             .border(1.dp, Oxi.yellow.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
             .padding(14.dp)
     ) {
-        Text("Allow ${a.tool}?", style = MaterialTheme.typography.titleSmall, color = Oxi.yellow)
+        Text(approvalTitle(a.tool), style = MaterialTheme.typography.titleSmall, color = Oxi.yellow)
         Text(
             a.summary,
             style = MonoSmall,
@@ -658,6 +884,8 @@ fun Pill(text: String, primary: Boolean = false, danger: Boolean = false, onClic
 private fun Composer(
     chat: OpenChat,
     draft: String,
+    voice: VoiceState,
+    voiceSupported: Boolean,
     onDraft: (String) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
@@ -668,6 +896,9 @@ private fun Composer(
     onFiles: () -> Unit,
     onRemove: (PendingAttachment) -> Unit,
     onEvidence: () -> Unit,
+    onVoiceStart: () -> Unit,
+    onVoiceStop: (Boolean) -> Unit,
+    onVoiceCancel: () -> Unit,
 ) {
     var attachMenu by remember { mutableStateOf(false) }
     Column(
@@ -677,9 +908,13 @@ private fun Composer(
             .padding(start = 12.dp, end = 12.dp, bottom = 10.dp, top = 4.dp)
             .clip(RoundedCornerShape(22.dp))
             .background(Oxi.surface)
-            .border(1.dp, Oxi.line, RoundedCornerShape(22.dp))
+            .border(1.dp, if (voice is VoiceState.Recording) Oxi.copper.copy(alpha = 0.55f) else Oxi.line, RoundedCornerShape(22.dp))
             .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp)
     ) {
+        if (voice !is VoiceState.Idle) {
+            VoiceBar(voice, onStop = onVoiceStop, onCancel = onVoiceCancel)
+            return@Column
+        }
         if (chat.attachments.isNotEmpty() || chat.attaching > 0) {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(end = 8.dp, bottom = 8.dp),
@@ -692,6 +927,7 @@ private fun Composer(
         }
         BasicTextField(
             value = draft,
+            readOnly = chat.sending,
             onValueChange = onDraft,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = Oxi.text),
             cursorBrush = SolidColor(Oxi.copper),
@@ -769,7 +1005,12 @@ private fun Composer(
             if (chat.queued > 0) {
                 Text("${chat.queued} queued", style = MaterialTheme.typography.labelSmall, color = Oxi.faint, maxLines = 1, modifier = Modifier.padding(start = 4.dp))
             }
-            Spacer(Modifier.width(6.dp))
+            if (voiceSupported) {
+                IconButton(onClick = onVoiceStart, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.Mic, "Voice input", tint = Oxi.muted, modifier = Modifier.size(20.dp))
+                }
+            }
+            Spacer(Modifier.width(4.dp))
             if (chat.running && draft.isBlank() && chat.attachments.isEmpty()) {
                 RoundButton(Icons.Rounded.Stop, "Stop", Oxi.raised, Oxi.text, onStop)
             } else {
@@ -781,6 +1022,114 @@ private fun Composer(
                     if (enabled) Color(0xFF1A0E05) else Oxi.faint,
                     onClick = { if (enabled) onSend() },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceBar(
+    voice: VoiceState,
+    onStop: (Boolean) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val backendLabel = when (voice) {
+        is VoiceState.Starting -> voice.backend
+        is VoiceState.Recording -> voice.backend
+        is VoiceState.Transcribing -> voice.backend
+        VoiceState.Idle -> ""
+    }.let {
+        when (it) {
+            "claude" -> "Claude"
+            "codex" -> "Codex"
+            "local" -> "Whisper"
+            else -> it
+        }
+    }
+    val liveText = when (voice) {
+        is VoiceState.Recording -> voice.liveText
+        is VoiceState.Transcribing -> voice.liveText
+        else -> ""
+    }
+    Column(Modifier.fillMaxWidth().padding(end = 4.dp)) {
+        if (liveText.isNotBlank()) {
+            Text(
+                liveText,
+                style = MaterialTheme.typography.bodyLarge,
+                color = Oxi.text,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(bottom = 8.dp, end = 6.dp),
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            IconButton(onClick = onCancel, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Rounded.Close, "Cancel recording", tint = Oxi.muted, modifier = Modifier.size(20.dp))
+            }
+            when (voice) {
+                is VoiceState.Starting -> {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Oxi.copper)
+                    Text(
+                        "Connecting $backendLabel…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Oxi.muted,
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                    )
+                }
+                is VoiceState.Transcribing -> {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Oxi.copper)
+                    Text(
+                        "Transcribing with $backendLabel…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Oxi.muted,
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                    )
+                }
+                is VoiceState.Recording -> {
+                    var elapsedSecs by remember(voice.startedAtMs) { mutableStateOf(0L) }
+                    LaunchedEffect(voice.startedAtMs) {
+                        while (true) {
+                            elapsedSecs = ((System.currentTimeMillis() - voice.startedAtMs) / 1000L).coerceAtLeast(0L)
+                            delay(500)
+                        }
+                    }
+                    val pulse by rememberInfiniteTransition(label = "rec").animateFloat(
+                        initialValue = 0.4f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+                        label = "dot",
+                    )
+                    Box(Modifier.size(8.dp).alpha(pulse).clip(CircleShape).background(Oxi.copper))
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.height(18.dp),
+                    ) {
+                        val weights = floatArrayOf(0.45f, 0.75f, 1f, 0.8f, 0.5f)
+                        weights.forEach { w ->
+                            val barH = (4f + 14f * (voice.level * w).coerceIn(0f, 1f)).dp
+                            Box(
+                                Modifier
+                                    .width(3.dp)
+                                    .height(barH)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Oxi.copper),
+                            )
+                        }
+                    }
+                    Text(
+                        "%d:%02d · %s".format(elapsedSecs / 60, elapsedSecs % 60, backendLabel),
+                        style = MonoSmall,
+                        color = Oxi.muted,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                    )
+                    RoundButton(Icons.Rounded.Check, "Insert transcript", Oxi.raised, Oxi.text) { onStop(false) }
+                    Spacer(Modifier.width(6.dp))
+                    RoundButton(Icons.Rounded.ArrowUpward, "Stop and send", Oxi.copper, Color(0xFF1A0E05)) { onStop(true) }
+                }
+                VoiceState.Idle -> Unit
             }
         }
     }
@@ -902,6 +1251,24 @@ private fun ProviderSheet(vm: OxiViewModel, state: UiState, chat: OpenChat, onDi
                     ) {
                         Text(model, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = Oxi.mono), modifier = Modifier.weight(1f))
                         if (model == chat.config?.model) Icon(Icons.Rounded.Check, null, tint = Oxi.copper)
+                    }
+                }
+            }
+            val voiceInfo = state.voiceInfo
+            if ("voice" in state.features && voiceInfo != null && voiceInfo.available.isNotEmpty()) {
+                val activeVoice = state.effectiveVoiceBackend
+                item {
+                    Spacer(Modifier.height(8.dp))
+                    SectionLabelPadded("Voice input")
+                }
+                item {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        voiceInfo.available.forEach { id ->
+                            Pill(voiceInfo.label(id), primary = id == activeVoice) { vm.setVoiceBackend(id) }
+                        }
                     }
                 }
             }

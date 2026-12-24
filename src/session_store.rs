@@ -200,6 +200,7 @@ fn unloaded_session(session: LoadedSession) -> Session {
         agent_context: None,
         wire_cache: None,
         disk_mtime: Some(session.modified),
+        previous_chapter: None,
     }
 }
 
@@ -223,6 +224,7 @@ pub fn load_session(path: &str) -> Option<Session> {
         agent_context: None,
         wire_cache,
         disk_mtime: Some(summary.modified),
+        previous_chapter: loaded.previous_chapter,
     })
 }
 
@@ -358,6 +360,7 @@ mod tests {
             wire_cache: None,
             modified: SystemTime::now(),
             disk_mtime: None,
+            previous_chapter: None,
         };
         save_session_messages(&slashed, &mut session).unwrap();
 
@@ -430,6 +433,8 @@ mod tests {
     #[test]
     fn dedupe_trailing_duplicate_messages_removes_repeated_history() {
         let user = ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::User,
             text: "hello".into(),
             is_summary: false,
@@ -446,6 +451,8 @@ mod tests {
             evidence: None,
         };
         let assistant = ChatMessage {
+            msg_id: crate::model::new_message_id(),
+            created_at: chrono::Utc::now().timestamp_micros(),
             role: MsgRole::Assistant,
             text: String::new(),
             is_summary: false,
@@ -483,6 +490,8 @@ mod tests {
     fn dedupe_trailing_duplicate_messages_keeps_distinct_history() {
         let mut messages = vec![
             ChatMessage {
+                msg_id: crate::model::new_message_id(),
+                created_at: chrono::Utc::now().timestamp_micros(),
                 role: MsgRole::User,
                 text: "hello".into(),
                 is_summary: false,
@@ -496,6 +505,8 @@ mod tests {
                 evidence: None,
             },
             ChatMessage {
+                msg_id: crate::model::new_message_id(),
+                created_at: chrono::Utc::now().timestamp_micros(),
                 role: MsgRole::Assistant,
                 text: String::new(),
                 is_summary: false,
@@ -509,6 +520,8 @@ mod tests {
                 evidence: None,
             },
             ChatMessage {
+                msg_id: crate::model::new_message_id(),
+                created_at: chrono::Utc::now().timestamp_micros(),
                 role: MsgRole::User,
                 text: "hello".into(),
                 is_summary: false,
@@ -522,6 +535,8 @@ mod tests {
                 evidence: None,
             },
             ChatMessage {
+                msg_id: crate::model::new_message_id(),
+                created_at: chrono::Utc::now().timestamp_micros(),
                 role: MsgRole::Assistant,
                 text: String::new(),
                 is_summary: false,
@@ -563,6 +578,7 @@ mod tests {
             }),
             modified: SystemTime::now(),
             disk_mtime: None,
+            previous_chapter: None,
         };
 
         save_session_messages(root.to_str().unwrap(), &mut session).unwrap();
@@ -603,6 +619,7 @@ mod tests {
             wire_cache: None,
             disk_mtime: None,
             modified: SystemTime::now(),
+            previous_chapter: None,
         };
 
         save_session_messages(root.to_str().unwrap(), &mut session).unwrap();
@@ -638,6 +655,7 @@ mod tests {
             wire_cache: None,
             disk_mtime: None,
             modified: SystemTime::now(),
+            previous_chapter: None,
         };
 
         save_session_messages(root.to_str().unwrap(), &mut session).unwrap();
@@ -674,6 +692,7 @@ mod tests {
             wire_cache: None,
             disk_mtime: None,
             modified: SystemTime::now(),
+            previous_chapter: None,
         };
         let mut ours = session_with(&["one"]);
         save_session_messages(root.to_str().unwrap(), &mut ours).unwrap();
@@ -719,6 +738,7 @@ mod tests {
             wire_cache: None,
             disk_mtime: None,
             modified: SystemTime::now(),
+            previous_chapter: None,
         };
         let mut first = session_for("seed");
         save_session_messages(root.to_str().unwrap(), &mut first).unwrap();
@@ -768,6 +788,8 @@ mod tests {
             config: None,
             messages: vec![
                 ChatMessage {
+                    msg_id: crate::model::new_message_id(),
+                    created_at: chrono::Utc::now().timestamp_micros(),
                     role: MsgRole::User,
                     text: "look".into(),
                     is_summary: false,
@@ -784,6 +806,8 @@ mod tests {
                     evidence: None,
                 },
                 ChatMessage {
+                    msg_id: crate::model::new_message_id(),
+                    created_at: chrono::Utc::now().timestamp_micros(),
                     role: MsgRole::Assistant,
                     text: String::new(),
                     is_summary: false,
@@ -821,6 +845,7 @@ mod tests {
             wire_cache: None,
             disk_mtime: None,
             modified: SystemTime::now(),
+            previous_chapter: None,
         };
 
         save_session_messages(root.to_str().unwrap(), &mut session).unwrap();
@@ -843,6 +868,8 @@ mod tests {
             config: None,
             messages: vec![
                 ChatMessage {
+                    msg_id: crate::model::new_message_id(),
+                    created_at: chrono::Utc::now().timestamp_micros(),
                     role: MsgRole::User,
                     text: "hello".into(),
                     is_summary: false,
@@ -856,6 +883,8 @@ mod tests {
                     evidence: None,
                 },
                 ChatMessage {
+                    msg_id: crate::model::new_message_id(),
+                    created_at: chrono::Utc::now().timestamp_micros(),
                     role: MsgRole::Assistant,
                     text: String::new(),
                     is_summary: false,
@@ -879,6 +908,7 @@ mod tests {
             wire_cache: None,
             disk_mtime: None,
             modified: SystemTime::now(),
+            previous_chapter: None,
         };
 
         save_session_messages(root.to_str().unwrap(), &mut session).unwrap();

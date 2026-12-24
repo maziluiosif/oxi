@@ -1418,6 +1418,35 @@ mod layout_tests {
     }
 
     #[test]
+    fn preedit_is_in_the_composer_before_send_and_commit_replaces_it() {
+        let ctx = egui::Context::default();
+        let id = Id::new("composer_input");
+        let mut input = String::new();
+        for (event, expected) in [
+            (
+                egui::ImeEvent::Preedit {
+                    text: "ciornă".into(),
+                    active_range_chars: None,
+                },
+                "ciornă",
+            ),
+            (egui::ImeEvent::Commit("final".into()), "final"),
+        ] {
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::Ime(event)],
+                    ..Default::default()
+                },
+                |ui| {
+                    ctx.memory_mut(|m| m.request_focus(id));
+                    composer_text_edit(ui, &mut input, id, false, false);
+                },
+            );
+            assert_eq!(input, expected);
+        }
+    }
+
+    #[test]
     fn enter_preserves_mid_draft_text_and_selection_until_send() {
         for (modifiers, end, expected) in [
             (egui::Modifiers::NONE, 2, "a nice prompt"),

@@ -385,6 +385,12 @@ fn chats_of_workers_and_other_worktrees_are_never_listed() {
     let task = crate::app::remote::DaemonDelegationRow {
         host: crate::app::remote::LOCAL_MACHINE.to_owned(),
         parent: "lead".to_owned(),
+        parent_root: String::new(),
+        work_root: String::new(),
+        activity: None,
+        needs_approval: false,
+        started_at: None,
+        resumable: false,
         status: crate::delegation::Status {
             task: "t1".to_owned(),
             state: crate::delegation::TaskState::Running,

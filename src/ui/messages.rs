@@ -311,6 +311,97 @@ fn has_visible_assistant_content(blocks: &[AssistantBlock], streaming: bool) -> 
     })
 }
 
+fn summary_card_title(text: &str) -> &'static str {
+    if text
+        .trim_start()
+        .starts_with("Continued from previous chapter")
+    {
+        "Previous chapter"
+    } else {
+        "Conversation summary"
+    }
+}
+
+/// Whether `msg` is the synthetic index-0 handoff summary created when rotating an Assistant
+/// chapter (hidden in the UI when represented by the chapter divider bar).
+pub fn is_previous_chapter_handoff(msg: &ChatMessage) -> bool {
+    msg.role == MsgRole::User
+        && msg.is_summary
+        && msg
+            .text
+            .trim_start()
+            .starts_with("Continued from previous chapter")
+}
+
+/// Short label for the simple non-interactive chapter rotation divider bar.
+pub fn chapter_divider_label(rotated_at: i64) -> String {
+    if rotated_at > 0
+        && let Some(dt) = chrono::DateTime::from_timestamp(rotated_at, 0)
+    {
+        let date = dt.with_timezone(&chrono::Local).format("%b %-d");
+        return format!("New chapter · {date} · Context reset");
+    }
+    "New chapter · Context reset".to_string()
+}
+
+/// Render a simple, non-interactive divider bar marking a chapter rotation.
+pub fn render_chapter_divider(ui: &mut Ui, rotated_at: i64) {
+    let col_w = content_wrap_width(ui);
+    let label = chapter_divider_label(rotated_at);
+    ui.add_space(10.0);
+    ui.allocate_ui_with_layout(
+        egui::vec2(col_w, 24.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let rect = ui.max_rect();
+            let center_y = rect.center().y;
+            let rule_stroke = Stroke::new(1.0, c_border_subtle());
+            let font_id = egui::FontId::proportional(FS_TINY);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(label.clone(), font_id, c_text_muted());
+            let pill_pad = egui::vec2(10.0, 3.0);
+            let pill_size = galley.size() + pill_pad * 2.0;
+            let pill_rect = egui::Rect::from_center_size(rect.center(), pill_size);
+            let gap = 8.0;
+            let left_end = (pill_rect.left() - gap).max(rect.left());
+            let right_start = (pill_rect.right() + gap).min(rect.right());
+            let painter = ui.painter();
+            if left_end > rect.left() {
+                painter.line_segment(
+                    [
+                        egui::pos2(rect.left(), center_y),
+                        egui::pos2(left_end, center_y),
+                    ],
+                    rule_stroke,
+                );
+            }
+            if rect.right() > right_start {
+                painter.line_segment(
+                    [
+                        egui::pos2(right_start, center_y),
+                        egui::pos2(rect.right(), center_y),
+                    ],
+                    rule_stroke,
+                );
+            }
+            painter.rect(
+                pill_rect,
+                CornerRadius::same((pill_size.y * 0.5) as u8),
+                c_bg_elevated_2(),
+                rule_stroke,
+                egui::StrokeKind::Inside,
+            );
+            painter.galley(
+                egui::pos2(pill_rect.left() + pill_pad.x, pill_rect.top() + pill_pad.y),
+                galley,
+                c_text_muted(),
+            );
+        },
+    );
+    ui.add_space(10.0);
+}
+
 pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::Response {
     let col_w = content_wrap_width(ui);
 
@@ -328,7 +419,7 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
                         if crate::ui::chrome::disclosure_row(
                             ui,
                             ui.id().with(("summary", msg_idx)),
-                            "Conversation summary",
+                            summary_card_title(&msg.text),
                             false,
                         ) {
                             ui.add_space(6.0);
@@ -425,8 +516,9 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
         // Quiet action row under the user bubble (fixed height so there is zero layout shift):
         // dimmed at rest to keep long chats calm, full contrast while hovering the message.
         let busy = turn_busy(ui.ctx());
+        let archived = rendering_archived(ui.ctx());
         let plain_text = crate::app::mentions::strip_mention_context(&msg.text).to_owned();
-        let copy_id = Id::new(("user_footer_copy", msg_idx));
+        let copy_id = ui.id().with("user_footer_copy");
         let copied = crate::ui::chrome::copied_recently(ui.ctx(), copy_id);
         let action_band = egui::Rect::from_min_max(
             egui::pos2(
@@ -439,7 +531,7 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
             ),
         );
         let vis = ui.ctx().animate_bool_with_time(
-            Id::new(("user_actions_vis", msg_idx)),
+            ui.id().with("user_actions_vis"),
             copied || ui.rect_contains_pointer(action_band),
             0.12,
         );
@@ -453,53 +545,55 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.set_max_width(col_w);
             ui.spacing_mut().item_spacing.x = 2.0;
-            let rewind_resp = ui
-                .add_enabled_ui(!busy, |ui| {
-                    crate::ui::chrome::icon_button_core(
-                        ui,
-                        ICON_UNDO,
-                        egui::vec2(24.0, 24.0),
-                        FS_SMALL,
-                        false,
-                        &crate::ui::chrome::IconButtonLook {
-                            fill: egui::Color32::TRANSPARENT,
-                            hover_fill: c_row_hover(),
-                            stroke: egui::Color32::TRANSPARENT,
-                            hover_stroke: egui::Color32::TRANSPARENT,
-                            rounding: CornerRadius::same(RADIUS_ROW),
-                            glyph: action_glyph,
-                        },
-                    )
-                })
-                .inner
-                .on_hover_text("Rewind chat to before this message…")
-                .on_disabled_hover_text("Wait for the response to finish");
-            if !busy && rewind_resp.clicked() {
-                request_user_message_action(ui.ctx(), UserMessageAction::Rewind(msg_idx));
-            }
-            let fork_resp = ui
-                .add_enabled_ui(!busy, |ui| {
-                    crate::ui::chrome::icon_button_core(
-                        ui,
-                        ICON_BRANCH,
-                        egui::vec2(24.0, 24.0),
-                        FS_SMALL,
-                        false,
-                        &crate::ui::chrome::IconButtonLook {
-                            fill: egui::Color32::TRANSPARENT,
-                            hover_fill: c_row_hover(),
-                            stroke: egui::Color32::TRANSPARENT,
-                            hover_stroke: egui::Color32::TRANSPARENT,
-                            rounding: CornerRadius::same(RADIUS_ROW),
-                            glyph: action_glyph,
-                        },
-                    )
-                })
-                .inner
-                .on_hover_text("Edit in a fork")
-                .on_disabled_hover_text("Wait for the response to finish");
-            if !busy && fork_resp.clicked() {
-                request_user_message_action(ui.ctx(), UserMessageAction::Fork(msg_idx));
+            if !archived {
+                let rewind_resp = ui
+                    .add_enabled_ui(!busy, |ui| {
+                        crate::ui::chrome::icon_button_core(
+                            ui,
+                            ICON_UNDO,
+                            egui::vec2(24.0, 24.0),
+                            FS_SMALL,
+                            false,
+                            &crate::ui::chrome::IconButtonLook {
+                                fill: egui::Color32::TRANSPARENT,
+                                hover_fill: c_row_hover(),
+                                stroke: egui::Color32::TRANSPARENT,
+                                hover_stroke: egui::Color32::TRANSPARENT,
+                                rounding: CornerRadius::same(RADIUS_ROW),
+                                glyph: action_glyph,
+                            },
+                        )
+                    })
+                    .inner
+                    .on_hover_text("Rewind chat to before this message…")
+                    .on_disabled_hover_text("Wait for the response to finish");
+                if !busy && rewind_resp.clicked() {
+                    request_user_message_action(ui.ctx(), UserMessageAction::Rewind(msg_idx));
+                }
+                let fork_resp = ui
+                    .add_enabled_ui(!busy, |ui| {
+                        crate::ui::chrome::icon_button_core(
+                            ui,
+                            ICON_BRANCH,
+                            egui::vec2(24.0, 24.0),
+                            FS_SMALL,
+                            false,
+                            &crate::ui::chrome::IconButtonLook {
+                                fill: egui::Color32::TRANSPARENT,
+                                hover_fill: c_row_hover(),
+                                stroke: egui::Color32::TRANSPARENT,
+                                hover_stroke: egui::Color32::TRANSPARENT,
+                                rounding: CornerRadius::same(RADIUS_ROW),
+                                glyph: action_glyph,
+                            },
+                        )
+                    })
+                    .inner
+                    .on_hover_text("Edit in a fork")
+                    .on_disabled_hover_text("Wait for the response to finish");
+                if !busy && fork_resp.clicked() {
+                    request_user_message_action(ui.ctx(), UserMessageAction::Fork(msg_idx));
+                }
             }
             if !plain_text.is_empty() {
                 let icon = if copied { ICON_CHECK } else { ICON_COPY };
@@ -1022,7 +1116,9 @@ pub fn render_assistant_blocks(
                     if !body.trim().is_empty() || (streaming && error.is_none()) {
                         render_answer_markdown(ui, msg_idx, worked_end + i, body, streaming);
                     }
-                    if let Some(error) = error {
+                    if let Some(error) = error
+                        && covered_error(ui.ctx()) != Some(run_end)
+                    {
                         render_error_callout(ui, error);
                     }
                 })
@@ -1050,14 +1146,15 @@ pub fn render_assistant_blocks(
             .collect::<Vec<_>>()
             .join("\n\n");
         let busy = turn_busy(ui.ctx());
-        let copy_id = Id::new(("assistant_footer_copy", msg_idx));
+        let archived = rendering_archived(ui.ctx());
+        let copy_id = ui.id().with("assistant_footer_copy");
         let copied = crate::ui::chrome::copied_recently(ui.ctx(), copy_id);
         let action_band = egui::Rect::from_min_max(
             egui::pos2(ui.max_rect().left(), block_top),
             egui::pos2(ui.max_rect().right(), ui.cursor().top() + 30.0),
         );
         let vis = ui.ctx().animate_bool_with_time(
-            Id::new(("assistant_actions_vis", msg_idx)),
+            ui.id().with("assistant_actions_vis"),
             copied || ui.rect_contains_pointer(action_band),
             0.12,
         );
@@ -1093,33 +1190,35 @@ pub fn render_assistant_blocks(
                     crate::ui::chrome::show_toast(ui.ctx(), "Copied response");
                 }
             }
-            let fork_resp = ui
-                .add_enabled_ui(!busy, |ui| {
-                    crate::ui::chrome::icon_button_core(
-                        ui,
-                        ICON_BRANCH,
-                        egui::vec2(24.0, 24.0),
-                        FS_SMALL,
-                        false,
-                        &crate::ui::chrome::IconButtonLook {
-                            fill: egui::Color32::TRANSPARENT,
-                            hover_fill: c_row_hover(),
-                            stroke: egui::Color32::TRANSPARENT,
-                            hover_stroke: egui::Color32::TRANSPARENT,
-                            rounding: CornerRadius::same(RADIUS_ROW),
-                            glyph: if busy {
-                                c_text_muted().gamma_multiply(0.5 * action_alpha)
-                            } else {
-                                c_text_muted().gamma_multiply(action_alpha)
+            if !archived {
+                let fork_resp = ui
+                    .add_enabled_ui(!busy, |ui| {
+                        crate::ui::chrome::icon_button_core(
+                            ui,
+                            ICON_BRANCH,
+                            egui::vec2(24.0, 24.0),
+                            FS_SMALL,
+                            false,
+                            &crate::ui::chrome::IconButtonLook {
+                                fill: egui::Color32::TRANSPARENT,
+                                hover_fill: c_row_hover(),
+                                stroke: egui::Color32::TRANSPARENT,
+                                hover_stroke: egui::Color32::TRANSPARENT,
+                                rounding: CornerRadius::same(RADIUS_ROW),
+                                glyph: if busy {
+                                    c_text_muted().gamma_multiply(0.5 * action_alpha)
+                                } else {
+                                    c_text_muted().gamma_multiply(action_alpha)
+                                },
                             },
-                        },
-                    )
-                })
-                .inner
-                .on_hover_text("Fork chat from here")
-                .on_disabled_hover_text("Wait for the response to finish");
-            if !busy && fork_resp.clicked() {
-                request_fork_message(ui.ctx(), msg_idx, run_end);
+                        )
+                    })
+                    .inner
+                    .on_hover_text("Fork chat from here")
+                    .on_disabled_hover_text("Wait for the response to finish");
+                if !busy && fork_resp.clicked() {
+                    request_fork_message(ui.ctx(), msg_idx, run_end);
+                }
             }
         });
     }
@@ -1127,8 +1226,12 @@ pub fn render_assistant_blocks(
 
 /// Run failures are appended to the answer as a `[Error] …` line. Split that tail off so it
 /// renders as a callout instead of reading like part of the model's reply.
-fn split_error_tail(text: &str) -> (&str, Option<&str>) {
+pub(crate) fn split_error_tail(text: &str) -> (&str, Option<&str>) {
     const MARKER: &str = "[Error] ";
+    // The whole reply of a message that could not even be sent.
+    if let Some(error) = text.strip_prefix("[Send error] ") {
+        return ("", Some(error.trim()));
+    }
     let at = if text.starts_with(MARKER) {
         Some(0)
     } else {
@@ -1312,6 +1415,36 @@ fn turn_busy(ctx: &eframe::egui::Context) -> bool {
         .unwrap_or(false)
 }
 
+fn covered_error_id() -> eframe::egui::Id {
+    eframe::egui::Id::new("oxi_covered_error")
+}
+
+/// The chat shows the error its last reply ends with (the one ending before message
+/// `run_end`) in a card with recovery actions, so the reply leaves its own note out.
+pub fn set_covered_error(ctx: &eframe::egui::Context, run_end: Option<usize>) {
+    ctx.data_mut(|d| d.insert_temp(covered_error_id(), run_end));
+}
+
+fn covered_error(ctx: &eframe::egui::Context) -> Option<usize> {
+    ctx.data(|d| d.get_temp::<Option<usize>>(covered_error_id()))
+        .flatten()
+}
+
+fn rendering_archived_id() -> eframe::egui::Id {
+    eframe::egui::Id::new("oxi_rendering_archived_chapter")
+}
+
+/// Set while rendering archived Assistant chapter messages so mutating actions (rewind/fork)
+/// are hidden while keeping copy and selection working.
+pub fn set_rendering_archived(ctx: &eframe::egui::Context, archived: bool) {
+    ctx.data_mut(|d| d.insert_temp(rendering_archived_id(), archived));
+}
+
+fn rendering_archived(ctx: &eframe::egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(rendering_archived_id()))
+        .unwrap_or(false)
+}
+
 fn background_tools_id() -> eframe::egui::Id {
     eframe::egui::Id::new("oxi_acp_background_tools")
 }
@@ -1456,6 +1589,14 @@ fn system_report_disclosure_row(
 }
 
 fn parse_system_report(text: &str) -> SystemReportView {
+    if let Some(title) = crate::assistant::scheduled_title(text) {
+        return SystemReportView {
+            title: format!("Scheduled \u{00b7} {title}"),
+            body_markdown: crate::assistant::scheduled_prompt(text).trim().to_string(),
+            all_completed: false,
+            any_failed: false,
+        };
+    }
     if let Some(rest) = text.strip_prefix("[Delegated task] ") {
         let first_line = rest.lines().next().unwrap_or(rest).trim();
         let (who, state) = parse_task_header_line(first_line);
@@ -1582,7 +1723,9 @@ fn parse_task_header_line(line: &str) -> (Option<&str>, Option<&str>) {
 
 #[cfg(test)]
 mod answer_render_tests {
-    use super::{error_hint, floor_char_boundary, parse_system_report, split_error_tail};
+    use super::{
+        error_hint, floor_char_boundary, parse_system_report, split_error_tail, summary_card_title,
+    };
 
     #[test]
     fn system_report_parser_builds_clean_titles_and_unquoted_markdown() {
@@ -1661,6 +1804,10 @@ mod answer_render_tests {
             split_error_tail("no [Error] here"),
             ("no [Error] here", None)
         );
+        assert_eq!(
+            split_error_tail("[Send error] no API key"),
+            ("", Some("no API key"))
+        );
     }
 
     #[test]
@@ -1669,5 +1816,21 @@ mod answer_render_tests {
         let inside_emoji = 2;
         assert_eq!(floor_char_boundary(text, inside_emoji), 1);
         assert!(text.is_char_boundary(floor_char_boundary(text, inside_emoji)));
+    }
+
+    #[test]
+    fn summary_card_title_distinguishes_previous_chapter() {
+        assert_eq!(
+            summary_card_title("Continued from previous chapter \u{201c}Old\u{201d}\n\nSummary"),
+            "Previous chapter"
+        );
+        assert_eq!(
+            summary_card_title("  Continued from previous chapter foo"),
+            "Previous chapter"
+        );
+        assert_eq!(
+            summary_card_title("## Active context\nSome summary"),
+            "Conversation summary"
+        );
     }
 }

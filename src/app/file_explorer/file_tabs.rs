@@ -125,6 +125,11 @@ impl OxiApp {
         self.conv.editor.file_tabs.missing.contains(path)
     }
 
+    /// How a file tab's tooltip names `path`: relative to the shown worktree.
+    pub(crate) fn file_tab_path(&self, path: &Path) -> String {
+        super::support::display_path(Path::new(&self.active_workspace().root_path), path)
+    }
+
     /// How the strip draws `tab`, a file, an untitled buffer, the scratchpad, a diff or a
     /// commit.
     pub(crate) fn file_tab_look(&self, tab: &StripTab) -> FileTabLook {

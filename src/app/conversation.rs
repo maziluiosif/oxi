@@ -8,7 +8,10 @@ use eframe::egui::{
 use crate::agent::ApprovalDecision;
 use crate::model::MsgRole;
 use crate::theme::*;
-use crate::ui::messages::{render_assistant_message_run, render_message};
+use crate::ui::messages::{
+    is_previous_chapter_handoff, render_assistant_message_run, render_chapter_divider,
+    render_message, set_rendering_archived,
+};
 
 use super::state::SessionKey;
 use super::{OxiApp, PendingApproval};
@@ -86,35 +89,66 @@ impl OxiApp {
         request_prompt_jump(ctx, scroll_id, PromptJump::Step { back });
     }
 
-    /// Error banner rendered above the transcript of the chat at `key`.
+    /// Notices about the app or the connection, pinned above the transcript of the chat at `key`:
+    /// inside it they would scroll away with the first message and go unseen at the end of a long
+    /// chat.
     pub(crate) fn render_status_banner(&mut self, ui: &mut Ui, key: SessionKey) {
         self.render_disk_full_banner(ui);
         self.render_update_probation_banner(ui);
         self.render_computer_use_access_banner(ui);
-        let stream_error = self.run_state(key).and_then(|run| run.stream_error.clone());
-        let has_err = self.conn.connect_error.is_some() || stream_error.is_some();
-        if !has_err {
-            return;
-        }
-        ui.spacing_mut().item_spacing.y = 4.0;
         if let Some(e) = self.conn.connect_error.clone() {
             let actions = ErrorActions {
                 settings: true,
                 ..ErrorActions::default()
             };
-            match dismissible_error(
+            match error_card(
                 ui,
                 ErrorCategory::Network,
                 "Connection problem",
                 &e,
                 actions,
+                true,
             ) {
                 Some(ErrorAction::Dismiss) => self.conn.connect_error = None,
                 Some(ErrorAction::OpenSettings) => self.open_provider_settings_for(key),
                 _ => {}
             }
         }
-        if let Some(e) = stream_error {
+    }
+
+    /// The failure the chat at `key` is stopped on: one oxi reported outside the transcript
+    /// (which can be dismissed), or the error note a failed reply ends with (which is part of
+    /// the chat).
+    fn chat_error(&self, key: SessionKey) -> Option<ChatError> {
+        let reply = (!self.waiting_response(key))
+            .then(|| self.session_by_key(key).messages.last())
+            .flatten()
+            .filter(|m| m.role == MsgRole::Assistant && !m.streaming)
+            .and_then(|m| crate::model::last_answer(std::slice::from_ref(m)))
+            .and_then(|answer| crate::ui::messages::split_error_tail(answer).1);
+        let reported = self
+            .run_state(key)
+            .and_then(|run| run.stream_error.as_deref());
+        match (reported, reply) {
+            (Some(text), reply) => Some(ChatError {
+                text: text.to_owned(),
+                dismissible: true,
+                covers_reply: reply == Some(text),
+            }),
+            (None, Some(text)) => Some(ChatError {
+                text: text.to_owned(),
+                dismissible: false,
+                covers_reply: true,
+            }),
+            (None, None) => None,
+        }
+    }
+
+    /// What went wrong with the last reply and the ways out of it, right after that reply.
+    fn render_chat_error(&mut self, ui: &mut Ui, key: SessionKey, error: ChatError) {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let e = error.text;
+        {
             let idle = !self.waiting_response(key)
                 && !self.compaction_active_for(key)
                 && self.last_user_prompt_index(key).is_some();
@@ -129,7 +163,14 @@ impl OxiApp {
                     && self.can_compact_before_last_prompt(key),
                 storage: category == ErrorCategory::DiskFull,
             };
-            match dismissible_error(ui, category, category.title(), &e, actions) {
+            match error_card(
+                ui,
+                category,
+                category.title(),
+                &e,
+                actions,
+                error.dismissible,
+            ) {
                 Some(ErrorAction::Dismiss) => self.run_state_mut(key).stream_error = None,
                 Some(ErrorAction::OpenSettings) => self.open_provider_settings_for(key),
                 Some(ErrorAction::OpenStorage) => self.open_storage_settings(),
@@ -290,7 +331,14 @@ impl OxiApp {
             storage: true,
             ..ErrorActions::default()
         };
-        match dismissible_error(ui, ErrorCategory::DiskFull, "Disk full", &detail, actions) {
+        match error_card(
+            ui,
+            ErrorCategory::DiskFull,
+            "Disk full",
+            &detail,
+            actions,
+            true,
+        ) {
             Some(ErrorAction::Dismiss) => {
                 ui.ctx().data_mut(|d| d.insert_temp(dismissed_id, at));
             }
@@ -541,6 +589,7 @@ impl OxiApp {
         let compact = col_w < 560.0;
         let root = self.conv.workspaces[key.workspace_idx].root_path.clone();
         let general = crate::app_dirs::is_general_chats_dir(&root);
+        let assistant = crate::assistant::is_assistant_workspace(&root);
         let estimated_h = if general {
             90.0
         } else if compact {
@@ -557,12 +606,20 @@ impl OxiApp {
         ui.set_max_width(col_w.min(640.0));
         ui.vertical(|ui| {
             ui.label(strong_rich(
-                "What should oxi help with?",
+                if assistant {
+                    "What can I do for you?"
+                } else {
+                    "What should oxi help with?"
+                },
                 if compact { FS_H2 } else { FS_H1 },
                 c_text_strong(),
             ));
             ui.add_space(5.0);
-            let subtitle = if general {
+            let subtitle = if assistant {
+                "I know all your projects and chats, can start work in any of them, and do things \
+                 on a schedule."
+                    .to_string()
+            } else if general {
                 "Files created in this chat go to ~/oxi-general.".to_string()
             } else {
                 let workspace = workspace_short_label(&root);
@@ -701,28 +758,53 @@ impl OxiApp {
             if general {
                 return;
             }
-            let prompts = [
-                (
-                    ICON_MAGIC,
-                    "Improve",
-                    "Suggest the changes that would help this project most",
-                ),
-                (
-                    ICON_SEARCH,
-                    "Review",
-                    "Find TODOs and risky code in this project",
-                ),
-                (
-                    ICON_EXPLORER,
-                    "Explain",
-                    "Explain how this project is structured",
-                ),
-                (
-                    ICON_PLAY,
-                    "Fix tests",
-                    "Run the tests and fix the first failing issue",
-                ),
-            ];
+            let prompts = if assistant {
+                [
+                    (
+                        ICON_ACTIVITY,
+                        "Status",
+                        "What is running right now, and does anything need me?",
+                    ),
+                    (
+                        ICON_UNDO,
+                        "Catch up",
+                        "What changed in my projects since yesterday?",
+                    ),
+                    (
+                        ICON_MAGIC,
+                        "Every morning",
+                        "Every morning, tell me what is left to finish in my projects",
+                    ),
+                    (
+                        ICON_SEARCH,
+                        "Find",
+                        "Find the chat where we last worked on ",
+                    ),
+                ]
+            } else {
+                [
+                    (
+                        ICON_MAGIC,
+                        "Improve",
+                        "Suggest the changes that would help this project most",
+                    ),
+                    (
+                        ICON_SEARCH,
+                        "Review",
+                        "Find TODOs and risky code in this project",
+                    ),
+                    (
+                        ICON_EXPLORER,
+                        "Explain",
+                        "Explain how this project is structured",
+                    ),
+                    (
+                        ICON_PLAY,
+                        "Fix tests",
+                        "Run the tests and fix the first failing issue",
+                    ),
+                ]
+            };
             let columns = if ui.available_width() < 284.0 { 1 } else { 2 };
             const GAP: f32 = SPACE_SM;
             let card_w = (ui.available_width() - GAP * (columns - 1) as f32) / columns as f32;
@@ -768,6 +850,25 @@ impl OxiApp {
         });
     }
 
+    /// [`Self::render_status_banner`] in the chat column, taking no room when there is nothing
+    /// to say.
+    fn render_pinned_banners(&mut self, ui: &mut Ui, key: SessionKey, column_center_w: f32) {
+        let col_w = column_center_w.min(crate::theme::chat_column_max_width(ui.ctx()));
+        let pad = ((column_center_w - col_w) * 0.5).max(0.0);
+        let area = ui.available_rect_before_wrap();
+        let top = area.top() + SPACE_SM;
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(area.left() + pad, top),
+            egui::pos2(area.left() + pad + col_w, area.bottom()),
+        );
+        let mut column = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        self.render_status_banner(&mut column, key);
+        let used = column.min_rect();
+        if used.height() > 1.0 {
+            ui.add_space(used.bottom() - area.top());
+        }
+    }
+
     /// Draw the transcript of the chat at `key` (need not be the current one) from its own
     /// view state in the per-chat store.
     pub(crate) fn render_conversation(
@@ -784,6 +885,7 @@ impl OxiApp {
             return;
         }
         self.render_subagent_roster(ui, key);
+        self.render_pinned_banners(ui, key, column_center_w);
         let transcript_h = scroll_budget.min(ui.available_height()).max(40.0);
         let copy_selection = self.hold_selection_for_message_menu(ui.ctx(), key);
         let SessionKey {
@@ -792,6 +894,30 @@ impl OxiApp {
         } = key;
         // The view state below is this chat's own entry (`chat_mut(chat)`), current or not.
         let chat = self.session_by_key(key).chat_id;
+        let is_assistant_ws = self.is_assistant_workspace(wi);
+        if is_assistant_ws {
+            self.sync_chapter_history(key);
+        }
+        let mut request_load_prev_chapter = false;
+
+        // A failure adds its card below the reply just as streaming (which kept the view at the
+        // bottom) ends; without this the card would appear hidden behind the composer.
+        let chat_error = self.chat_error(key);
+        crate::ui::messages::set_covered_error(
+            ui.ctx(),
+            chat_error
+                .as_ref()
+                .filter(|e| e.covers_reply)
+                .map(|_| self.session_by_key(key).messages.len()),
+        );
+        let error_shown = chat_error.as_ref().map(|e| (key, e.text.clone()));
+        let transcript = self.conv.transcripts.chat_mut(chat);
+        if transcript.error_shown != error_shown {
+            if error_shown.is_some() && transcript.at_bottom {
+                transcript.scroll_to_bottom_once = true;
+            }
+            transcript.error_shown = error_shown;
+        }
 
         let scroll_outer_w = ui.available_width();
         let force_scroll_bottom = self.conv.transcripts.chat_mut(chat).scroll_to_bottom_once;
@@ -875,6 +1001,12 @@ impl OxiApp {
         let stick_bottom = !manual_layout_change
             && !user_has_selection
             && !find_shows
+            && !self
+                .conv
+                .transcripts
+                .chat_mut(chat)
+                .chapter_history
+                .awaiting_prepend_delta
             && jump_request.is_none()
             && last_jump.is_none()
             && (force_scroll_bottom
@@ -916,20 +1048,6 @@ impl OxiApp {
                 let col_w = column_center_w.min(crate::theme::chat_column_max_width(ui.ctx()));
                 let pad = ((column_center_w - col_w) * 0.5).max(0.0);
 
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    if pad > 0.0 {
-                        ui.add_space(pad);
-                    }
-                    ui.vertical(|ui| {
-                        ui.set_width(col_w);
-                        self.render_status_banner(ui, key);
-                    });
-                    if pad > 0.0 {
-                        ui.add_space(pad);
-                    }
-                });
-
                 ui.add_space(20.0);
 
                 ui.horizontal(|ui| {
@@ -943,8 +1061,28 @@ impl OxiApp {
                             ui.ctx(),
                             &self.conv.workspaces[wi].root_path,
                         );
+                        let chat_file_ctx =
+                            crate::remote::split(&self.conv.workspaces[wi].root_path).map(
+                                |(host, remote_root)| crate::chat_files::ChatFileContext {
+                                    remote_host: Some(host.to_string()),
+                                    remote_root: Some(remote_root.into_owned()),
+                                    remote_chat: self.conv.workspaces[wi].sessions[si]
+                                        .session_file
+                                        .as_deref()
+                                        .map(|f| crate::remote::path_of(f).into_owned()),
+                                },
+                            );
+                        crate::markdown::set_chat_file_context(ui.ctx(), chat_file_ctx);
                         let message_count = self.conv.workspaces[wi].sessions[si].messages.len();
-                        if message_count == 0 {
+                        let has_archived_chapters = is_assistant_ws
+                            && !self
+                                .conv
+                                .transcripts
+                                .chat_mut(chat)
+                                .chapter_history
+                                .chapters
+                                .is_empty();
+                        if message_count == 0 && !has_archived_chapters {
                             // For the bar, which also tells an invalid pattern.
                             self.search_chat(key, &[]);
                             let usable_h = (transcript_h - bottom_overlay_h - 20.0).max(0.0);
@@ -954,19 +1092,6 @@ impl OxiApp {
                             // viewport are actually rendered; the rest advance the cursor by
                             // their cached measured height. This keeps per-frame cost O(visible)
                             // regardless of conversation length.
-                            let units =
-                                transcript_units(&self.conv.workspaces[wi].sessions[si].messages);
-                            self.search_chat(key, &units);
-                            let find = &self.conv.transcripts.chat_mut(chat).find;
-                            let find_target = find.current_match();
-                            let mut find_reveal = find.reveal;
-                            // What floats over the transcript's top.
-                            let clearance = if find_shows {
-                                find.bar.clearance()
-                            } else {
-                                SPACE_SM
-                            };
-                            let find_pattern = find.pattern();
                             let viewport = ui
                                 .clip_rect()
                                 .expand2(egui::vec2(0.0, TRANSCRIPT_CULL_MARGIN));
@@ -983,6 +1108,7 @@ impl OxiApp {
                             if transcript.tool_detail != tool_detail {
                                 transcript.tool_detail = tool_detail;
                                 transcript.heights.clear();
+                                transcript.chapter_history.heights.clear();
                             }
                             if transcript.width_bits != width_bits {
                                 transcript.width_bits = width_bits;
@@ -1011,6 +1137,7 @@ impl OxiApp {
                             //      sticky gives the same stability as rendering everything, at the
                             //      cost of only the units that have actually been on screen —
                             //      rendering the whole history cost ~27 ms/frame at 300 turns.
+                            let cull_enabled = !user_has_selection;
                             let (pointer_over_transcript, scrolling) = ui.ctx().input(|input| {
                                 (
                                     input
@@ -1020,14 +1147,191 @@ impl OxiApp {
                                     input.smooth_scroll_delta.y.abs() > 0.5,
                                 )
                             });
-                            let cull_enabled = !user_has_selection;
                             let keep_rendered = pointer_over_transcript && !scrolling;
                             let previously_rendered =
                                 std::mem::take(&mut self.conv.transcripts.chat_mut(chat).rendered);
+
+                            // UI-only archived Assistant chapters + simple divider bar above the
+                            // active chapter. Never concatenated into `session.messages`.
+                            if is_assistant_ws {
+                                let active_prev_link = self.conv.workspaces[wi].sessions[si]
+                                    .previous_chapter
+                                    .clone();
+                                let prefix_top = ui.cursor().min.y;
+                                let history =
+                                    &mut self.conv.transcripts.chat_mut(chat).chapter_history;
+                                let oldest_prev = history
+                                    .chapters
+                                    .first()
+                                    .map(|c| c.previous_chapter.as_ref())
+                                    .unwrap_or(active_prev_link.as_ref());
+                                let can_load_more = history.loading_prev.is_none()
+                                    && oldest_prev.is_some_and(|l| {
+                                        !history.failed.contains(&l.id)
+                                            && !history.chapters.iter().any(|c| c.id == l.id)
+                                    });
+                                if history.loading_prev.is_some() || can_load_more {
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.set_width(col_w);
+                                        ui.with_layout(
+                                            egui::Layout::top_down(Align::Center),
+                                            |ui| {
+                                                if history.loading_prev.is_some() {
+                                                    ui.label(
+                                                        RichText::new("Loading earlier chapter…")
+                                                            .size(FS_TINY)
+                                                            .color(c_text_muted()),
+                                                    );
+                                                } else if crate::ui::chrome::ghost_button(
+                                                    ui,
+                                                    "Load earlier chapter",
+                                                    false,
+                                                )
+                                                .clicked()
+                                                {
+                                                    request_load_prev_chapter = true;
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(6.0);
+                                }
+                                if !history.chapters.is_empty() {
+                                    set_rendering_archived(ui.ctx(), true);
+                                    let chapter_count = history.chapters.len();
+                                    for ci in 0..chapter_count {
+                                        if ci > 0 {
+                                            let prev_rotated = history.chapters[ci - 1].rotated_at;
+                                            let divider_at = history.chapters[ci]
+                                                .previous_chapter
+                                                .as_ref()
+                                                .map(|l| l.rotated_at)
+                                                .filter(|&t| t > 0)
+                                                .unwrap_or(prev_rotated);
+                                            render_chapter_divider(ui, divider_at);
+                                        }
+                                        let ch_id = history.chapters[ci].id.clone();
+                                        let ch_units =
+                                            transcript_units(&history.chapters[ci].messages);
+                                        let hide_handoff = ci > 0
+                                            && history.chapters[ci]
+                                                .messages
+                                                .first()
+                                                .is_some_and(is_previous_chapter_handoff);
+                                        for (start, end) in ch_units {
+                                            if hide_handoff && start == 0 {
+                                                continue;
+                                            }
+                                            let ch_msgs = &history.chapters[ci].messages;
+                                            let fingerprint =
+                                                transcript_unit_fingerprint(&ch_msgs[start..end]);
+                                            let h_key = (ch_id.clone(), start);
+                                            let top = ui.cursor().min.y;
+                                            let cached_height = history
+                                                .heights
+                                                .get(&h_key)
+                                                .filter(|entry| {
+                                                    (entry.width_bits == width_bits || resizing)
+                                                        && entry.fingerprint == fingerprint
+                                                })
+                                                .map(|entry| entry.height);
+                                            if cull_enabled
+                                                && let Some(height) = cached_height
+                                                && (top > viewport.bottom()
+                                                    || top + height < viewport.top())
+                                            {
+                                                ui.add_space(height);
+                                                continue;
+                                            }
+                                            let unit_id =
+                                                ui.id().with(("archived_chapter", &ch_id, start));
+                                            ui.scope_builder(
+                                                egui::UiBuilder::new().id(unit_id),
+                                                |ui| {
+                                                    if ch_msgs[start].role == MsgRole::Assistant {
+                                                        let previous_agent = ch_msgs[..start]
+                                                            .iter()
+                                                            .rev()
+                                                            .filter(|m| {
+                                                                m.role == MsgRole::Assistant
+                                                            })
+                                                            .find_map(|m| m.route.as_deref())
+                                                            .map(|r| r.provider);
+                                                        render_assistant_message_run(
+                                                            ui,
+                                                            start,
+                                                            &ch_msgs[start..end],
+                                                            previous_agent,
+                                                        );
+                                                    } else {
+                                                        render_message(ui, start, &ch_msgs[start]);
+                                                    }
+                                                },
+                                            );
+                                            let height = ui.cursor().min.y - top;
+                                            history.heights.insert(
+                                                h_key,
+                                                super::state::TranscriptUnitHeight {
+                                                    width_bits,
+                                                    fingerprint,
+                                                    height,
+                                                },
+                                            );
+                                        }
+                                    }
+                                    set_rendering_archived(ui.ctx(), false);
+                                    let fallback_at =
+                                        history.chapters.last().map_or(0, |c| c.rotated_at);
+                                    let active_divider_at = active_prev_link
+                                        .as_ref()
+                                        .map(|l| l.rotated_at)
+                                        .filter(|&t| t > 0)
+                                        .unwrap_or(fallback_at);
+                                    render_chapter_divider(ui, active_divider_at);
+                                }
+                                let prefix_height = ui.cursor().min.y - prefix_top;
+                                if history.awaiting_prepend_delta {
+                                    let delta = prefix_height - history.last_prefix_height;
+                                    if !stick_bottom
+                                        && delta > 0.5
+                                        && let Some(mut state) =
+                                            egui::scroll_area::State::load(ui.ctx(), scroll_id)
+                                    {
+                                        state.offset.y += delta;
+                                        state.store(ui.ctx(), scroll_id);
+                                        ui.ctx().request_repaint();
+                                    }
+                                    history.awaiting_prepend_delta = false;
+                                }
+                                history.last_prefix_height = prefix_height;
+                            }
+
+                            let hide_active_handoff = has_archived_chapters
+                                && self.conv.workspaces[wi].sessions[si]
+                                    .messages
+                                    .first()
+                                    .is_some_and(is_previous_chapter_handoff);
+                            let units =
+                                transcript_units(&self.conv.workspaces[wi].sessions[si].messages);
+                            self.search_chat(key, &units);
+                            let find = &self.conv.transcripts.chat_mut(chat).find;
+                            let find_target = find.current_match();
+                            let mut find_reveal = find.reveal;
+                            // What floats over the transcript's top.
+                            let clearance = if find_shows {
+                                find.bar.clearance()
+                            } else {
+                                SPACE_SM
+                            };
+                            let find_pattern = find.pattern();
                             // Find matches are marked inside the transcript's text only; the
                             // pattern is cleared again right after the units are drawn.
                             crate::theme::set_text_highlight(ui.ctx(), find_pattern);
                             for (start, end) in units {
+                                if hide_active_handoff && start == 0 {
+                                    continue;
+                                }
                                 let messages = &self.conv.workspaces[wi].sessions[si].messages;
                                 let fingerprint =
                                     transcript_unit_fingerprint(&messages[start..end]);
@@ -1184,6 +1488,7 @@ impl OxiApp {
                                 );
                             }
                             crate::theme::set_text_highlight(ui.ctx(), None);
+                            crate::markdown::set_chat_file_context(ui.ctx(), None);
                             if let Some(jump) = jump_request {
                                 let at = ui.clip_rect().top() + clearance;
                                 let tops: Vec<f32> =
@@ -1300,6 +1605,20 @@ impl OxiApp {
                     });
                 }
 
+                if let Some(error) = chat_error {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        if pad > 0.0 {
+                            ui.add_space(pad);
+                        }
+                        ui.vertical(|ui| {
+                            ui.set_width(col_w);
+                            self.render_chat_error(ui, key, error);
+                        });
+                    });
+                }
+
                 // The composer is floating over the transcript. Add scrollable tail padding so
                 // the last messages can move above/behind it instead of being permanently hidden
                 // at the bottom edge.
@@ -1335,6 +1654,11 @@ impl OxiApp {
             scroll_output.inner_rect.intersect(ui.clip_rect()),
         ));
 
+        if request_load_prev_chapter {
+            self.load_previous_chapter(key);
+            ui.ctx().request_repaint();
+        }
+
         // ScrollArea clamps to the new bottom after painting. Resizing or streaming can
         // reflow the transcript substantially, so present the pass using that final offset
         // instead of flashing one frame at the previous width's scroll position.
@@ -1363,6 +1687,7 @@ impl OxiApp {
         let max_offset =
             (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
         let from_bottom = max_offset - scroll_output.state.offset.y;
+        self.conv.transcripts.chat_mut(chat).at_bottom = from_bottom <= 80.0;
 
         if prompt_marks.len() >= turn_rail::RAIL_MIN_PROMPTS && bottom_overlay_h > 20.0 {
             let messages = &self.conv.workspaces[wi].sessions[si].messages;
@@ -1603,7 +1928,16 @@ fn approval_question(tool: &str) -> String {
     }
 }
 
-/// Error callout above the transcript, in the same style as the in-transcript run errors.
+/// A failure of the active chat, shown at the end of its transcript.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct ChatError {
+    text: String,
+    /// False for the note a failed reply ends with, which lasts as long as the reply does.
+    dismissible: bool,
+    /// The last reply ends with this same error; the card replaces the note there.
+    covers_reply: bool,
+}
+
 /// What the error banner can offer for the failure at hand.
 #[derive(Clone, Copy, Default)]
 struct ErrorActions {
@@ -1996,12 +2330,13 @@ fn banner_buttons(category: ErrorCategory, actions: ErrorActions) -> Vec<BannerB
     order.into_iter().flatten().collect()
 }
 
-fn dismissible_error(
+fn error_card(
     ui: &mut Ui,
     category: ErrorCategory,
     title: &str,
     detail: &str,
     actions: ErrorActions,
+    dismissible: bool,
 ) -> Option<ErrorAction> {
     let mut action = None;
     let buttons = banner_buttons(category, actions);
@@ -2020,9 +2355,10 @@ fn dismissible_error(
                     c_error_fg(),
                 ));
                 ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
-                    if crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, 18.0, false)
-                        .on_hover_text("Dismiss")
-                        .clicked()
+                    if dismissible
+                        && crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, 18.0, false)
+                            .on_hover_text("Dismiss")
+                            .clicked()
                     {
                         action = Some(ErrorAction::Dismiss);
                     }
@@ -2089,7 +2425,7 @@ fn dismissible_error(
                             }
                             let more = crate::ui::chrome::mini_button(ui, "More")
                                 .on_hover_text("More ways to recover, and Copy error");
-                            egui::Popup::menu(&more).show(|ui| {
+                            crate::ui::chrome::button_menu(&more).show(|ui| {
                                 ui.set_min_width(200.0);
                                 for button in rest {
                                     if ui
@@ -2123,7 +2459,7 @@ fn suggestion_card_height(ui: &Ui, width: f32, prompt: &str) -> f32 {
         c_text_muted(),
         (width - 28.0).max(1.0),
     );
-    (body.size().y + FS_SMALL * 1.5 + 26.0).max(74.0)
+    (body.size().y + FS_SMALL * 1.5 + 28.0).max(64.0)
 }
 
 fn suggestion_card(

@@ -118,18 +118,12 @@ const ENTRIES: &[Entry] = &[
         "Helper model provider",
         "commit message title provider model",
     ),
-    // Tools & MCP
+    // Tools
     (
         SettingsTab::Agent,
         "Built-in tools",
         "Enabled tools",
         "read grep find ls bash edit write delete move mkdir diagnostics web_search web_fetch codebase_search task todo_write scratchpad git_status git_diff delegate_task task_status task_cancel generate_image",
-    ),
-    (
-        SettingsTab::Agent,
-        "MCP servers",
-        "MCP servers",
-        "model context protocol stdio http server",
     ),
     (
         SettingsTab::Agent,
@@ -144,6 +138,12 @@ const ENTRIES: &[Entry] = &[
         "searxng duckduckgo bing internet",
     ),
     // Connectors
+    (
+        SettingsTab::Connectors,
+        "Your connectors",
+        "MCP servers",
+        "model context protocol stdio http server custom configure edit env token bw_session",
+    ),
     (
         SettingsTab::Connectors,
         "Browse",
@@ -178,8 +178,14 @@ const ENTRIES: &[Entry] = &[
     (
         SettingsTab::Permissions,
         "Built-in tool permissions",
+        "Assistant's work in projects",
+        "assistant tasks approval permission auto ask project chats start_work",
+    ),
+    (
+        SettingsTab::Permissions,
         "Built-in tool permissions",
-        "ask before oxi tools confirmation approval permission mcp orchestrator delegation notes chat evidence auto",
+        "Built-in tool permissions",
+        "ask before oxi tools confirmation approval permission mcp orchestrator delegation notes chat evidence auto assistant allow all",
     ),
     (
         SettingsTab::Permissions,
@@ -242,6 +248,12 @@ const ENTRIES: &[Entry] = &[
         "Dictation",
         "Enable dictation",
         "microphone mic voice speech",
+    ),
+    (
+        SettingsTab::Voice,
+        "Dictation",
+        "Engine",
+        "whisper claude codex chatgpt dictation voice",
     ),
     (
         SettingsTab::Voice,
@@ -379,6 +391,12 @@ const ENTRIES: &[Entry] = &[
         "While agents work",
         "Send follow-ups into the running response",
         "steer queue follow up interrupt mid-turn",
+    ),
+    (
+        SettingsTab::Appearance,
+        "Assistant hub",
+        "Primary assistant host",
+        "assistant hub primary fallback standby failover cron global shared remote server mac mini schedule memory sync",
     ),
     // Storage
     (
@@ -519,39 +537,45 @@ const PROVIDER_ENTRIES: &[ProviderEntry] = &[
     ),
     (
         Some(LlmProviderKind::Router),
-        "How it decides",
+        "Advanced",
         "Default routing strategy",
         "router strategy jev classification",
     ),
     (
         Some(LlmProviderKind::Router),
-        "Task classification",
+        "Advanced",
         "Use Jev to classify tasks",
         "router jev classifier openrouter multilingual",
     ),
     (
         Some(LlmProviderKind::Router),
-        "How it decides",
+        "Advanced",
         "Subscription reserve",
         "router quota",
     ),
     (
         Some(LlmProviderKind::Router),
-        "How it decides",
+        "Advanced",
         "Monthly pay-per-use budget",
         "router budget cost spend",
     ),
     (
         Some(LlmProviderKind::Router),
-        "How it decides",
+        "Advanced",
         "Continue with another provider when quota is reached",
         "router failover switch",
     ),
     (
         Some(LlmProviderKind::Router),
-        "How it decides",
+        "Advanced",
         "Wait for quota to reset when every provider is out",
         "router wait quota reset",
+    ),
+    (
+        Some(LlmProviderKind::Router),
+        "Advanced",
+        "Billing per provider",
+        "router subscription pay per use local plan",
     ),
     (
         Some(LlmProviderKind::ClaudeCodeAcp),
@@ -579,9 +603,9 @@ const PROVIDER_ENTRIES: &[ProviderEntry] = &[
     ),
     (
         Some(LlmProviderKind::Router),
-        "Candidates",
-        "Router candidates",
-        "router providers enabled",
+        "Models",
+        "Preferred models",
+        "router providers enabled candidates star favorite preferred priority",
     ),
 ];
 
@@ -590,7 +614,7 @@ pub(super) fn tab_title(tab: SettingsTab) -> &'static str {
         SettingsTab::Providers => "Providers",
         SettingsTab::ImageGen => "Image generation",
         SettingsTab::Prompts => "Prompts",
-        SettingsTab::Agent => "Tools & MCP",
+        SettingsTab::Agent => "Tools",
         SettingsTab::Connectors => "Connectors",
         SettingsTab::Permissions => "Permissions",
         SettingsTab::GitHub => "Git & GitHub",
@@ -638,6 +662,9 @@ pub(super) fn search(query: &str) -> Vec<SettingsHit> {
         ));
     }
     for info in crate::settings::OXI_TOOLS {
+        if info.group == crate::settings::OxiToolGroup::Assistant {
+            continue;
+        }
         let page = tab_title(SettingsTab::Permissions);
         let group = info.group.label();
         let haystack = format!(
@@ -817,8 +844,8 @@ mod tests {
             ("api key", "Connection"),
             ("base url", "Connection"),
             ("tls", "Connection"),
-            ("budget", "How it decides"),
-            ("failover", "How it decides"),
+            ("budget", "Advanced"),
+            ("failover", "Advanced"),
         ] {
             assert!(
                 search(query).iter().any(|hit| matches!(

@@ -97,6 +97,7 @@ impl eframe::App for OxiApp {
         self.drain_worktree_ops(ctx);
         self.drain_worktree_setups(ctx);
         self.poll_delegations(ctx);
+        self.prune_vanished_worktrees();
         self.drain_turn_changes();
         self.drain_rewind_jobs();
         self.drain_chores(ctx);
@@ -572,6 +573,8 @@ impl OxiApp {
             ctx.input(|i| i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::O));
         let search_chats =
             ctx.input(|i| i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::E));
+        let open_assistant =
+            ctx.input(|i| i.modifiers.matches_exact(cmd_shift) && i.key_pressed(Key::A));
         // ⌃⌘1…9 on macOS (Ctrl+Shift+1…9 elsewhere) switches servers in picker order (1 = Local,
         // 2…9 = saved SSH hosts). Consumed before `take_project_digit`.
         let server_digit =
@@ -627,6 +630,10 @@ impl OxiApp {
         }
         if goto_chat && pickers_free {
             self.open_file_picker_with("#");
+        }
+        if open_assistant && pickers_free {
+            self.close_subagent(ctx, self.active_session_key());
+            self.open_assistant();
         }
         if let Some(slot) = server_digit {
             self.switch_server_slot(slot);

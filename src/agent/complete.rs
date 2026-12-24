@@ -15,13 +15,15 @@ use serde_json::{Value, json};
 
 use crate::agent::approval::ApprovalGate;
 use crate::agent::events::AgentEvent;
-use crate::settings::{ProviderConfig, WebSearchBackend};
+use crate::settings::{AppSettings, LlmProviderKind, ProviderConfig, WebSearchBackend};
 
 /// One streaming event from a completion run.
 #[derive(Debug)]
 pub enum CompleteEvent {
     /// Incremental generated text.
     Delta(String),
+    /// A replacement provider starts from the original prompt.
+    Reset,
     /// Terminal event: `Ok` carries the full accumulated text, `Err` carries a message.
     Done(Result<String, String>),
 }
@@ -40,13 +42,17 @@ pub struct CompleteRequest {
 /// Spawn a background completion. The returned [`Receiver`] yields deltas and a final
 /// [`CompleteEvent::Done`]. Cancelling is not exposed (the run finishes in one round);
 /// the handle stays alive until the worker thread exits.
-pub fn spawn_completion(req: CompleteRequest) -> (Receiver<CompleteEvent>, JoinHandle<()>) {
+pub fn spawn_completion(
+    settings: &AppSettings,
+    req: CompleteRequest,
+) -> (Receiver<CompleteEvent>, JoinHandle<()>) {
     let (tx, rx) = mpsc::channel::<CompleteEvent>();
-    let handle = std::thread::spawn(move || run(req, tx));
+    let settings = settings.clone();
+    let handle = std::thread::spawn(move || run(settings, req, tx));
     (rx, handle)
 }
 
-fn run(req: CompleteRequest, tx: Sender<CompleteEvent>) {
+fn run(settings: AppSettings, req: CompleteRequest, tx: Sender<CompleteEvent>) {
     let rt = match crate::runtime::runtime() {
         Ok(r) => r,
         Err(e) => {
@@ -55,12 +61,63 @@ fn run(req: CompleteRequest, tx: Sender<CompleteEvent>) {
         }
     };
     rt.block_on(async move {
-        let result = run_async(req, &tx).await;
+        let result = complete_with_failover(settings, req, &tx).await;
         let _ = tx.send(CompleteEvent::Done(result));
     });
 }
 
-async fn run_async(req: CompleteRequest, tx: &Sender<CompleteEvent>) -> Result<String, String> {
+/// Helpers have no interactive turn to resume. Retry the original input once per eligible
+/// provider, without sleeping in the background for a quota reset.
+async fn complete_with_failover(
+    mut settings: AppSettings,
+    mut req: CompleteRequest,
+    tx: &Sender<CompleteEvent>,
+) -> Result<String, String> {
+    use crate::router::{helper_config, quota, subscription};
+    let router = LlmProviderKind::Router;
+    let routed = req.config.provider == router;
+    let route = if routed {
+        req.config.clone()
+    } else {
+        settings.provider(router).clone()
+    };
+    let chars = req.user_prompt.len();
+    req.config = helper_config(&settings, req.config, chars);
+    if req.config.provider == router {
+        return Err("No eligible provider for this completion.".into());
+    }
+    loop {
+        let kind = req.config.provider;
+        let model = &req.config.model_id;
+        let error = if quota::is_exhausted(kind, model) {
+            format!("{} has reached its usage limit.", kind.label())
+        } else {
+            match run_async(&req, tx).await {
+                Err(error) if quota::is_quota_error(&error) => {
+                    quota::start_cooldown(kind, model, &error, super::runner::QUOTA_COOLDOWN);
+                    error
+                }
+                result => return result,
+            }
+        };
+        if !settings.router.failover
+            || (!routed && !kind.is_acp() && !subscription(&settings, kind))
+        {
+            return Err(error);
+        }
+        settings.router.prefs_mut(kind).enabled = false;
+        if !routed {
+            crate::router::restrict_to_subscriptions(&mut settings);
+        }
+        req.config = helper_config(&settings, route.clone(), chars);
+        if req.config.provider == router {
+            return Err(error);
+        }
+        let _ = tx.send(CompleteEvent::Reset);
+    }
+}
+
+async fn run_async(req: &CompleteRequest, tx: &Sender<CompleteEvent>) -> Result<String, String> {
     let CompleteRequest {
         config: cfg,
         system_prompt,
@@ -69,7 +126,8 @@ async fn run_async(req: CompleteRequest, tx: &Sender<CompleteEvent>) -> Result<S
         effort_override,
     } = req;
 
-    let client = crate::agent::dispatch::streaming_client(&cfg, 60)?;
+    let max_chars = *max_chars;
+    let client = crate::agent::dispatch::streaming_client(cfg, 60)?;
 
     // No tools, no approval, single round.
     let tools: Vec<Value> = Vec::new();
@@ -120,16 +178,15 @@ async fn run_async(req: CompleteRequest, tx: &Sender<CompleteEvent>) -> Result<S
                 cfg.provider.label()
             ));
         }
-        let text =
-            crate::agent::cli_complete::complete(&cfg, &system_prompt, &user_prompt, max_chars)
-                .await?;
+        let text = crate::agent::cli_complete::complete(cfg, system_prompt, user_prompt, max_chars)
+            .await?;
         let _ = tx.send(CompleteEvent::Delta(text.clone()));
         return Ok(text);
     }
     let r = {
         crate::agent::dispatch::run_provider_loop(
             crate::agent::dispatch::DispatchParams {
-                cfg: &cfg,
+                cfg,
                 client: &client,
                 tunnels: None,
                 cwd,
@@ -197,4 +254,58 @@ fn collect_deltas(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::router::quota;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    #[tokio::test]
+    async fn helpers_retry_on_quota_and_skip_the_exhausted_subscription_next_time() {
+        let _guard = quota::TEST_LOCK.lock().await;
+        crate::secrets::use_mock_store();
+        let mut settings = AppSettings::default();
+        let first = LlmProviderKind::OpenCodeGo;
+        let next = LlmProviderKind::OpenAi;
+        for kind in LlmProviderKind::ALL {
+            settings.router.prefs_mut(kind).enabled = [first, next].contains(&kind);
+        }
+        let limit = MockServer::start().await;
+        let ready = MockServer::start().await;
+        for (kind, server) in [(first, &limit), (next, &ready)] {
+            quota::clear_cooldown(kind);
+            settings.router.prefs_mut(kind).billing = Some(crate::settings::Billing::Subscription);
+            let cfg = settings.provider_mut(kind);
+            cfg.api_key = "test-key".into();
+            cfg.model_id = "gpt-5-mini".into();
+            cfg.base_url = format!("{}/v1", server.uri());
+        }
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(429).set_body_string("usage limit reached"))
+            .expect(1)
+            .mount(&limit)
+            .await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).insert_header("content-type","text/event-stream")
+            .set_body_string("data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")).expect(2).mount(&ready).await;
+        for _ in 0..2 {
+            let req = CompleteRequest {
+                config: settings.provider(first).clone(),
+                system_prompt: "Summarize".into(),
+                user_prompt: "test".into(),
+                max_chars: None,
+                effort_override: None,
+            };
+            let (tx, rx) = mpsc::channel();
+            assert_eq!(
+                complete_with_failover(settings.clone(), req, &tx)
+                    .await
+                    .unwrap(),
+                "done"
+            );
+            assert!(matches!(rx.try_recv(), Ok(CompleteEvent::Reset)));
+        }
+        quota::clear_cooldown(first);
+    }
 }

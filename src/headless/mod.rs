@@ -33,12 +33,14 @@ use crate::model::{
 use crate::session_store;
 use crate::settings::{AppSettings, LlmProviderKind};
 
+mod assistant;
 pub(crate) mod daemon;
 mod delegation;
 pub mod phone;
 mod remote_app;
 mod server_admin;
 pub(crate) mod settings_api;
+mod voice;
 pub use remote_app::HISTORY_MISMATCH;
 
 pub const SUBCOMMAND: &str = "headless";
@@ -131,6 +133,54 @@ struct Prompt {
     request: Option<String>,
     /// Agent options picked in the client before this chat's agent was known to it.
     agent_options: Vec<(String, Value)>,
+    origin: Origin,
+}
+
+impl Prompt {
+    /// A prompt of oxi's own, not from a client.
+    fn internal(text: String, origin: Origin) -> Self {
+        Self {
+            text,
+            attachments: Vec::new(),
+            plan: None,
+            evidence: None,
+            request: None,
+            agent_options: Vec::new(),
+            origin,
+        }
+    }
+}
+
+/// Who a prompt comes from: decides whether it survives when the turn before it fails or is
+/// stopped, and what the turn may do without asking.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Origin {
+    /// Sent from a client. The user is there and sees that it was not answered.
+    #[default]
+    User,
+    /// A report or a scheduled run. Nobody would send it again, so it is never dropped.
+    System,
+    /// The prompt of delegated task `id`, kept in the queue until that task is stopped.
+    Task {
+        id: String,
+        /// Started by the assistant: nobody watches the chat to answer approvals.
+        unattended: bool,
+    },
+}
+
+impl Origin {
+    fn is_task(&self, task: &str) -> bool {
+        matches!(self, Self::Task { id, .. } if id == task)
+    }
+}
+
+/// How the turn that answers a delegated task's prompt went.
+struct TaskTurn {
+    task: String,
+    /// Index of the task's prompt in the chat.
+    prompt: usize,
+    /// Set once the turn is over: whether it was stopped rather than ended.
+    ended: Option<bool>,
 }
 
 struct Chat {
@@ -150,6 +200,14 @@ struct Chat {
     disk_mtime: Option<SystemTime>,
     /// What the running turn started, on disk (see `session_store::run_journal`).
     journal: Option<session_store::run_journal::TurnJournal>,
+    /// The last turn was stopped, so what it left is not finished work.
+    stopped: bool,
+    /// The running (or last) turn works for the assistant and asks no approvals.
+    unattended: bool,
+    /// When the agent was last heard from, or the last turn ended.
+    last_event: Instant,
+    /// The latest turn that answered a delegated task's prompt.
+    task_turn: Option<TaskTurn>,
 }
 
 impl Chat {
@@ -167,6 +225,10 @@ impl Chat {
             dirty: false,
             disk_mtime: None,
             journal: None,
+            stopped: false,
+            unattended: false,
+            last_event: Instant::now(),
+            task_turn: None,
         }
     }
 
@@ -243,6 +305,7 @@ fn empty_session(title: String, config: SessionConfig) -> Session {
         agent_context: None,
         wire_cache: None,
         disk_mtime: None,
+        previous_chapter: None,
     }
 }
 
@@ -386,11 +449,17 @@ struct Server {
     helper_titles: HashMap<String, String>,
     /// Delegated tasks and Orchestrator workers managed by this daemon.
     delegations: Vec<delegation::HeadlessDelegatedTask>,
+    /// What each running task is doing, by task id.
+    task_live: HashMap<String, delegation::TaskLive>,
     /// Lead-chat ownership leases held by this daemon.
     worker_owners: HashMap<String, std::fs::File>,
     /// Whether this server polls delegation mailboxes and runs Orchestrator workers.
     delegation_enabled: bool,
     last_delegation_check: Instant,
+    /// Active phone / remote dictation sessions.
+    voice: voice::VoiceSessions,
+    /// Schedules and deliveries of oxi's assistant.
+    assistant: assistant::AssistantState,
     /// Keep `settings` as a test set them. Tests share one settings file, and reloading it when
     /// another test saves would drop a fake agent for the default (real) one.
     #[cfg(test)]
@@ -410,7 +479,7 @@ impl Server {
             crate::delegation::set_available();
             crate::delegation::prune_stale();
         }
-        Self {
+        let mut server = Self {
             tx,
             settings_mtime: settings_mtime(),
             secrets_mtime: secrets_mtime(),
@@ -436,12 +505,19 @@ impl Server {
             title_gen: Vec::new(),
             helper_titles: HashMap::new(),
             delegations: Vec::new(),
+            task_live: HashMap::new(),
             worker_owners: HashMap::new(),
             delegation_enabled,
             last_delegation_check: Instant::now(),
+            voice: voice::VoiceSessions::default(),
+            assistant: assistant::AssistantState::load(),
             #[cfg(test)]
             settings_pinned: false,
+        };
+        if delegation_enabled {
+            server.reconcile_delegated_tasks();
         }
+        server
     }
 
     /// Pick up settings or secrets changed in the local app (keys, providers, approvals,
@@ -463,21 +539,30 @@ impl Server {
     }
 
     /// Change the settings file without clobbering edits the app made since it was read.
-    fn update_settings(&mut self, change: impl FnOnce(&mut AppSettings) -> bool) {
+    fn try_update_settings(
+        &mut self,
+        change: impl FnOnce(&mut AppSettings) -> bool,
+    ) -> Result<bool, String> {
         #[cfg(test)]
         if self.settings_pinned {
-            change(&mut self.settings);
-            return;
+            return Ok(change(&mut self.settings));
         }
         let mut settings = AppSettings::load();
-        if change(&mut settings)
-            && let Err(e) = settings.save()
-        {
-            log::warn!("headless: could not save settings: {e}");
+        let changed = change(&mut settings);
+        if changed {
+            settings.save()?;
         }
         self.settings = settings;
         self.settings_mtime = settings_mtime();
         self.secrets_mtime = secrets_mtime();
+        Ok(changed)
+    }
+
+    /// Change the settings file without clobbering edits the app made since it was read.
+    fn update_settings(&mut self, change: impl FnOnce(&mut AppSettings) -> bool) {
+        if let Err(e) = self.try_update_settings(change) {
+            log::warn!("headless: could not save settings: {e}");
+        }
     }
 
     /// Serve until an editor stops the server or, see [`Self::should_exit`], it is done.
@@ -495,7 +580,10 @@ impl Server {
             self.flush_if_due();
             self.check_disk_if_due();
             self.drain_title_gen();
+            self.drain_assistant_context();
             self.poll_delegations_if_due();
+            self.watch_unattended_assistant();
+            self.run_schedules_if_due();
             let working = self.settings.keep_awake_while_working && self.working();
             self.keep_awake.set(working);
             if self.should_exit() {
@@ -539,6 +627,7 @@ impl Server {
             .delegations
             .iter()
             .any(delegation::HeadlessDelegatedTask::busy)
+            || self.assistant.tool_jobs_running()
     }
 
     /// A turn or a chat's background subagents are running and not stopped on an approval
@@ -562,7 +651,7 @@ impl Server {
         if !self.daemon {
             return self.had_client;
         }
-        if KEEP_RUNNING.load(Ordering::Relaxed) {
+        if KEEP_RUNNING.load(Ordering::Relaxed) || self.assistant.waiting() {
             return false;
         }
         self.idle_since.get_or_insert_with(Instant::now).elapsed() >= daemon::IDLE_EXIT
@@ -581,6 +670,7 @@ impl Server {
             }
             Input::Disconnected { client } => {
                 self.event_clients.remove(&client);
+                self.voice.remove_client(client);
                 if self.clients.remove(&client).is_some() {
                     log::info!(
                         "headless: editor {client} left ({} now)",
@@ -629,6 +719,8 @@ impl Server {
             "initialize" => Ok(self.initialize()),
             "chats.list" => self.list_chats(&params),
             "workspaces.list" => Ok(self.list_workspaces()),
+            "workspaces.removal_check" => self.rpc_removal_check(&params),
+            "workspaces.remove" => self.rpc_remove_workspace(&params),
             // Phones check their connection with it; switching networks leaves dead sockets.
             "ping" => Ok(Value::Null),
             "chat.open" => self.open_chat(&params),
@@ -654,11 +746,26 @@ impl Server {
                 Ok(()) => return true,
                 Err(e) => Err(e),
             },
+            "assistant.get" => self.assistant_get(),
+            "assistant.route_task" | "assistant.route_report" => {
+                self.assistant_route(&method, &params)
+            }
+            "assistant.cron_disable"
+            | "assistant.sync_configure"
+            | "assistant.sync_export"
+            | "assistant.sync_import" => self.assistant_sync(&method, &params),
+            "assistant.compact" => self.assistant_compact_request(),
+            "assistant.rotate" => self.assistant_rotate_request(),
+            "memory.save" | "memory.delete" => self.memory_request(&method, &params),
+            "schedule.create" | "schedule.update" | "schedule.delete" | "schedule.run" => {
+                self.schedule_request(&method, &params)
+            }
             "delegations.list" => Ok(self.list_delegations(&params)),
             "delegation.cancel" => self.rpc_cancel_delegation(&params),
             "delegation.merge" => self.rpc_merge_delegation(&params),
             "delegation.discard" => self.rpc_discard_delegation(&params),
             "delegation.dismiss" => self.rpc_dismiss_delegation(&params),
+            "delegation.resume" => self.rpc_resume_delegation(&params),
             "models.list" => match self.list_models(&params, to) {
                 // Answered from a worker thread once the agent is up.
                 Ok(None) => return true,
@@ -666,7 +773,49 @@ impl Server {
                 Err(e) => Err(e),
             },
             "chat.image" => self.chat_image(&params),
+            "chat.file" => {
+                let tx = self.tx.clone();
+                let _ = std::thread::Builder::new()
+                    .name("oxi-headless-chat-file".into())
+                    .spawn(move || {
+                        let home = crate::app_dirs::home_dir();
+                        let extra = crate::chat_files::default_oxi_artifact_roots();
+                        let cfg = crate::app_dirs::config_dir();
+                        let result = crate::chat_files::read_chat_file_chunk(
+                            &params,
+                            home.as_deref(),
+                            &extra,
+                            Some(&cfg),
+                        );
+                        if !id.is_null() {
+                            let _ = tx.send(Input::Reply { to, result });
+                        }
+                    });
+                return true;
+            }
             "clipboard.image" => clipboard_image(),
+            "voice.status" => {
+                self.refresh_settings();
+                Ok(voice::info(&self.settings))
+            }
+            "voice.start" => {
+                self.refresh_settings();
+                let Some(writer) = self.clients.get(&client).cloned() else {
+                    return true;
+                };
+                self.voice.start(client, writer, &self.settings, &params)
+            }
+            "voice.chunk" => self.voice.chunk(client, &params),
+            "voice.stop" => {
+                let tx = self.tx.clone();
+                match self.voice.stop(client, &params, move |result| {
+                    let _ = tx.send(Input::Reply { to, result });
+                }) {
+                    Ok(()) => return true,
+                    Err(e) => Err(e),
+                }
+            }
+            "voice.cancel" => self.voice.cancel(client, &params),
             // Answered from worker threads.
             "git" => match self.git(&params, to) {
                 Ok(()) => return true,
@@ -688,6 +837,7 @@ impl Server {
             // The editor is leaving; the daemon carries on for the others and the turns running.
             "shutdown" => {
                 self.reply(to, Ok(Value::Null));
+                self.voice.remove_client(client);
                 self.clients.remove(&client);
                 return true;
             }
@@ -773,7 +923,15 @@ impl Server {
             "version": env!("CARGO_PKG_VERSION"),
             "providers": providers,
             // `prompt.send` takes `{"name", "file"}` attachments (any file, as base64).
-            "features": ["file_attachments"],
+            // `workspace_remove`: `workspaces.removal_check` and `workspaces.remove`.
+            "features": [
+                "file_attachments",
+                "voice",
+                "assistant",
+                "workspace_remove",
+                crate::chat_files::CHAT_FILES_FEATURE,
+            ],
+            "voice": voice::info(&self.settings),
         })
     }
 
@@ -783,8 +941,13 @@ impl Server {
         self.refresh_settings();
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
+        let settings = &self.settings;
         let mut push = |path: &str, modified: Option<SystemTime>, chats: usize| {
             if path.contains("://") || !seen.insert(path.to_string()) || !Path::new(path).is_dir() {
+                return;
+            }
+            // Removed from oxi by the user; its chats are only kept for when it comes back.
+            if crate::workspace_removal::is_removed(settings, path) {
                 return;
             }
             let name = Path::new(path)
@@ -808,6 +971,14 @@ impl Server {
 
     fn list_chats(&mut self, params: &Value) -> Result<Value, String> {
         let root = root_param(params)?;
+        // Only a deliberate selection in the folder picker may undo removal. Background
+        // refreshes (including a reconnect with a previously open chat) must stay read-only.
+        if params["reopen_removed"] == true {
+            self.refresh_settings();
+            if crate::workspace_removal::is_removed(&self.settings, &root) {
+                self.create_project(&json!({"path": root, "git_init": false}))?;
+            }
+        }
         let chats: Vec<Value> = session_store::load_workspace_sessions(&root)
             .into_iter()
             .filter_map(|session| {
@@ -920,21 +1091,29 @@ impl Server {
             "approval": chat.pending_approval,
             "status": chat.status,
             "context": chat.session.agent_context.map(|(_, used, size)| json!({"used": used, "size": size})),
+            "previous_chapter": chat.session.previous_chapter,
             "messages": chat.session.messages.iter().map(message_json).collect::<Vec<_>>(),
         }))
     }
 
     /// What a new chat in `root` starts with: the editor's last pick, else the workspace's ACP
-    /// agent, else the app's selected provider.
+    /// agent, else the app's selected provider. The assistant starts with the Router.
     fn default_config(&self, root: &str) -> SessionConfig {
-        if let Some(config) = &self.last_config {
-            return config.clone();
+        if crate::assistant::is_chats_dir(root)
+            && let Some(config) = self
+                .assistant
+                .config
+                .clone()
+                .or_else(|| crate::assistant::default_config(&self.settings))
+        {
+            return config;
         }
         self.settings
             .acp_workspace_preferences
             .get(root)
             .filter(|preference| preference.config.provider.is_acp())
             .map(|preference| preference.config.clone())
+            .or_else(|| self.last_config.clone())
             .unwrap_or_else(|| SessionConfig::from_provider(self.settings.active_config()))
     }
 
@@ -978,19 +1157,35 @@ impl Server {
         Ok(config)
     }
 
+    /// The pick for the next new chat; the assistant's is its own.
+    fn remember_config(&mut self, root: &str, config: &SessionConfig) {
+        if crate::assistant::is_chats_dir(root) {
+            self.assistant.config = Some(config.clone());
+        } else {
+            self.last_config = Some(config.clone());
+        }
+    }
+
     fn set_config(&mut self, params: &Value) -> Result<Value, String> {
+        self.set_config_scoped(params, true)
+    }
+
+    fn set_config_scoped(&mut self, params: &Value, remember: bool) -> Result<Value, String> {
         let root = root_param(params)?;
         let Some(id) = params["chat"].as_str().map(str::to_string) else {
             // A chat not sent yet: remember the pick for when it is.
             let base = self.default_config(&root);
             let config = self.apply_config_params(&root, base, params)?;
-            self.last_config = Some(config.clone());
+            self.remember_config(&root, &config);
             return Ok(config_json(&config));
         };
         self.load_chat(&root, &id)?;
         let base = self.ensure_config(&id);
-        let config = self.apply_config_params(&root, base.clone(), params)?;
-        self.last_config = Some(config.clone());
+        let mut config = self.apply_config_params(&root, base.clone(), params)?;
+        config.keep_worker_role(Some(&base));
+        if remember {
+            self.remember_config(&root, &config);
+        }
         let chat = self.chats.get_mut(&id).expect("chat loaded");
         if config != base {
             chat.session.config = Some(config.clone());
@@ -1000,7 +1195,7 @@ impl Server {
             }
             self.notify(
                 "config",
-                json!({"chat": id, "config": config_json(&config)}),
+                json!({"chat": id, "config": config_json(&config), "session_config": config}),
             );
         }
         Ok(config_json(&config))
@@ -1138,6 +1333,7 @@ impl Server {
                         .collect()
                 })
                 .unwrap_or_default(),
+            origin: Origin::User,
         };
         if prompt.text.is_empty() && prompt.attachments.is_empty() {
             return Err("Nothing to send".into());
@@ -1159,6 +1355,18 @@ impl Server {
             Some(id) => {
                 self.load_chat(&root, id)?;
                 let chat = self.chats.get_mut(id).expect("chat loaded");
+                if crate::assistant::is_chats_dir(&root)
+                    && !self.assistant.hub_hosts_empty()
+                    && params["history_hash"].as_str().is_some_and(|hash| {
+                        hash != crate::remote::protocol::messages_hash(&chat.session.messages)
+                    })
+                {
+                    // Never automatically replay a stale client transcript over a synced one.
+                    self.notify("chat_reloaded", json!({"chat":id}));
+                    return Err(
+                        "Assistant history changed. Reloading before sending. Please retry.".into(),
+                    );
+                }
                 remote_app::check_app_history(chat, params)?;
                 if chat.run.is_some() {
                     let request = prompt.request.clone();
@@ -1297,6 +1505,19 @@ impl Server {
         let wire_candidate = chat.session.wire_cache.take();
         let mut settings = self.settings.clone();
         config.apply_to_settings(&mut settings);
+        chat.stopped = false;
+        chat.last_event = Instant::now();
+        chat.unattended = matches!(
+            prompt.origin,
+            Origin::Task {
+                unattended: true,
+                ..
+            }
+        );
+        if chat.unattended {
+            crate::assistant::configure_task(&mut settings);
+        }
+        let assistant_chat = Self::is_assistant_chat(&chat.root, &config);
         if lead_chat && self.delegation_enabled {
             crate::orchestrator::apply_lead(&mut settings);
         }
@@ -1330,6 +1551,10 @@ impl Server {
             log::warn!("headless: save session: {e}");
         }
         let id = chat.id().expect("saved chat has a file").to_string();
+        if !config.provider.is_pseudo() && config.lead.is_none() {
+            let file = chat.session.session_file.as_deref().unwrap_or(&id);
+            crate::router::habits::record(config.provider, &config.model_id, file, &prompt.text);
+        }
         chat.journal = session_store::run_journal::TurnJournal::start(
             &id,
             &prompt.text,
@@ -1340,20 +1565,35 @@ impl Server {
         if lead_chat && self.delegation_enabled {
             self.write_orchestrator_team(&id, &acp_session_key, &chat.root);
         }
-        let command_line = effective.effective_acp_command();
-        for (config_id, value) in prompt.agent_options {
-            self.apply_agent_option(
-                &acp_session_key,
-                &command_line,
-                config_id,
-                value,
-                |result| {
-                    if let Err(e) = result {
-                        log::warn!("headless: could not set an agent option: {e}");
-                    }
-                },
-            );
+        if assistant_chat {
+            let dir = crate::delegation::dir_for(&acp_session_key);
+            if let Err(e) = crate::assistant::write_note(&dir, &self.assistant_note()) {
+                log::warn!("assistant: {}: {e}", dir.display());
+            }
         }
+        let command_line = effective.effective_acp_command();
+        let acp_options: Vec<crate::agent::acp::AcpSetOption> = prompt
+            .agent_options
+            .into_iter()
+            .map(|(config_id, value)| {
+                config_options::set_local(&acp_session_key, &command_line, &config_id, &value);
+                if config_options::is_permission_mode_option(
+                    &acp_session_key,
+                    &command_line,
+                    &config_id,
+                ) {
+                    config_options::remember_preferred(&command_line, &config_id, &value);
+                }
+                crate::agent::acp::AcpSetOption {
+                    session_key: acp_session_key.clone(),
+                    command_line: command_line.clone(),
+                    config_id,
+                    value,
+                    model: None,
+                    effort: None,
+                }
+            })
+            .collect();
         let run_id = self.next_run;
         self.next_run += 1;
         let (approval_tx, approval_rx) = mpsc::channel();
@@ -1364,6 +1604,13 @@ impl Server {
             crate::agent::tools::TurnUndoJournal::default(),
         ));
         let len = chat.session.messages.len();
+        if let Origin::Task { id, .. } = &prompt.origin {
+            chat.task_turn = Some(TaskTurn {
+                task: id.clone(),
+                prompt: len - 2,
+                ended: None,
+            });
+        }
         let request = AgentRunRequest {
             settings,
             tunnels: self.tunnels.clone(),
@@ -1385,7 +1632,29 @@ impl Server {
             steer: steer.clone(),
         };
         let worker_tx = self.worker_channel(&id, run_id);
-        let _join = crate::agent::spawn_agent_run(&self.executor, request, worker_tx);
+        let _join = if acp_options.is_empty() {
+            crate::agent::spawn_agent_run(&self.executor, request, worker_tx)
+        } else {
+            let acp = self.acp.clone();
+            let executor = self.executor.clone();
+            match crate::runtime::runtime() {
+                Ok(rt) => rt.spawn(async move {
+                    for opt in acp_options {
+                        if request.cancel.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        if let Err(e) = acp.set_option(opt).await {
+                            log::warn!("headless: could not set an agent option: {e}");
+                        }
+                    }
+                    drop(crate::agent::spawn_agent_run(&executor, request, worker_tx));
+                }),
+                Err(e) => {
+                    log::warn!("headless: runtime unavailable for agent options: {e}");
+                    crate::agent::spawn_agent_run(&self.executor, request, worker_tx)
+                }
+            }
+        };
         chat.run = Some(Run {
             id: run_id,
             approval_tx,
@@ -1456,14 +1725,8 @@ impl Server {
         if !self.settings.auto_title_chats {
             return;
         }
-        let config = crate::router::helper_config(
-            &self.settings,
-            self.settings.commit_msg_config(),
-            crate::app::title_gen::TITLE_PROMPT_CHARS,
-        );
-        if (config.is_acp() && !crate::agent::cli_complete::supports(config.provider))
-            || config.provider == LlmProviderKind::Router
-        {
+        let config = self.settings.commit_msg_config();
+        if config.is_acp() && !crate::agent::cli_complete::supports(config.provider) {
             return;
         }
         let Some(chat) = self.chats.get(id) else {
@@ -1501,13 +1764,16 @@ impl Server {
             .chars()
             .take(crate::app::title_gen::TITLE_PROMPT_CHARS)
             .collect();
-        let (rx, _handle) = crate::agent::spawn_completion(crate::agent::CompleteRequest {
-            config,
-            system_prompt: crate::app::title_gen::TITLE_SYSTEM_PROMPT.to_string(),
-            user_prompt: format!("Title this request:\n\n{excerpt}"),
-            max_chars: Some(120),
-            effort_override: Some("low".to_string()),
-        });
+        let (rx, _handle) = crate::agent::spawn_completion(
+            &self.settings,
+            crate::agent::CompleteRequest {
+                config,
+                system_prompt: crate::app::title_gen::TITLE_SYSTEM_PROMPT.to_string(),
+                user_prompt: format!("Title this request:\n\n{excerpt}"),
+                max_chars: Some(120),
+                effort_override: Some("low".to_string()),
+            },
+        );
         self.title_gen.push((root, id.to_string(), auto_title, rx));
     }
 
@@ -1519,7 +1785,9 @@ impl Server {
         for (index, (_, _, _, rx)) in self.title_gen.iter().enumerate() {
             loop {
                 match rx.try_recv() {
-                    Ok(crate::agent::CompleteEvent::Delta(_)) => {}
+                    Ok(
+                        crate::agent::CompleteEvent::Delta(_) | crate::agent::CompleteEvent::Reset,
+                    ) => {}
                     Ok(crate::agent::CompleteEvent::Done(result)) => {
                         finished.push((index, result.ok()));
                         break;
@@ -1573,6 +1841,7 @@ impl Server {
                 && chat.session.delegated.apply(&root, &params)
             {
                 chat.session.delegated.mark_unsaved();
+                chat.last_event = Instant::now();
             }
         }
         for acp_key in crate::agent::acp::pending_autonomous() {
@@ -1603,6 +1872,10 @@ impl Server {
                 config.apply_to_settings(&mut settings);
             }
             crate::orchestrator::apply_lead(&mut settings);
+            if chat.unattended {
+                crate::assistant::configure_task(&mut settings);
+            }
+            chat.last_event = Instant::now();
             let run_id = self.next_run;
             self.next_run += 1;
             let (approval_tx, approval_rx) = mpsc::channel();
@@ -1705,6 +1978,7 @@ impl Server {
         if chat.run.as_ref().is_none_or(|run| run.id != run_id) {
             return;
         }
+        chat.last_event = Instant::now();
         if !matches!(event, AgentEvent::StreamRetry { .. }) && chat.status.take().is_some() {
             self.notify("status", json!({"chat": id, "text": null}));
         }
@@ -1989,7 +2263,20 @@ impl Server {
         if let Some(journal) = chat.journal.take() {
             journal.end(&[]);
         }
-        chat.run = None;
+        chat.stopped = label == "cancelled";
+        chat.last_event = Instant::now();
+        if let Some(turn) = chat.task_turn.as_mut().filter(|t| t.ended.is_none()) {
+            turn.ended = Some(chat.stopped);
+        }
+        // Reports sent into the turn that it ended without reading come next, first in line. What
+        // the user sent into it is the client's to send again.
+        let unread = chat.run.take().map(|run| run.steer.take());
+        for text in unread.into_iter().flatten().rev() {
+            if crate::delegation::is_report_message(&text) {
+                chat.queued
+                    .push_front(Prompt::internal(text, Origin::System));
+            }
+        }
         chat.pending_approval = None;
         chat.status = None;
         chat.dirty = true;
@@ -1997,12 +2284,16 @@ impl Server {
             log::warn!("headless: save session: {e}");
         }
         let root = chat.root.clone();
-        let next = (label == "success")
-            .then(|| chat.queued.pop_front())
-            .flatten();
+        self.record_delivery(id, label == "cancelled");
+        let Some(chat) = self.chats.get_mut(id) else {
+            return;
+        };
         if label != "success" {
-            chat.queued.clear();
+            // The user sees that their own messages were not answered; nobody would notice a lost
+            // report, scheduled run or task.
+            chat.queued.retain(|p| p.origin != Origin::User);
         }
+        let next = chat.queued.pop_front();
         self.flush_chat(id);
         self.notify("approval", json!({"chat": id, "approval": null}));
         self.send_turn_state(id, Some((label, error)));
@@ -2015,6 +2306,7 @@ impl Server {
         self.notify("chats_changed", json!({"root": root}));
         if label == "success" {
             self.maybe_start_title_gen(id);
+            self.maybe_maintain_assistant_context(id);
         }
         self.attach_autonomous_turns();
     }
@@ -2094,7 +2386,7 @@ impl Server {
     fn cancel(&mut self, params: &Value) -> Result<Value, String> {
         let id = str_param(params, "chat")?;
         if let Some(chat) = self.chats.get_mut(&id) {
-            chat.queued.clear();
+            chat.queued.retain(|p| p.origin != Origin::User);
             if let Some(run) = &chat.run {
                 run.cancel.store(true, Ordering::SeqCst);
             }
@@ -2232,20 +2524,19 @@ impl Server {
                         .error
                         .unwrap_or_else(|| "No changes to summarize.".to_string())
                 })?;
-                let config = crate::router::helper_config(
+                let config = settings.commit_msg_config();
+                let (rx, _handle) = crate::agent::spawn_completion(
                     &settings,
-                    settings.commit_msg_config(),
-                    diff.len(),
+                    crate::agent::CompleteRequest {
+                        config,
+                        system_prompt: settings.commit_msg_system_prompt.clone(),
+                        user_prompt: format!(
+                            "Write a git commit message for the following diff.\n\n```diff\n{diff}\n```"
+                        ),
+                        max_chars: Some(1500),
+                        effort_override: Some("low".to_string()),
+                    },
                 );
-                let (rx, _handle) = crate::agent::spawn_completion(crate::agent::CompleteRequest {
-                    config,
-                    system_prompt: settings.commit_msg_system_prompt.clone(),
-                    user_prompt: format!(
-                        "Write a git commit message for the following diff.\n\n```diff\n{diff}\n```"
-                    ),
-                    max_chars: Some(1500),
-                    effort_override: Some("low".to_string()),
-                });
                 for event in rx {
                     if let crate::agent::CompleteEvent::Done(result) = event {
                         return result.map(|text| json!({"message": text.trim()}));
@@ -2434,6 +2725,7 @@ mod tests;
 
 mod json;
 mod params;
+mod projects;
 pub(crate) use json::quota_from_json;
 use json::*;
 use params::*;

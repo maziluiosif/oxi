@@ -43,8 +43,16 @@ data class OpenChat(
     val context: Pair<Long, Long>? = null,
     /** Bumped when the draft was changed from outside the composer (a share, a failed send). */
     val draftSeed: Int = 0,
+    /** Link to the preceding Assistant chapter after rotation (UI-only continuity). */
+    val previousChapter: ChapterLink? = null,
+    /** Earlier Assistant chapters loaded strictly for UI display above [messages]. */
+    val archivedChapters: List<ArchivedChapter> = emptyList(),
+    /** Whether an older Assistant chapter is currently being fetched via `chat.open`. */
+    val loadingPreviousChapter: Boolean = false,
 ) {
     val contextPct: Int? get() = context?.takeIf { it.second > 0 }?.let { (it.first * 100 / it.second).toInt().coerceIn(0, 100) }
+    val oldestPreviousChapter: ChapterLink?
+        get() = if (archivedChapters.isNotEmpty()) archivedChapters.first().previousChapter else previousChapter
 }
 
 /** Shared into oxi from another app, waiting for a chat to go to. */
@@ -73,10 +81,23 @@ sealed interface UpdateState {
     data class Failed(val version: String, val message: String) : UpdateState
 }
 
+sealed interface VoiceState {
+    data object Idle : VoiceState
+    data class Starting(val backend: String) : VoiceState
+    data class Recording(
+        val backend: String,
+        val liveText: String = "",
+        val level: Float = 0f,
+        val startedAtMs: Long = System.currentTimeMillis(),
+    ) : VoiceState
+    data class Transcribing(val backend: String, val liveText: String = "") : VoiceState
+}
+
 data class UiState(
     val update: UpdateState = UpdateState.None,
     val servers: List<Server> = emptyList(),
     val activeId: String? = null,
+    val hubStatus: String? = null,
     /** The add-server screen is open (it is the only screen while no server is paired). */
     val adding: Boolean = false,
     val conn: ConnState = ConnState.Idle,
@@ -93,12 +114,38 @@ data class UiState(
     val quota: Map<String, List<QuotaWindow>> = emptyMap(),
     /** What the server supports beyond the basics (`initialize`'s `features`). */
     val features: Set<String> = emptySet(),
+    val voiceInfo: VoiceInfo? = null,
+    val voiceBackend: String? = null,
+    val voice: VoiceState = VoiceState.Idle,
     val toast: String? = null,
     val share: Share? = null,
     val git: GitView? = null,
+    /** The server's assistant, the first screen; null when the server is too old to have one. */
+    val assistant: AssistantInfo? = null,
+    /** The open chat was reached from the assistant's screen: Back returns there. */
+    val fromAssistant: Boolean = false,
 ) {
+    val onAssistant: Boolean get() = chat != null && chat.root == assistant?.root
     val active: Server? get() = servers.firstOrNull { it.id == activeId }
     val endpoint: Endpoint? get() = active?.endpoint
+    val effectiveVoiceBackend: String?
+        get() = resolveVoiceBackend(voiceInfo, voiceBackend)
+}
+
+/** Why a message can't be sent now: `""` when there is nothing to send, `null` when it can go. */
+internal fun sendRefusal(text: String, attachments: Int, attaching: Int, sending: Boolean): String? = when {
+    text.isBlank() && attachments == 0 -> ""
+    attaching > 0 -> "Wait for the attachments to finish loading"
+    sending -> "Still sending the previous message"
+    else -> null
+}
+
+internal fun resolveVoiceBackend(info: VoiceInfo?, preferred: String?): String? {
+    val available = info?.available.orEmpty()
+    if (available.isEmpty()) return preferred?.takeIf { it.isNotBlank() } ?: info?.backend
+    if (preferred != null && preferred in available) return preferred
+    if (info != null && info.backend in available) return info.backend
+    return available.firstOrNull { it == "claude" } ?: available.firstOrNull { it == "codex" } ?: available.first()
 }
 
 class OxiViewModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app) {
@@ -109,22 +156,106 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui
 
-    /** Images shown in chats, by [chatImageKey] or [fileImageKey]; null when it can't be shown. */
+    /** Images shown in chats, by [chatImageKey], [fileImageKey], or [markdownImageKey]; null when it can't be shown. */
     private val _images = MutableStateFlow<Map<String, ImageBitmap?>>(emptyMap())
     val images: StateFlow<Map<String, ImageBitmap?>> = _images
+
+    /** Error message for images that failed to load, keyed like [images]. */
+    private val _imageErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    val imageErrors: StateFlow<Map<String, String>> = _imageErrors
 
     /** What is typed and not sent, by server, folder and chat. Not in [ui]: it changes per key. */
     private val drafts = HashMap<String, String>()
 
+    /** The first screen was shown, or something else was opened instead. */
+    private var landed = false
+    private var assistantJob: kotlinx.coroutines.Job? = null
+
+    // Voice dictation session state (one active recording at a time).
+    private val recorder = VoiceRecorder()
+    private var voiceSessionId: Long? = null
+    private var voiceBaseDraft: String = ""
+    private var voiceChatKey: String? = null
+    private var voiceChunkChannel: kotlinx.coroutines.channels.Channel<String>? = null
+    private var voiceChunkJob: kotlinx.coroutines.Job? = null
+    private var voiceOpJob: kotlinx.coroutines.Job? = null
+
     init {
-        viewModelScope.launch { client.state.collect { s -> _ui.update { it.copy(conn = s) } } }
+        viewModelScope.launch {
+            client.state.collect { s ->
+                _ui.update { it.copy(conn = s) }
+                if (s !is ConnState.Connected && _ui.value.voice !is VoiceState.Idle) {
+                    // Switching networks drops the socket mid-dictation: keep what was heard.
+                    keepLiveDictation()
+                    resetVoiceUi()
+                }
+            }
+        }
         viewModelScope.launch { client.connected.collect { onConnected() } }
         viewModelScope.launch { client.notes.collect(::onNote) }
         val servers = ServerStore.load(app)
         val active = prefs.getString("active", null)?.takeIf { id -> servers.any { it.id == id } } ?: servers.firstOrNull()?.id
-        _ui.update { it.copy(servers = servers) }
+        val savedVoiceBackend = prefs.getString("voice_backend", null)
+        _ui.update { it.copy(servers = servers, voiceBackend = savedVoiceBackend) }
         loadDrafts()
         active?.let { switchServer(it, restore = true) }
+        viewModelScope.launch {
+            var missing: Long? = null
+            var discoveredAt = -60_000L
+            while (true) {
+                kotlinx.coroutines.delay(4000)
+                val state = _ui.value
+                if (!state.onAssistant || state.adding) { missing = null; continue }
+                if (android.os.SystemClock.elapsedRealtime() - discoveredAt >= 60_000) {
+                    discoveredAt = android.os.SystemClock.elapsedRealtime()
+                    AssistantHub.discover(oxi)
+                }
+                val order = AssistantHub.order(oxi)
+                val primary = order.firstOrNull() ?: continue
+                val activeServer = state.active ?: continue
+                if (order.size < 2 && activeServer == primary) continue
+                fun safe(): Boolean {
+                    val current = _ui.value
+                    val chat = current.chat ?: return false
+                    return current.activeId == activeServer.id && current.onAssistant && !chat.running &&
+                        !chat.sending && chat.approval == null && chat.attachments.isEmpty() && chat.attaching == 0 &&
+                        current.voice is VoiceState.Idle && draftFor(chat).isBlank()
+                }
+                if (state.conn is ConnState.Connected) {
+                    missing = null
+                    if (primary == activeServer || !safe()) continue
+                    val primaryInfo = AssistantHub.read(primary) ?: continue
+                    if (primaryInfo.fallback || primaryInfo.running) continue
+                    if (state.assistant?.fallback == true) {
+                        _ui.update { it.copy(hubStatus = "Syncing…") }
+                        val result = runCatching { AssistantHub.reconcile(primary, activeServer) }
+                        if (result.isFailure) {
+                            _ui.update { it.copy(hubStatus = "Sync error · retrying") }
+                            continue
+                        }
+                    }
+                    if (safe()) {
+                        AssistantStore.save(oxi, primary.id, primaryInfo)
+                        switchServer(primary.id)
+                        _ui.update { it.copy(hubStatus = "Synced") }
+                    }
+                } else {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val since = missing ?: now.also { missing = it }
+                    if (!canFailOver(now - since, !safe())) continue
+                    for (candidate in order) {
+                        if (candidate == activeServer || (candidate == primary && state.assistant?.fallback == true)) continue
+                        val remote = AssistantHub.read(candidate) ?: continue
+                        if (!remote.fallback || remote.running || !safe() || _ui.value.conn is ConnState.Connected) continue
+                        AssistantStore.save(oxi, candidate.id, remote)
+                        switchServer(candidate.id)
+                        _ui.update { it.copy(hubStatus = "Sync pending", assistant = remote) }
+                        missing = null
+                        break
+                    }
+                }
+            }
+        }
     }
 
     // ---- servers ---------------------------------------------------------------------------
@@ -178,14 +309,21 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             saved.remove<String>("chat")
             if (client.current != server.endpoint) watch.reset()
         }
+        val assistant = AssistantStore.load(getApplication(), id)
+        landed = assistant != null || chat != null
+        // A new conversation was open when Android took the app's memory (the camera, say).
+        val fresh = restore && saved.get<String>("chat") == "" && saved.get<String>("chat_root") == assistant?.root
         _ui.update {
             UiState(
                 update = it.update,
                 servers = it.servers,
                 activeId = id,
-                root = root,
-                chat = chat?.let { c ->
-                    if (c.isEmpty()) OpenChat(root!!, null, "New chat", null) else OpenChat(root!!, c, "", null, loading = true)
+                root = root.takeIf { chat != null || assistant == null },
+                assistant = assistant,
+                chat = when {
+                    chat != null -> if (chat.isEmpty()) OpenChat(root!!, null, "New chat", null) else OpenChat(root!!, chat, "", null, loading = true)
+                    assistant != null -> assistantChat(if (fresh) assistant.copy(chat = null) else assistant)
+                    else -> null
                 },
                 toast = it.toast,
                 share = it.share,
@@ -206,6 +344,7 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         val updated = _ui.value.servers.filterNot { it.id == id }
         saveServers(updated)
         prefs.edit().remove("root:$id").apply()
+        AssistantStore.forget(getApplication(), id)
         if (_ui.value.activeId == id) {
             client.stop()
             watch.reset()
@@ -282,6 +421,7 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                 it.copy(
                     providers = parseProviders(init),
                     features = parseFeatures(init),
+                    voiceInfo = parseVoiceInfo(init),
                     host = info?.optString("host").orEmpty(),
                     home = info?.optString("home"),
                 )
@@ -291,11 +431,143 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                 if (hostName.isNotBlank() && server.name == server.host) renameServer(server.id, hostName)
             }
         }.onFailure { toast(it.message) }
+        refreshAssistant()
         refreshWorkspaces()
         _ui.value.root?.let { refreshChats(it) }
         _ui.value.chat?.let { chat ->
             if (chat.id != null) reopen(chat.root, chat.id) else if (chat.config == null) loadDefaultConfig(chat.root)
         }
+    }
+
+    // ---- the assistant ---------------------------------------------------------------------
+
+    private fun assistantChat(info: AssistantInfo, archivedChapters: List<ArchivedChapter> = emptyList()) =
+        OpenChat(
+            info.root,
+            info.chat,
+            TurnWatch.ASSISTANT_TITLE,
+            null,
+            loading = info.chat != null,
+            archivedChapters = archivedChapters,
+        )
+
+    private val failedChapters = mutableSetOf<String>()
+
+    private suspend fun refreshAssistant() {
+        val server = _ui.value.activeId ?: return
+        if ("assistant" !in _ui.value.features) {
+            // An older server: the project list stays the first screen.
+            if (_ui.value.conn is ConnState.Connected && _ui.value.features.isNotEmpty() && _ui.value.assistant != null) {
+                AssistantStore.forget(getApplication(), server)
+                _ui.update { it.copy(assistant = null, chat = it.chat.takeUnless { _ -> it.onAssistant }) }
+            }
+            return
+        }
+        val info = runCatching { parseAssistant(client.request("assistant.get") as JSONObject) }.getOrNull() ?: return
+        if (_ui.value.activeId != server) return
+        AssistantStore.save(getApplication(), server, info)
+        if (info.fallback) AssistantStore.lookAgain(oxi, server)
+        val app = getApplication<Application>()
+        if (AssistantStore.seen(app, server) == null || _ui.value.onAssistant) AssistantStore.markSeen(app, server, info.deliveries)
+        // What it handed over may need an answer while the app is away.
+        info.activity.filter { it.mine }.forEach { watch.follow(it.root, it.chat, it.title, running = true) }
+        val previous = _ui.value.assistant
+        _ui.update { it.copy(assistant = info) }
+        val open = _ui.value.chat
+        when {
+            !landed && open == null && _ui.value.root == null -> openAssistant()
+            // Another device started over: go on there, unless something is being written here.
+            open != null && open.root == info.root && info.chat != null && open.id != info.chat &&
+                open.id == previous?.chat && !open.sending && draftFor(open).isBlank() -> openAssistant()
+        }
+        landed = true
+    }
+
+    /** What runs changed: read it again, once for a burst of notes. */
+    private fun assistantChanged() {
+        if (_ui.value.assistant == null || assistantJob?.isActive == true) return
+        assistantJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(600)
+            refreshAssistant()
+        }
+    }
+
+    fun openAssistant(carryArchived: List<ArchivedChapter> = emptyList()) {
+        val info = _ui.value.assistant ?: return
+        persistDrafts()
+        _ui.value.activeId?.let { prefs.edit().putString("root:$it", null).apply() }
+        _ui.update { it.copy(root = null, chats = emptyList(), chat = assistantChat(info, carryArchived), git = null, fromAssistant = false) }
+        rememberChat()
+        deliverShare()
+        info.chat?.let { id ->
+            watch.clear(id)
+            viewModelScope.launch { reopen(info.root, id) }
+        } ?: loadDefaultConfig(info.root)
+        assistantChanged()
+    }
+
+    /** Leave the conversation as it is and begin another; schedules stay. */
+    fun freshAssistant() {
+        val info = _ui.value.assistant ?: return
+        if (_ui.value.voice !is VoiceState.Idle) cancelVoice()
+        persistDrafts()
+        _ui.update { it.copy(chat = OpenChat(info.root, null, TurnWatch.ASSISTANT_TITLE, null)) }
+        rememberChat()
+        loadDefaultConfig(info.root)
+    }
+
+    /** From the assistant's screen to the project list. */
+    fun openProjects() {
+        closeChat()
+        _ui.update { it.copy(root = null, chats = emptyList()) }
+        refreshWorkspaces()
+    }
+
+    /** A chat at work, tapped on the assistant's screen. */
+    fun openActivity(a: Activity) {
+        openChatAt(a.root, a.chat, a.title)
+        _ui.update { it.copy(fromAssistant = true) }
+    }
+
+    private fun scheduleRequest(method: String, params: JSONObject) = viewModelScope.launch {
+        runCatching { client.request(method, params) }.onFailure { toast(it.message) }
+        refreshAssistant()
+    }
+
+    fun setScheduleEnabled(s: Schedule, on: Boolean) =
+        scheduleRequest("schedule.update", JSONObject().put("id", s.id).put("enabled", on))
+
+    fun deleteSchedule(s: Schedule) = scheduleRequest("schedule.delete", JSONObject().put("id", s.id))
+
+    fun runSchedule(s: Schedule) = scheduleRequest("schedule.run", JSONObject().put("id", s.id))
+
+    fun saveMemory(section: String, key: String, content: String, id: String? = null) = viewModelScope.launch {
+        val params = JSONObject()
+            .put("section", section)
+            .put("key", key.trim())
+            .put("content", content.trim())
+        if (!id.isNullOrBlank()) params.put("id", id)
+        runCatching { client.request("memory.save", params) }.onFailure { toast(it.message) }
+        refreshAssistant()
+    }
+
+    fun deleteMemory(entry: MemoryEntry) = viewModelScope.launch {
+        runCatching { client.request("memory.delete", JSONObject().put("id", entry.id)) }.onFailure { toast(it.message) }
+        refreshAssistant()
+    }
+
+    fun compactAssistant() = viewModelScope.launch {
+        runCatching { client.request("assistant.compact") }
+            .onSuccess { toast("Compacting context\u2026") }
+            .onFailure { toast(it.message) }
+        refreshAssistant()
+    }
+
+    fun rotateAssistant() = viewModelScope.launch {
+        runCatching { client.request("assistant.rotate") }
+            .onSuccess { toast("Starting new chapter\u2026") }
+            .onFailure { toast(it.message) }
+        refreshAssistant()
     }
 
     // ---- workspaces and chats --------------------------------------------------------------
@@ -306,17 +578,36 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             .onFailure { toast(it.message) }
     }
 
-    fun openWorkspace(path: String?) {
+    /** What deleting project [path]'s folder would lose. */
+    suspend fun removalCheck(path: String): Result<RemovalCheck> =
+        runCatching { parseRemovalCheck(client.request("workspaces.removal_check", JSONObject().put("root", path)) as JSONObject) }
+
+    /** Remove project [path] from oxi on the server; with [deleteFromDisk] its folder goes to the Trash there. */
+    fun removeWorkspace(path: String, deleteFromDisk: Boolean, allowUnversioned: Boolean) = viewModelScope.launch {
+        val params = JSONObject().put("root", path).put("delete_from_disk", deleteFromDisk).put("allow_unversioned", allowUnversioned)
+        runCatching { client.request("workspaces.remove", params) as JSONObject }
+            .onSuccess { r ->
+                toast(r.optString("message").ifBlank { "Removed" })
+                _ui.update { s -> s.copy(workspaces = s.workspaces.filterNot { it.path == path }) }
+                if (_ui.value.root == path) openWorkspace(null)
+                refreshWorkspaces()
+            }
+            .onFailure { toast(it.message) }
+    }
+
+    fun openWorkspace(path: String?, fromPicker: Boolean = false) {
         _ui.value.activeId?.let { prefs.edit().putString("root:$it", path).apply() }
         persistDrafts()
         _ui.update { it.copy(root = path, chats = emptyList(), chat = null, git = null) }
         rememberChat()
-        if (path != null) refreshChats(path)
+        if (path != null) refreshChats(path, fromPicker)
     }
 
-    fun refreshChats(root: String) = viewModelScope.launch {
+    fun refreshChats(root: String, fromPicker: Boolean = false) = viewModelScope.launch {
         _ui.update { it.copy(chatsLoading = true) }
-        runCatching { client.request("chats.list", JSONObject().put("root", root)) as JSONArray }
+        val params = JSONObject().put("root", root)
+        if (fromPicker) params.put("reopen_removed", true)
+        runCatching { client.request("chats.list", params) as JSONArray }
             .onSuccess { arr ->
                 _ui.update { if (it.root == root) it.copy(chats = parseChats(arr), chatsLoading = false) else it }
             }
@@ -359,14 +650,17 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         if (root.isBlank() || _ui.value.activeId == null) return
         if (_ui.value.chat?.id == id) return watch.clear(id)
         persistDrafts()
-        _ui.value.activeId?.let { prefs.edit().putString("root:$it", root).apply() }
+        landed = true
+        // The assistant's chat has a screen of its own, not one under a project.
+        val project = root.takeIf { it != _ui.value.assistant?.root }
+        _ui.value.activeId?.let { prefs.edit().putString("root:$it", project).apply() }
         _ui.update { s ->
-            s.copy(root = root, chats = if (s.root == root) s.chats else emptyList(), chat = OpenChat(root, id, title, null, loading = true), git = null)
+            s.copy(fromAssistant = false, root = project, chats = if (s.root == root) s.chats else emptyList(), chat = OpenChat(root, id, title, null, loading = true), git = null)
         }
         rememberChat()
         watch.clear(id)
         deliverShare()
-        refreshChats(root)
+        project?.let { refreshChats(it) }
         viewModelScope.launch { reopen(root, id) }
     }
 
@@ -388,11 +682,12 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     private suspend fun reopen(root: String, id: String) {
         runCatching { client.request("chat.open", JSONObject().put("root", root).put("chat", id)) as JSONObject }
             .onSuccess { obj ->
+                val prevLink = parseChapterLink(obj.optJSONObject("previous_chapter"))
                 _ui.update { s ->
                     if (s.chat?.id != id) return@update s
                     s.copy(
                         chat = s.chat.copy(
-                            title = obj.optString("title").ifBlank { s.chat.title },
+                            title = if (root == s.assistant?.root) TurnWatch.ASSISTANT_TITLE else obj.optString("title").ifBlank { s.chat.title },
                             config = parseConfig(obj.optJSONObject("config")),
                             messages = parseMessages(obj.optJSONArray("messages")),
                             running = obj.optBoolean("running"),
@@ -402,19 +697,68 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                             plan = obj.optBoolean("plan"),
                             context = parseContext(obj.optJSONObject("context")),
                             status = obj.optString("status").takeIf { !obj.isNull("status") && it.isNotEmpty() },
+                            previousChapter = prevLink,
                             loading = false,
                             error = null,
                         )
                     )
                 }
                 if (obj.optBoolean("running")) watch.follow(root, id, obj.optString("title"), running = true)
+                val open = _ui.value.chat
+                if (root == _ui.value.assistant?.root && open?.id == id && open.archivedChapters.isEmpty() && prevLink != null) {
+                    loadPreviousChapter()
+                }
             }
             .onFailure { e -> _ui.update { s -> s.copy(chat = s.chat?.copy(loading = false, error = e.message)) } }
     }
 
+    /** Fetch the next older Assistant chapter into [OpenChat.archivedChapters] (UI-only). */
+    fun loadPreviousChapter() {
+        val chat = _ui.value.chat ?: return
+        if (chat.root != _ui.value.assistant?.root || chat.loadingPreviousChapter) return
+        val activeId = chat.id ?: return
+        val link = chat.oldestPreviousChapter ?: return
+        if (link.id in failedChapters || chat.archivedChapters.any { it.id == link.id }) return
+        _ui.update { s ->
+            if (s.chat?.id != activeId) s
+            else s.copy(chat = s.chat.copy(loadingPreviousChapter = true))
+        }
+        viewModelScope.launch {
+            runCatching {
+                client.request("chat.open", JSONObject().put("root", chat.root).put("chat", link.id)) as JSONObject
+            }.onSuccess { obj ->
+                val archived = ArchivedChapter(
+                    id = link.id,
+                    title = obj.optString("title").ifBlank { link.title },
+                    rotatedAt = link.rotatedAt,
+                    messages = parseMessages(obj.optJSONArray("messages")),
+                    previousChapter = parseChapterLink(obj.optJSONObject("previous_chapter")),
+                )
+                _ui.update { s ->
+                    val current = s.chat ?: return@update s
+                    if (current.id != activeId) return@update s
+                    val updated = if (current.archivedChapters.any { it.id == archived.id }) {
+                        current.archivedChapters
+                    } else {
+                        listOf(archived) + current.archivedChapters
+                    }
+                    s.copy(chat = current.copy(archivedChapters = updated, loadingPreviousChapter = false))
+                }
+            }.onFailure {
+                failedChapters.add(link.id)
+                _ui.update { s ->
+                    if (s.chat?.id != activeId) s
+                    else s.copy(chat = s.chat.copy(loadingPreviousChapter = false))
+                }
+            }
+        }
+    }
+
     fun closeChat() {
+        if (_ui.value.voice !is VoiceState.Idle) cancelVoice()
         persistDrafts()
-        _ui.update { it.copy(chat = null) }
+        if (_ui.value.fromAssistant && _ui.value.assistant != null) return openAssistant()
+        _ui.update { it.copy(chat = null, fromAssistant = false) }
         rememberChat()
         _ui.value.root?.let { refreshChats(it) }
     }
@@ -434,11 +778,27 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
 
     // ---- turns -----------------------------------------------------------------------------
 
-    fun send(text: String) {
-        val chat = _ui.value.chat ?: return
+    /**
+     * True means the request started. Keep the draft until the server accepts it,
+     * including when it queues a follow-up behind a running turn.
+     */
+    fun send(text: String): Boolean {
+        val chat = _ui.value.chat ?: return false
         val trimmed = text.trim()
         val attachments = chat.attachments
-        if ((trimmed.isEmpty() && attachments.isEmpty()) || chat.attaching > 0) return
+        // Captured now: after a server switch the active id, and so the key, differ.
+        val key = draftKey(chat.root, chat.id)
+        sendRefusal(trimmed, attachments.size, chat.attaching, chat.sending)?.let { reason ->
+            if (text.isNotBlank()) drafts[key] = text
+            if (reason.isNotEmpty()) toast(reason)
+            return false
+        }
+        setDraft(chat, text)
+        persistDrafts()
+        if (_ui.value.conn !is ConnState.Connected) {
+            toast("Message not sent. Reconnect and try again.")
+            return false
+        }
         val params = JSONObject().put("root", chat.root).put("text", trimmed).put("evidence", chat.evidence).put("plan", chat.plan)
         if (attachments.isNotEmpty()) params.put("attachments", JSONArray(attachments.map { it.toJson() }))
         if (chat.id != null) params.put("chat", chat.id)
@@ -448,11 +808,14 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             runCatching { client.request("prompt.send", params) as JSONObject }
                 .onSuccess { r ->
                     val id = r.optString("chat")
+                    if (drafts[key] == text) drafts.remove(key)
+                    persistDrafts()
+                    if (draftKey(chat.root, chat.id) != key) return@onSuccess
                     val queued = r.optInt("queued")
                     val userIndex = if (r.isNull("user_index")) -1 else r.optInt("user_index", -1)
                     _ui.update { s ->
                         val c = s.chat ?: return@update s
-                        if (c.id != null && c.id != id) return@update s
+                        if (c.root != chat.root || (c.id != null && c.id != id)) return@update s
                         // The server announces the prompt (a `message` note) before it answers, so
                         // it is usually here already; add it only when it isn't.
                         val messages = if (queued == 0 && userIndex !in c.messages.indices) {
@@ -466,6 +829,7 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                                 running = true,
                                 queued = queued,
                                 sending = false,
+                                draftSeed = c.draftSeed + 1,
                                 attachments = c.attachments - attachments.toSet(),
                             )
                         )
@@ -474,23 +838,206 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                     if (chat.id == null) {
                         rememberChat()
                         reopen(chat.root, id)
+                        if (chat.root == _ui.value.assistant?.root) refreshAssistant()
                     }
                 }
                 .onFailure { e ->
-                    // Give the text back: nothing typed on a phone should be lost to a bad connection.
-                    val key = draftKey(chat.root, chat.id)
-                    if (drafts[key].isNullOrBlank()) drafts[key] = trimmed
+                    if (draftKey(chat.root, chat.id) != key) return@onFailure
                     _ui.update { s ->
                         val c = s.chat?.takeIf { it.root == chat.root && it.id == chat.id } ?: return@update s
-                        s.copy(chat = c.copy(sending = false, error = e.message, draftSeed = c.draftSeed + 1))
+                        s.copy(chat = c.copy(sending = false, error = e.message ?: "Message not sent", draftSeed = c.draftSeed + 1))
                     }
                 }
         }
+        return true
     }
 
     fun setEvidence(on: Boolean) = _ui.update { s -> s.copy(chat = s.chat?.copy(evidence = on)) }
 
     fun setPlan(on: Boolean) = _ui.update { s -> s.copy(chat = s.chat?.copy(plan = on)) }
+
+    // ---- voice dictation -------------------------------------------------------------------
+
+    fun setVoiceBackend(backend: String) {
+        prefs.edit().putString("voice_backend", backend).apply()
+        _ui.update { it.copy(voiceBackend = backend) }
+    }
+
+    fun startVoice(currentDraft: String) {
+        val chat = _ui.value.chat ?: return
+        if (_ui.value.voice !is VoiceState.Idle) return
+        if ("voice" !in _ui.value.features) {
+            toast("Update oxi on the server to use voice input")
+            return
+        }
+        val info = _ui.value.voiceInfo
+        if (info != null && info.available.isEmpty()) {
+            toast("Sign in to Claude Code or Codex on the server first")
+            return
+        }
+        val backend = _ui.value.effectiveVoiceBackend ?: "claude"
+        voiceBaseDraft = currentDraft
+        voiceChatKey = draftKey(chat.root, chat.id)
+        _ui.update { it.copy(voice = VoiceState.Starting(backend)) }
+
+        voiceOpJob = viewModelScope.launch {
+            val params = JSONObject().put("backend", backend)
+            info?.language?.takeIf { it.isNotBlank() }?.let { params.put("language", it) }
+            val result = runCatching { client.request("voice.start", params) as JSONObject }
+            val started = result.getOrNull()
+            if (started == null) {
+                resetVoiceUi()
+                toast(result.exceptionOrNull()?.message ?: "Could not start voice input")
+                return@launch
+            }
+            val sessionId = started.optLong("id", -1L)
+            val activeBackend = started.optString("backend").ifBlank { backend }
+            if (sessionId < 0L) {
+                resetVoiceUi()
+                toast("Could not start voice input")
+                return@launch
+            }
+            voiceSessionId = sessionId
+            val channel = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+            voiceChunkChannel = channel
+            voiceChunkJob = viewModelScope.launch(Dispatchers.IO) {
+                for (chunk in channel) {
+                    val req = JSONObject().put("id", sessionId).put("audio", chunk)
+                    runCatching { client.request("voice.chunk", req) }
+                }
+            }
+            val ok = recorder.start(
+                onChunk = { chunk -> channel.trySend(chunk) },
+                onLevel = { level ->
+                    _ui.update { s ->
+                        val v = s.voice
+                        if (v is VoiceState.Recording) s.copy(voice = v.copy(level = level)) else s
+                    }
+                },
+                onError = { err ->
+                    viewModelScope.launch {
+                        toast(err)
+                        keepLiveDictation()
+                        cancelVoice()
+                    }
+                },
+            )
+            if (!ok) {
+                cancelVoice()
+                return@launch
+            }
+            _ui.update {
+                it.copy(
+                    voice = VoiceState.Recording(
+                        backend = activeBackend,
+                        startedAtMs = System.currentTimeMillis(),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun stopVoice(sendAfter: Boolean = false) {
+        val current = _ui.value.voice
+        if (current !is VoiceState.Recording) return
+        val sessionId = voiceSessionId ?: return
+        val liveText = current.liveText
+        val base = voiceBaseDraft
+        val targetKey = voiceChatKey
+        _ui.update { it.copy(voice = VoiceState.Transcribing(current.backend, liveText)) }
+
+        voiceOpJob = viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                recorder.stop()
+            }
+            voiceChunkChannel?.close()
+            voiceChunkJob?.join()
+            voiceChunkChannel = null
+            voiceChunkJob = null
+            voiceSessionId = null
+
+            val result = runCatching {
+                client.request("voice.stop", JSONObject().put("id", sessionId)) as JSONObject
+            }
+            _ui.update { it.copy(voice = VoiceState.Idle) }
+            val finalText = result.getOrNull()?.optString("text")
+            if (finalText == null) toast(result.exceptionOrNull()?.message ?: "Transcription failed")
+            // An empty or failed final pass keeps the live text the user saw; dropping it lost
+            // whole dictated messages on Send.
+            val dictated = dictatedText(finalText, liveText)
+            if (targetKey != null && dictated != null) {
+                applyVoiceTranscript(targetKey, base, dictated, sendAfter)
+            } else if (sendAfter && base.isNotBlank() && finalText != null && targetKey != null) {
+                applyVoiceTranscript(targetKey, base, "", true)
+            }
+        }
+    }
+
+    private fun applyVoiceTranscript(targetKey: String, base: String, dictated: String, sendAfter: Boolean) {
+        val merged = mergeTranscript(base, dictated)
+        val chat = _ui.value.chat
+        if (sendAfter && chat != null && draftKey(chat.root, chat.id) == targetKey) {
+            // `send` keeps the text as the draft when it can't go now.
+            send(merged)
+            _ui.update { s ->
+                s.copy(chat = s.chat?.let { it.copy(draftSeed = it.draftSeed + 1) })
+            }
+        } else {
+            drafts[targetKey] = merged
+            _ui.update { s ->
+                s.copy(
+                    chat = s.chat?.takeIf { draftKey(it.root, it.id) == targetKey }
+                        ?.let { it.copy(draftSeed = it.draftSeed + 1) } ?: s.chat,
+                )
+            }
+        }
+    }
+
+    /** Put the live text of a dictation that is cut short into its chat's draft. */
+    private fun keepLiveDictation() {
+        val live = when (val v = _ui.value.voice) {
+            is VoiceState.Recording -> v.liveText
+            is VoiceState.Transcribing -> v.liveText
+            else -> ""
+        }
+        val key = voiceChatKey ?: return
+        val dictated = dictatedText(null, live) ?: return
+        drafts[key] = mergeTranscript(voiceBaseDraft, dictated)
+        persistDrafts()
+        _ui.update { s ->
+            s.copy(
+                chat = s.chat?.takeIf { draftKey(it.root, it.id) == key }
+                    ?.let { it.copy(draftSeed = it.draftSeed + 1) } ?: s.chat,
+            )
+        }
+    }
+
+    fun cancelVoice() {
+        val sessionId = voiceSessionId
+        resetVoiceUi()
+        if (sessionId != null) {
+            viewModelScope.launch {
+                runCatching { client.request("voice.cancel", JSONObject().put("id", sessionId)) }
+            }
+        }
+    }
+
+    private fun resetVoiceUi() {
+        voiceOpJob?.cancel()
+        voiceOpJob = null
+        voiceChunkChannel?.close()
+        voiceChunkChannel = null
+        voiceChunkJob?.cancel()
+        voiceChunkJob = null
+        voiceSessionId = null
+        recorder.stop()
+        _ui.update { it.copy(voice = VoiceState.Idle) }
+    }
+
+    override fun onCleared() {
+        resetVoiceUi()
+        super.onCleared()
+    }
 
     // ---- drafts ----------------------------------------------------------------------------
 
@@ -620,6 +1167,12 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     fun chatImageKey(chat: String, message: Int, index: Int) = "chat:$chat:$message:$index"
     fun fileImageKey(path: String) = "file:$path"
 
+    fun markdownImageKey(dest: String): String {
+        val ep = client.current
+        val scope = if (ep != null) "${ep.host}:${ep.port}" else "offline"
+        return "md:$scope:${dest.trim()}"
+    }
+
     /** An image attached to user message [message] of the open chat. */
     fun loadChatImage(message: Int, index: Int) {
         val chat = _ui.value.chat ?: return
@@ -632,6 +1185,144 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     fun loadFileImage(path: String) {
         val params = JSONObject().put("path", path).put("max", 20_000_000)
         loadImage(fileImageKey(path)) { client.request("fs.read", params) as JSONObject }
+    }
+
+    /** An inline Markdown image (`data:`, `https://`, `file://`, or daemon path). */
+    fun loadMarkdownImage(dest: String) {
+        val key = markdownImageKey(dest)
+        if (key in _images.value || !imageLoads.add(key)) return
+        val context = getApplication<Application>()
+        val chat = _ui.value.chat
+        val ep = client.current
+        val scope = if (ep != null) "${ep.host}:${ep.port}" else "local"
+        val cacheKey = ChatFiles.cacheKey(scope, dest.trim())
+        viewModelScope.launch {
+            val result = runCatching {
+                val bytes = when {
+                    ChatFiles.isDataImageUrl(dest) -> {
+                        ChatFiles.decodeDataImageUrl(dest) ?: error("Invalid embedded image")
+                    }
+                    ChatFiles.isSafeHttpsImageUrl(dest) -> withContext(Dispatchers.IO) {
+                        ChatFiles.readImageCache(context, cacheKey) ?: ChatFiles.fetchHttpsImage(dest).also {
+                            ChatFiles.writeImageCache(context, cacheKey, it)
+                        }
+                    }
+                    else -> {
+                        val ref = ChatFiles.parseLocalFileRef(dest) ?: error("Unsupported image path")
+                        val cached = withContext(Dispatchers.IO) { ChatFiles.readImageCache(context, cacheKey) }
+                        if (cached != null) cached
+                        else {
+                            val root = chat?.root ?: ""
+                            val (fetched, _, _) = fetchChatFileChunked(root, chat?.id, ref.path)
+                            withContext(Dispatchers.IO) { ChatFiles.writeImageCache(context, cacheKey, fetched) }
+                            fetched
+                        }
+                    }
+                }
+                withContext(Dispatchers.Default) {
+                    Attachments.bitmapFromBytes(bytes)?.asImageBitmap()
+                        ?: error("Could not decode image")
+                }
+            }
+            imageLoads.remove(key)
+            val err = result.exceptionOrNull()
+            if (err != null) {
+                val msg = ChatFiles.formatRemoteFileError(err.message)
+                _imageErrors.update { it + (key to msg) }
+                _images.update { it + (key to null) }
+            } else {
+                _imageErrors.update { it - key }
+                _images.update { it + (key to result.getOrNull()) }
+            }
+        }
+    }
+
+    /** Retry loading a failed inline Markdown image. */
+    fun retryMarkdownImage(dest: String) {
+        val key = markdownImageKey(dest)
+        _images.update { it - key }
+        _imageErrors.update { it - key }
+        loadMarkdownImage(dest)
+    }
+
+    /** Open a clicked `file://` or absolute path link from a chat message. */
+    fun openFileLink(dest: String, onZoom: (ImageBitmap) -> Unit) {
+        val ref = ChatFiles.parseLocalFileRef(dest)
+        if (ref == null) {
+            toast("Unsupported file link")
+            return
+        }
+        val context = getApplication<Application>()
+        val chat = _ui.value.chat
+        val ep = client.current
+        val scope = if (ep != null) "${ep.host}:${ep.port}" else "offline"
+        val cacheKey = ChatFiles.cacheKey(scope, ref.path)
+        val fileName = ref.path.substringAfterLast('/').substringAfterLast('\\').ifBlank { "file" }
+        val isImage = ChatFiles.isImageFileRef(ref.path)
+        if (isImage) {
+            val mdKey = markdownImageKey(dest)
+            _images.value[mdKey]?.let { onZoom(it); return }
+        }
+        viewModelScope.launch {
+            toast(if (isImage) "Loading $fileName…" else "Downloading $fileName…")
+            val result = runCatching {
+                if (isImage) {
+                    val bytes = withContext(Dispatchers.IO) { ChatFiles.readImageCache(context, cacheKey) }
+                        ?: run {
+                            val (fetched, _, _) = fetchChatFileChunked(chat?.root.orEmpty(), chat?.id, ref.path)
+                            withContext(Dispatchers.IO) { ChatFiles.writeImageCache(context, cacheKey, fetched) }
+                            fetched
+                        }
+                    val bitmap = withContext(Dispatchers.Default) {
+                        Attachments.bitmapFromBytes(bytes)?.asImageBitmap() ?: error("Could not decode image")
+                    }
+                    _images.update { it + (markdownImageKey(dest) to bitmap) }
+                    _imageErrors.update { it - markdownImageKey(dest) }
+                    onZoom(bitmap)
+                } else {
+                    val (bytes, serverName, serverMime) = fetchChatFileChunked(chat?.root.orEmpty(), chat?.id, ref.path)
+                    val safeName = serverName.ifBlank { fileName }
+                    val file = withContext(Dispatchers.IO) {
+                        ChatFiles.writeOpenableFile(context, cacheKey, safeName, bytes)
+                    }
+                    val mime = serverMime.ifBlank { ChatFiles.mimeForPath(safeName) }
+                    ChatFiles.openFileWithSystem(context, file, mime).getOrThrow()
+                }
+            }
+            result.exceptionOrNull()?.let { err ->
+                toast(ChatFiles.formatRemoteFileError(err.message))
+            }
+        }
+    }
+
+    /** Chunked `chat.file` RPC download with strict size enforcement. */
+    private suspend fun fetchChatFileChunked(root: String, chatId: String?, path: String): Triple<ByteArray, String, String> {
+        val out = java.io.ByteArrayOutputStream()
+        var offset = 0L
+        var name = ""
+        var mime = ""
+        while (true) {
+            val params = JSONObject()
+                .put("path", path)
+                .put("offset", offset)
+                .put("limit", ChatFiles.CHUNK_BYTES)
+                .put("max", ChatFiles.MAX_FILE_BYTES)
+            if (root.isNotEmpty()) params.put("root", root)
+            if (!chatId.isNullOrEmpty()) params.put("chat", chatId)
+            val resp = client.request("chat.file", params) as JSONObject
+            val total = resp.optLong("len", 0L)
+            if (total > ChatFiles.MAX_FILE_BYTES) error("too_large: exceeds ${ChatFiles.MAX_FILE_BYTES}")
+            val chunk = android.util.Base64.decode(resp.optString("data"), android.util.Base64.DEFAULT)
+            if (out.size().toLong() + chunk.size > ChatFiles.MAX_FILE_BYTES) {
+                error("too_large: exceeds ${ChatFiles.MAX_FILE_BYTES}")
+            }
+            if (name.isEmpty()) name = resp.optString("name")
+            if (mime.isEmpty()) mime = resp.optString("mime")
+            out.write(chunk)
+            offset += chunk.size
+            if (resp.optBoolean("eof", true) || chunk.isEmpty()) break
+        }
+        return Triple(out.toByteArray(), name, mime)
     }
 
     private fun loadImage(key: String, fetch: suspend () -> JSONObject) {
@@ -759,6 +1450,74 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         val p = note.params
         val chatId = p.optString("chat")
         when (note.method) {
+            "voice.transcript" -> {
+                val id = p.optLong("id", -1L)
+                if (id == voiceSessionId) {
+                    val text = p.optString("text")
+                    _ui.update { s ->
+                        val v = s.voice
+                        if (v is VoiceState.Recording && text.isNotBlank()) s.copy(voice = v.copy(liveText = text)) else s
+                    }
+                }
+            }
+            "voice.error" -> {
+                val id = p.optLong("id", -1L)
+                if (id == voiceSessionId) {
+                    val err = p.optString("error").ifBlank { "Voice input failed" }
+                    toast(err)
+                }
+            }
+            "schedules" -> {
+                val schedules = parseSchedules(p.optJSONArray("schedules"))
+                val info = _ui.value.assistant?.copy(schedules = schedules) ?: return
+                _ui.update { it.copy(assistant = info) }
+                _ui.value.activeId?.let { AssistantStore.save(getApplication(), it, info) }
+            }
+            "assistant_memory" -> {
+                val memory = parseMemories(p.optJSONArray("memory"))
+                val info = _ui.value.assistant?.copy(memory = memory, memorySupported = true) ?: return
+                _ui.update { it.copy(assistant = info) }
+            }
+            "assistant_context" -> {
+                val info = _ui.value.assistant ?: return
+                val ctx = parseAssistantContext(p.optJSONObject("context")) ?: info.context
+                val newChat = p.str("chat")
+                val chatChanged = newChat != null && newChat != info.chat
+                val updated = info.copy(chat = newChat ?: info.chat, context = ctx)
+                _ui.update { it.copy(assistant = updated) }
+                if (chatChanged) {
+                    _ui.value.activeId?.let { AssistantStore.save(getApplication(), it, updated) }
+                    val open = _ui.value.chat
+                    if (open != null && open.root == info.root && open.id != newChat &&
+                        !open.sending && !open.running && draftFor(open).isBlank()
+                    ) {
+                        val carried = if (open.id != null && open.messages.isNotEmpty()) {
+                            val snap = ArchivedChapter(
+                                id = open.id,
+                                title = open.title,
+                                rotatedAt = System.currentTimeMillis() / 1000L,
+                                messages = open.messages,
+                                previousChapter = open.previousChapter,
+                            )
+                            if (open.archivedChapters.any { it.id == snap.id }) open.archivedChapters
+                            else open.archivedChapters + snap
+                        } else {
+                            open.archivedChapters
+                        }
+                        openAssistant(carryArchived = carried)
+                    } else {
+                        assistantChanged()
+                    }
+                }
+            }
+            "assistant_delivery" -> {
+                if (!_ui.value.onAssistant) toast("Assistant: ${p.optString("title")}")
+                assistantChanged()
+            }
+            "workspace_removed" -> {
+                if (_ui.value.root == p.optString("path")) openWorkspace(null)
+            }
+            "settings_changed" -> refreshWorkspaces()
             "chats_changed" -> if (p.optString("root") == _ui.value.root) _ui.value.root?.let { refreshChats(it) }
             "chat_removed" -> {
                 _ui.update { s -> s.copy(chats = s.chats.filterNot { it.id == chatId }, chat = s.chat?.takeIf { it.id != chatId }) }
@@ -766,7 +1525,10 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             "chat_reloaded" -> _ui.value.chat?.takeIf { it.id == chatId }?.let { c ->
                 viewModelScope.launch { reopen(c.root, chatId) }
             }
-            else -> updateOpenChat(chatId) { c -> applyChatNote(note.method, p, c) }
+            else -> {
+                if (note.method == "turn" || note.method == "approval") assistantChanged()
+                updateOpenChat(chatId) { c -> applyChatNote(note.method, p, c) }
+            }
         }
     }
 
@@ -795,7 +1557,7 @@ class OxiViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         )
         "approval" -> c.copy(approval = parseApproval(p.optJSONObject("approval")))
         "status" -> c.copy(status = p.optString("text").takeIf { !p.isNull("text") && it.isNotEmpty() })
-        "title" -> c.copy(title = p.optString("title"))
+        "title" -> if (c.root == _ui.value.assistant?.root) c else c.copy(title = p.optString("title"))
         "config" -> c.copy(config = parseConfig(p.optJSONObject("config")))
         "context" -> c.copy(context = parseContext(p))
         else -> c
