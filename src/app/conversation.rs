@@ -531,7 +531,7 @@ impl OxiApp {
             && !self.conv.editor.followed.find_open
             && self
                 .transcript(key)
-                .is_none_or(|t| t.find.is_none() && t.message_menu.is_none())
+                .is_none_or(|t| !t.find.is_open() && t.message_menu.is_none())
             && self.conv.comment_draft.is_none()
     }
 
@@ -860,7 +860,7 @@ impl OxiApp {
             ui.ctx().request_repaint();
         }
         let mut prompt_marks: Vec<PromptMark> = Vec::new();
-        let find_open = self.conv.transcripts.chat_mut(chat).find.is_some();
+        let find_open = self.conv.transcripts.chat_mut(chat).find.is_open();
 
         // Hold stick-to-bottom for a few frames while a newly opened/session-loaded
         // conversation settles its layout.
@@ -954,20 +954,11 @@ impl OxiApp {
                                 transcript_units(&self.conv.workspaces[wi].sessions[si].messages);
                             let find_matches = self.chat_find_matches(key, &units);
                             find_count = find_matches.len();
-                            let find_target = self
-                                .conv
-                                .transcripts
-                                .chat_mut(chat)
-                                .find
-                                .as_ref()
-                                .and_then(|find| find_matches.get(find.current).copied());
-                            let mut find_reveal = self
-                                .conv
-                                .transcripts
-                                .chat_mut(chat)
-                                .find
-                                .as_ref()
-                                .is_some_and(|find| find.reveal);
+                            let find = &self.conv.transcripts.chat_mut(chat).find;
+                            let find_target = find_matches.get(find.current).copied();
+                            let mut find_reveal = find.reveal;
+                            let find_clearance = find.bar.clearance();
+                            let find_query = find_open.then(|| find.bar.query.clone());
                             let viewport = ui
                                 .clip_rect()
                                 .expand2(egui::vec2(0.0, TRANSCRIPT_CULL_MARGIN));
@@ -1027,15 +1018,7 @@ impl OxiApp {
                                 std::mem::take(&mut self.conv.transcripts.chat_mut(chat).rendered);
                             // Find matches are marked inside the transcript's text only; the
                             // query is cleared again right after the units are drawn.
-                            crate::theme::set_text_highlight_query(
-                                ui.ctx(),
-                                self.conv
-                                    .transcripts
-                                    .chat_mut(chat)
-                                    .find
-                                    .as_ref()
-                                    .map(|find| find.query.clone()),
-                            );
+                            crate::theme::set_text_highlight_query(ui.ctx(), find_query);
                             for (start, end) in units {
                                 let messages = &self.conv.workspaces[wi].sessions[si].messages;
                                 let fingerprint =
@@ -1155,8 +1138,7 @@ impl OxiApp {
                                     find::paint_match(ui, slot, rect);
                                     if std::mem::take(&mut find_reveal) {
                                         // Land below the floating find bar, not under it.
-                                        let clear =
-                                            rect.with_min_y(rect.top() - find::BAR_CLEARANCE);
+                                        let clear = rect.with_min_y(rect.top() - find_clearance);
                                         ui.scroll_to_rect(clear, Some(Align::TOP));
                                     }
                                 }
@@ -1194,7 +1176,8 @@ impl OxiApp {
                             }
                             crate::theme::set_text_highlight_query(ui.ctx(), None);
                             if let Some(jump) = jump_request {
-                                let clearance = prompt_clearance(find_open);
+                                // Clear of what floats over the transcript's top.
+                                let clearance = if find_open { find_clearance } else { SPACE_SM };
                                 let at = ui.clip_rect().top() + clearance;
                                 let tops: Vec<f32> =
                                     prompt_marks.iter().map(|mark| mark.top).collect();
@@ -1260,9 +1243,8 @@ impl OxiApp {
                                 }
                             }
                             // The match was laid out (it is never culled), so its reveal is done.
-                            if let Some(find) = self.conv.transcripts.chat_mut(chat).find.as_mut() {
-                                find.reveal = find_reveal && find_target.is_none();
-                            }
+                            self.conv.transcripts.chat_mut(chat).find.reveal =
+                                find_reveal && find_target.is_none();
                             if let Some(quiet) = stall {
                                 self.render_stall_notice(ui, key, quiet);
                             } else if !self.waiting_response(key) && !bg_tools.is_empty() {
@@ -1357,17 +1339,10 @@ impl OxiApp {
             ui.ctx().request_discard("transcript scroll changed");
         }
 
-        // The open find bar floats at the top right of the column.
-        let col_w = column_center_w.min(crate::theme::chat_column_max_width(ui.ctx()));
-        let pad = ((column_center_w - col_w) * 0.5).max(0.0);
-        let col_right = scroll_output.inner_rect.left() + pad + col_w;
-        let find_anchor = egui::pos2(col_right, scroll_output.inner_rect.top() + SPACE_SM);
         // What floats over everything shows only where the transcript has room for it: in a small
         // group it would cover the group's tabs or the group beside it.
         let room = scroll_output.inner_rect.intersect(ui.clip_rect());
-        if self.conv.transcripts.chat_mut(chat).find.is_some() {
-            self.render_chat_find_bar(ui.ctx(), key, find_anchor, room, find_count);
-        }
+        self.render_chat_find_bar(ui.ctx(), key, room, find_count);
 
         // Floating "scroll to bottom" jump button and left-edge turn rail.
         let max_offset =
@@ -1571,15 +1546,6 @@ fn floating_round_button(ui: &mut Ui, icon: &str, label: &str) -> egui::Response
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
     });
     response
-}
-
-/// Room kept above a prompt reached by a jump, for the overlays at the transcript's top.
-fn prompt_clearance(find_open: bool) -> f32 {
-    if find_open {
-        find::BAR_CLEARANCE
-    } else {
-        SPACE_SM
-    }
 }
 
 /// The modifiers of the prompt-step keys: ⌥⇧⌘ on macOS, Ctrl+Shift+Alt elsewhere.
@@ -2282,6 +2248,9 @@ mod tests;
 #[cfg(test)]
 #[path = "conversation/chat_view_tests.rs"]
 mod chat_view_tests;
+#[cfg(test)]
+#[path = "conversation/find_tests.rs"]
+mod find_tests;
 
 fn messages_streaming(messages: &[crate::model::ChatMessage]) -> bool {
     messages.iter().any(|m| m.streaming)

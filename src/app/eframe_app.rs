@@ -697,14 +697,17 @@ impl OxiApp {
         {
             self.reopen_closed_tab();
         }
-        if find_file
-            && !self.conv.settings_page.open
+        if !self.conv.settings_page.open
             && !self.conv.editor.file_picker_open
             && !self.editor_in_front()
             && self.terminal_tab_in_front().is_none()
             && self.browser_tab_in_front().is_none()
         {
-            self.open_chat_find();
+            if find_file {
+                self.open_chat_find();
+            } else if find_next || find_previous {
+                self.step_chat_find(find_next);
+            }
         }
         if (find_file || find_replace)
             && !self.conv.settings_page.open
@@ -777,17 +780,20 @@ impl OxiApp {
         // The closes below take the key, so nothing drawn later this frame (the approval card's
         // Escape = Deny) acts on it a second time.
         let take_escape = || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let chat_find_open = self.chat_find_open() && !self.conv.settings_page.open;
         if escape && self.conv.editor.file_picker_open {
             self.dismiss_file_picker(ctx);
             take_escape();
         } else if escape
             && self.conv.editor.followed.find_open
+            // Of a chat and a file that are both searched, the one in front.
+            && (self.editor_in_front() || !chat_find_open)
             && let Some(pane) = self.followed_pane()
         {
             self.conv.editor.close_find(&pane);
             take_escape();
-        } else if escape && self.chat_find_open() && !self.conv.settings_page.open {
-            self.close_chat_find(self.active_session_key());
+        } else if escape && chat_find_open {
+            self.escape_chat_find(ctx);
             take_escape();
         } else if escape && self.conv.settings_page.open && !egui::Popup::is_any_open(ctx) {
             if !self.conv.settings_page.search.is_empty() {

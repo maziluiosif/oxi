@@ -4551,7 +4551,7 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
     rec.harness.key_press_modifiers(Modifiers::COMMAND, Key::F);
     rec.harness.run_steps(3);
     assert!(
-        shown_transcript(rec.app()).find.is_some(),
+        shown_transcript(rec.app()).find.is_open(),
         "Cmd+F opens chat find"
     );
     rec.harness.event(egui::Event::Text("Question 1".into()));
@@ -4563,10 +4563,7 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
     rec.still("chat-find");
     rec.harness.key_press(Key::Enter);
     rec.harness.run_steps(6);
-    assert_eq!(
-        shown_transcript(rec.app()).find.as_ref().unwrap().current,
-        1
-    );
+    assert_eq!(shown_transcript(rec.app()).find.current, 1);
     assert!(
         on_screen(rec, "Question 10:"),
         "Enter moves to the next match"
@@ -4575,7 +4572,7 @@ fn review_chat_navigation(rec: &mut Recorder<'_>) {
     rec.harness.key_press(Key::Escape);
     rec.harness.run_steps(3);
     assert!(
-        shown_transcript(rec.app()).find.is_none(),
+        !shown_transcript(rec.app()).find.is_open(),
         "Escape closes chat find"
     );
 

@@ -4,10 +4,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, FontId, Margin, Rect, Response, Sense, TextEdit, Ui};
+use eframe::egui::{self, Align2, FontId, Margin, Rect, Response, TextEdit, Ui};
 
 use crate::app::state::EditorState;
 use crate::theme::*;
+use crate::ui::find_bar::{ToggleLabel, toggle_button};
 
 use super::super::OxiApp;
 use super::editor_logic::char_index_to_byte;
@@ -562,78 +563,6 @@ impl OxiApp {
             self.autosave_scratchpad(index);
         }
     }
-}
-
-pub(super) enum ToggleLabel {
-    Text(&'static str),
-    Icon(&'static str),
-    /// "ab" with a bracket underneath, the usual whole-word glyph.
-    Word,
-}
-
-/// Small square toggle: accent-tinted when on, a hover fill otherwise.
-pub(super) fn toggle_button(
-    ui: &mut Ui,
-    rect: Rect,
-    id: &str,
-    on: bool,
-    label: ToggleLabel,
-) -> Response {
-    let response = ui.interact(rect, ui.id().with(id), Sense::click());
-    let painter = ui.painter();
-    if on {
-        painter.rect(
-            rect,
-            4.0,
-            c_pill_selected_bg(),
-            egui::Stroke::new(1.0, c_pill_selected_border()),
-            egui::StrokeKind::Inside,
-        );
-    } else if response.hovered() {
-        painter.rect_filled(rect, 4.0, c_row_hover());
-    }
-    let color = if !ui.is_enabled() {
-        c_text_faint()
-    } else if on || response.hovered() {
-        c_text()
-    } else {
-        c_text_muted()
-    };
-    let center = rect.center();
-    match label {
-        ToggleLabel::Text(text) => {
-            painter.text(
-                center,
-                Align2::CENTER_CENTER,
-                text,
-                FontId::monospace(FS_SMALL),
-                color,
-            );
-        }
-        ToggleLabel::Icon(icon) => {
-            crate::ui::chrome::paint_icon_glyph(painter, center, icon, FS_TINY, color);
-        }
-        ToggleLabel::Word => {
-            let text_center = center - egui::vec2(0.0, 3.0);
-            painter.text(
-                text_center,
-                Align2::CENTER_CENTER,
-                "ab",
-                FontId::monospace(FS_SMALL),
-                color,
-            );
-            let y = center.y + 7.0;
-            let stroke = egui::Stroke::new(1.0, color);
-            painter.line_segment(
-                [egui::pos2(center.x - 7.0, y), egui::pos2(center.x + 7.0, y)],
-                stroke,
-            );
-            for x in [center.x - 7.0, center.x + 7.0] {
-                painter.line_segment([egui::pos2(x, y - 2.5), egui::pos2(x, y)], stroke);
-            }
-        }
-    }
-    response
 }
 
 /// Single-line field at `rect`; `reserve_right` keeps typed text clear of the match count.

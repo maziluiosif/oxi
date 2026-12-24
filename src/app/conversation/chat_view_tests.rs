@@ -116,8 +116,9 @@ fn a_chat_that_is_not_current_is_drawn_from_its_own_messages_and_view_state() {
 
 /// The open find bar of the chat at `key`: its query and current match.
 fn find(harness: &Harness<'_, OxiApp>, key: SessionKey) -> Option<(String, usize)> {
-    let find = harness.state().transcript(key)?.find.as_ref()?;
-    Some((find.query.clone(), find.current))
+    let find = &harness.state().transcript(key)?.find;
+    find.is_open()
+        .then(|| (find.bar.query.clone(), find.current))
 }
 
 #[test]

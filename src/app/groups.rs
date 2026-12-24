@@ -267,7 +267,8 @@ impl OxiApp {
         let Arrangement { groups, dividers } = self.arrangement();
         // A press anywhere in an unfocused group focuses it, before anything in it reacts; a
         // right press too, as its menu acts on the focused group. Not where a divider is
-        // grabbed, nor on a prompt or menu over it, which can belong to the group in focus.
+        // grabbed, nor on a prompt or menu over it, which can belong to the group in focus. A
+        // find bar is always over the group it searches.
         let pressed = ui.input(|input| {
             input.pointer.primary_pressed()
                 || input.pointer.button_pressed(PointerButton::Secondary)
@@ -277,7 +278,10 @@ impl OxiApp {
             grabs.any(|grab| ui.rect_contains_pointer(grab))
         };
         if pressed && !on_divider() {
-            let under = |(_, rect): &&(GroupId, Rect)| ui.rect_contains_pointer(*rect);
+            let on_find_bar = crate::ui::find_bar::pointer_on_a_bar(ui.ctx());
+            let under = |(_, rect): &&(GroupId, Rect)| {
+                ui.rect_contains_pointer(*rect) || on_find_bar.is_some_and(|at| rect.contains(at))
+            };
             let focused = self.active_layout().map(Layout::active_group);
             if let Some((group, _)) = groups.iter().find(under)
                 && Some(*group) != focused

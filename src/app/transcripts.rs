@@ -130,8 +130,8 @@ mod tests {
     }
 
     fn find_query(app: &OxiApp) -> Option<&str> {
-        let find = app.transcript(app.active_session_key())?.find.as_ref();
-        find.map(|f| f.query.as_str())
+        let find = &app.transcript(app.active_session_key())?.find;
+        find.is_open().then_some(find.bar.query.as_str())
     }
 
     /// The chat on screen was drawn: its one-time jump to the newest message is spent.

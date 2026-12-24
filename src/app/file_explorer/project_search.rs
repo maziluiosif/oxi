@@ -18,11 +18,12 @@ use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{self, Align, FontId, Layout, Rect, RichText, ScrollArea, Sense, Ui};
 
 use crate::theme::*;
+use crate::ui::find_bar::{ToggleLabel, toggle_button};
 
 use super::super::OxiApp;
 use super::super::right_sidebar::ExplorerView;
 use super::editor_logic::char_index_to_byte;
-use super::find_replace::{ToggleLabel, query_field, toggle_button};
+use super::find_replace::query_field;
 use super::{FindOptions, file_icon, find_matches};
 
 pub(crate) const SEARCH_FIELD_ID: &str = "project_search_query";

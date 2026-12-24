@@ -887,6 +887,8 @@ fn a_terminals_scroll_bar_goes_through_its_scrollback() {
     };
     let window = |text: &str| {
         let mut app = app(1);
+        // Other tests save it open in the settings this app loads.
+        app.conv.right_sidebar.open = false;
         app.open_terminal_tab();
         let tab = app.terminal_tab_in_front().unwrap();
         printed(&mut app, 0, tab, text);

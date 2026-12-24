@@ -370,8 +370,8 @@ fn build_menus() -> Vec<MenuSpec> {
                 Separator,
                 c(keys("Find", cmd(), Key::F)),
                 editor(keys("Replace", replace.0, replace.1)),
-                editor(keys("Find Next", cmd(), Key::G)),
-                editor(keys("Find Previous", cmd_shift(), Key::G)),
+                c(keys("Find Next", cmd(), Key::G)),
+                c(keys("Find Previous", cmd_shift(), Key::G)),
                 c(keys("Find in Files…", cmd_shift(), Key::F)
                     .palette("Search: Find in Files")
                     .panel(Panel::Search)),

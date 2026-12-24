@@ -3,6 +3,7 @@
 pub mod chrome;
 pub mod diff;
 pub mod diff_view;
+pub mod find_bar;
 pub mod image_viewer;
 pub mod messages;
 pub mod model_picker;

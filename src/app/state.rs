@@ -878,8 +878,8 @@ pub struct TranscriptState {
     pub swallowing_secondary: bool,
     /// The swallowed right-click's position, for this frame's `detect_message_menu`.
     pub secondary_click: Option<egui::Pos2>,
-    /// The Cmd/Ctrl+F bar over the transcript, while open.
-    pub find: Option<super::conversation::find::ChatFind>,
+    /// The chat's search, and its Cmd/Ctrl+F bar over the transcript.
+    pub find: super::conversation::find::ChatFind,
 }
 
 impl TranscriptState {
@@ -913,7 +913,7 @@ impl Default for TranscriptState {
             viewport: None,
             swallowing_secondary: false,
             secondary_click: None,
-            find: None,
+            find: Default::default(),
         }
     }
 }

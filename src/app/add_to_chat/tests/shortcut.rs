@@ -53,7 +53,7 @@ pub(crate) fn whole_window(app: OxiApp) -> Harness<'static, OxiApp> {
 
 /// What `raw_input_hook` does with commands from the menu and the palette. The harness has no
 /// such hook.
-fn replay(app: &mut OxiApp, ctx: &egui::Context) {
+pub(crate) fn replay(app: &mut OxiApp, ctx: &egui::Context) {
     let mut replayed = egui::RawInput::default();
     app.replay_queued_actions(ctx, &mut replayed);
     if !replayed.events.is_empty() {

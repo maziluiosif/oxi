@@ -39,7 +39,7 @@ Find looks and behaves the same in the chat, the text editor and the terminal: t
 - Enter and ⇧Enter step to the next and previous match, as do ⌘G and ⇧⌘G (Ctrl on Windows and Linux). Stepping wraps around.
 - Esc closes the bar and returns focus to what it searched. Enter and Esc never reach an approval card, in this pane or another.
 - ⌘F takes a one-line selection as the query. Otherwise it brings back the last query. Either way the query is selected.
-  - *(default)* In the chat this covers selected transcript text only if the app can already read that selection; otherwise only the last query comes back.
+  - *(default)* In the chat this covers selected transcript text only if the app can already read that selection; otherwise only the last query comes back. It can't: egui keeps the selected text to itself (ticket 01).
 - ⌥⌘F (Ctrl+H as today elsewhere) opens the editor's bar with the replace row.
 - A new query starts from the caret in the editor, at the newest match in the terminal, and at the first match in the chat.
 
