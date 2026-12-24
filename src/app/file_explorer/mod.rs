@@ -2,6 +2,7 @@
 
 use super::OxiApp;
 use super::layout::GroupId;
+use crate::text_find::{FindOptions, FindResults, find_matches};
 use crate::theme::c_warning_fg;
 use eframe::egui::{self, RichText, Ui};
 
@@ -66,7 +67,7 @@ pub(crate) use multi_cursor::text_point;
 pub(crate) use multi_cursor::{DocumentId, DocumentView};
 pub(crate) use project_search::{FIND_REFERENCES_REQUEST, ProjectSearchState, search_json};
 pub(crate) use remote_io::RemoteIo;
-pub(crate) use support::{FindOptions, FindResults, file_icon, find_matches, fuzzy_path_score};
+pub(crate) use support::{file_icon, fuzzy_path_score};
 pub(crate) use untitled::untitled_name;
 pub(crate) use worktree_files::ParkedDocuments;
 
