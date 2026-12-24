@@ -50,6 +50,8 @@ mod find_tests;
 #[cfg(test)]
 mod no_tabs_tests;
 #[cfg(test)]
+mod project_search_tests;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use code_navigation::CodeNavState;

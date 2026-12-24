@@ -16,11 +16,14 @@ use std::time::{Duration, Instant};
 
 use crate::ui::scrollbar::ScrollAreaExt as _;
 use eframe::egui::{
-    self, Align, FontId, Layout, Margin, Rect, Response, RichText, ScrollArea, Sense, TextEdit, Ui,
+    self, Align, Align2, FontId, Layout, Rect, Response, RichText, ScrollArea, Sense, Ui, Vec2,
 };
 
 use crate::theme::*;
-use crate::ui::find_bar::{ToggleLabel, toggle_button};
+use crate::ui::find_bar::{
+    FindOption, TOGGLE, icon_button, option_toggles, options_width, query_field, replace_chevron,
+    select_all,
+};
 
 use super::super::OxiApp;
 use super::super::right_sidebar::ExplorerView;
@@ -1174,37 +1177,31 @@ impl OxiApp {
     }
 
     fn render_search_fields(&mut self, ui: &mut Ui, search_keyboard: bool) {
-        const FIELD_H: f32 = 26.0;
-        const TOGGLE: f32 = 22.0;
         let search = &mut self.conv.project_search;
         let width = ui.available_width();
-        let (row, _) = ui.allocate_exact_size(egui::vec2(width, FIELD_H), Sense::hover());
-        let expander = Rect::from_min_size(row.min, egui::vec2(16.0, FIELD_H));
-        let chevron = toggle_button(
-            ui,
-            expander,
-            "project_search_toggle_replace",
-            false,
-            ToggleLabel::Icon(if search.replace_open {
-                ICON_ANGLE_DOWN
-            } else {
-                ICON_CHEVRON_RIGHT
-            }),
-        )
-        .on_hover_text(if search.replace_open {
-            "Hide Replace"
-        } else {
-            "Show Replace"
-        });
+        let (row, _) = ui.allocate_exact_size(egui::vec2(width, CONTROL_HEIGHT), Sense::hover());
+        let chevron = Align2::LEFT_CENTER.align_size_within_rect(Vec2::splat(TOGGLE), row);
+        let field_left = chevron.right() + SPACE_XS;
+        let chevron = replace_chevron(ui, chevron, search.replace_open);
         if chevron.clicked() {
             search.replace_open = !search.replace_open;
         }
-        let field_left = expander.right() + 4.0;
-        let toggles_w = TOGGLE * 3.0 + 4.0;
-        let field = Rect::from_min_max(
-            egui::pos2(field_left, row.top()),
-            egui::pos2(row.right(), row.bottom()),
-        );
+        let field = row.with_min_x(field_left);
+        let FindOptions {
+            regex,
+            case_sensitive,
+            whole_word,
+        } = &mut search.options;
+        // The form has no shortcuts for them.
+        let options = &mut [
+            FindOption::regex(regex),
+            FindOption::case_sensitive(case_sensitive),
+            FindOption::whole_word(whole_word),
+        ]
+        .map(|option| FindOption {
+            key: None,
+            ..option
+        });
         let query_id = egui::Id::new(SEARCH_FIELD_ID);
         let response = query_field(
             ui,
@@ -1212,9 +1209,11 @@ impl OxiApp {
             query_id,
             &mut search.query,
             "Search",
-            toggles_w,
+            options_width(options.len()) + SPACE_XS,
             search.error.is_some(),
         );
+        let toggles = option_toggles(ui, field, options);
+        let mut changed = response.changed() || toggles.iter().any(Response::clicked);
         let focus_query = std::mem::take(&mut search.focus_query);
         if focus_query {
             response.request_focus();
@@ -1226,52 +1225,15 @@ impl OxiApp {
         {
             search.clear_selection();
         }
-        let mut changed = response.changed();
-        let toggles = [
-            (".*", "Regular expression", 0),
-            ("Aa", "Case sensitive", 1),
-            ("ab", "Whole word", 2),
-        ];
-        for (index, (label, tip, slot)) in toggles.into_iter().enumerate() {
-            let rect = Rect::from_min_size(
-                egui::pos2(
-                    field.right() - toggles_w + 2.0 + slot as f32 * TOGGLE,
-                    field.center().y - TOGGLE / 2.0,
-                ),
-                egui::vec2(TOGGLE, TOGGLE),
-            );
-            let flag = match index {
-                0 => &mut search.options.regex,
-                1 => &mut search.options.case_sensitive,
-                _ => &mut search.options.whole_word,
-            };
-            let label = if index == 2 {
-                ToggleLabel::Word
-            } else {
-                ToggleLabel::Text(label)
-            };
-            if toggle_button(
-                ui,
-                rect,
-                &format!("project_search_opt_{index}"),
-                *flag,
-                label,
-            )
-            .on_hover_text(tip)
-            .clicked()
-            {
-                *flag = !*flag;
-                changed = true;
-            }
-        }
         if search.replace_open {
             ui.add_space(4.0);
-            let (row, _) = ui.allocate_exact_size(egui::vec2(width, FIELD_H), Sense::hover());
-            const BUTTON_W: f32 = 30.0;
-            let field = Rect::from_min_max(
-                egui::pos2(field_left, row.top()),
-                egui::pos2(row.right() - BUTTON_W - 4.0, row.bottom()),
-            );
+            let (row, _) =
+                ui.allocate_exact_size(egui::vec2(width, CONTROL_HEIGHT), Sense::hover());
+            let button =
+                Align2::RIGHT_CENTER.align_size_within_rect(Vec2::splat(CONTROL_HEIGHT), row);
+            let field = row
+                .with_min_x(field_left)
+                .with_max_x(button.left() - SPACE_XS);
             query_field(
                 ui,
                 field,
@@ -1281,20 +1243,17 @@ impl OxiApp {
                 0.0,
                 false,
             );
-            let button = Rect::from_min_max(
-                egui::pos2(field.right() + 4.0, row.top()),
-                row.right_bottom(),
-            );
             let can_replace =
                 search.running.is_none() && search.edited_at.is_none() && search.total > 0;
-            let clicked = ui
-                .put(
-                    button,
-                    egui::Button::new(icon_glyph(ICON_REFRESH, FS_SMALL)).min_size(button.size()),
-                )
-                .on_hover_text("Replace all")
-                .clicked();
-            if clicked && can_replace {
+            let button = icon_button(
+                ui,
+                button,
+                ICON_REPLACE_ALL,
+                "Replace all",
+                None,
+                can_replace,
+            );
+            if button.clicked() {
                 let (total, files) = search.total_hits();
                 self.request_confirm(crate::app::state::ConfirmAction::ReplaceInFiles {
                     matches: total,
@@ -1318,8 +1277,9 @@ impl OxiApp {
             ),
         ] {
             ui.add_space(4.0);
-            let (row, _) = ui.allocate_exact_size(egui::vec2(width, FIELD_H), Sense::hover());
-            let field = Rect::from_min_max(egui::pos2(field_left, row.top()), row.right_bottom());
+            let (row, _) =
+                ui.allocate_exact_size(egui::vec2(width, CONTROL_HEIGHT), Sense::hover());
+            let field = row.with_min_x(field_left);
             let edit = query_field(ui, field, egui::Id::new(id), value, hint, 0.0, false);
             changed |= edit.changed();
             enter |= search_keyboard && finish_search_field(ui, &edit);
@@ -1339,42 +1299,6 @@ impl OxiApp {
     }
 }
 
-/// Single-line field at `rect`; `reserve_right` keeps typed text clear of the match count.
-fn query_field(
-    ui: &mut Ui,
-    rect: Rect,
-    id: egui::Id,
-    text: &mut String,
-    hint: &str,
-    reserve_right: f32,
-    error: bool,
-) -> Response {
-    let response = ui.put(
-        rect,
-        TextEdit::singleline(text)
-            .id(id)
-            .font(FontId::monospace(FS_SMALL))
-            .vertical_align(egui::Align::Center)
-            .margin(Margin {
-                left: 8,
-                right: (8.0 + reserve_right) as i8,
-                top: 2,
-                bottom: 2,
-            })
-            .hint_text(hint)
-            .min_size(rect.size()),
-    );
-    if error {
-        ui.painter().rect_stroke(
-            rect,
-            ui.visuals().widgets.inactive.corner_radius,
-            egui::Stroke::new(1.0, c_error_stroke()),
-            egui::StrokeKind::Inside,
-        );
-    }
-    response
-}
-
 fn finish_search_field(ui: &Ui, response: &egui::Response) -> bool {
     if (response.has_focus() || response.lost_focus())
         && ui.input_mut(|input| {
@@ -1386,21 +1310,6 @@ fn finish_search_field(ui: &Ui, response: &egui::Response) -> bool {
     } else {
         false
     }
-}
-
-fn icon_glyph(icon: &str, size: f32) -> RichText {
-    RichText::new(icon).font(FontId::new(size, icon_font()))
-}
-
-fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
-    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
-    state
-        .cursor
-        .set_char_range(Some(egui::text::CCursorRange::two(
-            egui::text::CCursor::new(0),
-            egui::text::CCursor::new(text.chars().count()),
-        )));
-    state.store(ctx, id);
 }
 
 fn paint_row_background(ui: &Ui, rect: Rect, hovered: bool, selected: bool) {

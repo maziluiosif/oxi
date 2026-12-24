@@ -25,7 +25,7 @@ const ROW_GAP: f32 = 6.0;
 const BUTTONS_W: f32 = 3.0 * BUTTON_STEP;
 const BUTTON_STEP: f32 = ROW_H + SPACE_XS;
 /// Side of the chevron and of a toggle inside the field.
-const TOGGLE: f32 = 22.0;
+pub const TOGGLE: f32 = 22.0;
 const TOGGLE_STEP: f32 = TOGGLE + 2.0;
 const CHEVRON_W: f32 = TOGGLE + SPACE_XS;
 /// Room for the count, enough for "Invalid pattern", so nothing moves as the count changes.
@@ -359,12 +359,7 @@ impl FindBar<'_> {
             keys_to = Some(query_id);
         }
         if self.replace {
-            let (icon, name) = if state.replace_open {
-                (ICON_ANGLE_DOWN, "Hide Replace")
-            } else {
-                (ICON_CHEVRON_RIGHT, "Show Replace")
-            };
-            let chevron = icon_button(ui, small_at(inner.left()), icon, name, None, true);
+            let chevron = replace_chevron(ui, small_at(inner.left()), state.replace_open);
             if chevron.clicked() {
                 state.replace_open = !state.replace_open;
                 if state.replace_open {
@@ -415,18 +410,12 @@ impl FindBar<'_> {
             buttons.push(menu.button);
         } else {
             state.menu = None;
-            for (slot, option) in self.options.iter_mut().enumerate() {
-                let rect = small_at(options_left + slot as f32 * TOGGLE_STEP);
-                let shortcut = option.shortcut();
-                let toggle = named_toggle(ui, rect, option.name, *option.on, option.label);
-                let toggle = toggle.on_hover_text(tip(option.name, shortcut.as_deref()));
-                if toggle.clicked() {
-                    *option.on = !*option.on;
-                    response.changed = true;
-                    keys_to = Some(query_id);
-                }
-                buttons.push(toggle);
+            let toggles = option_toggles(ui, field_at(inner.top()), self.options);
+            if toggles.iter().any(Response::clicked) {
+                response.changed = true;
+                keys_to = Some(query_id);
             }
+            buttons.extend(toggles);
         }
 
         let steps = [
@@ -563,8 +552,7 @@ impl FindBar<'_> {
 impl Fit {
     /// The room `options` take at the field's right edge.
     fn options_w(self, options: usize) -> f32 {
-        let toggles = if self.folded { 1 } else { options };
-        toggles as f32 * TOGGLE_STEP
+        options_width(if self.folded { 1 } else { options })
     }
 
     /// The room everything inside the field takes there.
@@ -590,7 +578,7 @@ fn options_menu(
 ) -> OptionsMenu {
     let any_on = options.iter().any(|option| *option.on);
     let label = ToggleLabel::Icon(ICON_SLIDERS);
-    let button = named_toggle(ui, rect, "Search options", any_on, label);
+    let button = toggle_button(ui, rect, "Search options", any_on, label);
     let button = button.on_hover_text("Search options");
     let mut toggled = false;
     let frame = popup_frame().inner_margin(SPACE_XS);
@@ -616,11 +604,25 @@ fn options_menu(
     OptionsMenu { button, toggled }
 }
 
-/// [`toggle_button`] called `name`, also by screen readers.
-fn named_toggle(ui: &mut Ui, rect: Rect, name: &str, on: bool, label: ToggleLabel) -> Response {
-    let toggle = toggle_button(ui, rect, name, on, label);
-    toggle.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, name));
-    toggle
+/// The room `count` toggles take at a query field's right edge.
+pub fn options_width(count: usize) -> f32 {
+    count as f32 * TOGGLE_STEP
+}
+
+/// The toggles of `options` inside the right edge of the query field in `field`. A click on one
+/// switches its option.
+pub fn option_toggles(ui: &mut Ui, field: Rect, options: &mut [FindOption]) -> Vec<Response> {
+    let left = field.right() - options_width(options.len());
+    let toggles = options.iter_mut().enumerate().map(|(slot, option)| {
+        let left = egui::pos2(left + slot as f32 * TOGGLE_STEP, field.center().y);
+        let rect = Align2::LEFT_CENTER.anchor_size(left, egui::Vec2::splat(TOGGLE));
+        let toggle = toggle_button(ui, rect, option.name, *option.on, option.label);
+        if toggle.clicked() {
+            *option.on = !*option.on;
+        }
+        toggle.on_hover_text(tip(option.name, option.shortcut().as_deref()))
+    });
+    toggles.collect()
 }
 
 /// A tooltip: `name`, and the shortcut if there is one.
@@ -653,7 +655,8 @@ fn take_escape(input: &mut egui::InputState) -> bool {
     input.consume_key(Modifiers::NONE, Key::Escape)
 }
 
-fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
+/// Selects all of `text`, which the field `id` shows.
+pub fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
     let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
     let all = egui::text::CCursorRange::two(
         egui::text::CCursor::new(0),
@@ -663,9 +666,20 @@ fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
     state.store(ctx, id);
 }
 
-/// A square button called `name`, as high as `rect`. Its id doesn't depend on what else the bar
-/// shows.
-fn icon_button(
+/// The button in front of the query field that shows and hides the Replace row.
+pub fn replace_chevron(ui: &mut Ui, rect: Rect, open: bool) -> Response {
+    let (icon, name) = if open {
+        (ICON_ANGLE_DOWN, "Hide Replace")
+    } else {
+        (ICON_CHEVRON_RIGHT, "Show Replace")
+    };
+    // One id for both names, so a press from the keyboard leaves the keys on the button.
+    let id = ui.id().with("replace_chevron");
+    icon_button_with_id(ui, id, rect, icon, name, None, true)
+}
+
+/// A square button called `name`, as high as `rect`. Its id doesn't depend on what else is shown.
+pub fn icon_button(
     ui: &mut Ui,
     rect: Rect,
     icon: &str,
@@ -673,8 +687,25 @@ fn icon_button(
     shortcut: Option<&str>,
     enabled: bool,
 ) -> Response {
-    let builder = egui::UiBuilder::new().id(ui.id().with(name)).max_rect(rect);
+    let id = ui.id().with(name);
+    icon_button_with_id(ui, id, rect, icon, name, shortcut, enabled)
+}
+
+fn icon_button_with_id(
+    ui: &mut Ui,
+    id: egui::Id,
+    rect: Rect,
+    icon: &str,
+    name: &str,
+    shortcut: Option<&str>,
+    enabled: bool,
+) -> Response {
+    let builder = egui::UiBuilder::new().id(id).max_rect(rect);
     let button = ui.scope_builder(builder, |ui| {
+        if !enabled {
+            // Its color alone hardly differs from an enabled button's.
+            ui.multiply_opacity(0.5);
+        }
         icon_button_plain_enabled(ui, icon, rect.height(), false, enabled)
     });
     let button = button.inner;
@@ -693,9 +724,9 @@ pub fn query_field(
     inside_right: f32,
     invalid: bool,
 ) -> Response {
-    // Behind the text: a click beside it goes to the field too.
+    // Behind the text: a click beside it goes to the field too. Tab doesn't stop at it.
     let frame = ui
-        .interact(rect, id.with("frame"), Sense::click())
+        .interact(rect, id.with("frame"), Sense::CLICK)
         .on_hover_cursor(egui::CursorIcon::Text);
     let text_rect = Rect::from_min_max(
         rect.min + egui::vec2(TEXT_PAD, 0.0),
@@ -733,7 +764,7 @@ pub fn query_field(
     if frame.clicked() {
         field.request_focus();
     }
-    field
+    field.union(frame)
 }
 
 #[derive(Clone, Copy)]
@@ -744,9 +775,10 @@ pub enum ToggleLabel {
     Word,
 }
 
-/// Small square toggle: accent-tinted when on, a hover fill otherwise.
-pub fn toggle_button(ui: &mut Ui, rect: Rect, id: &str, on: bool, label: ToggleLabel) -> Response {
-    let response = ui.interact(rect, ui.id().with(id), Sense::click());
+/// Small square toggle called `name`: accent-tinted when on, a hover fill otherwise.
+fn toggle_button(ui: &mut Ui, rect: Rect, name: &str, on: bool, label: ToggleLabel) -> Response {
+    let response = ui.interact(rect, ui.id().with(name), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, name));
     let painter = ui.painter();
     if on {
         painter.rect(
