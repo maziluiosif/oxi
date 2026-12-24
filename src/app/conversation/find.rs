@@ -233,20 +233,27 @@ impl OxiApp {
         matches
     }
 
-    /// The find bar of the chat at `key` over its transcript, which shows in `pane`.
+    /// The find bar of the chat at `key` over its transcript, which shows in `pane`, and in `above`
+    /// with nothing floating over its bottom. `unscrolled` is where the current match is with the
+    /// transcript scrolled all the way up.
     pub(super) fn render_chat_find_bar(
         &mut self,
         ctx: &egui::Context,
         key: SessionKey,
         pane: egui::Rect,
+        above: egui::Rect,
+        unscrolled: Option<egui::Rect>,
     ) {
         let transcript = self.transcript_mut(key);
         let find = &mut transcript.find;
+        // No scrolling gets such a match from under the bar.
+        let stuck = unscrolled.is_some_and(|rect| rect.intersects(find.bar.top_area(pane)));
+        let at_bottom = stuck && above.height() >= find.bar.clearance();
         let shown = FindBar {
             // Each chat's own, so two chats side by side can each show one.
             id: transcript.scroll_id.with("chat_find_bar"),
             hint: "Find in chat",
-            pane,
+            pane: if at_bottom { above } else { pane },
             count: find.count(),
             options: &mut [
                 FindOption::regex(&mut find.options.regex),
@@ -260,7 +267,7 @@ impl OxiApp {
                 },
             ],
             replace: false,
-            at_bottom: false,
+            at_bottom,
         }
         .show(ctx, &mut find.bar);
         if shown.changed {

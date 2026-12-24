@@ -282,6 +282,47 @@ fn stepping_shows_the_match_below_the_bar_and_opening_or_closing_the_bar_scrolls
     assert_eq!(newest(&window), at_the_end, "nor does reopening it");
 }
 
+#[test]
+fn for_a_match_too_far_up_to_scroll_clear_the_bar_is_at_the_bottom_above_the_composer() {
+    for beside_another in [false, true] {
+        let folder = Folder::new();
+        let mut app = match beside_another {
+            true => side_by_side(&folder, 1),
+            false => app(&folder),
+        };
+        let chat = usize::from(beside_another);
+        app.conv.workspaces[0].sessions[chat].messages.clear();
+        talk(&mut app, chat, &TOPICS);
+        let mut window = window_of(app);
+        // The match at the top, then the one after it, which can scroll below the bar.
+        search(
+            &mut window,
+            &format!("{} question|{}", TOPICS[0], TOPICS[3]),
+        );
+        press_option(&mut window, egui::Key::R);
+        let bar = |window: &Window| fields(window)[0].rect().expand(8.0);
+        let composer = window.ctx.read_response(egui::Id::new("composer_input"));
+        let composer = composer.expect("the composer shows").rect;
+        let button = window.get_by_label("Jump to latest").rect();
+        assert_eq!(count(&window).as_deref(), Some("1 of 3"));
+        let (at, matched) = (bar(&window), tint(&window).unwrap());
+        assert!(!at.intersects(matched), "{at:?} over {matched:?}");
+        assert!(at.top() > matched.bottom());
+        assert!(at.bottom() < composer.top(), "{at:?} over {composer:?}");
+        assert!(!at.intersects(button), "{at:?} over {button:?}");
+        assert!(fields(&window)[0].is_focused());
+
+        press(&mut window, NONE, egui::Key::Enter);
+        assert_eq!(count(&window).as_deref(), Some("2 of 3"));
+        let (at, matched) = (bar(&window), tint(&window).unwrap());
+        assert!(at.bottom() < matched.top(), "{at:?} over {matched:?}");
+        assert!(fields(&window)[0].is_focused(), "it is the same field");
+
+        press(&mut window, egui::Modifiers::SHIFT, egui::Key::Enter);
+        assert!(bar(&window).top() > tint(&window).unwrap().bottom());
+    }
+}
+
 const OPTIONS: [&str; 4] = [
     "Regular expression",
     "Case sensitive",

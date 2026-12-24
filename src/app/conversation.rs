@@ -892,6 +892,8 @@ impl OxiApp {
         crate::ui::messages::set_turn_busy(ui.ctx(), self.waiting_response(key));
         crate::ui::messages::set_background_tools(ui.ctx(), bg_tool_ids);
         let mut painted_scroll_offset = 0.0;
+        // Where Find's current match is.
+        let mut find_match = None;
         let scroll_output = ScrollArea::vertical()
             .max_width(scroll_outer_w)
             .id_salt(scroll_id)
@@ -1142,6 +1144,7 @@ impl OxiApp {
                                         egui::pos2(ui.max_rect().right(), top + height),
                                     );
                                     find::paint_match(ui, slot, rect);
+                                    find_match = Some(rect);
                                     if std::mem::take(&mut find_reveal) {
                                         // Land below the floating find bar, not under it.
                                         let clear = rect.with_min_y(rect.top() - clearance);
@@ -1346,7 +1349,15 @@ impl OxiApp {
         // What floats over everything shows only where the transcript has room for it: in a small
         // group it would cover the group's tabs or the group beside it.
         let room = scroll_output.inner_rect.intersect(ui.clip_rect());
-        self.render_chat_find_bar(ui.ctx(), key, room);
+        // Mirrors the real composer height (see `render_composer`), also in a group
+        // without it: a click there brings the composer, which must not move what was clicked.
+        let composer_h = self.conv.composer.measured_full_h.max(80.0);
+        let above_composer = scroll_output.inner_rect.bottom() - composer_h - 6.0;
+        // Above the button to scroll to the bottom too.
+        let above = room.with_max_y(above_composer - FLOATING_BTN);
+        let scrolled = egui::vec2(0.0, painted_scroll_offset);
+        let find_match = find_match.map(|rect| rect.translate(scrolled));
+        self.render_chat_find_bar(ui.ctx(), key, room, above, find_match);
 
         // Floating "scroll to bottom" jump button and left-edge turn rail.
         let max_offset =
@@ -1389,9 +1400,6 @@ impl OxiApp {
         });
         if from_bottom > 80.0 {
             const BTN: f32 = FLOATING_BTN;
-            // Sit the button docked just above the composer's top edge. Mirror the real composer
-            // height (see `render_composer` in sidebar.rs).
-            let composer_h = self.conv.composer.measured_full_h.max(80.0);
             // The pill only says why when the card is out of sight: over a card that is already
             // on screen it just covers the question it points at.
             let visible_bottom = scroll_output.inner_rect.bottom() - composer_h;
@@ -1402,7 +1410,8 @@ impl OxiApp {
                     r.top() < visible_bottom - 24.0 && r.bottom() > scroll_output.inner_rect.top()
                 });
             let waiting_label = waiting_label.filter(|_| !card_in_view);
-            let bottom_y = scroll_output.inner_rect.bottom() - composer_h - 6.0;
+            // Sit the button docked just above the composer's top edge.
+            let bottom_y = above_composer;
             let center_x = scroll_output.inner_rect.center().x;
             let col_w = column_center_w.min(crate::theme::chat_column_max_width(ui.ctx()));
             let col_right = scroll_output.inner_rect.left()
