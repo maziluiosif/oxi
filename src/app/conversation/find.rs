@@ -133,19 +133,19 @@ fn matching_units(
 
 impl OxiApp {
     /// Open the find bar of the active chat (Cmd/Ctrl+F) on its last query.
-    pub(crate) fn open_chat_find(&mut self) {
+    pub(crate) fn open_chat_find(&mut self, ctx: &egui::Context) {
         // On the landing view there is no chat to search.
         let Some(key) = self.current_chat_key() else {
             return;
         };
-        self.transcript_mut(key).find.bar.open(None);
+        self.transcript_mut(key).find.bar.open(ctx, None);
     }
 
     /// Open the active chat's find bar on `query`, to show where a search result matched.
-    pub(crate) fn find_in_chat(&mut self, query: &str) {
+    pub(crate) fn find_in_chat(&mut self, ctx: &egui::Context, query: &str) {
         let key = self.active_session_key();
         let find = &mut self.transcript_mut(key).find;
-        find.bar.open(Some(query.to_owned()));
+        find.bar.open(ctx, Some(query.to_owned()));
         // That search has no options, and is of what was said.
         find.options = FindOptions::default();
         find.include_tools = false;
@@ -160,21 +160,22 @@ impl OxiApp {
         }
     }
 
-    /// Escape with the active chat's find bar open: closes what the bar has open, then the bar.
-    pub(crate) fn escape_chat_find(&mut self, ctx: &egui::Context) {
-        let key = self.active_session_key();
+    /// Escape with the find bar of the chat at `key` open: closes what the bar has open, then the
+    /// bar.
+    pub(crate) fn escape_chat_find(&mut self, ctx: &egui::Context, key: SessionKey) {
         if !self.transcript_mut(key).find.bar.close_menu(ctx) {
             self.close_chat_find(key);
         }
     }
 
     /// Close the find bar of the chat at `key`.
-    fn close_chat_find(&mut self, key: SessionKey) {
+    pub(crate) fn close_chat_find(&mut self, key: SessionKey) {
         self.transcript_mut(key).find.close();
         self.focus_active_view_next_frame();
     }
 
     /// Whether the active chat's find bar is open.
+    #[cfg(test)]
     pub(crate) fn chat_find_open(&self) -> bool {
         self.transcript(self.active_session_key())
             .is_some_and(|transcript| transcript.find.is_open())

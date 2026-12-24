@@ -518,9 +518,9 @@ impl OxiApp {
     }
 
     /// Enter / Escape answer the approval card only when nothing else would take them: no
-    /// focused field, popup, dropdown, modal, find bar, file picker or context menu. The card
-    /// is drawn before those overlays in a frame, so it would otherwise steal their keys. `key`
-    /// is the chat whose card asks.
+    /// focused field, popup, dropdown, modal, file picker or context menu, nor a find bar that
+    /// shows over its chat or the file in front. The card is drawn before those overlays in a
+    /// frame, so it would otherwise steal their keys. `key` is the chat whose card asks.
     fn approval_keys_free(&self, ctx: &egui::Context, key: SessionKey) -> bool {
         !ctx.egui_wants_keyboard_input()
             && !self.confirm_prompt_open()
@@ -528,10 +528,10 @@ impl OxiApp {
             && ctx.memory(|m| m.top_modal_layer()).is_none()
             && !crate::ui::chrome::modal_shown_recently(ctx)
             && !self.conv.editor.file_picker_open
-            && !self.conv.editor.followed.find.is_open()
+            && !self.file_in_front_shows_find(ctx)
             && self
                 .transcript(key)
-                .is_none_or(|t| !t.find.is_open() && t.message_menu.is_none())
+                .is_none_or(|t| !t.find.bar.has_room() && t.message_menu.is_none())
             && self.conv.comment_draft.is_none()
     }
 
@@ -860,7 +860,8 @@ impl OxiApp {
             ui.ctx().request_repaint();
         }
         let mut prompt_marks: Vec<PromptMark> = Vec::new();
-        let find_open = self.conv.transcripts.chat_mut(chat).find.is_open();
+        // Not while it has no room to show.
+        let find_shows = self.conv.transcripts.chat_mut(chat).find.bar.has_room();
 
         // Hold stick-to-bottom for a few frames while a newly opened/session-loaded
         // conversation settles its layout.
@@ -873,7 +874,7 @@ impl OxiApp {
         // While finding, the view belongs to the match, not to the streaming tail.
         let stick_bottom = !manual_layout_change
             && !user_has_selection
-            && !find_open
+            && !find_shows
             && jump_request.is_none()
             && last_jump.is_none()
             && (force_scroll_bottom
@@ -957,7 +958,12 @@ impl OxiApp {
                             let find = &self.conv.transcripts.chat_mut(chat).find;
                             let find_target = find_matches.get(find.current).copied();
                             let mut find_reveal = find.reveal;
-                            let find_clearance = find.bar.clearance();
+                            // What floats over the transcript's top.
+                            let clearance = if find_shows {
+                                find.bar.clearance()
+                            } else {
+                                SPACE_SM
+                            };
                             let find_pattern = find.pattern();
                             let viewport = ui
                                 .clip_rect()
@@ -1138,7 +1144,7 @@ impl OxiApp {
                                     find::paint_match(ui, slot, rect);
                                     if std::mem::take(&mut find_reveal) {
                                         // Land below the floating find bar, not under it.
-                                        let clear = rect.with_min_y(rect.top() - find_clearance);
+                                        let clear = rect.with_min_y(rect.top() - clearance);
                                         ui.scroll_to_rect(clear, Some(Align::TOP));
                                     }
                                 }
@@ -1176,8 +1182,6 @@ impl OxiApp {
                             }
                             crate::theme::set_text_highlight(ui.ctx(), None);
                             if let Some(jump) = jump_request {
-                                // Clear of what floats over the transcript's top.
-                                let clearance = if find_open { find_clearance } else { SPACE_SM };
                                 let at = ui.clip_rect().top() + clearance;
                                 let tops: Vec<f32> =
                                     prompt_marks.iter().map(|mark| mark.top).collect();

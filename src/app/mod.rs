@@ -35,6 +35,7 @@ mod drafts;
 mod eframe_app;
 mod evidence_card;
 mod file_explorer;
+mod find_escape;
 mod pull_requests;
 mod stash;
 pub(crate) use file_explorer::{hanging_paragraph, search_json, workspace_file_list};

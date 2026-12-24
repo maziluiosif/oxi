@@ -58,6 +58,9 @@ pub(crate) struct GroupsView {
     centre: Option<Rect>,
     /// While set, an open goes through [`Command::Route`] from this chat tab.
     route_from: Option<TabId>,
+    /// Escape was pressed this frame, and only a search whose bar has no room to show may be left
+    /// to close with it.
+    pub(super) escape_left: bool,
     /// The links the current chat's transcript opened this frame.
     pub(crate) chat_links: Vec<String>,
 }

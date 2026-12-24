@@ -62,6 +62,8 @@ pub struct FindBarState {
     /// The field that gets the keys when next drawn.
     take_focus: Option<Field>,
     has_focus: bool,
+    /// The frame the bar was last drawn or opened in. `None` when its pane had no room for it.
+    drawn_in: Option<u64>,
     /// The options' menu, while it is open.
     menu: Option<egui::Id>,
 }
@@ -76,11 +78,13 @@ enum Field {
 impl FindBarState {
     /// Opens the bar with the keys in the query field and the query selected. `query` replaces
     /// the last one.
-    pub fn open(&mut self, query: Option<String>) {
+    pub fn open(&mut self, ctx: &egui::Context, query: Option<String>) {
         if let Some(query) = query {
             self.query = query;
         }
         self.open = true;
+        // Keys pressed right after the ones that open it are for the bar already.
+        self.drawn_in = Some(ctx.cumulative_frame_nr());
         self.take_focus = Some(Field::Query);
     }
 
@@ -93,6 +97,18 @@ impl FindBarState {
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Whether the open bar shows, as of the last frame. It doesn't while its pane has no room for
+    /// it, nor while its surface isn't drawn, like a tab behind another.
+    pub fn is_drawn(&self, ctx: &egui::Context) -> bool {
+        let frame = ctx.cumulative_frame_nr();
+        self.open && self.drawn_in.is_some_and(|drawn| drawn + 1 >= frame)
+    }
+
+    /// Whether the open bar shows whenever its surface does: its pane had room for it.
+    pub fn has_room(&self) -> bool {
+        self.open && self.drawn_in.is_some()
     }
 
     /// Whether something in the bar had the keys when it was last drawn.
@@ -273,8 +289,10 @@ impl FindBar<'_> {
             // Not later either, when the pane gets wider and the keys are elsewhere.
             state.take_focus = None;
             state.has_focus = false;
+            state.drawn_in = None;
             return response;
         };
+        state.drawn_in = Some(ctx.cumulative_frame_nr());
         let pane = self.pane.shrink(PANE_GAP);
         let corner = if self.at_bottom {
             Align2::RIGHT_BOTTOM

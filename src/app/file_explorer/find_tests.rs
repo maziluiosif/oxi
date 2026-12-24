@@ -4,8 +4,9 @@
 use eframe::egui::{self, Key, Modifiers, Rect};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
+use crate::agent::ApprovalDecision;
 use crate::app::OxiApp;
-use crate::app::add_to_chat::tests::{Folder, app};
+use crate::app::add_to_chat::tests::{Folder, app, composer_focused};
 use crate::app::conversation::find_tests::{
     CMD, Window, ask_approval, bars, click, close_button, count, fields, press, type_text,
     window_of,
@@ -636,6 +637,216 @@ fn enter_and_escape_in_the_bar_answer_no_approval_of_the_chat_beside_it() {
         assert!(answers.try_recv().is_err(), "{keys:?} answered it");
     }
     assert!(fields(&window).is_empty());
+}
+
+/// "One" in the left group, whose agent asks to run a command, and in the right one the
+/// [`needles`], which are searched, and then what `cover` puts in front of them.
+fn covered(
+    folder: &Folder,
+    cover: impl FnOnce(&mut Window),
+) -> (Window, std::sync::mpsc::Receiver<ApprovalDecision>) {
+    let mut app = editing(folder, &needles());
+    let file = app.front_tab().unwrap().0;
+    app.apply_layout(0, Command::MoveToOther(file));
+    app.select_session_in_workspace(0, 0);
+    app.show_tab(file);
+    let answers = ask_approval(&mut app, 0);
+    let mut window = window_of(app);
+    press(&mut window, CMD, Key::F);
+    type_text(&mut window, "needle");
+    cover(&mut window);
+    window.run_steps(4);
+    assert!(fields(&window).is_empty(), "the bar is covered");
+    // As after a click on something without keys.
+    window.ctx.memory_mut(|memory| memory.stop_text_input());
+    (window, answers)
+}
+
+fn open_in_front(window: &mut Window, name: &str) {
+    let app = window.state_mut();
+    let path = app.layout_root(0).join(name);
+    app.open_editor_file(path);
+    window.run_steps(4);
+}
+
+#[test]
+fn a_covered_bar_leaves_the_keys_to_what_shows_and_comes_back_with_its_file() {
+    let show_chat = |window: &mut Window| {
+        let two = window.state().chat_tab_of(0, 1).unwrap();
+        window
+            .state_mut()
+            .apply_layout(0, Command::MoveToOther(two));
+        window.state_mut().select_session_in_workspace(0, 1);
+    };
+    let show_image = |window: &mut Window| open_in_front(window, "pic.png");
+    let show_preview = |window: &mut Window| {
+        open_in_front(window, "notes.md");
+        click_on(window, "Preview");
+    };
+    let show_staged = |window: &mut Window| {
+        let app = window.state_mut();
+        assert!(app.open_diff_editor("a.rs", DiffSource::Staged, None));
+    };
+    type Cover = fn(&mut Window);
+    let covers: [(&str, Cover); 4] = [
+        ("a chat", show_chat),
+        ("an image", show_image),
+        ("a preview", show_preview),
+        ("a staged diff", show_staged),
+    ];
+    for (name, cover) in covers {
+        for (key, expected) in [
+            (Key::Enter, ApprovalDecision::Approve),
+            (Key::Escape, ApprovalDecision::Deny),
+        ] {
+            let folder = Folder::new();
+            std::fs::write(folder.0.join("notes.md"), "# The title\n").unwrap();
+            let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));
+            image.save(folder.0.join("pic.png")).unwrap();
+            let (mut window, answers) = covered(&folder, cover);
+
+            press(&mut window, NONE, key);
+            assert_eq!(answers.try_recv(), Ok(expected), "{key:?} beside {name}");
+            press(&mut window, NONE, Key::Escape);
+            open_in_front(&mut window, "text.rs");
+            assert_eq!(query(&window), "needle", "after {key:?} in {name}");
+            assert_eq!(found(&window), "1 of 40", "after {key:?} in {name}");
+        }
+    }
+}
+
+#[test]
+fn a_covered_bar_leaves_escape_to_the_settings() {
+    let folder = Folder::new();
+    let mut window = window_of(editing(&folder, &needles()));
+    press(&mut window, CMD, Key::F);
+    type_text(&mut window, "needle");
+    window.state_mut().conv.settings_page.open = true;
+    press(&mut window, NONE, Key::Escape);
+    assert!(!window.state().conv.settings_page.open);
+    assert_eq!(query(&window), "needle");
+}
+
+/// How many carets the file in front has besides its own.
+fn extra_carets(window: &Window) -> usize {
+    let document = window.state().conv.editor.active_document();
+    document.unwrap().tab.extra.len()
+}
+
+#[test]
+fn escape_drops_the_extra_carets_before_it_closes_a_search_whose_bar_does_not_show() {
+    let folder = Folder::new();
+    let mut window = window_of(editing(&folder, &long_text()));
+    // The chat behind the file is searched too.
+    let one = window.state().chat_tab_of(0, 0).unwrap();
+    let file = window.state().front_tab().unwrap().0;
+    window.state_mut().show_tab(one);
+    window.run_steps(3);
+    press(&mut window, CMD, Key::F);
+    type_text(&mut window, "one");
+    window.state_mut().show_tab(file);
+    window.run_steps(3);
+    let two_carets = |window: &mut Window| {
+        select(window, 3, 0, "line".len());
+        press(window, CMD, Key::D);
+        assert_eq!(extra_carets(window), 1);
+    };
+    let file_find = |window: &Window| window.state().conv.editor.followed.find.is_open();
+
+    two_carets(&mut window);
+    press(&mut window, NONE, Key::Escape);
+    assert_eq!(
+        extra_carets(&window),
+        0,
+        "the chat's bar is behind the file"
+    );
+
+    press(&mut window, CMD, Key::F);
+    type_text(&mut window, "line");
+    window.set_size(egui::vec2(260.0, 500.0));
+    window.run_steps(4);
+    assert!(fields(&window).is_empty(), "no room for the file's bar");
+    two_carets(&mut window);
+    press(&mut window, NONE, Key::Escape);
+    assert_eq!(extra_carets(&window), 0);
+    assert!(file_find(&window), "only the carets");
+    press(&mut window, NONE, Key::Escape);
+    assert!(!file_find(&window));
+
+    window.set_size(egui::vec2(1100.0, 700.0));
+    window.state_mut().show_tab(one);
+    window.run_steps(4);
+    assert_eq!(query(&window), "one", "the chat's comes back");
+}
+
+#[test]
+fn a_files_bar_without_room_leaves_the_keys_to_the_approval_of_the_chat_beside_it() {
+    for chat_on_the_left in [true, false] {
+        let folder = Folder::new();
+        let mut app = editing(&folder, &needles());
+        let file = app.front_tab().unwrap().0;
+        let chat = app.chat_tab_of(0, 0).unwrap();
+        let on_the_right = if chat_on_the_left { file } else { chat };
+        app.apply_layout(0, Command::MoveToOther(on_the_right));
+        app.show_tab(chat);
+        app.show_tab(file);
+        let answers = ask_approval(&mut app, 0);
+        let mut window = window_of(app);
+        press(&mut window, CMD, Key::F);
+        type_text(&mut window, "needle");
+        window.set_size(egui::vec2(420.0, 700.0));
+        window.run_steps(4);
+        assert!(fields(&window).is_empty(), "no room for it");
+        window.ctx.memory_mut(|memory| memory.stop_text_input());
+
+        press(&mut window, NONE, Key::Escape);
+        let answer = answers.try_recv();
+        assert_eq!(
+            answer,
+            Ok(ApprovalDecision::Deny),
+            "left: {chat_on_the_left}"
+        );
+        let find_open = |window: &Window| window.state().conv.editor.followed.find.is_open();
+        assert!(find_open(&window));
+        press(&mut window, NONE, Key::Escape);
+        assert!(!find_open(&window));
+    }
+}
+
+/// "One" in the left group and the [`needles`] with an open bar in the right one, with the keys
+/// in the composer of the chat.
+fn composing_beside_a_searched_file(folder: &Folder) -> Window {
+    let mut app = editing(folder, &needles());
+    let file = app.front_tab().unwrap().0;
+    app.apply_layout(0, Command::MoveToOther(file));
+    app.show_tab(file);
+    let mut window = window_of(app);
+    press(&mut window, CMD, Key::F);
+    type_text(&mut window, "needle");
+    window.state_mut().select_session_in_workspace(0, 0);
+    window.run_steps(3);
+    assert!(composer_focused(&window));
+    window
+}
+
+#[test]
+fn escape_in_the_composer_leaves_the_bar_of_the_file_beside_it_and_the_keys_where_they_are() {
+    let folder = Folder::new();
+    let mut window = composing_beside_a_searched_file(&folder);
+    press(&mut window, NONE, Key::Escape);
+    assert_eq!(bars(&window), (vec!["needle".to_owned()], None));
+    assert!(composer_focused(&window));
+    type_text(&mut window, "hi");
+    assert_eq!(window.state().conv.composer.input, "hi");
+    assert_eq!(text(&window), needles());
+
+    // Nor does the bar keep it from the chat's own approval.
+    window.state_mut().conv.composer.input.clear();
+    let answers = ask_approval(window.state_mut(), 0);
+    window.run_steps(4);
+    press(&mut window, NONE, Key::Escape);
+    assert_eq!(answers.try_recv(), Ok(ApprovalDecision::Deny));
+    assert_eq!(bars(&window).0, ["needle"]);
 }
 
 #[test]

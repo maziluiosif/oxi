@@ -28,7 +28,7 @@ struct Surface {
 impl Surface {
     fn new(width: f32) -> Self {
         let mut find = FindBarState::default();
-        find.open(Some("query".into()));
+        find.open(&egui::Context::default(), Some("query".into()));
         Self {
             pane: Rect::from_min_size(pos2(40.0, 30.0), vec2(width, 300.0)),
             find,
@@ -351,7 +351,8 @@ fn the_replace_row_tells_replace_and_replace_all_and_tab_moves_between_the_field
     click(&mut window, "Replace all");
     assert_eq!(told(&mut window), ["replace", "replace all"]);
 
-    window.state_mut().find.open(None);
+    let ctx = window.ctx.clone();
+    window.state_mut().find.open(&ctx, None);
     window.run_steps(2);
     for (modifiers, field) in [
         (NONE, 1),

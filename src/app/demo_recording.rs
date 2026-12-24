@@ -817,10 +817,11 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.harness.run_steps(4);
         rec.still("git-branches");
         rec.app().conv.git_ui.tab = GitTab::Changes;
+        let ctx = rec.harness.ctx.clone();
         let app = rec.app();
         app.conv.editor.followed.find.query = "ordered".into();
         let pane = app.followed_pane().expect("the file is in front");
-        app.conv.editor.open_find(&pane, false);
+        app.conv.editor.open_find(&ctx, &pane, false);
         rec.harness.run_steps(4);
         rec.still("editor-find");
         let group = &mut rec.app().conv.editor.followed;

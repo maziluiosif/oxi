@@ -450,6 +450,103 @@ fn in_a_narrow_group_the_bar_stays_inside_it_or_goes_away_and_cmd_g_still_steps(
     assert_eq!(count(&window).as_deref(), Some("2 of 2"));
 }
 
+#[test]
+fn a_bar_without_room_leaves_enter_and_escape_to_an_approval_and_closes_on_the_next_escape() {
+    for (finding, asking, key) in [
+        (0, 0, egui::Key::Enter),
+        (0, 1, egui::Key::Escape),
+        (1, 0, egui::Key::Enter),
+        (1, 0, egui::Key::Escape),
+        (1, 1, egui::Key::Enter),
+        (1, 1, egui::Key::Escape),
+    ] {
+        let expected = match key {
+            egui::Key::Enter => ApprovalDecision::Approve,
+            _ => ApprovalDecision::Deny,
+        };
+        let folder = Folder::new();
+        let mut app = side_by_side(&folder, finding);
+        let answers = ask_approval(&mut app, asking);
+        let mut window = window_of(app);
+        let topic = ["alpha", "beta"][finding];
+        search(&mut window, topic);
+        window.set_size(egui::vec2(340.0, 700.0));
+        window.run_steps(4);
+        assert_eq!(query(&window), None, "no room for it");
+        window.ctx.memory_mut(|memory| memory.stop_text_input());
+
+        press(&mut window, NONE, key);
+        let answer = answers.try_recv();
+        assert_eq!(answer, Ok(expected), "{key:?} in {finding} for {asking}");
+        assert!(window.state().chat_find_open(), "only the approval's");
+        press(&mut window, CMD, egui::Key::G);
+        press(&mut window, NONE, egui::Key::Escape);
+        assert!(!window.state().chat_find_open());
+
+        window.set_size(egui::vec2(1100.0, 700.0));
+        window.run_steps(4);
+        assert_eq!(query(&window), None);
+        press(&mut window, CMD, egui::Key::F);
+        assert_eq!(query(&window).as_deref(), Some(topic));
+        assert_eq!(count(&window).as_deref(), Some("2 of 2"), "⌘G stepped");
+    }
+}
+
+#[test]
+fn escape_in_a_field_beside_the_chat_does_not_close_a_bar_without_room() {
+    let folder = Folder::new();
+    let mut window = window_of(side_by_side(&folder, 1));
+    search(&mut window, "beta");
+    // Not `show_all_history`: it saves the open sidebar to the settings the other tests load.
+    let conv = &mut window.state_mut().conv;
+    conv.right_sidebar.open = true;
+    conv.right_sidebar.tab = RightSidebarTab::History;
+    conv.history.focus_search = true;
+    window.set_size(egui::vec2(640.0, 700.0));
+    window.run_steps(4);
+    assert_eq!(query(&window), None, "no room for it");
+
+    type_text(&mut window, "one");
+    assert_eq!(window.state().conv.history.query, "one");
+    press(&mut window, NONE, egui::Key::Escape);
+    assert_eq!(window.state().conv.history.query, "");
+    assert!(window.state().chat_find_open(), "the field was cleared");
+    press(&mut window, NONE, egui::Key::Escape);
+    assert!(!window.state().chat_find_open());
+}
+
+/// Whether the transcript of the chat in front goes along with a reply that streams in.
+fn follows_a_reply(window: &mut Window) -> bool {
+    let chat = window.state().active_session_key();
+    let app = window.state_mut();
+    app.transcript_mut(chat).scroll_to_bottom_once = true;
+    app.run_state_mut(chat).waiting_response = true;
+    let messages = &mut app.conv.workspaces[0].sessions[chat.session_idx].messages;
+    messages.push(ChatMessage::streaming_assistant(None));
+    window.run_steps(6);
+    for line in 0..60 {
+        let messages = &mut window.state_mut().conv.workspaces[0].sessions[chat.session_idx];
+        let reply = messages.messages.last_mut().unwrap();
+        reply.append_answer(&format!("line {line}\n\n"));
+        window.run_steps(2);
+    }
+    let last = window.query_by_label_contains("line 59");
+    last.is_some_and(|last| window.ctx.content_rect().contains_rect(last.rect()))
+}
+
+#[test]
+fn the_transcript_follows_a_reply_unless_a_bar_shows_over_it() {
+    for (width, shows) in [(1100.0, true), (340.0, false)] {
+        let folder = Folder::new();
+        let mut window = window_of(side_by_side(&folder, 1));
+        search(&mut window, "beta");
+        window.set_size(egui::vec2(width, 700.0));
+        window.run_steps(4);
+        assert_eq!(query(&window).is_some(), shows);
+        assert_eq!(follows_a_reply(&mut window), !shows, "{width} wide");
+    }
+}
+
 /// A click as the window gets it, the press and the release in frames of their own.
 pub(crate) fn click(window: &mut Window, at: egui::Pos2) {
     window.hover_at(at);

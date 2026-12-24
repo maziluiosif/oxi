@@ -19,7 +19,7 @@ const MAX_SELECTED_QUERY: usize = 1000;
 /// A terminal's search, and the state of its find bar. Closing the bar keeps both.
 #[derive(Default)]
 pub(crate) struct TerminalFindState {
-    bar: FindBarState,
+    pub(super) bar: FindBarState,
     options: FindOptions,
     search: Option<Search>,
     /// Of `search`, oldest first.
@@ -83,10 +83,10 @@ impl TerminalFindState {
 
     /// Opens the bar with the keys in it, on the one-line selection in `session` if there is one,
     /// else on the last query.
-    pub(super) fn open(&mut self, session: &TerminalSession) {
+    pub(super) fn open(&mut self, ctx: &egui::Context, session: &TerminalSession) {
         let selection = session.selected_line();
         let short = |text: &String| text.chars().count() <= MAX_SELECTED_QUERY;
-        self.bar.open(selection.filter(short));
+        self.bar.open(ctx, selection.filter(short));
         // Catches up at once with what was printed while it was closed.
         self.last_scan_at = None;
     }

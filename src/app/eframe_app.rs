@@ -699,12 +699,10 @@ impl OxiApp {
         }
         if !self.conv.settings_page.open
             && !self.conv.editor.file_picker_open
-            && !self.editor_in_front()
-            && self.terminal_tab_in_front().is_none()
-            && self.browser_tab_in_front().is_none()
+            && self.chat_in_front().is_some()
         {
             if find_file {
-                self.open_chat_find();
+                self.open_chat_find(ctx);
             } else if find_next || find_previous {
                 self.step_chat_find(find_next);
             }
@@ -714,7 +712,7 @@ impl OxiApp {
             && self.editor_in_front()
             && self.conv.editor.active_document().is_some()
             && let Some(pane) = self.followed_pane()
-            && self.conv.editor.open_find(&pane, find_replace)
+            && self.conv.editor.open_find(ctx, &pane, find_replace)
         {
             // Before the text is drawn: what is typed next in this frame is for the bar.
             ctx.memory_mut(|memory| memory.stop_text_input());
@@ -773,26 +771,16 @@ impl OxiApp {
         if stop && self.any_waiting_response() {
             self.send_abort();
         }
-        // Escape: leave settings, close the editor's find bar, or hand focus back to the
+        // Escape: leave settings, close the find bar in front, or hand focus back to the
         // editor/composer. A focused terminal's Escape doesn't get here (`terminal_focused`).
         // Escape for the shared confirm modal is handled by the modal itself.
         // The closes below take the key, so nothing drawn later this frame (the approval card's
         // Escape = Deny) acts on it a second time.
         let take_escape = || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        let chat_find_open = self.chat_find_open() && !self.conv.settings_page.open;
         if escape && self.conv.editor.file_picker_open {
             self.dismiss_file_picker(ctx);
             take_escape();
-        } else if escape
-            && self.conv.editor.followed.find.is_open()
-            // Of a chat and a file that are both searched, the one in front.
-            && (self.editor_in_front() || !chat_find_open)
-            && let Some(pane) = self.followed_pane()
-        {
-            self.escape_find(ctx, &pane);
-            take_escape();
-        } else if escape && chat_find_open {
-            self.escape_chat_find(ctx);
+        } else if escape && self.escape_find_in_front(ctx) {
             take_escape();
         } else if escape && self.conv.settings_page.open && !egui::Popup::is_any_open(ctx) {
             if !self.conv.settings_page.search.is_empty() {
@@ -815,17 +803,22 @@ impl OxiApp {
             && self.conv.editor.active_document().is_some()
         {
             // Escape in the editor closes the completion list, then drops the extra selections
-            // and keeps the primary one, like Sublime. Focus stays in (or returns to) the
-            // editing surface.
-            if let Some(document) = self.conv.editor.active_document_mut()
-                && document.tab.completion.take().is_none()
-            {
-                document.tab.extra.clear();
+            // and keeps the primary one, like Sublime, then a search without room for its bar.
+            // Focus stays in (or returns to) the editing surface.
+            let document = self.conv.editor.active_document_mut();
+            let used = document.is_some_and(|document| {
+                document.tab.completion.take().is_some()
+                    || !std::mem::take(&mut document.tab.extra).is_empty()
+            });
+            if used || !self.leave_escape_to_find(ctx) {
+                self.conv.editor.focus_editor_next_frame = true;
             }
-            self.conv.editor.focus_editor_next_frame = true;
         } else if escape && !self.confirm_prompt_open() && self.active_pending_approval().is_none()
         {
-            self.focus_active_view_next_frame();
+            // A terminal that gets the keys now would get this Escape too.
+            if !self.leave_escape_to_find(ctx) {
+                self.focus_active_view_next_frame();
+            }
         }
     }
 }

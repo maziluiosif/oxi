@@ -134,6 +134,7 @@ impl OxiApp {
                     .vline(border_x, chat_rect.y_range(), Stroke::new(1.0, border));
             }
         });
+        self.escape_find_without_room(ui.ctx());
     }
 
     /// The active chat's transcript with the composer floating over its bottom edge.

@@ -321,7 +321,7 @@ impl OxiApp {
                 let typed = self.conv.history.query.trim().to_owned();
                 self.open_history_chat(key);
                 if found {
-                    self.find_in_chat(&typed);
+                    self.find_in_chat(ui.ctx(), &typed);
                 }
             }
             Some(Pick::Export(key)) => self.export_chat_markdown(key),

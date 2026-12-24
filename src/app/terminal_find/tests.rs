@@ -966,6 +966,50 @@ fn escape_closes_the_options_menu_of_a_narrow_bar_before_the_bar() {
 }
 
 #[test]
+fn escape_closes_a_search_whose_bar_has_no_room_and_the_next_one_is_the_shells() {
+    let folder = chat::Folder::new();
+    let mut app = chat::app(&folder);
+    let tab = open_terminal_tab(&mut app, "error one\\r\\nerror two");
+    let mut window = window_of(app);
+    press(&mut window, CMD, egui::Key::F);
+    type_text(&mut window, "error");
+    let resize = |window: &mut Harness<'_, OxiApp>, width: f32| {
+        window.set_size(egui::vec2(width, 700.0));
+        window.run_steps(4);
+    };
+    let search_open = |window: &Harness<'_, OxiApp>| {
+        let app = window.state();
+        app.terminal_find_bar(tab).unwrap().is_open()
+    };
+
+    // With the keys in the terminal, and with the keys nowhere.
+    for in_terminal in [true, false] {
+        resize(&mut window, 170.0);
+        assert_eq!(query(&window), None, "no room for it");
+        press(&mut window, CMD, egui::Key::G);
+        if in_terminal {
+            window.state_mut().focus_active_view_next_frame();
+        } else {
+            window.ctx.memory_mut(|memory| memory.stop_text_input());
+        }
+        window.run_steps(2);
+        press(&mut window, NONE, egui::Key::Escape);
+        assert!(!search_open(&window), "in the terminal: {in_terminal}");
+        assert_eq!(highlighted(&window), (Vec::new(), None));
+
+        resize(&mut window, 1100.0);
+        press(&mut window, CMD, egui::Key::F);
+        assert_eq!(query(&window).as_deref(), Some("error"));
+    }
+    press(&mut window, NONE, egui::Key::Escape);
+    press(&mut window, NONE, egui::Key::Escape);
+    type_text(&mut window, "typed");
+    wait_for(session(&window, tab), "typed");
+    let shell = shown(session(&window, tab));
+    assert!(shell.ends_with("<ready>^[typed"), "only the last: {shell}");
+}
+
+#[test]
 fn the_palettes_find_next_and_f3_step_through_the_matches() {
     let folder = chat::Folder::new();
     let mut app = chat::app(&folder);

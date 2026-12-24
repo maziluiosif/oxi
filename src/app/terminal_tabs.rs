@@ -34,6 +34,7 @@ use super::tab_strip::StripTab;
 use super::terminal_find::{TerminalFindState, take_escape_key, take_find_key, take_step_key};
 use crate::terminal::{TerminalSession, scrollback};
 use crate::theme::*;
+use crate::ui::find_bar::FindBarState;
 
 mod from_chat;
 mod go_to;
@@ -526,7 +527,7 @@ impl OxiApp {
                 }
                 ui.separator();
                 if ui.button("Find in Terminal").clicked() {
-                    shell.find.open(session);
+                    shell.find.open(ui.ctx(), session);
                     ui.close();
                 }
             });
@@ -544,6 +545,20 @@ impl OxiApp {
         }
     }
 
+    /// The find bar of terminal tab `tab` of the active worktree.
+    pub(super) fn terminal_find_bar(&self, tab: TabId) -> Option<&FindBarState> {
+        let root = self.layout_root(self.conv.active_workspace);
+        Some(&self.terminal_tabs.get(&root, tab)?.find.bar)
+    }
+
+    /// Closes the find bar of terminal tab `tab` of the active worktree, which gets the keys.
+    pub(super) fn close_terminal_find(&mut self, tab: TabId) {
+        let root = self.layout_root(self.conv.active_workspace);
+        let shell = self.terminal_tabs.entry(&root, tab);
+        shell.find.bar.close();
+        shell.focus_next_frame = true;
+    }
+
     /// Carries out ⌘F / Ctrl+F for the terminal tab in front, and while its find bar is open
     /// ⌘G / Ctrl+G and F3, with Shift too, and the bar's Escape. Takes the key out of the input so
     /// the shell never sees it.
@@ -555,13 +570,14 @@ impl OxiApp {
         let Some(tab) = self.terminal_tab_in_front() else {
             return;
         };
+        let has_keys = self.terminal_tab_focused(ctx);
         let root = self.layout_root(self.conv.active_workspace);
         let shell = self.terminal_tabs.entry(&root, tab);
         let Some(session) = shell.session.as_mut() else {
             return;
         };
         if ctx.input_mut(take_find_key) {
-            shell.find.open(session);
+            shell.find.open(ctx, session);
             return;
         }
         if !shell.find.is_open() {
@@ -569,7 +585,12 @@ impl OxiApp {
         }
         if let Some(forward) = ctx.input_mut(take_step_key) {
             shell.find.step(ctx, session, forward);
-        } else if shell.find.has_focus() && ctx.input_mut(take_escape_key) {
+            return;
+        }
+        // A bar without room for it can't have the keys. The terminal has them then, and nothing
+        // else would close the search.
+        let without_room = has_keys && !shell.find.bar.has_room() && !egui::Popup::is_any_open(ctx);
+        if (shell.find.has_focus() || without_room) && ctx.input_mut(take_escape_key) {
             // Here rather than in the bar: an approval drawn before it would be denied.
             shell.focus_next_frame |= shell.find.escape(ctx);
         }

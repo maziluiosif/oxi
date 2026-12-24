@@ -137,7 +137,7 @@ impl EditorState {
 
     /// Whether the pane shows a text to search and replace in: no image, Markdown preview or
     /// diff between texts of Git's.
-    fn searchable(&self, pane: &EditorPane) -> bool {
+    pub(crate) fn searchable(&self, pane: &EditorPane) -> bool {
         self.document_of(pane).is_some_and(|document| {
             let diff = document.tab.diff.as_ref();
             document.media.is_none()
@@ -149,7 +149,12 @@ impl EditorState {
     /// Open the pane's bar (`replace` also shows the Replace row). A short single-line selection
     /// becomes the query, and the whole query is selected so typing replaces it. The text stays
     /// where it is, also when the current match doesn't show. Whether there is a text to search.
-    pub(crate) fn open_find(&mut self, pane: &EditorPane, replace: bool) -> bool {
+    pub(crate) fn open_find(
+        &mut self,
+        ctx: &egui::Context,
+        pane: &EditorPane,
+        replace: bool,
+    ) -> bool {
         if !self.searchable(pane) {
             return false;
         }
@@ -163,7 +168,7 @@ impl EditorState {
             && query
                 .as_ref()
                 .is_none_or(|query| *query == group.find.query);
-        group.find.open(query);
+        group.find.open(ctx, query);
         group.find.replace_open |= replace;
         group.find_look = true;
         if same_search {

@@ -124,9 +124,9 @@ fn find(harness: &Harness<'_, OxiApp>, key: SessionKey) -> Option<(String, usize
 #[test]
 fn the_find_bar_of_a_chat_that_is_not_current_steps_through_and_closes_that_chat() {
     let (mut app, current, other) = app();
-    app.find_in_chat("alpha");
+    app.find_in_chat(&egui::Context::default(), "alpha");
     app.select_session_in_workspace(other.workspace_idx, other.session_idx);
-    app.find_in_chat("beta");
+    app.find_in_chat(&egui::Context::default(), "beta");
     app.select_session_in_workspace(current.workspace_idx, current.session_idx);
     let mut harness = render(app, other);
 

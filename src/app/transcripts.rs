@@ -120,7 +120,7 @@ mod tests {
     }
 
     fn open_find(app: &mut OxiApp, query: &str) {
-        app.find_in_chat(query);
+        app.find_in_chat(&eframe::egui::Context::default(), query);
     }
 
     /// The transcript state of the chat on screen.
