@@ -1,11 +1,13 @@
 //! Small formatting/animation helpers used throughout the transcript and sidebar UI.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{Color32, FontId, Label, Painter, Pos2, Sense, Stroke, Ui};
 
 use super::palette::{active_palette, c_bg_main, c_text, c_text_muted};
+use crate::text_find::FindPattern;
 
 /// Human-readable byte size (B / MB / GB).
 pub fn fmt_bytes(n: u64) -> String {
@@ -67,8 +69,8 @@ pub fn selectable_text_job_with_links(ui: &mut Ui, mut job: LayoutJob, links: &[
     }) {
         use_emoji_font(&mut job);
     }
-    if let Some(query) = text_highlight_query(ui.ctx()) {
-        let ranges = highlight_ranges(&job.text, &query);
+    if let Some(pattern) = text_highlight(ui.ctx()) {
+        let ranges: Vec<_> = pattern.matches(&job.text).collect();
         apply_highlight(&mut job, &ranges, text_highlight_fill());
     }
     let section_backgrounds = take_section_backgrounds(&mut job);
@@ -189,79 +191,32 @@ pub fn selectable_text_job_with_links(ui: &mut Ui, mut job: LayoutJob, links: &[
 }
 
 fn text_highlight_id() -> eframe::egui::Id {
-    eframe::egui::Id::new("oxi_text_highlight_query")
+    eframe::egui::Id::new("oxi_text_highlight")
 }
 
-/// Highlight every case-insensitive occurrence of `query` in the selectable text drawn after
-/// this call (see [`selectable_text_job_with_links`]); `None` or a blank query turns it off.
-/// Scope it tightly: set it right before the runs that should be marked and clear it after.
-pub fn set_text_highlight_query(ctx: &eframe::egui::Context, query: Option<String>) {
-    let query = query
-        .map(|q| q.trim().to_lowercase())
-        .filter(|q| !q.is_empty());
-    ctx.data_mut(|d| match query {
-        Some(q) => {
-            d.insert_temp(text_highlight_id(), std::sync::Arc::<str>::from(q));
+/// Highlight what `pattern` matches in the selectable text drawn after this call (see
+/// [`selectable_text_job_with_links`]); `None` turns it off. Scope it tightly: set it right
+/// before the runs that should be marked and clear it after.
+pub(crate) fn set_text_highlight(ctx: &eframe::egui::Context, pattern: Option<Arc<FindPattern>>) {
+    ctx.data_mut(|d| match pattern {
+        Some(pattern) => {
+            d.insert_temp(text_highlight_id(), pattern);
         }
-        None => d.remove::<std::sync::Arc<str>>(text_highlight_id()),
+        None => d.remove::<Arc<FindPattern>>(text_highlight_id()),
     });
 }
 
-fn text_highlight_query(ctx: &eframe::egui::Context) -> Option<std::sync::Arc<str>> {
-    ctx.data(|d| d.get_temp::<std::sync::Arc<str>>(text_highlight_id()))
+fn text_highlight(ctx: &eframe::egui::Context) -> Option<Arc<FindPattern>> {
+    ctx.data(|d| d.get_temp(text_highlight_id()))
 }
 
 /// Warm marker wash behind find matches, legible under both light and dark text.
-fn text_highlight_fill() -> Color32 {
+pub(crate) fn text_highlight_fill() -> Color32 {
     if active_palette().dark_base {
         Color32::from_rgba_unmultiplied(0xe8, 0xb3, 0x3a, 96)
     } else {
         Color32::from_rgba_unmultiplied(0xf5, 0xc5, 0x42, 150)
     }
-}
-
-/// Byte ranges of the non-overlapping, case-insensitive occurrences of `needle_lower` (already
-/// lowercased) in `text`. Ranges always start and end on char boundaries of `text`, even where
-/// lowercasing changes a char's length.
-fn highlight_ranges(text: &str, needle_lower: &str) -> Vec<std::ops::Range<usize>> {
-    let mut out = Vec::new();
-    if needle_lower.is_empty() || text.is_empty() {
-        return out;
-    }
-    if text.is_ascii() && needle_lower.is_ascii() {
-        let (hay, needle) = (text.as_bytes(), needle_lower.as_bytes());
-        let mut i = 0;
-        while i + needle.len() <= hay.len() {
-            if hay[i..i + needle.len()].eq_ignore_ascii_case(needle) {
-                out.push(i..i + needle.len());
-                i += needle.len();
-            } else {
-                i += 1;
-            }
-        }
-        return out;
-    }
-    // Search the lowercased text, as the find bars do (`to_lowercase().contains`), then widen
-    // each match to the original chars it touches: a match that starts or ends inside a char's
-    // multi-char lowercase (İ → i̇) covers that whole char.
-    let mut lowered = String::with_capacity(text.len());
-    // (start in `lowered`, byte range in `text`) of each original char.
-    let mut chars: Vec<(usize, std::ops::Range<usize>)> = Vec::new();
-    for (byte, ch) in text.char_indices() {
-        chars.push((lowered.len(), byte..byte + ch.len_utf8()));
-        lowered.extend(ch.to_lowercase());
-    }
-    // The original char whose lowercase holds byte `at` of `lowered`.
-    let owner = |at: usize| &chars[chars.partition_point(|(start, _)| *start <= at) - 1].1;
-    for (at, found) in lowered.match_indices(needle_lower) {
-        let range = owner(at).start..owner(at + found.len() - 1).end;
-        match out.last_mut() {
-            // Two matches inside one char's lowercase widen to the same char: merge them.
-            Some(last) if range.start < last.end => last.end = last.end.max(range.end),
-            _ => out.push(range),
-        }
-    }
-    out
 }
 
 /// Split `job`'s sections at the edges of `ranges` and give the covered pieces a `fill`
@@ -786,38 +741,6 @@ mod tests {
     }
 
     #[test]
-    fn highlight_ranges_ascii_and_unicode_ignore_case() {
-        assert_eq!(
-            highlight_ranges("Foo foo FOO", "foo"),
-            vec![0..3, 4..7, 8..11]
-        );
-        assert_eq!(highlight_ranges("aaaa", "aa"), vec![0..2, 2..4]);
-        assert!(highlight_ranges("abc", "").is_empty());
-        let text = "Rezolvă ȘTERGEREA și ștergerea";
-        let ranges = highlight_ranges(text, "ștergerea");
-        assert_eq!(ranges.len(), 2);
-        for r in &ranges {
-            assert_eq!(text[r.clone()].to_lowercase(), "ștergerea");
-        }
-        // Lowercasing that changes length (İ → i̇) still lands on char boundaries.
-        let text = "xİy İ";
-        for r in highlight_ranges(text, "i\u{307}") {
-            assert!(text.is_char_boundary(r.start) && text.is_char_boundary(r.end));
-        }
-        assert_eq!(highlight_ranges("日本語 日本", "日本"), vec![0..6, 10..16]);
-    }
-
-    #[test]
-    fn highlight_maps_partial_lowercase_expansion_to_whole_char() {
-        // "İ" (2 bytes) lowercases to "i\u{307}"; "i" matches its first half, as in find.
-        assert_eq!(highlight_ranges("İ", "i"), vec![0..2]);
-        assert_eq!(highlight_ranges("İ", "i\u{307}"), vec![0..2]);
-        assert_eq!(highlight_ranges("İ", "\u{307}"), vec![0..2]);
-        assert_eq!(highlight_ranges("xİy İ", "i"), vec![1..3, 5..7]);
-        assert_eq!(highlight_ranges("İi", "i"), vec![0..2, 2..3]);
-    }
-
-    #[test]
     fn highlight_splits_across_styled_sections() {
         let fill = Color32::RED;
         let mut job = styled_job(&[
@@ -825,8 +748,7 @@ mod tests {
             ("lo wo", Color32::YELLOW),
             ("rld hello", Color32::WHITE),
         ]);
-        let ranges = highlight_ranges(&job.text, "hello");
-        apply_highlight(&mut job, &ranges, fill);
+        apply_highlight(&mut job, &[6..11, 18..23], fill);
         assert_eq!(highlighted(&job, fill), vec!["Hel", "lo", "hello"]);
         // Sections still tile the text exactly.
         let mut cursor = 0;
@@ -844,8 +766,7 @@ mod tests {
         );
 
         let mut job = styled_job(&[("Ște", Color32::WHITE), ("rgere ă", Color32::GREEN)]);
-        let ranges = highlight_ranges(&job.text, "ștergere");
-        apply_highlight(&mut job, &ranges, fill);
+        apply_highlight(&mut job, &[0..9], fill);
         assert_eq!(highlighted(&job, fill), vec!["Ște", "rgere"]);
     }
 

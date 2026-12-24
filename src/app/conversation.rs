@@ -891,7 +891,6 @@ impl OxiApp {
         crate::ui::messages::set_turn_busy(ui.ctx(), self.waiting_response(key));
         crate::ui::messages::set_background_tools(ui.ctx(), bg_tool_ids);
         let mut painted_scroll_offset = 0.0;
-        let mut find_count = 0;
         let scroll_output = ScrollArea::vertical()
             .max_width(scroll_outer_w)
             .id_salt(scroll_id)
@@ -943,6 +942,8 @@ impl OxiApp {
                         );
                         let message_count = self.conv.workspaces[wi].sessions[si].messages.len();
                         if message_count == 0 {
+                            // For the bar, which also tells an invalid pattern.
+                            self.chat_find_matches(key, &[]);
                             let usable_h = (transcript_h - bottom_overlay_h - 20.0).max(0.0);
                             self.render_empty_state(ui, key, usable_h);
                         } else {
@@ -953,12 +954,11 @@ impl OxiApp {
                             let units =
                                 transcript_units(&self.conv.workspaces[wi].sessions[si].messages);
                             let find_matches = self.chat_find_matches(key, &units);
-                            find_count = find_matches.len();
                             let find = &self.conv.transcripts.chat_mut(chat).find;
                             let find_target = find_matches.get(find.current).copied();
                             let mut find_reveal = find.reveal;
                             let find_clearance = find.bar.clearance();
-                            let find_query = find_open.then(|| find.bar.query.clone());
+                            let find_pattern = find.pattern();
                             let viewport = ui
                                 .clip_rect()
                                 .expand2(egui::vec2(0.0, TRANSCRIPT_CULL_MARGIN));
@@ -1018,7 +1018,7 @@ impl OxiApp {
                                 std::mem::take(&mut self.conv.transcripts.chat_mut(chat).rendered);
                             // Find matches are marked inside the transcript's text only; the
                             // query is cleared again right after the units are drawn.
-                            crate::theme::set_text_highlight_query(ui.ctx(), find_query);
+                            crate::theme::set_text_highlight(ui.ctx(), find_pattern);
                             for (start, end) in units {
                                 let messages = &self.conv.workspaces[wi].sessions[si].messages;
                                 let fingerprint =
@@ -1174,7 +1174,7 @@ impl OxiApp {
                                     },
                                 );
                             }
-                            crate::theme::set_text_highlight_query(ui.ctx(), None);
+                            crate::theme::set_text_highlight(ui.ctx(), None);
                             if let Some(jump) = jump_request {
                                 // Clear of what floats over the transcript's top.
                                 let clearance = if find_open { find_clearance } else { SPACE_SM };
@@ -1342,7 +1342,7 @@ impl OxiApp {
         // What floats over everything shows only where the transcript has room for it: in a small
         // group it would cover the group's tabs or the group beside it.
         let room = scroll_output.inner_rect.intersect(ui.clip_rect());
-        self.render_chat_find_bar(ui.ctx(), key, room, find_count);
+        self.render_chat_find_bar(ui.ctx(), key, room);
 
         // Floating "scroll to bottom" jump button and left-edge turn rail.
         let max_offset =

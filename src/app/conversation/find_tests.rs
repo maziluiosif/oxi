@@ -11,7 +11,7 @@ use crate::app::add_to_chat::tests::{Folder, app};
 use crate::app::chat_history::HistoryProject;
 use crate::app::layout::Command;
 use crate::app::{OxiApp, PendingApproval};
-use crate::model::ChatMessage;
+use crate::model::{AssistantBlock, ChatMessage};
 use crate::settings::RightSidebarTab;
 
 const CMD: egui::Modifiers = egui::Modifiers::COMMAND;
@@ -54,6 +54,31 @@ fn talk(app: &mut OxiApp, si: usize, topics: &[&str]) {
         reply.finish_streaming();
         messages.push(reply);
     }
+}
+
+/// Adds a prompt to the first chat, "Go on", and a reply that says `before`, runs a command, then
+/// says `after`.
+fn reply_around_a_tool_call(app: &mut OxiApp, before: &str, after: &str) {
+    let mut reply = ChatMessage::streaming_assistant(None);
+    reply.blocks = vec![
+        AssistantBlock::Thinking("pondering".into()),
+        AssistantBlock::Answer(before.into()),
+        AssistantBlock::Tool {
+            tool_call_id: "call".into(),
+            name: "bash".into(),
+            args_summary: Some("cargo test".into()),
+            output: "running 7 tests\ntest result: ok".into(),
+            diff: None,
+            is_error: None,
+            full_output_path: None,
+            output_truncated: false,
+            metadata: None,
+        },
+        AssistantBlock::Answer(after.into()),
+    ];
+    reply.finish_streaming();
+    let messages = &mut app.conv.workspaces[0].sessions[0].messages;
+    messages.extend([ChatMessage::user("Go on", &[]), reply]);
 }
 
 fn press(window: &mut Window, modifiers: egui::Modifiers, key: egui::Key) {
@@ -108,7 +133,7 @@ fn is_count(text: &str) -> bool {
 }
 
 #[test]
-fn closing_and_reopening_brings_back_the_chats_last_query_and_option_with_the_query_selected() {
+fn closing_and_reopening_brings_back_the_chats_last_query_and_options_with_the_query_selected() {
     let folder = Folder::new();
     let mut app = app(&folder);
     talk(&mut app, 0, &["alpha", "beta"]);
@@ -120,15 +145,18 @@ fn closing_and_reopening_brings_back_the_chats_last_query_and_option_with_the_qu
     assert_eq!(count(&window), None, "an empty query shows none");
     type_text(&mut window, "alpha");
     assert_eq!(count(&window).as_deref(), Some("1 of 2"));
-    window.get_by_label("Include tool outputs").click();
-    window.run_steps(3);
+    for option in OPTIONS {
+        switch(&mut window, option);
+    }
 
     press(&mut window, NONE, egui::Key::Escape);
     assert_eq!(query(&window), None);
     press(&mut window, CMD, egui::Key::F);
     assert_eq!(query(&window).as_deref(), Some("alpha"));
     assert_eq!(count(&window).as_deref(), Some("1 of 2"));
-    assert!(option_on(&window, "Include tool outputs"));
+    for option in OPTIONS {
+        assert!(option_on(&window, option), "{option}");
+    }
     type_text(&mut window, "question");
     assert_eq!(
         query(&window).as_deref(),
@@ -141,7 +169,9 @@ fn closing_and_reopening_brings_back_the_chats_last_query_and_option_with_the_qu
     assert_eq!(query(&window), None, "the other chat's is closed");
     press(&mut window, CMD, egui::Key::F);
     assert_eq!(query(&window).as_deref(), Some(""), "and has its own query");
-    assert!(!option_on(&window, "Include tool outputs"));
+    for option in OPTIONS {
+        assert!(!option_on(&window, option), "{option}");
+    }
 }
 
 #[test]
@@ -250,42 +280,59 @@ fn stepping_shows_the_match_below_the_bar_and_opening_or_closing_the_bar_scrolls
     assert_eq!(newest(&window), at_the_end, "nor does reopening it");
 }
 
+const OPTIONS: [&str; 4] = [
+    "Regular expression",
+    "Case sensitive",
+    "Whole word",
+    "Include tool outputs",
+];
+
 #[test]
-fn a_history_result_opens_its_chat_on_the_match_with_the_option_off() {
+fn a_history_result_opens_its_chat_on_the_match_with_the_options_off() {
     let folder = Folder::new();
     let mut app = app(&folder);
     talk(&mut app, 1, &TOPICS);
+    talk(&mut app, 1, &["İzmir"]);
     let mut window = window_of(app);
     window.state_mut().select_session_in_workspace(0, 1);
     window.run_steps(3);
-    press(&mut window, CMD, egui::Key::F);
-    type_text(&mut window, "beta");
-    window.get_by_label("Include tool outputs").click();
-    window.run_steps(2);
+    search(&mut window, "beta");
+    for option in OPTIONS {
+        switch(&mut window, option);
+        assert!(option_on(&window, option), "{option}");
+    }
     press(&mut window, NONE, egui::Key::Escape);
-    window.state_mut().select_session_in_workspace(0, 0);
-    // Not `show_all_history`: it saves the open sidebar to the settings the other tests load.
-    let conv = &mut window.state_mut().conv;
-    conv.right_sidebar.open = true;
-    conv.right_sidebar.tab = RightSidebarTab::History;
-    conv.history.project = HistoryProject::All;
-    conv.history.query = "Delta answer".into();
-    window.run_steps(4);
 
-    let two = |row: &egui_kittest::Node<'_>| {
-        row.value().or(row.accesskit_node().label()).as_deref() == Some("Two")
-    };
-    let row = window
-        .query_all_by_role(egui::accesskit::Role::Button)
-        .rfind(two);
-    row.expect("History lists Two").click();
-    window.run_steps(6);
+    // The end of a word, in another case than in the chat, and what lowercase makes longer.
+    for (typed, shown) in [
+        ("LTA answer", "delta answer"),
+        ("İzmir answer", "İzmir answer"),
+    ] {
+        window.state_mut().select_session_in_workspace(0, 0);
+        // Not `show_all_history`: it saves the open sidebar to the settings the other tests load.
+        let conv = &mut window.state_mut().conv;
+        conv.right_sidebar.open = true;
+        conv.right_sidebar.tab = RightSidebarTab::History;
+        conv.history.project = HistoryProject::All;
+        conv.history.query = typed.into();
+        window.run_steps(4);
+        let two = |row: &egui_kittest::Node<'_>| {
+            row.value().or(row.accesskit_node().label()).as_deref() == Some("Two")
+        };
+        let row = window
+            .query_all_by_role(egui::accesskit::Role::Button)
+            .rfind(two);
+        row.expect("History lists Two").click();
+        window.run_steps(6);
 
-    assert_eq!(query(&window).as_deref(), Some("delta answer"));
-    assert_eq!(count(&window).as_deref(), Some("1 of 1"));
-    assert!(!option_on(&window, "Include tool outputs"));
-    let matched = window.get_by_label_contains("delta answer").rect();
-    assert!(tint(&window).unwrap().contains_rect(matched));
+        assert_eq!(query(&window).as_deref(), Some(typed));
+        assert_eq!(count(&window).as_deref(), Some("1 of 1"));
+        for option in OPTIONS {
+            assert!(!option_on(&window, option), "{option}");
+        }
+        let matched = window.get_by_label_contains(shown).rect();
+        assert!(tint(&window).unwrap().contains_rect(matched));
+    }
 }
 
 /// "One" (about alpha) in the left group and "Two" (about beta) in the right, `focused` in front.
@@ -482,4 +529,210 @@ fn escape_closes_the_chats_bar_before_the_find_of_a_file_beside_it() {
 
 fn option_on(window: &Window, name: &str) -> bool {
     window.get_by_label(name).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+/// Searches for `query` in the only bar, opening it if needed. What the bar then says.
+fn search(window: &mut Window, query: &str) -> Option<String> {
+    press(window, CMD, egui::Key::F);
+    type_text(window, query);
+    says(window)
+}
+
+/// The bar's count, or what is wrong with the query.
+fn says(window: &Window) -> Option<String> {
+    let invalid = window.query_by_label("Invalid pattern");
+    invalid
+        .and_then(|text| text.value())
+        .or_else(|| count(window))
+}
+
+fn switch(window: &mut Window, option: &str) {
+    window.get_by_label(option).click();
+    window.run_steps(3);
+}
+
+#[test]
+fn a_regular_expression_searches_the_markdown_source_one_text_block_at_a_time() {
+    let folder = Folder::new();
+    let mut app = app(&folder);
+    reply_around_a_tool_call(&mut app, "Use **one**\nor `two`", "then three");
+    let mut window = window_of(app);
+    assert_eq!(
+        search(&mut window, r"\*{2}one").as_deref(),
+        Some("No matches")
+    );
+
+    switch(&mut window, "Regular expression");
+    assert_eq!(says(&window).as_deref(), Some("1 of 1"), "a new search");
+    for (query, expected) in [
+        (r"one\*\*$", "1 of 1"),
+        (r"^or `two`$", "1 of 1"),
+        (r"^two", "No matches"),
+        (r"one[\s\S]*two", "1 of 1"),
+        (r"two[\s\S]*three", "No matches"),
+        (r"pondering", "No matches"),
+    ] {
+        assert_eq!(
+            search(&mut window, query).as_deref(),
+            Some(expected),
+            "{query}"
+        );
+    }
+}
+
+/// Presses ⌥⌘ and `key`, Alt elsewhere.
+fn press_option(window: &mut Window, key: egui::Key) {
+    let option = if cfg!(target_os = "macos") {
+        CMD.plus(egui::Modifiers::MAC_CMD)
+            .plus(egui::Modifiers::ALT)
+    } else {
+        egui::Modifiers::ALT
+    };
+    press(window, option, key);
+}
+
+#[test]
+fn case_and_whole_word_narrow_the_search_together_with_the_tool_outputs() {
+    let folder = Folder::new();
+    let mut app = app(&folder);
+    talk(&mut app, 0, &["Test", "testing"]);
+    reply_around_a_tool_call(&mut app, "All green", "Done");
+    let mut window = window_of(app);
+
+    // Both prompts and both answers.
+    assert_eq!(search(&mut window, "test").as_deref(), Some("1 of 4"));
+    press(&mut window, NONE, egui::Key::Enter);
+    assert_eq!(says(&window).as_deref(), Some("2 of 4"));
+    switch(&mut window, "Whole word");
+    assert_eq!(says(&window).as_deref(), Some("1 of 2"), "from the first");
+    switch(&mut window, "Include tool outputs");
+    assert_eq!(says(&window).as_deref(), Some("1 of 3"));
+    switch(&mut window, "Case sensitive");
+    assert_eq!(says(&window).as_deref(), Some("1 of 1"), "only the tool's");
+
+    // The keys are in the bar.
+    press_option(&mut window, egui::Key::W);
+    assert_eq!(says(&window).as_deref(), Some("1 of 3"));
+    press_option(&mut window, egui::Key::C);
+    assert_eq!(says(&window).as_deref(), Some("1 of 5"));
+    press_option(&mut window, egui::Key::R);
+    assert_eq!(search(&mut window, "^test").as_deref(), Some("1 of 5"));
+
+    window.state_mut().focus_active_view_next_frame();
+    window.run_steps(2);
+    press_option(&mut window, egui::Key::W);
+    assert!(!option_on(&window, "Whole word"), "the keys are elsewhere");
+}
+
+#[test]
+fn spaces_at_either_end_of_the_query_count() {
+    let folder = Folder::new();
+    let mut app = app(&folder);
+    reply_around_a_tool_call(&mut app, "in, inside or within it", "Done");
+    let mut window = window_of(app);
+    for (query, expected) in [
+        ("in", "1 of 1"),
+        (" in", "1 of 1"),
+        ("in ", "1 of 1"),
+        (" in ", "No matches"),
+        ("  ", "No matches"),
+        (" ", "1 of 2"),
+    ] {
+        assert_eq!(
+            search(&mut window, query).as_deref(),
+            Some(expected),
+            "{query:?}"
+        );
+    }
+}
+
+#[test]
+fn an_invalid_pattern_is_called_that_and_matches_nothing() {
+    let folder = Folder::new();
+    let mut app = app(&folder);
+    talk(&mut app, 0, &["(alpha"]);
+    let mut window = window_of(app);
+    assert_eq!(search(&mut window, "(alpha").as_deref(), Some("1 of 2"));
+    assert!(tint(&window).is_some());
+
+    switch(&mut window, "Regular expression");
+    assert_eq!(says(&window).as_deref(), Some("Invalid pattern"));
+    assert_eq!(tint(&window), None);
+    press(&mut window, CMD, egui::Key::G);
+    assert_eq!(says(&window).as_deref(), Some("Invalid pattern"));
+    assert_eq!(search(&mut window, r"\(alpha").as_deref(), Some("1 of 2"));
+
+    // Also where there is nothing to search yet.
+    window.state_mut().select_session_in_workspace(0, 1);
+    window.run_steps(3);
+    assert_eq!(search(&mut window, "(").as_deref(), Some("No matches"));
+    switch(&mut window, "Regular expression");
+    assert_eq!(says(&window).as_deref(), Some("Invalid pattern"));
+}
+
+/// How many pieces of the drawn text are marked as found.
+fn marks(window: &Window) -> usize {
+    let mark = crate::theme::text_highlight_fill();
+    let is_mark = |shape: &&egui::Shape| match shape {
+        egui::Shape::Rect(rect) => rect.fill == mark,
+        _ => false,
+    };
+    let shapes = window.output().shapes.iter();
+    shapes
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Vec(shapes) => Some(shapes.iter().filter(is_mark).count()),
+            _ => None,
+        })
+        .sum()
+}
+
+#[test]
+fn the_words_marked_in_the_text_are_what_the_options_find() {
+    let folder = Folder::new();
+    let mut app = app(&folder);
+    reply_around_a_tool_call(&mut app, "On it", "Test, **testing**, tested");
+    let mut window = window_of(app);
+    for (query, expected) in [("test", 3), ("test,", 1), (" test", 2)] {
+        search(&mut window, query);
+        assert_eq!(marks(&window), expected, "{query:?}");
+    }
+
+    search(&mut window, "test");
+    switch(&mut window, "Case sensitive");
+    assert_eq!(marks(&window), 2);
+    switch(&mut window, "Whole word");
+    assert_eq!(marks(&window), 0);
+    switch(&mut window, "Case sensitive");
+    assert_eq!(marks(&window), 1);
+
+    switch(&mut window, "Regular expression");
+    search(&mut window, r"t\w+(ing|ed)");
+    assert_eq!(marks(&window), 2);
+    search(&mut window, "test(");
+    assert_eq!(marks(&window), 0, "an invalid pattern");
+    press(&mut window, NONE, egui::Key::Escape);
+    assert_eq!(marks(&window), 0, "closed");
+}
+
+#[test]
+fn in_a_narrow_group_the_options_are_in_a_menu_that_escape_closes_before_the_bar() {
+    let folder = Folder::new();
+    let mut app = side_by_side(&folder, 1);
+    let answers = ask_approval(&mut app, 1);
+    let mut window = window_of(app);
+    window.set_size(egui::vec2(720.0, 700.0));
+    window.run_steps(4);
+    assert_eq!(search(&mut window, "BETA").as_deref(), Some("1 of 2"));
+    assert!(window.query_by_label("Case sensitive").is_none());
+
+    switch(&mut window, "Search options");
+    switch(&mut window, "Case sensitive");
+    assert_eq!(says(&window).as_deref(), Some("No matches"));
+    assert!(window.query_by_label("Whole word").is_some(), "still open");
+    press(&mut window, NONE, egui::Key::Escape);
+    assert!(window.query_by_label("Whole word").is_none());
+    assert_eq!(query(&window).as_deref(), Some("BETA"));
+    press(&mut window, NONE, egui::Key::Escape);
+    assert_eq!(query(&window), None);
+    assert!(answers.try_recv().is_err());
 }

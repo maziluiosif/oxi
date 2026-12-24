@@ -317,9 +317,11 @@ impl OxiApp {
             Some(Pick::Open(key)) => {
                 // Opened from a search that matched what was said: show where.
                 let found = !query.is_empty() && self.history_search_preview(key).is_some();
+                // As typed: lowercase can be another text to the find ("İ").
+                let typed = self.conv.history.query.trim().to_owned();
                 self.open_history_chat(key);
                 if found {
-                    self.find_in_chat(&query);
+                    self.find_in_chat(&typed);
                 }
             }
             Some(Pick::Export(key)) => self.export_chat_markdown(key),
