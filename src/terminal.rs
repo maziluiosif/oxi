@@ -27,25 +27,10 @@ use vt100::MouseProtocolMode as MMode;
 
 #[path = "terminal/encoding.rs"]
 mod encoding;
+pub(crate) mod find;
 pub(crate) mod scrollback;
 use encoding::{button_base, ctrl_byte, encode_mouse, key_sequence, ordered_selection, vt_color};
-
-/// One text match inside a terminal's scrollback + live grid.
-/// `logical_row` matches [`TerminalSelection`]: `0..rows` are live viewport rows and negative
-/// values (`-max_offset..-1`) are scrollback rows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TerminalFindMatch {
-    pub logical_row: i64,
-    pub col_start: u16,
-    /// Exclusive ending column in terminal grid cells.
-    pub col_end: u16,
-}
-
-/// Optional match highlights passed into [`TerminalSession::ui_with_find`].
-pub struct TerminalFindOverlay<'a> {
-    pub matches: &'a [TerminalFindMatch],
-    pub active_match: Option<usize>,
-}
+use find::TerminalFindOverlay;
 
 /// Interaction outcome from rendering a terminal surface for one frame.
 pub struct TerminalUiResponse {
@@ -101,8 +86,9 @@ struct MouseState {
     held: Option<u8>,
     /// Last reported cell (col, row), 0-based, to detect motion across cells.
     last_cell: Option<(u16, u16)>,
-    /// The button that is down began to drag a tab, so what it does isn't the program's.
-    drags_tab: bool,
+    /// The button that is down was pressed elsewhere, like on the find bar or to drag a tab, so
+    /// what it does isn't the program's.
+    elsewhere: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -158,9 +144,9 @@ pub fn wsl_available() -> bool {
 const TERM_FONT_SIZE: f32 = crate::theme::FS_CODE;
 
 /// The width and height of one cell of the terminal grid.
-fn cell_size(ui: &Ui) -> (f32, f32) {
+fn cell_size(ctx: &egui::Context) -> (f32, f32) {
     let font = FontId::monospace(TERM_FONT_SIZE);
-    ui.fonts_mut(|f| {
+    ctx.fonts_mut(|f| {
         (
             f.glyph_width(&font, 'M').max(1.0),
             f.row_height(&font).max(1.0),
@@ -171,10 +157,16 @@ fn cell_size(ui: &Ui) -> (f32, f32) {
 /// The rows and columns of a terminal drawn in an area of `size`, beside its scroll bar's lane.
 pub fn grid_size(ui: &Ui, size: egui::Vec2) -> (u16, u16) {
     let size = size - egui::vec2(LANE, 0.0);
-    let (cell_w, cell_h) = cell_size(ui);
+    let (cell_w, cell_h) = cell_size(ui.ctx());
     let cols = ((size.x / cell_w).floor() as i32).clamp(1, 1000) as u16;
     let rows = ((size.y / cell_h).floor() as i32).clamp(1, 1000) as u16;
     (rows, cols)
+}
+
+/// How many rows of a terminal something `height` high covers, at least in part.
+pub fn rows_covered(ctx: &egui::Context, height: f32) -> u16 {
+    let (_, cell_h) = cell_size(ctx);
+    (height / cell_h).ceil() as u16
 }
 
 /// Lines of scrollback kept by the parser.
@@ -852,36 +844,6 @@ impl TerminalSession {
         output
     }
 
-    /// Case-insensitively scan all scrollback + live rows for `query`, returning the matches and
-    /// how many rows have scrolled off the screen so far, so callers can keep an active match
-    /// anchored as new lines scroll into scrollback.
-    pub(crate) fn find_matches(&self, query: &str) -> (Vec<TerminalFindMatch>, u64) {
-        let Ok(mut parser) = self.parser.lock() else {
-            return (Vec::new(), 0);
-        };
-        let matches = scan_screen_matches(parser.screen_mut(), query);
-        (matches, parser.callbacks().scrolled_rows)
-    }
-
-    /// Scroll the terminal viewport so `logical_row` is visible (centering it when off-screen).
-    pub fn scroll_to_logical_row(&mut self, logical_row: i64) {
-        let Ok(mut parser) = self.parser.lock() else {
-            return;
-        };
-        let screen = parser.screen_mut();
-        let (rows, _) = screen.size();
-        let saved = screen.scrollback();
-        screen.set_scrollback(usize::MAX);
-        let max_scrollback = screen.scrollback();
-        let target =
-            scroll_offset_for_logical_row(logical_row, rows, max_scrollback, self.scroll_offset);
-        screen.set_scrollback(target);
-        self.scroll_offset = screen.scrollback();
-        // If `set_scrollback` didn't clamp to `target`, `self.scroll_offset` still reflects the
-        // effective offset; `saved` is superseded intentionally.
-        let _ = saved;
-    }
-
     /// Send raw bytes to the shell.
     fn send(&mut self, bytes: &[u8]) {
         if let Ok(mut writer) = self.writer.lock() {
@@ -932,7 +894,7 @@ impl TerminalSession {
         find: Option<TerminalFindOverlay<'_>>,
     ) -> TerminalUiResponse {
         let font = FontId::monospace(TERM_FONT_SIZE);
-        let (cell_w, cell_h) = cell_size(ui);
+        let (cell_w, cell_h) = cell_size(ui.ctx());
         let (rows, cols) = grid_size(ui, rect.size());
         self.resize(rows, cols);
         let lane = rect.with_min_x(rect.right() - LANE);
@@ -1273,11 +1235,14 @@ impl TerminalSession {
             }
         }
 
-        // A tab dragged over the terminal, and its drop there, aren't the program's either. Nor is
-        // what the button does after Esc called the drag off, until it is up.
-        self.mouse.drags_tab |= egui::DragAndDrop::has_any_payload(ui.ctx());
-        if self.mouse.drags_tab {
-            self.mouse.drags_tab = ui.input(|i| i.pointer.any_down());
+        // A drag that began elsewhere and its end over the terminal aren't the program's either:
+        // selecting in the find bar, or a tab, which can be dragged from before this was drawn.
+        // Nor is what the button does after Esc called that off, until it is up.
+        let pressed_elsewhere = !uncovered && self.mouse.held.is_none();
+        self.mouse.elsewhere |= pressed_elsewhere && ui.input(|i| i.pointer.any_pressed())
+            || egui::DragAndDrop::has_any_payload(ui.ctx());
+        if self.mouse.elsewhere {
+            self.mouse.elsewhere = ui.input(|i| i.pointer.any_down());
             return;
         }
 
@@ -1323,7 +1288,8 @@ impl TerminalSession {
                         MMode::AnyMotion => true,
                         _ => false,
                     };
-                    if !report || !rect.contains(pos) {
+                    let covered = !uncovered && self.mouse.held.is_none();
+                    if !report || covered || !rect.contains(pos) {
                         continue;
                     }
                     let cell = cell_at(pos);
@@ -1352,6 +1318,17 @@ impl TerminalSession {
 
     /// Return the currently selected terminal text, if any non-whitespace characters are selected.
     pub fn selected_text(&self) -> Option<String> {
+        self.selection_text(false)
+    }
+
+    /// The selection if it is all in one line, however many rows the terminal wrapped that over.
+    pub(crate) fn selected_line(&self) -> Option<String> {
+        self.selection_text(true)
+            .filter(|text| !text.contains('\n'))
+    }
+
+    /// The selected rows, each on a line of its own, or those of a wrapped line joined.
+    fn selection_text(&self, join_wrapped: bool) -> Option<String> {
         let selection = self.selection?;
         if selection.anchor == selection.focus {
             return None;
@@ -1399,11 +1376,17 @@ impl TerminalSession {
                     continue;
                 };
                 if !cell.is_wide_continuation() {
-                    line.push_str(cell.contents());
+                    // Nothing was printed in an empty one, as where a tab went over it.
+                    let contents = cell.contents();
+                    line.push_str(if contents.is_empty() { " " } else { contents });
                 }
             }
-            output.push_str(line.trim_end());
-            if logical_row != end_row {
+            if logical_row == end_row {
+                output.push_str(line.trim_end());
+            } else if join_wrapped && screen.row_wrapped(visible_row) {
+                output.push_str(&line);
+            } else {
+                output.push_str(line.trim_end());
                 output.push('\n');
             }
         }
@@ -1462,31 +1445,10 @@ impl TerminalSession {
         let backgrounds_slot = painter.add(egui::Shape::Noop);
         let mut backgrounds = Vec::new();
         if let Some(overlay) = find {
-            let subtle_fill = theme::c_accent().linear_multiply(0.22);
-            let active_fill = theme::c_accent().linear_multiply(0.48);
-            let active_stroke = Stroke::new(1.0, theme::c_accent());
-            for (idx, m) in overlay.matches.iter().enumerate() {
-                let visible_row = m.logical_row + self.scroll_offset as i64;
-                if visible_row < 0 || visible_row >= i64::from(rows) {
-                    continue;
-                }
-                let left = m.col_start.min(cols);
-                let right = m.col_end.min(cols);
-                if right <= left {
-                    continue;
-                }
-                let match_rect = Rect::from_min_max(
-                    rect.left_top() + egui::vec2(left as f32 * cell_w, visible_row as f32 * cell_h),
-                    rect.left_top()
-                        + egui::vec2(right as f32 * cell_w, (visible_row + 1) as f32 * cell_h),
-                );
-                if overlay.active_match == Some(idx) {
-                    painter.rect_filled(match_rect, 2.0, active_fill);
-                    painter.rect_stroke(match_rect, 2.0, active_stroke, egui::StrokeKind::Inside);
-                } else {
-                    painter.rect_filled(match_rect, 2.0, subtle_fill);
-                }
-            }
+            // The view of the lines drawn below, which output can have moved since the scroll.
+            let top = parser.callbacks().scrolled_rows as i64 - screen.scrollback() as i64;
+            let cell = egui::vec2(cell_w, cell_h);
+            overlay.paint(&painter, screen, top, rect.left_top(), cell);
         }
         crate::ui::text_selection::paint_selection(
             &painter,
@@ -2093,161 +2055,12 @@ fn process_output(parser: &mut vt100::Parser<TerminalCallbacks>, output: &[u8]) 
     parser.callbacks_mut().scrolled_rows += scrolled as u64;
 }
 
-/// Case-insensitively scan all scrollback + live rows for `query`, ordered oldest to newest.
-pub(crate) fn scan_screen_matches(
-    screen: &mut vt100::Screen,
-    query: &str,
-) -> Vec<TerminalFindMatch> {
-    let needle = query.to_lowercase();
-    let (rows, cols) = screen.size();
-    if needle.is_empty() || rows == 0 || cols == 0 {
-        return Vec::new();
-    }
-    let saved_offset = screen.scrollback();
-    screen.set_scrollback(usize::MAX);
-    let max_offset = screen.scrollback();
-
-    let mut matches = Vec::new();
-    let mut next_logical = -(max_offset as i64);
-    let end_logical = i64::from(rows) - 1;
-    let mut lower_line = String::new();
-    let mut byte_spans: Vec<(u16, u16)> = Vec::new();
-
-    while next_logical <= end_logical {
-        let offset = if next_logical < 0 {
-            (-next_logical) as usize
-        } else {
-            0
-        };
-        screen.set_scrollback(offset);
-        let actual_offset = screen.scrollback() as i64;
-        let prev_next = next_logical;
-
-        for visible_row in 0..rows {
-            let logical_row = i64::from(visible_row) - actual_offset;
-            if logical_row < next_logical {
-                continue;
-            }
-            next_logical = logical_row + 1;
-
-            let Some(last_non_empty_col) = (0..cols).rev().find(|&col| {
-                screen
-                    .cell(visible_row, col)
-                    .is_some_and(|c| !c.contents().is_empty())
-            }) else {
-                continue;
-            };
-
-            lower_line.clear();
-            byte_spans.clear();
-            for col in 0..=last_non_empty_col {
-                let Some(cell) = screen.cell(visible_row, col) else {
-                    continue;
-                };
-                if cell.is_wide_continuation() {
-                    continue;
-                }
-                let width: u16 = if cell.is_wide() { 2 } else { 1 };
-                let end_col = col.saturating_add(width);
-                let contents = cell.contents();
-                let s = if contents.is_empty() { " " } else { contents };
-                for ch in s.chars() {
-                    for lc in ch.to_lowercase() {
-                        let before = lower_line.len();
-                        lower_line.push(lc);
-                        for _ in before..lower_line.len() {
-                            byte_spans.push((col, end_col));
-                        }
-                    }
-                }
-            }
-
-            let mut search_from = 0;
-            while let Some(rel) = lower_line[search_from..].find(&needle) {
-                let start = search_from + rel;
-                let end = start + needle.len();
-                if start < byte_spans.len() && end > start && end <= byte_spans.len() {
-                    matches.push(TerminalFindMatch {
-                        logical_row,
-                        col_start: byte_spans[start].0,
-                        col_end: byte_spans[end - 1].1,
-                    });
-                }
-                search_from = end;
-            }
-        }
-        if next_logical == prev_next {
-            break;
-        }
-    }
-
-    screen.set_scrollback(saved_offset);
-    matches
-}
-
-/// Compute the target `scroll_offset` that keeps `logical_row` visible in a `rows`-tall viewport.
-/// If already visible at `current_offset`, returns `current_offset`; otherwise centers the row.
-pub(crate) fn scroll_offset_for_logical_row(
-    logical_row: i64,
-    rows: u16,
-    max_scrollback: usize,
-    current_offset: usize,
-) -> usize {
-    let clamped_current = current_offset.min(max_scrollback);
-    let vis_top = -(clamped_current as i64);
-    let vis_bot = i64::from(rows.saturating_sub(1)) - (clamped_current as i64);
-    if logical_row >= vis_top && logical_row <= vis_bot {
-        return clamped_current;
-    }
-    let desired = (i64::from(rows) / 2) - logical_row;
-    desired.clamp(0, max_scrollback as i64) as usize
-}
-
 #[cfg(test)]
 mod acp_process_tests;
 
 #[cfg(test)]
 mod unit_tests {
     use super::*;
-
-    #[test]
-    fn find_scans_scrollback_and_visible_rows_case_insensitively() {
-        let mut parser = vt100::Parser::new(4, 30, 100);
-        // Push 6 lines into a 4-row screen so lines 1..=3 scroll into scrollback.
-        parser.process(
-            b"line1 Error: boom\r\nline2 ok\r\nline3 ERROR here and error!\r\nline4 ok\r\nline5 ok\r\nline6 error tail",
-        );
-        // Set a non-zero scrollback before scanning to verify it is preserved.
-        parser.screen_mut().set_scrollback(1);
-        let matches = scan_screen_matches(parser.screen_mut(), "ERROR");
-        assert_eq!(parser.screen().scrollback(), 1);
-        assert_eq!(
-            matches,
-            vec![
-                TerminalFindMatch {
-                    logical_row: -2,
-                    col_start: 6,
-                    col_end: 11,
-                },
-                TerminalFindMatch {
-                    logical_row: 0,
-                    col_start: 6,
-                    col_end: 11,
-                },
-                TerminalFindMatch {
-                    logical_row: 0,
-                    col_start: 21,
-                    col_end: 26,
-                },
-                TerminalFindMatch {
-                    logical_row: 3,
-                    col_start: 6,
-                    col_end: 11,
-                },
-            ]
-        );
-        assert!(scan_screen_matches(parser.screen_mut(), "").is_empty());
-    }
 
     #[test]
     fn a_shorter_screen_scrolls_its_newest_rows_up_instead_of_dropping_them() {
@@ -2301,21 +2114,6 @@ mod unit_tests {
         parser.screen_mut().set_scrollback(2);
         process_output(&mut parser, b"\r\n12");
         assert_eq!(parser.screen().scrollback(), 3);
-    }
-
-    #[test]
-    fn scroll_offset_centers_offscreen_matches_and_preserves_visible_ones() {
-        // 24-row screen with 100 lines of scrollback.
-        // Visible at offset 0: rows 0..=23.
-        assert_eq!(scroll_offset_for_logical_row(5, 24, 100, 0), 0);
-        // Match at logical_row -50 should center at visible row 12 => offset = 12 - (-50) = 62.
-        assert_eq!(scroll_offset_for_logical_row(-50, 24, 100, 0), 62);
-        // Already visible at offset 62 (covers -62..=-39).
-        assert_eq!(scroll_offset_for_logical_row(-45, 24, 100, 62), 62);
-        // Oldest scrollback line clamps to max_scrollback.
-        assert_eq!(scroll_offset_for_logical_row(-100, 24, 100, 0), 100);
-        // Live bottom row clamps to 0.
-        assert_eq!(scroll_offset_for_logical_row(22, 24, 100, 80), 0);
     }
 
     #[test]

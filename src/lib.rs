@@ -50,6 +50,7 @@ pub mod settings;
 mod shell_env;
 mod terminal;
 mod text_diff;
+mod text_find;
 mod theme;
 mod ui;
 mod update;

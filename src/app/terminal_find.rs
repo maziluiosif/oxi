@@ -1,61 +1,68 @@
-//! Find in a terminal (Cmd/Ctrl+F): the search over its scrollback and screen, and the bar that
-//! drives it. Each terminal tab has a [`TerminalFindState`] of its own, which works on the tab's
+//! Find in a terminal (Cmd/Ctrl+F): the search over its scrollback and screen, in the shared find
+//! bar. Each terminal tab has a [`TerminalFindState`] of its own, which works on the tab's
 //! [`TerminalSession`].
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Align2, FontId, Key, Layout, Modifiers, Stroke};
+use eframe::egui::{self, Key, Modifiers, Rect};
 
-use crate::terminal::{TerminalFindMatch, TerminalFindOverlay, TerminalSession};
-use crate::theme::*;
+use crate::terminal::TerminalSession;
+use crate::terminal::find::{TerminalFindMatch, TerminalFindOverlay};
+use crate::text_find::{FindOptions, FindPattern, InvalidPattern};
+use crate::ui::find_bar::{FindBar, FindBarState, FindCount, FindOption};
 
-/// Height of the compact inline Find-in-terminal strip.
-const FIND_BAR_H: f32 = 30.0;
 /// Minimum interval between output-triggered terminal find rescans while streaming.
 const FIND_RESCAN_INTERVAL: Duration = Duration::from_millis(250);
+/// The longest selection, in characters, that opening the bar searches for.
+const MAX_SELECTED_QUERY: usize = 1000;
 
-/// A terminal's search, and the state of its find bar.
+/// A terminal's search, and the state of its find bar. Closing the bar keeps both.
 #[derive(Default)]
 pub(crate) struct TerminalFindState {
-    open: bool,
-    query: String,
-    focus_next_frame: bool,
-    /// Whether the field held keyboard focus when it was last drawn.
-    field_focused: bool,
-    select_all_next_frame: bool,
-    current: usize,
+    bar: FindBarState,
+    options: FindOptions,
+    search: Option<Search>,
+    /// Of `search`, oldest first.
     matches: Vec<TerminalFindMatch>,
-    /// Whether `matches` are from the terminal being searched. The other `cached_` fields say
-    /// what they were found in.
-    cached: bool,
-    cached_query: String,
-    cached_generation: u64,
-    cached_scrolled_rows: u64,
-    cached_rows: u16,
+    current: usize,
+    /// `None` when the next scan doesn't have to wait.
     last_scan_at: Option<Instant>,
+}
+
+/// What a terminal was last searched for, and what it had then.
+struct Search {
+    query: String,
+    options: FindOptions,
+    pattern: Result<FindPattern, InvalidPattern>,
+    generation: u64,
+    rows: u16,
+}
+
+/// The find bar as drawn.
+pub(super) struct ShownBar {
+    /// The user closed it, which gives the keys back to the terminal.
+    pub closed: bool,
+    /// The terminal without the rows that the bar is at the top of.
+    pub below: Rect,
 }
 
 impl TerminalFindState {
     pub(super) fn is_open(&self) -> bool {
-        self.open
+        self.bar.is_open()
     }
 
-    /// Whether the bar is open and its field held keyboard focus when it was last drawn.
-    pub(super) fn field_focused(&self) -> bool {
-        self.open && self.field_focused
+    /// Whether the bar had the keys when it was last drawn.
+    pub(super) fn has_focus(&self) -> bool {
+        self.bar.has_focus()
     }
 
     /// Forgets the matches: the next scan starts over at the newest one. For when another
     /// terminal, or a fresh shell, takes the place of the one searched.
     pub(super) fn invalidate_cache(&mut self) {
-        self.cached = false;
-        self.cached_generation = 0;
-        self.cached_scrolled_rows = 0;
-        self.cached_rows = 0;
-        self.last_scan_at = None;
-        self.cached_query.clear();
+        self.search = None;
         self.matches.clear();
         self.current = 0;
+        self.last_scan_at = None;
     }
 
     /// Check whether an output-triggered rescan may run at `now`; returns the remaining throttle
@@ -74,246 +81,180 @@ impl TerminalFindState {
         }
     }
 
-    /// Opens the bar with its field focused. A one-line selection in `session` becomes the query.
+    /// Opens the bar with the keys in it, on the one-line selection in `session` if there is one,
+    /// else on the last query.
     pub(super) fn open(&mut self, session: &TerminalSession) {
-        if let Some(selection) = session.selected_text()
-            && !selection.contains('\n')
-            && selection.chars().count() <= 120
-        {
-            self.query = selection;
-            self.invalidate_cache();
-        } else {
-            // Opening Find should immediately catch up with any output produced while closed.
-            self.last_scan_at = None;
+        let selection = session.selected_line();
+        let short = |text: &String| text.chars().count() <= MAX_SELECTED_QUERY;
+        self.bar.open(selection.filter(short));
+        // Catches up at once with what was printed while it was closed.
+        self.last_scan_at = None;
+    }
+
+    /// Escape: closes what the bar has open, else the bar. Whether it closed the bar.
+    pub(super) fn escape(&mut self, ctx: &egui::Context) -> bool {
+        let closes = !self.bar.close_menu(ctx);
+        if closes {
+            self.bar.close();
         }
-        self.open = true;
-        self.focus_next_frame = true;
-        self.select_all_next_frame = true;
+        closes
     }
 
-    /// Closes the bar. The query stays for the next time it opens.
-    pub(super) fn close(&mut self) {
-        self.open = false;
-        self.focus_next_frame = false;
-        self.field_focused = false;
-        self.select_all_next_frame = false;
-    }
-
-    /// Steps to the next or previous match and scrolls `session` to it.
+    /// Steps to the next or previous match, around the ends, and scrolls `session` to it.
     pub(super) fn step(
         &mut self,
         ctx: &egui::Context,
         session: &mut TerminalSession,
         forward: bool,
     ) {
-        self.refresh(ctx, session, false);
+        self.refresh(ctx, session);
         let count = self.matches.len();
         if count == 0 {
             return;
         }
-        let current = self.current.min(count - 1);
         self.current = if forward {
-            (current + 1) % count
+            (self.current + 1) % count
         } else {
-            (current + count - 1) % count
+            (self.current + count - 1) % count
         };
-        self.reveal_current(session);
+        self.reveal_current(ctx, session);
     }
 
-    fn reveal_current(&self, session: &mut TerminalSession) {
+    /// Scrolls `session` to the current match, clear of the bar.
+    fn reveal_current(&self, ctx: &egui::Context, session: &mut TerminalSession) {
         if let Some(current) = self.matches.get(self.current) {
-            session.scroll_to_logical_row(current.logical_row);
+            session.scroll_to_match(current, self.covered_rows(ctx));
         }
     }
 
-    /// Re-scans `session`'s scrollback and live grid when the query, its size or its output
-    /// changed. A new query, or a terminal not searched yet, starts at the newest match; else the
-    /// current match stays the same one. Only output-triggered rescans are throttled, to at most
-    /// once every [`FIND_RESCAN_INTERVAL`] (250ms).
-    fn refresh(
-        &mut self,
-        ctx: &egui::Context,
-        session: &mut TerminalSession,
-        reset_to_latest: bool,
-    ) {
-        if !self.open {
+    /// How many rows the bar covers at the top of the terminal.
+    fn covered_rows(&self, ctx: &egui::Context) -> u16 {
+        crate::terminal::rows_covered(ctx, self.bar.clearance())
+    }
+
+    /// Searches `session`'s scrollback and screen again while the bar is open, if the query, the
+    /// options, its size or its output changed. Another query, and a terminal not searched yet,
+    /// start at the newest match; else the current match stays the same one. Only rescans for
+    /// output are throttled, to at most one every [`FIND_RESCAN_INTERVAL`].
+    pub(super) fn refresh(&mut self, ctx: &egui::Context, session: &mut TerminalSession) {
+        if !self.bar.is_open() {
             return;
         }
         let generation = session.output_generation();
         let (rows, _) = session.size();
-        let start_over = reset_to_latest || !self.cached || self.cached_query != self.query;
-        let resized = self.cached_rows != rows;
         let now = Instant::now();
-        if !start_over && !resized {
-            if self.cached_generation == generation {
-                return;
+        let may_rescan = self.should_rescan_output(now);
+        let query = &self.bar.query;
+        let mut resized = false;
+        let search = match &mut self.search {
+            Some(search) if search.query == *query && search.options == self.options => {
+                resized = search.rows != rows;
+                if !resized {
+                    if search.generation == generation {
+                        return;
+                    }
+                    if let Err(remaining) = may_rescan {
+                        ctx.request_repaint_after(remaining);
+                        return;
+                    }
+                }
+                search.generation = generation;
+                search.rows = rows;
+                search
             }
-            if let Err(remaining) = self.should_rescan_output(now) {
-                ctx.request_repaint_after(remaining);
-                return;
+            other => {
+                self.matches.clear();
+                other.insert(Search {
+                    query: query.clone(),
+                    options: self.options,
+                    pattern: FindPattern::new(query, self.options),
+                    generation,
+                    rows,
+                })
             }
-        }
-
-        let previous_active = self.matches.get(self.current).copied();
-        let prev_scrolled_rows = self.cached_scrolled_rows;
-        let (matches, scrolled_rows) = session.find_matches(&self.query);
-        self.cached = true;
-        self.cached_query = self.query.clone();
-        self.cached_generation = generation;
-        self.cached_scrolled_rows = scrolled_rows;
-        self.cached_rows = rows;
-        self.last_scan_at = Some(now);
-        self.matches = matches;
-
-        self.current = if start_over {
-            // Start at the newest match (closest to the live prompt at the bottom).
-            self.matches.len().saturating_sub(1)
-        } else {
-            let row_shift = -(scrolled_rows.saturating_sub(prev_scrolled_rows) as i64);
-            anchor_find_match_index(previous_active, row_shift, &self.matches)
         };
-        if start_over || resized {
-            self.reveal_current(session);
+        let previous = self.matches.get(self.current).copied();
+        self.matches = match &search.pattern {
+            Ok(pattern) if !query.is_empty() => session.find_matches(pattern),
+            _ => Vec::new(),
+        };
+        self.current = anchor_find_match_index(previous, &self.matches);
+        // Opening the bar scrolls nothing.
+        let just_opened = self.last_scan_at.replace(now).is_none();
+        if resized && !just_opened {
+            self.reveal_current(ctx, session);
         }
     }
 
     /// The highlights to draw over the terminal, while the bar is open.
     pub(super) fn overlay(&self) -> Option<TerminalFindOverlay<'_>> {
-        self.open.then(|| TerminalFindOverlay {
+        self.is_open().then(|| TerminalFindOverlay {
             matches: &self.matches,
-            active_match: (!self.matches.is_empty())
-                .then(|| self.current.min(self.matches.len() - 1)),
+            active_match: (!self.matches.is_empty()).then_some(self.current),
         })
     }
 
-    /// Draws the inline Find-in-terminal strip of `session`, its field under `field_id`. Whether
-    /// the user closed it, which gives focus back to the terminal.
-    pub(super) fn bar(
+    /// Draws the find bar called `id` over `session`, which was just drawn in `pane`, and does what
+    /// the user did in it.
+    pub(super) fn show_bar(
         &mut self,
-        ui: &mut egui::Ui,
-        field_id: egui::Id,
+        ctx: &egui::Context,
+        id: egui::Id,
+        pane: Rect,
         session: &mut TerminalSession,
-    ) -> bool {
-        let previous_query = self.query.clone();
-        self.refresh(ui.ctx(), session, false);
-
-        let total = self.matches.len();
-        let current = self.current;
-        let mut step: Option<bool> = None;
-        let mut close = false;
-
-        ui.painter().hline(
-            ui.max_rect().x_range(),
-            ui.cursor().min.y,
-            Stroke::new(1.0, c_border_subtle()),
-        );
-
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), FIND_BAR_H),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.add_space(8.0);
-                ui.spacing_mut().item_spacing.x = SPACE_XS;
-
-                let status = if self.query.is_empty() {
-                    String::new()
-                } else if total == 0 {
-                    "0 matches".to_string()
-                } else {
-                    format!("{}/{}", current + 1, total)
-                };
-
-                let field_w = (ui.available_width() - 120.0).clamp(140.0, 280.0);
-                let (field_rect, field) = crate::ui::chrome::framed_singleline_input(
-                    ui,
-                    field_id,
-                    &mut self.query,
-                    "Find in terminal",
-                    field_w,
-                    70,
-                );
-                if !status.is_empty() {
-                    ui.painter().text(
-                        egui::pos2(field_rect.right() - 8.0, field_rect.center().y),
-                        Align2::RIGHT_CENTER,
-                        status,
-                        FontId::proportional(FS_TINY),
-                        if total == 0 {
-                            c_error_fg()
-                        } else {
-                            c_text_faint()
-                        },
-                    );
-                }
-
-                if std::mem::take(&mut self.focus_next_frame) {
-                    field.request_focus();
-                }
-                if std::mem::take(&mut self.select_all_next_frame)
-                    && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field_id)
-                {
-                    let end = self.query.chars().count();
-                    state
-                        .cursor
-                        .set_char_range(Some(egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(0),
-                            egui::text::CCursor::new(end),
-                        )));
-                    state.store(ui.ctx(), field_id);
-                }
-
-                // The field drops focus on Enter and Escape. Both are taken out of the input, so
-                // neither answers an approval drawn later this frame.
-                if field.has_focus() || field.lost_focus() {
-                    let shift = ui.input(|i| i.modifiers.shift);
-                    let enter = |i: &mut egui::InputState| {
-                        i.consume_key(Modifiers::SHIFT, Key::Enter)
-                            || i.consume_key(Modifiers::NONE, Key::Enter)
-                    };
-                    if ui.input_mut(enter) {
-                        step = Some(!shift);
-                        field.request_focus();
-                    }
-                    close |= ui.input_mut(take_escape_key);
-                }
-
-                for (icon, forward, hint) in [
-                    (ICON_ARROW_UP, false, "Previous match (Shift+Enter)"),
-                    (ICON_ARROW_DOWN, true, "Next match (Enter)"),
-                ] {
-                    let button = crate::ui::chrome::icon_button_plain_enabled(
-                        ui,
-                        icon,
-                        CONTROL_HEIGHT,
-                        false,
-                        total > 0,
-                    );
-                    if button.on_hover_text(hint).clicked() {
-                        step = Some(forward);
-                        field.request_focus();
-                    }
-                }
-                self.field_focused = field.has_focus();
-                if crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, CONTROL_HEIGHT, false)
-                    .on_hover_text("Close (Esc)")
-                    .clicked()
-                {
-                    close = true;
+    ) -> ShownBar {
+        if !self.is_open() {
+            return ShownBar {
+                closed: false,
+                below: pane,
+            };
+        }
+        let covered = self.covered_rows(ctx);
+        let current = self.matches.get(self.current);
+        let at_bottom = current.is_some_and(|current| !session.can_clear(current, covered));
+        let invalid = matches!(&self.search, Some(search) if search.pattern.is_err());
+        let shown = FindBar {
+            id,
+            hint: "Find in terminal",
+            pane,
+            count: if invalid {
+                FindCount::InvalidPattern
+            } else {
+                FindCount::Matches {
+                    current: self.current,
+                    total: self.matches.len(),
                 }
             },
-        );
-
-        if close {
-            self.close();
-            return true;
+            options: &mut [
+                FindOption::regex(&mut self.options.regex),
+                FindOption::case_sensitive(&mut self.options.case_sensitive),
+                FindOption::whole_word(&mut self.options.whole_word),
+            ],
+            replace: false,
+            at_bottom,
         }
-        if self.query != previous_query {
-            self.refresh(ui.ctx(), session, true);
+        .show(ctx, &mut self.bar);
+        if shown.changed {
+            self.refresh(ctx, session);
+            self.reveal_current(ctx, session);
+        } else if let Some(forward) = shown.step {
+            self.step(ctx, session, forward);
         }
-        if let Some(forward) = step {
-            self.step(ui.ctx(), session, forward);
+        if shown.close {
+            self.bar.close();
         }
-        false
+        if shown.changed || shown.step.is_some() || shown.close {
+            // The terminal is drawn already.
+            ctx.request_repaint();
+        }
+        let below = match shown.rect {
+            Some(bar) if !at_bottom => pane.with_min_y(bar.bottom()),
+            _ => pane,
+        };
+        ShownBar {
+            closed: shown.close,
+            below,
+        }
     }
 }
 
@@ -323,17 +264,19 @@ pub(super) fn take_find_key(input: &mut egui::InputState) -> bool {
         && input.consume_key(Modifiers::COMMAND, Key::F)
 }
 
-/// Takes Cmd/Ctrl+G, or with Shift, out of the input: whether to step to the next match (`true`)
-/// or the previous one.
+/// Takes Cmd/Ctrl+G or F3 out of the input, or either with Shift: whether to step to the next
+/// match (`true`) or the previous one.
 pub(super) fn take_step_key(input: &mut egui::InputState) -> Option<bool> {
-    let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
-    if input.modifiers.matches_exact(Modifiers::COMMAND) {
-        return input
-            .consume_key(Modifiers::COMMAND, Key::G)
-            .then_some(true);
-    }
-    (input.modifiers.matches_exact(cmd_shift) && input.consume_key(cmd_shift, Key::G))
-        .then_some(false)
+    let keys = [
+        (Modifiers::COMMAND, Key::G, true),
+        (Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::G, false),
+        (Modifiers::NONE, Key::F3, true),
+        (Modifiers::SHIFT, Key::F3, false),
+    ];
+    keys.into_iter().find_map(|(modifiers, key, forward)| {
+        let pressed = input.modifiers.matches_exact(modifiers) && input.consume_key(modifiers, key);
+        pressed.then_some(forward)
+    })
 }
 
 /// Takes Escape out of the input. Whether it was pressed.
@@ -341,44 +284,22 @@ pub(super) fn take_escape_key(input: &mut egui::InputState) -> bool {
     input.consume_key(Modifiers::NONE, Key::Escape)
 }
 
-/// Keep the active find match anchored after an output-triggered rescan.
-///
-/// Prefers an exact match at `(previous.logical_row + row_shift, previous.col_start)` (tracking
-/// lines pushed into scrollback as new output streams), falling back to the closest match by
-/// `(row_distance, col_distance)` if that exact match disappeared.
+/// Where the match that was current is in the new matches: its place, or the closest one to it by
+/// row, then column, when it is gone. Without one it is the newest, closest to the prompt.
 fn anchor_find_match_index(
     previous: Option<TerminalFindMatch>,
-    row_shift: i64,
     new_matches: &[TerminalFindMatch],
 ) -> usize {
-    if new_matches.is_empty() {
-        return 0;
-    }
     let Some(anchor) = previous else {
-        return new_matches.len() - 1;
+        return new_matches.len().saturating_sub(1);
     };
-    let target_row = anchor.logical_row.saturating_add(row_shift);
-    let target_col = anchor.col_start;
-    match new_matches
-        .binary_search_by_key(&(target_row, target_col), |m| (m.logical_row, m.col_start))
-    {
-        Ok(idx) => idx,
-        Err(0) => 0,
-        Err(idx) if idx >= new_matches.len() => new_matches.len() - 1,
-        Err(idx) => {
-            let distance = |m: &TerminalFindMatch| -> (u64, u16) {
-                (
-                    m.logical_row.abs_diff(target_row),
-                    m.col_start.abs_diff(target_col),
-                )
-            };
-            if distance(&new_matches[idx - 1]) <= distance(&new_matches[idx]) {
-                idx - 1
-            } else {
-                idx
-            }
-        }
-    }
+    let distance = |index: usize| {
+        let (row, col) = new_matches[index].start;
+        (row.abs_diff(anchor.start.0), col.abs_diff(anchor.start.1))
+    };
+    let next = new_matches.partition_point(|found| found.start < anchor.start);
+    let around = next.saturating_sub(1)..(next + 1).min(new_matches.len());
+    around.min_by_key(|&index| distance(index)).unwrap_or(0)
 }
 
 #[cfg(all(test, unix))]
@@ -388,52 +309,31 @@ mod tests;
 mod unit_tests {
     use super::*;
 
-    fn fm(logical_row: i64, col_start: u16) -> TerminalFindMatch {
+    /// A match at column `col` of row `row`.
+    fn fm(row: i64, col: u16) -> TerminalFindMatch {
         TerminalFindMatch {
-            logical_row,
-            col_start,
-            col_end: col_start + 5,
+            start: (row, col),
+            end: (row, col + 5),
         }
     }
 
     #[test]
-    fn find_match_anchor_stays_stable_on_rescan() {
-        // 1. Exact (logical_row, col_start) survives new matches inserted before and after it.
-        let anchor = fm(0, 6);
-        let rescanned = vec![fm(-5, 0), fm(-2, 6), fm(0, 6), fm(0, 21), fm(3, 6)];
-        assert_eq!(anchor_find_match_index(Some(anchor), 0, &rescanned), 2);
+    fn the_current_match_keeps_its_place_among_new_ones() {
+        let anchor = Some(fm(5, 6));
+        let rescanned = [fm(0, 0), fm(3, 6), fm(5, 6), fm(5, 21), fm(8, 6)];
+        assert_eq!(anchor_find_match_index(anchor, &rescanned), 2);
+        assert_eq!(anchor_find_match_index(None, &rescanned), 4, "the newest");
 
-        // 2. Streaming lines into scrollback shifts rows by -delta; anchor follows the same line.
-        let mut parser = vt100::Parser::new(4, 30, 100);
-        parser.process(
-            b"line1 Error: a\r\nline2 ok\r\nline3 Error: b\r\nline4 ok\r\nline5 ok\r\nline6 Error: c",
-        );
-        let before = crate::terminal::scan_screen_matches(parser.screen_mut(), "error");
-        // Pick the middle match (`line3 Error: b` at logical_row 0, col 6).
-        let active_before = before[1];
-        assert_eq!(active_before.logical_row, 0);
-        assert_eq!(active_before.col_start, 6);
+        // Gone, so the closest one by row, then by column.
+        let without = [fm(0, 0), fm(6, 2), fm(13, 0)];
+        assert_eq!(anchor_find_match_index(anchor, &without), 1);
+        let same_row = [fm(5, 0), fm(5, 8), fm(5, 20)];
+        assert_eq!(anchor_find_match_index(anchor, &same_row), 1);
+        assert_eq!(anchor_find_match_index(anchor, &[fm(9, 0)]), 0);
+        assert_eq!(anchor_find_match_index(anchor, &[fm(1, 0)]), 0);
 
-        // Stream 2 more lines containing another match so `line3` scrolls up by 2 rows.
-        parser.process(b"\r\nline7 ok\r\nline8 Error: d");
-        let after = crate::terminal::scan_screen_matches(parser.screen_mut(), "error");
-        let new_idx = anchor_find_match_index(Some(active_before), -2, &after);
-        assert_eq!(new_idx, 1);
-        assert_eq!(after[new_idx].logical_row, -2);
-        assert_eq!(after[new_idx].col_start, 6);
-
-        // 3. When the anchored match disappears, pick the closest match by row then column.
-        let after_evict = vec![fm(-10, 0), fm(-4, 2), fm(3, 0)];
-        assert_eq!(
-            anchor_find_match_index(Some(fm(-5, 10)), 0, &after_evict),
-            1
-        );
-        let same_row = vec![fm(2, 4), fm(2, 12), fm(2, 20)];
-        assert_eq!(anchor_find_match_index(Some(fm(2, 10)), 0, &same_row), 1);
-
-        // 4. Empty matches returns 0; no previous anchor picks newest match.
-        assert_eq!(anchor_find_match_index(Some(anchor), 0, &[]), 0);
-        assert_eq!(anchor_find_match_index(None, 0, &rescanned), 4);
+        assert_eq!(anchor_find_match_index(anchor, &[]), 0);
+        assert_eq!(anchor_find_match_index(None, &[]), 0);
     }
 
     #[test]
