@@ -1,6 +1,11 @@
 //! Find in text: the one matching engine behind the find bars and Find in Files.
 
-/// Search flags of the editor Find panel (Sublime's regex / case / whole-word toggles).
+use std::borrow::Cow;
+use std::ops::Range;
+
+use regex::{Regex, RegexBuilder};
+
+/// The regex, case and whole word options.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FindOptions {
     pub regex: bool,
@@ -8,66 +13,87 @@ pub(crate) struct FindOptions {
     pub whole_word: bool,
 }
 
+/// The query is not a valid regular expression.
+#[derive(Debug)]
+pub(crate) struct InvalidPattern;
+
+/// A query, compiled once to search any number of texts with. An empty query matches nothing.
+///
+/// Literal queries are escaped and run through the same engine, so case folding is Unicode-aware
+/// in every mode; `^`/`$` match at line boundaries (CRLF included), like Sublime.
+pub(crate) struct FindPattern {
+    /// `None` for an empty query.
+    regex: Option<Regex>,
+    options: FindOptions,
+}
+
+impl FindPattern {
+    pub(crate) fn new(query: &str, options: FindOptions) -> Result<Self, InvalidPattern> {
+        let source = if options.regex {
+            Cow::Borrowed(query)
+        } else {
+            Cow::Owned(regex::escape(query))
+        };
+        let compile = || {
+            RegexBuilder::new(&source)
+                .case_insensitive(!options.case_sensitive)
+                .multi_line(true)
+                .crlf(true)
+                .build()
+        };
+        let regex = (!query.is_empty()).then(compile).transpose();
+        let regex = regex.map_err(|_| InvalidPattern)?;
+        Ok(Self { regex, options })
+    }
+
+    /// Every non-empty, non-overlapping match in `text`, in order.
+    pub(crate) fn matches<'a>(&'a self, text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+        let found = self.regex.iter().flat_map(|regex| regex.find_iter(text));
+        let ranges = found.map(|found| found.range());
+        ranges.filter(|range| {
+            !range.is_empty() && (!self.options.whole_word || is_whole_word(text, range))
+        })
+    }
+
+    /// Whether anything in `text` matches.
+    pub(crate) fn is_match(&self, text: &str) -> bool {
+        self.matches(text).next().is_some()
+    }
+}
+
+/// Whether no word goes on before or after `range` of `text`.
+fn is_whole_word(text: &str, range: &Range<usize>) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let before = text[..range.start].chars().next_back();
+    let after = text[range.end..].chars().next();
+    !before.is_some_and(is_word) && !after.is_some_and(is_word)
+}
+
 /// All matches of one query in one document revision.
 #[derive(Default)]
 pub(crate) struct FindResults {
-    pub ranges: Vec<std::ops::Range<usize>>,
+    pub ranges: Vec<Range<usize>>,
     /// Set when the query is not a valid regular expression.
     pub error: Option<String>,
-    /// Compiled pattern, kept for `$1`-style replacement expansion in regex mode.
-    pattern: Option<regex::Regex>,
-    regex_mode: bool,
+    /// Kept for `$1`-style replacement expansion in regex mode.
+    pattern: Option<FindPattern>,
 }
 
 /// Highlighting every hit of a one-letter query in a huge file is useless and slow.
 const MAX_FIND_MATCHES: usize = 50_000;
 
-/// Find every non-empty, non-overlapping match of `query`. Literal queries are escaped and run
-/// through the same engine, so case folding is Unicode-aware in every mode; `^`/`$` match at
-/// line boundaries (CRLF included), like Sublime.
+/// Every match of `query` in one text, to show or replace. See [`FindPattern`].
 pub(crate) fn find_matches(content: &str, query: &str, options: FindOptions) -> FindResults {
-    if query.is_empty() {
-        return FindResults::default();
-    }
-    let source = if options.regex {
-        std::borrow::Cow::Borrowed(query)
-    } else {
-        std::borrow::Cow::Owned(regex::escape(query))
-    };
-    let pattern = match regex::RegexBuilder::new(&source)
-        .case_insensitive(!options.case_sensitive)
-        .multi_line(true)
-        .crlf(true)
-        .build()
-    {
-        Ok(pattern) => pattern,
-        Err(_) => {
-            return FindResults {
-                error: Some("Invalid pattern".to_owned()),
-                ..Default::default()
-            };
-        }
-    };
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    let ranges = pattern
-        .find_iter(content)
-        .filter(|found| !found.is_empty())
-        .filter(|found| {
-            !options.whole_word
-                || (!content[..found.start()]
-                    .chars()
-                    .next_back()
-                    .is_some_and(is_word)
-                    && !content[found.end()..].chars().next().is_some_and(is_word))
-        })
-        .map(|found| found.range())
-        .take(MAX_FIND_MATCHES)
-        .collect();
-    FindResults {
-        ranges,
-        error: None,
-        pattern: Some(pattern),
-        regex_mode: options.regex,
+    match FindPattern::new(query, options) {
+        Ok(pattern) => FindResults {
+            ranges: pattern.matches(content).take(MAX_FIND_MATCHES).collect(),
+            error: None,
+            pattern: Some(pattern),
+        },
+        Err(InvalidPattern) => FindResults {
+            error: Some("Invalid pattern".to_owned()),
+            ..Default::default()
+        },
     }
 }
 
@@ -77,11 +103,13 @@ impl FindResults {
     pub(crate) fn replacement_for(
         &self,
         content: &str,
-        range: &std::ops::Range<usize>,
+        range: &Range<usize>,
         replacement: &str,
     ) -> String {
-        if let (true, Some(pattern)) = (self.regex_mode, &self.pattern)
-            && let Some(captures) = pattern.captures_at(content, range.start)
+        if let Some(pattern) = &self.pattern
+            && pattern.options.regex
+            && let Some(regex) = &pattern.regex
+            && let Some(captures) = regex.captures_at(content, range.start)
             && captures.get(0).is_some_and(|found| found.range() == *range)
         {
             let mut expanded = String::new();
@@ -95,6 +123,34 @@ impl FindResults {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_pattern_searches_any_number_of_texts() {
+        let whole_word = FindOptions {
+            whole_word: true,
+            ..Default::default()
+        };
+        let pattern = FindPattern::new("ștergere", whole_word).unwrap();
+        assert!(pattern.is_match("Rezolvă Ștergere"));
+        assert!(!pattern.is_match("ștergerea"));
+        assert_eq!(
+            pattern.matches("Ștergere, ștergere").collect::<Vec<_>>(),
+            [0..9, 11..20]
+        );
+
+        let regex = FindOptions {
+            regex: true,
+            ..Default::default()
+        };
+        let at_line_ends = FindPattern::new("^b$", regex).unwrap();
+        assert!(at_line_ends.is_match("a\nb\nc"));
+        assert!(!at_line_ends.is_match("ab\nbc"));
+        // Matches no text, only places between.
+        assert!(!FindPattern::new("x*", regex).unwrap().is_match("abc"));
+        assert!(!FindPattern::new("", regex).unwrap().is_match("abc"));
+        assert!(FindPattern::new("(", regex).is_err());
+        assert!(FindPattern::new("(", whole_word).is_ok());
+    }
 
     #[test]
     fn search_ranges_use_non_overlapping_matches() {
