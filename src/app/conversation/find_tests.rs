@@ -1,5 +1,7 @@
 //! Find in the chat, driven through the window: the keys, the History list and clicks, then what
 //! the bar and the transcript show.
+//!
+//! The `pub(crate)` helpers are for the tests of the other surfaces with a bar.
 
 use eframe::egui;
 use egui_kittest::Harness;
@@ -14,15 +16,15 @@ use crate::app::{OxiApp, PendingApproval};
 use crate::model::{AssistantBlock, ChatMessage};
 use crate::settings::RightSidebarTab;
 
-const CMD: egui::Modifiers = egui::Modifiers::COMMAND;
+pub(crate) const CMD: egui::Modifiers = egui::Modifiers::COMMAND;
 const CMD_SHIFT: egui::Modifiers = CMD.plus(egui::Modifiers::SHIFT);
 const NONE: egui::Modifiers = egui::Modifiers::NONE;
 
-type Window = Harness<'static, OxiApp>;
+pub(crate) type Window = Harness<'static, OxiApp>;
 
 /// The window without its status bar, which asks for the subscriptions' usage with the logins of
 /// whoever runs the tests.
-fn window_of(app: OxiApp) -> Window {
+pub(crate) fn window_of(app: OxiApp) -> Window {
     let mut window = Harness::builder()
         .with_size(egui::vec2(1100.0, 700.0))
         .build_ui_state(
@@ -81,18 +83,18 @@ fn reply_around_a_tool_call(app: &mut OxiApp, before: &str, after: &str) {
     messages.extend([ChatMessage::user("Go on", &[]), reply]);
 }
 
-fn press(window: &mut Window, modifiers: egui::Modifiers, key: egui::Key) {
+pub(crate) fn press(window: &mut Window, modifiers: egui::Modifiers, key: egui::Key) {
     window.key_press_modifiers(modifiers, key);
     window.run_steps(3);
 }
 
-fn type_text(window: &mut Window, text: &str) {
+pub(crate) fn type_text(window: &mut Window, text: &str) {
     window.event(egui::Event::Text(text.to_owned()));
     window.run_steps(3);
 }
 
 /// The query fields of the bars that show, left to right.
-fn fields(window: &Window) -> Vec<egui_kittest::Node<'_>> {
+pub(crate) fn fields(window: &Window) -> Vec<egui_kittest::Node<'_>> {
     let closes = window.query_all_by_label("Close");
     let rows: Vec<_> = closes.map(|close| close.rect().center().y).collect();
     let fields = window.query_all_by_role(egui::accesskit::Role::TextInput);
@@ -104,7 +106,7 @@ fn fields(window: &Window) -> Vec<egui_kittest::Node<'_>> {
 }
 
 /// Where the Close button of the bar with `field` is. A notice in the window can have one too.
-fn close_button(window: &Window, field: egui::Rect) -> egui::Rect {
+pub(crate) fn close_button(window: &Window, field: egui::Rect) -> egui::Rect {
     let closes = window.query_all_by_label("Close").map(|close| close.rect());
     closes
         .filter(|close| close.center().y == field.center().y && close.left() > field.right())
@@ -119,12 +121,12 @@ fn query(window: &Window) -> Option<String> {
     Some(fields.first()?.value().unwrap_or_default())
 }
 
-/// The bar's count: "2 of 3", or "No matches".
-fn count(window: &Window) -> Option<String> {
+/// The bar's count: "2 of 3", or what it says instead.
+pub(crate) fn count(window: &Window) -> Option<String> {
     let texts = window.query_all_by_role(egui::accesskit::Role::Label);
     texts
         .filter_map(|text| text.value())
-        .find(|text| text == "No matches" || is_count(text))
+        .find(|text| matches!(&**text, "No matches" | "Invalid pattern") || is_count(text))
 }
 
 fn is_count(text: &str) -> bool {
@@ -347,7 +349,10 @@ fn side_by_side(folder: &Folder, focused: usize) -> OxiApp {
 }
 
 /// The agent of chat `si` asks to run a command. Its answer arrives on the returned channel.
-fn ask_approval(app: &mut OxiApp, si: usize) -> std::sync::mpsc::Receiver<ApprovalDecision> {
+pub(crate) fn ask_approval(
+    app: &mut OxiApp,
+    si: usize,
+) -> std::sync::mpsc::Receiver<ApprovalDecision> {
     let (answer, answers) = std::sync::mpsc::channel();
     let run = app.run_state_mut(app.session_key(0, si));
     run.waiting_response = true;
@@ -446,7 +451,7 @@ fn in_a_narrow_group_the_bar_stays_inside_it_or_goes_away_and_cmd_g_still_steps(
 }
 
 /// A click as the window gets it, the press and the release in frames of their own.
-fn click(window: &mut Window, at: egui::Pos2) {
+pub(crate) fn click(window: &mut Window, at: egui::Pos2) {
     window.hover_at(at);
     window.run_steps(1);
     for pressed in [true, false] {
@@ -461,7 +466,7 @@ fn click(window: &mut Window, at: egui::Pos2) {
 }
 
 /// The queries of the bars that show, left to right, and which field has the keys.
-fn bars(window: &Window) -> (Vec<String>, Option<usize>) {
+pub(crate) fn bars(window: &Window) -> (Vec<String>, Option<usize>) {
     let fields = fields(window);
     let queries = fields.iter().map(|field| field.value().unwrap_or_default());
     let focused = fields.iter().position(|field| field.is_focused());
@@ -514,7 +519,7 @@ fn escape_closes_the_chats_bar_before_the_find_of_a_file_beside_it() {
     let file = app.front_tab().unwrap().0;
     app.apply_layout(0, Command::MoveToOther(file));
     let mut window = window_of(app);
-    let file_find = |window: &Window| window.state().conv.editor.followed.find_open;
+    let file_find = |window: &Window| window.state().conv.editor.followed.find.is_open();
     press(&mut window, CMD, egui::Key::F);
     assert!(file_find(&window));
     window.state_mut().select_session_in_workspace(0, 0);
@@ -535,15 +540,7 @@ fn option_on(window: &Window, name: &str) -> bool {
 fn search(window: &mut Window, query: &str) -> Option<String> {
     press(window, CMD, egui::Key::F);
     type_text(window, query);
-    says(window)
-}
-
-/// The bar's count, or what is wrong with the query.
-fn says(window: &Window) -> Option<String> {
-    let invalid = window.query_by_label("Invalid pattern");
-    invalid
-        .and_then(|text| text.value())
-        .or_else(|| count(window))
+    count(window)
 }
 
 fn switch(window: &mut Window, option: &str) {
@@ -563,7 +560,7 @@ fn a_regular_expression_searches_the_markdown_source_one_text_block_at_a_time() 
     );
 
     switch(&mut window, "Regular expression");
-    assert_eq!(says(&window).as_deref(), Some("1 of 1"), "a new search");
+    assert_eq!(count(&window).as_deref(), Some("1 of 1"), "a new search");
     for (query, expected) in [
         (r"one\*\*$", "1 of 1"),
         (r"^or `two`$", "1 of 1"),
@@ -602,19 +599,19 @@ fn case_and_whole_word_narrow_the_search_together_with_the_tool_outputs() {
     // Both prompts and both answers.
     assert_eq!(search(&mut window, "test").as_deref(), Some("1 of 4"));
     press(&mut window, NONE, egui::Key::Enter);
-    assert_eq!(says(&window).as_deref(), Some("2 of 4"));
+    assert_eq!(count(&window).as_deref(), Some("2 of 4"));
     switch(&mut window, "Whole word");
-    assert_eq!(says(&window).as_deref(), Some("1 of 2"), "from the first");
+    assert_eq!(count(&window).as_deref(), Some("1 of 2"), "from the first");
     switch(&mut window, "Include tool outputs");
-    assert_eq!(says(&window).as_deref(), Some("1 of 3"));
+    assert_eq!(count(&window).as_deref(), Some("1 of 3"));
     switch(&mut window, "Case sensitive");
-    assert_eq!(says(&window).as_deref(), Some("1 of 1"), "only the tool's");
+    assert_eq!(count(&window).as_deref(), Some("1 of 1"), "only the tool's");
 
     // The keys are in the bar.
     press_option(&mut window, egui::Key::W);
-    assert_eq!(says(&window).as_deref(), Some("1 of 3"));
+    assert_eq!(count(&window).as_deref(), Some("1 of 3"));
     press_option(&mut window, egui::Key::C);
-    assert_eq!(says(&window).as_deref(), Some("1 of 5"));
+    assert_eq!(count(&window).as_deref(), Some("1 of 5"));
     press_option(&mut window, egui::Key::R);
     assert_eq!(search(&mut window, "^test").as_deref(), Some("1 of 5"));
 
@@ -656,10 +653,10 @@ fn an_invalid_pattern_is_called_that_and_matches_nothing() {
     assert!(tint(&window).is_some());
 
     switch(&mut window, "Regular expression");
-    assert_eq!(says(&window).as_deref(), Some("Invalid pattern"));
+    assert_eq!(count(&window).as_deref(), Some("Invalid pattern"));
     assert_eq!(tint(&window), None);
     press(&mut window, CMD, egui::Key::G);
-    assert_eq!(says(&window).as_deref(), Some("Invalid pattern"));
+    assert_eq!(count(&window).as_deref(), Some("Invalid pattern"));
     assert_eq!(search(&mut window, r"\(alpha").as_deref(), Some("1 of 2"));
 
     // Also where there is nothing to search yet.
@@ -667,7 +664,7 @@ fn an_invalid_pattern_is_called_that_and_matches_nothing() {
     window.run_steps(3);
     assert_eq!(search(&mut window, "(").as_deref(), Some("No matches"));
     switch(&mut window, "Regular expression");
-    assert_eq!(says(&window).as_deref(), Some("Invalid pattern"));
+    assert_eq!(count(&window).as_deref(), Some("Invalid pattern"));
 }
 
 /// How many pieces of the drawn text are marked as found.
@@ -727,7 +724,7 @@ fn in_a_narrow_group_the_options_are_in_a_menu_that_escape_closes_before_the_bar
 
     switch(&mut window, "Search options");
     switch(&mut window, "Case sensitive");
-    assert_eq!(says(&window).as_deref(), Some("No matches"));
+    assert_eq!(count(&window).as_deref(), Some("No matches"));
     assert!(window.query_by_label("Whole word").is_some(), "still open");
     press(&mut window, NONE, egui::Key::Escape);
     assert!(window.query_by_label("Whole word").is_none());

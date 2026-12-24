@@ -143,8 +143,8 @@ fn finds(window: &Window) -> Vec<(String, usize)> {
     let panes = app.editor_panes();
     let groups = panes.iter().map(|pane| app.conv.editor.group_editor(pane));
     groups
-        .filter(|group| group.find_open)
-        .map(|group| (group.find_query.clone(), group.find_active_match))
+        .filter(|group| group.find.is_open())
+        .map(|group| (group.find.query.clone(), group.find_active_match))
         .collect()
 }
 

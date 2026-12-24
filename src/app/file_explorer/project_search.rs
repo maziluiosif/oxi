@@ -15,7 +15,9 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use crate::ui::scrollbar::ScrollAreaExt as _;
-use eframe::egui::{self, Align, FontId, Layout, Rect, RichText, ScrollArea, Sense, Ui};
+use eframe::egui::{
+    self, Align, FontId, Layout, Margin, Rect, Response, RichText, ScrollArea, Sense, TextEdit, Ui,
+};
 
 use crate::theme::*;
 use crate::ui::find_bar::{ToggleLabel, toggle_button};
@@ -23,7 +25,6 @@ use crate::ui::find_bar::{ToggleLabel, toggle_button};
 use super::super::OxiApp;
 use super::super::right_sidebar::ExplorerView;
 use super::editor_logic::char_index_to_byte;
-use super::find_replace::query_field;
 use super::{FindOptions, file_icon, find_matches};
 
 pub(crate) const SEARCH_FIELD_ID: &str = "project_search_query";
@@ -1336,6 +1337,42 @@ impl OxiApp {
             ui.ctx().request_repaint();
         }
     }
+}
+
+/// Single-line field at `rect`; `reserve_right` keeps typed text clear of the match count.
+fn query_field(
+    ui: &mut Ui,
+    rect: Rect,
+    id: egui::Id,
+    text: &mut String,
+    hint: &str,
+    reserve_right: f32,
+    error: bool,
+) -> Response {
+    let response = ui.put(
+        rect,
+        TextEdit::singleline(text)
+            .id(id)
+            .font(FontId::monospace(FS_SMALL))
+            .vertical_align(egui::Align::Center)
+            .margin(Margin {
+                left: 8,
+                right: (8.0 + reserve_right) as i8,
+                top: 2,
+                bottom: 2,
+            })
+            .hint_text(hint)
+            .min_size(rect.size()),
+    );
+    if error {
+        ui.painter().rect_stroke(
+            rect,
+            ui.visuals().widgets.inactive.corner_radius,
+            egui::Stroke::new(1.0, c_error_stroke()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    response
 }
 
 fn finish_search_field(ui: &Ui, response: &egui::Response) -> bool {

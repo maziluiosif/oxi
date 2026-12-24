@@ -21,11 +21,13 @@ use std::sync::LazyLock;
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{Context, Id, Rect};
 
+use crate::ui::find_bar::FindBarState;
+
 use super::super::OxiApp;
 use super::super::layout::{GroupId, TabId, TabKey};
 use super::super::state::{EditorDocument, EditorState};
 use super::file_tabs::document_key;
-use super::{DocumentDiff, DocumentId, EditorLayoutCache, FindCache, FindOptions};
+use super::{DocumentDiff, DocumentId, EditorLayoutCache, FindCache, FindOptions, FindView};
 use super::{MinimapGeometry, editor_body::forget_layout};
 
 /// A group of a worktree, by the worktree's layout root.
@@ -43,36 +45,38 @@ pub(crate) struct EditorPane {
     pub(crate) document: Option<usize>,
 }
 
-/// A group's Find panel, and what its editor last drew.
+/// A group's find bar, and what its editor last drew.
 #[derive(Default)]
 pub struct GroupEditor {
-    pub find_open: bool,
-    /// Whether the bottom search panel also shows replacement controls.
-    pub find_replace_open: bool,
-    pub find_query: String,
+    /// The bar, with the query and the replacement.
+    pub find: FindBarState,
     /// Regex / case-sensitive / whole-word toggles.
     pub find_options: FindOptions,
-    pub replace_query: String,
+    /// The document searched last. The rest is about its matches.
+    pub find_document: Option<DocumentId>,
     /// Selected occurrence in the document's current search results.
     pub find_active_match: usize,
-    pub find_last_query: String,
-    pub find_last_options: FindOptions,
     /// Byte offset the incremental search starts from: the editor selection when Find opened.
     pub find_origin_byte: usize,
     /// Matches for the document, reused until its text, the query or the options change.
     pub find_cache: Option<FindCache>,
-    /// Select the whole Find query on its next render, so typing replaces it.
-    pub find_select_query_next_frame: bool,
-    /// Whether the current query has already navigated to its first match.
+    /// Whether the search or the user went to `find_active_match`: closing Find selects it.
     pub find_has_navigated: bool,
+    /// Whether `find_active_match` was in view when Find opened, or was gone to since. The next
+    /// step goes on from it, and otherwise to it.
+    pub find_seen: bool,
+    /// The bar or its Replace row just opened: see on the next frame where the match shows.
+    pub find_look: bool,
+    /// The bar is at the bottom until the next match: it opened over the current one.
+    pub find_at_bottom: bool,
+    /// Where the text was drawn, for the bar that is drawn over it next.
+    pub find_view: Option<FindView>,
     /// Move the editor caret to `find_active_match` on the next render.
     pub find_select_pending: bool,
     /// Reveal `find_active_match` without moving the editor caret or taking focus from Find.
     pub find_reveal_pending: bool,
     /// Return keyboard focus to the editor after Find is closed, preserving its current match.
     pub find_focus_editor_pending: bool,
-    /// Move keyboard focus into the Find input on its next render.
-    pub focus_find_next_frame: bool,
     /// Primary editor selection (sorted char indices) as of the last editor frame.
     pub editor_selection_chars: Option<(usize, usize)>,
     /// Last caret char index observed in the document, resolved to a byte offset only when a
@@ -81,19 +85,6 @@ pub struct GroupEditor {
     /// Editor column rect and the frame it was drawn in; the picker centers over it instead
     /// of over the whole window (where it spilled into the git panel).
     pub editor_area: Option<(u64, Rect)>,
-}
-
-impl GroupEditor {
-    /// The state of a group whose editor shows for the first time: Find is closed, with the
-    /// query last searched for.
-    fn beside(&self) -> Self {
-        Self {
-            find_query: self.find_query.clone(),
-            find_options: self.find_options,
-            replace_query: self.replace_query.clone(),
-            ..Self::default()
-        }
-    }
 }
 
 /// Those of the groups but the followed one, whose is `EditorState.followed`.
@@ -112,8 +103,7 @@ impl EditorState {
         }
         // The first group followed takes what was there before it.
         if let Some(before) = self.group.take() {
-            let editor = self.other_groups.remove(&group);
-            let editor = editor.unwrap_or_else(|| self.followed.beside());
+            let editor = self.other_groups.remove(&group).unwrap_or_default();
             let editor = std::mem::replace(&mut self.followed, editor);
             self.other_groups.insert(before, editor);
         }
@@ -145,9 +135,7 @@ impl EditorState {
         let editor = if self.follows(pane) {
             &mut self.followed
         } else {
-            self.other_groups
-                .entry(pane.group.clone())
-                .or_insert_with(|| self.followed.beside())
+            self.other_groups.entry(pane.group.clone()).or_default()
         };
         let document = pane
             .document

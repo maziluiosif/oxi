@@ -46,6 +46,8 @@ mod untitled;
 mod worktree_files;
 
 #[cfg(test)]
+mod find_tests;
+#[cfg(test)]
 mod no_tabs_tests;
 #[cfg(test)]
 mod tests;
@@ -58,7 +60,7 @@ pub(crate) use editor_pane::{EditorGroup, EditorPane, GroupEditor, OtherGroups};
 pub(crate) use editor_tabs::digit;
 pub(crate) use file_picker::{PickerCache, PickerOutline, workspace_file_list};
 pub(crate) use file_tabs::{FileTabAction, FileTabLook, FileTabState};
-pub(crate) use find_replace::{FindCache, find_field_id};
+pub(crate) use find_replace::{FindCache, FindView};
 pub(crate) use hot_exit::FileDrafts;
 pub(crate) use line_layout::hanging_paragraph;
 pub(crate) use minimap::MinimapGeometry;
@@ -160,25 +162,8 @@ impl OxiApp {
             return;
         }
 
-        if self.conv.editor.group_editor(pane).find_open {
-            // Find floats over the bottom of the editor instead of participating in layout.
-            // Opening/closing it therefore cannot resize the editor viewport or alter its scroll.
-            let editor_rect = ui.available_rect_before_wrap();
-            self.render_editor_document(ui, pane);
-            let panel_height = self.find_panel_height(pane);
-            let panel_rect = egui::Rect::from_min_size(
-                egui::pos2(editor_rect.left(), editor_rect.bottom() - panel_height),
-                egui::vec2(editor_rect.width(), panel_height),
-            );
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(panel_rect)
-                    .sense(egui::Sense::hover()),
-                |ui| self.render_find_replace(ui, pane),
-            );
-        } else {
-            self.render_editor_document(ui, pane);
-        }
+        self.render_editor_document(ui, pane);
+        self.render_find_bar(ui.ctx(), pane);
     }
 
     /// The pane's document: its diff when diff mode is on, otherwise the plain editor.

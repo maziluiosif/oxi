@@ -18,6 +18,7 @@ use super::editor_paint::{
     paint_selection, paint_selection_matches, selected_logical_lines,
 };
 use super::editor_text::EditorText;
+use super::find_replace::{FindView, match_rect};
 use super::support::apply_definition_underline;
 use super::{EditorLayoutCache, EditorPane, line_layout, minimap, syntax_window};
 
@@ -72,10 +73,11 @@ impl OxiApp {
         let goto_definition_requested =
             follows && std::mem::take(&mut self.conv.editor.goto_definition_requested);
         // Keep match geometry for one extra frame while Find closes so Escape/X can
-        // apply the current match caret before the panel disappears.
+        // apply the current match caret before the bar disappears.
         let group = self.conv.editor.group_editor(pane);
+        let find_open = group.find.is_open();
         let find_results =
-            if group.find_open || group.find_select_pending || group.find_focus_editor_pending {
+            if find_open || group.find_select_pending || group.find_focus_editor_pending {
                 self.conv.editor.find_results(pane)
             } else {
                 Arc::default()
@@ -85,8 +87,7 @@ impl OxiApp {
         let active_find_match =
             (!find_ranges.is_empty()).then(|| group.find_active_match.min(find_ranges.len() - 1));
         let select_find_match = group.find_select_pending && active_find_match.is_some();
-        let reveal_find_match =
-            (select_find_match || group.find_reveal_pending) && active_find_match.is_some();
+        let reveal_find_match = group.find_reveal_pending && active_find_match.is_some();
         let focus_editor_for_find = std::mem::take(&mut group.find_focus_editor_pending);
         group.find_select_pending = false;
         group.find_reveal_pending = false;
@@ -294,6 +295,19 @@ impl OxiApp {
             let editor_view_width = prospective_editor_width;
             let editor_text_width =
                 (editor_view_width.max(80.0) - f32::from(EDITOR_TEXT_MARGIN) * 2.0).max(1.0);
+            let find_text = egui::Rect::from_min_size(
+                gutter_rect.right_top(),
+                egui::vec2(editor_view_width, gutter_rect.height()),
+            );
+            let find_pane = gutter_rect.union(find_text).intersect(ui.clip_rect());
+            let find_bar_area =
+                find_open.then(|| self.conv.editor.group_editor(pane).find.top_area(find_pane));
+            let mut find_view = FindView {
+                pane: find_pane,
+                text: find_text,
+                content: find_text,
+                current: None,
+            };
             let scroll_output = ui
                 .vertical(|ui| {
                     ui.set_width(editor_view_width);
@@ -721,12 +735,18 @@ impl OxiApp {
                             }
                         }
 
+                        find_view.content = output.response.rect;
+                        find_view.current = active_find_match.map(|index| {
+                            match_rect(
+                                &output.galley,
+                                output.galley_pos,
+                                &document.content,
+                                &find_ranges[index],
+                            )
+                        });
                         // Scrolling only needs match geometry. Keep it separate from cursor
                         // mutation so live query updates cannot disturb the focused Find field.
-                        let reveal_target = selection_target.or_else(|| {
-                            reveal_find_match.then(|| &find_ranges[active_find_match.unwrap_or(0)])
-                        });
-                        if let Some(byte_range) = reveal_target {
+                        if let Some(byte_range) = selection_target {
                             let end = document.content[..byte_range.end].chars().count();
                             let caret = output
                                 .galley
@@ -736,6 +756,13 @@ impl OxiApp {
                                 })
                                 .translate(output.galley_pos.to_vec2());
                             ui.scroll_to_rect(caret, Some(egui::Align::Center));
+                        } else if reveal_find_match {
+                            if let Some(target) = find_view.scroll_target(find_bar_area) {
+                                ui.scroll_to_rect(target, Some(egui::Align::Center));
+                            }
+                        } else if select_find_match && let Some(found) = find_view.current {
+                            // Find closed. No scrolling, unless the match was scrolled away.
+                            ui.scroll_to_rect(found, None);
                         }
 
                         if focus_editor_requested && find_caret_target.is_none() {
@@ -1750,6 +1777,10 @@ impl OxiApp {
             if resize_anchor.is_none() {
                 self.conv.editor.documents[index].tab.viewport_anchor_line =
                     scroll_output.inner.6.0;
+            }
+
+            if find_open {
+                self.conv.editor.group_editor_mut(pane).find_view = Some(find_view);
             }
 
             let gutter_clip = gutter_rect.intersect(ui.clip_rect());

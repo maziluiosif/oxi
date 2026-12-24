@@ -115,6 +115,14 @@ impl FindBarState {
     pub fn clearance(&self) -> f32 {
         PANE_GAP + card_height(self.replace_open) + PANE_GAP
     }
+
+    /// What the open bar takes of `pane` at its top, with the gap around it: what shows beside
+    /// that is clear of it too.
+    pub fn top_area(&self, pane: Rect) -> Rect {
+        let width = card_width(pane) + 2.0 * PANE_GAP;
+        let left_bottom = egui::pos2(pane.right() - width, pane.top() + self.clearance());
+        Rect::from_two_pos(left_bottom, pane.right_top())
+    }
 }
 
 /// What the count says. An empty query has none, whatever this is.
@@ -204,6 +212,10 @@ pub struct FindBarResponse {
     pub rect: Option<Rect>,
 }
 
+fn card_width(pane: Rect) -> f32 {
+    (pane.width() - 2.0 * PANE_GAP).min(CARD_W)
+}
+
 fn card_height(replace_row: bool) -> f32 {
     let rows = if replace_row { ROW_H + ROW_GAP } else { 0.0 } + ROW_H;
     CARD_MARGIN.sum().y + 2.0 * BORDER + rows
@@ -223,10 +235,10 @@ struct Fit {
 impl FindBar<'_> {
     /// `None` when not even the buttons and a little text fit.
     fn fit(&self, count_w: f32, replace_open: bool) -> Option<Fit> {
-        let room = self.pane.size() - egui::Vec2::splat(2.0 * PANE_GAP);
-        let replace_row = self.replace && replace_open && card_height(true) <= room.y;
-        let card = egui::vec2(room.x.min(CARD_W), card_height(replace_row));
-        if card.y > room.y {
+        let room = self.pane.height() - 2.0 * PANE_GAP;
+        let replace_row = self.replace && replace_open && card_height(true) <= room;
+        let card = egui::vec2(card_width(self.pane), card_height(replace_row));
+        if card.y > room {
             return None;
         }
         let chevron = if self.replace { CHEVRON_W } else { 0.0 };
@@ -364,6 +376,16 @@ impl FindBar<'_> {
             buttons.push(chevron);
         }
 
+        if state.take_focus == Some(Field::Query) {
+            select_all(ui.ctx(), query_id, &state.query);
+            // A surface that let go of the keys has not seen what is typed in this very frame:
+            // that goes to the field already.
+            ui.memory_mut(|memory| {
+                if memory.focused().is_none() {
+                    memory.request_focus(query_id);
+                }
+            });
+        }
         let options_left = field_right - fit.options_w(self.options.len());
         let query = query_field(
             ui,
@@ -512,10 +534,7 @@ impl FindBar<'_> {
         }
 
         match state.take_focus.take() {
-            Some(Field::Query) => {
-                select_all(ui.ctx(), query_id, &state.query);
-                keys_to = Some(query_id);
-            }
+            Some(Field::Query) => keys_to = Some(query_id),
             Some(Field::Replacement) if fit.replace_row => keys_to = Some(replacement_id),
             Some(Field::Replacement) | None => {}
         }
