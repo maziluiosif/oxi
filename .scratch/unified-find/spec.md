@@ -37,8 +37,13 @@ Find looks and behaves the same in the chat, the text editor and the terminal: t
 ### Keys
 
 - Enter and ⇧Enter step to the next and previous match, as do ⌘G and ⇧⌘G (Ctrl on Windows and Linux). Stepping wraps around.
+  - *(default)* ⌘G and F3 step whichever searched surface is in front, wherever the keys are.
+  - *(default)* The first step after opening goes to the current match if that isn't in view (tickets 02 and 03).
 - Esc closes the bar and returns focus to what it searched. Enter and Esc never reach an approval card, in this pane or another.
+  - *(default)* A bar that isn't drawn takes no keys. Where the pane in focus is too narrow for it, Esc closes the search once nothing that shows wants the key.
 - ⌘F takes a one-line selection as the query. Otherwise it brings back the last query. Either way the query is selected.
+  - *(default)* A selection of up to 1000 characters.
+  - *(default)* ⌘F does nothing over images, previews and staged diffs.
   - *(default)* In the chat this covers selected transcript text only if the app can already read that selection; otherwise only the last query comes back. It can't: egui keeps the selected text to itself (ticket 01).
 - ⌥⌘F (Ctrl+H as today elsewhere) opens the editor's bar with the replace row.
 - A new query starts from the caret in the editor, at the newest match in the terminal, and at the first match in the chat.
@@ -48,6 +53,7 @@ Find looks and behaves the same in the chat, the text editor and the terminal: t
 - Stepping to a match scrolls it clear of the bar.
 - A match at the top of the content can't scroll clear. In the terminal the bar moves to the bottom right while such a match is current.
   - *(default)* The editor does the same, but only where the bar would cover the match: for one beside it the bar stays at the top. The bar also goes to the bottom when it, or its Replace row, opens over the current match, since opening scrolls nothing (ticket 02).
+  - *(default)* The chat does the same as the editor for a match too far up to scroll clear. Its bar is then above the composer.
 
 ### What is remembered
 
@@ -65,6 +71,8 @@ Find looks and behaves the same in the chat, the text editor and the terminal: t
 
 - Rows that the terminal wrapped are searched as one line, and such a match is highlighted on every row it touches. A match never crosses a real line break.
 - While output streams, the current match stays put and rescans stay limited to one every 250 ms.
+  - *(default)* While the bar is open, a view that is scrolled back stays on its rows.
+- *(default)* Text copied from the terminal has spaces where nothing was printed.
 - The "Shell exited" / Restart note sits just below the bar while the bar is at the top.
 
 ### Find in Files

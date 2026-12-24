@@ -39,3 +39,5 @@ Gaps:
 
 - The marks are found in the drawn text, the matches in the Markdown source. So `\*\*bold` matches a message and marks nothing in it, and `^word` can mark text that starts a line only as drawn. A plain query across bold text had the same gap before.
 - "i" no longer finds "İ", as in the editor and the terminal.
+
+Changed by the review: ⌥⌘C switches "Case sensitive" on macOS. The window reports it as Copy, without the key, so it copied the selected query instead. This goes for all three bars.

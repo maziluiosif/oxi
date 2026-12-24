@@ -48,4 +48,9 @@ Gaps, all from vt100:
 - It forgets which rows on the screen wrapped when the terminal's size changes. Text that wrapped before that is then found only within a row. Rows already in the scrollback keep it.
 - It doesn't count a row as wrapped when a wide character didn't fit in its last column, so such a line is searched as two.
 
-As before, a terminal that is scrolled back moves along with new output, so the current match can leave the view or get under the bar. The match and the count stay.
+Changed by the review:
+
+- While the bar is open, a terminal that is scrolled back stays on its rows as output arrives, with its selection. At the bottom it follows the output, and so it does with the bar closed, as before.
+- After ⌘F on a selection, the first step goes to the current match if that isn't in view. It went past it.
+- In a pane too narrow for the bar, Escape closes the search. The next one is the shell's.
+- Enter in the frame that changes the query searches first, then steps.

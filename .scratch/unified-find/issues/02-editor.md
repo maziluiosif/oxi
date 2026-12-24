@@ -41,7 +41,11 @@ Choices:
 
 Also fixed: typing or deleting text next to non-ASCII characters with Find open could panic (`paint_find_matches`).
 
-Gaps:
+Gap: after ⌘F in a pane with no room for the bar, nothing has the keys until Escape or a click, so that a query typed blind doesn't end up in the file.
 
-- With the bar open in a group whose front tab has no text, the bar isn't drawn, but Escape closes it first and an approval card beside it doesn't take Enter or Escape until then. This was so before.
-- After ⌘F in a pane with no room for the bar, nothing has the keys until Escape or a click, so that a query typed blind doesn't end up in the file.
+Changed by the review:
+
+- Escape belongs to the group in focus. In the composer it no longer closes the bar of a file beside it, nor moves the keys there. A bar that isn't drawn, as over an image or behind another tab, leaves Enter and Escape to what shows.
+- Closing the bar selects the match only in the file that was searched, not in one that came to the front since.
+- ⌘F takes a selection of up to 1000 characters, like the terminal. It was 200 bytes. This goes for ⌘⇧F too.
+- The search is a struct now, `EditorFind` in `find_replace.rs`.

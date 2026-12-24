@@ -37,11 +37,14 @@ Choices:
 - Opening the bar scrolls nothing and stays at the last match. The first new query or step scrolls.
 - F3 and Shift+F3 step too, as in the editor. "Find Next" and "Find Previous" in the command palette work for the chat.
 - A click on a bar brings the focus to the group it is over.
-- With the options' menu open, Escape closes the menu first. With a chat and a file beside it both searched, Escape closes the bar of the one in front.
+- With the options' menu open, Escape closes the menu first. With a chat and a file beside it both searched, Escape closes the bar of the group in focus.
 
-Gaps:
-
-- The app can't read the transcript's selection, so ⌘F in the chat always brings back the last query (the spec's default).
-- A match at the very top of the chat can't scroll clear of the bar, so the bar can cover its right side. The spec moves the bar only in the terminal and the editor.
+Gap: the app can't read the transcript's selection, so ⌘F in the chat always brings back the last query (the spec's default).
 
 Tests: `a_terminals_scroll_bar_goes_through_its_scrollback` failed now and then, also before this ticket, because other tests save an open right sidebar in the settings it loads. It closes the sidebar now.
+
+Changed by the review:
+
+- A bar that isn't drawn takes no keys and doesn't stop the chat from following a reply (`src/app/find_escape.rs`). If the pane in focus is too narrow for its bar, Escape closes the search once nothing that shows wants the key.
+- For a match too far up to scroll clear, the bar goes to the bottom right, above the composer. In a group without the composer it leaves the same room, so a click there doesn't move the bar.
+- Enter in the frame that changes the query searches first, then steps.
