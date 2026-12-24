@@ -176,7 +176,7 @@ impl EditorState {
         }
         group.find_document = document;
         group.find_origin_byte = caret.unwrap_or(0);
-        group.find_select_pending = false;
+        group.find_select_pending = None;
         group.find_focus_editor_pending = false;
         self.find_from_caret(pane);
         true
@@ -216,6 +216,7 @@ impl EditorState {
             return false;
         }
         let selection = self.selection_bytes(pane);
+        let document = self.document_of(pane).map(|document| document.view.id);
         let group = self.group_editor_mut(pane);
         let open = group.find.is_open();
         let active = group.find_active_match.min(count - 1);
@@ -247,7 +248,7 @@ impl EditorState {
         };
         group.go_to_match(next);
         if !open {
-            group.find_select_pending = true;
+            group.find_select_pending = document;
             group.find_focus_editor_pending = true;
         }
         true
@@ -260,7 +261,8 @@ impl EditorState {
         group.find_look = false;
         group.find_at_bottom = false;
         group.find_reveal_pending = false;
-        group.find_select_pending = group.find_has_navigated;
+        let searched = group.find_document;
+        group.find_select_pending = searched.filter(|_| group.find_has_navigated);
         group.find_focus_editor_pending = true;
     }
 

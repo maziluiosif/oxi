@@ -971,6 +971,57 @@ fn another_file_in_front_under_the_open_bar_is_searched_from_its_start_and_its_m
 }
 
 #[test]
+fn closing_the_bar_moves_no_caret_in_another_file_that_came_to_the_front() {
+    let escape = egui::Event::Key {
+        key: Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: NONE,
+    };
+    for close in ["Escape", "the button"] {
+        let folder = Folder::new();
+        std::fs::write(folder.0.join("other.rs"), "one\nneedle\nneedle\n").unwrap();
+        let mut app = app(&folder);
+        app.open_editor_file(folder.0.join("other.rs"));
+        let other = app.front_tab().unwrap().0;
+        let mut window = window_of(app);
+        click_line(&mut window, 0);
+        std::fs::write(folder.0.join("text.rs"), long_text()).unwrap();
+        open_in_front(&mut window, "text.rs");
+        press(&mut window, CMD, Key::F);
+        type_text(&mut window, "needle");
+        press(&mut window, NONE, Key::Enter);
+        assert_eq!(found(&window), "2 of 20");
+
+        // The other file comes to the front in the frame before or after the one that closes it.
+        if close == "Escape" {
+            window.state_mut().show_tab(other);
+            window.input_mut().events.push(escape.clone());
+        } else {
+            let at = close_button(&window, fields(&window)[0].rect()).center();
+            window.hover_at(at);
+            window.step();
+            for pressed in [true, false] {
+                window.input_mut().events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: NONE,
+                });
+                window.step();
+            }
+            window.state_mut().show_tab(other);
+        }
+        window.run_steps(4);
+        assert!(fields(&window).is_empty(), "{close}");
+        type_text(&mut window, "x");
+        let expected = "xone\nneedle\nneedle\n";
+        assert_eq!(self::text(&window), expected, "after {close}");
+    }
+}
+
+#[test]
 fn the_text_can_be_edited_while_the_bar_is_open() {
     let folder = Folder::new();
     let mut window = window_of(editing(&folder, "é needle é é\nneedle"));

@@ -76,20 +76,23 @@ impl OxiApp {
         // apply the current match caret before the bar disappears.
         let group = self.conv.editor.group_editor(pane);
         let find_open = group.find.is_open();
-        let find_results =
-            if find_open || group.find_select_pending || group.find_focus_editor_pending {
-                self.conv.editor.find_results(pane)
-            } else {
-                Arc::default()
-            };
+        let find_results = if find_open
+            || group.find_select_pending.is_some()
+            || group.find_focus_editor_pending
+        {
+            self.conv.editor.find_results(pane)
+        } else {
+            Arc::default()
+        };
         let find_ranges: &[std::ops::Range<usize>] = &find_results.ranges;
+        let document = self.conv.editor.documents[index].view.id;
         let group = self.conv.editor.group_editor_mut(pane);
         let active_find_match =
             (!find_ranges.is_empty()).then(|| group.find_active_match.min(find_ranges.len() - 1));
-        let select_find_match = group.find_select_pending && active_find_match.is_some();
+        let select_find_match =
+            group.find_select_pending.take() == Some(document) && active_find_match.is_some();
         let reveal_find_match = group.find_reveal_pending && active_find_match.is_some();
         let focus_editor_for_find = std::mem::take(&mut group.find_focus_editor_pending);
-        group.find_select_pending = false;
         group.find_reveal_pending = false;
         let focus_editor_requested = follows
             && (std::mem::take(&mut self.conv.editor.focus_editor_next_frame)

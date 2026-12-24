@@ -71,8 +71,9 @@ pub struct GroupEditor {
     pub find_at_bottom: bool,
     /// Where the text was drawn, for the bar that is drawn over it next.
     pub find_view: Option<FindView>,
-    /// Move the editor caret to `find_active_match` on the next render.
-    pub find_select_pending: bool,
+    /// Move the editor caret to `find_active_match` on the next render of this document. In
+    /// another one, which came to the front since, it is another text.
+    pub find_select_pending: Option<DocumentId>,
     /// Reveal `find_active_match` without moving the editor caret or taking focus from Find.
     pub find_reveal_pending: bool,
     /// Return keyboard focus to the editor after Find is closed, preserving its current match.
