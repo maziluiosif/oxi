@@ -875,6 +875,24 @@ fn escape_closes_the_folded_options_before_the_bar() {
     assert!(fields(&window).is_empty());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn option_cmd_c_in_the_replace_field_switches_case_and_copies_nothing() {
+    use crate::app::conversation::find_tests::copy;
+    let folder = Folder::new();
+    let mut window = window_of(editing(&folder, "Needle\nneedle\n"));
+    let (modifiers, key) = REPLACE;
+    press(&mut window, modifiers, key);
+    type_text(&mut window, "needle");
+    press(&mut window, NONE, Key::Tab);
+    type_text(&mut window, "pin");
+    press(&mut window, CMD, Key::A);
+    assert_eq!(found(&window), "1 of 2");
+    assert_eq!(copy(&mut window, Modifiers::ALT), None);
+    assert_eq!(found(&window), "1 of 1");
+    assert_eq!(copy(&mut window, NONE).as_deref(), Some("pin"));
+}
+
 #[test]
 fn nothing_opens_over_a_file_without_a_text_to_search() {
     let folder = Folder::new();

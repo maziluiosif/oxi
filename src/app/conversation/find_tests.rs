@@ -718,6 +718,50 @@ fn case_and_whole_word_narrow_the_search_together_with_the_tool_outputs() {
     assert!(!option_on(&window, "Whole word"), "the keys are elsewhere");
 }
 
+/// ⌘C with `modifiers`, as the window reports it: Copy, without the key. What was copied.
+#[cfg(target_os = "macos")]
+pub(crate) fn copy(window: &mut Window, modifiers: egui::Modifiers) -> Option<String> {
+    let input = window.input_mut();
+    input.modifiers = CMD.plus(egui::Modifiers::MAC_CMD).plus(modifiers);
+    input.events.push(egui::Event::Copy);
+    window.step();
+    let commands = window.output().platform_output.commands.clone();
+    window.input_mut().modifiers = NONE;
+    window.run_steps(2);
+    commands.into_iter().find_map(|command| match command {
+        egui::OutputCommand::CopyText(text) => Some(text),
+        _ => None,
+    })
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn option_cmd_c_switches_case_while_the_bar_has_the_keys_and_cmd_c_still_copies() {
+    const ALT: egui::Modifiers = egui::Modifiers::ALT;
+    let folder = Folder::new();
+    let mut app = app(&folder);
+    talk(&mut app, 0, &["Test", "test"]);
+    let mut window = window_of(app);
+    search(&mut window, "test");
+    // Selects the query.
+    press(&mut window, CMD, egui::Key::F);
+
+    assert_eq!(copy(&mut window, NONE).as_deref(), Some("test"));
+    assert!(!option_on(&window, "Case sensitive"));
+    assert_eq!(copy(&mut window, ALT), None);
+    assert!(option_on(&window, "Case sensitive"));
+    assert_eq!(count(&window).as_deref(), Some("1 of 2"));
+    assert_eq!(query(&window).as_deref(), Some("test"));
+
+    // In the composer it copies, as before.
+    window.state_mut().focus_active_view_next_frame();
+    window.run_steps(2);
+    type_text(&mut window, "draft");
+    press(&mut window, CMD, egui::Key::A);
+    assert_eq!(copy(&mut window, ALT).as_deref(), Some("draft"));
+    assert!(option_on(&window, "Case sensitive"));
+}
+
 #[test]
 fn spaces_at_either_end_of_the_query_count() {
     let folder = Folder::new();

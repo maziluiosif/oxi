@@ -656,12 +656,50 @@ fn tip(name: &str, shortcut: Option<&str>) -> String {
 pub fn pointer_on_a_bar(ctx: &egui::Context) -> Option<egui::Pos2> {
     let pointer = ctx.pointer_interact_pos()?;
     let layer = ctx.layer_id_at(pointer)?;
-    ctx.data(|data| data.get_temp::<()>(bar_layer_mark(layer)))?;
-    Some(pointer)
+    is_bar_layer(ctx, layer).then_some(pointer)
+}
+
+fn is_bar_layer(ctx: &egui::Context, layer: egui::LayerId) -> bool {
+    let mark = ctx.data(|data| data.get_temp::<()>(bar_layer_mark(layer)));
+    mark.is_some()
 }
 
 fn bar_layer_mark(layer: egui::LayerId) -> egui::Id {
     layer.id.with("find_bar_layer")
+}
+
+/// On macOS the window reports ⌥⌘C like ⌘C: as Copy, without the key. With the keys in a find bar
+/// it is the shortcut of the Case option, so this puts the key back. For the start of the frame,
+/// before anything copies.
+pub fn undo_copy_for_case(ctx: &egui::Context) {
+    let shortcut = |input: &egui::InputState| {
+        input.events.contains(&egui::Event::Copy)
+            && input.modifiers.matches_logically(OPTION_KEYS.0)
+    };
+    if !ctx.input(shortcut) {
+        return;
+    }
+    let focused = ctx.memory(|memory| memory.focused());
+    let Some(focused) = focused.and_then(|id| ctx.read_response(id)) else {
+        return;
+    };
+    if !is_bar_layer(ctx, focused.layer_id) {
+        return;
+    }
+    ctx.input_mut(|input| {
+        let modifiers = input.modifiers;
+        for event in &mut input.events {
+            if *event == egui::Event::Copy {
+                *event = egui::Event::Key {
+                    key: Key::C,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                };
+            }
+        }
+    });
 }
 
 fn take_enter(input: &mut egui::InputState) -> bool {

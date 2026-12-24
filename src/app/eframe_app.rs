@@ -382,6 +382,7 @@ impl OxiApp {
     fn poll_windows_clipboard_image_paste(&mut self, _ctx: &egui::Context) {}
 
     pub(super) fn handle_app_keys(&mut self, ctx: &egui::Context) {
+        crate::ui::find_bar::undo_copy_for_case(ctx);
         self.send_keys_to_page(ctx);
         let sheet_was_open = self.conv.shortcuts_query.is_some();
         if sheet_was_open {
