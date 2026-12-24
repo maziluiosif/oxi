@@ -8,8 +8,8 @@ use crate::agent::ApprovalDecision;
 use crate::app::OxiApp;
 use crate::app::add_to_chat::tests::{Folder, app, composer_focused};
 use crate::app::conversation::find_tests::{
-    CMD, Window, ask_approval, bars, click, close_button, count, fields, press, type_text,
-    window_of,
+    CMD, Window, ask_approval, bars, click, close_button, count, fields, press, type_and_enter,
+    type_text, window_of,
 };
 use crate::app::layout::{Command, DiffSource};
 
@@ -1019,6 +1019,15 @@ fn closing_the_bar_moves_no_caret_in_another_file_that_came_to_the_front() {
         let expected = "xone\nneedle\nneedle\n";
         assert_eq!(self::text(&window), expected, "after {close}");
     }
+}
+
+#[test]
+fn enter_in_the_frame_that_changes_the_query_steps_in_the_new_matches() {
+    let folder = Folder::new();
+    let mut window = window_of(editing(&folder, "one\nneedle\nneedle\nneedle\n"));
+    press(&mut window, CMD, Key::F);
+    type_and_enter(&mut window, "needle");
+    assert_eq!(found(&window), "2 of 3");
 }
 
 #[test]

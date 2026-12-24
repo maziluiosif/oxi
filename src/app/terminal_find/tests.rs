@@ -8,6 +8,7 @@ use egui_kittest::kittest::Queryable as _;
 use crate::agent::ApprovalDecision;
 use crate::app::OxiApp;
 use crate::app::add_to_chat::tests as chat;
+use crate::app::conversation::find_tests::type_and_enter;
 use crate::app::layout::{Command, TabId};
 use crate::app::terminal_tabs::KeyFocus;
 use crate::terminal::TerminalSession;
@@ -817,6 +818,21 @@ fn a_scrolled_back_view_stays_on_its_rows_while_output_streams_and_the_bar_is_op
     print(&mut window, tab, &lines(201, 210, &[]));
     window.run_steps(2);
     assert_eq!(session(&window, tab).rows_scrolled_up(), 0);
+}
+
+#[test]
+fn enter_in_the_frame_that_changes_the_query_steps_in_the_new_matches() {
+    let folder = chat::Folder::new();
+    let mut app = chat::app(&folder);
+    open_terminal_tab(&mut app, "error one\\r\\nerror two\\r\\nerror three");
+    let mut window = window_of(app);
+    press(&mut window, CMD, egui::Key::F);
+    type_and_enter(&mut window, "error");
+    assert_eq!(
+        count(&window).as_deref(),
+        Some("1 of 3"),
+        "after the newest"
+    );
 }
 
 #[test]

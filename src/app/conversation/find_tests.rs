@@ -762,6 +762,31 @@ fn option_cmd_c_switches_case_while_the_bar_has_the_keys_and_cmd_c_still_copies(
     assert!(option_on(&window, "Case sensitive"));
 }
 
+/// Types `text` and presses Enter within one frame.
+pub(crate) fn type_and_enter(window: &mut Window, text: &str) {
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: NONE,
+    };
+    let events = &mut window.input_mut().events;
+    events.extend([egui::Event::Text(text.to_owned()), enter]);
+    window.run_steps(3);
+}
+
+#[test]
+fn enter_in_the_frame_that_changes_the_query_steps_in_the_new_matches() {
+    let folder = Folder::new();
+    let mut app = app(&folder);
+    talk(&mut app, 0, &["one", "test one", "test two"]);
+    let mut window = window_of(app);
+    press(&mut window, CMD, egui::Key::F);
+    type_and_enter(&mut window, "test");
+    assert_eq!(count(&window).as_deref(), Some("2 of 4"));
+}
+
 #[test]
 fn spaces_at_either_end_of_the_query_count() {
     let folder = Folder::new();

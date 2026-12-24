@@ -243,7 +243,8 @@ impl TerminalFindState {
         if shown.changed {
             self.refresh(ctx, session);
             self.reveal_current(ctx, session);
-        } else if let Some(forward) = shown.step {
+        }
+        if let Some(forward) = shown.step {
             self.step(ctx, session, forward);
         }
         if shown.close {

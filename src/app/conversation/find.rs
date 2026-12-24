@@ -267,8 +267,12 @@ impl OxiApp {
             // A new query starts from its first match, like Sublime's incremental find.
             find.current = 0;
             find.reveal = true;
-        } else if let Some(forward) = shown.step {
-            find.step(forward);
+        }
+        if let Some(forward) = shown.step {
+            // In the matches of what was typed in the same frame.
+            let units = super::transcript_units(&self.session_by_key(key).messages);
+            self.chat_find_matches(key, &units);
+            self.transcript_mut(key).find.step(forward);
         }
         if shown.close {
             self.close_chat_find(key);
