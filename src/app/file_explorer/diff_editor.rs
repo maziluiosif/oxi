@@ -593,7 +593,7 @@ impl OxiApp {
                 .conv
                 .editor
                 .active_document()
-                .is_some_and(|document| document.diff.is_some())
+                .is_some_and(|document| document.tab.diff.is_some())
     }
 
     /// The file and source of the diff in front, for highlighting it in Git lists.
@@ -677,7 +677,7 @@ impl OxiApp {
             return;
         };
         let saved = &document.saved_content;
-        let Some(diff) = document.diff.as_mut() else {
+        let Some(diff) = document.tab.diff.as_mut() else {
             return;
         };
         let Some(git_base) = diff.source.git_base() else {
@@ -734,7 +734,7 @@ impl OxiApp {
         let decor = {
             let document = &mut self.conv.editor.documents[index];
             let revision = document.content_revision;
-            let Some(diff) = document.diff.as_mut() else {
+            let Some(diff) = document.tab.diff.as_mut() else {
                 return;
             };
             diff.inline = inline;
@@ -785,6 +785,7 @@ impl OxiApp {
         let Some(decor) = decor else {
             let document = &self.conv.editor.documents[index];
             let message = document
+                .tab
                 .diff
                 .as_ref()
                 .and_then(|diff| diff.error.clone())
@@ -803,6 +804,7 @@ impl OxiApp {
         };
 
         let editable = self.conv.editor.documents[index]
+            .tab
             .diff
             .as_ref()
             .is_some_and(|diff| diff.source.editable());
@@ -818,7 +820,7 @@ impl OxiApp {
 
         // The sides are lined up by how tall their lines are laid out, so the read-only
         // panes are measured before the editor (or the staged pane) lays itself out.
-        if let Some(diff) = self.conv.editor.documents[index].diff.as_mut() {
+        if let Some(diff) = self.conv.editor.documents[index].tab.diff.as_mut() {
             if let Some(old_rect) = old_rect {
                 let base = diff.base.clone().unwrap_or_default();
                 diff.base_job(&extension, &ctx);
@@ -844,7 +846,7 @@ impl OxiApp {
         }
         // An edit the editor just laid out has newer changes than `decor`: the base pane and the
         // block buttons go by the ones the alignment (and its spans) were built from.
-        let decor = match self.conv.editor.documents[index].diff.as_ref() {
+        let decor = match self.conv.editor.documents[index].tab.diff.as_ref() {
             Some(diff) => diff.aligned_decor(&decor),
             None => decor,
         };
@@ -855,7 +857,7 @@ impl OxiApp {
             editor
                 .text_edits
                 .insert(pane::text_id(base_id), document.view.id);
-            let Some(diff) = document.diff.as_mut() else {
+            let Some(diff) = document.tab.diff.as_mut() else {
                 return;
             };
             let base = diff.base.clone().unwrap_or_default();
@@ -902,7 +904,7 @@ impl OxiApp {
                 body.y_range(),
                 Stroke::new(1.0, c_border()),
             );
-        } else if let Some(diff) = self.conv.editor.documents[index].diff.as_mut() {
+        } else if let Some(diff) = self.conv.editor.documents[index].tab.diff.as_mut() {
             diff.frame.old_spans.clear();
         }
 
@@ -928,7 +930,7 @@ impl OxiApp {
         editor
             .text_edits
             .insert(pane::text_id(staged_id), document.view.id);
-        let Some(diff) = document.diff.as_mut() else {
+        let Some(diff) = document.tab.diff.as_mut() else {
             return;
         };
         let staged = diff.staged.clone().unwrap_or_default();
@@ -1009,7 +1011,7 @@ impl OxiApp {
         viewport_h: f32,
     ) -> Option<std::ops::Range<usize>> {
         let document = &mut self.conv.editor.documents[index];
-        let diff = document.diff.as_mut()?;
+        let diff = document.tab.diff.as_mut()?;
         let line = diff.reveal.take()?;
         let target = line
             .and_then(|line| decor.change_at_new_line(line))
@@ -1032,7 +1034,7 @@ impl OxiApp {
         let caret_char = self.conv.editor.group_editor(pane).navigation_cursor_char;
         let document = &mut self.conv.editor.documents[index];
         let revision = document.content_revision;
-        let Some(diff) = document.diff.as_mut() else {
+        let Some(diff) = document.tab.diff.as_mut() else {
             return;
         };
         if diff.source.editable() {
@@ -1090,7 +1092,7 @@ impl OxiApp {
         split_possible: bool,
     ) -> Option<ToolbarAction> {
         let mut action = None;
-        let diff = self.conv.editor.documents[index].diff.as_ref()?;
+        let diff = self.conv.editor.documents[index].tab.diff.as_ref()?;
         let path = diff.relative.clone();
         let base_label = diff.source.base_label();
         let editable = diff.source.editable();
@@ -1187,7 +1189,7 @@ impl OxiApp {
         changes: &[Change],
     ) {
         let document = &self.conv.editor.documents[index];
-        let Some(diff) = document.diff.as_ref() else {
+        let Some(diff) = document.tab.diff.as_ref() else {
             return;
         };
         let content = &document.content;
@@ -1226,7 +1228,7 @@ impl OxiApp {
         index: usize,
         decor: &DiffDecor,
     ) -> Option<(BlockAction, usize)> {
-        let diff = self.conv.editor.documents[index].diff.as_ref()?;
+        let diff = self.conv.editor.documents[index].tab.diff.as_ref()?;
         let actions = diff.source.actions();
         let pointer = ui.input(|i| i.pointer.hover_pos())?;
         let frame = &diff.frame;
@@ -1333,7 +1335,7 @@ impl OxiApp {
         let Some(change) = decor.changes.get(change) else {
             return;
         };
-        let Some(diff) = self.conv.editor.documents[index].diff.as_ref() else {
+        let Some(diff) = self.conv.editor.documents[index].tab.diff.as_ref() else {
             return;
         };
         let relative = diff.relative.clone();

@@ -251,24 +251,24 @@ pub(super) fn refresh(
     extension: &str,
     full_job: Option<&egui::text::LayoutJob>,
 ) {
-    if document.minimap_cache.is_none() {
+    if document.tab.minimap_cache.is_none() {
         match full_job {
             Some(job) => {
-                ensure_geometry(&document.content, job, &mut document.minimap_cache);
-                document.layout_cache.minimap_placeholder = false;
+                ensure_geometry(&document.content, job, &mut document.tab.minimap_cache);
+                document.tab.layout_cache.minimap_placeholder = false;
             }
             None => {
                 let plain = plain_job(&document.content);
-                ensure_geometry(&document.content, &plain, &mut document.minimap_cache);
-                document.layout_cache.minimap_placeholder = true;
+                ensure_geometry(&document.content, &plain, &mut document.tab.minimap_cache);
+                document.tab.layout_cache.minimap_placeholder = true;
             }
         }
         return;
     }
-    if !document.layout_cache.minimap_placeholder {
+    if !document.tab.layout_cache.minimap_placeholder {
         return;
     }
-    if let Some(edited_at) = document.layout_cache.edited_at {
+    if let Some(edited_at) = document.tab.layout_cache.edited_at {
         let settled = edited_at.elapsed();
         if settled < RECOLOR_AFTER_EDIT {
             ctx.request_repaint_after(RECOLOR_AFTER_EDIT - settled);
@@ -306,16 +306,16 @@ pub(super) fn refresh(
         }
     };
     if let Some(job) = colored {
-        document.minimap_cache = None;
-        ensure_geometry(&document.content, &job, &mut document.minimap_cache);
-        document.layout_cache.minimap_placeholder = false;
+        document.tab.minimap_cache = None;
+        ensure_geometry(&document.content, &job, &mut document.tab.minimap_cache);
+        document.tab.layout_cache.minimap_placeholder = false;
     } else {
         // Plain-text files have no syntax highlighter; still refresh deferred indent/line counts
         // once typing pauses.
         let plain = plain_job(&document.content);
-        document.minimap_cache = None;
-        ensure_geometry(&document.content, &plain, &mut document.minimap_cache);
-        document.layout_cache.minimap_placeholder = false;
+        document.tab.minimap_cache = None;
+        ensure_geometry(&document.content, &plain, &mut document.tab.minimap_cache);
+        document.tab.layout_cache.minimap_placeholder = false;
     }
 }
 

@@ -203,14 +203,14 @@ impl OxiApp {
             .documents
             .iter_mut()
             .filter(|d| !d.is_scratchpad && d.path == *path)
-            .find_map(|d| d.diff.as_mut().filter(|diff| diff.source == *source));
+            .find_map(|d| d.tab.diff.as_mut().filter(|diff| diff.source == *source));
         if let Some(diff) = shown {
             diff.reveal_change(line);
             return;
         }
         let slot = (root.to_path_buf(), key.clone());
         let views = &mut self.conv.editor.file_tabs.diffs.views;
-        match views.get_mut(&slot).and_then(|view| view.diff.as_mut()) {
+        match views.get_mut(&slot).and_then(|view| view.tab.diff.as_mut()) {
             Some(diff) => diff.reveal_change(line),
             None => {
                 let diff = DocumentDiff::new(source.clone(), relative.to_owned(), line);
@@ -338,10 +338,10 @@ impl OxiApp {
         let views = &mut self.conv.editor.file_tabs.diffs.views;
         let mut view = views.remove(&slot).unwrap_or_default();
         if let TabKey::Diff { path, source } = key
-            && view.diff.is_none()
+            && view.tab.diff.is_none()
         {
             let relative = self.repo_relative(path);
-            view.diff = Some(DocumentDiff::new(source.clone(), relative, None));
+            view.tab.diff = Some(DocumentDiff::new(source.clone(), relative, None));
         }
         view.swap(&mut self.conv.editor.documents[index]);
         let open = self.layouts.store.layout(root);
@@ -380,7 +380,7 @@ impl OxiApp {
             self.request(GitOp::ClearDiff);
         }
         for document in &mut self.conv.editor.documents {
-            if document.diff.is_some() && !open.contains(&view_key(document)) {
+            if document.tab.diff.is_some() && !open.contains(&view_key(document)) {
                 let slot = (root.to_path_buf(), document_key(document));
                 let views = &mut self.conv.editor.file_tabs.diffs.views;
                 views.remove(&slot).unwrap_or_default().swap(document);
@@ -483,7 +483,7 @@ impl OxiApp {
 
 /// The tab whose view `document` has.
 fn view_key(document: &EditorDocument) -> TabKey {
-    match &document.diff {
+    match &document.tab.diff {
         Some(diff) => TabKey::Diff {
             path: document.path.clone(),
             source: diff.source.clone(),

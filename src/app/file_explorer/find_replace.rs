@@ -222,8 +222,8 @@ impl EditorState {
 fn mark_edited(document: &mut crate::app::state::EditorDocument) {
     document.content_revision = document.content_revision.wrapping_add(1);
     document.dirty = document.content != document.saved_content;
-    document.layout_cache = EditorLayoutCache::default();
-    document.minimap_cache = None;
+    document.tab.layout_cache = EditorLayoutCache::default();
+    document.tab.minimap_cache = None;
 }
 
 impl OxiApp {

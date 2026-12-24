@@ -46,13 +46,9 @@ impl OxiApp {
             syntax_state: None,
             content_revision: 0,
             dirty: false,
-            layout_cache: EditorLayoutCache::default(),
-            minimap_cache: None,
             view: Default::default(),
-            viewport_width_bits: None,
-            viewport_anchor_line: 0,
+            tab: Default::default(),
             media: None,
-            diff: None,
         });
     }
 
@@ -262,13 +258,9 @@ impl OxiApp {
             syntax_state: None,
             content_revision: 0,
             dirty: false,
-            layout_cache: EditorLayoutCache::default(),
-            minimap_cache: None,
             view: Default::default(),
-            viewport_width_bits: None,
-            viewport_anchor_line: 0,
+            tab: Default::default(),
             media,
-            diff: None,
         });
         self.conv.editor.documents.len() - 1
     }
@@ -503,8 +495,8 @@ impl OxiApp {
 /// editor it was last drawn in. Its other tabs find out when they are drawn next.
 pub(super) fn record_replacement_undo(ctx: &egui::Context, document: &EditorDocument, old: String) {
     // With a change this tab has not seen yet, the replacement joins it.
-    if document.view.unseen.is_none()
-        && let Some(id) = document.view.text_edit
+    if document.tab.unseen.is_none()
+        && let Some(id) = document.tab.text_edit
     {
         record_replacement(ctx, id, old, &document.content);
     }
@@ -660,8 +652,8 @@ impl EditorDocument {
     pub(super) fn replace_content(&mut self, content: String) -> String {
         if self.content != content {
             self.content_revision = self.content_revision.wrapping_add(1);
-            self.layout_cache = EditorLayoutCache::default();
-            self.minimap_cache = None;
+            self.tab.layout_cache = EditorLayoutCache::default();
+            self.tab.minimap_cache = None;
             self.syntax_state = None;
         }
         std::mem::replace(&mut self.content, content)

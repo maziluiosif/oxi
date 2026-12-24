@@ -118,7 +118,7 @@ impl OxiApp {
             .extension()
             .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        let Some(diff) = document.diff.as_mut() else {
+        let Some(diff) = document.tab.diff.as_mut() else {
             return;
         };
         let Some(git_base) = diff.source.git_base() else {
@@ -171,7 +171,7 @@ impl OxiApp {
         let document = &mut self.conv.editor.documents[index];
         super::media_view::reload_if_changed(&ctx, document);
         let path = document.path.clone();
-        let Some(diff) = document.diff.as_ref() else {
+        let Some(diff) = document.tab.diff.as_ref() else {
             return;
         };
         let state = &diff.images;

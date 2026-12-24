@@ -139,7 +139,6 @@ impl OxiApp {
 #[cfg(test)]
 mod tests {
     use super::super::super::state::EditorDocument;
-    use super::super::EditorLayoutCache;
     use crate::app::{OxiApp, Workspace};
     use egui_kittest::kittest::Queryable;
     use std::path::{Path, PathBuf};
@@ -158,13 +157,9 @@ mod tests {
             syntax_state: None,
             content_revision: 0,
             dirty,
-            layout_cache: EditorLayoutCache::default(),
-            minimap_cache: None,
             view: Default::default(),
-            viewport_width_bits: None,
-            viewport_anchor_line: 0,
+            tab: Default::default(),
             media: None,
-            diff: None,
         }
     }
 

@@ -14,6 +14,7 @@
 //!   drawn, the followed one's in between.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
@@ -24,7 +25,7 @@ use super::super::OxiApp;
 use super::super::layout::{GroupId, TabId, TabKey};
 use super::super::state::{EditorDocument, EditorState};
 use super::file_tabs::document_key;
-use super::{DocumentDiff, DocumentId, DocumentView, EditorLayoutCache, FindCache, FindOptions};
+use super::{DocumentDiff, DocumentId, EditorLayoutCache, FindCache, FindOptions};
 use super::{MinimapGeometry, editor_body::forget_layout};
 
 /// A group of a worktree, by the worktree's layout root.
@@ -167,44 +168,68 @@ impl EditorState {
     }
 }
 
+/// What each tab of a document keeps for itself. A field here follows its tab; what the tabs
+/// share goes in [`DocumentView`](super::DocumentView).
+#[derive(Default)]
+pub(crate) struct DocumentTab {
+    /// The tab shows the document's changes against a base (see `file_explorer::diff_editor`).
+    pub diff: Option<DocumentDiff>,
+    /// Cached full editor layouts. Selection-only frames reuse the existing galleys directly,
+    /// bypassing LayoutJob construction and egui's whole-text cache hashing.
+    pub layout_cache: EditorLayoutCache,
+    /// Cached minimap silhouette, rebuilt only when the content or palette changes so
+    /// idle and scrolling frames no longer rescan the whole file.
+    pub minimap_cache: Option<MinimapGeometry>,
+    /// Width the previous editor layout wrapped at (infinite unwrapped). A change, from a resize
+    /// or from toggling wrap, re-anchors the scroll position to `viewport_anchor_line` so soft
+    /// wrapping cannot move the document.
+    pub viewport_width_bits: Option<u32>,
+    /// First logical source line visible in the editor viewport on the previous frame.
+    pub viewport_anchor_line: usize,
+    /// The `TextEdit` the document was last drawn with, so edits made from outside the editor
+    /// (diff block reverts) join its undo history.
+    pub text_edit: Option<egui::Id>,
+    /// The text as this tab last had it, once another tab of the document changed it: the
+    /// change joins this one's undo history when it gets the keys.
+    pub unseen: Option<String>,
+    /// Selections besides `TextEdit`'s own (the primary), valid for `extra_revision`.
+    pub extra: Vec<super::multi_cursor::Sel>,
+    pub extra_revision: u64,
+    /// The word Cmd+D selected from a bare caret: adding occurrences of it matches whole words.
+    pub whole_word_from: Option<Range<usize>>,
+    /// Whether the current run of Cmd+D presses matches whole words.
+    pub whole_word: bool,
+    /// Where an Alt+drag (column selection) started, in galley coordinates.
+    pub column_drag: Option<egui::Vec2>,
+    /// The open word completion list, and an item clicked in it.
+    pub completion: Option<super::completion::Completion>,
+    pub completion_pick: Option<String>,
+    /// Where the text was laid out on screen last frame (for tests that point at text).
+    pub galley_pos: egui::Pos2,
+}
+
 /// What a tab keeps of its document while another tab of the same document has it.
 #[derive(Default)]
 pub(crate) struct TabView {
-    /// The diff the tab shows the document in, for a diff tab.
-    pub(super) diff: Option<DocumentDiff>,
     /// The document's revision when this view gave way. None before it was ever drawn.
     revision: Option<u64>,
-    layout_cache: EditorLayoutCache,
-    minimap_cache: Option<MinimapGeometry>,
-    viewport_width_bits: Option<u32>,
-    viewport_anchor_line: usize,
-    /// Only what `swap` takes: the rest of a [`DocumentView`] is the document's.
-    view: DocumentView,
+    pub(super) tab: DocumentTab,
 }
 
 impl TabView {
     pub(super) fn of_diff(diff: DocumentDiff) -> Self {
         Self {
-            diff: Some(diff),
+            tab: DocumentTab {
+                diff: Some(diff),
+                ..DocumentTab::default()
+            },
             ..Self::default()
         }
     }
 
     /// Trades places with the view `document` has now.
     pub(super) fn swap(&mut self, document: &mut EditorDocument) {
-        use std::mem::swap;
-        swap(&mut self.diff, &mut document.diff);
-        swap(&mut self.layout_cache, &mut document.layout_cache);
-        swap(&mut self.minimap_cache, &mut document.minimap_cache);
-        swap(
-            &mut self.viewport_width_bits,
-            &mut document.viewport_width_bits,
-        );
-        swap(
-            &mut self.viewport_anchor_line,
-            &mut document.viewport_anchor_line,
-        );
-        self.view.swap_tab_state(&mut document.view);
+        std::mem::swap(&mut self.tab, &mut document.tab);
         let revision = document.content_revision;
         if self
             .revision
@@ -212,9 +237,9 @@ impl TabView {
             .is_some_and(|r| r != revision)
         {
             // The text changed under this view: what it last laid out is what it knew.
-            if document.view.unseen.is_none() {
-                let known = document.layout_cache.lines.as_ref();
-                document.view.unseen = known.map(|lines| lines.text().to_owned());
+            if document.tab.unseen.is_none() {
+                let known = document.tab.layout_cache.lines.as_ref();
+                document.tab.unseen = known.map(|lines| lines.text().to_owned());
             }
             let _ = forget_layout(document);
         }

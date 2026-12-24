@@ -111,7 +111,7 @@ impl OxiApp {
             &document.content,
             self.conv.editor.followed.navigation_cursor_char,
             self.conv.editor.followed.editor_selection_chars,
-            1 + document.view.extra.len(),
+            1 + document.tab.extra.len(),
         );
         let dirty = if !document.is_scratchpad && document.is_dirty() {
             " \u{2022}"
@@ -329,8 +329,8 @@ impl OxiApp {
             let natural = super::support::language_for_path(&document.path);
             document.view.syntax_override = (id != natural).then_some(id);
             document.syntax_state = None;
-            document.layout_cache = Default::default();
-            document.minimap_cache = None;
+            document.tab.layout_cache = Default::default();
+            document.tab.minimap_cache = None;
         }
         let Some(choice) = pick_indent else {
             return;

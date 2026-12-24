@@ -48,7 +48,7 @@ fn diff_and_commit_tabs_are_labelled_by_what_they_compare() {
 /// The source of the diff the shown document is in, if any.
 fn shown_diff(app: &crate::app::OxiApp) -> Option<DiffSource> {
     let document = app.conv.editor.active_document()?;
-    Some(document.diff.as_ref()?.source.clone())
+    Some(document.tab.diff.as_ref()?.source.clone())
 }
 
 #[test]

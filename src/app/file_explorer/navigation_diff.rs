@@ -134,7 +134,7 @@ impl OxiApp {
         let updated = crate::git::splice_lines(&document.content, edit)?;
         let caret_byte = line_start_byte(&updated, edit.start.saturating_sub(1));
         let caret = egui::text::CCursor::new(updated[..caret_byte].chars().count());
-        if let Some(id) = document.view.text_edit
+        if let Some(id) = document.tab.text_edit
             && let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id)
         {
             let mut undoer = state.undoer();

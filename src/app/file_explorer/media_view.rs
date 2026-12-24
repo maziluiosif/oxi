@@ -142,7 +142,7 @@ impl OxiApp {
         let Some(document) = self.conv.editor.documents.get_mut(index) else {
             return;
         };
-        if kind == MediaKind::Image && document.diff.is_some() {
+        if kind == MediaKind::Image && document.tab.diff.is_some() {
             self.render_image_diff(ui, index);
             return;
         }

@@ -55,13 +55,9 @@ impl OxiApp {
             syntax_state: None,
             content_revision: 0,
             dirty: false,
-            layout_cache: EditorLayoutCache::default(),
-            minimap_cache: None,
             view: Default::default(),
-            viewport_width_bits: None,
-            viewport_anchor_line: 0,
+            tab: Default::default(),
             media: None,
-            diff: None,
         });
     }
 
@@ -148,8 +144,8 @@ impl OxiApp {
                     // Its name has an extension now: highlight it as such.
                     document.content_revision = document.content_revision.wrapping_add(1);
                     document.syntax_state = None;
-                    document.layout_cache = EditorLayoutCache::default();
-                    document.minimap_cache = None;
+                    document.tab.layout_cache = EditorLayoutCache::default();
+                    document.tab.minimap_cache = None;
                 }
                 (None, _) => {}
             }

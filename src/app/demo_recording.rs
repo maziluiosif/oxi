@@ -1065,6 +1065,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                     let document = &mut app.conv.editor.documents[index];
                     let revision = document.content_revision;
                     let left = document
+                        .tab
                         .diff
                         .as_mut()
                         .and_then(|diff| diff.decor_at(revision, &document.content))
@@ -1078,7 +1079,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                     document.saved_content = original;
                     document.dirty = false;
                     document.content_revision += 1;
-                    document.diff = None;
+                    document.tab.diff = None;
                 }
                 rec.app().conv.editor.diff_inline = false;
             }
@@ -2509,7 +2510,7 @@ impl Recorder<'_> {
             .editor
             .active_document()
             .unwrap()
-            .view
+            .tab
             .extra
             .len();
         self.still("editor-multi-cursor");
@@ -2540,7 +2541,7 @@ impl Recorder<'_> {
             .editor
             .active_document()
             .unwrap()
-            .view
+            .tab
             .extra
             .is_empty();
         // egui groups undo by time; wait past its stable interval so one Cmd+Z undoes the typing.
@@ -2637,7 +2638,7 @@ impl Recorder<'_> {
             .editor
             .active_document()
             .unwrap()
-            .view
+            .tab
             .completion
             .as_ref()
             .map(|open| open.items.clone())
@@ -2703,12 +2704,12 @@ impl Recorder<'_> {
         let (regions, texts) = {
             let document = self.app().conv.editor.active_document().unwrap();
             let texts: Vec<String> = document
-                .view
+                .tab
                 .extra
                 .iter()
                 .map(|sel| document.content[sel.range()].to_owned())
                 .collect();
-            (1 + document.view.extra.len(), texts)
+            (1 + document.tab.extra.len(), texts)
         };
         self.still("editor-column-select");
         println!("CHECK Alt+drag makes {regions} column selections: {texts:?}");
@@ -2718,7 +2719,7 @@ impl Recorder<'_> {
             .editor
             .active_document_mut()
             .unwrap()
-            .view
+            .tab
             .extra
             .clear();
         self.harness.run_steps(1);
@@ -2811,7 +2812,7 @@ impl Recorder<'_> {
                 .conv
                 .editor
                 .active_document()
-                .and_then(|document| document.diff.as_ref())
+                .and_then(|document| document.tab.diff.as_ref())
                 .is_some_and(|diff| diff.ready());
             if ready {
                 self.harness.run_steps(6);
@@ -2829,7 +2830,7 @@ impl Recorder<'_> {
             .conv
             .editor
             .active_document()
-            .and_then(|document| document.diff.as_ref())
+            .and_then(|document| document.tab.diff.as_ref())
             .expect("diff mode");
         let (top, _) = diff.frame_new_span(index).expect("change on screen");
         let clip = diff.frame_new_clip();

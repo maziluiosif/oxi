@@ -458,7 +458,7 @@ impl OxiApp {
             .conv
             .editor
             .active_document()
-            .and_then(|document| document.view.text_edit);
+            .and_then(|document| document.tab.text_edit);
         if editor.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id))) {
             return KeyFocus::Editor;
         }

@@ -732,7 +732,7 @@ fn each_side_scrolls_on_its_own_and_a_tab_comes_back_where_it_was() {
         let documents = &window.state().conv.editor.documents;
         let top = |name: &str| {
             let document = documents.iter().find(|d| d.path.ends_with(name));
-            document.unwrap().view.galley_pos.y
+            document.unwrap().tab.galley_pos.y
         };
         [top("a.rs"), top("b.rs")]
     };
@@ -774,7 +774,7 @@ fn a_closed_file_leaves_no_undo_history_behind() {
     let mut window = both_edited(&folder);
     let documents = &window.state().conv.editor.documents;
     let closed = documents.iter().find(|d| d.path.ends_with("a.rs"));
-    let closed = closed.unwrap().view.text_edit.unwrap();
+    let closed = closed.unwrap().tab.text_edit.unwrap();
     assert!(egui::TextEdit::load_state(&window.ctx, closed).is_some());
 
     click_text(&mut window, 0, 0);

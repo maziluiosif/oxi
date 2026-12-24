@@ -52,6 +52,7 @@ mod tests;
 pub(crate) use code_navigation::CodeNavState;
 pub(crate) use document_view::DocumentPreview;
 pub(crate) use editor_commands::chord_pending;
+pub(crate) use editor_pane::DocumentTab;
 pub(crate) use editor_pane::{EditorGroup, EditorPane, GroupEditor, OtherGroups};
 pub(crate) use editor_tabs::digit;
 pub(crate) use file_picker::{PickerCache, PickerOutline, workspace_file_list};
@@ -185,7 +186,7 @@ impl OxiApp {
             .conv
             .editor
             .document_of(pane)
-            .is_some_and(|document| document.diff.is_some())
+            .is_some_and(|document| document.tab.diff.is_some())
         {
             self.render_diff_editor(ui, pane);
         } else {

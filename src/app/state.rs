@@ -292,26 +292,14 @@ pub struct EditorDocument {
     pub content_revision: u64,
     /// Cached dirty state, recomputed only after an edit/save/reload.
     pub dirty: bool,
-    /// Cached full editor layouts. Selection-only frames reuse the existing galleys directly,
-    /// bypassing LayoutJob construction and egui's whole-text cache hashing.
-    pub layout_cache: super::file_explorer::EditorLayoutCache,
-    /// Cached minimap silhouette, rebuilt only when the content or palette changes so
-    /// idle and scrolling frames no longer rescan the whole file.
-    pub minimap_cache: Option<super::file_explorer::MinimapGeometry>,
-    /// Width the previous editor layout wrapped at (infinite unwrapped). A change, from a resize
-    /// or from toggling wrap, re-anchors the scroll position to `viewport_anchor_line` so soft
-    /// wrapping cannot move the document.
-    pub viewport_width_bits: Option<u32>,
-    /// First logical source line visible in the editor viewport on the previous frame.
-    pub viewport_anchor_line: usize,
     /// Set for images, video, audio and binaries: the tab shows a preview instead of the editor.
     pub media: Option<super::file_explorer::MediaKind>,
     /// Tied to the tab, so closing it also drops parsed data and pending renders.
     pub(crate) preview: Option<Box<super::file_explorer::DocumentPreview>>,
-    /// The tab shows the document's changes against a base (see `file_explorer::diff_editor`).
-    pub diff: Option<super::file_explorer::DocumentDiff>,
-    /// Extra selections, folds and bookmarks.
+    /// Folds, bookmarks and what else the document's tabs share.
     pub view: super::file_explorer::DocumentView,
+    /// What the tab that has the document now keeps for itself.
+    pub tab: super::file_explorer::DocumentTab,
 }
 
 impl EditorDocument {
@@ -330,7 +318,7 @@ impl EditorDocument {
 
     /// Its Markdown preview shows in place of the editor.
     pub(crate) fn shows_markdown_preview(&self) -> bool {
-        self.diff.is_none() && self.markdown_preview_open && self.supports_markdown_preview()
+        self.tab.diff.is_none() && self.markdown_preview_open && self.supports_markdown_preview()
     }
 
     pub fn is_dirty(&self) -> bool {

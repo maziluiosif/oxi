@@ -283,6 +283,7 @@ fn the_scratchpad_is_one_document_any_worktree_can_have_as_a_tab() {
         .editor
         .active_document_mut()
         .unwrap()
+        .tab
         .viewport_anchor_line = 42;
 
     app.select_session_in_workspace(1, 0);
@@ -294,7 +295,7 @@ fn the_scratchpad_is_one_document_any_worktree_can_have_as_a_tab() {
     assert_eq!(shown(&app), "Scratchpad");
     let scratchpads = || app.conv.editor.documents.iter().filter(|d| d.is_scratchpad);
     assert_eq!(scratchpads().count(), 1);
-    assert_eq!(scratchpads().next().unwrap().viewport_anchor_line, 42);
+    assert_eq!(scratchpads().next().unwrap().tab.viewport_anchor_line, 42);
 
     app.request_close_tab(tab(&app, "Scratchpad").tab());
     frame(&mut app);
@@ -309,6 +310,7 @@ fn the_scratchpad_is_one_document_any_worktree_can_have_as_a_tab() {
             .editor
             .active_document()
             .unwrap()
+            .tab
             .viewport_anchor_line,
         42,
         "still the same document"

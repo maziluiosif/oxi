@@ -62,7 +62,7 @@ impl OxiApp {
             return;
         };
         // A diff shows the file's changes, not its preview.
-        if document.diff.is_some() || !document.supports_markdown_preview() {
+        if document.tab.diff.is_some() || !document.supports_markdown_preview() {
             return;
         }
         let preview_on = document.markdown_preview_open;

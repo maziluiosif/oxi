@@ -813,9 +813,9 @@ impl OxiApp {
             // and keeps the primary one, like Sublime. Focus stays in (or returns to) the
             // editing surface.
             if let Some(document) = self.conv.editor.active_document_mut()
-                && document.view.completion.take().is_none()
+                && document.tab.completion.take().is_none()
             {
-                document.view.extra.clear();
+                document.tab.extra.clear();
             }
             self.conv.editor.focus_editor_next_frame = true;
         } else if escape && !self.confirm_prompt_open() && self.active_pending_approval().is_none()

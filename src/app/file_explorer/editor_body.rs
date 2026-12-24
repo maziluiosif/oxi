@@ -92,6 +92,7 @@ impl OxiApp {
             && (std::mem::take(&mut self.conv.editor.focus_editor_next_frame)
                 || focus_editor_for_find);
         let logical_line_count = self.conv.editor.documents[index]
+            .tab
             .minimap_cache
             .as_ref()
             .map_or_else(
@@ -118,7 +119,7 @@ impl OxiApp {
         const GUTTER_RIGHT_PADDING: f32 = 12.0;
         // Sublime's fold arrows sit between the line numbers and the text.
         // A diff pane has no folds: keep its numbers aligned with the base pane's.
-        let fold_w = if self.conv.editor.documents[index].diff.is_some() {
+        let fold_w = if self.conv.editor.documents[index].tab.diff.is_some() {
             0.0
         } else {
             14.0
@@ -147,6 +148,7 @@ impl OxiApp {
             let document = &mut self.conv.editor.documents[index];
             let revision = document.content_revision;
             document
+                .tab
                 .diff
                 .as_mut()
                 .filter(|diff| diff.source.editable() && diff.ready())
@@ -223,7 +225,7 @@ impl OxiApp {
             // Splits both texts into lines: once per edit (the cache is reset with the text),
             // not on every frame.
             let document = &mut self.conv.editor.documents[index];
-            match &document.layout_cache.live_git_lines {
+            match &document.tab.layout_cache.live_git_lines {
                 Some((disk, live)) if *disk == disk_git_line_changes => live.clone(),
                 _ => {
                     let live = live_git_line_changes(
@@ -231,7 +233,7 @@ impl OxiApp {
                         &document.saved_content,
                         &document.content,
                     );
-                    document.layout_cache.live_git_lines =
+                    document.tab.layout_cache.live_git_lines =
                         Some((disk_git_line_changes, live.clone()));
                     live
                 }
@@ -263,10 +265,11 @@ impl OxiApp {
             f32::INFINITY.to_bits()
         };
         let resize_anchor = self.conv.editor.documents[index]
+            .tab
             .viewport_width_bits
             .filter(|width| *width != prospective_width_bits)
-            .map(|_| self.conv.editor.documents[index].viewport_anchor_line);
-        self.conv.editor.documents[index].viewport_width_bits = Some(prospective_width_bits);
+            .map(|_| self.conv.editor.documents[index].tab.viewport_anchor_line);
+        self.conv.editor.documents[index].tab.viewport_width_bits = Some(prospective_width_bits);
         let mut goto_definition_byte = None;
         let mut editor_selection = None;
         let mut add_to_chat_picked = false;
@@ -308,7 +311,7 @@ impl OxiApp {
                         // minus one line. The extra space still takes clicks and drags (mapped
                         // to the end of the text below). It trails the text by a frame, which
                         // only shows as one line of slack while typing.
-                        let past_end_rows = match &document.layout_cache.geometry {
+                        let past_end_rows = match &document.tab.layout_cache.geometry {
                             Some(galley) if prefs.scroll_past_end && diff_key == 0 => {
                                 let row_height = ui
                                     .fonts_mut(|fonts| {
@@ -324,7 +327,7 @@ impl OxiApp {
                             _ => None,
                         };
                         let editor_id = ui.make_persistent_id("workspace_text_editor");
-                        document.view.text_edit = Some(editor_id);
+                        document.tab.text_edit = Some(editor_id);
                         self.conv
                             .editor
                             .text_edits
@@ -333,7 +336,7 @@ impl OxiApp {
                             // Typing goes to the group in focus, also when that shows something
                             // without keys of its own (an image, a commit).
                             super::editor_commands::leave(ui, editor_id);
-                        } else if let Some(old) = document.view.unseen.take() {
+                        } else if let Some(old) = document.tab.unseen.take() {
                             super::documents::record_replacement(
                                 ui.ctx(),
                                 editor_id,
@@ -348,7 +351,7 @@ impl OxiApp {
                         // The completion list takes Up/Down/Enter/Tab while it is open.
                         let focused = ui.memory(|memory| memory.has_focus(editor_id));
                         let mut completed = false;
-                        let list_pick = match document.view.completion.as_mut() {
+                        let list_pick = match document.tab.completion.as_mut() {
                             Some(open) if focused => match ui
                                 .input_mut(|input| super::completion::take_list_keys(input, open))
                             {
@@ -358,8 +361,8 @@ impl OxiApp {
                             _ => None,
                         };
                         if let Some(word) =
-                            list_pick.or_else(|| document.view.completion_pick.take())
-                            && let Some(open) = document.view.completion.take()
+                            list_pick.or_else(|| document.tab.completion_pick.take())
+                            && let Some(open) = document.tab.completion.take()
                             && let Some(mut state) = TextEdit::load_state(ui.ctx(), editor_id)
                             && let Some(range) = state.cursor.char_range()
                         {
@@ -416,13 +419,7 @@ impl OxiApp {
                             ui.ctx().request_repaint();
                         }
                         let typed = super::multi_cursor::handle_typing(
-                            ui,
-                            editor_id,
-                            &mut document.content,
-                            &mut document.view,
-                            document.content_revision,
-                            &extension,
-                            chord_k,
+                            ui, editor_id, document, &extension, chord_k,
                         );
                         let mut previous_minimap = None;
                         let typed_text = typed.as_ref().is_some_and(|typed| typed.edited);
@@ -430,7 +427,7 @@ impl OxiApp {
                             previous_minimap = mark_document_edited(document);
                         }
                         if typed.is_some() {
-                            document.view.extra_revision = document.content_revision;
+                            document.tab.extra_revision = document.content_revision;
                         }
                         let command = super::editor_commands::handle_editor_commands(
                             ui,
@@ -460,8 +457,8 @@ impl OxiApp {
                         let revision = document.content_revision;
                         let pixels_per_point_bits = ui.ctx().pixels_per_point().to_bits();
                         let allow_layout_cache = !has_mutating_text_input(ui);
-                        let layout_cache = &mut document.layout_cache;
-                        let diff_slot = &mut document.diff;
+                        let layout_cache = &mut document.tab.layout_cache;
+                        let diff_slot = &mut document.tab.diff;
                         // TextEdit moves the caret on any button press, so a right-click
                         // would drop the selection the context menu acts on. Keep it.
                         let selection_before_secondary_press = ui
@@ -646,10 +643,10 @@ impl OxiApp {
                                     && !input.modifiers.shift
                             });
                             if add {
-                                document.view.extra.push(previous);
-                                document.view.extra_revision = document.content_revision;
+                                document.tab.extra.push(previous);
+                                document.tab.extra_revision = document.content_revision;
                             } else {
-                                document.view.extra.clear();
+                                document.tab.extra.clear();
                             }
                         }
                         if output.response.changed() {
@@ -831,12 +828,12 @@ impl OxiApp {
                             && output.response.hovered()
                             && let Some(pointer) = ui.input(|input| input.pointer.interact_pos())
                         {
-                            document.view.column_drag = Some(pointer - output.galley_pos);
+                            document.tab.column_drag = Some(pointer - output.galley_pos);
                         }
                         if !down {
-                            document.view.column_drag = None;
+                            document.tab.column_drag = None;
                         }
-                        if let Some(start) = document.view.column_drag
+                        if let Some(start) = document.tab.column_drag
                             && let Some(pointer) = ui.input(|input| input.pointer.interact_pos())
                         {
                             let current = pointer - output.galley_pos;
@@ -887,8 +884,8 @@ impl OxiApp {
                                 output.state.cursor.set_char_range(Some(caret));
                                 output.state.clone().store(ui.ctx(), output.response.id);
                                 output.cursor_range = Some(caret);
-                                document.view.extra = sels;
-                                document.view.extra_revision = document.content_revision;
+                                document.tab.extra = sels;
+                                document.tab.extra_revision = document.content_revision;
                             }
                         }
 
@@ -949,20 +946,19 @@ impl OxiApp {
                         if let Some(line) = active_line {
                             document.view.last_caret_line = line;
                         }
-                        document.view.galley_pos = output.galley_pos;
+                        document.tab.galley_pos = output.galley_pos;
                         // Word completion under a single caret.
                         if prefs.auto_complete && diff_key == 0 {
                             let single = output
                                 .cursor_range
-                                .filter(|range| range.is_empty() && document.view.extra.is_empty())
+                                .filter(|range| range.is_empty() && document.tab.extra.is_empty())
                                 .map(|range| {
                                     char_index_to_byte(&document.content, range.primary.index.0)
                                 });
                             let typed_now = typed_text || (output.response.changed() && !completed);
-                            let view = &mut document.view;
                             super::completion::update(
-                                &mut view.completion,
-                                &mut view.words,
+                                &mut document.tab.completion,
+                                &mut document.view.words,
                                 &document.content,
                                 document.content_revision,
                                 // A press on the list itself takes focus from the editor; keep
@@ -976,7 +972,7 @@ impl OxiApp {
                                 typed_now,
                             );
                             if let (Some(open), Some(range)) =
-                                (view.completion.as_mut(), output.cursor_range)
+                                (document.tab.completion.as_mut(), output.cursor_range)
                             {
                                 let caret = output
                                     .galley
@@ -988,12 +984,12 @@ impl OxiApp {
                                     caret,
                                     open,
                                 ) {
-                                    view.completion_pick = Some(word);
+                                    document.tab.completion_pick = Some(word);
                                     ui.ctx().request_repaint();
                                 }
                             }
                         } else {
-                            document.view.completion = None;
+                            document.tab.completion = None;
                         }
                         // Cmd+click adds a caret (Sublime); Cmd+Alt+click goes to the definition.
                         let definition_modifier = ui.input(|input| {
@@ -1036,7 +1032,7 @@ impl OxiApp {
                         let has_selection =
                             output.cursor_range.is_some_and(|range| !range.is_empty());
                         // A diff has nothing to add as a whole.
-                        let add_to_chat = (has_selection || document.diff.is_none())
+                        let add_to_chat = (has_selection || document.tab.diff.is_none())
                             .then(|| add_to_chat_label(has_selection));
                         if navigation_supported || add_to_chat.is_some() {
                             output.response.context_menu(|ui| {
@@ -1123,22 +1119,23 @@ impl OxiApp {
                             output.galley_pos,
                             viewport_clip,
                         );
-                        let cached_lines = &document.layout_cache.syntax_lines;
+                        let cached_lines = &document.tab.layout_cache.syntax_lines;
                         let can_reuse_syntax = hovered_definition.is_none()
-                            && document.layout_cache.syntax_palette
+                            && document.tab.layout_cache.syntax_palette
                                 == crate::theme::palette_generation()
-                            && document.layout_cache.revision == document.content_revision
-                            && document.layout_cache.wrap_width_bits == wrap_width_bits
-                            && document.layout_cache.pixels_per_point_bits == pixels_per_point_bits
+                            && document.tab.layout_cache.revision == document.content_revision
+                            && document.tab.layout_cache.wrap_width_bits == wrap_width_bits
+                            && document.tab.layout_cache.pixels_per_point_bits
+                                == pixels_per_point_bits
                             && cached_lines.start <= window.visible.start
                             && cached_lines.end >= window.visible.end;
                         let mut highlight_pending = false;
-                        let mut syntax_lines = document.layout_cache.syntax_lines.clone();
+                        let mut syntax_lines = document.tab.layout_cache.syntax_lines.clone();
                         // A whole-document colored job, when one is at hand for free (the
                         // syntect path); the minimap reuses it for its colors.
                         let mut full_job = None;
                         let visible_galley = if can_reuse_syntax {
-                            document.layout_cache.syntax.as_ref().map(Arc::clone)
+                            document.tab.layout_cache.syntax.as_ref().map(Arc::clone)
                         } else {
                             None
                         }
@@ -1248,14 +1245,14 @@ impl OxiApp {
                             // wrap width as current and corrupt both caches.
                             if hovered_definition.is_none()
                                 && !highlight_pending
-                                && document.layout_cache.revision == document.content_revision
-                                && document.layout_cache.wrap_width_bits == wrap_width_bits
-                                && document.layout_cache.pixels_per_point_bits
+                                && document.tab.layout_cache.revision == document.content_revision
+                                && document.tab.layout_cache.wrap_width_bits == wrap_width_bits
+                                && document.tab.layout_cache.pixels_per_point_bits
                                     == pixels_per_point_bits
                             {
-                                document.layout_cache.syntax = Some(Arc::clone(&galley));
-                                document.layout_cache.syntax_lines = syntax_lines.clone();
-                                document.layout_cache.syntax_palette =
+                                document.tab.layout_cache.syntax = Some(Arc::clone(&galley));
+                                document.tab.layout_cache.syntax_lines = syntax_lines.clone();
+                                document.tab.layout_cache.syntax_palette =
                                     crate::theme::palette_generation();
                             }
                             galley
@@ -1263,19 +1260,24 @@ impl OxiApp {
                         minimap::refresh(ui.ctx(), document, &extension, full_job.as_ref());
                         minimap::carry_layout_over_edit(
                             previous_minimap.take(),
-                            &mut document.minimap_cache,
+                            &mut document.tab.minimap_cache,
                         );
                         minimap::ensure_layout(
                             ui.ctx(),
                             document
+                                .tab
                                 .minimap_cache
                                 .as_mut()
                                 .expect("editor geometry was just prepared"),
                             &output.galley,
                             editor_text_width,
-                            document.layout_cache.edited_at.is_some_and(|edited_at| {
-                                edited_at.elapsed() < minimap::RECOLOR_AFTER_EDIT
-                            }),
+                            document
+                                .tab
+                                .layout_cache
+                                .edited_at
+                                .is_some_and(|edited_at| {
+                                    edited_at.elapsed() < minimap::RECOLOR_AFTER_EDIT
+                                }),
                         );
                         paint_indent_guides(
                             ui,
@@ -1283,6 +1285,7 @@ impl OxiApp {
                             output.galley_pos,
                             viewport_clip,
                             &document
+                                .tab
                                 .minimap_cache
                                 .as_ref()
                                 .expect("editor geometry was just prepared")
@@ -1294,7 +1297,7 @@ impl OxiApp {
                         // gets a full-width tint; unchanged lines retain the normal editor
                         // background, so the boundary between the two is immediately visible.
                         if let Some(decor) = &diff_decor
-                            && let Some(diff) = document.diff.as_mut()
+                            && let Some(diff) = document.tab.diff.as_mut()
                         {
                             // The changes the text was just laid out with, which the alignment's
                             // spans are indexed by (newer than `diff_decor` after a keystroke).
@@ -1449,7 +1452,7 @@ impl OxiApp {
                             paint_selection(&selection_painter, &selection_rects, selection_color);
                         }
                         let extra_ranges: Vec<egui::text::CCursorRange> = document
-                            .view
+                            .tab
                             .extra
                             .iter()
                             .map(|sel| {
@@ -1494,7 +1497,7 @@ impl OxiApp {
                         let mut window_top =
                             syntax_window::line_top(&output.galley, syntax_lines.start);
                         let visible_galley =
-                            match document.diff.as_ref().filter(|_| diff_decor.is_some()) {
+                            match document.tab.diff.as_ref().filter(|_| diff_decor.is_some()) {
                                 Some(diff) => {
                                     // From line 0, `apply_gaps` keeps the gap above that line
                                     // (a change at the top of the file), so the window goes at
@@ -1581,7 +1584,7 @@ impl OxiApp {
                             && cursor_range.is_empty()
                         {
                             let caret = cursor_range.primary.index.0;
-                            let pair = match document.layout_cache.bracket_pair {
+                            let pair = match document.tab.layout_cache.bracket_pair {
                                 Some((cached, pair)) if cached == caret => pair,
                                 _ => {
                                     let content = document.content.as_str();
@@ -1595,7 +1598,7 @@ impl OxiApp {
                                             super::editor_text::char_index(content, b),
                                         )
                                     });
-                                    document.layout_cache.bracket_pair = Some((caret, pair));
+                                    document.tab.layout_cache.bracket_pair = Some((caret, pair));
                                     pair
                                 }
                             };
@@ -1739,11 +1742,13 @@ impl OxiApp {
             }
 
             if resize_anchor.is_none() {
-                self.conv.editor.documents[index].viewport_anchor_line = scroll_output.inner.6.0;
+                self.conv.editor.documents[index].tab.viewport_anchor_line =
+                    scroll_output.inner.6.0;
             }
 
             let gutter_clip = gutter_rect.intersect(ui.clip_rect());
             if let Some(diff) = self.conv.editor.documents[index]
+                .tab
                 .diff
                 .as_mut()
                 .filter(|_| diff_decor.is_some())
@@ -2012,6 +2017,7 @@ impl OxiApp {
                 );
                 let content_top = scroll_output.inner_rect.top() - scroll_output.state.offset.y;
                 let spans: Vec<_> = self.conv.editor.documents[index]
+                    .tab
                     .diff
                     .as_ref()
                     .map(|diff| {
@@ -2052,6 +2058,7 @@ impl OxiApp {
                 editor_text_width,
                 scroll_output.inner.2,
                 self.conv.editor.documents[index]
+                    .tab
                     .minimap_cache
                     .as_ref()
                     .expect("minimap geometry is prepared during editor rendering"),
@@ -2129,19 +2136,20 @@ pub(super) fn forget_layout(
     // we don't rescan 40k lines of indentation on every keystroke; `minimap::refresh` rebuilds
     // both indentation and syntax colors once typing settles.
     let defer_minimap = document
+        .tab
         .minimap_cache
         .as_ref()
         .is_some_and(|m| m.line_count > 1_000);
-    document.layout_cache = EditorLayoutCache {
+    document.tab.layout_cache = EditorLayoutCache {
         edited_at: Some(std::time::Instant::now()),
-        lines: document.layout_cache.lines.take(),
+        lines: document.tab.layout_cache.lines.take(),
         minimap_placeholder: defer_minimap,
         ..Default::default()
     };
     if defer_minimap {
         None
     } else {
-        document.minimap_cache.take()
+        document.tab.minimap_cache.take()
     }
 }
 
@@ -2223,13 +2231,9 @@ mod tests {
             syntax_state: None,
             content_revision: 0,
             dirty: false,
-            layout_cache: EditorLayoutCache::default(),
-            minimap_cache: None,
             view: Default::default(),
-            viewport_width_bits: None,
-            viewport_anchor_line: 0,
+            tab: Default::default(),
             media: None,
-            diff: None,
         };
         app.restore_layouts();
         app.conv.editor.documents.push(doc);
@@ -2337,13 +2341,9 @@ mod tests {
             syntax_state: None,
             content_revision: 0,
             dirty: false,
-            layout_cache: EditorLayoutCache::default(),
-            minimap_cache: None,
             view: Default::default(),
-            viewport_width_bits: None,
-            viewport_anchor_line: 0,
+            tab: Default::default(),
             media: None,
-            diff: None,
         };
         app.restore_layouts();
         app.conv.editor.documents.push(doc);
@@ -2403,7 +2403,7 @@ mod tests {
         add_to_chat::add_editor_selection(&mut window, &folder);
         // Kept while another field has the keys, unlike `editor_selection_chars`.
         let document = window.state().conv.editor.active_document().unwrap();
-        let text = document.view.text_edit.unwrap();
+        let text = document.tab.text_edit.unwrap();
         let selected = |window: &egui_kittest::Harness<'_, OxiApp>| {
             let state = egui::TextEdit::load_state(&window.ctx, text).unwrap();
             let selection = state.cursor.char_range().unwrap();

@@ -21,7 +21,6 @@ use eframe::egui;
 use super::super::OxiApp;
 use super::super::layout::{DiskStamp, Draft, TabId, TabKey, persist};
 use super::super::state::EditorDocument;
-use super::EditorLayoutCache;
 use super::file_tabs::document_key;
 use super::untitled::untitled_name;
 
@@ -383,13 +382,9 @@ fn document(
         syntax_state: None,
         content_revision: 0,
         dirty,
-        layout_cache: EditorLayoutCache::default(),
-        minimap_cache: None,
         view: Default::default(),
-        viewport_width_bits: None,
-        viewport_anchor_line: 0,
+        tab: Default::default(),
         media: None,
-        diff: None,
     }
 }
 

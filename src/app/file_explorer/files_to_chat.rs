@@ -112,6 +112,7 @@ fn takes_selection(document: &EditorDocument) -> bool {
     document.media.is_none()
         && !document.shows_markdown_preview()
         && document
+            .tab
             .diff
             .as_ref()
             .is_none_or(|diff| diff.source.editable())

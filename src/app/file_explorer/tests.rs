@@ -1,5 +1,4 @@
 use super::super::state::{EditorDocument, EditorState};
-use super::EditorLayoutCache;
 use std::path::PathBuf;
 
 fn document(path: PathBuf) -> EditorDocument {
@@ -16,13 +15,9 @@ fn document(path: PathBuf) -> EditorDocument {
         syntax_state: None,
         content_revision: 0,
         dirty: true,
-        layout_cache: EditorLayoutCache::default(),
-        minimap_cache: None,
         view: Default::default(),
-        viewport_width_bits: None,
-        viewport_anchor_line: 0,
+        tab: Default::default(),
         media: None,
-        diff: None,
     }
 }
 
