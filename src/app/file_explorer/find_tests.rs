@@ -8,12 +8,10 @@ use crate::agent::ApprovalDecision;
 use crate::app::OxiApp;
 use crate::app::add_to_chat::tests::{Folder, app, composer_focused};
 use crate::app::conversation::find_tests::{
-    CMD, Window, ask_approval, bars, click, close_button, count, fields, press, type_and_enter,
-    type_text, window_of,
+    CMD, NONE, Window, ask_approval, bars, click, close_button, count, fields, press,
+    type_and_enter, type_text, window_of,
 };
 use crate::app::layout::{Command, DiffSource};
-
-const NONE: Modifiers = Modifiers::NONE;
 
 /// What opens the bar with the Replace row.
 const REPLACE: (Modifiers, Key) = if cfg!(target_os = "macos") {

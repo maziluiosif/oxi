@@ -17,31 +17,35 @@ use crate::model::{AssistantBlock, ChatMessage};
 use crate::settings::RightSidebarTab;
 
 pub(crate) const CMD: egui::Modifiers = egui::Modifiers::COMMAND;
-const CMD_SHIFT: egui::Modifiers = CMD.plus(egui::Modifiers::SHIFT);
-const NONE: egui::Modifiers = egui::Modifiers::NONE;
+pub(crate) const CMD_SHIFT: egui::Modifiers = CMD.plus(egui::Modifiers::SHIFT);
+pub(crate) const NONE: egui::Modifiers = egui::Modifiers::NONE;
 
 pub(crate) type Window = Harness<'static, OxiApp>;
 
 /// The window without its status bar, which asks for the subscriptions' usage with the logins of
 /// whoever runs the tests.
 pub(crate) fn window_of(app: OxiApp) -> Window {
-    let mut window = Harness::builder()
-        .with_size(egui::vec2(1100.0, 700.0))
-        .build_ui_state(
-            |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
-                0 => crate::theme::apply_theme(ui.ctx(), "dark"),
-                1 | 2 => {}
-                _ => {
-                    app.follow_layout();
-                    app.follow_file_tabs(true);
-                    replay(app, ui.ctx());
-                    app.handle_app_keys(ui.ctx());
-                    app.render_main_area(ui);
-                    app.render_file_picker(ui.ctx());
-                }
-            },
-            app,
-        );
+    window_sized(app, egui::vec2(1100.0, 700.0))
+}
+
+pub(crate) fn window_sized(app: OxiApp, size: egui::Vec2) -> Window {
+    let mut window = Harness::builder().with_size(size).build_ui_state(
+        |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
+            0 => crate::theme::apply_theme(ui.ctx(), "dark"),
+            1 | 2 => {}
+            _ => {
+                app.follow_layout();
+                app.follow_file_tabs(true);
+                replay(app, ui.ctx());
+                app.handle_app_keys(ui.ctx());
+                app.sync_terminal_tabs(ui.ctx());
+                app.render_main_area(ui);
+                app.render_file_picker(ui.ctx());
+                app.render_confirm_prompt(ui.ctx());
+            }
+        },
+        app,
+    );
     window.run_steps(6);
     window
 }
@@ -115,7 +119,7 @@ pub(crate) fn close_button(window: &Window, field: egui::Rect) -> egui::Rect {
 }
 
 /// What the field of the only bar holds. `None` while no bar shows.
-fn query(window: &Window) -> Option<String> {
+pub(crate) fn query(window: &Window) -> Option<String> {
     let fields = fields(window);
     assert!(fields.len() < 2);
     Some(fields.first()?.value().unwrap_or_default())
@@ -670,7 +674,7 @@ fn escape_closes_the_chats_bar_before_the_find_of_a_file_beside_it() {
     assert!(file_find(&window), "the file keeps its own");
 }
 
-fn option_on(window: &Window, name: &str) -> bool {
+pub(crate) fn option_on(window: &Window, name: &str) -> bool {
     window.get_by_label(name).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
 
@@ -716,7 +720,7 @@ fn a_regular_expression_searches_the_markdown_source_one_text_block_at_a_time() 
 }
 
 /// Presses ⌥⌘ and `key`, Alt elsewhere.
-fn press_option(window: &mut Window, key: egui::Key) {
+pub(crate) fn press_option(window: &mut Window, key: egui::Key) {
     let option = if cfg!(target_os = "macos") {
         CMD.plus(egui::Modifiers::MAC_CMD)
             .plus(egui::Modifiers::ALT)

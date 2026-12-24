@@ -2,49 +2,18 @@
 //! bar and the terminal show.
 
 use eframe::egui;
-use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 
-use crate::agent::ApprovalDecision;
 use crate::app::OxiApp;
 use crate::app::add_to_chat::tests as chat;
-use crate::app::conversation::find_tests::type_and_enter;
+use crate::app::conversation::find_tests::{
+    CMD, CMD_SHIFT, NONE, Window, ask_approval, count, option_on, press, press_option, query,
+    type_and_enter, type_text, window_of, window_sized,
+};
 use crate::app::layout::{Command, TabId};
 use crate::app::terminal_tabs::KeyFocus;
 use crate::terminal::TerminalSession;
 use crate::terminal::test_support::{echoing, running, shown, start, wait_for};
-
-const CMD: egui::Modifiers = egui::Modifiers::COMMAND;
-const CMD_SHIFT: egui::Modifiers = CMD.plus(egui::Modifiers::SHIFT);
-const NONE: egui::Modifiers = egui::Modifiers::NONE;
-
-/// The window without its status bar, which asks for the subscriptions' usage with the logins of
-/// whoever runs the tests.
-fn window_of(app: OxiApp) -> Harness<'static, OxiApp> {
-    window_sized(app, egui::vec2(1100.0, 700.0))
-}
-
-fn window_sized(app: OxiApp, size: egui::Vec2) -> Harness<'static, OxiApp> {
-    let mut window = Harness::builder().with_size(size).build_ui_state(
-        |ui, app: &mut OxiApp| match ui.ctx().cumulative_frame_nr() {
-            0 => crate::theme::apply_theme(ui.ctx(), "dark"),
-            1 | 2 => {}
-            _ => {
-                app.follow_layout();
-                app.follow_file_tabs(true);
-                chat::shortcut::replay(app, ui.ctx());
-                app.handle_app_keys(ui.ctx());
-                app.sync_terminal_tabs(ui.ctx());
-                app.render_main_area(ui);
-                app.render_file_picker(ui.ctx());
-                app.render_confirm_prompt(ui.ctx());
-            }
-        },
-        app,
-    );
-    window.run_steps(6);
-    window
-}
 
 /// A terminal that has printed `text` (a `printf` format) and "<ready>", and then shows every byte
 /// it gets: Ctrl+G as `^G`.
@@ -66,7 +35,7 @@ fn open_printing_tab(app: &mut OxiApp, run: &str) -> TabId {
 }
 
 /// Prints `lines` in terminal tab `tab`, and waits for the last of them to show.
-fn print(window: &mut Harness<'_, OxiApp>, tab: TabId, lines: &[String]) {
+fn print(window: &mut Window, tab: TabId, lines: &[String]) {
     let root = window.state().layout_root(0);
     let session = window.state_mut().terminal_tabs.session_mut(&root, tab);
     let session = session.expect("the shell runs");
@@ -76,36 +45,20 @@ fn print(window: &mut Harness<'_, OxiApp>, tab: TabId, lines: &[String]) {
     wait_for(session, lines.last().unwrap());
 }
 
-fn session<'a>(window: &'a Harness<'_, OxiApp>, tab: TabId) -> &'a TerminalSession {
+fn session(window: &Window, tab: TabId) -> &TerminalSession {
     let app = window.state();
     let session = app.terminal_tabs.session(&app.layout_root(0), tab);
     session.expect("the shell runs")
 }
 
-fn press(window: &mut Harness<'_, OxiApp>, modifiers: egui::Modifiers, key: egui::Key) {
-    window.key_press_modifiers(modifiers, key);
-    window.run_steps(3);
-}
-
-fn type_text(window: &mut Harness<'_, OxiApp>, text: &str) {
-    window.event(egui::Event::Text(text.to_owned()));
-    window.run_steps(3);
-}
-
-/// What the find bar's field holds. `None` while no bar shows.
-fn query(window: &Harness<'_, OxiApp>) -> Option<String> {
-    let field = window.query_by_role(egui::accesskit::Role::TextInput)?;
-    Some(field.value().unwrap_or_default())
-}
-
-fn field_focused(window: &Harness<'_, OxiApp>) -> bool {
+fn field_focused(window: &Window) -> bool {
     window
         .query_by_role(egui::accesskit::Role::TextInput)
         .is_some_and(|field| field.is_focused())
 }
 
 /// Every text painted in the last frame, with its position.
-fn painted(window: &Harness<'_, OxiApp>) -> Vec<(egui::Pos2, String)> {
+fn painted(window: &Window) -> Vec<(egui::Pos2, String)> {
     fn collect(shape: &egui::Shape, out: &mut Vec<(egui::Pos2, String)>) {
         match shape {
             egui::Shape::Text(text) => out.push((text.pos, text.galley.text().to_owned())),
@@ -120,19 +73,9 @@ fn painted(window: &Harness<'_, OxiApp>) -> Vec<(egui::Pos2, String)> {
     out
 }
 
-/// The bar's count: "2 of 3", "No matches" or "Invalid pattern". `None` when it shows none.
-fn count(window: &Harness<'_, OxiApp>) -> Option<String> {
-    painted(window).into_iter().find_map(|(_, text)| {
-        let of =
-            |(n, total): (&str, &str)| n.parse::<u32>().is_ok() && total.parse::<u32>().is_ok();
-        let says = ["No matches", "Invalid pattern"].contains(&text.as_str());
-        (says || text.split_once(" of ").is_some_and(of)).then_some(text)
-    })
-}
-
 /// Where the button called `name` of the only bar is. A notice in the window can have a "Close"
 /// button too.
-fn bar_button(window: &Harness<'_, OxiApp>, name: &str) -> egui::Rect {
+fn bar_button(window: &Window, name: &str) -> egui::Rect {
     let field = window.get_by_role(egui::accesskit::Role::TextInput).rect();
     let buttons = window.query_all_by_label(name).map(|button| button.rect());
     let mut in_row = buttons.filter(|button| {
@@ -142,7 +85,7 @@ fn bar_button(window: &Harness<'_, OxiApp>, name: &str) -> egui::Rect {
 }
 
 /// The terminal lines with a highlighted match, and the one with the current match.
-fn highlighted(window: &Harness<'_, OxiApp>) -> (Vec<String>, Option<String>) {
+fn highlighted(window: &Window) -> (Vec<String>, Option<String>) {
     let accent = crate::theme::c_accent();
     let (other, current) = (accent.linear_multiply(0.22), accent.linear_multiply(0.48));
     let painted = painted(window);
@@ -280,30 +223,11 @@ fn enter_and_cmd_g_step_through_the_matches_and_escape_goes_back_to_the_terminal
     assert!(shell.ends_with("<ready>typed"), "none of the keys: {shell}");
 }
 
-/// The chat at `key` asks to run a command. Its answer arrives on the returned channel.
-fn ask_approval(
-    app: &mut OxiApp,
-    key: crate::app::SessionKey,
-) -> std::sync::mpsc::Receiver<ApprovalDecision> {
-    let (answer, answers) = std::sync::mpsc::channel();
-    let run = app.run_state_mut(key);
-    run.waiting_response = true;
-    run.approval_tx = Some(answer);
-    run.pending_approval = Some(crate::app::PendingApproval {
-        name: "bash".into(),
-        summary: "cargo test".into(),
-        allow_prefix: None,
-        elicitation: None,
-    });
-    answers
-}
-
 #[test]
 fn enter_and_escape_in_the_find_bar_do_not_answer_the_approval_of_the_chat_beside_it() {
     for chat_on_the_left in [true, false] {
         let folder = chat::Folder::new();
         let mut app = chat::app(&folder);
-        let chat = app.session_key(0, 0);
         let tab = open_terminal_tab(&mut app, "error one\\r\\nerror two");
         let on_the_right = if chat_on_the_left {
             tab
@@ -313,7 +237,7 @@ fn enter_and_escape_in_the_find_bar_do_not_answer_the_approval_of_the_chat_besid
         app.apply_layout(0, Command::MoveToOther(on_the_right));
         app.select_session_in_workspace(0, 0);
         app.show_terminal_tab(tab);
-        let answers = ask_approval(&mut app, chat);
+        let answers = ask_approval(&mut app, 0);
         let mut window = window_of(app);
         let card = window.get_by_label("Allow once").rect().center().x;
         assert_eq!(card < 550.0, chat_on_the_left);
@@ -339,7 +263,7 @@ fn each_terminal_tab_keeps_its_own_search_across_tab_and_worktree_switches() {
     let first = open_terminal_tab(&mut app, "error one\\r\\nerror two\\r\\nerror three");
     let second = open_terminal_tab(&mut app, "warning one\\r\\nwarning two");
     let mut window = window_of(app);
-    let show = |window: &mut Harness<'_, OxiApp>, tab| {
+    let show = |window: &mut Window, tab| {
         window.state_mut().show_terminal_tab(tab);
         window.run_steps(3);
     };
@@ -372,7 +296,7 @@ fn each_terminal_tab_keeps_its_own_search_across_tab_and_worktree_switches() {
 }
 
 /// The middle of the terminal in front, wherever the keys are.
-fn terminal_centre(window: &Harness<'_, OxiApp>) -> egui::Pos2 {
+fn terminal_centre(window: &Window) -> egui::Pos2 {
     let ready = painted(window)
         .into_iter()
         .find(|(_, text)| text.contains("<ready>"));
@@ -381,7 +305,7 @@ fn terminal_centre(window: &Harness<'_, OxiApp>) -> egui::Pos2 {
 }
 
 /// Drags the pointer over the terminal's text.
-fn select(window: &mut Harness<'_, OxiApp>, from: egui::Pos2, to: egui::Pos2) {
+fn select(window: &mut Window, from: egui::Pos2, to: egui::Pos2) {
     window.hover_at(from);
     window.run_steps(1);
     window.drag_at(from);
@@ -650,17 +574,17 @@ fn the_current_match_stays_when_the_oldest_output_is_dropped_for_the_new() {
 }
 
 /// The query field of the only bar.
-fn field(window: &Harness<'_, OxiApp>) -> egui::Rect {
+fn field(window: &Window) -> egui::Rect {
     window.get_by_role(egui::accesskit::Role::TextInput).rect()
 }
 
 /// Whether the bar is in the upper half of the window.
-fn bar_at_top(window: &Harness<'_, OxiApp>) -> bool {
+fn bar_at_top(window: &Window) -> bool {
     field(window).center().y < 350.0
 }
 
 /// Where the current match is highlighted, a rectangle for each row.
-fn current_match(window: &Harness<'_, OxiApp>) -> Vec<egui::Rect> {
+fn current_match(window: &Window) -> Vec<egui::Rect> {
     let fill = crate::theme::c_accent().linear_multiply(0.48);
     let shapes = window.output().shapes.iter();
     let rects = shapes.filter_map(|clipped| match &clipped.shape {
@@ -670,24 +594,7 @@ fn current_match(window: &Harness<'_, OxiApp>) -> Vec<egui::Rect> {
     rects.collect()
 }
 
-fn option_on(window: &Harness<'_, OxiApp>, name: &str) -> bool {
-    use egui_kittest::kittest::NodeT as _;
-    let toggle = window.get_by_label(name);
-    toggle.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
-}
-
-/// Presses ⌥⌘ and `key`, Alt elsewhere.
-fn press_option(window: &mut Harness<'_, OxiApp>, key: egui::Key) {
-    let option = if cfg!(target_os = "macos") {
-        CMD.plus(egui::Modifiers::MAC_CMD)
-            .plus(egui::Modifiers::ALT)
-    } else {
-        egui::Modifiers::ALT
-    };
-    press(window, option, key);
-}
-
-fn scroll_up(window: &mut Harness<'_, OxiApp>, at: egui::Pos2) {
+fn scroll_up(window: &mut Window, at: egui::Pos2) {
     window.hover_at(at);
     window.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
@@ -710,7 +617,7 @@ fn the_bar_floats_so_opening_and_closing_it_neither_resizes_nor_scrolls_the_term
     press(&mut window, NONE, egui::Key::Escape);
     let at = window.ctx.content_rect().center();
     scroll_up(&mut window, at);
-    let view = |window: &Harness<'_, OxiApp>| {
+    let view = |window: &Window| {
         let session = session(window, tab);
         (session.size(), session.rows_scrolled_up())
     };
@@ -785,14 +692,14 @@ fn a_scrolled_back_view_stays_on_its_rows_while_output_streams_and_the_bar_is_op
     press(&mut window, CMD, egui::Key::F);
     type_text(&mut window, "error");
     press(&mut window, egui::Modifiers::SHIFT, egui::Key::Enter);
-    let current = |window: &Harness<'_, OxiApp>| (highlighted(window).1, current_match(window));
+    let current = |window: &Window| (highlighted(window).1, current_match(window));
     let found = current(&window);
     assert_eq!(found.0.as_deref(), Some("error 50"));
     // The word selected with the mouse moves along with its line.
     let (from, to) = (found.1[0].left_center(), found.1[0].right_center());
     let inside = egui::vec2(2.0, 0.0);
     select(&mut window, from + inside, to - inside);
-    let selected = |window: &Harness<'_, OxiApp>| session(window, tab).selected_line();
+    let selected = |window: &Window| session(window, tab).selected_line();
     assert_eq!(selected(&window).as_deref(), Some("error"));
 
     // More than a screenful.
@@ -1030,7 +937,7 @@ fn the_restart_note_is_below_the_bar_while_that_is_at_the_top() {
     let root = app.layout_root(0);
     app.terminal_tabs.insert_for_test(&root, tab, shell);
     let mut window = window_of(app);
-    let note = |window: &Harness<'_, OxiApp>| window.get_by_label("Shell exited").rect();
+    let note = |window: &Window| window.get_by_label("Shell exited").rect();
     let alone = note(&window);
 
     press(&mut window, CMD, egui::Key::F);
@@ -1085,11 +992,11 @@ fn escape_closes_a_search_whose_bar_has_no_room_and_the_next_one_is_the_shells()
     let mut window = window_of(app);
     press(&mut window, CMD, egui::Key::F);
     type_text(&mut window, "error");
-    let resize = |window: &mut Harness<'_, OxiApp>, width: f32| {
+    let resize = |window: &mut Window, width: f32| {
         window.set_size(egui::vec2(width, 700.0));
         window.run_steps(4);
     };
-    let search_open = |window: &Harness<'_, OxiApp>| {
+    let search_open = |window: &Window| {
         let app = window.state();
         app.terminal_find_bar(tab).unwrap().is_open()
     };
@@ -1158,7 +1065,7 @@ fn two_terminals_side_by_side_each_show_a_bar_and_the_keys_go_to_the_one_in_focu
         press(&mut window, CMD, egui::Key::F);
         type_text(&mut window, query);
     }
-    let counts = |window: &Harness<'_, OxiApp>| {
+    let counts = |window: &Window| {
         let mut found: Vec<_> = painted(window)
             .into_iter()
             .filter(|(_, text)| text.contains(" of "))
