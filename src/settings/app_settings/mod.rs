@@ -196,7 +196,7 @@ pub struct AppSettings {
     /// Optional custom path to a Chromium-based browser binary for the built-in browser.
     #[serde(default)]
     pub browser_binary_path: String,
-    /// Bring a page an agent opens to the front of the group its chat isn't in (ticket 35).
+    /// Bring a page an agent opens to the front of the group its chat isn't in.
     #[serde(default = "default_browser_auto_open")]
     pub browser_auto_open: bool,
     /// Max width of the chat message/composer column. Wider than the sidebar/git panel
