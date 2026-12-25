@@ -2550,7 +2550,8 @@ impl OxiApp {
             true
         } else {
             self.retry_remote_host(&host);
-            self.notify_composer(
+            self.notify_chat(
+                key,
                 "Reconnecting. Answer the approval once the server is back online.",
             );
             false

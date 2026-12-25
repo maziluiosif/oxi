@@ -148,13 +148,13 @@ impl OxiApp {
         };
         let clear_input = |app: &mut OxiApp| {
             app.push_input_history(text);
-            app.current_composer_mut().history_index = None;
-            app.current_composer_mut().history_draft.clear();
-            app.current_composer_mut().input.clear();
+            app.composer_mut(key).leave_history();
+            app.composer_mut(key).input.clear();
         };
         if !self.conv.settings.image_gen.enabled {
             clear_input(self);
-            self.notify_composer(
+            self.notify_chat(
+                key,
                 "Image generation is off. Turn it on in Settings \u{2192} Image generation.",
             );
             self.open_settings_page();
@@ -162,17 +162,18 @@ impl OxiApp {
             return;
         }
         let Some(arg) = arg else {
-            self.notify_composer(USAGE);
-            self.current_composer_mut().input = "/image ".to_string();
+            self.notify_chat(key, USAGE);
+            self.composer_mut(key).input = "/image ".to_string();
             return;
         };
         let args = parse_image_args(&arg);
         if args.prompt.trim().is_empty() {
-            self.notify_composer(USAGE);
+            self.notify_chat(key, USAGE);
             return;
         }
         if self.is_remote_key(key) {
-            self.notify_composer(
+            self.notify_chat(
+                key,
                 "/image runs on this machine, so it isn't available in a remote workspace.",
             );
             return;

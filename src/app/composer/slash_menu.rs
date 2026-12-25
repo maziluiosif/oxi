@@ -53,17 +53,17 @@ struct MenuState {
     scroll: bool,
 }
 
-fn state_id() -> Id {
-    Id::new("composer_slash_menu_state")
+fn state_id(input_id: Id) -> Id {
+    input_id.with("slash_menu")
 }
 
-fn load_state(ctx: &egui::Context) -> MenuState {
-    ctx.data(|d| d.get_temp::<MenuState>(state_id()))
+fn load_state(ctx: &egui::Context, input_id: Id) -> MenuState {
+    ctx.data(|d| d.get_temp::<MenuState>(state_id(input_id)))
         .unwrap_or_default()
 }
 
-fn store_state(ctx: &egui::Context, state: MenuState) {
-    ctx.data_mut(|d| d.insert_temp(state_id(), state));
+fn store_state(ctx: &egui::Context, input_id: Id, state: MenuState) {
+    ctx.data_mut(|d| d.insert_temp(state_id(input_id), state));
 }
 
 /// Commands whose name contains `query` (case-insensitive), prefix matches first.
@@ -109,49 +109,56 @@ fn merge_commands(agent: &[AcpSlashCommand]) -> Vec<AcpSlashCommand> {
 }
 
 impl OxiApp {
-    /// Slash commands advertised by the active ACP agent for this workspace (empty for HTTP
-    /// providers, or before the agent has started once).
-    pub(crate) fn active_acp_commands(&self) -> Arc<Vec<AcpSlashCommand>> {
-        self.acp_commands_for(self.conv.active_workspace)
-    }
-
-    /// Slash commands the ACP agent advertised for a workspace (empty for other providers).
-    pub(crate) fn acp_commands_for(&self, workspace_idx: usize) -> Arc<Vec<AcpSlashCommand>> {
-        let cfg = self.conv.settings.active_config();
+    /// Slash commands the ACP agent of the chat at `key` advertised for its workspace (empty for
+    /// other providers, or before the agent has started once).
+    pub(crate) fn acp_commands_for(&self, key: SessionKey) -> Arc<Vec<AcpSlashCommand>> {
+        let cfg = self.chat_provider_config(key);
         if !cfg.is_acp() {
             return Arc::default();
         }
         crate::agent::acp::available_commands(
             &cfg.effective_acp_command(),
-            std::path::Path::new(&self.conv.workspaces[workspace_idx].root_path),
+            std::path::Path::new(&self.conv.workspaces[key.workspace_idx].root_path),
         )
     }
 
     /// Matches for the command name being typed, or `None` when the menu should be hidden.
-    fn slash_menu_items(&self, ctx: &egui::Context) -> Option<Vec<AcpSlashCommand>> {
-        let query = self.current_composer().input.strip_prefix('/')?;
+    fn slash_menu_items(
+        &self,
+        ctx: &egui::Context,
+        key: SessionKey,
+        input_id: Id,
+    ) -> Option<Vec<AcpSlashCommand>> {
+        let query = self.composer(key).input.strip_prefix('/')?;
         if query.contains(char::is_whitespace)
-            || load_state(ctx).dismissed.as_deref() == Some(self.current_composer().input.as_str())
+            || load_state(ctx, input_id).dismissed.as_deref()
+                == Some(self.composer(key).input.as_str())
         {
             return None;
         }
-        let items = filter_commands(merge_commands(&self.active_acp_commands()), query);
+        let items = filter_commands(merge_commands(&self.acp_commands_for(key)), query);
         (!items.is_empty()).then_some(items)
     }
 
     /// Handle the menu's keys before the `TextEdit` sees them, so Enter/↑/↓/Tab don't also
     /// send, walk input history or move focus. Returns whether the menu is open, in which case
     /// the input must lock focus so Tab stays in it.
-    pub(super) fn slash_menu_keys(&mut self, ui: &mut Ui, input_id: Id, focused: bool) -> bool {
+    pub(super) fn slash_menu_keys(
+        &mut self,
+        ui: &mut Ui,
+        key: SessionKey,
+        input_id: Id,
+        focused: bool,
+    ) -> bool {
         if !focused || self.confirm_prompt_open() {
             return false;
         }
-        let Some(items) = self.slash_menu_items(ui.ctx()) else {
+        let Some(items) = self.slash_menu_items(ui.ctx(), key, input_id) else {
             return false;
         };
-        let mut state = load_state(ui.ctx());
-        if state.input != self.current_composer().input {
-            state.input = self.current_composer().input.clone();
+        let mut state = load_state(ui.ctx(), input_id);
+        if state.input != self.composer(key).input {
+            state.input = self.composer(key).input.clone();
             state.selected = 0;
         }
         state.selected = state.selected.min(items.len() - 1);
@@ -175,12 +182,12 @@ impl OxiApp {
             state.scroll = true;
         }
         if escape {
-            state.dismissed = Some(self.current_composer().input.clone());
+            state.dismissed = Some(self.composer(key).input.clone());
         }
         let selected = items[state.selected].clone();
-        store_state(ui.ctx(), state);
+        store_state(ui.ctx(), input_id, state);
         if tab || enter {
-            self.accept_slash_command(ui.ctx(), input_id, &selected, enter);
+            self.accept_slash_command(ui.ctx(), key, input_id, &selected, enter);
         }
         true
     }
@@ -189,16 +196,17 @@ impl OxiApp {
     fn accept_slash_command(
         &mut self,
         ctx: &egui::Context,
+        key: SessionKey,
         input_id: Id,
         command: &AcpSlashCommand,
         run: bool,
     ) {
-        self.current_composer_mut().input = format!("/{} ", command.name);
+        self.composer_mut(key).input = format!("/{} ", command.name);
         if run && command.hint.is_none() {
-            self.send_message();
+            self.act_in(key, Self::send_message);
             return;
         }
-        let end = CCursor::new(self.current_composer().input.chars().count());
+        let end = CCursor::new(self.composer(key).input.chars().count());
         let mut te_state = TextEdit::load_state(ctx, input_id).unwrap_or_default();
         te_state.cursor.set_char_range(Some(CCursorRange::one(end)));
         te_state.store(ctx, input_id);
@@ -209,6 +217,7 @@ impl OxiApp {
     pub(super) fn render_slash_menu(
         &mut self,
         ui: &Ui,
+        key: SessionKey,
         input_id: Id,
         anchor: egui::Rect,
         focused: bool,
@@ -216,11 +225,11 @@ impl OxiApp {
         if !focused {
             return;
         }
-        let Some(items) = self.slash_menu_items(ui.ctx()) else {
+        let Some(items) = self.slash_menu_items(ui.ctx(), key, input_id) else {
             return;
         };
-        let mut state = load_state(ui.ctx());
-        let mut selected = if state.input == self.current_composer().input {
+        let mut state = load_state(ui.ctx(), input_id);
+        let mut selected = if state.input == self.composer(key).input {
             state.selected.min(items.len() - 1)
         } else {
             0
@@ -232,7 +241,7 @@ impl OxiApp {
             anchor.top() - COMPOSER_FRAME_MARGIN - 6.0,
         );
         let mut clicked = None;
-        egui::Area::new(Id::new("composer_slash_menu"))
+        egui::Area::new(input_id.with("slash_menu_popup"))
             .order(Order::Foreground)
             .pivot(egui::Align2::LEFT_BOTTOM)
             .fixed_pos(pos)
@@ -268,13 +277,13 @@ impl OxiApp {
                     });
             });
         if state.selected != selected || state.scroll {
-            state.input = self.current_composer().input.clone();
+            state.input = self.composer(key).input.clone();
             state.selected = selected;
             state.scroll = false;
-            store_state(ui.ctx(), state);
+            store_state(ui.ctx(), input_id, state);
         }
         if let Some(item) = clicked {
-            self.accept_slash_command(ui.ctx(), input_id, &item, true);
+            self.accept_slash_command(ui.ctx(), key, input_id, &item, true);
         }
     }
 }

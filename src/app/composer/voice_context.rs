@@ -16,11 +16,13 @@ pub(super) fn mic_width(recording: bool, width: f32, budget: f32) -> f32 {
 }
 
 impl OxiApp {
-    pub(super) fn render_mic_button(&mut self, ui: &mut Ui, width: f32) {
+    pub(super) fn render_mic_button(&mut self, ui: &mut Ui, key: SessionKey, width: f32) {
+        // There is one microphone, and only the current chat can have it.
+        let current = key == self.active_session_key();
         let voice = &mut self.conv.voice_ui;
         let rounding = CornerRadius::same((MIC_DIAM * 0.5) as u8);
         let time = ui.input(|i| i.time);
-        if voice.transcribing {
+        if current && voice.transcribing {
             let (rect, response) =
                 ui.allocate_exact_size(egui::vec2(MIC_DIAM, MIC_DIAM), Sense::hover());
             ui.painter().rect_filled(rect, rounding, c_bg_elevated_2());
@@ -29,7 +31,7 @@ impl OxiApp {
             return;
         }
 
-        let mic = if voice.recording {
+        let mic = if current && voice.recording {
             let (rect, response) =
                 ui.allocate_exact_size(egui::vec2(width, MIC_DIAM), Sense::click());
             let listening = voice.meter.is_some();
@@ -145,8 +147,10 @@ impl OxiApp {
             ))
         };
         if mic.clicked() {
-            self.toggle_dictation();
-            self.conv.composers.focus_next_frame = true;
+            self.act_in(key, |app| {
+                app.toggle_dictation();
+                app.conv.composers.focus_next_frame = true;
+            });
         }
     }
 
@@ -302,7 +306,12 @@ impl OxiApp {
                     if let Some(base) = &voice.live_base {
                         voice.last_input = join_dictation(base, &text);
                         let input = &mut self.conv.composers.chat_mut(chat).input;
-                        replace_transcript(ctx, input, &voice.last_input);
+                        replace_transcript(
+                            ctx,
+                            composers::input_id(chat),
+                            input,
+                            &voice.last_input,
+                        );
                     }
                 }
                 Ok(VoiceMsg::StreamFailed(e)) => {
@@ -324,14 +333,20 @@ impl OxiApp {
                     self.cancel_dictation();
                     match result {
                         Ok(text) => {
-                            let input = &mut self.current_composer_mut().input;
+                            let chat = self.active_session().chat_id;
+                            let input = &mut self.conv.composers.chat_mut(chat).input;
                             // An empty final pass after live text heard nothing new: keep (and
                             // send) what the user saw instead of falling back to the text from
                             // before the dictation, which lost whole messages.
                             if !(text.trim().is_empty() && base.is_some()) {
                                 let final_text =
                                     join_dictation(base.as_deref().unwrap_or(input), text.trim());
-                                replace_transcript(ctx, input, &final_text);
+                                replace_transcript(
+                                    ctx,
+                                    composers::input_id(chat),
+                                    input,
+                                    &final_text,
+                                );
                             }
                             self.conv.voice_ui.error = None;
                         }
@@ -343,7 +358,7 @@ impl OxiApp {
                             self.conv.voice_ui.error = Some(e);
                         }
                     }
-                    if send && self.composer_has_message() {
+                    if send && self.composer_has_message(self.active_session_key()) {
                         self.send_message();
                     } else if requested {
                         self.conv.composers.alternate_send = false;
@@ -446,8 +461,7 @@ impl OxiApp {
 
 /// Follow the live text only when the caret was already at the end. Leave an
 /// in-progress correction or selection alone, and never steal keyboard focus.
-fn replace_transcript(ctx: &egui::Context, input: &mut String, text: &str) {
-    let id = Id::new("composer_input");
+fn replace_transcript(ctx: &egui::Context, id: Id, input: &mut String, text: &str) {
     if let Some(mut state) = TextEdit::load_state(ctx, id)
         && let Some(range) = state.cursor.char_range()
         && range.is_empty()
@@ -715,7 +729,7 @@ mod dictation_tests {
                             return;
                         }
                         ui.set_width(width);
-                        app.render_controls_row(ui, false);
+                        app.render_controls_row(ui, app.active_session_key(), false);
                     },
                     app,
                 );
@@ -764,7 +778,7 @@ mod dictation_tests {
                 .cursor
                 .set_char_range(Some(CCursorRange::one(CCursor::new(start))));
             state.store(&ctx, id);
-            replace_transcript(&ctx, &mut input, text);
+            replace_transcript(&ctx, id, &mut input, text);
             let state = TextEdit::load_state(&ctx, id).unwrap();
             assert_eq!(state.cursor.char_range().unwrap().primary.index.0, expected);
         }

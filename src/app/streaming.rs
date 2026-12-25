@@ -74,7 +74,7 @@ impl OxiApp {
         } else if let Some(super::compaction::SlashCommand::Browser(url)) =
             super::compaction::composer_browser_command(
                 &self.current_composer().input,
-                self.composer_has_attachments(),
+                self.composer_has_attachments(active_key),
             )
         {
             // Open once, before split-view mirroring or steering into a running agent.
@@ -84,7 +84,7 @@ impl OxiApp {
             self.send_message_opts(false);
             // What this chat couldn't take is still the draft: the others get it once it goes.
             if let Some(payload) = mirror
-                && !self.composer_has_message()
+                && !self.composer_has_message(self.active_session_key())
             {
                 self.send_to_other_chats(payload);
             }
@@ -348,13 +348,20 @@ impl OxiApp {
         if text.is_empty() && !has_attachments {
             return;
         }
+        // A chat never opened here starts the way its composer says.
+        if key != self.active_session_key() && self.run_state(key).is_none() {
+            self.run_state_mut(key).plan_mode = self.starts_in_plan_mode(key);
+        }
         // A project folder moved or deleted since it was added: every agent would fail on it
         // with a bare "No such file or directory". Keep the draft and say what happened.
         if let Some(missing) = self.missing_workspace_folder(key.workspace_idx) {
-            self.notify_composer(format!(
-                "This project's folder is gone: {missing}. If you moved it, add it again from \
+            self.notify_chat(
+                key,
+                format!(
+                    "This project's folder is gone: {missing}. If you moved it, add it again from \
                  the top of the sidebar; right-click the project to remove it."
-            ));
+                ),
+            );
             return;
         }
         // Writing in an archived chat brings it back, as a tab.
@@ -373,7 +380,8 @@ impl OxiApp {
                 .run_state(key)
                 .is_some_and(|state| state.waiting_response)
             {
-                self.notify_composer(
+                self.notify_chat(
+                    key,
                     "Wait for the current answer to finish before generating an image.",
                 );
                 return;
@@ -385,7 +393,10 @@ impl OxiApp {
         // A new work tree still being set up: the agent starts once setup is done.
         let setup_holds = self.setup_holding_agent(key.workspace_idx).is_some();
         if setup_holds {
-            self.notify_composer("Queued: the agent starts once the work tree setup finishes.");
+            self.notify_chat(
+                key,
+                "Queued: the agent starts once the work tree setup finishes.",
+            );
         }
         if !live_evidence_toggle
             && (setup_holds
@@ -453,7 +464,7 @@ impl OxiApp {
                         self.push_input_history(&text);
                         self.composer_mut(key).leave_history();
                         self.composer_mut(key).input.clear();
-                        self.notify_composer(if on {
+                        self.notify_chat(key, if on {
                             "Evidence mode on: changes are checked at the end when proof is needed, including the current response."
                         } else {
                             "Evidence mode off."
@@ -469,7 +480,7 @@ impl OxiApp {
             // The agent's connection turns it into the real prompt; the chat keeps `/learn`.
             Some(super::compaction::SlashCommand::Learn) => {
                 if !self.ensure_session_config(key).provider.is_acp() {
-                    self.notify_composer("/learn needs an ACP agent, like Claude Code or Codex.");
+                    self.notify_chat(key, "/learn needs an ACP agent, like Claude Code or Codex.");
                     return;
                 }
             }
@@ -477,7 +488,7 @@ impl OxiApp {
                 if !has_attachments
                     && (cmd == super::compaction::SlashCommand::New
                         || !self
-                            .acp_commands_for(key.workspace_idx)
+                            .acp_commands_for(key)
                             .iter()
                             .any(|c| c.name == "compact")) =>
             {
@@ -498,7 +509,7 @@ impl OxiApp {
         let session_config = self.ensure_session_config(key);
         // Don't send into a session whose history is mid-compaction.
         if self.compaction_active_for(key) {
-            self.notify_composer("Context is being compacted — try again in a moment.");
+            self.notify_chat(key, "Context is being compacted — try again in a moment.");
             return;
         }
 
@@ -520,7 +531,8 @@ impl OxiApp {
                 let images = std::mem::take(&mut self.composer_mut(key).pending_images);
                 let texts = std::mem::take(&mut self.composer_mut(key).pending_texts);
                 self.composer_mut(key).input.clear();
-                self.notify_composer(
+                self.notify_chat(
+                    key,
                     "Context is almost full — compacting first; your message will be sent \
                      automatically.",
                 );
@@ -584,7 +596,7 @@ impl OxiApp {
                 .into_iter()
                 .skip(self.composer(key).pending_images.len())
                 .collect();
-            self.notify_composer("Message not sent. Your draft was kept.");
+            self.notify_chat(key, "Message not sent. Your draft was kept.");
         }
     }
 
@@ -618,10 +630,11 @@ impl OxiApp {
         self.composer_mut(key).input = text.to_string();
         if key == self.active_session_key() {
             self.conv.composers.focus_next_frame = true;
-            self.notify_composer(format!(
-                "Message not sent ({error}). Your text is back in the composer."
-            ));
         }
+        self.notify_chat(
+            key,
+            format!("Message not sent ({error}). Your text is back in the composer."),
+        );
     }
 
     /// Submit a worker report or lead follow-up directly, without interpreting composer commands or attaching files.

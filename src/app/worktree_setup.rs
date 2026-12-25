@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Frame, Margin, RichText, Stroke, Ui};
 
-use super::OxiApp;
+use super::{OxiApp, SessionKey};
 use crate::theme::*;
 
 /// Output kept per run; older output is dropped from the front.
@@ -343,8 +343,8 @@ impl OxiApp {
 
     /// The setup card above the active chat's composer: progress, output, and what to do when
     /// it failed.
-    pub(super) fn render_worktree_setup(&mut self, ui: &mut Ui) {
-        let root = self.active_workspace().root_path.clone();
+    pub(super) fn render_worktree_setup(&mut self, ui: &mut Ui, key: SessionKey) {
+        let root = self.conv.workspaces[key.workspace_idx].root_path.clone();
         let Some(index) = self
             .conv
             .worktree_setups

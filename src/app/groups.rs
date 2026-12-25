@@ -513,6 +513,10 @@ fn paint_pane_footer(ui: &Ui, rect: Rect, status: &str, hovered: bool) {
 mod content_tests;
 
 #[cfg(test)]
+#[path = "groups/composer_tests.rs"]
+mod composer_tests;
+
+#[cfg(test)]
 #[path = "groups/drop_tests.rs"]
 mod drop_tests;
 

@@ -30,9 +30,7 @@ impl eframe::App for OxiApp {
             return;
         }
         self.route_transcript_right_click(ctx, raw_input);
-        if self.conv.settings_page.open
-            || !ctx.memory(|m| m.has_focus(egui::Id::new("composer_input")))
-        {
+        if self.conv.settings_page.open || !self.composer_focused(ctx) {
             return;
         }
 
@@ -250,9 +248,10 @@ impl eframe::App for OxiApp {
         self.render_editor_prompt(ui.ctx());
         self.render_shortcuts_sheet(ui.ctx());
         crate::ui::image_viewer::show(ui.ctx());
+        let current = self.active_session_key();
         crate::ui::text_attachment::show(
             ui.ctx(),
-            self.text_attachment_scope(),
+            self.text_attachment_scope(current),
             &mut self.current_composer_mut().pending_texts,
         );
         self.render_activity_window(ui.ctx());
@@ -276,7 +275,7 @@ impl OxiApp {
     fn handle_hold_space_dictation(&mut self, ctx: &egui::Context) {
         const HOLD_SECS: f32 = 0.28;
 
-        let composer_has_focus = ctx.memory(|m| m.has_focus(egui::Id::new("composer_input")));
+        let composer_has_focus = self.composer_focused(ctx);
         let eligible = self.conv.settings.dictation.enabled
             && !self.conv.settings_page.open
             && self.conv.shortcuts_query.is_none()
@@ -359,9 +358,7 @@ impl OxiApp {
     fn poll_windows_clipboard_image_paste(&mut self, ctx: &egui::Context) {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 
-        if self.conv.shortcuts_query.is_some()
-            || !ctx.memory(|m| m.has_focus(egui::Id::new("composer_input")))
-        {
+        if self.conv.shortcuts_query.is_some() || !self.composer_focused(ctx) {
             self.clipboard_image_paste_key_down = false;
             return;
         }

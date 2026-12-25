@@ -12,7 +12,10 @@ impl OxiApp {
 
     pub(crate) fn stop_agent_run(&mut self, key: SessionKey) {
         if self.remote_offline(key) {
-            self.notify_composer("Couldn’t stop the remote task. Reconnect and try again.");
+            self.notify_chat(
+                key,
+                "Couldn’t stop the remote task. Reconnect and try again.",
+            );
             return;
         }
         // The daemon stops it and sends the end of the turn like for any other turn.

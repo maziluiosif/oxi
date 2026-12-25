@@ -1423,12 +1423,8 @@ fn review_live_resize(rec: &mut Recorder<'_>) {
                 rec.harness.set_size(egui::vec2(width, 680.0));
                 rec.harness.step();
                 let presented = tail_rect(rec);
-                let input = rec
-                    .harness
-                    .ctx
-                    .read_response(egui::Id::new("composer_input"))
-                    .unwrap()
-                    .rect;
+                let input_id = current_input(rec.app());
+                let input = rec.harness.ctx.read_response(input_id).unwrap().rect;
                 let resized = rec.harness.render().unwrap();
                 let provider = rec.model_center();
                 let send = rec.label_center("Queue message").expect("queue button");
@@ -1444,11 +1440,7 @@ fn review_live_resize(rec: &mut Recorder<'_>) {
                 );
                 assert_eq!(
                     input,
-                    rec.harness
-                        .ctx
-                        .read_response(egui::Id::new("composer_input"))
-                        .unwrap()
-                        .rect,
+                    rec.harness.ctx.read_response(input_id).unwrap().rect,
                     "{theme} {scale} {width}: composer moves after resize"
                 );
                 let idle = rec.harness.render().unwrap();
@@ -1548,11 +1540,16 @@ fn review_dialogs(rec: &mut Recorder<'_>) {
     }
 }
 
+/// The text field of the current chat's composer.
+fn current_input(app: &OxiApp) -> egui::Id {
+    app.composer_input_id(app.active_session_key())
+}
+
 /// Visual review of the actual composer at three widths in every built-in palette.
 /// Run with OXI_POLISH_REVIEW=1 OXI_GALLERY=/tmp/oxi-polish cargo test --release
 /// --locked --lib render_gallery -- --ignored --nocapture.
 fn review_ui_polish(rec: &mut Recorder<'_>) {
-    let input_id = egui::Id::new("composer_input");
+    let input_id = current_input(rec.app());
     rec.app().conv.settings.dictation.enabled = true;
     for theme in ["dark", "light", "midnight", "sublime", "mariana"] {
         rec.app().conv.settings.theme_id = theme.into();
@@ -4895,11 +4892,19 @@ fn review_composer_pickers(rec: &mut Recorder<'_>) {
     rec.still("pickers-row-narrow");
     rec.harness.set_size(SIZE);
     rec.harness.run_steps(2);
-    let model_popup = egui::Id::new(("model_picker", "composer_model")).with("popup");
+    let selectors = {
+        let app = rec.app();
+        super::composer::selectors_id(app.active_session().chat_id)
+    };
+    let model_popup = egui::Id::new(("model_picker", selectors.with("model"))).with("popup");
+    let permission_popup = crate::ui::select_menu::popup_id(selectors.with("permission"));
     for (name, id) in [
-        ("mode", crate::ui::select_menu::popup_id("permission")),
+        ("mode", permission_popup),
         ("model", model_popup),
-        ("effort", crate::ui::select_menu::popup_id("effort")),
+        (
+            "effort",
+            crate::ui::select_menu::popup_id(selectors.with("effort")),
+        ),
     ] {
         egui::Popup::open_id(&rec.harness.ctx, id);
         rec.harness.run_steps(3);
@@ -4962,16 +4967,10 @@ fn review_composer_pickers(rec: &mut Recorder<'_>) {
     rec.app()
         .set_active_session_provider(LlmProviderKind::OpenRouter);
     rec.harness.run_steps(3);
-    egui::Popup::open_id(
-        &rec.harness.ctx,
-        crate::ui::select_menu::popup_id("permission"),
-    );
+    egui::Popup::open_id(&rec.harness.ctx, permission_popup);
     rec.harness.run_steps(3);
     rec.still("pickers-oxi-permissions");
-    egui::Popup::close_id(
-        &rec.harness.ctx,
-        crate::ui::select_menu::popup_id("permission"),
-    );
+    egui::Popup::close_id(&rec.harness.ctx, permission_popup);
     rec.app()
         .set_active_session_provider(LlmProviderKind::ClaudeCodeAcp);
     rec.harness.run_steps(2);
@@ -5026,7 +5025,7 @@ fn review_composer_pickers(rec: &mut Recorder<'_>) {
 /// Run with OXI_COMPOSER_REVIEW=1 OXI_GALLERY=/tmp/oxi-composer cargo test
 /// --locked --bin oxi render_gallery -- --ignored --nocapture.
 fn review_composer_typing(rec: &mut Recorder<'_>) {
-    let input_id = egui::Id::new("composer_input");
+    let input_id = current_input(rec.app());
     for theme in ["dark", "light"] {
         rec.app().conv.settings.theme_id = theme.into();
         crate::theme::apply_theme(&rec.harness.ctx, theme);

@@ -145,6 +145,12 @@ fn is_count(text: &str) -> bool {
         .is_some_and(|(n, total)| n.parse::<u32>().is_ok() && total.parse::<u32>().is_ok())
 }
 
+/// The text field of the current chat's composer.
+fn current_input(window: &Window) -> egui::Id {
+    let app = window.state();
+    app.composer_input_id(app.active_session_key())
+}
+
 #[test]
 fn closing_and_reopening_brings_back_the_chats_last_query_and_options_with_the_query_selected() {
     let folder = Folder::new();
@@ -312,7 +318,7 @@ fn for_a_match_too_far_up_to_scroll_clear_the_bar_is_at_the_bottom_above_the_com
         );
         press_option(&mut window, egui::Key::R);
         let bar = |window: &Window| fields(window)[0].rect().expand(8.0);
-        let composer = window.ctx.read_response(egui::Id::new("composer_input"));
+        let composer = window.ctx.read_response(current_input(&window));
         let composer = composer.expect("the composer shows").rect;
         let button = window.get_by_label("Jump to latest").rect();
         assert_eq!(count(&window).as_deref(), Some("1 of 3"));
@@ -651,7 +657,7 @@ fn chats_side_by_side_each_have_a_bar_and_a_click_on_one_brings_the_keys_to_its_
     assert_eq!(bars(&window), (vec!["beta".to_owned()], None));
     assert_eq!(window.state().active_session_key(), left);
     let composer = window.ctx.memory(|memory| memory.focused());
-    assert_eq!(composer, Some(egui::Id::new("composer_input")));
+    assert_eq!(composer, Some(current_input(&window)));
 
     let close = close_button(&window, fields(&window)[0].rect());
     click(&mut window, close.center());

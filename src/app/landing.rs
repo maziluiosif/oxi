@@ -121,7 +121,7 @@ impl OxiApp {
         let mut open_folder = false;
         let mut general_chat = false;
         // There is no composer to show it.
-        let notice = self.current_composer_notice();
+        let notice = self.composer_notice(self.active_session_key());
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.3).clamp(24.0, 220.0));
             ui.label(

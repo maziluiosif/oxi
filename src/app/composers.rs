@@ -10,6 +10,8 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use eframe::egui::{Context, Id};
+
 use super::OxiApp;
 use super::compaction::QueuedSend;
 use super::state::{ComposerState, SessionKey};
@@ -20,6 +22,12 @@ const HISTORY_LEN: usize = 100;
 
 /// What a chat nothing was written in has.
 static BLANK: LazyLock<ComposerState> = LazyLock::new(ComposerState::default);
+
+/// The text field of `chat`'s composer. It depends on the chat only: a press on it still counts
+/// when it is also what makes the chat the current one.
+pub(crate) fn input_id(chat: ChatId) -> Id {
+    Id::new(("composer_input", chat))
+}
 
 /// Every chat's composer, and what the composers share.
 #[derive(Default)]
@@ -34,6 +42,8 @@ pub struct ChatComposers {
     pub alternate_send: bool,
     /// Set when navigation should hand keyboard focus back to the current chat's composer.
     pub focus_next_frame: bool,
+    /// The current chat when its composer was last drawn: the keyboard follows from there.
+    pub last_current: Option<ChatId>,
 }
 
 impl ChatComposers {
@@ -127,6 +137,30 @@ impl OxiApp {
 
     pub(crate) fn composer_of(&self, session: &Session) -> &ComposerState {
         self.conv.composers.chat(session.chat_id)
+    }
+
+    /// The row of `chat`, unless it is gone. For code that holds on to a chat while rows move.
+    pub(crate) fn row_of_chat(&self, chat: ChatId) -> Option<SessionKey> {
+        let find = |workspace_idx: usize| {
+            let sessions = &self.conv.workspaces.get(workspace_idx)?.sessions;
+            let session_idx = sessions
+                .iter()
+                .position(|session| session.chat_id == chat)?;
+            Some(self.session_key(workspace_idx, session_idx))
+        };
+        // Nearly always the active workspace's.
+        find(self.conv.active_workspace).or_else(|| (0..self.conv.workspaces.len()).find_map(find))
+    }
+
+    /// The text field of `key`'s composer.
+    pub(crate) fn composer_input_id(&self, key: SessionKey) -> Id {
+        input_id(self.session_by_key(key).chat_id)
+    }
+
+    /// Whether the keyboard is in the current chat's composer.
+    pub(crate) fn composer_focused(&self, ctx: &Context) -> bool {
+        let input = self.composer_input_id(self.active_session_key());
+        ctx.memory(|memory| memory.has_focus(input))
     }
 
     /// The current chat's composer.

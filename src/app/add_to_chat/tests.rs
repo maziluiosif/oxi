@@ -177,9 +177,7 @@ pub(crate) fn output(text: &str) -> (String, String) {
 }
 
 pub(crate) fn composer_focused(harness: &Harness<'_, OxiApp>) -> bool {
-    harness
-        .ctx
-        .memory(|memory| memory.has_focus(egui::Id::new("composer_input")))
+    harness.state().composer_focused(&harness.ctx)
 }
 
 /// Enter in the picker: the chat it preselects gets the content.
@@ -918,7 +916,8 @@ fn a_click_outside_on_something_that_takes_focus_keeps_it_there() {
     let mut window = window(app);
     add_editor_selection(&mut window, &folder);
 
-    let composer = egui::Id::new("composer_input");
+    let current = window.state().active_session_key();
+    let composer = window.state().composer_input_id(current);
     let composer = window.ctx.read_response(composer).unwrap().rect.center();
     click_at(&mut window, composer, egui::PointerButton::Primary);
     window.run_steps(2);

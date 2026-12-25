@@ -667,7 +667,7 @@ fn while_the_tabs_load_the_command_asked_for_last_waits_for_them() {
     for command in ["echo first", "echo second"] {
         ask(&mut app, &ctx, 0, command);
         frame(&mut app, &ctx);
-        let notice = app.current_composer_notice().unwrap();
+        let notice = app.composer_notice(app.active_session_key()).unwrap();
         assert!(notice.starts_with("This project's tabs are still loading"));
     }
     // ⌘T and Ctrl+` ask for no other one.
@@ -712,7 +712,7 @@ fn with_no_folder_open_open_in_terminal_only_says_so() {
     ask(&mut app, &ctx, 0, "ls");
     frame(&mut app, &ctx);
 
-    let notice = app.current_composer_notice().unwrap();
+    let notice = app.composer_notice(app.active_session_key()).unwrap();
     assert!(notice.starts_with("Open a project first"), "{notice}");
     assert!(app.terminal_tabs.wanted.is_none());
 }

@@ -412,7 +412,7 @@ impl OxiApp {
             return;
         };
         if key == self.active_session_key()
-            && !self.composer_has_message()
+            && !self.composer_has_message(key)
             && !self.sending_to_all()
         {
             self.composer_mut(key).put_draft(queued);

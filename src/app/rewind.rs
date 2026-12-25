@@ -191,7 +191,7 @@ impl OxiApp {
         restore_files: bool,
     ) {
         if self.chat_is_busy(key) {
-            self.notify_composer("Wait for the response to finish before rewinding.");
+            self.notify_chat(key, "Wait for the response to finish before rewinding.");
             return;
         }
         let files = self.rewind_files(key, index);
@@ -224,7 +224,7 @@ impl OxiApp {
             index,
             rx,
         });
-        self.notify_composer("Restoring files…");
+        self.notify_chat(key, "Restoring files…");
     }
 
     /// Finish rewinds whose files are back.
@@ -310,7 +310,7 @@ impl OxiApp {
         }
         // The chat now ends where it was cut: show that end when it is drawn.
         self.transcript_mut(key).scroll_to_bottom_once = true;
-        self.notify_composer("Rewound. The message is back in the composer.");
+        self.notify_chat(key, "Rewound. The message is back in the composer.");
     }
 
     /// Load a sent message into the composer of `key`'s chat to edit and resend. A draft there

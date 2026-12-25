@@ -2,12 +2,10 @@
 //! micro-status eyebrow above the card.
 use std::time::{Duration, Instant};
 
-use super::OxiApp;
+use super::{OxiApp, SessionKey};
 use crate::model::{AssistantBlock, ToolMetadata, ToolStatus};
 use crate::theme::*;
-use eframe::egui::{
-    self, Color32, FontId, Id, Label, Rect, RichText, Stroke, StrokeKind, Ui, epaint,
-};
+use eframe::egui::{self, Color32, FontId, Label, Rect, RichText, Stroke, StrokeKind, Ui, epaint};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Activity {
@@ -32,12 +30,11 @@ fn tool_is_running(is_error: Option<bool>, metadata: Option<&ToolMetadata>) -> b
 }
 
 impl OxiApp {
-    fn composer_turn_status(&self) -> Option<TurnStatus> {
-        let run = self.active_run_state()?;
+    fn composer_turn_status(&self, key: SessionKey) -> Option<TurnStatus> {
+        let run = self.run_state(key)?;
         if !run.waiting_response {
             return None;
         }
-        let key = self.active_session_key();
         if self.remote_offline(key)
             || run.stream_retrying.is_some()
             || self.stall_for(key).is_some()
@@ -46,7 +43,7 @@ impl OxiApp {
             return None;
         }
         let Some(reply) = self
-            .active_session()
+            .session_by_key(key)
             .messages
             .last()
             .filter(|m| m.streaming)
@@ -105,12 +102,12 @@ impl OxiApp {
     /// Single quiet micro-status eyebrow anchored directly above the glowing composer card.
     /// Keeps all live turn telemetry ("Thinking", active tool, "Planning next steps", "Working",
     /// and elapsed time) in one calm, fixed-height spot so the transcript never jumps.
-    pub(super) fn render_composer_status(&self, ui: &mut Ui) {
-        let Some(status) = self.composer_turn_status() else {
+    pub(super) fn render_composer_status(&self, ui: &mut Ui, key: SessionKey) {
+        let Some(status) = self.composer_turn_status(key) else {
             return;
         };
         let now = ui.input(|i| i.time);
-        let started_at = self.active_run_state().and_then(|r| r.stream_started_at);
+        let started_at = self.run_state(key).and_then(|r| r.stream_started_at);
         let elapsed = started_at.map(|t| t.elapsed());
         let alpha = elapsed.map_or(1.0, |d| (d.as_secs_f32() / 0.18).clamp(0.0, 1.0));
 
@@ -178,8 +175,8 @@ impl OxiApp {
         ui.add_space(2.0);
     }
 
-    fn composer_activity(&self) -> Activity {
-        let Some(run) = self.active_run_state() else {
+    fn composer_activity(&self, key: SessionKey) -> Activity {
+        let Some(run) = self.run_state(key) else {
             return Activity::Idle;
         };
         if !run.waiting_response {
@@ -189,7 +186,6 @@ impl OxiApp {
                 Activity::Idle
             };
         }
-        let key = self.active_session_key();
         if self.remote_offline(key)
             || run.stream_retrying.is_some()
             || self.stall_for(key).is_some()
@@ -200,7 +196,7 @@ impl OxiApp {
             return Activity::Approval;
         }
         let Some(reply) = self
-            .active_session()
+            .session_by_key(key)
             .messages
             .last()
             .filter(|m| m.streaming)
@@ -214,23 +210,19 @@ impl OxiApp {
         }
     }
 
-    pub(super) fn paint_composer_activity(&self, ui: &Ui, card: Rect, send: Rect) {
+    pub(super) fn paint_composer_activity(&self, ui: &Ui, key: SessionKey, card: Rect, send: Rect) {
         if !ui.is_rect_visible(card) {
             return;
         }
-        let activity = self.composer_activity();
-        let id = Id::new("composer_activity");
+        let activity = self.composer_activity(key);
+        let id = self.composer_input_id(key).with("activity");
         let previous = ui.ctx().data(|d| d.get_temp::<Motion>(id));
         if activity == Activity::Idle && previous.is_none() {
             return;
         }
         let now = ui.input(|i| i.time);
-        let chat = Id::new((
-            self.active_session_key(),
-            &self.active_session().session_file,
-        ));
-        let turn = self.active_run_state().and_then(|r| r.stream_started_at);
-        let Some(motion) = Motion::advance(previous, chat, turn, activity, now) else {
+        let turn = self.run_state(key).and_then(|r| r.stream_started_at);
+        let Some(motion) = Motion::advance(previous, turn, activity, now) else {
             if previous.is_some() {
                 ui.ctx().data_mut(|d| d.remove::<Motion>(id));
             }
@@ -278,7 +270,6 @@ const FADE: f32 = 0.52;
 
 #[derive(Clone, Copy)]
 struct Motion {
-    chat: Id,
     turn: Option<Instant>,
     activity: Activity,
     last: f64,
@@ -292,7 +283,6 @@ struct Motion {
 impl Motion {
     fn advance(
         previous: Option<Self>,
-        chat: Id,
         turn: Option<Instant>,
         activity: Activity,
         now: f64,
@@ -300,7 +290,7 @@ impl Motion {
         if activity == Activity::Paused {
             return None;
         }
-        let previous = previous.filter(|m| m.chat == chat && now - m.last < 0.8);
+        let previous = previous.filter(|m| now - m.last < 0.8);
         if activity == Activity::Idle {
             let mut m = previous?;
             if m.activity != Activity::Idle {
@@ -315,7 +305,6 @@ impl Motion {
             // Returning to a running chat shouldn't replay the send ripple.
             let age = turn.map_or(1.0, |t| t.elapsed().as_secs_f64().min(1.0));
             return Some(Self {
-                chat,
                 turn,
                 activity,
                 last: now,
@@ -442,35 +431,34 @@ mod tests {
     fn follows_the_turn_even_while_composing_a_followup() {
         let mut app = app();
         let key = app.active_session_key();
-        assert_eq!(app.composer_activity(), Activity::Idle);
+        assert_eq!(app.composer_activity(key), Activity::Idle);
         app.run_state_mut(key).begin_waiting_response();
         app.current_composer_mut().input = "Include tests".into();
-        assert!(!app.composer_send_control().stop);
-        assert_eq!(app.composer_activity(), Activity::Working);
+        assert!(!app.composer_send_control(key).stop);
+        assert_eq!(app.composer_activity(key), Activity::Working);
         let mut reply = ChatMessage::streaming_assistant(None);
         reply.append_answer("Hi");
         app.active_session_mut().messages.push(reply);
-        assert_eq!(app.composer_activity(), Activity::Writing(2));
+        assert_eq!(app.composer_activity(key), Activity::Writing(2));
         app.active_session_mut().messages[0].start_tool("read", Some("1"), None);
-        assert_eq!(app.composer_activity(), Activity::Tool(2));
+        assert_eq!(app.composer_activity(key), Activity::Tool(2));
         app.run_state_mut(key).last_event_at = Some(Instant::now() - Duration::from_secs(310));
-        assert_eq!(app.composer_activity(), Activity::Paused);
+        assert_eq!(app.composer_activity(key), Activity::Paused);
         app.run_state_mut(key).pending_approval =
             Some(PendingApproval::for_elicitation(&serde_json::json!({})));
-        assert_eq!(app.composer_activity(), Activity::Approval);
+        assert_eq!(app.composer_activity(key), Activity::Approval);
         app.run_state_mut(key).pending_approval = None;
         app.run_state_mut(key).last_event_at = Some(Instant::now());
         app.run_state_mut(key).stream_retrying = Some("retry".into());
-        assert_eq!(app.composer_activity(), Activity::Paused);
+        assert_eq!(app.composer_activity(key), Activity::Paused);
         app.run_state_mut(key).end_waiting_response();
-        assert_eq!(app.composer_activity(), Activity::Idle);
+        assert_eq!(app.composer_activity(key), Activity::Idle);
     }
 
     #[test]
-    fn transitions_preserve_phase_and_never_flash_another_chat() {
-        let chat = Id::new("one");
+    fn transitions_preserve_phase() {
         let turn = Some(Instant::now());
-        let next = |m, activity, t| Motion::advance(m, chat, turn, activity, t).unwrap();
+        let next = |m, activity, t| Motion::advance(m, turn, activity, t).unwrap();
         let a = next(None, Activity::Working, 0.0);
         let b = next(Some(a), Activity::Working, 0.1);
         let c = next(Some(b), Activity::Writing(25), 0.2);
@@ -481,21 +469,20 @@ mod tests {
         assert_eq!(e.pulse, d.pulse);
         let f = next(Some(e), Activity::Approval, 0.5);
         assert_eq!(f.phase, e.phase);
-        assert!(Motion::advance(Some(f), Id::new("two"), None, Activity::Idle, 0.6).is_none());
-        assert!(Motion::advance(Some(f), chat, turn, Activity::Paused, 0.6).is_none());
-        let g = Motion::advance(Some(e), chat, None, Activity::Idle, 0.6).unwrap();
-        assert!(Motion::advance(Some(g), chat, None, Activity::Idle, 1.2).is_none());
+        assert!(Motion::advance(Some(f), turn, Activity::Paused, 0.6).is_none());
+        let g = Motion::advance(Some(e), None, Activity::Idle, 0.6).unwrap();
+        assert!(Motion::advance(Some(g), None, Activity::Idle, 1.2).is_none());
     }
 
     #[test]
     fn composer_turn_status_tracks_every_live_phase() {
         let mut app = app();
         let key = app.active_session_key();
-        assert_eq!(app.composer_turn_status(), None);
+        assert_eq!(app.composer_turn_status(key), None);
 
         app.run_state_mut(key).begin_waiting_response();
         assert_eq!(
-            app.composer_turn_status(),
+            app.composer_turn_status(key),
             Some(TurnStatus {
                 label: "Working".into(),
                 detail: None,
@@ -506,7 +493,7 @@ mod tests {
         reply.append_thinking("Checking retry backoff");
         app.active_session_mut().messages.push(reply);
         assert_eq!(
-            app.composer_turn_status(),
+            app.composer_turn_status(key),
             Some(TurnStatus {
                 label: "Thinking".into(),
                 detail: None,
@@ -519,7 +506,7 @@ mod tests {
             Some(&serde_json::json!({"path": "src/main.rs"})),
         );
         assert_eq!(
-            app.composer_turn_status(),
+            app.composer_turn_status(key),
             Some(TurnStatus {
                 label: "Reading".into(),
                 detail: Some("src/main.rs".into()),
@@ -532,7 +519,7 @@ mod tests {
             Some(&serde_json::json!({"command": "cargo test"})),
         );
         assert_eq!(
-            app.composer_turn_status(),
+            app.composer_turn_status(key),
             Some(TurnStatus {
                 label: "Running".into(),
                 detail: Some("cargo test (+1)".into()),
@@ -546,7 +533,7 @@ mod tests {
             }
         }
         assert_eq!(
-            app.composer_turn_status(),
+            app.composer_turn_status(key),
             Some(TurnStatus {
                 label: "Planning next steps".into(),
                 detail: None,
@@ -555,7 +542,7 @@ mod tests {
 
         app.active_session_mut().messages[0].append_answer("Done reading.");
         assert_eq!(
-            app.composer_turn_status(),
+            app.composer_turn_status(key),
             Some(TurnStatus {
                 label: "Working".into(),
                 detail: None,
@@ -564,19 +551,19 @@ mod tests {
 
         app.run_state_mut(key).pending_approval =
             Some(PendingApproval::for_elicitation(&serde_json::json!({})));
-        assert_eq!(app.composer_turn_status(), None);
+        assert_eq!(app.composer_turn_status(key), None);
         app.run_state_mut(key).pending_approval = None;
 
         app.run_state_mut(key).last_event_at = Some(Instant::now() - Duration::from_secs(310));
-        assert_eq!(app.composer_turn_status(), None);
+        assert_eq!(app.composer_turn_status(key), None);
         app.run_state_mut(key).last_event_at = Some(Instant::now());
 
         app.run_state_mut(key).stream_retrying = Some("retry".into());
-        assert_eq!(app.composer_turn_status(), None);
+        assert_eq!(app.composer_turn_status(key), None);
         app.run_state_mut(key).stream_retrying = None;
 
         app.run_state_mut(key).end_waiting_response();
-        assert_eq!(app.composer_turn_status(), None);
+        assert_eq!(app.composer_turn_status(key), None);
     }
 
     #[test]
@@ -608,7 +595,7 @@ mod tests {
                             area.right_bottom(),
                         );
                         ui.scope_builder(egui::UiBuilder::new().max_rect(composer_rect), |ui| {
-                            app.render_composer(ui, width);
+                            app.render_composer(ui, app.active_session_key(), width);
                         });
                     },
                     app(),

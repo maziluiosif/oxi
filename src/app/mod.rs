@@ -917,15 +917,22 @@ impl OxiApp {
     }
 
     pub(crate) fn ensure_session_config(&mut self, key: SessionKey) -> SessionConfig {
+        let config = self.session_config(key);
+        let own = &mut self.session_mut_by_key(key).config;
+        own.get_or_insert(config).clone()
+    }
+
+    /// The agent and model saved with the chat at `key`, or those a chat never opened yet will
+    /// get ([`Self::ensure_session_config`] gives it them).
+    pub(crate) fn session_config(&self, key: SessionKey) -> SessionConfig {
         if let Some(config) = self.session_by_key(key).config.clone() {
             return config;
         }
         let root_path = &self.conv.workspaces[key.workspace_idx].root_path;
         if let Some(config) = self.assistant_default_config(root_path) {
-            self.session_mut_by_key(key).config = Some(config.clone());
             return config;
         }
-        let config = if let Some((host, remote_path)) = crate::remote::split(root_path)
+        if let Some((host, remote_path)) = crate::remote::split(root_path)
             && let Some(cache) = self.remote.settings.get(host)
             && cache.status == remote::RemoteSettingsStatus::Ready
         {
@@ -944,9 +951,35 @@ impl OxiApp {
                 .filter(|preference| preference.config.provider.is_acp())
                 .map(|preference| preference.config.clone())
                 .unwrap_or_else(|| SessionConfig::from_provider(self.conv.settings.active_config()))
+        }
+    }
+
+    /// The provider entry the chat at `key` runs with. The active chat's is the live selection,
+    /// any other's comes from its own configuration (see [`Self::chat_provider`]).
+    pub(crate) fn chat_provider_config(&self, key: SessionKey) -> crate::settings::ProviderConfig {
+        if key == self.active_session_key() {
+            self.conv.settings.active_config().clone()
+        } else {
+            self.session_config(key)
+                .provider_config(&self.conv.settings)
+        }
+    }
+
+    /// Whether the chat at `key` starts in plan mode: when its worktree last used its agent that
+    /// way, or it is a read-only worker.
+    pub(crate) fn starts_in_plan_mode(&self, key: SessionKey) -> bool {
+        let config = self.session_config(key);
+        let root_path = &self.conv.workspaces[key.workspace_idx].root_path;
+        let planned = || {
+            self.conv
+                .settings
+                .acp_workspace_preferences
+                .get(root_path)
+                .filter(|preference| preference.config.provider == config.provider)
+                .is_some_and(|preference| preference.plan_mode)
         };
-        self.session_mut_by_key(key).config = Some(config.clone());
-        config
+        config.provider.is_acp()
+            && (config.worker_access == crate::orchestrator::Access::ReadOnly || planned())
     }
 
     pub(crate) fn set_active_session_provider(
@@ -1009,15 +1042,7 @@ impl OxiApp {
         config.apply_to_settings(&mut self.conv.settings);
         let key = self.active_session_key();
         if config.provider.is_acp() && self.run_state(key).is_none() {
-            let plan_mode = self
-                .conv
-                .settings
-                .acp_workspace_preferences
-                .get(&self.active_workspace().root_path)
-                .filter(|preference| preference.config.provider == config.provider)
-                .is_some_and(|preference| preference.plan_mode);
-            self.run_state_mut(key).plan_mode =
-                plan_mode || config.worker_access == crate::orchestrator::Access::ReadOnly;
+            self.run_state_mut(key).plan_mode = self.starts_in_plan_mode(key);
         }
     }
 

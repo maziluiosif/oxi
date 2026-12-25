@@ -308,12 +308,6 @@ impl OxiApp {
         true
     }
 
-    pub(crate) fn remove_pending_image_at(&mut self, index: usize) {
-        if index < self.current_composer().pending_images.len() {
-            self.current_composer_mut().pending_images.remove(index);
-        }
-    }
-
     /// Rename chat `key`, wherever it is: the open project may have changed since the rename
     /// began.
     pub(crate) fn rename_session(&mut self, key: super::SessionKey, new_title: String) {

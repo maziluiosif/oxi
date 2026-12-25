@@ -196,7 +196,10 @@ impl OxiApp {
             texts: Vec::new(),
         });
         self.persist_queue(key);
-        self.notify_composer("The agent did not take the message mid-response; it is queued.");
+        self.notify_chat(
+            key,
+            "The agent did not take the message mid-response; it is queued.",
+        );
     }
 
     /// Composer shortcuts for the queue, taken before the text field sees the keys:
@@ -250,11 +253,11 @@ impl OxiApp {
     /// Send queued message `index` now, stopping the response in progress if there is one.
     pub(crate) fn steer_queued(&mut self, key: SessionKey, index: usize) {
         if self.remote_offline(key) {
-            self.notify_composer("Reconnect before sending a queued message.");
+            self.notify_chat(key, "Reconnect before sending a queued message.");
             return;
         }
         if self.setup_holding_agent(key.workspace_idx).is_some() {
-            self.notify_composer("The agent starts once the work tree setup finishes.");
+            self.notify_chat(key, "The agent starts once the work tree setup finishes.");
             return;
         }
         let Some(item) = self
@@ -274,8 +277,7 @@ impl OxiApp {
     /// Messages handed to the running turn, then the queued ones. Each row reads left to right:
     /// its state, its text, then its main action (Steer while the turn takes messages, Send when
     /// the chat is idle); the rest (Stop & send, Edit, Remove) sits in its "…" menu.
-    pub(super) fn render_queue_panel(&mut self, ui: &mut Ui) {
-        let key = self.active_session_key();
+    pub(super) fn render_queue_panel(&mut self, ui: &mut Ui, key: SessionKey) {
         let Some(run) = self.run_state(key) else {
             return;
         };
@@ -467,8 +469,7 @@ impl OxiApp {
     }
 
     /// The notice about a turn an earlier process left unfinished, with a way to continue it.
-    pub(super) fn render_interrupted_notice(&mut self, ui: &mut Ui) {
-        let key = self.active_session_key();
+    pub(super) fn render_interrupted_notice(&mut self, ui: &mut Ui, key: SessionKey) {
         let Some(interrupted) = self.run_state(key).and_then(|r| r.interrupted.clone()) else {
             return;
         };

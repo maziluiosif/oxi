@@ -229,7 +229,7 @@ impl OxiApp {
         paint_composer_scrim(ui, scrim_rect);
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(composer_rect), |ui| {
-            self.render_composer(ui, column_center_w);
+            self.render_composer(ui, key, column_center_w);
         });
     }
 

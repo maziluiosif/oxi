@@ -51,6 +51,11 @@ impl SessionConfig {
         if self.provider == LlmProviderKind::Orchestrator {
             return crate::orchestrator::lead_config(settings);
         }
+        self.provider_config(settings)
+    }
+
+    /// The entry of its provider in `settings`, with this chat's own model and effort.
+    pub fn provider_config(&self, settings: &AppSettings) -> ProviderConfig {
         let mut cfg = settings.provider(self.provider).clone();
         self.copy_model_to(&mut cfg);
         cfg
