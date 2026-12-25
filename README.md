@@ -147,12 +147,12 @@ Also install Visual Studio Build Tools with the **Desktop development with C++**
     </td>
     <td width="50%" valign="top">
       <img src="assets/screenshots/stage-review.png" alt="Side-by-side editable diff editor with hunk controls and inline comments" />
-      <b>Review in a real diff editor.</b> Side by side or inline, editable, with soft word wrap, Stage/Discard per hunk, and inline diff line comments sent together to the agent. Includes image diff (side-by-side &amp; swipe divider), Chat + Editor split view, go to definition, find &amp; replace, minimap, and tabs.
+      <b>Review in a real diff editor.</b> Side by side or inline, editable, with soft word wrap, Stage/Discard per hunk, and inline diff line comments sent together to the agent. Includes image diff (side-by-side &amp; swipe divider), split views beside your chats, go to definition, find &amp; replace, minimap, and tabs.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="assets/screenshots/stage-documents.png" alt="In-app spreadsheet viewer opened beside chat in Split View" />
+      <img src="assets/screenshots/stage-documents.png" alt="In-app spreadsheet viewer opened beside a chat" />
       <b>Read PDFs, spreadsheets &amp; docs in-app.</b> Open PDFs (with zoom, page navigation, and searchable text), Word/ODT/RTF/EPUB documents, Excel/ODS spreadsheets (virtualized grid, sheet tabs, row filtering, click-to-copy), PowerPoint/ODP decks, and animated GIFs directly in editor tabs right beside your chat.
     </td>
     <td width="50%" valign="top">
@@ -194,7 +194,7 @@ Also install Visual Studio Build Tools with the **Desktop development with C++**
 - **Slash commands & learned project rules:** Built-in `/new`, `/compact`, `/plan`, `/evidence`, `/browser`, `/image`, and `/learn [focus]`, plus any dynamic slash commands advertised by the active agent. `/learn` distills corrections from the chat into numbered candidate rules saved to `.oxi/rules/learned.md`—git-excluded and shared across worktrees.
 - **Cross-chat recall, scratchpad & `oxi askpass`:** Agents can search across saved workspace chats (`chat_search`), fetch earlier turns omitted from context (`chat_read`), and read or update the global autosaved scratchpad. `oxi askpass [prompt]` provides a masked GUI secret dialog over the authenticated localhost bridge for `SUDO_ASKPASS` / `SSH_ASKPASS`.
 - **Local daemon, checkpoints & live steering:** Local chats run through the local `oxi` daemon for resilient steering, background commands, and clean reconnects. Git-ref checkpoints (`refs/oxi/checkpoints/`) let you rewind a chat to any turn and optionally restore files even after a restart. Steer running turns mid-flight, queue follow-ups, and attach to running Claude Code sessions.
-- **Split views, searchable Settings & workspace UI:** Side-by-side Chat + Editor split, Split Chat with prompts mirrored to every chat on screen ("Send to both", "Send to all"), breadcrumb header with inline title rename, searchable Settings (`Cmd/Ctrl+F` with arrow-key navigation and auto-save), sidebar Pinned/Projects sections with history filters, Copy/Fork/Rewind reply actions, floating toasts, session import, and recursive folder deletion with unsaved-file protection.
+- **Tabs, split views & workspace UI:** Chats, files, diffs, terminals and web pages open as tabs, kept per worktree and restored after a restart. Split the view on any side, as often as there is room, and send one prompt to every chat on screen ("Send to both", "Send to all"). Also: renaming chats from their tabs, searchable Settings (`Cmd/Ctrl+F` with arrow-key navigation and auto-save), pinned projects and chats, a filterable chat History, Copy/Fork/Rewind reply actions, floating toasts, session import, and recursive folder deletion with unsaved-file protection.
 - **Optional Computer use:** Opt-in `agent-desktop` MCP toggle in **Settings → Tools & MCP**. oxi automatically downloads and SHA256-verifies `vercel-labs/agent-desktop`, syncs it to remote SSH hosts, checks macOS Accessibility permissions at launch, and blocks desktop actions in Plan mode.
 - **Themes, fonts & extras:** Seven built-in themes (**Antigravity** default, Dark, Light, Midnight, Zed, Sublime, Sublime 4) plus custom JSON themes in `<config>/oxi/themes/`, bundled **IBM Plex Sans** and **Lilex** fonts, custom system prompts, and keyless web search (DuckDuckGo, Bing, or SearXNG).
 
