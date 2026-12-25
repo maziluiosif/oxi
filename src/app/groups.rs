@@ -103,6 +103,13 @@ impl OxiApp {
     }
 
     /// The chat `group`'s active tab shows, if it is a listed chat.
+    /// The chat that shows in the group at `pos`.
+    pub(crate) fn chat_at(&self, pos: egui::Pos2) -> Option<SessionKey> {
+        let groups = self.arrangement().groups;
+        let (group, _) = groups.iter().find(|(_, rect)| rect.contains(pos))?;
+        self.group_chat(*group)
+    }
+
     fn group_chat(&self, group: GroupId) -> Option<SessionKey> {
         let (_, TabKey::Chat(chat)) = self.group_front(group)? else {
             return None;

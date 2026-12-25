@@ -7,6 +7,7 @@ use egui_kittest::kittest::Queryable;
 
 use super::pane_tests::{app, group_rects, render, split, two_by_two};
 use crate::app::OxiApp;
+use crate::app::add_to_chat::tests::shortcut::whole_window;
 use crate::app::compaction::QueuedSend;
 use crate::app::layout::Side;
 use crate::app::review_comments::ReviewComment;
@@ -534,4 +535,106 @@ fn in_tiny_panes_nothing_is_drawn_outside_its_pane() {
             window.run_steps(3);
         }
     }
+}
+
+/// Files held over `at`, then dropped there; what is shown while they are held.
+fn drop_files(
+    window: &mut Window,
+    at: egui::Pos2,
+    files: &[std::path::PathBuf],
+) -> Vec<egui::Pos2> {
+    window.event(egui::Event::PointerMoved(at));
+    window.step();
+    let held = files.iter().map(|path| egui::HoveredFile {
+        path: Some(path.clone()),
+        ..Default::default()
+    });
+    window.input_mut().hovered_files = held.collect();
+    window.step();
+    let label = |shape: &egui::epaint::ClippedShape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.text().starts_with("Drop") => {
+            Some(text.visual_bounding_rect().center())
+        }
+        _ => None,
+    };
+    let lit = window.output().shapes.iter().filter_map(label).collect();
+    let dropped = files.iter().map(|path| egui::DroppedFile {
+        path: Some(path.clone()),
+        ..Default::default()
+    });
+    window.input_mut().dropped_files = dropped.collect();
+    window.step();
+    window.run_steps(3);
+    lit
+}
+
+#[test]
+fn files_dropped_on_a_chats_pane_go_to_that_chat() {
+    let (app, left, right) = app();
+    let file = std::path::PathBuf::from(&app.active_workspace().root_path).join("a.rs");
+    std::fs::write(&file, "fn a() {}").unwrap();
+    let mut window = whole_window(app);
+    let transcript = window.get_by_label_contains("beta answer").rect().center();
+    let composer = field(&window, right).center();
+
+    for at in [transcript, composer] {
+        window.state_mut().focus_chat(left);
+        window.run_steps(3);
+        let card = window.state().composer(right).last_card_rect.unwrap();
+        let lit = drop_files(&mut window, at, std::slice::from_ref(&file));
+        assert_eq!(lit.len(), 1);
+        assert!(card.contains(lit[0]), "{lit:?} in {card:?}");
+        let app = window.state_mut();
+        assert_eq!(app.active_session_key(), right);
+        assert_eq!(std::mem::take(&mut app.composer_mut(right).input), "@a.rs ");
+        assert_eq!(app.composer(left).input, "left draft");
+        assert!(window.state().composer_focused(&window.ctx));
+    }
+}
+
+#[test]
+fn the_limit_on_images_is_that_of_the_chat_they_are_dropped_on() {
+    let (mut app, left, right) = app();
+    let file = std::path::PathBuf::from(&app.active_workspace().root_path).join("a.png");
+    let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]));
+    image.save(&file).unwrap();
+    let full = crate::theme::MAX_PENDING_IMAGES;
+    let picture = ("image/png".to_owned(), Vec::new());
+    app.composer_mut(left).pending_images = vec![picture; full];
+    let mut window = whole_window(app);
+
+    for (key, images, refused) in [(right, 1, false), (left, full, true)] {
+        let at = field(&window, key).center();
+        drop_files(&mut window, at, std::slice::from_ref(&file));
+        let composer = window.state().composer(key);
+        assert_eq!(composer.pending_images.len(), images);
+        assert_eq!(composer.notice.is_some(), refused);
+    }
+}
+
+#[test]
+fn files_dropped_on_an_editor_open_there_whatever_chats_are_beside_it() {
+    let (app, left, right) = app();
+    let root = std::path::PathBuf::from(&app.active_workspace().root_path);
+    let [open, dropped] = ["a.rs", "b.rs"].map(|name| root.join(name));
+    for file in [&open, &dropped] {
+        std::fs::write(file, "fn a() {}").unwrap();
+    }
+    let mut window = whole_window(app);
+    let app = window.state_mut();
+    let beside = app.chat_tab_of(0, right.session_idx).unwrap();
+    app.open_editor_file(open);
+    let (tab, _) = app.front_tab().unwrap();
+    split(app, tab, beside, Side::Right);
+    app.focus_chat(left);
+    window.run_steps(6);
+    let at = group_rects(&window)[2].center();
+
+    drop_files(&mut window, at, std::slice::from_ref(&dropped));
+    let app = window.state();
+    assert!(app.editor_in_front());
+    let mut documents = app.conv.editor.documents.iter();
+    assert!(documents.any(|document| document.path.ends_with("b.rs")));
+    assert_eq!(app.composer(left).input, "left draft");
+    assert_eq!(app.composer(right).input, "");
 }

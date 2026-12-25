@@ -42,6 +42,7 @@ pub(crate) fn whole_window(app: OxiApp) -> Harness<'static, OxiApp> {
                     app.render_editor_prompt(ui.ctx());
                     app.render_confirm_prompt(ui.ctx());
                     app.render_shortcuts_sheet(ui.ctx());
+                    app.render_drag_drop_overlay(ui.ctx());
                     crate::ui::chrome::render_toast(ui.ctx());
                 }
             },

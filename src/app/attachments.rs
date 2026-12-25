@@ -8,6 +8,8 @@
 //! - Other text files inside the workspace become an `@path` mention, which the agent resolves
 //!   itself; outside it (or in an SSH workspace, where local paths mean nothing) their text is
 //!   attached.
+//! - Dropped on a chat's pane, on its composer or its transcript, files go to that chat, which
+//!   becomes the current one.
 //! - Dropped directly onto an open editor pane (and not the composer), workspace files and
 //!   previewable documents/media open in a tab instead.
 //!
@@ -24,9 +26,9 @@ use crate::theme::{
     RADIUS_PANEL, c_accent, c_bg_elevated, c_text_strong,
 };
 
-use super::OxiApp;
 use super::add_to_chat::{ChatContent, ChatText};
 use super::layout::GroupId;
+use super::{OxiApp, SessionKey};
 
 /// Documents read for their text up to this size.
 const MAX_DOCUMENT_BYTES: u64 = 50 * 1024 * 1024;
@@ -114,6 +116,7 @@ impl OxiApp {
                     let drop_pos = egui::pos2(drop.window_pos.x / zoom, drop.window_pos.y / zoom);
                     let mut raw_attached = false;
                     let mut refused = Vec::new();
+                    self.focus_chat_at(Some(drop_pos));
                     for (name, bytes) in drop.raw_images {
                         match self.attach_image_bytes(&name, bytes) {
                             Outcome::Attached => raw_attached = true,
@@ -144,6 +147,8 @@ impl OxiApp {
         if dropped.is_empty() || handled_native {
             return;
         }
+        let pointer_pos = ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos()));
+        self.focus_chat_at(pointer_pos);
         let mut paths = Vec::new();
         let mut raw_attached = false;
         for file in dropped {
@@ -163,13 +168,24 @@ impl OxiApp {
             self.current_composer_mut().notice = None;
         }
         if !paths.is_empty() {
-            let pointer_pos = ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos()));
             self.drop_paths(ctx, paths, pointer_pos);
         }
     }
 
+    /// The chat whose pane is at `pos`, which takes what is dropped there.
+    fn drop_chat(&self, pos: Option<egui::Pos2>) -> Option<SessionKey> {
+        let pos = pos.filter(|_| !self.conv.settings_page.open)?;
+        self.chat_at(pos)
+    }
+
+    fn focus_chat_at(&mut self, pos: Option<egui::Pos2>) {
+        if let Some(chat) = self.drop_chat(pos) {
+            self.focus_chat(chat);
+        }
+    }
+
     /// Files dropped at `pos`: an editor there opens them in its group, else they go to the
-    /// composer.
+    /// current chat, which is the one there if there is one ([`Self::focus_chat_at`]).
     fn drop_paths(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, pos: Option<egui::Pos2>) {
         let into_editor = self.drop_targets_editor(ctx, pos);
         if into_editor && let Some((group, _)) = self.editor_at(ctx, pos) {
@@ -192,7 +208,8 @@ impl OxiApp {
         let target_rect = if into_editor {
             self.editor_at(ctx, pos).map(|(_, rect)| rect)
         } else {
-            self.current_composer().last_card_rect
+            let chat = self.drop_chat(pos).unwrap_or(self.active_session_key());
+            self.composer(chat).last_card_rect
         };
         let Some(rect) = target_rect else {
             return;
@@ -281,6 +298,9 @@ impl OxiApp {
 
     /// True only when the drop explicitly lands on a visible editor pane (and not the composer).
     fn drop_targets_editor(&self, ctx: &egui::Context, drop_pos: Option<egui::Pos2>) -> bool {
+        if self.drop_chat(drop_pos).is_some() {
+            return false;
+        }
         let composer_rect = self.current_composer().last_card_rect;
         match drop_pos {
             Some(pos) => {

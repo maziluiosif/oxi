@@ -852,14 +852,15 @@ impl OxiApp {
                         controls_rect = controls.response.rect;
                         controls.inner
                     });
+                // In a small pane part of the card is cut off: what is there belongs to something
+                // else.
+                let card = composer_card.response.rect.intersect(ui.clip_rect());
                 self.conv.composers.chat_mut(chat).last_card_rect =
-                    Some(composer_card.response.rect);
+                    Some(card).filter(egui::Rect::is_positive);
                 self.paint_composer_activity(ui, key, composer_card.response.rect, composer_card.inner);
 
                 // The padding is part of the input target. Controls keep their own focus so
-                // clicking a picker can be followed by keyboard navigation or Tab. In a small pane
-                // part of the card is cut off: what is there belongs to something else.
-                let card = composer_card.response.rect.intersect(ui.clip_rect());
+                // clicking a picker can be followed by keyboard navigation or Tab.
                 let clicked_inside_card = ui.ctx().input(|i| {
                     i.pointer.primary_clicked()
                         && i.pointer
