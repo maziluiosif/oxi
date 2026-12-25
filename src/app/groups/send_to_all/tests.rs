@@ -23,6 +23,8 @@ type Window = Harness<'static, OxiApp>;
 /// current.
 fn four_chats(folder: &Folder) -> (OxiApp, [SessionKey; 4]) {
     let mut app = app(folder);
+    // Another test may have saved it on: the microphone takes room from the toggle.
+    app.conv.settings.dictation.enabled = false;
     for title in ["Three", "Four"] {
         app.conv.workspaces[0].sessions.push(chat(folder, title));
     }
@@ -389,19 +391,27 @@ fn window(app: OxiApp) -> Window {
     window
 }
 
-/// The composer's toggle: what it says, and whether it is on.
-fn toggle(window: &Window) -> Option<(String, bool)> {
-    let node = window.query_by_role(accesskit::Role::CheckBox)?;
-    let on = node.accesskit_node().toggled() == Some(accesskit::Toggled::True);
-    Some((node.accesskit_node().label()?, on))
+/// The toggles of all composers: where each is, what it says, and whether it is on.
+fn toggles(window: &Window) -> Vec<(egui::Rect, String, bool)> {
+    let toggles = window.query_all_by_role(accesskit::Role::CheckBox);
+    toggles
+        .map(|toggle| {
+            let node = toggle.accesskit_node();
+            let on = node.toggled() == Some(accesskit::Toggled::True);
+            (toggle.rect(), node.label().unwrap_or_default(), on)
+        })
+        .collect()
 }
 
-fn click_toggle(window: &mut Window) {
-    let at = window
-        .get_by_role(accesskit::Role::CheckBox)
-        .rect()
-        .center();
-    click_at(window, at, egui::PointerButton::Primary);
+/// What the toggle says, and whether it is on: the same in every composer it reaches.
+fn toggle(window: &Window) -> Option<(String, bool)> {
+    let toggles = toggles(window);
+    let reached = window.state().send_to_all_offered().unwrap_or(0);
+    let groups = window.state().arrangement().groups;
+    assert_eq!(toggles.len(), reached, "{toggles:?} in {groups:?}");
+    let (_, label, on) = toggles.first()?;
+    assert!(toggles.iter().all(|(_, l, o)| (l, o) == (label, on)));
+    Some((label.clone(), *on))
 }
 
 /// What the palette, left open, calls it.
@@ -415,11 +425,16 @@ fn palette_title(window: &mut Window) -> String {
 #[test]
 fn the_toggle_and_the_palette_say_how_many_chats_it_reaches() {
     let folder = Folder::new();
-    let (app, _) = four_chats(&folder);
+    let (app, chats) = four_chats(&folder);
     let mut window = window(app);
     let says = |text: &str, on| Some((text.to_owned(), on));
     assert_eq!(toggle(&window), says("Send to all (4)", false));
-    click_toggle(&mut window);
+    // In any of them, here the last.
+    let last = toggles(&window)[3].0.center();
+    click_at(&mut window, last, egui::PointerButton::Primary);
+    assert_eq!(window.state().active_session_key(), chats[3]);
+    window.state_mut().focus_chat(chats[0]);
+    window.run_steps(3);
     assert_eq!(toggle(&window), says("Send to all (4)", true));
 
     cover(window.state_mut(), &folder, &[2, 3]);
@@ -506,4 +521,68 @@ fn while_on_it_shows_at_any_width_or_a_prompt_goes_to_the_current_chat_only() {
     }
     assert!(last < 60.0, "narrower than anything that fits");
     assert_eq!(said, ["✓ Send to all (4)", "✓ all (4)", "✓ 4"]);
+}
+
+#[test]
+fn a_prompt_goes_to_all_from_whichever_composer_it_is_sent() {
+    let folder = Folder::new();
+    let (mut app, chats) = four_chats(&folder);
+    for key in chats {
+        app.run_state_mut(key).begin_waiting_response();
+        app.composer_mut(key).input = format!("draft {}", key.session_idx);
+    }
+    app.toggle_send_to_all();
+    let mut window = window(app);
+
+    for (at, from) in chats.into_iter().enumerate().rev() {
+        window.run_steps(3);
+        let sends = window.query_all_by_label("Queue message");
+        let mut sends: Vec<_> = sends.map(|send| send.rect().center()).collect();
+        sends.sort_by(|a, b| a.x.total_cmp(&b.x));
+        click_at(&mut window, sends[at], egui::PointerButton::Primary);
+
+        let app = window.state_mut();
+        assert_eq!(app.active_session_key(), from);
+        for key in chats {
+            let queued = std::mem::take(&mut app.run_state_mut(key).queued);
+            let texts: Vec<_> = queued.into_iter().map(|send| send.text).collect();
+            assert_eq!(texts, [format!("draft {at}")]);
+            let kept = if key == from { "" } else { "draft" };
+            assert!(app.composer(key).input.starts_with(kept));
+            assert_eq!(app.composer(key).input.is_empty(), key == from);
+        }
+        // Something to send from there again.
+        app.composer_mut(from).input = "draft again".to_owned();
+    }
+}
+
+/// Each composer has its own room: one that can't show the toggle sends to its own chat only.
+#[test]
+fn a_composer_too_narrow_for_the_toggle_sends_to_its_own_chat_only() {
+    let folder = Folder::new();
+    let mut app = app(&folder);
+    let three = chat(&folder, "Three");
+    app.conv.workspaces[0].sessions.push(three);
+    app.layout_chats_changed(0);
+    // One above, as wide as Two and Three below it together.
+    let [one, two, three] = [0, 1, 2].map(|si| chat_tab(&app, si));
+    split(&mut app, two, one, Side::Bottom);
+    split(&mut app, three, two, Side::Right);
+    let chats = [0, 1, 2].map(|si| app.session_key(0, si));
+    for key in chats {
+        app.run_state_mut(key).begin_waiting_response();
+    }
+    app.toggle_send_to_all();
+    let mut window = window(app);
+    window.set_size(egui::vec2(270.0, 800.0));
+    window.run_steps(6);
+
+    for (from, reached) in [(chats[0], [1, 1, 1]), (chats[2], [0, 0, 1])] {
+        let app = window.state_mut();
+        app.focus_chat(from);
+        app.current_composer_mut().input = "compare".to_owned();
+        app.send_message();
+        let got = chats.map(|key| std::mem::take(&mut app.run_state_mut(key).queued).len());
+        assert_eq!(got, reached, "{:?}", app.arrangement().groups);
+    }
 }

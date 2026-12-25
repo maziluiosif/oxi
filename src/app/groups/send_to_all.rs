@@ -1,7 +1,7 @@
-//! Send to all: while the current chat and another group show chats you can send to, a toggle in
-//! the composer sends each prompt to every one of them, each with its own agent and model. What
-//! the other groups show doesn't matter. The toggle stays as it is while groups come and go.
-//! While it is on the composer shows it, or the prompt goes to the current chat only.
+//! Send to all: while two or more groups show chats you can send to, a toggle in the composer of
+//! each sends every prompt to all of them, each with its own agent and model. It is one toggle.
+//! What the other groups show doesn't matter. The toggle stays as it is while groups come and go.
+//! While it is on a composer shows it, or a prompt sent from there goes to its own chat only.
 
 use crate::app::OxiApp;
 use crate::app::compaction::QueuedSend;
@@ -45,10 +45,11 @@ pub(crate) fn command_label(chats: usize) -> String {
 }
 
 impl OxiApp {
-    /// The chats Send to all reaches, the current one first, then the others on screen in reading
-    /// order. Not a view-only owned chat, which its lead drives. Empty while it isn't offered.
-    fn send_to_all_chats(&self) -> Vec<SessionKey> {
-        let (Some(layout), Some(current)) = (self.active_layout(), self.current_chat_key()) else {
+    /// The chats Send to all reaches from the composer of the chat at `from`: that one first,
+    /// then the others on screen in reading order. Not a view-only owned chat, which its lead
+    /// drives. Empty while it isn't offered there.
+    fn send_to_all_chats(&self, from: SessionKey) -> Vec<SessionKey> {
+        let Some(layout) = self.active_layout() else {
             return Vec::new();
         };
         let sendable = |group: GroupId| {
@@ -59,8 +60,8 @@ impl OxiApp {
             self.group_chat(group)
         };
         let mut chats: Vec<_> = layout.groups().into_iter().filter_map(sendable).collect();
-        // The current chat can be behind another tab, with no composer to send from.
-        let Some(at) = chats.iter().position(|chat| *chat == current) else {
+        // The chat can be behind another tab, with no composer to send from.
+        let Some(at) = chats.iter().position(|chat| *chat == from) else {
             return Vec::new();
         };
         chats[..=at].rotate_right(1);
@@ -70,10 +71,15 @@ impl OxiApp {
         chats
     }
 
-    /// How many chats Send to all would reach, the current one included. `None` while it isn't
-    /// offered.
+    /// How many chats Send to all would reach from the current one, which is included. `None`
+    /// while it isn't offered.
     pub(crate) fn send_to_all_offered(&self) -> Option<usize> {
-        Some(self.send_to_all_chats().len()).filter(|chats| *chats > 0)
+        self.send_to_all_offered_from(self.current_chat_key()?)
+    }
+
+    /// The same from the composer of the chat at `key`.
+    pub(crate) fn send_to_all_offered_from(&self, key: SessionKey) -> Option<usize> {
+        Some(self.send_to_all_chats(key).len()).filter(|chats| *chats > 0)
     }
 
     /// Whether the toggle is on, which only counts while it is offered.
@@ -81,15 +87,12 @@ impl OxiApp {
         self.layouts.groups.send_to_all
     }
 
-    /// Whether prompts go to all of them now. Not while the composer is too narrow to say so.
+    /// Whether prompts sent in the current chat go to all of them now. Not while its composer is
+    /// too narrow to say so.
     pub(crate) fn sending_to_all(&self) -> bool {
-        let groups = &self.layouts.groups;
-        groups.send_to_all && !groups.send_to_all_hidden && self.send_to_all_offered().is_some()
-    }
-
-    /// The composer had room for the toggle, or not.
-    pub(crate) fn note_send_to_all_seen(&mut self, seen: bool) {
-        self.layouts.groups.send_to_all_hidden = !seen;
+        self.send_to_all_on()
+            && !self.current_composer().send_to_all_hidden
+            && self.send_to_all_offered().is_some()
     }
 
     pub(crate) fn toggle_send_to_all(&mut self) {
@@ -117,7 +120,9 @@ impl OxiApp {
             return None;
         }
         Some(MirrorPayload {
-            chats: self.send_to_all_chats().split_off(1),
+            chats: self
+                .send_to_all_chats(self.active_session_key())
+                .split_off(1),
             prompt,
         })
     }

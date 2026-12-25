@@ -1142,7 +1142,7 @@ impl OxiApp {
         // While on, the user has to see it: it gets shorter, and at last takes the place of all
         // but send and Stop.
         let mut show_selector = true;
-        let sends_to = self.send_to_all_offered().filter(|_| current);
+        let sends_to = self.send_to_all_offered_from(key);
         let send_to_all = sends_to.and_then(|chats| {
             let on = self.send_to_all_on();
             let forms = if on { 3 } else { 1 };
@@ -1240,7 +1240,7 @@ impl OxiApp {
             let toggle = send_to_all.map(|toggle| toggle.show(ui));
             if sends_to.is_some() {
                 let seen = |toggle: &egui::Response| ui.clip_rect().contains_rect(toggle.rect);
-                self.note_send_to_all_seen(toggle.as_ref().is_some_and(seen));
+                self.composer_mut(key).send_to_all_hidden = !toggle.as_ref().is_some_and(seen);
             }
             if toggle.is_some_and(|toggle| toggle.clicked()) {
                 self.toggle_send_to_all();

@@ -723,6 +723,9 @@ pub struct ComposerState {
     pub measured_full_h: f32,
     /// Last drawn bounding box of the composer card, used for drag-and-drop hit testing.
     pub last_card_rect: Option<eframe::egui::Rect>,
+    /// It had no room for the "Send to all" toggle when last drawn, so its prompts go to its own
+    /// chat only.
+    pub send_to_all_hidden: bool,
     /// What its round button was when last drawn.
     pub send_button: SendButton,
     /// The same when the press that is down now was made: it stays that until the release.

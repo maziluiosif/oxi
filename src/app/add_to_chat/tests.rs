@@ -70,6 +70,8 @@ pub(crate) fn app(folder: &Folder) -> OxiApp {
     app.conv.sidebar.open = false;
     app.conv.right_sidebar.open = false;
     app.current_composer_mut().input.clear();
+    // Read from a file that other tests write.
+    app.conv.composers.stash.clear();
     app.flow.sessions.clear();
     app.layout_chats_changed(0);
     app.select_session_in_workspace(0, 0);
