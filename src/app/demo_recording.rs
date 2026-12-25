@@ -560,8 +560,9 @@ fn run_gallery(rec: &mut Recorder<'_>) {
     rec.framed_still("agent");
     if gallery {
         for id in ["call_1", "call_2"] {
-            let persist =
-                crate::ui::preview_expand::expand_persist_id(egui::Id::new(("tool_pill", id)));
+            let persist = crate::ui::preview_expand::expand_persist_id(
+                crate::ui::messages::item_id(&rec.harness.ctx, ("tool_pill", id)),
+            );
             rec.harness
                 .ctx
                 .data_mut(|d| d.insert_persisted(persist, true));
@@ -569,8 +570,9 @@ fn run_gallery(rec: &mut Recorder<'_>) {
         rec.harness.run_steps(4);
         rec.still("agent-run-expanded");
         for id in ["call_1", "call_2"] {
-            let persist =
-                crate::ui::preview_expand::expand_persist_id(egui::Id::new(("tool_pill", id)));
+            let persist = crate::ui::preview_expand::expand_persist_id(
+                crate::ui::messages::item_id(&rec.harness.ctx, ("tool_pill", id)),
+            );
             rec.harness
                 .ctx
                 .data_mut(|d| d.insert_persisted(persist, false));
@@ -3577,10 +3579,10 @@ fn review_streaming_ui(rec: &mut Recorder<'_>) {
     rec.harness.run_steps(4);
     rec.still("stream-done");
     {
-        let persist = crate::ui::preview_expand::expand_persist_id(egui::Id::new((
-            "activity_summary",
-            1usize,
-        )));
+        let persist = crate::ui::preview_expand::expand_persist_id(crate::ui::messages::item_id(
+            &rec.harness.ctx,
+            ("activity_summary", 1usize),
+        ));
         rec.harness
             .ctx
             .data_mut(|d| d.insert_persisted(persist, true));

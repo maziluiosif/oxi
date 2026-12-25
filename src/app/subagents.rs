@@ -623,6 +623,11 @@ impl OxiApp {
                             remote_chat: None,
                         });
                         crate::markdown::set_chat_file_context(ui.ctx(), subagent_file_ctx);
+                        let chat = self.session_by_key(key).chat_id;
+                        crate::ui::messages::set_transcript(
+                            ui.ctx(),
+                            super::transcripts::transcript_ui_id(chat).with((&root, &id)),
+                        );
                         for (i, m) in c.messages.iter().enumerate() {
                             crate::ui::messages::render_message(ui, i, m);
                             ui.add_space(8.0);

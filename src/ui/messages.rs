@@ -94,6 +94,24 @@ pub(super) fn selectable_layout_job_with_wrap(
     crate::theme::selectable_text_job(ui, job);
 }
 
+fn transcript_id() -> Id {
+    Id::new("oxi_drawn_transcript")
+}
+
+/// Names the transcript the messages drawn next belong to. Message positions repeat in every
+/// chat, and so do tool call ids in a chat and its fork, so [`item_id`] needs both.
+pub fn set_transcript(ctx: &egui::Context, transcript: Id) {
+    ctx.data_mut(|d| d.insert_temp(transcript_id(), transcript));
+}
+
+/// The id of `item` (say, what is folded open at a message position) in the transcript being
+/// drawn. No other chat shares it.
+pub(crate) fn item_id(ctx: &egui::Context, item: impl egui::AsIdSalt) -> Id {
+    ctx.data(|d| d.get_temp(transcript_id()))
+        .unwrap_or_else(transcript_id)
+        .with(item)
+}
+
 /// The transcript's [`ToolDetail`](crate::settings::ToolDetail), published once per frame by the
 /// app so the tool renderers need not thread settings through every call.
 pub fn set_tool_detail(ctx: &egui::Context, detail: crate::settings::ToolDetail) {
@@ -260,7 +278,7 @@ fn render_answer_markdown(
         return;
     }
 
-    let state_id = Id::new(("answer_render_budget", msg_idx, block_idx));
+    let state_id = item_id(ui.ctx(), ("answer_render_budget", msg_idx, block_idx));
     if streaming {
         let start = floor_char_boundary(text, text.len() - ANSWER_RENDER_CHUNK_BYTES);
         ui.label(
@@ -466,7 +484,7 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
             .response;
         crate::ui::chrome::copy_message_context_menu(
             &response,
-            egui::Id::new(("copy_system_report", msg_idx)),
+            item_id(ui.ctx(), ("copy_system_report", msg_idx)),
             &msg.text,
         );
         ui.add_space(8.0);
@@ -509,7 +527,7 @@ pub fn render_message(ui: &mut Ui, msg_idx: usize, msg: &ChatMessage) -> egui::R
         if !msg.text.is_empty() {
             crate::ui::chrome::copy_message_context_menu(
                 &response,
-                egui::Id::new(("copy_user_msg", msg_idx)),
+                item_id(ui.ctx(), ("copy_user_msg", msg_idx)),
                 &msg.text,
             );
         }
@@ -925,7 +943,7 @@ fn render_activity_range(
                         .response;
                     crate::ui::chrome::copy_message_context_menu(
                         &response,
-                        egui::Id::new(("copy_answer", msg_idx, gi)),
+                        item_id(ui.ctx(), ("copy_answer", msg_idx, gi)),
                         text,
                     );
                 }
@@ -1033,7 +1051,7 @@ fn render_activity_summary(
         summary
     };
 
-    let persist_id = expand_persist_id(Id::new(("activity_summary", msg_idx)));
+    let persist_id = expand_persist_id(item_id(ui.ctx(), ("activity_summary", msg_idx)));
     let expanded = ui
         .ctx()
         .data_mut(|d| d.get_persisted::<bool>(persist_id))
@@ -1126,7 +1144,7 @@ pub fn render_assistant_blocks(
             if !text.trim().is_empty() {
                 crate::ui::chrome::copy_message_context_menu(
                     &response,
-                    egui::Id::new(("copy_trailing_answer", msg_idx, worked_end + i)),
+                    item_id(ui.ctx(), ("copy_trailing_answer", msg_idx, worked_end + i)),
                     text,
                 );
             }

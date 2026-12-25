@@ -1056,6 +1056,8 @@ impl OxiApp {
                     }
                     ui.vertical(|ui| {
                         ui.set_width(col_w);
+                        let transcript_id = super::transcripts::transcript_ui_id(chat);
+                        crate::ui::messages::set_transcript(ui.ctx(), transcript_id);
                         crate::ui::messages::set_display_root(
                             ui.ctx(),
                             &self.conv.workspaces[wi].root_path,
@@ -1211,6 +1213,10 @@ impl OxiApp {
                                             render_chapter_divider(ui, divider_at);
                                         }
                                         let ch_id = history.chapters[ci].id.clone();
+                                        crate::ui::messages::set_transcript(
+                                            ui.ctx(),
+                                            transcript_id.with(&ch_id),
+                                        );
                                         let ch_units =
                                             transcript_units(&history.chapters[ci].messages);
                                         let hide_handoff = ci > 0
@@ -1275,6 +1281,7 @@ impl OxiApp {
                                         }
                                     }
                                     set_rendering_archived(ui.ctx(), false);
+                                    crate::ui::messages::set_transcript(ui.ctx(), transcript_id);
                                     let fallback_at =
                                         history.chapters.last().map_or(0, |c| c.rotated_at);
                                     let active_divider_at = active_prev_link

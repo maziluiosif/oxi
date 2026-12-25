@@ -14,7 +14,7 @@ use crate::app::review_comments::ReviewComment;
 use crate::app::state::SessionKey;
 use crate::model::{ChatMessage, UserAttachment};
 
-type Window = Harness<'static, OxiApp>;
+pub(super) type Window = Harness<'static, OxiApp>;
 
 fn queued(text: &str) -> QueuedSend {
     QueuedSend {
@@ -60,7 +60,7 @@ fn composers(app: OxiApp, keys: Vec<SessionKey>) -> Window {
 }
 
 /// The texts drawn, and egui's complaints about widgets that share an id.
-fn painted(window: &Window) -> Vec<String> {
+pub(super) fn painted(window: &Window) -> Vec<String> {
     fn texts(shape: &egui::Shape, found: &mut Vec<String>) {
         match shape {
             egui::Shape::Text(text) => found.push(text.galley.text().to_owned()),
@@ -75,7 +75,7 @@ fn painted(window: &Window) -> Vec<String> {
     found
 }
 
-fn shows(window: &Window, text: &str) -> bool {
+pub(super) fn shows(window: &Window, text: &str) -> bool {
     painted(window).iter().any(|found| found.contains(text))
 }
 
@@ -194,7 +194,7 @@ fn press_button(window: &mut Window, pos: egui::Pos2, pressed: bool) {
 /// One click as a hand makes it: the button goes down in one frame and up in a later one. The
 /// harness's clock runs a quarter of a second for each layout of a frame, so a press that changes
 /// the layout would last too long for egui to count as a click.
-fn click(window: &mut Window, pos: egui::Pos2) {
+pub(super) fn click(window: &mut Window, pos: egui::Pos2) {
     let ctx = &window.ctx;
     ctx.options_mut(|options| options.input_options.max_click_duration = f64::INFINITY);
     window.event(egui::Event::PointerMoved(pos));

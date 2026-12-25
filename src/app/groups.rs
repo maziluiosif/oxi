@@ -406,6 +406,10 @@ mod editor_tests;
 mod focus_tests;
 
 #[cfg(test)]
+#[path = "groups/fold_tests.rs"]
+mod fold_tests;
+
+#[cfg(test)]
 #[path = "groups/other_group_tests.rs"]
 mod other_group_tests;
 
