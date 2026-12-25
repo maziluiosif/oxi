@@ -5,7 +5,7 @@ use eframe::egui::{self, Color32, Frame, Margin, Sense, Stroke, Ui};
 
 use crate::theme::*;
 
-use super::OxiApp;
+use super::{OxiApp, SessionKey};
 
 impl OxiApp {
     /// Central region manual split: sidebar | chat.
@@ -137,14 +137,22 @@ impl OxiApp {
         self.escape_find_without_room(ui.ctx());
     }
 
-    /// The active chat's transcript with the composer floating over its bottom edge.
-    pub(super) fn render_chat_column(&mut self, ui: &mut Ui) {
-        // A worktree with no tabs: the landing view instead of a chat.
-        if self.current_chat_key().is_none() {
-            self.render_landing_view(ui);
-            return;
+    /// The centre without groups: the current chat, or the landing view of a worktree with no
+    /// tabs.
+    fn render_chat_column(&mut self, ui: &mut Ui) {
+        match self.current_chat_key() {
+            Some(key) => self.render_chat(ui, key),
+            None => self.render_landing_view(ui),
         }
-        let key = self.active_session_key();
+    }
+
+    /// The chat at `key`, which need not be the current one: its transcript, with its composer
+    /// floating over the bottom edge.
+    pub(super) fn render_chat(&mut self, ui: &mut Ui, key: SessionKey) {
+        self.ensure_session_loaded(key);
+        if key == self.active_session_key() {
+            self.follow_current_chat_with_keyboard(ui.ctx());
+        }
         if self.render_subagent_chat(ui, key, ui.available_height()) {
             return;
         }
@@ -152,10 +160,10 @@ impl OxiApp {
         let column_center_w = crate::theme::chat_column_center_width(ui.available_width(), &style);
 
         const COMPOSER_GAP: f32 = 16.0;
-        let composer_overlay_h = (self.current_composer().measured_full_h + COMPOSER_GAP).max(88.0);
+        let composer_overlay_h = (self.composer(key).measured_full_h + COMPOSER_GAP).max(88.0);
         let conversation_h = ui.available_height().max(48.0);
         let chat_rect = ui.max_rect();
-        let composer_h = self.current_composer().measured_full_h.max(80.0);
+        let composer_h = self.composer(key).measured_full_h.max(80.0);
         let composer_top = chat_rect.bottom() - composer_h;
         let composer_rect = egui::Rect::from_min_size(
             egui::pos2(chat_rect.left(), composer_top),
@@ -184,7 +192,7 @@ impl OxiApp {
                 .hover_pos()
                 .is_some_and(|p| composer_card_rect.contains(p))
         });
-        let transcript_id = super::transcripts::transcript_ui_id(self.active_session().chat_id);
+        let transcript_id = super::transcripts::transcript_ui_id(self.session_by_key(key).chat_id);
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), conversation_h),
             egui::Layout::top_down(egui::Align::Min),
@@ -201,11 +209,12 @@ impl OxiApp {
                         !pointer_over_composer,
                     );
                 });
-                let links: Vec<String> = ui.ctx().output(|output| {
+                let tab = self.chat_tab_of(key.workspace_idx, key.session_idx);
+                let links: Vec<_> = ui.ctx().output(|output| {
                     output.commands[opened_before.min(output.commands.len())..]
                         .iter()
                         .filter_map(|command| match command {
-                            egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+                            egui::OutputCommand::OpenUrl(open) => Some((open.url.clone(), tab)),
                             _ => None,
                         })
                         .collect()

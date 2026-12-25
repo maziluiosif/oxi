@@ -689,6 +689,15 @@ pub struct TranscriptUnitHeight {
     pub height: f32,
 }
 
+/// What a composer's round button does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SendButton {
+    #[default]
+    Disabled,
+    Send,
+    Stop,
+}
+
 /// One chat's composer: the draft, its attachments, the place in the prompt history and layout
 /// measurements. Kept per chat, with what all chats share, in `ChatComposers`.
 #[derive(Default)]
@@ -714,6 +723,10 @@ pub struct ComposerState {
     pub measured_full_h: f32,
     /// Last drawn bounding box of the composer card, used for drag-and-drop hit testing.
     pub last_card_rect: Option<eframe::egui::Rect>,
+    /// What its round button was when last drawn.
+    pub send_button: SendButton,
+    /// The same when the press that is down now was made: it stays that until the release.
+    pub send_pressed: Option<SendButton>,
 }
 
 /// Left sidebar (the navigator): visibility, width and inline rename. Chat search and

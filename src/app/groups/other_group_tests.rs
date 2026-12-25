@@ -90,7 +90,9 @@ fn fronts(app: &OxiApp) -> (Vec<String>, String) {
 fn click_link(app: &mut OxiApp, url: &str) {
     let ctx = egui::Context::default();
     ctx.open_url(egui::OpenUrl::same_tab(url));
-    app.layouts.groups.chat_links = vec![url.to_owned()];
+    let chat = app.current_chat_key().unwrap();
+    let tab = app.chat_tab_of(chat.workspace_idx, chat.session_idx);
+    app.layouts.groups.chat_links = vec![(url.to_owned(), tab)];
     app.route_opened_links(&ctx);
 }
 

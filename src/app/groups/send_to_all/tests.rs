@@ -448,7 +448,12 @@ fn the_toggle_and_the_palette_say_how_many_chats_it_reaches() {
 
 /// The toggle as painted, "✓ Send to both" or shorter, if all of it can be seen left of send.
 fn painted_toggle(window: &Window) -> Option<String> {
-    let send = window.get_by_label("Stop generation").rect();
+    let app = window.state();
+    let field = app.composer_input_id(app.active_session_key());
+    let column = window.ctx.read_response(field)?.rect.x_range();
+    let mut sends = window.query_all_by_label("Stop generation");
+    let send = sends.find(|send| column.contains(send.rect().center().x))?;
+    let send = send.rect();
     window.output().shapes.iter().find_map(|clipped| {
         let egui::Shape::Text(text) = &clipped.shape else {
             return None;

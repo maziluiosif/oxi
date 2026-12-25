@@ -29,8 +29,7 @@ use crate::theme::*;
 
 use super::composer_helpers::estimate_message_chars;
 use super::groups::send_to_all::{toggle_hint, toggle_label, toggle_labels};
-use super::{OxiApp, SessionKey, composers};
-use crate::model::ChatId;
+use super::{OxiApp, SessionKey, composers, state::SendButton};
 
 /// Diameter of the round send button.
 const SEND_DIAM: f32 = 28.0;
@@ -634,9 +633,6 @@ impl OxiApp {
         let chat = self.session_by_key(key).chat_id;
         let input_id = self.composer_input_id(key);
         let current = key == self.active_session_key();
-        if current {
-            self.follow_current_chat_with_keyboard(ui.ctx(), chat);
-        }
         self.intercept_large_pastes(ui, key, input_id);
         let mut draft_laid_out = self.composer(key).has_attachments();
 
@@ -788,14 +784,24 @@ impl OxiApp {
                         if current && self.conv.composers.focus_next_frame {
                             // Navigation should put the caret at the end of any existing draft,
                             // not at egui's default/start position.
-                            let end = CCursor::new(self.composer(key).input.chars().count());
-                            te_output
-                                .state
-                                .cursor
-                                .set_char_range(Some(CCursorRange::one(end)));
-                            te_output.state.store(ui.ctx(), input_id);
+                            // A press in the text puts it where it was made.
+                            if !te_output.response.is_pointer_button_down_on() {
+                                let end = self.composer(key).input.chars().count();
+                                let end = CCursorRange::one(CCursor::new(end));
+                                te_output.state.cursor.set_char_range(Some(end));
+                                te_output.state.store(ui.ctx(), input_id);
+                            }
                             te_output.response.request_focus();
                             self.conv.composers.focus_next_frame = false;
+                        }
+
+                        // Tab brought the keyboard here, so this chat becomes the current one.
+                        // Not when it was until now: the keyboard is still to follow from it.
+                        if key != self.active_session_key()
+                            && te_output.response.has_focus()
+                            && self.conv.composers.last_current != Some(chat)
+                        {
+                            self.focus_chat(key);
                         }
 
                         let galley_h = te_output.galley.rect.height().min(160.0);
@@ -851,12 +857,14 @@ impl OxiApp {
                 self.paint_composer_activity(ui, key, composer_card.response.rect, composer_card.inner);
 
                 // The padding is part of the input target. Controls keep their own focus so
-                // clicking a picker can be followed by keyboard navigation or Tab.
+                // clicking a picker can be followed by keyboard navigation or Tab. In a small pane
+                // part of the card is cut off: what is there belongs to something else.
+                let card = composer_card.response.rect.intersect(ui.clip_rect());
                 let clicked_inside_card = ui.ctx().input(|i| {
                     i.pointer.primary_clicked()
                         && i.pointer
                             .interact_pos()
-                            .is_some_and(|pos| composer_card.response.rect.contains(pos)
+                            .is_some_and(|pos| card.contains(pos)
                                 && !controls_rect.contains(pos))
                 });
                 if clicked_inside_card {
@@ -887,7 +895,8 @@ impl OxiApp {
 
     /// The keyboard stays in the composer when another chat becomes the current one, unless
     /// something else took it.
-    fn follow_current_chat_with_keyboard(&mut self, ctx: &egui::Context, chat: ChatId) {
+    pub(super) fn follow_current_chat_with_keyboard(&mut self, ctx: &egui::Context) {
+        let chat = self.active_session().chat_id;
         let before = self.conv.composers.last_current.replace(chat);
         if let Some(before) = before.filter(|before| *before != chat) {
             ctx.memory_mut(|memory| {
@@ -1176,6 +1185,22 @@ impl OxiApp {
         // ── Right: round send / stop button ────────────────────────────────
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let control = self.composer_send_control(key);
+            // The press can have changed what the button is, by making this chat the current one
+            // (review comments then wait to be sent). It does what the user pressed.
+            let button = match (control.stop, control.enabled) {
+                (_, false) => SendButton::Disabled,
+                (true, true) => SendButton::Stop,
+                (false, true) => SendButton::Send,
+            };
+            let composer = self.composer_mut(key);
+            let before = std::mem::replace(&mut composer.send_button, button);
+            if ui.input(|i| i.pointer.primary_pressed()) {
+                composer.send_pressed = Some(before);
+            }
+            let pressed = composer.send_pressed.unwrap_or(button);
+            if !ui.input(|i| i.pointer.primary_down()) {
+                composer.send_pressed = None;
+            }
             let icon = if control.stop { ICON_STOP } else { ICON_SEND };
             let (fill, fg) = if control.enabled {
                 (c_send_bg(), c_send_fg())
@@ -1202,14 +1227,13 @@ impl OxiApp {
                 )
             });
             if send.clicked() {
-                self.act_in(
-                    key,
-                    if control.stop {
-                        Self::send_abort
-                    } else {
-                        Self::send_message
-                    },
-                );
+                match pressed {
+                    SendButton::Send => self.act_in(key, Self::send_message),
+                    SendButton::Stop if self.waiting_response(key) => {
+                        self.act_in(key, Self::send_abort);
+                    }
+                    SendButton::Stop | SendButton::Disabled => {}
+                }
             }
 
             let toggle = send_to_all.map(|toggle| toggle.show(ui));

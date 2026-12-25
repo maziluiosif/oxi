@@ -880,7 +880,6 @@ impl OxiApp {
         bottom_overlay_h: f32,
         allow_wheel_scroll: bool,
     ) {
-        // The secondary split column renders a conversation directly, without the composer.
         if self.render_subagent_chat(ui, key, scroll_budget) {
             return;
         }
@@ -1673,9 +1672,8 @@ impl OxiApp {
         // What floats over everything shows only where the transcript has room for it: in a small
         // group it would cover the group's tabs or the group beside it.
         let room = scroll_output.inner_rect.intersect(ui.clip_rect());
-        // Mirrors the real composer height (see `render_composer`), also in a group
-        // without it: a click there brings the composer, which must not move what was clicked.
-        let composer_h = self.current_composer().measured_full_h.max(80.0);
+        // Mirrors the real composer height (see `render_composer`).
+        let composer_h = self.composer(key).measured_full_h.max(80.0);
         let above_composer = scroll_output.inner_rect.bottom() - composer_h - 6.0;
         // Above the button to scroll to the bottom too.
         let above = room.with_max_y(above_composer - FLOATING_BTN);

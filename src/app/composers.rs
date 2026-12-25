@@ -42,7 +42,7 @@ pub struct ChatComposers {
     pub alternate_send: bool,
     /// Set when navigation should hand keyboard focus back to the current chat's composer.
     pub focus_next_frame: bool,
-    /// The current chat when its composer was last drawn: the keyboard follows from there.
+    /// The current chat when it was last drawn: the keyboard follows from there.
     pub last_current: Option<ChatId>,
 }
 

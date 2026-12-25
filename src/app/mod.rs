@@ -773,17 +773,17 @@ impl OxiApp {
 
     /// The provider the chat at `key` sends with. The active chat's is the live selection
     /// (its config is captured from it when the chat is left); any other chat's is its own.
-    pub(crate) fn chat_provider(&mut self, key: SessionKey) -> crate::settings::LlmProviderKind {
+    pub(crate) fn chat_provider(&self, key: SessionKey) -> crate::settings::LlmProviderKind {
         if key == self.active_session_key() {
             self.conv.settings.active_provider
         } else {
-            self.ensure_session_config(key).provider
+            self.session_config(key).provider
         }
     }
 
     /// [`Self::active_provider_ready`] for the chat at `key`, which need not be the active one.
     /// Another chat's provider is checked against the active chat's server.
-    pub(crate) fn chat_provider_ready(&mut self, key: SessionKey) -> bool {
+    pub(crate) fn chat_provider_ready(&self, key: SessionKey) -> bool {
         if key == self.active_session_key() {
             return self.active_provider_ready();
         }

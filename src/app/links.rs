@@ -114,15 +114,11 @@ impl OxiApp {
         remote_chat: Option<String>,
         remote_path: String,
         line: Option<usize>,
-        in_chat: bool,
+        from: Option<TabId>,
     ) {
         let queue = remote_open_queue(ctx);
         let repaint = ctx.clone();
         let worktree = self.layout_root(self.conv.active_workspace);
-        let from = self
-            .current_chat_key()
-            .filter(|_| in_chat)
-            .and_then(|key| self.chat_tab_of(key.workspace_idx, key.session_idx));
         let file_name = Path::new(&remote_path)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -179,22 +175,29 @@ impl OxiApp {
             });
         });
 
-        let from_chat = std::mem::take(&mut self.layouts.groups.chat_links);
+        // What a chat links to opens beside it while split.
+        let chat_links = std::mem::take(&mut self.layouts.groups.chat_links);
+        let source = |url: &str| {
+            let mut links = chat_links.iter();
+            links
+                .find(|(link, _)| link == url)
+                .and_then(|(_, tab)| *tab)
+        };
         for url in in_app_web_docs {
-            self.open_link(from_chat.contains(&url), |app| app.open_browser_url(&url));
+            self.routed_from(source(&url), |app| app.open_browser_url(&url));
         }
 
         let remote_target = self.active_remote_chat_target();
         let root = PathBuf::from(&self.active_workspace().root_path);
         for link in files {
-            let in_chat = from_chat.contains(&link);
+            let from = source(&link);
             if let Some((ref host, ref remote_root, ref remote_chat)) = remote_target
                 && let Some(local_ref) = crate::chat_files::parse_local_file_ref(&link)
             {
                 let in_ws = crate::chat_files::is_within_remote_root(&local_ref.path, remote_root);
                 if in_ws && !crate::chat_files::is_image_path(Path::new(&local_ref.path)) {
                     let remote_uri = PathBuf::from(crate::remote::location(host, &local_ref.path));
-                    self.open_link(in_chat, |app| {
+                    self.routed_from(from, |app| {
                         app.open_file_at_line(remote_uri, local_ref.line);
                     });
                 } else {
@@ -205,7 +208,7 @@ impl OxiApp {
                         remote_chat.clone(),
                         local_ref.path,
                         local_ref.line,
-                        in_chat,
+                        from,
                     );
                 }
                 continue;
@@ -216,7 +219,7 @@ impl OxiApp {
                 {
                     crate::ui::image_viewer::open(ctx, &bytes);
                 } else {
-                    self.open_link(in_chat, |app| {
+                    self.routed_from(from, |app| {
                         app.open_file_at_line(path, line);
                     });
                 }
@@ -226,7 +229,7 @@ impl OxiApp {
                 {
                     crate::ui::image_viewer::open(ctx, &bytes);
                 } else {
-                    self.open_link(in_chat, |app| app.open_external_preview_file(path, line));
+                    self.routed_from(from, |app| app.open_external_preview_file(path, line));
                 }
             } else if let Some(local_ref) = crate::chat_files::parse_local_file_ref(&link) {
                 let p = crate::chat_files::expand_tilde_with_home(
@@ -253,15 +256,6 @@ impl OxiApp {
                     crate::logging::excerpt(&link)
                 ));
             }
-        }
-    }
-
-    /// Runs `open` for a clicked link. What the chat links to opens beside it while split.
-    fn open_link(&mut self, in_chat: bool, open: impl FnOnce(&mut Self)) {
-        if in_chat {
-            self.routed_from_chat(open);
-        } else {
-            open(self);
         }
     }
 

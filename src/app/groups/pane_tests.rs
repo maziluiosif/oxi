@@ -38,6 +38,8 @@ pub(super) fn app() -> (OxiApp, SessionKey, SessionKey) {
     let (mut app, left, right) = one_group();
     app.open_chat_beside(right);
     app.current_composer_mut().input = "left draft".into();
+    // Read from a file that other tests write.
+    app.conv.composers.stash.clear();
     (app, left, right)
 }
 
@@ -246,34 +248,29 @@ fn enter_answers_the_approval_shown_in_the_other_pane_for_that_chat() {
 }
 
 #[test]
-fn each_pane_names_its_own_agent_and_model_and_the_composer_keeps_the_focused_chats() {
-    let (app, _, right) = app();
+fn each_pane_names_its_own_agent_and_model_and_the_settings_keep_the_focused_chats() {
+    let (app, ..) = app();
     let harness = render(app);
 
-    assert!(
-        x_of(&harness, "opus-left") < MIDDLE,
-        "the composer shows Left's model"
-    );
-    assert!(harness.query_by_label_contains("gpt-right").is_none());
-    let app = harness.state();
-    assert_eq!(
-        app.conv.settings.active_provider,
-        LlmProviderKind::ClaudeCodeAcp
-    );
-    assert_eq!(app.conv.settings.active_config().model_id, "opus-left");
-    let label = app.pane_label(right);
-    assert!(label.ends_with("· Codex · gpt-right"), "{label}");
+    assert!(x_of(&harness, "opus-left") < MIDDLE);
+    assert!(x_of(&harness, "gpt-right") > MIDDLE);
+    let settings = &harness.state().conv.settings;
+    assert_eq!(settings.active_provider, LlmProviderKind::ClaudeCodeAcp);
+    assert_eq!(settings.active_config().model_id, "opus-left");
 }
 
 #[test]
 fn a_chat_never_opened_shows_the_agent_and_model_it_will_run_with_in_the_other_pane() {
-    let (mut app, _, right) = app();
+    let (mut app, ..) = app();
     app.conv.workspaces[0].sessions[1].config = None;
     let harness = render(app);
 
     // New chats run with the agent and model last picked in the composer: Left's.
-    let label = harness.state().pane_label(right);
-    assert!(label.ends_with("· Claude · opus-left"), "{label}");
+    let named = harness.query_all_by_label_contains("opus-left");
+    let mut named: Vec<_> = named.map(|node| node.rect().center().x).collect();
+    named.sort_by(f32::total_cmp);
+    assert_eq!(named.len(), 2);
+    assert!(named[0] < MIDDLE && named[1] > MIDDLE, "{named:?}");
 }
 
 #[test]

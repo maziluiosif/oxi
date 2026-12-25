@@ -4,14 +4,13 @@
 //! the centre; [`arrangement`] says where that puts them. This file draws them and turns clicks,
 //! drags and keys into layout commands.
 //!
-//! - **What a group shows.** Its active tab. A chat that is the current chat shows with
-//!   the composer, wherever it is; another chat shows its transcript under a header naming its
-//!   agent and model, and a click focuses it. A file, diff or commit shows in the group's own
+//! - **What a group shows.** Its active tab. A chat shows its transcript and its own composer,
+//!   whether or not it is the current one. A file, diff or commit shows in the group's own
 //!   editor. Commands and keys act on the focused group's, or on the one last used while the
 //!   focused group shows none ([`OxiApp::editor_tab`]).
 //! - **Splitting and merging** from a tab's menu and the palette is in [`menu`].
-//! - **Focus.** A press anywhere in a group focuses it; ⌘\ focuses the next group, and the
-//!   palette the one on a side ([`focus`]).
+//! - **Focus.** A press anywhere in a group focuses it, and does what it was made on; ⌘\ focuses
+//!   the next group, and the palette the one on a side ([`focus`]).
 //! - **Dragging a tab** over a group's content shows where it goes: an edge splits the group, the
 //!   middle moves the tab into it ([`drop_zones`]).
 //! - **Small windows.** Every group shows, however small the centre is. What doesn't fit in a
@@ -31,9 +30,7 @@ mod focus;
 mod menu;
 pub(crate) mod send_to_all;
 
-use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, PointerButton, Rect, Sense, Stroke, Ui,
-};
+use eframe::egui::{self, PointerButton, Rect, Stroke, Ui};
 
 use crate::theme::*;
 
@@ -42,9 +39,6 @@ use super::layout::{Command, GroupId, Layout, Place, SplitDir, TabId, TabKey};
 use super::state::SessionKey;
 use crate::ui::chrome::SplitterAction;
 use arrangement::{Arrangement, Divider, arrange};
-
-const HEADER_H: f32 = 26.0;
-const FOOTER_H: f32 = 46.0;
 
 /// The groups' state beside the layout, not saved.
 #[derive(Default)]
@@ -61,18 +55,15 @@ pub(crate) struct GroupsView {
     /// Escape was pressed this frame, and only a search whose bar has no room to show may be left
     /// to close with it.
     pub(super) escape_left: bool,
-    /// The links the current chat's transcript opened this frame.
-    pub(crate) chat_links: Vec<String>,
+    /// The links the chats' transcripts opened this frame, each with its chat's tab.
+    pub(crate) chat_links: Vec<(String, Option<TabId>)>,
 }
 
 /// What a group's body shows.
 enum Body {
     /// The only group, empty: the landing view.
     Landing,
-    /// The current chat, with the composer.
-    Chat,
-    /// Another chat: its transcript, and a click focuses it.
-    OtherChat(SessionKey),
+    Chat(SessionKey),
     Terminal(TabId),
     /// A web page.
     Browser(TabId),
@@ -198,10 +189,10 @@ impl OxiApp {
         self.follow_layout();
     }
 
-    /// Make the chat at `key` the current one before acting on it from a group that shows it
-    /// unfocused: actions that work through the composer act on the current chat. Its tab
-    /// comes to the front where it is, so both groups stay on screen. False when the switch was
-    /// refused.
+    /// Make the chat at `key` the current one before acting on it from a group that shows it,
+    /// where no press has done so: actions that work through the composer act on the current
+    /// chat. Its tab comes to the front where it is, so both groups stay on screen. False when
+    /// the switch was refused.
     pub(crate) fn focus_chat(&mut self, key: SessionKey) -> bool {
         if self.current_chat_key() == Some(key) && self.active_session_key() == key {
             return true;
@@ -352,7 +343,6 @@ impl OxiApp {
         ui.set_clip_rect(ui.available_rect_before_wrap().intersect(ui.clip_rect()));
         match self.group_body(group) {
             Body::Editor => self.render_text_editor(ui, group),
-            Body::OtherChat(key) => self.render_other_chat(ui, key),
             Body::Browser(tab) => self.render_browser_tab(ui, tab),
             body => {
                 egui::Frame::new()
@@ -365,7 +355,8 @@ impl OxiApp {
                     })
                     .show(ui, |ui| match body {
                         Body::Terminal(tab) => self.render_terminal_tab(ui, tab),
-                        _ => self.render_chat_column(ui),
+                        Body::Chat(key) => self.render_chat(ui, key),
+                        _ => self.render_landing_view(ui),
                     });
             }
         }
@@ -379,10 +370,7 @@ impl OxiApp {
         match key {
             TabKey::Terminal => Body::Terminal(tab),
             TabKey::Browser => Body::Browser(tab),
-            TabKey::Chat(_) => match self.group_chat(group) {
-                Some(chat) if Some(chat) != self.current_chat_key() => Body::OtherChat(chat),
-                _ => Body::Chat,
-            },
+            TabKey::Chat(_) => self.group_chat(group).map_or(Body::Landing, Body::Chat),
             TabKey::File(_)
             | TabKey::Untitled(_)
             | TabKey::Scratchpad
@@ -390,121 +378,6 @@ impl OxiApp {
             | TabKey::Commit(_) => Body::Editor,
         }
     }
-
-    /// Another chat beside the current one: its transcript under a header naming its agent and
-    /// model, and a footer saying what it waits for. A click makes it the current chat.
-    fn render_other_chat(&mut self, ui: &mut Ui, key: SessionKey) {
-        let rect = ui.available_rect_before_wrap();
-        let header = Rect::from_min_size(rect.min, egui::vec2(rect.width(), HEADER_H));
-        // A chat never opened yet gets the agent and model it will run with, for the header.
-        self.ensure_session_config(key);
-        let label = self.pane_label(key);
-        paint_pane_header(ui, header, &label);
-
-        let body = Rect::from_min_max(
-            egui::pos2(rect.left() + CHAT_VIEW_MARGIN_LEFT, header.bottom()),
-            egui::pos2(rect.right(), rect.bottom() - FOOTER_H),
-        );
-        let footer = Rect::from_min_max(egui::pos2(rect.left(), body.bottom()), rect.max);
-        // The chat's own id, as when it is current: its scroll position follows it.
-        let id = super::transcripts::transcript_ui_id(self.session_by_key(key).chat_id);
-        let mut body_ui = ui.new_child(egui::UiBuilder::new().id(id).max_rect(body));
-        body_ui.set_clip_rect(body.intersect(ui.clip_rect()));
-        let style = (*body_ui.style()).clone();
-        let column_w = crate::theme::chat_column_center_width(body.width(), &style);
-        self.ensure_session_loaded(key);
-        self.render_conversation(&mut body_ui, key, column_w, body.height(), 12.0, true);
-        self.take_terminal_command(ui.ctx(), key);
-
-        // The transcript is a preview until focused: this catches clicks (and hover) above it.
-        // The scroll bar strip is left out so it can still be dragged through.
-        let catch = Rect::from_min_max(rect.min, egui::pos2(rect.right() - 12.0, rect.bottom()));
-        let click = ui
-            .interact(catch, ui.id().with("other_chat_focus"), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let status = self.pane_status(key);
-        paint_pane_footer(ui, footer, &status, click.hovered());
-        if click.clicked() {
-            self.focus_chat(key);
-        }
-        ui.advance_cursor_after_rect(rect);
-    }
-
-    /// "workspace · Agent · model" for a chat's header.
-    pub(crate) fn pane_label(&self, key: SessionKey) -> String {
-        let workspace = &self.conv.workspaces[key.workspace_idx];
-        let place = match &workspace.worktree {
-            Some(info) => crate::app::worktrees::worktree_label(info),
-            None => workspace_sidebar_label(&workspace.root_path),
-        };
-        match &self.session_by_key(key).config {
-            Some(config) => {
-                let agent = super::composer::composer_provider_label(config.provider);
-                if config.model_id.is_empty() {
-                    format!("{place} · {agent}")
-                } else {
-                    format!("{place} · {agent} · {}", config.model_id)
-                }
-            }
-            None => place,
-        }
-    }
-
-    fn pane_status(&self, key: SessionKey) -> String {
-        let run = self.run_state(key);
-        if run.is_some_and(|run| run.pending_approval.is_some()) {
-            "Waiting for your approval · click to answer".into()
-        } else if run.is_some_and(|run| run.waiting_response) {
-            "Working… · click to focus".into()
-        } else if run.is_some_and(|run| run.stream_error.is_some()) {
-            "Stopped with an error · click to see".into()
-        } else {
-            "Click to reply in this chat".into()
-        }
-    }
-}
-
-fn paint_pane_header(ui: &Ui, rect: Rect, label: &str) {
-    let painter = ui.painter();
-    painter.hline(
-        rect.x_range(),
-        rect.bottom() - 1.0,
-        Stroke::new(1.0, c_border_subtle()),
-    );
-    let mut job = egui::text::LayoutJob::simple_singleline(
-        label.to_owned(),
-        FontId::proportional(FS_SMALL),
-        c_text_muted(),
-    );
-    job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 16.0).max(40.0));
-    let galley = painter.layout_job(job);
-    painter.galley(
-        egui::pos2(
-            rect.left() + CHAT_VIEW_MARGIN_LEFT,
-            rect.center().y - galley.size().y * 0.5 - 1.0,
-        ),
-        galley,
-        Color32::PLACEHOLDER,
-    );
-}
-
-fn paint_pane_footer(ui: &Ui, rect: Rect, status: &str, hovered: bool) {
-    let card = rect.shrink2(egui::vec2(4.0, 6.0));
-    let painter = ui.painter();
-    painter.rect(
-        card,
-        CornerRadius::same(RADIUS_ROW),
-        c_bg_elevated(),
-        Stroke::new(1.0, if hovered { c_accent() } else { c_border() }),
-        egui::StrokeKind::Inside,
-    );
-    painter.text(
-        egui::pos2(card.left() + 12.0, card.center().y),
-        Align2::LEFT_CENTER,
-        status,
-        FontId::proportional(FS_SMALL),
-        c_text_muted(),
-    );
 }
 
 // Two of the kinds are terminals.
