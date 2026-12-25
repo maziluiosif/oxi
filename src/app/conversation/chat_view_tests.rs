@@ -203,3 +203,67 @@ fn a_message_menu_closes_when_its_chat_goes_out_of_view() {
             .is_none()
     );
 }
+
+/// The wrap width and height on screen of the text starting with `start`.
+fn text_layout(harness: &Harness<'_, OxiApp>, start: &str) -> (f32, f32) {
+    fn find(shape: &egui::Shape, start: &str) -> Option<(f32, f32)> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text().starts_with(start) => {
+                Some((text.galley.job.wrap.max_width, text.pos.y))
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, start)),
+            _ => None,
+        }
+    }
+    let shapes = &harness.output().shapes;
+    let found = shapes.iter().find_map(|shape| find(&shape.shape, start));
+    found.unwrap_or_else(|| panic!("{start} is not drawn"))
+}
+
+/// Selecting text draws every message, also those scrolled out of view.
+#[test]
+fn a_message_wider_than_the_column_leaves_the_others_as_they_are() {
+    let (mut app, current, _) = app();
+    let say = |text: &str| {
+        let mut reply = ChatMessage::streaming_assistant(None);
+        reply.append_answer(text);
+        reply.finish_streaming();
+        reply
+    };
+    let columns = 40;
+    let table = format!(
+        "|{}\n|{}\n|{}",
+        "a|".repeat(columns),
+        "-|".repeat(columns),
+        "b|".repeat(columns)
+    );
+    let messages = &mut app.session_mut_by_key(current).messages;
+    for text in [&table, &"filler\n\n".repeat(80), &"tail ".repeat(200)] {
+        messages.push(ChatMessage::user("next", &[]));
+        messages.push(say(text));
+    }
+    app.conv
+        .transcripts
+        .chat_mut(app.session_by_key(current).chat_id)
+        .scroll_to_bottom_once = true;
+    let mut harness = render(app, current);
+    harness.run_steps(8);
+    let before = text_layout(&harness, "tail");
+
+    let on_text = egui::pos2(200.0, before.1 + 10.0);
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerMoved(on_text));
+        harness.event(egui::Event::PointerButton {
+            pos: on_text,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(2);
+    }
+    let selection = harness
+        .ctx
+        .plugin::<egui::text_selection::LabelSelectionState>();
+    assert!(selection.lock().has_selection());
+    assert_eq!(text_layout(&harness, "tail"), before);
+}

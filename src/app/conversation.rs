@@ -1245,29 +1245,24 @@ impl OxiApp {
                                             }
                                             let unit_id =
                                                 ui.id().with(("archived_chapter", &ch_id, start));
-                                            ui.scope_builder(
-                                                egui::UiBuilder::new().id(unit_id),
-                                                |ui| {
-                                                    if ch_msgs[start].role == MsgRole::Assistant {
-                                                        let previous_agent = ch_msgs[..start]
-                                                            .iter()
-                                                            .rev()
-                                                            .filter(|m| {
-                                                                m.role == MsgRole::Assistant
-                                                            })
-                                                            .find_map(|m| m.route.as_deref())
-                                                            .map(|r| r.provider);
-                                                        render_assistant_message_run(
-                                                            ui,
-                                                            start,
-                                                            &ch_msgs[start..end],
-                                                            previous_agent,
-                                                        );
-                                                    } else {
-                                                        render_message(ui, start, &ch_msgs[start]);
-                                                    }
-                                                },
-                                            );
+                                            in_column(ui, unit_id, |ui| {
+                                                if ch_msgs[start].role == MsgRole::Assistant {
+                                                    let previous_agent = ch_msgs[..start]
+                                                        .iter()
+                                                        .rev()
+                                                        .filter(|m| m.role == MsgRole::Assistant)
+                                                        .find_map(|m| m.route.as_deref())
+                                                        .map(|r| r.provider);
+                                                    render_assistant_message_run(
+                                                        ui,
+                                                        start,
+                                                        &ch_msgs[start..end],
+                                                        previous_agent,
+                                                    );
+                                                } else {
+                                                    render_message(ui, start, &ch_msgs[start]);
+                                                }
+                                            });
                                             let height = ui.cursor().min.y - top;
                                             history.heights.insert(
                                                 h_key,
@@ -1384,7 +1379,7 @@ impl OxiApp {
                                     && messages[start].role == MsgRole::Assistant)
                                     .then(|| super::review::review_followup(messages, start))
                                     .flatten();
-                                ui.scope_builder(egui::UiBuilder::new().id(unit_id), |ui| {
+                                in_column(ui, unit_id, |ui| {
                                     if messages[start].role == MsgRole::Assistant {
                                         let previous_agent = messages[..start]
                                             .iter()
@@ -1408,24 +1403,19 @@ impl OxiApp {
                                     }
                                 });
                                 if !evidence.is_empty() {
-                                    ui.scope_builder(
-                                        egui::UiBuilder::new().id(unit_id.with("evidence")),
-                                        |ui| {
-                                            let chat =
-                                                self.conv.workspaces[wi].sessions[si].chat_id;
-                                            for report in &evidence {
-                                                self.render_evidence(ui, chat, report);
-                                            }
-                                        },
-                                    );
+                                    in_column(ui, unit_id.with("evidence"), |ui| {
+                                        let chat = self.conv.workspaces[wi].sessions[si].chat_id;
+                                        for report in &evidence {
+                                            self.render_evidence(ui, chat, report);
+                                        }
+                                    });
                                 }
                                 if let Some(followup) = review_followup
                                     && !self.waiting_response(key)
                                 {
-                                    ui.scope_builder(
-                                        egui::UiBuilder::new().id(unit_id.with("review")),
-                                        |ui| self.render_review_followup(ui, key, followup),
-                                    );
+                                    in_column(ui, unit_id.with("review"), |ui| {
+                                        self.render_review_followup(ui, key, followup)
+                                    });
                                 }
                                 let height = ui.cursor().min.y - top;
                                 if is_prompt {
@@ -1564,10 +1554,9 @@ impl OxiApp {
                             if let Some(chat_changes) = super::turn_changes::collect_chat_changes(
                                 &self.conv.workspaces[wi].sessions[si].messages,
                             ) {
-                                ui.scope_builder(
-                                    egui::UiBuilder::new().id(ui.id().with("chat_changes")),
-                                    |ui| self.render_chat_changes(ui, key, &chat_changes),
-                                );
+                                in_column(ui, ui.id().with("chat_changes"), |ui| {
+                                    self.render_chat_changes(ui, key, &chat_changes)
+                                });
                             }
                         }
                     });
@@ -1842,6 +1831,17 @@ impl OxiApp {
             ui.ctx().request_repaint();
         }
     }
+}
+
+/// Draws a part of the transcript that may be wider than the chat column, without widening the
+/// column. Otherwise the text after it would wrap at another width whenever that part is drawn,
+/// and it is skipped while out of view.
+fn in_column(ui: &mut Ui, id: egui::Id, add_contents: impl FnOnce(&mut Ui)) {
+    let right = ui.max_rect().right();
+    let mut part = ui.new_child(egui::UiBuilder::new().id(id));
+    add_contents(&mut part);
+    let drawn = part.min_rect();
+    ui.advance_cursor_after_rect(drawn.with_max_x(drawn.right().min(right)));
 }
 
 /// Size of the round button floating over the transcript.
