@@ -4,7 +4,7 @@
 
 **Blocked by:** none
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Spec:** `../spec.md`, all of it. It is one ticket because every step in between would leave a half-moved panel.
 
