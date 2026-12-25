@@ -9,6 +9,7 @@ This spec is the single source of truth for the design.
 - The work is split into tickets under `issues/`. 01–25 are numbered in dependency order; 26–30 are follow-ups, of which 26 is still open. 31–36 (browser tabs) were added later.
 - The bottom terminal panel, which this spec first kept, is gone: terminal tabs replace it. `../terminal-tabs-only/spec.md` replaces Q11, Q20 and user story 97.
 - `../flexible-splits/spec.md` replaces the two-group limit: Q5, Q17, Q23, user stories 61, 62, 66, 69, 70 and 71, and the 640 px rule. It refines Q24/Q45, Q67 and Q73. Until its tickets close, the code still follows this spec there.
+- `../search-tab/spec.md` makes Search its own right sidebar tab: it replaces user story 27 and the Explorer part of Q10. Until that work lands, the code still follows this spec there.
 
 ## Problem Statement
 
