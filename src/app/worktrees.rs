@@ -263,7 +263,7 @@ const VANISHED_WORKTREE_CHECK_EVERY: Duration = Duration::from_secs(2);
 /// `git worktree remove`, deleted by hand, or cleaned up after a worker or the assistant
 /// merged it. A project's own checkout never counts (a missing project folder keeps its row
 /// and says so in the composer, see `missing_workspace_folder`), nor does a remote one, nor one
-/// on a drive that is not there right now: its parent folder is gone too, or can't be read.
+/// on a drive that is not there right now: the folder it was in is gone too, or can't be read.
 fn is_vanished_worktree(ws: &Workspace, worktrees_dir: &Path) -> bool {
     if ws.root_path.is_empty() || crate::remote::is_remote(&ws.root_path) {
         return false;
@@ -271,7 +271,12 @@ fn is_vanished_worktree(ws: &Workspace, worktrees_dir: &Path) -> bool {
     let root = Path::new(&ws.root_path);
     (ws.worktree.is_some() || root.starts_with(worktrees_dir))
         && matches!(root.try_exists(), Ok(false))
-        && root.parent().is_some_and(Path::is_dir)
+        && if root.starts_with(worktrees_dir) {
+            // The workspace can be a subfolder of its work tree, so its parent went with it.
+            worktrees_dir.is_dir()
+        } else {
+            root.parent().is_some_and(Path::is_dir)
+        }
 }
 
 impl OxiApp {
@@ -555,6 +560,11 @@ mod vanished_tests {
         // Opened after its folder was gone, so git couldn't say it's a work tree.
         assert!(super::is_vanished_worktree(
             &workspace(&gone, None, &[]),
+            &worktrees
+        ));
+        // A project in a subfolder of its repository: the folder it was in went with it.
+        assert!(super::is_vanished_worktree(
+            &workspace(&dirs.path("worktrees/gone/sub/dir"), Some("/x"), &[]),
             &worktrees
         ));
         // Its drive is not mounted.

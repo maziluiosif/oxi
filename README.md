@@ -112,7 +112,7 @@ Also install Visual Studio Build Tools with the **Desktop development with C++**
 4. **Ask for something real:** *"Run the tests and fix the failing one."*
    - Type `/plan` to investigate and map out a change before editing files.
    - Use `/evidence` when you want captured before/after proof and verified checks.
-   - Type `/browser [url]` (or press `Cmd/Ctrl+Alt+B`) to open the live Browser panel shared with your agent.
+   - Type `/browser [url]` to open a live browser tab shared with your agent.
    - Type `/image <prompt>` to generate images locally (`mflux`) or through an API right inside chat.
    - Run `/learn` to turn corrections from a chat into reusable project rules.
    - Pick **Orchestrator** when a task is big enough to split across a team of agents in parallel.
@@ -132,8 +132,8 @@ Also install Visual Studio Build Tools with the **Desktop development with C++**
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="assets/screenshots/stage-browser.png" alt="Built-in Browser panel in the unified right sidebar shared by the user and agent" />
-      <b>Built-in agent-controllable browser.</b> Dock a live Browser right inside the unified right sidebar (<code>Cmd/Ctrl+Alt+B</code> or <code>/browser</code>) powered by native OS WebView (<code>WKWebView</code> / <code>WebView2</code>) or Chromium CDP live screencast. Both built-in agents and external ACP/CLI agents share the exact live session via 11 <code>browser_*</code> tools with interactive DOM snapshots and console/network error capture.
+      <img src="assets/screenshots/stage-browser.png" alt="Built-in browser shared by the user and agent" />
+      <b>Built-in agent-controllable browser.</b> Open live web pages in tabs beside your chats (<code>/browser</code>), powered by native OS WebView (<code>WKWebView</code> / <code>WebView2</code>) or Chromium CDP live screencast. Both built-in agents and external ACP/CLI agents share the exact live session via 11 <code>browser_*</code> tools with interactive DOM snapshots and console/network error capture.
     </td>
     <td width="50%" valign="top">
       <img src="assets/screenshots/stage-connectors.png" alt="Settings Connectors catalog with 55+ MCP servers and one-click browser sign-in" />
@@ -163,7 +163,7 @@ Also install Visual Studio Build Tools with the **Desktop development with C++**
   <tr>
     <td width="50%" valign="top">
       <img src="assets/screenshots/stage-git.png" alt="Unified right sidebar Source Control panel with inline sync, commit box, branches, and history" />
-      <b>Git and worktrees built in.</b> Source Control shares the unified right sidebar with the Browser panel, featuring inline sync, Stage all &amp; Commit (<code>Cmd/Ctrl+Enter</code>), branch &amp; compare views, pull request dialogs, AI commit messages, and first-class git worktrees with per-repo setup scripts.
+      <b>Git and worktrees built in.</b> Source Control lives in the right sidebar (<code>Cmd/Ctrl+Alt+B</code>), featuring inline sync, Stage all &amp; Commit (<code>Cmd/Ctrl+Enter</code>), branch &amp; compare views, pull request dialogs, AI commit messages, and first-class git worktrees with per-repo setup scripts.
     </td>
     <td width="50%" valign="top">
       <img src="assets/screenshots/stage-plan.png" alt="Plan mode with live checklist and Implement plan action" />
@@ -184,7 +184,7 @@ Also install Visual Studio Build Tools with the **Desktop development with C++**
 
 ### More built in
 
-- **Unified right sidebar & agent permission modes:** Git and Browser share one clean right sidebar column with per-mode widths and a common header. Composer permission modes (`Manual`, `Auto-accept edits`, `Bypass permissions`, etc.) directly govern tool approvals and stay synced with ACP/native agent modes across restarts.
+- **Unified right sidebar & agent permission modes:** Explorer, Source Control and History share one right sidebar (`Cmd/Ctrl+Alt+B`). Composer permission modes (`Manual`, `Auto-accept edits`, `Bypass permissions`, etc.) directly govern tool approvals and stay synced with ACP/native agent modes across restarts.
 - **Live voice dictation (Claude + offline Whisper):** In **Settings → Voice**, dictate offline with local **Whisper** (default) or switch to the **Claude dictation engine** for live streaming transcripts directly in the composer (authenticated via your Claude Code login, with Whisper fallback, live mic levels, draft preservation, and send-after-transcript).
 - **Image generation:** Configure **Settings → Image generation** with local `mflux` CLI, OpenAI-compatible `/v1/images/generations` APIs, or remote SSH gateways. Generate images inline via `/image <prompt>` (or the agent `generate_image` tool) with click-to-zoom previews and optional auto-pause/resume of managed `llama-server` on RAM-constrained machines.
 - **Subscription usage badges & composer micro-status:** Connected subscription quotas appear as live badges in the status bar (covering both local and remote servers) with model-scoped cooldowns and a clickable quota popover. While an agent runs, a single micro-status eyebrow above the composer shows the active phase and elapsed time alongside a state-driven border glow and subtle thinking-rail light trail.

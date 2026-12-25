@@ -159,6 +159,27 @@ pub enum ConfirmAction {
     },
 }
 
+impl ConfirmAction {
+    /// The index of the workspace the action is about, if it is about one.
+    pub(crate) fn workspace_mut(&mut self) -> Option<&mut usize> {
+        match self {
+            Self::DeleteSession { wi, .. }
+            | Self::DeleteWorkspace { wi, .. }
+            | Self::RemoveWorktree { wi }
+            | Self::Rewind { wi, .. }
+            | Self::CloseTabs { wi, .. }
+            | Self::RestartTerminal { wi, .. } => Some(wi),
+            Self::GitDiscard { .. }
+            | Self::GitForceDeleteBranch { .. }
+            | Self::DeleteLocalModel { .. }
+            | Self::DeleteRemoteModel { .. }
+            | Self::DeleteVoiceModel { .. }
+            | Self::ReplaceInFiles { .. }
+            | Self::RemoveServer { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum EditorPrompt {
     Close(PathBuf),
@@ -1106,7 +1127,7 @@ pub struct ConversationState {
     /// What deleting the folder of the project behind [`Self::confirm_prompt`] would lose.
     pub project_removal: Option<super::project_removal::ProjectRemovalCheck>,
     /// A confirmed move to the Trash that waits for the project's chats to stop.
-    pub trash_when_stopped: Option<super::project_removal::TrashWhenStopped>,
+    pub trash_when_stopped: Vec<super::project_removal::TrashWhenStopped>,
     /// What the rewind behind [`Self::confirm_prompt`] would restore, and its conflict check.
     pub rewind_check: Option<super::rewind::RewindCheck>,
     /// Rewinds waiting for their files to be restored.

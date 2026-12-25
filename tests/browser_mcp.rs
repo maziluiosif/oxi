@@ -87,7 +87,8 @@ async fn replies(chat: Option<&str>, forwarded: Option<Value>) -> Vec<Value> {
 #[tokio::test]
 async fn a_call_names_the_chat_of_its_mcp_process() {
     let chat = json!({"chat": "/chats/a.jsonl", "worktree": "/work"});
-    let body = json!({"name": "browser_snapshot", "arguments": {}, "chat": chat});
+    let body =
+        json!({"name": "browser_snapshot", "arguments": {}, "chat": chat, "can_run_locally": true});
     let replies = replies(Some(&chat.to_string()), Some(body)).await;
     assert_eq!(replies[2]["result"]["content"][0]["text"], "live tab");
 }
@@ -102,7 +103,7 @@ async fn a_chat_that_cannot_be_read_never_passes_for_no_chat() {
 
 #[tokio::test]
 async fn legacy_chat_discovers_gui_and_only_offers_enabled_browser_tools() {
-    let snapshot = json!({"name": "browser_snapshot", "arguments": {}});
+    let snapshot = json!({"name": "browser_snapshot", "arguments": {}, "can_run_locally": true});
     let replies = replies(None, Some(snapshot)).await;
     let guide = replies[0]["result"]["instructions"].as_str().unwrap();
     assert!(guide.contains("Whenever a browser is needed"));

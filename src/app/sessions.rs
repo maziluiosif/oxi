@@ -681,7 +681,10 @@ impl OxiApp {
             self.conv.workspaces.push(Self::scratch_workspace());
             self.conv.no_workspace = true;
         }
+        // The assistant's model is its own: neither it nor a project's may follow to the other.
+        let from_assistant = self.is_assistant_workspace(wi);
         let removed = self.conv.workspaces.remove(wi);
+        self.confirm_after_workspace_removed(wi);
         if crate::remote::is_remote(&removed.root_path) {
             self.remote
                 .dismissed_roots
@@ -708,6 +711,7 @@ impl OxiApp {
             self.conv.active_workspace -= 1;
         } else if deleting_active {
             self.conv.active_workspace = self.workspace_after_removal();
+            self.keep_project_config_from(from_assistant, self.conv.active_workspace);
             self.flow.pending_session_idx = None;
             self.flow.pending_load_session_idx = None;
             let new_si = self.active_workspace().active;
@@ -722,6 +726,7 @@ impl OxiApp {
             let new_root = self.active_workspace().root_path.clone();
             self.conv.editor.leave_removed_worktree(&new_root);
             self.ensure_active_session_loaded();
+            self.restore_active_session_config();
             self.refresh_git_cwd();
         }
         // History's per-row cache is keyed by workspace index, which shifted.

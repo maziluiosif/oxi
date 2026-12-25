@@ -11,9 +11,9 @@ use std::fs;
 use std::path::Path;
 #[cfg(not(test))]
 use std::path::PathBuf;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 use rand::Rng as _;
 use serde_json::{Value, json};
@@ -237,6 +237,8 @@ enum ForwardError {
     Unreachable,
     /// Bridge is reachable, but asked the caller to run locally (e.g. hidden/unresponsive GUI).
     FallbackLocal,
+    /// The app has no place for this chat's pages: the caller has to use a browser of its own.
+    Unplaced,
     /// Connected, but the bridge returned an HTTP/protocol error.
     Protocol(String),
 }
@@ -247,6 +249,7 @@ fn post_tool(
     name: &str,
     args: &Value,
     require_visible_gui: bool,
+    can_run_locally: bool,
 ) -> Result<Result<String, String>, ForwardError> {
     if !is_loopback_url(&ep.url) {
         return Err(ForwardError::Protocol(
@@ -267,6 +270,9 @@ fn post_tool(
     }
     if require_visible_gui {
         body["require_visible_gui"] = json!(true);
+    }
+    if can_run_locally {
+        body["can_run_locally"] = json!(true);
     }
 
     rt.block_on(async move {
@@ -303,6 +309,8 @@ fn post_tool(
         }
         if val["ok"].as_bool() == Some(true) {
             Ok(Ok(val["output"].as_str().unwrap_or_default().to_string()))
+        } else if val["unplaced"].as_bool() == Some(true) {
+            Err(ForwardError::Unplaced)
         } else if val["fallback_local"].as_bool() == Some(true) {
             Err(ForwardError::FallbackLocal)
         } else {
@@ -312,6 +320,19 @@ fn post_tool(
                 .to_string()))
         }
     })
+}
+
+/// How long a chat the app has no place for goes straight to this process's own browser. Asking
+/// the app each time would hold up every call while it looks for the chat.
+const UNPLACED_FOR: Duration = Duration::from_secs(60);
+
+/// The chats the app had no place for, and when it said so.
+static UNPLACED: Mutex<Vec<(Option<ChatIdentity>, Instant)>> = Mutex::new(Vec::new());
+
+fn unplaced_chats() -> MutexGuard<'static, Vec<(Option<ChatIdentity>, Instant)>> {
+    let mut chats = UNPLACED.lock().unwrap_or_else(|e| e.into_inner());
+    chats.retain(|(_, at)| at.elapsed() < UNPLACED_FOR);
+    chats
 }
 
 fn should_forward_in_local_mode(entry: &PersistedEndpoint) -> bool {
@@ -336,18 +357,20 @@ pub(crate) fn try_call_remote(
         let token = token.trim().to_string();
         if !url.is_empty() && !token.is_empty() {
             let env_ep = BridgeEndpoint { url, token };
-            match post_tool(&env_ep, chat, name, args, false) {
+            match post_tool(&env_ep, chat, name, args, false, false) {
                 Ok(res) => return Some(res),
-                Err(ForwardError::FallbackLocal) => return None,
+                Err(ForwardError::FallbackLocal | ForwardError::Unplaced) => return None,
                 Err(ForwardError::Protocol(e)) => return Some(Err(e)),
                 Err(ForwardError::Unreachable) => {
                     // The GUI may have restarted on a new ephemeral port; check the fresh endpoint file.
                     if let Some(fresh) = read_persisted_endpoint()
                         && fresh != env_ep
                     {
-                        match post_tool(&fresh, chat, name, args, false) {
+                        match post_tool(&fresh, chat, name, args, false, false) {
                             Ok(res) => return Some(res),
-                            Err(ForwardError::FallbackLocal) => return None,
+                            Err(ForwardError::FallbackLocal | ForwardError::Unplaced) => {
+                                return None;
+                            }
                             Err(ForwardError::Protocol(e)) => return Some(Err(e)),
                             Err(ForwardError::Unreachable) => {}
                         }
@@ -372,8 +395,15 @@ pub(crate) fn try_call_remote(
     if local_mode && !should_forward_in_local_mode(&entry) {
         return None;
     }
-    match post_tool(&entry.endpoint, chat, name, args, local_mode) {
+    if unplaced_chats().iter().any(|(c, _)| c.as_ref() == chat) {
+        return None;
+    }
+    match post_tool(&entry.endpoint, chat, name, args, local_mode, true) {
         Ok(res) => Some(res),
+        Err(ForwardError::Unplaced) => {
+            unplaced_chats().push((chat.cloned(), Instant::now()));
+            None
+        }
         Err(ForwardError::FallbackLocal | ForwardError::Unreachable) => None,
         Err(ForwardError::Protocol(e)) => Some(Err(e)),
     }
@@ -495,6 +525,7 @@ async fn handle_connection(
         .cloned()
         .unwrap_or_else(|| json!({}));
     let require_visible_gui = parsed["require_visible_gui"].as_bool().unwrap_or(false);
+    let can_run_locally = parsed["can_run_locally"].as_bool().unwrap_or(false);
 
     if let Some(reason) = reject_for_hidden_gui(require_visible_gui) {
         write_http_json(
@@ -518,6 +549,15 @@ async fn handle_connection(
     match result {
         Ok(output) => {
             write_http_json(stream, 200, &json!({"ok": true, "output": output})).await;
+        }
+        // Such as a scheduled run of an assistant that was never opened in the app.
+        Err(error) if can_run_locally && super::agent_pages::is_unplaced_error(&error) => {
+            write_http_json(
+                stream,
+                200,
+                &json!({"ok": false, "unplaced": true, "error": error}),
+            )
+            .await;
         }
         Err(error) if super::webview::is_unresponsive_error(&error) => {
             write_http_json(
@@ -643,8 +683,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
-    async fn post_tool_reports_fallback_local_from_bridge() {
+    /// What a forwarded call makes of the bridge answering `body`.
+    async fn answered(body: &'static str) -> Result<Result<String, String>, ForwardError> {
         use tokio::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -653,7 +693,6 @@ mod tests {
             let (mut sock, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 2048];
             let _ = sock.read(&mut buf).await;
-            let body = r#"{"ok":false,"fallback_local":true,"error":"GUI hidden"}"#;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -666,12 +705,20 @@ mod tests {
             token: "tok".into(),
         };
         let res = tokio::task::spawn_blocking(move || {
-            post_tool(&ep, None, "browser_snapshot", &json!({}), true)
+            post_tool(&ep, None, "browser_snapshot", &json!({}), true, true)
         })
         .await
         .unwrap();
-        assert!(matches!(res, Err(ForwardError::FallbackLocal)));
         server.await.unwrap();
+        res
+    }
+
+    #[tokio::test]
+    async fn post_tool_reports_fallback_local_from_bridge() {
+        let hidden = answered(r#"{"ok":false,"fallback_local":true,"error":"GUI hidden"}"#).await;
+        assert!(matches!(hidden, Err(ForwardError::FallbackLocal)));
+        let unplaced = answered(r#"{"ok":false,"unplaced":true,"error":"no such chat"}"#).await;
+        assert!(matches!(unplaced, Err(ForwardError::Unplaced)));
     }
 
     #[test]

@@ -46,6 +46,11 @@ const MAX_NETWORK_ERRORS: usize = 100;
 
 /// Maximum time to wait for the GUI main thread to dequeue a WebView command before failing fast.
 const DRAIN_TIMEOUT: Duration = Duration::from_millis(1500);
+/// The same while the GUI thread is running earlier commands: creating a page can block it for
+/// seconds, and the window is not hidden then.
+const BUSY_DRAIN_TIMEOUT: Duration = Duration::from_secs(12);
+/// Whether the GUI thread is running commands right now.
+static DRAINING: AtomicBool = AtomicBool::new(false);
 pub(crate) const UNRESPONSIVE_ERROR_PREFIX: &str = "native WebView GUI is not responding";
 
 pub(crate) fn is_unresponsive_error(msg: &str) -> bool {
@@ -518,12 +523,18 @@ impl WebViewBridge {
     /// no frames.
     async fn send_cmd_checked(&self, cmd: WebViewCommand) -> Result<(), String> {
         let started = Arc::new(Notify::new());
-        let notified = started.notified();
+        let mut notified = std::pin::pin!(started.notified());
         self.send_cmd_inner(cmd, Some(Arc::clone(&started)))?;
-        if tokio::time::timeout(DRAIN_TIMEOUT, notified).await.is_err() {
-            return Err(format!(
-                "{UNRESPONSIVE_ERROR_PREFIX} (window hidden, minimized, or throttled)"
-            ));
+        let sent = std::time::Instant::now();
+        while tokio::time::timeout(DRAIN_TIMEOUT, notified.as_mut())
+            .await
+            .is_err()
+        {
+            if !DRAINING.load(Ordering::Acquire) || sent.elapsed() >= BUSY_DRAIN_TIMEOUT {
+                return Err(format!(
+                    "{UNRESPONSIVE_ERROR_PREFIX} (window hidden, minimized, or throttled)"
+                ));
+            }
         }
         Ok(())
     }
@@ -1644,6 +1655,7 @@ mod host {
             for started in queued.iter().filter_map(|queued| queued.started.as_ref()) {
                 started.notify_waiters();
             }
+            DRAINING.store(!queued.is_empty(), Ordering::Release);
             for QueuedCommand { cmd, .. } in queued {
                 match cmd {
                     WebViewCommand::Open { page, url, reply } => {
@@ -1746,6 +1758,7 @@ mod host {
                     WebViewCommand::Shutdown => self.shutdown(),
                 }
             }
+            DRAINING.store(false, Ordering::Release);
         }
     }
 

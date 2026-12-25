@@ -4433,11 +4433,15 @@ fn review_worktree_sidebar(rec: &mut Recorder) {
     );
     rec.still("worktrees-listed");
     {
-        rec.harness.get_by_label_contains("Hide sidebar").click();
+        rec.harness
+            .get_by_label_contains("Hide left sidebar")
+            .click();
         rec.harness.run_steps(3);
         assert!(!rec.app().conv.sidebar.open);
         rec.still("titlebar-sidebar-hidden");
-        rec.harness.get_by_label_contains("Show sidebar").click();
+        rec.harness
+            .get_by_label_contains("Show left sidebar")
+            .click();
         rec.harness.run_steps(3);
         assert!(rec.app().conv.sidebar.open);
     }

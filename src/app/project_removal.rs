@@ -24,6 +24,8 @@ const STOP_WAIT: Duration = Duration::from_secs(15);
 pub(crate) struct TrashWhenStopped {
     root: String,
     allow_unversioned: bool,
+    /// The unsaved work the user agreed to lose ([`OxiApp::unsaved_state`]).
+    agreed: u64,
     until: Instant,
 }
 
@@ -163,9 +165,10 @@ impl OxiApp {
                         "allow_unversioned": allow_unversioned,
                     }),
                 );
+                let agreed = self.unsaved_state(wi);
                 self.remote
                     .asked
-                    .push((Asked::RemoveProject(root), pending));
+                    .push((Asked::RemoveProject { root, agreed }, pending));
                 return;
             }
             self.delete_workspace(wi);
@@ -213,6 +216,13 @@ impl OxiApp {
     /// A server removed project `path` (the assistant or a phone asked it to): drop its row,
     /// and for this computer remember it as removed, or the next save would bring it back.
     pub(crate) fn on_workspace_removed(&mut self, location: &str, local: bool) {
+        // This app asked for it: the answer removes the row, with what the user agreed to lose.
+        let asked_here = self.remote.asked.iter().any(
+            |(asked, _)| matches!(asked, Asked::RemoveProject { root, .. } if root == location),
+        );
+        if asked_here {
+            return;
+        }
         if local {
             workspace_removal::unregister(&mut self.conv.settings, location);
         }
@@ -223,8 +233,11 @@ impl OxiApp {
             .position(|w| w.root_path == location)
         {
             Some(wi) if !self.workspace_running(wi) => self.delete_workspace_removed_elsewhere(wi),
-            _ if local => self.sync_workspaces_to_settings(),
             _ => {}
+        }
+        if local {
+            // Also when the row stays, so it is still there after a restart.
+            self.sync_workspaces_to_settings();
         }
     }
 
@@ -248,9 +261,17 @@ impl OxiApp {
     pub(super) fn stop_and_trash_project(&mut self, wi: usize, allow_unversioned: bool) {
         self.stop_workspace(wi);
         if self.workspace_running(wi) {
-            self.conv.trash_when_stopped = Some(TrashWhenStopped {
-                root: self.conv.workspaces[wi].root_path.clone(),
+            let root = self.conv.workspaces[wi].root_path.clone();
+            let name = crate::theme::workspace_sidebar_label(&root);
+            self.conv.sidebar.notice = Some(format!(
+                "Stopping the chats in \u{201c}{name}\u{201d} before moving it to the Trash\u{2026}"
+            ));
+            let agreed = self.unsaved_state(wi);
+            self.conv.trash_when_stopped.retain(|w| w.root != root);
+            self.conv.trash_when_stopped.push(TrashWhenStopped {
+                root,
                 allow_unversioned,
+                agreed,
                 until: Instant::now() + STOP_WAIT,
             });
             return;
@@ -258,26 +279,94 @@ impl OxiApp {
         self.remove_project(wi, true, allow_unversioned);
     }
 
-    /// Go on with a removal that waits for its chats to stop. Called each frame.
+    /// Go on with the removals that wait for their chats to stop. Called each frame.
     pub(crate) fn poll_trash_when_stopped(&mut self, ctx: &eframe::egui::Context) {
-        let Some(waiting) = &self.conv.trash_when_stopped else {
-            return;
-        };
-        let wi = self
+        for waiting in std::mem::take(&mut self.conv.trash_when_stopped) {
+            let Some(wi) = self
+                .conv
+                .workspaces
+                .iter()
+                .position(|w| w.root_path == waiting.root)
+            else {
+                continue;
+            };
+            if self.workspace_running(wi) && Instant::now() < waiting.until {
+                ctx.request_repaint_after(Duration::from_millis(100));
+                self.conv.trash_when_stopped.push(waiting);
+                continue;
+            }
+            self.conv.sidebar.notice = None;
+            if self.has_new_unsaved_work(wi, waiting.agreed) {
+                let name = crate::theme::workspace_sidebar_label(&waiting.root);
+                self.conv.sidebar.notice = Some(format!(
+                    "\u{201c}{name}\u{201d} was not deleted: it has new unsaved work since you \
+                     confirmed."
+                ));
+                continue;
+            }
+            // Still running after the wait: this says so and keeps the project.
+            self.remove_project(wi, true, waiting.allow_unversioned);
+        }
+    }
+
+    /// The server moved the folder of project `root` to its Trash, as asked here. `agreed` is
+    /// the unsaved work the dialog listed: anything newer keeps the project open.
+    pub(super) fn on_project_trashed(&mut self, root: &str, agreed: u64) {
+        let Some(wi) = self
             .conv
             .workspaces
             .iter()
-            .position(|w| w.root_path == waiting.root);
-        if wi.is_some_and(|wi| self.workspace_running(wi)) && Instant::now() < waiting.until {
-            ctx.request_repaint_after(Duration::from_millis(100));
+            .position(|w| w.root_path == root)
+        else {
             return;
+        };
+        if self.has_new_unsaved_work(wi, agreed) {
+            self.delete_workspace_removed_elsewhere(wi);
+        } else {
+            self.delete_workspace(wi);
         }
-        let allow_unversioned = waiting.allow_unversioned;
-        self.conv.trash_when_stopped = None;
-        if let Some(wi) = wi {
-            // Still running after the wait: this says so and keeps the project.
-            self.remove_project(wi, true, allow_unversioned);
+    }
+
+    /// Whether workspace `wi` holds unsaved files or messages other than those `agreed` to.
+    fn has_new_unsaved_work(&self, wi: usize, agreed: u64) -> bool {
+        let now = self.unsaved_state(wi);
+        now != 0 && now != agreed
+    }
+
+    /// Identifies the unsaved files and unsent messages of workspace `wi`; 0 without any.
+    fn unsaved_state(&self, wi: usize) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        let mut any = false;
+        for document in self.documents_of(wi) {
+            if !document.is_scratchpad && document.is_dirty() {
+                any = true;
+                (&document.path, &document.content).hash(&mut hasher);
+            }
         }
+        for (si, session) in self.conv.workspaces[wi].sessions.iter().enumerate() {
+            let key = self.session_key(wi, si);
+            if !self.chat_has_draft(key) {
+                continue;
+            }
+            any = true;
+            let composer = &self.conv.composer;
+            let (text, images, texts) = if key == self.active_session_key() {
+                (
+                    &composer.input,
+                    composer.pending_images.len(),
+                    composer.pending_texts.len(),
+                )
+            } else {
+                (
+                    &session.input_text,
+                    session.pending_images.len(),
+                    session.pending_texts.len(),
+                )
+            };
+            (&session.session_file, text, images, texts).hash(&mut hasher);
+        }
+        if any { hasher.finish().max(1) } else { 0 }
     }
 
     /// The local server registered project `path` (the assistant's `create_project`): show it,
@@ -301,6 +390,13 @@ impl OxiApp {
             folded_groups: Vec::new(),
             added_at: Some(crate::settings::unix_now()),
         });
+        // Its tabs, as for a project opened in the sidebar. Before the scratch workspace goes,
+        // which shifts the indices.
+        let added = self.conv.workspaces.len() - 1;
+        self.layout_chats_loaded(added);
+        if self.is_daemon_workspace(added) {
+            self.remote_list_chats(added);
+        }
         self.drop_scratch_workspace();
         self.sync_workspaces_to_settings();
     }
@@ -312,6 +408,7 @@ mod tests {
 
     fn app_with(name: &str) -> (OxiApp, String) {
         crate::secrets::use_mock_store();
+        crate::app_dirs::isolate_config_dir(name);
         let dir = crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), name, "d");
         std::fs::create_dir_all(&dir).unwrap();
         let root = dir.canonicalize().unwrap().to_string_lossy().to_string();
@@ -380,20 +477,80 @@ mod tests {
         app.run_state_mut(key).waiting_response = true;
         // As left by a stop the server has not carried out yet. Not a git repository and not
         // allowed as such, so the folder is never really trashed here.
-        app.conv.trash_when_stopped = Some(TrashWhenStopped {
+        app.conv.trash_when_stopped.push(TrashWhenStopped {
             root,
             allow_unversioned: false,
+            agreed: 0,
             until: Instant::now() + STOP_WAIT,
         });
         app.poll_trash_when_stopped(&ctx);
-        assert!(app.conv.trash_when_stopped.is_some(), "still waiting");
+        assert_eq!(app.conv.trash_when_stopped.len(), 1, "still waiting");
         assert!(app.conv.sidebar.notice.is_none());
 
         app.run_state_mut(key).waiting_response = false;
         app.poll_trash_when_stopped(&ctx);
-        assert!(app.conv.trash_when_stopped.is_none());
+        assert!(app.conv.trash_when_stopped.is_empty());
         let notice = app.conv.sidebar.notice.clone().unwrap_or_default();
         assert!(notice.contains("not a git repository"), "{notice}");
+    }
+
+    #[test]
+    fn a_message_typed_while_the_chats_stop_keeps_the_project() {
+        let (mut app, root) = app_with("app-rm-typed");
+        app.conv.composer.input = "the dialog said this goes".into();
+        let agreed = app.unsaved_state(0);
+        assert!(!app.has_new_unsaved_work(0, agreed));
+        app.conv.composer.input = "typed since".into();
+        // Allowed as an unversioned folder: only the new message keeps it from the Trash.
+        app.conv.trash_when_stopped.push(TrashWhenStopped {
+            root: root.clone(),
+            allow_unversioned: true,
+            agreed,
+            until: Instant::now() + STOP_WAIT,
+        });
+        app.poll_trash_when_stopped(&eframe::egui::Context::default());
+        assert!(Path::new(&root).is_dir());
+        assert!(app.conv.workspaces.iter().any(|w| w.root_path == root));
+        assert_eq!(app.conv.composer.input, "typed since");
+        let notice = app.conv.sidebar.notice.clone().unwrap_or_default();
+        assert!(notice.contains("new unsaved work"), "{notice}");
+    }
+
+    #[test]
+    fn an_open_dialog_follows_its_project_when_another_one_goes() {
+        use crate::app::state::ConfirmAction;
+        let (mut app, first) = app_with("app-rm-dialog");
+        let mut add = |name: &str| {
+            let mut workspace = OxiApp::scratch_workspace();
+            workspace.root_path = format!("/gone/{name}");
+            workspace.sessions = vec![OxiApp::blank_session(name)];
+            app.conv.workspaces.push(workspace);
+        };
+        add("second");
+        add("third");
+        let ask = |wi| ConfirmAction::DeleteWorkspace {
+            wi,
+            remove_folder: false,
+        };
+        app.conv.confirm_prompt = Some(ask(1));
+        app.on_workspace_removed(&first, true);
+        let Some(ConfirmAction::DeleteWorkspace { wi, .. }) = app.conv.confirm_prompt else {
+            panic!("the dialog stays");
+        };
+        assert_eq!(app.conv.workspaces[wi].root_path, "/gone/second");
+
+        app.drop_workspace(wi);
+        assert!(app.conv.confirm_prompt.is_none(), "its project is gone");
+    }
+
+    #[test]
+    fn a_project_added_by_the_assistant_has_its_tabs_at_once() {
+        let (mut app, _) = app_with("app-add-one");
+        let dir = crate::fsutil::unique_temp_path(&crate::app_dirs::test_root(), "app-add", "d");
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap().to_string_lossy().to_string();
+        app.on_workspace_added(&root);
+        assert!(app.layouts.is_loaded(Path::new(&root)));
     }
 
     #[test]

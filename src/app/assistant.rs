@@ -7,6 +7,7 @@
 use eframe::egui::{self, Align, CornerRadius, FontId, Layout, RichText, Sense, Ui};
 use serde_json::{Value, json};
 
+use super::layout::{Command, Place};
 use super::remote::{LOCAL_MACHINE, daemon_location};
 use super::{OxiApp, SessionKey};
 use crate::model::SessionConfig;
@@ -56,6 +57,9 @@ pub(crate) struct AssistantInfo {
     pending_chapter: Option<String>,
     /// The chapter `pending_chapter` follows: only a view of that chat moves on to the new one.
     pending_chapter_from: Option<String>,
+    /// The server said so. An older one doesn't, and `pending_chapter_from` is then a guess: the
+    /// last chat it named.
+    pending_chapter_known: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -277,6 +281,7 @@ impl AssistantInfo {
             unseen: false,
             pending_chapter: None,
             pending_chapter_from: None,
+            pending_chapter_known: false,
         })
     }
 }
@@ -481,8 +486,10 @@ impl OxiApp {
             return;
         };
         let mut outgoing = None;
+        let mut known = false;
         if let Some(info) = self.remote.assistants.get_mut(host) {
             info.pending_chapter = None;
+            known = std::mem::take(&mut info.pending_chapter_known);
             outgoing = info.pending_chapter_from.take();
         }
         let active_si = self.conv.workspaces[wi].active;
@@ -498,10 +505,47 @@ impl OxiApp {
             && !self.chat_has_draft(active_key)
         {
             self.snapshot_outgoing_chapter(wi, active_si, si, &target);
-            self.select_session_in_workspace(wi, si);
             // The new chapter shows the old one above it: its own tab would only pile up. It
-            // stays in History.
-            self.close_chat_row(wi, active_si);
+            // stays in History. Not when that is a guess, nor while something it started still
+            // runs, which closing would ask to stop.
+            let close = known && self.chat_stops(wi, active_si).is_empty();
+            self.show_chapter_in_place(wi, active_si, si, close);
+        }
+    }
+
+    /// Show chat `new` of workspace `wi` where the tab of chat `old` is, closing that one with
+    /// `close`. A file, terminal or page in front of the old chat, or in the focused group,
+    /// stays in front.
+    fn show_chapter_in_place(&mut self, wi: usize, old: usize, new: usize, close: bool) {
+        let old_tab = self.chat_tab_of(wi, old);
+        let mut keep_in_front = Vec::new();
+        if let (Some(old_tab), Some(layout)) = (old_tab, self.active_layout())
+            && let Some(group) = layout.group_of(old_tab)
+        {
+            let tabs = layout.group(group);
+            let index = tabs
+                .and_then(|g| g.tabs().iter().position(|tab| *tab == old_tab))
+                .map_or(usize::MAX, |at| at + 1);
+            keep_in_front.extend(tabs.and_then(|g| g.active()));
+            keep_in_front.extend(layout.active_tab());
+            keep_in_front.retain(|tab| *tab != old_tab);
+            match self.chat_tab_of(wi, new) {
+                Some(tab) => {
+                    self.apply_layout(wi, Command::Move { tab, group, index });
+                }
+                None => self.open_chat_tab(wi, new, Place::After(old_tab)),
+            }
+        }
+        self.select_session_in_workspace(wi, new);
+        if close {
+            self.close_chat_row(wi, old);
+        }
+        if !keep_in_front.is_empty() {
+            for tab in keep_in_front {
+                self.apply_layout(wi, Command::Focus(tab));
+            }
+            self.follow_layout();
+            self.focus_active_view_next_frame();
         }
     }
 
@@ -758,6 +802,12 @@ impl OxiApp {
     /// unless changed there) is its own: what new project chats use must not follow it.
     pub(super) fn keep_project_config(&mut self, next: usize) {
         let from = self.is_assistant_workspace(self.conv.active_workspace);
+        self.keep_project_config_from(from, next);
+    }
+
+    /// The same when the shown workspace is gone already; `from` is whether it was the
+    /// assistant's.
+    pub(super) fn keep_project_config_from(&mut self, from: bool, next: usize) {
         let to = self.is_assistant_workspace(next);
         if !from && to {
             self.conv.project_config = Some(SessionConfig::from_provider(
@@ -782,6 +832,7 @@ impl OxiApp {
                         info.unseen = prev.unseen;
                         info.pending_chapter = prev.pending_chapter.clone();
                         info.pending_chapter_from = prev.pending_chapter_from.clone();
+                        info.pending_chapter_known = prev.pending_chapter_known;
                     }
                     self.remote.assistants.insert(host, info);
                 }
@@ -822,17 +873,24 @@ impl OxiApp {
                     }
                     if let Some(chat) = params["chat"].as_str() {
                         let full = daemon_location(host, chat);
-                        if info.chat.as_deref() != Some(full.as_str()) {
-                            let previous = info.chat.replace(full.clone());
-                            reload_chat = true;
-                            if previous.is_some() {
-                                // A chapter that was never shown is skipped: the view is still
-                                // on the one before it.
-                                if info.pending_chapter.is_none() {
-                                    info.pending_chapter_from = previous;
-                                }
-                                info.pending_chapter = Some(full);
+                        let previous = info.chat.replace(full.clone());
+                        reload_chat = previous.as_deref() != Some(full.as_str());
+                        // `null` when the chat was only compacted; missing from an older server.
+                        let (from, known) = match params.get("rotated_from") {
+                            Some(from) => {
+                                (from.as_str().map(|from| daemon_location(host, from)), true)
                             }
+                            None => (previous.filter(|_| reload_chat), false),
+                        };
+                        if let Some(from) = from {
+                            reload_chat = true;
+                            // A chapter that was never shown is skipped: the view is still on
+                            // the one before it.
+                            if info.pending_chapter.as_deref() != Some(from.as_str()) {
+                                info.pending_chapter_from = Some(from);
+                                info.pending_chapter_known = known;
+                            }
+                            info.pending_chapter = Some(full);
                         }
                     }
                 }
@@ -1912,6 +1970,7 @@ mod tests {
             "assistant_context",
             &json!({
                 "chat": "/c/new-chapter.jsonl",
+                "rotated_from": "/c/old-chapter.jsonl",
                 "context": {"estimated_tokens": 300, "turns": 1, "compacting": false}
             }),
         );
@@ -1954,6 +2013,7 @@ mod tests {
             "assistant_context",
             &json!({
                 "chat": "/c/third-chapter.jsonl",
+                "rotated_from": "/c/new-chapter.jsonl",
                 "context": {"estimated_tokens": 200, "turns": 1, "compacting": false}
             }),
         );
@@ -1991,6 +2051,7 @@ mod tests {
             "assistant_context",
             &json!({
                 "chat": "/c/next.jsonl",
+                "rotated_from": "/c/current.jsonl",
                 "context": {"estimated_tokens": 300, "turns": 1, "compacting": false}
             }),
         );
@@ -1998,6 +2059,91 @@ mod tests {
         let shown = app.active_session().session_file.as_deref();
         assert_eq!(shown, Some("/c/ancient.jsonl"), "the chat being read stays");
         assert!(app.conv.workspaces[1].archived.is_empty());
+    }
+
+    /// The assistant with chats `names` in tabs, the first one shown.
+    fn app_with_assistant_chats(names: &[&str]) -> OxiApp {
+        let mut app = app_with(&["/tmp/project", &assistant_root()]);
+        app.conv.active_workspace = 1;
+        app.conv.workspaces[1].sessions = names
+            .iter()
+            .map(|name| {
+                let mut session = OxiApp::blank_session(*name);
+                session.session_file = Some(format!("/c/{name}.jsonl"));
+                session.messages_loaded = true;
+                session
+                    .messages
+                    .push(crate::model::ChatMessage::user(name, &[]));
+                session
+            })
+            .collect();
+        app.conv.workspaces[1].active = 0;
+        app.layout_chats_loaded(1);
+        app.select_session_in_workspace(1, 0);
+        let info = AssistantInfo::from_wire(
+            LOCAL_MACHINE,
+            &json!({"root": assistant_root(), "chat": format!("/c/{}.jsonl", names[0])}),
+        )
+        .unwrap();
+        app.remote.assistants.insert(LOCAL_MACHINE.into(), info);
+        app
+    }
+
+    fn context_says(app: &mut OxiApp, chat: &str, rotated_from: Option<&str>) {
+        app.on_assistant_notification(
+            LOCAL_MACHINE,
+            "assistant_context",
+            &json!({
+                "chat": format!("/c/{chat}.jsonl"),
+                "rotated_from": rotated_from.map(|from| format!("/c/{from}.jsonl")),
+                "context": {"estimated_tokens": 300, "turns": 1, "compacting": false}
+            }),
+        );
+    }
+
+    #[test]
+    fn compacting_another_assistant_chat_leaves_the_shown_one() {
+        let mut app = app_with_assistant_chats(&["fresh", "compacted"]);
+        context_says(&mut app, "compacted", None);
+        let shown = app.active_session().session_file.as_deref();
+        assert_eq!(shown, Some("/c/fresh.jsonl"));
+        assert!(app.conv.workspaces[1].archived.is_empty());
+        let key = app.session_key(1, 1);
+        assert!(
+            app.transcript(key)
+                .is_none_or(|t| t.chapter_history.chapters.is_empty())
+        );
+    }
+
+    #[test]
+    fn a_new_chapter_takes_the_old_ones_place_and_leaves_the_terminal_in_front() {
+        let mut app = app_with_assistant_chats(&["old", "new"]);
+        // The old chapter alone on the right, a terminal in focus on the left with the new
+        // chapter's tab, which a refresh put there.
+        let old = app.chat_tab_of(1, 0).unwrap();
+        app.apply_layout(1, Command::MoveToOther(old));
+        let right = app.active_layout().unwrap().group_of(old).unwrap();
+        let left = app.active_layout().unwrap().other_group(right).unwrap();
+        app.apply_layout(
+            1,
+            Command::OpenTerminal {
+                cwd: "/tmp".into(),
+                place: Place::In(left),
+            },
+        );
+        let terminal = app.active_layout().unwrap().active_tab().unwrap();
+
+        context_says(&mut app, "new", Some("old"));
+
+        let new = app.chat_tab_of(1, 1).unwrap();
+        let layout = app.active_layout().unwrap();
+        assert_eq!(layout.group_of(new), Some(right));
+        assert_eq!(layout.group(right).unwrap().active(), Some(new));
+        assert_eq!(layout.active_tab(), Some(terminal), "keeps the focus");
+        assert!(app.chat_tab_of(1, 0).is_none(), "the old chapter's tab");
+        assert!(app.conv.confirm_prompt.is_none());
+        let shown = app.active_session().session_file.as_deref();
+        assert_eq!(shown, Some("/c/new.jsonl"));
     }
 
     #[test]

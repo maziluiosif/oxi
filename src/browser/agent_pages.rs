@@ -6,7 +6,8 @@
 //!
 //! With an app attached, the app says which worktree a chat is in and which pages that worktree
 //! has ([`AgentPages::follow_app`], every frame), and a chat never sees or reaches a page outside
-//! it. A chat the app doesn't have in that worktree gets an error. Without an app (headless)
+//! it. A chat the app doesn't have in that worktree gets an error, or, from another process, runs in
+//! a browser of that process's own (`ipc.rs`). Without an app (headless)
 //! there are no tabs, and the identity is taken at its word: the browser is this process's own.
 //!
 //! A page opened here has no tab yet: the app takes it with [`AgentPages::take_opened`] and gives
@@ -31,6 +32,16 @@ const FRAME_WAIT: Duration = Duration::from_secs(1);
 const CHAT_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3_000 });
 /// How long switching to a tab waits for its page to start.
 const TAB_WAIT: Duration = Duration::from_secs(20);
+
+const UNKNOWN_CHAT: &str = "oxi doesn't have this chat open in this worktree, so it can't tell \
+                            which browser tabs belong to it. Open the chat's project in oxi and \
+                            try again.";
+const NO_PROJECT: &str = "No project is open in oxi, so there is no place for a browser tab.";
+
+/// Whether a call failed because the app has no place for its pages. Nothing ran then.
+pub(super) fn is_unplaced_error(error: &str) -> bool {
+    error == UNKNOWN_CHAT || error == NO_PROJECT
+}
 
 /// Whose current page it is.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -400,14 +411,8 @@ impl AgentPages {
                 Some(scope) if fresh || left.is_zero() => return Ok(scope),
                 None if left.is_zero() => {
                     return Err(match who {
-                        Some(_) => {
-                            "oxi doesn't have this chat open in this worktree, so it can't tell \
-                             which browser tabs belong to it. Open the chat's project in oxi and \
-                             try again."
-                        }
-                        None => {
-                            "No project is open in oxi, so there is no place for a browser tab."
-                        }
+                        Some(_) => UNKNOWN_CHAT,
+                        None => NO_PROJECT,
                     }
                     .to_string());
                 }

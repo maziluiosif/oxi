@@ -76,7 +76,7 @@ impl OxiApp {
 
     /// What stopping chat `si` of workspace `wi` takes: nothing for an idle chat without
     /// running owned chats.
-    fn chat_stops(&self, wi: usize, si: usize) -> Vec<Effect> {
+    pub(super) fn chat_stops(&self, wi: usize, si: usize) -> Vec<Effect> {
         let chat = self.tab_chat_ref(wi, si);
         let mut effects = match self.chat_status(wi, si) {
             ChatStatus::NeedsYou | ChatStatus::Working => vec![Effect::StopAgent(chat)],

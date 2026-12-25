@@ -17,6 +17,7 @@ use eframe::egui;
 
 use super::OxiApp;
 use super::file_explorer::MediaKind;
+use super::layout::TabId;
 
 enum RemoteOpenOutcome {
     Image {
@@ -25,8 +26,10 @@ enum RemoteOpenOutcome {
     File {
         cached_path: PathBuf,
         line: Option<usize>,
-        /// The link was clicked in a chat: the file opens beside it while split.
-        in_chat: bool,
+        /// The worktree the link was clicked in, which another can have replaced on screen.
+        worktree: PathBuf,
+        /// The chat tab it was clicked in: the file opens beside it while split.
+        from: Option<TabId>,
     },
 }
 
@@ -83,11 +86,16 @@ impl OxiApp {
                 Ok(RemoteOpenOutcome::File {
                     cached_path,
                     line,
-                    in_chat,
+                    worktree,
+                    from,
                 }) => {
-                    self.open_link(in_chat, |app| {
-                        app.open_external_preview_file(cached_path, line);
-                    });
+                    if worktree == self.layout_root(self.conv.active_workspace) {
+                        self.routed_from(from, |app| {
+                            app.open_external_preview_file(cached_path, line);
+                        });
+                    } else {
+                        self.open_file_out_of_sight(cached_path, &worktree, from);
+                    }
                 }
                 Err(msg) => {
                     crate::ui::chrome::show_error_toast(ctx, msg.clone());
@@ -110,6 +118,11 @@ impl OxiApp {
     ) {
         let queue = remote_open_queue(ctx);
         let repaint = ctx.clone();
+        let worktree = self.layout_root(self.conv.active_workspace);
+        let from = self
+            .current_chat_key()
+            .filter(|_| in_chat)
+            .and_then(|key| self.chat_tab_of(key.workspace_idx, key.session_idx));
         let file_name = Path::new(&remote_path)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -131,7 +144,8 @@ impl OxiApp {
                         RemoteOpenOutcome::File {
                             cached_path,
                             line,
-                            in_chat,
+                            worktree,
+                            from,
                         }
                     }
                 });

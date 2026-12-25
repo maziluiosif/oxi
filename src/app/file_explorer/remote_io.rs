@@ -191,7 +191,7 @@ impl OxiApp {
                     if !asked.show {
                         self.finish_tab_load(path, result);
                     } else if asked.worktree != shown {
-                        self.open_out_of_sight(asked);
+                        self.open_file_out_of_sight(asked.path, &asked.worktree, asked.from);
                     } else {
                         self.routed_from(asked.from, |app| {
                             app.finish_remote_open(path, reveal, result);
@@ -217,15 +217,20 @@ impl OxiApp {
 
     /// A file arrived after the user went to another worktree: its tab opens in the one it is
     /// for, and reads it again once that is on screen.
-    fn open_out_of_sight(&mut self, asked: Opening) {
-        if !self.layouts.is_loaded(&asked.worktree) {
+    pub(crate) fn open_file_out_of_sight(
+        &mut self,
+        path: PathBuf,
+        worktree: &std::path::Path,
+        from: Option<TabId>,
+    ) {
+        if !self.layouts.is_loaded(worktree) {
             return;
         }
-        let Some(wi) = self.workspace_at(&asked.worktree) else {
+        let Some(wi) = self.workspace_at(worktree) else {
             return;
         };
-        self.routed_from(asked.from, |app| {
-            let command = app.document_command(TabKey::File(asked.path.clone()), &asked.path);
+        self.routed_from(from, |app| {
+            let command = app.document_command(TabKey::File(path.clone()), &path);
             app.apply_layout(wi, command);
         });
     }

@@ -164,7 +164,10 @@ impl BrowserManager {
 
     fn register_page(&self, backend: PageBackend, state: PageState) -> Arc<Page> {
         let id = self.next_page.fetch_add(1, Ordering::Relaxed) + 1;
-        let page = Arc::new(Page::new(PageId::new(format!("page-{id}")), backend, state));
+        // An agent's calls can move between the app's browser and one of its own process, so an
+        // id from one must never name a page of the other.
+        let id = PageId::new(format!("page-{}-{id}", std::process::id()));
+        let page = Arc::new(Page::new(id, backend, state));
         self.page_list().push(Arc::clone(&page));
         self.request_repaint();
         page

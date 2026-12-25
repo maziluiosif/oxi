@@ -35,7 +35,11 @@ pub(super) enum Asked {
         file: String,
         rx: Receiver<AgentEvent>,
     },
-    RemoveProject(String),
+    RemoveProject {
+        root: String,
+        /// The unsaved work the user agreed to lose (`OxiApp::unsaved_state`).
+        agreed: u64,
+    },
     /// `prompt.send` of the run whose cancel flag this is.
     Turn {
         cancel: Arc<AtomicBool>,
@@ -1738,18 +1742,8 @@ impl OxiApp {
                     }
                 }
             }
-            Asked::RemoveProject(root) => match result {
-                // The user confirmed it here, in a dialog that listed the unsaved files.
-                Ok(_) => {
-                    if let Some(wi) = self
-                        .conv
-                        .workspaces
-                        .iter()
-                        .position(|w| w.root_path == root)
-                    {
-                        self.delete_workspace(wi);
-                    }
-                }
+            Asked::RemoveProject { root, agreed } => match result {
+                Ok(_) => self.on_project_trashed(&root, agreed),
                 Err(e) => self.conv.sidebar.notice = Some(format!("Could not remove project: {e}")),
             },
             Asked::Action(what) => {

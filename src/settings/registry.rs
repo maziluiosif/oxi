@@ -240,7 +240,7 @@ const ABOUT: &[(&str, &str)] = &[
     ("browser_backend", "engine of the built-in browser"),
     (
         "browser_auto_open",
-        "show the browser panel when an agent browses",
+        "bring agents' pages to the front while the view is split",
     ),
     (
         "browser_binary_path",

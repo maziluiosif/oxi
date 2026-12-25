@@ -71,6 +71,32 @@ impl OxiApp {
         self.conv.confirm_prompt = Some(action);
     }
 
+    /// Workspace `gone` was removed, which shifts the ones after it: the open dialog stays on
+    /// the workspace it names, and closes if that is the one that went.
+    pub(super) fn confirm_after_workspace_removed(&mut self, gone: usize) {
+        if let Some(check) = &mut self.conv.rewind_check
+            && check.key.workspace_idx > gone
+        {
+            check.key.workspace_idx -= 1;
+        }
+        let Some(wi) = self
+            .conv
+            .confirm_prompt
+            .as_mut()
+            .and_then(ConfirmAction::workspace_mut)
+        else {
+            return;
+        };
+        if *wi > gone {
+            *wi -= 1;
+        } else if *wi == gone {
+            self.conv.confirm_prompt = None;
+            self.conv.worktree_risk = None;
+            self.conv.project_removal = None;
+            self.conv.rewind_check = None;
+        }
+    }
+
     /// True while the confirmation modal is up — used to suppress Enter-to-send in
     /// the composer, which would otherwise fire together with Enter-to-confirm.
     pub(crate) fn confirm_prompt_open(&self) -> bool {
