@@ -378,9 +378,7 @@ fn a_file_beside_its_diff_is_edited_in_either() {
 fn the_status_bar_and_go_to_line_follow_the_focused_side() {
     let folder = folder();
     let mut window = side_by_side(&folder);
-    window
-        .state_mut()
-        .show_explorer(crate::app::right_sidebar::ExplorerView::Files);
+    window.state_mut().show_explorer();
     window.run_steps(6);
     let selected = |window: &Window| {
         let role = egui::accesskit::Role::MultilineTextInput;

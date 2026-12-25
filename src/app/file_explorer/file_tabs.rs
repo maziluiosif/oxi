@@ -246,7 +246,7 @@ impl OxiApp {
             FileTabAction::Reveal => {
                 if let Some(TabKey::File(path) | TabKey::Diff { path, .. }) = key {
                     self.show_tab(tab);
-                    self.show_explorer(super::super::right_sidebar::ExplorerView::Files);
+                    self.show_explorer();
                     self.conv.explorer.filter.clear();
                     self.conv.explorer.filter_open = false;
                     self.reveal_editor_file_in_explorer(&path);

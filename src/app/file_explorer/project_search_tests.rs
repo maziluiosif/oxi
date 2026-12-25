@@ -7,9 +7,9 @@ use eframe::egui::{self, Key, Modifiers, Rect};
 use egui_kittest::Node;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
-use crate::app::add_to_chat::tests::{Folder, app, click_at, window};
-use crate::app::conversation::find_tests::{Window, press, type_text};
-use crate::app::right_sidebar::ExplorerView;
+use crate::app::add_to_chat::tests::{Folder, app, click_at, pick_from_menu, window};
+use crate::app::commands::Panel;
+use crate::app::conversation::find_tests::{CMD, CMD_SHIFT, Window, press, type_text};
 use crate::settings::RightSidebarTab;
 use crate::theme::{ICON_REPLACE_ALL, c_error_stroke};
 
@@ -20,10 +20,34 @@ fn searching(folder: &Folder) -> Window {
     let mut app = app(folder);
     // Not `show_project_search`: that saves the open sidebar in the settings all tests share.
     app.conv.right_sidebar.open = true;
-    app.conv.right_sidebar.tab = RightSidebarTab::Explorer;
-    app.conv.right_sidebar.explorer = ExplorerView::Search;
+    app.conv.right_sidebar.tab = RightSidebarTab::Search;
     app.conv.project_search.focus_query = true;
     window(app)
+}
+
+/// The window on `folder` with the right sidebar closed. The settings that opening it saves are
+/// this test's own.
+fn closed(folder: &Folder) -> Window {
+    crate::app_dirs::isolate_config_dir("project-search");
+    window(app(folder))
+}
+
+/// The right sidebar's tab that shows, by the check marks of the menu's panels too.
+fn shown_tab(window: &Window) -> Option<&'static str> {
+    let is_selected = |tab: &str| {
+        let button = window.query_by_role_and_label(egui::accesskit::Role::Button, tab);
+        let toggled = button.and_then(|button| button.accesskit_node().toggled());
+        toggled == Some(egui::accesskit::Toggled::True)
+    };
+    let shown = ["Explorer", "Search"].map(is_selected);
+    let checked = [Panel::Explorer, Panel::Search]
+        .map(|panel| window.state().panel_shown(&window.ctx, panel));
+    assert_eq!(checked, shown, "the menu's check marks");
+    match shown {
+        [true, false] => Some("Explorer"),
+        [false, true] => Some("Search"),
+        _ => None,
+    }
 }
 
 /// Whether the window has this very text.
@@ -63,6 +87,13 @@ fn fields(window: &Window) -> Vec<Node<'_>> {
 
 fn click(window: &mut Window, label: &str) {
     window.get_by_label(label).click();
+    window.run_steps(3);
+}
+
+/// A click on a tab of the right sidebar, whose title can read the same.
+fn click_tab(window: &mut Window, tab: &str) {
+    let button = egui::accesskit::Role::Button;
+    window.get_by_role_and_label(button, tab).click();
     window.run_steps(3);
 }
 
@@ -230,4 +261,221 @@ fn a_click_beside_the_text_of_the_search_field_goes_back_to_it_from_the_results(
     press(&mut window, NONE, Key::Enter);
     wait_for(&mut window, "2 results in 1 file");
     assert!(has_row(&window, hit), "Enter searches again");
+}
+
+/// A click in the open `a.rs`, then the keys to the name of its first function.
+fn caret_to_a(window: &mut Window) {
+    click_at(
+        window,
+        egui::pos2(300.0, 200.0),
+        egui::PointerButton::Primary,
+    );
+    for key in [
+        Key::ArrowUp,
+        Key::ArrowUp,
+        Key::ArrowRight,
+        Key::ArrowRight,
+        Key::ArrowRight,
+    ] {
+        press(window, NONE, key);
+    }
+}
+
+#[test]
+fn the_keys_and_menus_of_explorer_and_search_show_their_tab() {
+    let folder = Folder::new();
+    std::fs::create_dir(folder.0.join("src")).unwrap();
+    std::fs::write(folder.0.join("src/b.rs"), "fn c() {}\n").unwrap();
+    let mut window = closed(&folder);
+    assert_eq!(shown_tab(&window), None);
+    press(&mut window, CMD_SHIFT, Key::F);
+    assert_eq!(shown_tab(&window), Some("Search"));
+    press(&mut window, CMD_SHIFT, Key::F);
+    assert_eq!(shown_tab(&window), Some("Search"), "again keeps it");
+    type_text(&mut window, "fn");
+    wait_for(&mut window, "3 results in 2 files");
+
+    press(&mut window, CMD, Key::E);
+    assert_eq!(shown_tab(&window), Some("Explorer"));
+    wait_until(&mut window, |window| {
+        window.query_by_label("a.rs").is_some()
+    });
+    // Folders come first and have no name to find them by: the row above the file is src.
+    let file = window.get_by_label("a.rs").rect();
+    let src = file.center() - egui::vec2(0.0, file.height());
+    pick_from_menu(&mut window, src, "Find in folder…");
+    assert_eq!(shown_tab(&window), Some("Search"));
+    assert_eq!(texts(&window), ["fn", "src/**", ""]);
+    wait_for(&mut window, "1 result in 1 file");
+
+    let file = folder.0.join("a.rs");
+    window.state_mut().open_editor_file(file);
+    window.run_steps(4);
+    let tab = window.get_by_label("a.rs").rect().center();
+    pick_from_menu(&mut window, tab, "Reveal in Explorer");
+    assert_eq!(shown_tab(&window), Some("Explorer"));
+
+    caret_to_a(&mut window);
+    press(&mut window, Modifiers::SHIFT, Key::F12);
+    assert_eq!(shown_tab(&window), Some("Search"));
+    assert!(shows(&window, "References to"));
+    wait_for(&mut window, "1 result in 1 file");
+}
+
+#[test]
+fn a_click_on_the_search_tab_focuses_the_query_and_keeps_the_search() {
+    let folder = Folder::new();
+    let mut window = closed(&folder);
+    window.state_mut().open_editor_file(folder.0.join("a.rs"));
+    press(&mut window, CMD_SHIFT, Key::F);
+    type_text(&mut window, "fn b");
+    click(&mut window, "Case sensitive");
+    fields(&window)[1].click();
+    type_text(&mut window, "*.rs");
+    wait_for(&mut window, "1 result in 1 file");
+    let kept = ["fn b", "*.rs", ""];
+
+    caret_to_a(&mut window);
+    press(&mut window, Modifiers::SHIFT, Key::ArrowRight);
+    click_tab(&mut window, "Search");
+    assert_eq!(texts(&window), kept, "not the editor's selection");
+    assert!(fields(&window)[0].is_focused(), "while Search shows");
+
+    click_tab(&mut window, "History");
+    click_tab(&mut window, "Search");
+    assert_eq!(texts(&window), kept);
+    let case_sensitive = window.get_by_label("Case sensitive").accesskit_node();
+    let on = Some(egui::accesskit::Toggled::True);
+    assert_eq!(case_sensitive.toggled(), on);
+    assert!(shows(&window, "1 result in 1 file"));
+    assert!(has_row(&window, "fn b() {}"));
+    type_text(&mut window, "nowhere");
+    assert_eq!(texts(&window), ["nowhere", "*.rs", ""], "typed at once");
+}
+
+#[test]
+fn a_click_on_the_search_tab_goes_to_the_listed_references() {
+    let folder = Folder::new();
+    let mut window = closed(&folder);
+    window.state_mut().open_editor_file(folder.0.join("a.rs"));
+    window.run_steps(4);
+    caret_to_a(&mut window);
+    press(&mut window, Modifiers::SHIFT, Key::F12);
+    wait_for(&mut window, "1 result in 1 file");
+    let reference = "fn a() {}";
+    assert!(has_row(&window, reference));
+
+    click_tab(&mut window, "History");
+    click_tab(&mut window, "Search");
+    assert!(shows(&window, "References to"), "they are kept");
+    press(&mut window, NONE, Key::ArrowDown);
+    press(&mut window, NONE, Key::Enter);
+    assert!(!has_row(&window, reference), "Enter folds the first file");
+    // Nothing would show it until a query field takes the keys from what has them by then.
+    assert!(!window.state().conv.project_search.focus_query);
+}
+
+/// Checks that the buttons are at the right end of the line that reads `count`, clear of it.
+/// Returns how high the text is.
+#[track_caller]
+fn assert_buttons_beside(window: &Window, count: &str) -> f32 {
+    let texts = window.query_all_by_role(egui::accesskit::Role::Label);
+    let mut texts = texts.filter(|text| text.value().as_deref() == Some(count));
+    let count = texts.next().expect(count).rect();
+    let [collapse, clear] =
+        ["Collapse all", "Clear results"].map(|name| window.get_by_label(name).rect());
+    for button in [collapse, clear] {
+        assert!(button.y_range().contains(count.center().y));
+    }
+    assert!(count.right() <= collapse.left() && collapse.right() <= clear.left());
+    // The sidebar's padding, and the harness has a margin as wide.
+    let beside = window.ctx.content_rect().right() - clear.right();
+    assert_eq!(beside, 16.0, "at the end of the line");
+    count.height()
+}
+
+fn has_result_buttons(window: &Window) -> bool {
+    ["Collapse all", "Expand all", "Clear results"]
+        .iter()
+        .any(|name| window.query_by_label(name).is_some())
+}
+
+#[test]
+fn the_results_are_folded_and_cleared_beside_their_count() {
+    let folder = Folder::new();
+    let mut window = searching(&folder);
+    assert!(!has_result_buttons(&window), "nothing was searched");
+    let tab = window.get_by_role_and_label(egui::accesskit::Role::Button, "Search");
+    let below = fields(&window)[0].rect().top() - tab.rect().bottom();
+    assert!((0.0..16.0).contains(&below), "no row in between: {below}");
+    type_text(&mut window, "nowhere");
+    wait_for(&mut window, "No results.");
+    assert!(!has_result_buttons(&window), "nothing was found");
+
+    press(&mut window, CMD, Key::A);
+    type_text(&mut window, "fn");
+    wait_for(&mut window, "2 results in 1 file");
+    assert_buttons_beside(&window, "2 results in 1 file");
+    click(&mut window, "Collapse all");
+    assert!(!has_row(&window, "fn b() {}"));
+    click(&mut window, "Expand all");
+    assert!(has_row(&window, "fn b() {}"));
+
+    click(&mut window, "Clear results");
+    assert!(!has_result_buttons(&window));
+    assert!(!has_row(&window, "fn b() {}"));
+    assert_eq!(texts(&window), ["", "", ""]);
+    type_text(&mut window, "fn a");
+    wait_for(&mut window, "1 result in 1 file");
+}
+
+#[test]
+fn a_long_count_wraps_beside_the_buttons_of_a_narrow_sidebar() {
+    let folder = Folder::new();
+    let mut window = searching(&folder);
+    window.state_mut().conv.right_sidebar.width = 240.0;
+    type_text(&mut window, "fn");
+    wait_for(&mut window, "2 results in 1 file");
+    let one_line = assert_buttons_beside(&window, "2 results in 1 file");
+    window.state_mut().conv.project_search.replacement = "pub fn".into();
+    window.state_mut().replace_in_files();
+    let count = "Replaced 2 matches in 1 file. 2 results in 1 file";
+    wait_for(&mut window, count);
+    let two_lines = assert_buttons_beside(&window, count);
+    assert!(two_lines > 1.5 * one_line);
+}
+
+#[test]
+fn references_are_folded_and_cleared_like_search_results() {
+    let folder = Folder::new();
+    let mut window = closed(&folder);
+    window.state_mut().open_editor_file(folder.0.join("a.rs"));
+    window.run_steps(4);
+    caret_to_a(&mut window);
+    press(&mut window, Modifiers::SHIFT, Key::F12);
+    wait_for(&mut window, "1 result in 1 file");
+    assert_buttons_beside(&window, "1 result in 1 file");
+    click(&mut window, "Collapse all");
+    assert!(!has_row(&window, "fn a() {}"));
+
+    click(&mut window, "Clear results");
+    assert!(!has_result_buttons(&window));
+    assert!(!shows(&window, "References to"));
+    type_text(&mut window, "fn");
+    wait_for(&mut window, "2 results in 1 file");
+}
+
+#[test]
+fn search_is_still_the_tab_after_a_restart_and_leaves_the_keys_where_they_are() {
+    let folder = Folder::new();
+    let mut before = closed(&folder);
+    press(&mut before, CMD_SHIFT, Key::F);
+    drop(before);
+
+    let mut app = app(&folder);
+    app.conv.right_sidebar.open = true;
+    let mut window = window(app);
+    assert_eq!(shown_tab(&window), Some("Search"));
+    type_text(&mut window, "hello");
+    assert_eq!(texts(&window), ["", "", ""]);
 }

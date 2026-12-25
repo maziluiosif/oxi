@@ -375,7 +375,7 @@ impl OxiApp {
                 self.focus_active_view_next_frame();
             }
             SettingsExitAction::ShowExplorer => {
-                self.show_explorer(crate::app::right_sidebar::ExplorerView::Files);
+                self.show_explorer();
                 self.focus_active_view_next_frame();
             }
             SettingsExitAction::ShowSearch => self.show_project_search(),

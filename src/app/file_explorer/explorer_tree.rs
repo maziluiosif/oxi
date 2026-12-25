@@ -556,8 +556,7 @@ impl OxiApp {
         );
     }
 
-    /// The Files | Search toggle and the tree's actions; the filter field, while open, sits
-    /// under them so the toggle stays in reach.
+    /// The tree's actions, and under them the filter field while it is open.
     fn render_explorer_toolbar(&mut self, ui: &mut Ui, root: &Path) {
         self.render_explorer_actions(ui, root);
         let explorer = &mut self.conv.explorer;
@@ -633,16 +632,13 @@ impl OxiApp {
                 {
                     self.start_file_operation(FileOperation::NewFile(root.to_path_buf()));
                 }
-                if chrome::icon_button_plain(ui, ICON_SEARCH, CONTROL, false)
+                if chrome::icon_button_plain(ui, ICON_FILTER, CONTROL, false)
                     .on_hover_text("Filter files")
                     .clicked()
                 {
                     self.conv.explorer.filter_open = true;
                     self.conv.explorer.focus_filter = true;
                 }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    self.render_explorer_view_toggle(ui);
-                });
             });
         });
     }
@@ -1355,11 +1351,12 @@ mod tests {
         if app.conv.right_sidebar.open {
             app.toggle_right_sidebar();
         }
+        app.conv.right_sidebar.tab = crate::settings::RightSidebarTab::Search;
         app.start_file_operation(FileOperation::NewFile(folder.clone()));
         assert!(app.conv.explorer.filter.is_empty());
         assert!(!app.conv.explorer.filter_open);
         assert!(
-            app.explorer_shown(crate::app::right_sidebar::ExplorerView::Files),
+            app.explorer_shown(),
             "the inline field shows in the right sidebar's Explorer"
         );
         let mut theme_ready = false;

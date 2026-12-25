@@ -916,11 +916,10 @@ impl OxiApp {
     /// Whether `panel` is showing, for the menu's check marks.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn panel_shown(&self, ctx: &egui::Context, panel: Panel) -> bool {
-        use super::right_sidebar::ExplorerView;
         match panel {
             Panel::LeftSidebar => self.conv.sidebar.open,
-            Panel::Explorer => self.explorer_shown(ExplorerView::Files),
-            Panel::Search => self.explorer_shown(ExplorerView::Search),
+            Panel::Explorer => self.explorer_shown(),
+            Panel::Search => self.search_shown(),
             Panel::RightSidebar => self.conv.right_sidebar.open,
             Panel::SourceControl => self.source_control_shown(),
             Panel::History => self.history_shown(),

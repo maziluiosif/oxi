@@ -962,8 +962,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
         rec.still("search-references");
-        rec.app()
-            .show_explorer(super::right_sidebar::ExplorerView::Files);
+        rec.app().show_explorer();
         rec.app().open_file_picker();
         rec.harness.run_steps(4);
         rec.still("file-picker");
@@ -1270,7 +1269,7 @@ fn run_gallery(rec: &mut Recorder<'_>) {
                     .insert(std::fs::canonicalize(project.join(dir)).unwrap());
             }
             app.conv.explorer.cache.invalidate();
-            app.show_explorer(crate::app::right_sidebar::ExplorerView::Files);
+            app.show_explorer();
             app.open_editor_file(deep);
             app.request(crate::git::GitOp::Refresh);
         }
@@ -5286,7 +5285,7 @@ fn review_remote_panels(rec: &mut Recorder<'_>, root: &str) {
         let app = rec.app();
         app.conv.explorer.expanded.insert(root_path.join("src"));
         app.conv.explorer.cache.invalidate();
-        app.show_explorer(crate::app::right_sidebar::ExplorerView::Files);
+        app.show_explorer();
         app.open_editor_file(root_path.join("README.md"));
         app.request(crate::git::GitOp::Refresh);
     }
@@ -5356,8 +5355,7 @@ fn review_remote_panels(rec: &mut Recorder<'_>, root: &str) {
     );
     rec.still("remote-search");
 
-    rec.app()
-        .show_explorer(crate::app::right_sidebar::ExplorerView::Files);
+    rec.app().show_explorer();
     rec.app().open_terminal_tab();
     step_for(rec, 4.0);
     let app = rec.app();

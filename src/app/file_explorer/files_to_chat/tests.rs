@@ -14,11 +14,10 @@ use crate::app::add_to_chat::tests::{
     pick_from_menu, picker_rows, press_shortcut, texts, window,
 };
 use crate::app::layout::DiffSource;
-use crate::app::right_sidebar::ExplorerView;
 
-/// The window with Explorer's files shown.
+/// The window with Explorer shown.
 fn explorer(mut app: OxiApp) -> Harness<'static, OxiApp> {
-    app.show_explorer(ExplorerView::Files);
+    app.show_explorer();
     let mut window = window(app);
     // The folder's listing comes from a worker.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

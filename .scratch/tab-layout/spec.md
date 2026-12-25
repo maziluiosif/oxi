@@ -9,7 +9,7 @@ This spec is the single source of truth for the design.
 - The work is split into tickets under `issues/`. 01–25 are numbered in dependency order; 26–30 are follow-ups, of which 26 is still open. 31–36 (browser tabs) were added later.
 - The bottom terminal panel, which this spec first kept, is gone: terminal tabs replace it. `../terminal-tabs-only/spec.md` replaces Q11, Q20 and user story 97.
 - `../flexible-splits/spec.md` replaces the two-group limit: Q5, Q17, Q23, user stories 61, 62, 66, 69, 70 and 71, and the 640 px rule. It refines Q24/Q45, Q67 and Q73. Until its tickets close, the code still follows this spec there.
-- `../search-tab/spec.md` makes Search its own right sidebar tab: it replaces user story 27 and the Explorer part of Q10. Until that work lands, the code still follows this spec there.
+- `../search-tab/spec.md` made Search its own right sidebar tab: it replaced user story 27 and the Explorer part of Q10, which now say what the code does.
 
 ## Problem Statement
 
@@ -27,8 +27,9 @@ oxi users run several agents across several projects and git worktrees at once, 
 oxi adopts a layout modelled on Orca:
 
 - **The left sidebar is a navigator** and nothing else: Project → Worktree → Chat. Under each worktree it lists exactly that worktree's open chat tabs.
-- **The right sidebar has three tabs:**
-  - **Explorer**, with a Files | Search toggle
+- **The right sidebar has four tabs:**
+  - **Explorer**: the file tree
+  - **Search**: Find in Files and Find References
   - **Source Control**: Changes, Branches, Git History, Compare
   - **History**: every chat, including archived ones
 - **The centre is a tab area.** It mixes chats, files, diffs, commit diffs, terminals and the scratchpad, in up to two side-by-side groups.
@@ -66,11 +67,11 @@ oxi adopts a layout modelled on Orca:
 
 ### Right sidebar
 
-23. As an oxi user, I want a right sidebar with Explorer, Source Control and History tabs, so that files, git and chat history sit next to my work instead of replacing it.
+23. As an oxi user, I want a right sidebar with Explorer, Search, Source Control and History tabs, so that files, git and chat history sit next to my work instead of replacing it.
 24. As an oxi user, I want the right sidebar's open state, width and selected tab remembered globally, so that it stays the way I set it.
 25. As an oxi user, I want the right sidebar to open on Explorer on my first launch after the upgrade, so that I discover where files and git moved.
 26. As an oxi user, I want the right sidebar's content to follow the active worktree, so that Explorer and Source Control always show the worktree I'm in.
-27. As an oxi user, I want Explorer to have a Files | Search toggle, with Find in Files and Find References results under Search, so that search is part of exploring files.
+27. As an oxi user, I want Search as its own tab right after Explorer, with Find in Files and Find References results in it, so that I can see it exists and reach it in one click. *(Replaced the Files | Search toggle in Explorer: `../search-tab/`.)*
 28. As an oxi user, I want a single click on a file in Explorer to open a preview tab, a double click a permanent tab, and an ⌥-click the file in the other group, so that browsing doesn't flood my tab strip.
 29. As an oxi user, I want clicking a staged change to open a Staged diff and an unstaged or untracked change to open a Working Tree diff, so that I see the change I clicked.
 30. As an oxi user, I want clicking a commit in Git History to open a whole-commit diff tab, so that I can review a commit without losing my other tabs.
@@ -239,7 +240,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
 | Q7 | Closing a busy chat asks first (Q46). ⌘⇧T unarchives and reopens it. Pinned tabs have no close button. Tab pinning replaces sidebar chat pinning. | Closing is destructive but recoverable, and pinning protects against it. |
 | Q8 | Under a worktree, the left sidebar lists exactly that worktree's chat tabs, in tab order. | One list, two views. |
 | Q9 | Right-sidebar History is chat history, archived chats included. The git log stays a Source Control sub-tab. | Closing archives, so archived chats need a home. Matches Orca's agent history panel. |
-| Q10 | The right sidebar tabs are Explorer (Files \| Search, which also shows Find References), Source Control (Changes / Branches / Git History / Compare) and History. Their open state, width and selected tab are global. | Orca has per-worktree right-tab state but barely uses it. |
+| Q10 | The right sidebar tabs are Explorer (the file tree), Search (Find in Files and Find References), Source Control (Changes / Branches / Git History / Compare) and History. Their open state, width and selected tab are global. *(Search was a Files \| Search toggle in Explorer until `../search-tab/`.)* | Orca has per-worktree right-tab state but barely uses it. |
 | Q11 | Terminal tabs are added. **Replaced by `../terminal-tabs-only/spec.md`:** the bottom terminal panel, which was to stay as it is, is gone. One shell per terminal tab. Closing the tab kills the shell. Background tabs keep running. Terminals are not listed in the left sidebar. | The maintainer first chose to keep the existing panel workflow, and later to have terminals in one place. |
 | Q12 | The "+" menu offers Chat, Terminal, Browser (Q68) and New File. The scratchpad stays as today (⌘⇧N). | — |
 | Q13 | Diffs and commit diffs are their own tab kinds. The working-tree side stays editable. Combined "all changes" diffs are out of scope. Diff tabs are not persisted. | Orca does the same; diffs are cheap to rebuild from git. |
@@ -312,7 +313,7 @@ Numbers match the design interview (Q1–Q38), the review round (Q39–Q47), Q48
      - the landing view, because closing the last tab becomes possible in this phase
      - the right git panel and the bottom terminal panel stay as they are (the terminal panel was removed later, see `../terminal-tabs-only/spec.md`)
   2. **Sidebars**
-     - the right sidebar with Explorer, Source Control and History
+     - the right sidebar with Explorer, Search, Source Control and History
      - the left sidebar loses its modes
      - window chrome toggles, the new settings keys and their migration
      - the sidebar shortcuts
@@ -604,7 +605,7 @@ All key-handling sites are updated together: command definitions and the palette
 | Toggle left sidebar | ⌘B | Ctrl+B | Sidebar "Chats" mode |
 | Toggle right sidebar | ⌥⌘B | Ctrl+Alt+B | New (Ctrl+Alt+L sets the AltGr precedent) |
 | New browser tab | ⌥⇧⌘B | Ctrl+Alt+Shift+B | Toggle browser panel |
-| Explorer (Files) | ⌘E | Ctrl+E | Left sidebar Explorer mode |
+| Explorer | ⌘E | Ctrl+E | Left sidebar Explorer mode |
 | Find in Files | ⌘⇧F | Ctrl+Shift+F | Left sidebar Search mode |
 | Source Control | ⌘⇧B | Ctrl+Shift+B | The git panel |
 | History (chats) | ⌘⇧H | Ctrl+Shift+H | New |

@@ -208,6 +208,8 @@ pub const ICON_PLAY: &str = "\u{f04b}";
 pub const ICON_HEART: &str = "\u{f004}";
 /// Magnifying glass — search fields (`nf-fa-search`).
 pub const ICON_SEARCH: &str = "\u{f002}";
+/// Funnel — opens a field that narrows a list (`nf-fa-filter`).
+pub const ICON_FILTER: &str = "\u{f0b0}";
 /// Replace the current match (`nf-cod-replace`).
 pub const ICON_REPLACE: &str = "\u{eb3d}";
 /// Replace every match (`nf-cod-replace_all`).

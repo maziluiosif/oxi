@@ -1,5 +1,5 @@
-//! Find in Files (Cmd/Ctrl+Shift+F) and Find References (Shift+F12), shown under the right
-//! sidebar Explorer's Search.
+//! Find in Files (Cmd/Ctrl+Shift+F) and Find References (Shift+F12), shown in the right
+//! sidebar's Search tab.
 //!
 //! Searches run on a worker that walks the workspace like ripgrep (honouring `.gitignore`) and
 //! streams each file's hits back, so the first results appear while a large tree is still being
@@ -19,6 +19,7 @@ use eframe::egui::{
     self, Align, Align2, FontId, Layout, Rect, Response, RichText, ScrollArea, Sense, Ui, Vec2,
 };
 
+use crate::settings::RightSidebarTab;
 use crate::text_find::FindPattern;
 use crate::theme::*;
 use crate::ui::find_bar::{
@@ -27,7 +28,6 @@ use crate::ui::find_bar::{
 };
 
 use super::super::OxiApp;
-use super::super::right_sidebar::ExplorerView;
 use super::editor_logic::char_index_to_byte;
 use super::{FindOptions, file_icon, find_matches};
 
@@ -203,6 +203,13 @@ pub(crate) struct ProjectSearchState {
 }
 
 impl ProjectSearchState {
+    /// Gives the keys to the query field, or to the results while they are references, which
+    /// show without one.
+    pub(crate) fn focus(&mut self) {
+        self.focus_results = matches!(self.kind, Some(ResultsKind::References(_)));
+        self.focus_query = !self.focus_results;
+    }
+
     fn clear_results(&mut self) {
         self.running = None;
         self.files.clear();
@@ -573,8 +580,13 @@ impl OxiApp {
             .collect()
     }
 
-    /// Show Explorer's Search with the query focused (⌘⇧F); a short single-line editor
-    /// selection becomes the query.
+    /// Whether Search is on screen.
+    pub(crate) fn search_shown(&self) -> bool {
+        self.conv.right_sidebar.open && self.conv.right_sidebar.tab == RightSidebarTab::Search
+    }
+
+    /// Show Search with the query focused (⌘⇧F); a short single-line editor selection becomes
+    /// the query.
     pub(crate) fn show_project_search(&mut self) {
         if let Some(pane) = self.followed_pane()
             && let Some(selected) = self.conv.editor.single_line_selection(&pane)
@@ -582,8 +594,8 @@ impl OxiApp {
             self.conv.project_search.query = selected;
             self.conv.project_search.edited_at = Some(Instant::now() - DEBOUNCE);
         }
-        self.show_explorer(ExplorerView::Search);
-        self.conv.project_search.focus_query = true;
+        self.show_right_sidebar_tab(RightSidebarTab::Search);
+        self.conv.project_search.focus();
     }
 
     /// Open Project Search scoped to `folder` inside the active workspace (or whole workspace if
@@ -692,7 +704,7 @@ impl OxiApp {
             }
             let _ = sender.send(SearchMsg::Done { truncated: false });
         }));
-        self.show_explorer(ExplorerView::Search);
+        self.show_right_sidebar_tab(RightSidebarTab::Search);
     }
 
     /// Start the text search once typing pauses, and pull in streamed results.
@@ -902,62 +914,7 @@ impl OxiApp {
             );
         });
 
-        ui.horizontal(|ui| {
-            // Same 24 px toolbar as Files, so the Files | Search toggle stays put.
-            ui.set_height(24.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let has_results = !self.conv.project_search.files.is_empty();
-                if has_results
-                    && crate::ui::chrome::icon_button_plain(ui, ICON_CLOSE, 20.0, false)
-                        .on_hover_text("Clear results")
-                        .clicked()
-                {
-                    let search = &mut self.conv.project_search;
-                    search.query.clear();
-                    search.kind = None;
-                    search.notice = None;
-                    search.clear_results();
-                    search.searched = None;
-                    search.focus_query = true;
-                }
-                if has_results {
-                    let all_collapsed = self.conv.project_search.collapsed.len()
-                        == self.conv.project_search.files.len();
-                    if crate::ui::chrome::icon_button_plain(
-                        ui,
-                        if all_collapsed {
-                            ICON_ANGLE_DOWN
-                        } else {
-                            ICON_ANGLE_UP
-                        },
-                        20.0,
-                        false,
-                    )
-                    .on_hover_text(if all_collapsed {
-                        "Expand all"
-                    } else {
-                        "Collapse all"
-                    })
-                    .clicked()
-                    {
-                        let search = &mut self.conv.project_search;
-                        if all_collapsed {
-                            search.collapsed.clear();
-                        } else {
-                            search.collapsed =
-                                search.files.iter().map(|file| file.path.clone()).collect();
-                        }
-                        search.clear_selection();
-                        results_focus.request_focus();
-                    }
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    self.render_explorer_view_toggle(ui);
-                });
-            });
-        });
-        ui.add_space(8.0);
-
+        ui.add_space(SPACE_SM);
         let references = match &self.conv.project_search.kind {
             Some(ResultsKind::References(name)) => Some(name.clone()),
             _ => None,
@@ -1029,15 +986,16 @@ impl OxiApp {
             }
             Some((text, false))
         };
-        if let Some((text, error)) = summary {
-            ui.add(
-                egui::Label::new(RichText::new(text).size(FS_TINY).color(if error {
-                    c_error_fg()
-                } else {
-                    c_text_faint()
-                }))
-                .wrap(),
-            );
+        let has_results = files > 0;
+        if summary.is_some() || has_results {
+            let (text, error) = summary.unwrap_or_default();
+            let ink = if error { c_error_fg() } else { c_text_faint() };
+            let text = RichText::new(text).size(FS_TINY).color(ink);
+            if has_results {
+                self.render_results_line(ui, text, &results_focus);
+            } else {
+                ui.add(egui::Label::new(text).wrap());
+            }
             ui.add_space(4.0);
         } else if search.query.trim().is_empty() && references.is_none() {
             ui.add_space(4.0);
@@ -1055,6 +1013,52 @@ impl OxiApp {
         }
 
         self.render_search_results(ui, &results_focus, keys);
+    }
+
+    /// What counts the results, wrapped beside the buttons that act on all of them.
+    fn render_results_line(&mut self, ui: &mut Ui, text: RichText, results_focus: &Response) {
+        const BUTTON: f32 = 20.0;
+        let width = ui.available_width();
+        let text = egui::WidgetText::from(text).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Wrap),
+            width - 2.0 * BUTTON - 2.0 * SPACE_XS,
+            egui::TextStyle::Body,
+        );
+        let height = text.size().y.max(BUTTON);
+        let (line, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+        let centered = Layout::left_to_right(Align::Center);
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(line).layout(centered),
+            |ui| ui.label(text),
+        );
+
+        let clear = Align2::RIGHT_CENTER.align_size_within_rect(Vec2::splat(BUTTON), line);
+        let collapse = clear.translate(egui::vec2(-BUTTON - SPACE_XS, 0.0));
+        let search = &mut self.conv.project_search;
+        let all_collapsed = search.collapsed.len() == search.files.len();
+        let (icon, name) = if all_collapsed {
+            (ICON_ANGLE_DOWN, "Expand all")
+        } else {
+            (ICON_ANGLE_UP, "Collapse all")
+        };
+        if icon_button(ui, collapse, icon, name, None, true).clicked() {
+            if all_collapsed {
+                search.collapsed.clear();
+            } else {
+                search.collapsed = search.files.iter().map(|file| file.path.clone()).collect();
+            }
+            search.clear_selection();
+            results_focus.request_focus();
+        }
+        if icon_button(ui, clear, ICON_CLOSE, "Clear results", None, true).clicked() {
+            search.query.clear();
+            search.kind = None;
+            search.notice = None;
+            search.clear_results();
+            search.searched = None;
+            search.focus_query = true;
+        }
     }
 
     fn render_search_results(
@@ -1640,7 +1644,7 @@ mod tests {
     }
 
     #[test]
-    fn find_references_results_show_under_explorer_search() {
+    fn find_references_results_show_in_search() {
         let root = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-references", "d");
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("lib.rs");
@@ -1652,7 +1656,7 @@ mod tests {
         app.conv.editor.followed.navigation_cursor_char = "fn ne".len();
 
         app.find_references_at_caret(&egui::Context::default());
-        assert!(app.explorer_shown(ExplorerView::Search));
+        assert!(app.search_shown());
         assert!(
             app.conv.project_search.kind == Some(ResultsKind::References("needle".into())),
             "Search lists the references"
@@ -1668,7 +1672,7 @@ mod tests {
         let mut app = OxiApp::new();
         let root = PathBuf::from(&app.active_workspace().root_path);
         app.show_project_search_in(&root.join("src/ui"));
-        assert!(app.explorer_shown(ExplorerView::Search));
+        assert!(app.search_shown());
         assert_eq!(app.conv.project_search.include, "src/ui/**");
 
         app.show_project_search_in(&root);

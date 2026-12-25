@@ -72,9 +72,9 @@ pub enum SettingsExitAction {
     NewBrowserTab,
     /// Show or hide the left sidebar (⌘B, the top-left corner).
     ToggleSidebar,
-    /// Open the right sidebar on Explorer's Files (⌘E).
+    /// Open the right sidebar on Explorer (⌘E).
     ShowExplorer,
-    /// Open the right sidebar on Explorer's Search (⌘⇧F).
+    /// Open the right sidebar on Search (⌘⇧F).
     ShowSearch,
     /// Ctrl+`: the last-used terminal tab, or with `back` (a terminal tab had the focus) the tab
     /// the user came from.
@@ -137,7 +137,7 @@ pub enum ConfirmAction {
     DeleteVoiceModel {
         id: String,
     },
-    /// Replace All in Explorer's Search.
+    /// Replace All in Search.
     ReplaceInFiles {
         matches: usize,
         files: usize,

@@ -299,9 +299,11 @@ impl SidebarSort {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RightSidebarTab {
-    /// The active worktree's files, and Find in Files / Find References results.
+    /// The active worktree's files.
     #[default]
     Explorer,
+    /// Find in Files and Find References.
+    Search,
     /// Changes, Branches, Git History and Compare for the active worktree.
     SourceControl,
     /// Every chat of the worktrees in oxi, archived ones included.
@@ -310,7 +312,12 @@ pub enum RightSidebarTab {
 
 impl RightSidebarTab {
     /// The tabs in tab-bar order.
-    pub const ALL: [Self; 3] = [Self::Explorer, Self::SourceControl, Self::History];
+    pub const ALL: [Self; 4] = [
+        Self::Explorer,
+        Self::Search,
+        Self::SourceControl,
+        Self::History,
+    ];
 
     /// The tab the first launch after the upgrade opens on.
     pub const FIRST_LAUNCH: Self = Self::Explorer;
@@ -318,6 +325,7 @@ impl RightSidebarTab {
     pub fn label(self) -> &'static str {
         match self {
             Self::Explorer => "Explorer",
+            Self::Search => "Search",
             Self::SourceControl => "Source Control",
             Self::History => "History",
         }

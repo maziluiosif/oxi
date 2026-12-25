@@ -1,6 +1,6 @@
-//! The right sidebar: a tab bar over the panels that sit beside the work. Explorer (Files |
-//! Search), Source Control (Changes, Branches, Git History, Compare) and History (every chat,
-//! `chat_history.rs`) are its tabs.
+//! The right sidebar: a tab bar over the panels that sit beside the work. Explorer (the file
+//! tree), Search (Find in Files and Find References), Source Control (Changes, Branches, Git
+//! History, Compare) and History (every chat, `chat_history.rs`) are its tabs.
 //!
 //! Its open state, width and selected tab are global and remembered in settings; its content
 //! follows the active worktree (the git worker re-roots on every worktree switch, see
@@ -24,29 +24,6 @@ pub(crate) struct RightSidebarState {
     pub open: bool,
     pub width: f32,
     pub tab: RightSidebarTab,
-    /// Explorer's Files | Search toggle. Not saved: every launch starts on Files.
-    pub explorer: ExplorerView,
-}
-
-/// What the Explorer tab shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum ExplorerView {
-    /// The active worktree's file tree (⌘E).
-    #[default]
-    Files,
-    /// Find in Files (⌘⇧F) and Find References (⇧F12) results.
-    Search,
-}
-
-impl ExplorerView {
-    const ALL: [Self; 2] = [Self::Files, Self::Search];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Files => "Files",
-            Self::Search => "Search",
-        }
-    }
 }
 
 impl RightSidebarState {
@@ -55,7 +32,6 @@ impl RightSidebarState {
             open: settings.right_sidebar_open,
             width: settings.right_sidebar_width,
             tab: settings.right_sidebar_tab,
-            explorer: ExplorerView::default(),
         }
     }
 
@@ -68,6 +44,7 @@ impl RightSidebarState {
 fn tab_icon(tab: RightSidebarTab) -> &'static str {
     match tab {
         RightSidebarTab::Explorer => ICON_EXPLORER,
+        RightSidebarTab::Search => ICON_SEARCH,
         RightSidebarTab::SourceControl => ICON_GIT,
         RightSidebarTab::History => ICON_HISTORY,
     }
@@ -79,6 +56,10 @@ fn tab_shortcut(tab: RightSidebarTab) -> String {
         RightSidebarTab::Explorer => {
             super::commands::shortcut_label(egui::Modifiers::COMMAND, egui::Key::E)
         }
+        RightSidebarTab::Search => super::commands::shortcut_label(
+            egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+            egui::Key::F,
+        ),
         RightSidebarTab::SourceControl => super::commands::shortcut_label(
             egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
             egui::Key::B,
@@ -98,16 +79,13 @@ impl OxiApp {
             && self.conv.right_sidebar.tab == RightSidebarTab::SourceControl
     }
 
-    /// Whether Explorer is on screen showing `view`.
-    pub(crate) fn explorer_shown(&self, view: ExplorerView) -> bool {
-        let shown = &self.conv.right_sidebar;
-        shown.open && shown.tab == RightSidebarTab::Explorer && shown.explorer == view
+    /// Whether the file tree is on screen.
+    pub(crate) fn explorer_shown(&self) -> bool {
+        self.conv.right_sidebar.open && self.conv.right_sidebar.tab == RightSidebarTab::Explorer
     }
 
-    /// Open the right sidebar on Explorer's `view`; already showing, it stays. ⌘E shows Files;
-    /// Find in Files and Find References show Search (`show_project_search`).
-    pub(crate) fn show_explorer(&mut self, view: ExplorerView) {
-        self.conv.right_sidebar.explorer = view;
+    /// Open the right sidebar on the file tree (⌘E); already showing, it stays.
+    pub(crate) fn show_explorer(&mut self) {
         self.show_right_sidebar_tab(RightSidebarTab::Explorer);
     }
 
@@ -161,7 +139,7 @@ impl OxiApp {
     /// Whether `tab` can be picked: Source Control needs a git repository.
     fn right_sidebar_tab_enabled(&self, tab: RightSidebarTab) -> bool {
         match tab {
-            RightSidebarTab::Explorer | RightSidebarTab::History => true,
+            RightSidebarTab::Explorer | RightSidebarTab::Search | RightSidebarTab::History => true,
             RightSidebarTab::SourceControl => self.conv.git.repo || self.conv.git.busy,
         }
     }
@@ -190,10 +168,8 @@ impl OxiApp {
                 ui.set_min_height(ui.max_rect().height());
                 self.render_right_sidebar_tab_bar(ui);
                 match tab {
-                    RightSidebarTab::Explorer => match self.conv.right_sidebar.explorer {
-                        ExplorerView::Files => self.render_file_explorer(ui),
-                        ExplorerView::Search => self.render_project_search(ui),
-                    },
+                    RightSidebarTab::Explorer => self.render_file_explorer(ui),
+                    RightSidebarTab::Search => self.render_project_search(ui),
                     RightSidebarTab::SourceControl => self.render_source_control(ui),
                     RightSidebarTab::History => self.render_history(ui),
                 }
@@ -212,38 +188,54 @@ impl OxiApp {
                 let enabled = self.right_sidebar_tab_enabled(tab);
                 if tab_button(ui, tab, tab == selected, enabled).clicked() {
                     self.show_right_sidebar_tab(tab);
+                    if tab == RightSidebarTab::Search {
+                        self.conv.project_search.focus();
+                    }
                 }
-            }
-            ui.label(strong_rich(selected.label(), FS_SMALL, c_text_strong()));
-            match selected {
-                RightSidebarTab::Explorer | RightSidebarTab::History => {}
-                RightSidebarTab::SourceControl => self.render_git_busy(ui),
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(crate::ui::window_chrome::RIGHT_CONTROLS_W);
-                match selected {
-                    // Files and Search carry their own actions next to the toggle.
-                    RightSidebarTab::Explorer | RightSidebarTab::History => {}
-                    RightSidebarTab::SourceControl => self.render_git_refresh(ui),
+                let mut progress = None;
+                if selected == RightSidebarTab::SourceControl {
+                    self.render_git_refresh(ui);
+                    progress = self.git_progress();
                 }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    tab_title(ui, selected.label(), progress);
+                });
             });
         });
     }
+}
 
-    /// Explorer's Files | Search toggle, at the start of each view's toolbar row.
-    pub(crate) fn render_explorer_view_toggle(&mut self, ui: &mut Ui) {
-        let views = ExplorerView::ALL;
-        let selected = self.conv.right_sidebar.explorer;
-        let labels = views.map(ExplorerView::label);
-        let index = views.iter().position(|view| *view == selected).unwrap_or(0);
-        if let Some(picked) =
-            crate::ui::chrome::segmented_control(ui, "explorer_view", &labels, index, None)
-        {
-            self.conv.right_sidebar.explorer = views[picked];
-            if views[picked] == ExplorerView::Search {
-                self.conv.project_search.focus_query = true;
-            }
-        }
+/// The selected tab's title and what it is busy with, in the room the tab bar's buttons leave:
+/// the text on the `progress` gives way first, then the title.
+fn tab_title(ui: &mut Ui, title: &str, progress: Option<&str>) {
+    const SPINNER: f32 = 12.0;
+    /// Less than this shows nothing of the text but its "…".
+    const PROGRESS_MIN: f32 = 24.0;
+    let spinner = progress.map_or(0.0, |_| SPINNER + ui.spacing().item_spacing.x);
+    let title = egui::WidgetText::from(strong_rich(title, FS_SMALL, c_text_strong())).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        ui.available_width() - spinner,
+        egui::TextStyle::Body,
+    );
+    ui.label(title);
+    let Some(progress) = progress else {
+        return;
+    };
+    let name = "Git operation in progress";
+    let spinner = crate::theme::spinner(ui, SPINNER, c_text_muted());
+    spinner
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ProgressIndicator, true, name));
+    spinner.on_hover_text(format!("{name}: {progress}"));
+    if ui.available_width() >= PROGRESS_MIN {
+        let text = egui::RichText::new(progress)
+            .size(FS_TINY)
+            .color(c_text_muted());
+        ui.add(egui::Label::new(text).truncate())
+            .on_hover_text(name);
     }
 }
 
@@ -279,7 +271,9 @@ fn tab_button(ui: &mut Ui, tab: RightSidebarTab, selected: bool, enabled: bool) 
         format!("{} ({})", tab.label(), tab_shortcut(tab))
     } else {
         match tab {
-            RightSidebarTab::Explorer | RightSidebarTab::History => tab.label().to_owned(),
+            RightSidebarTab::Explorer | RightSidebarTab::Search | RightSidebarTab::History => {
+                tab.label().to_owned()
+            }
             RightSidebarTab::SourceControl => "Source Control: not a git repository".to_owned(),
         }
     };
@@ -294,6 +288,8 @@ fn tab_button(ui: &mut Ui, tab: RightSidebarTab, selected: bool, enabled: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::add_to_chat::{self, tests::Folder};
+    use crate::app::conversation::find_tests::Window;
     use crate::app::git_panel::GitTab;
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
@@ -352,48 +348,186 @@ mod tests {
         assert!(harness.query_by_label("Not a git repository").is_none());
     }
 
-    #[test]
-    fn explorer_shows_files_and_search_behind_a_toggle() {
-        let root = crate::fsutil::unique_temp_path(&std::env::temp_dir(), "oxi-explorer-tab", "d");
-        std::fs::create_dir_all(&root).unwrap();
-        let mut app = app();
-        app.active_workspace_mut().root_path = root.display().to_string();
+    /// The whole window on `folder` with the right sidebar open. The settings its clicks save are
+    /// this test's own.
+    fn sidebar_window(folder: &Folder) -> Window {
+        crate::app_dirs::isolate_config_dir("right-sidebar");
+        let mut app = add_to_chat::tests::app(folder);
         app.conv.right_sidebar.open = true;
-        app.conv.right_sidebar.tab = RightSidebarTab::Explorer;
-        let mut harness = sidebar_harness(app);
+        add_to_chat::tests::window(app)
+    }
 
-        let on = |harness: &egui_kittest::Harness<'_, OxiApp>, label| {
-            harness
-                .get_by_role_and_label(Role::RadioButton, label)
-                .accesskit_node()
-                .toggled()
-                == Some(egui::accesskit::Toggled::True)
+    /// The tab bar's tabs, left to right, each with whether it is selected.
+    fn tabs(window: &Window) -> Vec<(String, bool)> {
+        let row = window.get_by_role_and_label(Role::Button, "Source Control");
+        let row = row.rect().y_range();
+        let mut tabs: Vec<_> = window
+            .query_all_by_role(Role::Button)
+            .filter(|button| button.rect().y_range() == row)
+            .filter_map(|button| {
+                let node = button.accesskit_node();
+                let selected = node.toggled()? == egui::accesskit::Toggled::True;
+                Some((button.rect().left(), node.label()?, selected))
+            })
+            .collect();
+        tabs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        tabs.into_iter()
+            .map(|(_, label, selected)| (label, selected))
+            .collect()
+    }
+
+    fn click(window: &mut Window, label: &str) {
+        window.get_by_role_and_label(Role::Button, label).click();
+        window.run_steps(3);
+    }
+
+    #[test]
+    fn explorer_search_source_control_and_history_are_tabs_side_by_side() {
+        let folder = Folder::new();
+        let mut window = sidebar_window(&folder);
+        let with_selected = |selected: &str| {
+            ["Explorer", "Search", "Source Control", "History"]
+                .map(|tab| (tab.to_owned(), tab == selected))
         };
-        assert!(on(&harness, "Files"));
-        assert!(!on(&harness, "Search"));
-        assert!(harness.state().explorer_shown(ExplorerView::Files));
+        assert_eq!(tabs(&window), with_selected("Explorer"));
+        assert!(window.query_by_label("Filter files").is_some(), "the tree");
         assert!(
-            harness.query_all_by_role(Role::TextInput).next().is_none(),
-            "Files shows the tree, not the search field"
+            window.query_all_by_role(Role::RadioButton).next().is_none(),
+            "no toggle in Explorer"
         );
 
-        harness
-            .get_by_role_and_label(Role::RadioButton, "Search")
-            .click();
-        harness.run_steps(2);
-        assert!(on(&harness, "Search"));
-        assert!(harness.state().explorer_shown(ExplorerView::Search));
+        click(&mut window, "Search");
+        assert_eq!(tabs(&window), with_selected("Search"));
+        assert!(window.query_by_label("Filter files").is_none());
         assert!(
-            harness.query_all_by_role(Role::TextInput).next().is_some(),
-            "Search shows its query field"
+            window.query_by_label("Case sensitive").is_some(),
+            "the form"
+        );
+        assert!(
+            window.query_all_by_role(Role::RadioButton).next().is_none(),
+            "no toggle in Search"
         );
 
-        harness
-            .get_by_role_and_label(Role::RadioButton, "Files")
-            .click();
-        harness.run_steps(2);
-        assert!(harness.state().explorer_shown(ExplorerView::Files));
-        let _ = std::fs::remove_dir_all(root);
+        click(&mut window, "Explorer");
+        assert_eq!(tabs(&window), with_selected("Explorer"));
+        assert!(window.query_by_label("Filter files").is_some());
+    }
+
+    #[test]
+    fn explorers_buttons_end_its_row_and_the_funnel_opens_the_filter() {
+        let folder = Folder::new();
+        let mut window = sidebar_window(&folder);
+        let icon = egui::FontId::new(FS_SMALL, icon_font());
+        let is_in_the_font = |glyph: &str| {
+            let glyph = glyph.chars().next().unwrap();
+            window.ctx.fonts_mut(|fonts| fonts.has_glyph(&icon, glyph))
+        };
+        assert!(is_in_the_font(ICON_FILTER));
+        assert!(!is_in_the_font("\u{f8f0}"), "no such icon");
+
+        let filter = window.get_by_label("Filter files").rect();
+        let refresh = window.get_by_label("Refresh").rect();
+        assert_eq!(filter.y_range(), refresh.y_range());
+        // Six buttons with a gap of 2, then the paddings of the sidebar and the harness.
+        assert_eq!(refresh.right() - filter.left(), 6.0 * 24.0 + 5.0 * 2.0);
+        let beside = window.ctx.content_rect().right() - refresh.right();
+        assert_eq!(beside, 16.0);
+
+        click(&mut window, "Filter files");
+        window.event(egui::Event::Text("nothing".into()));
+        window.run_steps(3);
+        let mut fields = window.query_all_by_role(Role::TextInput);
+        let field = fields.find(|field| field.value().as_deref() == Some("nothing"));
+        assert!(field.expect("the filter field").rect().top() >= filter.bottom());
+    }
+
+    /// The window with Source Control selected in a git repository. A stand-in channel keeps the
+    /// git worker from starting.
+    fn source_control_window(folder: &Folder) -> Window {
+        let mut window = sidebar_window(folder);
+        let conv = &mut window.state_mut().conv;
+        conv.git_ui.rx = Some(std::sync::mpsc::channel().1);
+        conv.git.repo = true;
+        conv.git.branch = "main".into();
+        conv.right_sidebar.tab = RightSidebarTab::SourceControl;
+        window
+    }
+
+    /// Makes the sidebar `width` wide while git is `busy` with something, and checks that all of
+    /// the tab bar is in the sidebar, clear of the window's toggle and of each other. Whether the
+    /// title is cut, and whether what git does is there to read.
+    #[track_caller]
+    fn tab_bar(window: &mut Window, width: f32, busy: Option<&str>) -> (bool, bool) {
+        let conv = &mut window.state_mut().conv;
+        conv.right_sidebar.width = width;
+        conv.git.busy = busy.is_some();
+        conv.git.last_op = busy.map(str::to_owned);
+        window.run_steps(3);
+
+        let row = window.get_by_role_and_label(Role::Button, "History").rect();
+        let in_row = |node: &egui_kittest::Node<'_>| row.y_range().contains(node.rect().center().y);
+        let labels = window.query_all_by_role(Role::Label).filter(in_row);
+        let labels = labels.filter(|label| label.rect().left() > row.right());
+        let mut parts: Vec<_> = labels
+            .map(|label| (label.value().unwrap_or_default(), label.rect()))
+            .collect();
+        assert_eq!(parts[0].0, "Source Control");
+        let progress_shown = parts.len() > 1;
+        for name in ["Explorer", "Search", "Source Control", "History", "Refresh"] {
+            let buttons = window.query_all_by_role_and_label(Role::Button, name);
+            let button = buttons.filter(in_row).map(|button| button.rect()).next();
+            parts.push((format!("the {name} button"), button.expect(name)));
+        }
+        if busy.is_some() {
+            let spinner = window.get_by_label("Git operation in progress").rect();
+            parts.push(("the spinner".into(), spinner));
+        }
+
+        // The harness has a margin of 8.
+        let sidebar_right = window.ctx.content_rect().right() - 8.0;
+        let left = sidebar_right - width;
+        let right = sidebar_right - crate::ui::window_chrome::RIGHT_CONTROLS_W;
+        parts.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+        assert!(parts[0].1.left() >= left, "{width} {busy:?}: {parts:?}");
+        assert!(
+            parts.last().unwrap().1.right() <= right,
+            "{width} {busy:?}: {parts:?}"
+        );
+        for pair in parts.windows(2) {
+            assert!(
+                pair[0].1.right() <= pair[1].1.left(),
+                "{width} {busy:?}: {parts:?}"
+            );
+        }
+
+        let mut shapes = window.output().shapes.iter();
+        let title_cut = shapes.find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Source Control" => {
+                Some(text.galley.elided)
+            }
+            _ => None,
+        });
+        (title_cut.expect("the title is drawn"), progress_shown)
+    }
+
+    #[test]
+    fn a_narrow_tab_bar_cuts_its_title_and_keeps_its_buttons() {
+        let folder = Folder::new();
+        let mut window = source_control_window(&folder);
+        for width in [260.0, 280.0, 300.0, 320.0, 340.0, 400.0] {
+            for busy in [None, Some("refresh"), Some("collect commit diff")] {
+                tab_bar(&mut window, width, busy);
+            }
+        }
+        let refresh = Some("refresh");
+        assert_eq!(tab_bar(&mut window, 360.0, None), (false, false));
+        assert_eq!(tab_bar(&mut window, 360.0, refresh), (false, true));
+        assert_eq!(tab_bar(&mut window, 240.0, None), (true, false));
+        assert_eq!(
+            tab_bar(&mut window, 240.0, refresh),
+            (true, false),
+            "the text gives way before the title"
+        );
     }
 
     #[test]

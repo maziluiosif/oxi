@@ -87,7 +87,7 @@ The right sidebar has four tabs: Explorer, Search, Source Control, History. Expl
 
 - Every way into Search selects the Search tab: ⌘⇧F, the "Find in Files" command, "Find in Folder…" and Find References. Every way into the file tree selects Explorer.
 - A click on the Search tab, also while it is selected, focuses the query field. It doesn't change the query, the filters or the results.
-  - *(default)* While references are listed there is no query field. The click then focuses the results list, so the arrow keys work, and leaves no focus request behind for later.
+  - *(default)* While references are listed there is no query field. The click then focuses the results list, so the arrow keys work, and leaves no focus request behind for later. *(Implemented for ⌘⇧F too, which keeps the references as before.)*
 - *(default)* Only an action of the user moves the focus. Restoring Search at launch doesn't.
 
 ### Tab bar
@@ -146,5 +146,5 @@ The right sidebar has four tabs: Explorer, Search, Source Control, History. Expl
 
 ## Further Notes
 
-- The widths above are estimates from the icon and font sizes, not measurements. Check them in the running app.
+- The widths above were estimates from the icon and font sizes. Measured, "Source Control" needs about 297 px to show in full; the ticket has the 240 px layout.
 - Q7 was agreed as a ticket under the tab-layout folder. The work got its own spec instead, as the find bar and flexible splits did, and the tab-layout spec points here.

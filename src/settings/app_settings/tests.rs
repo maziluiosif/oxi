@@ -973,6 +973,35 @@ fn the_right_sidebar_migration_runs_once() {
 }
 
 #[test]
+fn search_is_remembered_as_the_right_sidebars_tab() {
+    let mut settings = load_from_value(settings_before_the_right_sidebar(true, 420.0));
+    settings.right_sidebar_tab = RightSidebarTab::Search;
+
+    let saved = saved_json(&settings);
+    assert_eq!(saved["right_sidebar_tab"], "search");
+    let again = load_from_value(saved);
+    assert_eq!(again.right_sidebar_tab, RightSidebarTab::Search);
+}
+
+/// What an oxi from before the Search tab does with `search`.
+#[test]
+fn a_right_sidebar_tab_this_version_does_not_know_leaves_the_other_settings() {
+    let mut settings = load_from_value(settings_before_the_right_sidebar(true, 420.0));
+    settings.theme_id = "my-theme".into();
+    settings.right_sidebar_open = false;
+    let mut file = saved_json(&settings);
+    file["right_sidebar_tab"] = json!("from_a_newer_oxi");
+
+    let settings = load_from_value(file);
+    assert_eq!(settings.right_sidebar_tab, RightSidebarTab::Explorer);
+    assert_eq!(settings.theme_id, "my-theme");
+    assert!(!settings.right_sidebar_open);
+    assert_eq!(settings.right_sidebar_width, 420.0);
+    let saved = saved_json(&settings);
+    assert_eq!(saved["right_sidebar_tab"], "from_a_newer_oxi", "kept too");
+}
+
+#[test]
 fn a_fresh_install_starts_with_the_right_sidebar_closed() {
     let mut settings = AppSettings::default();
     settings.normalize();

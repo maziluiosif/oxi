@@ -939,8 +939,7 @@ mod tests {
     }
 
     #[test]
-    fn cmd_e_focuses_explorer_files_and_cmd_shift_f_focuses_search() {
-        use crate::app::right_sidebar::ExplorerView;
+    fn cmd_e_shows_explorer_and_cmd_shift_f_shows_search() {
         crate::secrets::use_mock_store();
         let mut app = OxiApp::new();
         if app.conv.right_sidebar.open {
@@ -950,22 +949,19 @@ mod tests {
         let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 
         press(&ctx, &mut app, Modifiers::COMMAND, Key::E);
-        assert!(app.explorer_shown(ExplorerView::Files));
+        assert!(app.explorer_shown());
         press(&ctx, &mut app, Modifiers::COMMAND, Key::E);
-        assert!(
-            app.explorer_shown(ExplorerView::Files),
-            "a second press keeps Files shown"
-        );
+        assert!(app.explorer_shown(), "a second press keeps Explorer shown");
 
         app.conv.project_search.focus_query = false;
         press(&ctx, &mut app, cmd_shift, Key::F);
-        assert!(app.explorer_shown(ExplorerView::Search));
+        assert!(app.search_shown());
         assert!(app.conv.project_search.focus_query, "the query takes focus");
         press(&ctx, &mut app, cmd_shift, Key::F);
-        assert!(app.explorer_shown(ExplorerView::Search));
+        assert!(app.search_shown());
 
         press(&ctx, &mut app, Modifiers::COMMAND, Key::E);
-        assert!(app.explorer_shown(ExplorerView::Files));
+        assert!(app.explorer_shown());
         assert_eq!(
             app.conv.settings.right_sidebar_tab,
             crate::settings::RightSidebarTab::Explorer,

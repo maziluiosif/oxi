@@ -79,20 +79,11 @@ fn build_change_tree(entries: &[GitEntry]) -> ChangeTree<'_> {
 }
 
 impl OxiApp {
-    /// The git operation in flight, beside the Source Control title in the right sidebar's
-    /// tab bar.
-    pub(crate) fn render_git_busy(&mut self, ui: &mut Ui) {
-        if self.conv.git.busy {
-            crate::theme::spinner(ui, 12.0, c_text_muted());
-            let op = self
-                .conv
-                .git
-                .last_op
-                .clone()
-                .unwrap_or_else(|| "working".to_string());
-            ui.label(RichText::new(op).size(FS_TINY).color(c_text_muted()))
-                .on_hover_text("Git operation in progress");
-        }
+    /// The git operation in flight, for the right sidebar's tab bar.
+    pub(crate) fn git_progress(&self) -> Option<&str> {
+        let git = &self.conv.git;
+        git.busy
+            .then(|| git.last_op.as_deref().unwrap_or("working"))
     }
 
     /// Source Control's Refresh, at the end of the right sidebar's tab bar.

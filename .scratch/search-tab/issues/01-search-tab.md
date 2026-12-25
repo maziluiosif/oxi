@@ -10,16 +10,16 @@
 
 ## Acceptance
 
-- [ ] The tab bar shows Explorer, Search, Source Control, History. The toggle and its view state are gone.
-- [ ] ⌘⇧F, ⇧F12 and "Find in Folder…" select Search. ⌘E, "Reveal in Explorer", new file, new folder and rename select Explorer. The menu's check marks follow.
-- [ ] A click on the Search tab focuses the query and keeps the query, filters and results. With references listed it focuses the results, and no focus request is left behind.
-- [ ] Search is remembered across launches. Restoring it doesn't take the focus.
-- [ ] A settings file with an unknown sidebar tab keeps its other settings (what an older oxi does with `search`).
-- [ ] "Filter files" has a funnel icon with an accessible name, and it renders in the bundled icon font.
-- [ ] Explorer's buttons are right-aligned in their row. Search has no toolbar row; its two buttons are on the summary line, only with results, for references too.
-- [ ] At 240 px, idle and with git busy, all icons and the refresh button are visible and nothing overlaps. The title is cut with "…".
-- [ ] Tests go through the whole window, as the spec's Testing Decisions say.
-- [ ] `../../tab-layout/spec.md` (story 27, Q10) and `../../tab-layout/code-map.md` describe the new tabs.
+- [x] The tab bar shows Explorer, Search, Source Control, History. The toggle and its view state are gone.
+- [x] ⌘⇧F, ⇧F12 and "Find in Folder…" select Search. ⌘E, "Reveal in Explorer", new file, new folder and rename select Explorer. The menu's check marks follow.
+- [x] A click on the Search tab focuses the query and keeps the query, filters and results. With references listed it focuses the results, and no focus request is left behind.
+- [x] Search is remembered across launches. Restoring it doesn't take the focus.
+- [x] A settings file with an unknown sidebar tab keeps its other settings (what an older oxi does with `search`).
+- [x] "Filter files" has a funnel icon with an accessible name, and it renders in the bundled icon font.
+- [x] Explorer's buttons are right-aligned in their row. Search has no toolbar row; its two buttons are on the summary line, only with results, for references too.
+- [x] At 240 px, idle and with git busy, all icons and the refresh button are visible and nothing overlaps. The title is cut with "…".
+- [x] Tests go through the whole window, as the spec's Testing Decisions say.
+- [x] `../../tab-layout/spec.md` (story 27, Q10) and `../../tab-layout/code-map.md` describe the new tabs.
 
 ## Notes
 
@@ -28,3 +28,25 @@
 - `focus_query` is only taken by `render_search_fields`, which isn't drawn while references are listed.
 - Callers to follow: `git grep -nE 'ExplorerView|show_explorer|explorer_shown'`.
 - The whole-window tests to copy: `src/app/file_explorer/project_search_tests.rs`.
+
+## Comments
+
+**What landed.** `RightSidebarTab::Search` (saved as `search`) comes after Explorer. `ExplorerView` and its toggle are gone; the questions are now `explorer_shown` and `search_shown`. "Collapse all" and "Clear results" are drawn with the count (`render_results_line`), so both have accessible names now. The tab bar lays out its buttons first and gives the title what is left (`tab_title`). `ICON_FILTER` is the funnel.
+
+**Measured** in the whole window with its top-right toggle, in points from the sidebar's left edge at 240 px, Source Control selected:
+
+| | tabs | title | spinner | Refresh | window toggle |
+|---|---|---|---|---|---|
+| idle | 8 to 122 | 128 to 164, "Sou…" | none | 172 to 194 | 204 to 232 |
+| git busy | 8 to 122 | 128 to 148, "S…" | 154 to 166 | 172 to 194 | 204 to 232 |
+
+"Source Control" shows in full from about 297 px. At 360 px "refresh" fits beside it too.
+
+**Deviations and additions**
+
+- ⌘⇧F while references are listed follows the same rule as a click on the tab: the results get the keys. Before, it left them where they were and kept a focus request for later. It still doesn't leave the references, so the query isn't focused then (user story 8), as before this ticket.
+- Search starts with the same 8 px gap under the tab bar as History. Without it the query field touches the selected tab and the window's toggle.
+- The spinner has an accessible name, and its hover text says what git is doing, because the text beside it can be gone.
+- `README.md` lists the four tabs.
+
+**Not changed.** In Source Control at 240 px, "Review" and the discard-all button under the tab bar are cut at the window's edge. They were on the integration branch too.

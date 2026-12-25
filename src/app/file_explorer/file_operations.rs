@@ -41,7 +41,7 @@ impl OxiApp {
                 self.conv.explorer.expanded.insert(parent.to_path_buf());
                 directory = parent.parent();
             }
-            self.show_explorer(super::super::right_sidebar::ExplorerView::Files);
+            self.show_explorer();
         }
         self.conv.editor.file_operation = Some(operation);
         self.conv.editor.focus_file_operation_next_frame = true;
